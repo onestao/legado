@@ -3,6 +3,7 @@ package io.legado.app.ui.book.read.config
 import android.content.Context
 import android.media.MediaPlayer
 import io.legado.app.data.appDb
+import io.legado.app.help.readaloud.plugin.TtsPluginManager
 import io.legado.app.help.readaloud.speech.SpeechRoute
 import io.legado.app.model.analyzeRule.AnalyzeUrl
 import kotlinx.coroutines.Dispatchers
@@ -23,12 +24,19 @@ internal object VoiceSamplePlayer {
     private const val SAMPLE = "你好，这是当前音色的试听。"
 
     suspend fun play(context: Context, route: SpeechRoute) {
-        require(route.engineType == SpeechRoute.ENGINE_HTTP)
-        val id = requireNotNull(route.engineValue.toLongOrNull())
+        require(route.engineType == SpeechRoute.ENGINE_HTTP || route.engineType == SpeechRoute.ENGINE_PLUGIN)
         val file = File(context.cacheDir, "legado-voice-preview-${UUID.randomUUID()}.audio")
         try {
-            withTimeout(15_000) {
+            withTimeout(20_000) {
                 withContext(Dispatchers.IO) {
+                    if (route.engineType == SpeechRoute.ENGINE_PLUGIN) {
+                        val ok = TtsPluginManager.synthesizeToFileSuspend(file, route, SAMPLE, speechRate = 10)
+                        if (!ok || !file.exists() || file.length() == 0L) {
+                            throw IOException("插件未返回可播放的音频")
+                        }
+                        return@withContext
+                    }
+                    val id = requireNotNull(route.engineValue.toLongOrNull())
                     val source = requireNotNull(appDb.httpTTSDao.get(id))
                     val request = AnalyzeUrl(
                         source.url, source = source,

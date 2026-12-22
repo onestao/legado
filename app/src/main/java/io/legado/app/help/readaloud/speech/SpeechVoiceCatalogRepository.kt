@@ -3,8 +3,14 @@ package io.legado.app.help.readaloud.speech
 import android.content.Context
 import android.speech.tts.TextToSpeech
 import io.legado.app.data.entities.HttpTTS
+import io.legado.app.data.entities.TtsVoicePackEngine
+import io.legado.app.data.entities.TtsVoicePackSpeaker
+import io.legado.app.help.readaloud.plugin.TtsPluginManager
+import io.legado.app.help.readaloud.plugin.TtsVoicePackRepository
 import io.legado.app.lib.dialogs.SelectItem
 import io.legado.app.utils.GSON
+import io.legado.tts.plugin.api.TtsEngineMode
+import io.legado.tts.plugin.api.TtsEngineProvider
 
 data class SpeechVoiceOption(
     val key: String,
@@ -74,6 +80,135 @@ object SpeechVoiceCatalogRepository {
         return buildList {
             if (includeSystem) addAll(systemGroups(context))
             addAll(httpGroups(httpTtsList))
+            addAll(pluginGroups())
+        }
+    }
+
+    fun pluginGroups(
+        engines: List<TtsVoicePackEngine> = TtsVoicePackRepository.safeAllEngines(),
+        speakers: List<TtsVoicePackSpeaker> = TtsVoicePackRepository.safeAllSpeakers(),
+        providers: List<TtsEngineProvider> = TtsPluginManager.safeAllProviders()
+    ): List<SpeechVoiceEngineGroup> {
+        val providerByCode = LinkedHashMap<String, TtsEngineProvider>()
+        providers.forEach { provider ->
+            val code = provider.descriptor.engineCode.trim()
+            if (code.isNotEmpty()) providerByCode[code.lowercase()] = provider
+        }
+        val speakersByEngine = speakers.groupBy { it.engineCode.lowercase() }
+        val engineByCode = LinkedHashMap<String, TtsVoicePackEngine>()
+        engines.forEach { engineByCode[it.engineCode.lowercase()] = it }
+
+        val allCodes = LinkedHashMap<String, String>()
+        engines.forEach { allCodes[it.engineCode.lowercase()] = it.engineCode }
+        providers.forEach { provider ->
+            val code = provider.descriptor.engineCode.trim()
+            if (code.isNotEmpty() && code.lowercase() !in allCodes) {
+                allCodes[code.lowercase()] = code
+            }
+        }
+
+        return allCodes.mapNotNull { (lowerCode, engineCode) ->
+            val engine = engineByCode[lowerCode]
+            val provider = providerByCode[lowerCode]
+                ?: providers.firstOrNull { it.supportsEngine(engineCode) }
+            val packSpeakers = speakersByEngine[lowerCode].orEmpty()
+            val builtInSpeakers = if (packSpeakers.isEmpty()) {
+                runCatching { provider?.builtInSpeakers().orEmpty() }.getOrDefault(emptyList())
+            } else {
+                emptyList()
+            }
+
+            val options = if (packSpeakers.isNotEmpty()) {
+                packSpeakers.map { sp ->
+                    SpeechVoiceOption(
+                        key = "plugin:$engineCode:${sp.code}",
+                        engineType = SpeechRoute.ENGINE_PLUGIN,
+                        engineValue = engineCode,
+                        engineName = engine?.name?.ifBlank { engineCode }
+                            ?: provider?.descriptor?.displayName?.ifBlank { engineCode }
+                            ?: engineCode,
+                        speakerName = sp.name.ifBlank { sp.code },
+                        toneID = sp.code,
+                        groupId = if (sp.isOnline) "online" else "offline",
+                        groupName = sp.groupName.ifBlank { if (sp.isOnline) "在线" else "离线" },
+                        explicitSpeaker = true
+                    )
+                }
+            } else if (builtInSpeakers.isNotEmpty()) {
+                builtInSpeakers.map { sp ->
+                    SpeechVoiceOption(
+                        key = "plugin:$engineCode:${sp.code}",
+                        engineType = SpeechRoute.ENGINE_PLUGIN,
+                        engineValue = engineCode,
+                        engineName = provider?.descriptor?.displayName?.ifBlank { engineCode } ?: engineCode,
+                        speakerName = sp.name.ifBlank { sp.code },
+                        toneID = sp.code,
+                        groupId = if (sp.isOnline) "online" else "offline",
+                        groupName = sp.groupName.ifBlank { if (sp.isOnline) "在线" else "离线" },
+                        explicitSpeaker = true
+                    )
+                }
+            } else if (provider != null) {
+                listOf(
+                    SpeechVoiceOption(
+                        key = "plugin:$engineCode:default",
+                        engineType = SpeechRoute.ENGINE_PLUGIN,
+                        engineValue = engineCode,
+                        engineName = provider.descriptor.displayName.ifBlank { engineCode },
+                        speakerName = provider.descriptor.displayName.ifBlank { engineCode },
+                        explicitSpeaker = false
+                    )
+                )
+            } else {
+                emptyList()
+            }
+
+            if (options.isEmpty() && engine == null) return@mapNotNull null
+
+            val emotionMap = LinkedHashMap<String, SpeechEmotion>()
+            packSpeakers.forEach { sp ->
+                TtsPluginManager.parseStylesJson(sp.stylesJson).forEach { style ->
+                    if (style.code !in emotionMap) {
+                        emotionMap[style.code] = SpeechEmotion(style.name, style.code)
+                    }
+                }
+            }
+            builtInSpeakers.forEach { sp ->
+                sp.styles.forEach { style ->
+                    if (style.code !in emotionMap) {
+                        emotionMap[style.code] = SpeechEmotion(style.name, style.code)
+                    }
+                }
+            }
+
+            val warning = if (provider == null) "未安装或未启用对应插件" else ""
+            val title = engine?.name?.ifBlank { engineCode }
+                ?: provider?.descriptor?.displayName?.ifBlank { engineCode }
+                ?: engineCode
+            val modeLabel = when {
+                engine?.isOffline == true -> "离线语音包"
+                provider?.descriptor?.mode == TtsEngineMode.OFFLINE -> "插件离线"
+                provider?.descriptor?.mode == TtsEngineMode.HYBRID -> "插件混合"
+                else -> "插件在线"
+            }
+            val subtitle = buildList {
+                add(modeLabel)
+                val explicitCount = options.count { it.explicitSpeaker }
+                if (explicitCount > 0) add("${explicitCount} 个发言人")
+                if (emotionMap.isNotEmpty()) add("${emotionMap.size} 个风格")
+                if (warning.isNotBlank()) add(warning)
+            }.joinToString(" · ")
+
+            SpeechVoiceEngineGroup(
+                key = "plugin:$engineCode",
+                title = title,
+                subtitle = subtitle,
+                engineType = SpeechRoute.ENGINE_PLUGIN,
+                engineValue = engineCode,
+                options = options,
+                emotions = emotionMap.values.toList(),
+                warning = warning
+            )
         }
     }
 
@@ -169,16 +304,17 @@ object SpeechVoiceCatalogRepository {
 
     fun assignableRoutes(httpTtsList: List<HttpTTS>): List<SpeechRoute> {
         val httpGroups = httpGroups(httpTtsList)
-        val explicitHttp = httpGroups
+        val activePluginGroups = pluginGroups().filter { it.warning.isBlank() }
+        val explicitVoices = (httpGroups + activePluginGroups)
             .flatMap { group -> group.options.map { it to group.emotions.firstOrNull() } }
             .filter { (option, _) -> option.explicitSpeaker }
             .map { (option, emotion) -> option.toRoute(emotion, SpeechRoute.SOURCE_AUTO) }
             .filterNot(SpeechVoiceGroupRepository::isBlockedRoute)
-        if (explicitHttp.isNotEmpty()) return explicitHttp
-        val httpDefaults = httpGroups
+        if (explicitVoices.isNotEmpty()) return explicitVoices
+        val defaults = (httpGroups + activePluginGroups)
             .flatMap { group -> group.options.map { it.toRoute(group.emotions.firstOrNull(), SpeechRoute.SOURCE_AUTO) } }
             .filterNot(SpeechVoiceGroupRepository::isBlockedRoute)
-        if (httpDefaults.isNotEmpty()) return httpDefaults
+        if (defaults.isNotEmpty()) return defaults
         val systemDefault = SpeechRoute(
             engineType = SpeechRoute.ENGINE_SYSTEM,
             engineValue = GSON.toJson(SelectItem("系统默认", "")),

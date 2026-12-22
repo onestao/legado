@@ -34,6 +34,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,9 +60,13 @@ import io.legado.app.constant.AppLog
 import io.legado.app.constant.EventBus
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.HttpTTS
+import io.legado.app.data.entities.TtsVoicePackEngine
+import io.legado.app.data.entities.TtsVoicePackSpeaker
 import io.legado.app.databinding.DialogEditTextBinding
 import io.legado.app.help.DirectLinkUpload
 import io.legado.app.help.config.AppConfig
+import io.legado.app.help.readaloud.plugin.TtsPluginManager
+import io.legado.app.help.readaloud.plugin.TtsVoicePackRepository
 import io.legado.app.help.readaloud.speech.SpeechRoute
 import io.legado.app.help.readaloud.speech.SpeechVoiceCatalogRepository
 import io.legado.app.help.readaloud.speech.SpeechVoiceEngineGroup
@@ -119,11 +124,32 @@ class SpeakEngineDialog : BaseDialogFragment(0), SpeakEngineDialogActions {
     private val callBack: CallBack? get() = parentFragment as? CallBack
     private var ttsEngine by mutableStateOf(ReadAloud.ttsEngine)
     private var httpTtsList by mutableStateOf<List<HttpTTS>>(emptyList())
+    private var pluginEngines by mutableStateOf<List<TtsVoicePackEngine>>(emptyList())
+    private var pluginSpeakers by mutableStateOf<List<TtsVoicePackSpeaker>>(emptyList())
     private var pickerGroupKey by mutableStateOf<String?>(null)
     private var pendingBatchExport: List<HttpTTS>? = null
 
     private val importDocResult = registerForActivityResult(HandleFileContract()) {
         it.uri?.let { uri -> showDialogFragment(ImportHttpTtsDialog(uri.toString())) }
+    }
+
+    private val importVoicePackResult = registerForActivityResult(HandleFileContract()) { result ->
+        result.uri?.let { uri ->
+            val context = requireContext().applicationContext
+            lifecycleScope.launch {
+                try {
+                    val summary = withContext(IO) {
+                        TtsVoicePackRepository.importFromUri(context, uri)
+                    }
+                    toastOnUi("已导入 ${summary.engineCount} 个引擎、${summary.speakerCount} 个发言人（${summary.importerName}）")
+                } catch (canceled: CancellationException) {
+                    throw canceled
+                } catch (e: Throwable) {
+                    AppLog.put("导入语音包失败: ${e.localizedMessage}", e)
+                    toastOnUi("导入语音包失败：${e.message ?: e.javaClass.simpleName}")
+                }
+            }
+        }
     }
 
     private val exportDirResult = registerForActivityResult(HandleFileContract()) {
@@ -186,6 +212,8 @@ class SpeakEngineDialog : BaseDialogFragment(0), SpeakEngineDialogActions {
                 SpeakEngineScreen(
                     ttsEngine = ttsEngine,
                     httpTtsList = httpTtsList,
+                    pluginEngines = pluginEngines,
+                    pluginSpeakers = pluginSpeakers,
                     pickerGroupKey = pickerGroupKey,
                     actions = this@SpeakEngineDialog
                 )
@@ -201,6 +229,24 @@ class SpeakEngineDialog : BaseDialogFragment(0), SpeakEngineDialogActions {
                 .conflate()
                 .collect {
                     httpTtsList = it
+                }
+        }
+        lifecycleScope.launch {
+            appDb.ttsPluginDao.flowAllEngines()
+                .catch { AppLog.put("插件引擎列表获取失败\n${it.localizedMessage}", it) }
+                .flowOn(IO)
+                .conflate()
+                .collect {
+                    pluginEngines = it
+                }
+        }
+        lifecycleScope.launch {
+            appDb.ttsPluginDao.flowAllSpeakers()
+                .catch { AppLog.put("插件发音人列表获取失败\n${it.localizedMessage}", it) }
+                .flowOn(IO)
+                .conflate()
+                .collect {
+                    pluginSpeakers = it
                 }
         }
     }
@@ -220,15 +266,17 @@ class SpeakEngineDialog : BaseDialogFragment(0), SpeakEngineDialogActions {
         AppConfig.ttsEngine = ttsEngine
         callBack?.upSpeakEngineSummary()
         notifyReadAloudEngineChanged()
-        route.engineValue.toLongOrNull()
-            ?.let { appDb.httpTTSDao.get(it) }
-            ?.takeIf { !it.loginUrl.isNullOrBlank() && it.getLoginInfo().isNullOrBlank() }
-            ?.let { loginKey ->
-                startActivity<SourceLoginActivity> {
-                    putExtra("type", "httpTts")
-                    putExtra("key", loginKey.id.toString())
+        if (route.engineType == SpeechRoute.ENGINE_HTTP) {
+            route.engineValue.toLongOrNull()
+                ?.let { appDb.httpTTSDao.get(it) }
+                ?.takeIf { !it.loginUrl.isNullOrBlank() && it.getLoginInfo().isNullOrBlank() }
+                ?.let { loginKey ->
+                    startActivity<SourceLoginActivity> {
+                        putExtra("type", "httpTts")
+                        putExtra("key", loginKey.id.toString())
+                    }
                 }
-            }
+        }
     }
 
     override fun addHttpTts() {
@@ -323,6 +371,32 @@ class SpeakEngineDialog : BaseDialogFragment(0), SpeakEngineDialogActions {
             mode = HandleFileContract.FILE
             allowExtensions = arrayOf("txt", "json")
         }
+    }
+
+    override fun importVoicePack() {
+        importVoicePackResult.launch {
+            mode = HandleFileContract.FILE
+            allowExtensions = arrayOf("zip")
+        }
+    }
+
+    override fun deletePluginPack(engineCode: String, engineName: String) {
+        showComposeConfirmDialog(
+            title = "删除语音包",
+            message = "确定删除「$engineName」及其发音人数据吗？已引用该引擎的角色/书籍将被重置。",
+            positiveText = "确认删除",
+            negativeText = getString(R.string.cancel),
+            onPositive = {
+                val context = requireContext().applicationContext
+                lifecycleScope.launch {
+                    withContext(IO) {
+                        TtsVoicePackRepository.deletePack(engineCode, context)
+                    }
+                    notifyReadAloudEngineChanged()
+                    toastOnUi("已删除语音包：$engineName")
+                }
+            }
+        )
     }
 
     override fun importOnline() {
@@ -432,7 +506,9 @@ private interface SpeakEngineDialogActions {
     fun login(group: SpeechVoiceEngineGroup)
     fun importDefault()
     fun importLocal()
+    fun importVoicePack()
     fun importOnline()
+    fun deletePluginPack(engineCode: String, engineName: String)
     fun exportAll()
     fun exportSelected()
     fun exportHttpTts(httpTTS: HttpTTS)
@@ -446,18 +522,23 @@ private interface SpeakEngineDialogActions {
 private fun SpeakEngineScreen(
     ttsEngine: String?,
     httpTtsList: List<HttpTTS>,
+    pluginEngines: List<TtsVoicePackEngine>,
+    pluginSpeakers: List<TtsVoicePackSpeaker>,
     pickerGroupKey: String?,
     actions: SpeakEngineDialogActions
 ) {
     val context = LocalContext.current
     val colors = rememberSpeakEngineColors()
-    val groups = rememberSpeechGroups(httpTtsList)
+    val groups = rememberSpeechGroups(httpTtsList, pluginEngines, pluginSpeakers)
     val currentRoute = SpeechRoute.fromTtsEngineValue(ttsEngine)
     var importDialogVisible by remember { mutableStateOf(false) }
+    var pluginManageVisible by remember { mutableStateOf(false) }
+    var configTargetGroup by remember { mutableStateOf<SpeechVoiceEngineGroup?>(null) }
     var query by remember { mutableStateOf("") }
     var batchMode by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf(emptySet<Long>()) }
     val httpById = remember(httpTtsList) { httpTtsList.associateBy { it.id } }
+    val pluginPackCodes = remember(pluginEngines) { pluginEngines.map { it.engineCode }.toSet() }
     val shownGroups = remember(groups, query, batchMode) {
         groups.filter { group ->
             (!batchMode || group.engineType == SpeechRoute.ENGINE_HTTP) && group.matchesEngineSearch(query)
@@ -505,6 +586,7 @@ private fun SpeakEngineScreen(
                     colors = colors,
                     onAdd = actions::addHttpTts,
                     onImport = { importDialogVisible = true },
+                    onPlugins = { pluginManageVisible = true },
                     onBatch = { batchMode = true },
                     onExportAll = actions::exportAll,
                     onClearCache = actions::clearCache,
@@ -561,6 +643,12 @@ private fun SpeakEngineScreen(
                 }
                 items(shownGroups, key = { it.key }) { group ->
                     val httpTts = group.loginKey.toLongOrNull()?.let { httpById[it] }
+                    val isPlugin = group.engineType == SpeechRoute.ENGINE_PLUGIN
+                    val pluginConfigFields = if (isPlugin) {
+                        TtsPluginManager.findProvider(group.engineValue)?.descriptor?.configFields.orEmpty()
+                    } else {
+                        emptyList()
+                    }
                     EngineGroupRow(
                         group = group,
                         selected = routeMatchesGroup(currentRoute, group),
@@ -576,9 +664,19 @@ private fun SpeakEngineScreen(
                         } else {
                             null
                         },
+                        onConfig = if (!batchMode && pluginConfigFields.isNotEmpty()) {
+                            { configTargetGroup = group }
+                        } else null,
                         onEdit = httpTts?.takeUnless { batchMode }?.let { { actions.editHttpTts(it.id) } },
                         onExport = httpTts?.takeUnless { batchMode }?.let { { actions.exportHttpTts(it) } },
-                        onDelete = httpTts?.takeUnless { batchMode }?.let { { actions.deleteHttpTts(it) } }
+                        onDelete = when {
+                            batchMode -> null
+                            httpTts != null -> { { actions.deleteHttpTts(httpTts) } }
+                            isPlugin && group.engineValue in pluginPackCodes -> {
+                                { actions.deletePluginPack(group.engineValue, group.title) }
+                            }
+                            else -> null
+                        }
                     )
                 }
             }
@@ -606,21 +704,65 @@ private fun SpeakEngineScreen(
                     importDialogVisible = false
                     actions.importLocal()
                 },
+                onVoicePack = {
+                    importDialogVisible = false
+                    actions.importVoicePack()
+                },
                 onOnline = {
                     importDialogVisible = false
                     actions.importOnline()
                 }
             )
+        }
+        if (pluginManageVisible) {
+            TtsPluginManageDialog(
+                onDismiss = { pluginManageVisible = false },
+                onImportVoicePack = {
+                    pluginManageVisible = false
+                    actions.importVoicePack()
+                }
+            )
+        }
+        configTargetGroup?.let { group ->
+            val fields = TtsPluginManager.findProvider(group.engineValue)?.descriptor?.configFields.orEmpty()
+            if (fields.isNotEmpty()) {
+                TtsPluginEngineConfigDialog(
+                    engineCode = group.engineValue,
+                    engineTitle = group.title,
+                    fields = fields,
+                    onDismiss = { configTargetGroup = null },
+                    onSaved = {
+                        configTargetGroup = null
+                        context.toastOnUi("已保存引擎配置")
+                    }
+                )
+            } else {
+                configTargetGroup = null
             }
+        }
         }
     }
 }
 
 @Composable
-private fun rememberSpeechGroups(httpTtsList: List<HttpTTS>): List<SpeechVoiceEngineGroup> {
+private fun rememberSpeechGroups(
+    httpTtsList: List<HttpTTS>,
+    pluginEngines: List<TtsVoicePackEngine>,
+    pluginSpeakers: List<TtsVoicePackSpeaker>
+): List<SpeechVoiceEngineGroup> {
     val context = LocalContext.current
+    val pluginCatalogVersion by TtsPluginManager.catalogVersion.collectAsState()
     val system = remember(context) { SpeechVoiceCatalogRepository.systemGroups(context) }
-    return remember(system, httpTtsList) { system + SpeechVoiceCatalogRepository.httpGroups(httpTtsList) }
+    val plugin = remember(pluginEngines, pluginSpeakers, pluginCatalogVersion) {
+        SpeechVoiceCatalogRepository.pluginGroups(
+            engines = pluginEngines,
+            speakers = pluginSpeakers,
+            providers = TtsPluginManager.safeAllProviders()
+        )
+    }
+    return remember(system, httpTtsList, plugin) {
+        system + SpeechVoiceCatalogRepository.httpGroups(httpTtsList) + plugin
+    }
 }
 
 internal fun SpeechVoiceEngineGroup.matchesEngineSearch(query: String): Boolean {
@@ -657,6 +799,7 @@ private fun EngineTopActions(
     colors: SpeakEngineColors,
     onAdd: () -> Unit,
     onImport: () -> Unit,
+    onPlugins: () -> Unit,
     onBatch: () -> Unit,
     onExportAll: () -> Unit,
     onClearCache: () -> Unit,
@@ -670,6 +813,7 @@ private fun EngineTopActions(
     ) {
         SmallEngineAction("新增", onAdd, colors)
         SmallEngineAction("导入", onImport, colors)
+        SmallEngineAction("插件管理", onPlugins, colors)
         SmallEngineAction("批量管理", onBatch, colors)
         SmallEngineAction("导出全部", onExportAll, colors)
         SmallEngineAction("清缓存", onClearCache, colors)
@@ -682,6 +826,7 @@ private fun ImportChoiceDialog(
     onDismiss: () -> Unit,
     onDefault: () -> Unit,
     onLocal: () -> Unit,
+    onVoicePack: () -> Unit,
     onOnline: () -> Unit
 ) {
     androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
@@ -704,6 +849,7 @@ private fun ImportChoiceDialog(
                 }
                 ImportChoiceRow("默认规则", "导入内置 HTTP TTS 规则", colors, onDefault)
                 ImportChoiceRow("本地导入", "从本机 txt/json 文件导入", colors, onLocal)
+                ImportChoiceRow("导入语音包 (.zip)", "导入 MultiTTS 在线/离线语音包或插件语音包", colors, onVoicePack)
                 ImportChoiceRow("在线导入", "通过 URL 导入朗读规则", colors, onOnline)
             }
         }
@@ -742,6 +888,7 @@ private fun EngineGroupRow(
     onBatchToggle: (() -> Unit)?,
     onDirectory: (() -> Unit)?,
     onLogin: (() -> Unit)?,
+    onConfig: (() -> Unit)? = null,
     onEdit: (() -> Unit)?,
     onExport: (() -> Unit)?,
     onDelete: (() -> Unit)?
@@ -785,13 +932,14 @@ private fun EngineGroupRow(
                     }
                 }
             }
-            if (onDirectory != null || onLogin != null || onEdit != null || onExport != null || onDelete != null) {
+            if (onDirectory != null || onLogin != null || onConfig != null || onEdit != null || onExport != null || onDelete != null) {
                 FlowRow(
                     modifier = Modifier.padding(top = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     onDirectory?.let { InlineEngineAction("音色目录", colors.accent, it) }
                     onLogin?.let { InlineEngineAction("登录", colors.accent, it) }
+                    onConfig?.let { InlineEngineAction("参数配置", colors.accent, it) }
                     onEdit?.let { InlineEngineAction("编辑", colors.accent, it) }
                     onExport?.let { InlineEngineAction("导出", colors.accent, it) }
                     onDelete?.let { InlineEngineAction("删除", colors.danger, it) }

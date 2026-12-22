@@ -26,7 +26,70 @@ object DatabaseMigrations {
             migration_103_104, migration_104_105, migration_105_106,
             migration_106_107, migration_107_108, migration_108_109, migration_109_110,
             migration_110_111, migration_111_112, MIGRATION_112_113, MIGRATION_113_114,
+            MIGRATION_114_115,
         )
+    }
+
+    val MIGRATION_114_115 = object : Migration(114, 115) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `tts_plugin_trust` (
+                    `packageName` TEXT NOT NULL,
+                    `enabled` INTEGER NOT NULL,
+                    `pinnedCertSha256` TEXT NOT NULL,
+                    `displayName` TEXT NOT NULL,
+                    `versionCode` INTEGER NOT NULL,
+                    `updatedAt` INTEGER NOT NULL,
+                    PRIMARY KEY(`packageName`)
+                )
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `tts_voice_pack_engines` (
+                    `engineCode` TEXT NOT NULL,
+                    `name` TEXT NOT NULL,
+                    `engineType` TEXT NOT NULL,
+                    `note` TEXT NOT NULL,
+                    `packPath` TEXT NOT NULL,
+                    `isOffline` INTEGER NOT NULL,
+                    `configJson` TEXT NOT NULL,
+                    `sourcePluginId` TEXT NOT NULL,
+                    `updatedAt` INTEGER NOT NULL,
+                    PRIMARY KEY(`engineCode`)
+                )
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `tts_voice_pack_speakers` (
+                    `id` TEXT NOT NULL,
+                    `engineCode` TEXT NOT NULL,
+                    `code` TEXT NOT NULL,
+                    `name` TEXT NOT NULL,
+                    `desc` TEXT NOT NULL,
+                    `groupName` TEXT NOT NULL,
+                    `gender` INTEGER NOT NULL,
+                    `locale` TEXT NOT NULL,
+                    `sampleRate` INTEGER NOT NULL,
+                    `speed` REAL NOT NULL,
+                    `pitch` REAL NOT NULL,
+                    `volume` REAL NOT NULL,
+                    `param` TEXT NOT NULL,
+                    `extendUiJson` TEXT NOT NULL,
+                    `stylesJson` TEXT NOT NULL,
+                    `avatarPath` TEXT NOT NULL,
+                    `isOnline` INTEGER NOT NULL,
+                    `tagsJson` TEXT NOT NULL,
+                    `sortOrder` INTEGER NOT NULL,
+                    PRIMARY KEY(`id`),
+                    FOREIGN KEY(`engineCode`) REFERENCES `tts_voice_pack_engines`(`engineCode`) ON UPDATE NO ACTION ON DELETE CASCADE
+                )
+                """.trimIndent()
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_tts_voice_pack_speakers_engineCode` ON `tts_voice_pack_speakers` (`engineCode`)")
+        }
     }
 
     val MIGRATION_113_114 = object : Migration(113, 114) {

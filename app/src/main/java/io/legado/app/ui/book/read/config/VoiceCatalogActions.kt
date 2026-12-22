@@ -18,6 +18,7 @@ import androidx.compose.ui.unit.dp
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.ReadAloudSpeakerGroup
 import io.legado.app.help.readaloud.ReadAloudConfigChangeNotifier
+import io.legado.app.help.readaloud.speech.SpeechRoute
 import io.legado.app.help.readaloud.speech.SpeechVoiceCatalogRepository
 import io.legado.app.help.readaloud.speech.SpeechVoiceEngineGroup
 import io.legado.app.help.readaloud.speech.SpeechVoiceGroupRepository
@@ -87,9 +88,13 @@ private fun addToVoiceGroup(targetId: Long, engine: SpeechVoiceEngineGroup, chos
     val count = appDb.runInTransaction(Callable {
         val dao = appDb.readAloudSpeakerGroupDao
         require(dao.groups().any { it.id == targetId && !SpeechVoiceGroupRepository.isInvalidGroup(it) })
-        val id = requireNotNull(engine.engineValue.toLongOrNull())
-        val source = requireNotNull(appDb.httpTTSDao.get(id))
-        val current = SpeechVoiceCatalogRepository.httpGroups(listOf(source)).single()
+        val current = if (engine.engineType == SpeechRoute.ENGINE_PLUGIN) {
+            requireNotNull(SpeechVoiceCatalogRepository.pluginGroups().firstOrNull { it.engineValue == engine.engineValue })
+        } else {
+            val id = requireNotNull(engine.engineValue.toLongOrNull())
+            val source = requireNotNull(appDb.httpTTSDao.get(id))
+            SpeechVoiceCatalogRepository.httpGroups(listOf(source)).single()
+        }
         val selected = current.options.filter { it.explicitSpeaker && it.key in chosen }
         require(selected.map { it.key }.toSet() == chosen)
         val present = dao.itemsByGroup(targetId).map { SpeechVoiceGroupRepository.itemKey(it) }.toMutableSet()

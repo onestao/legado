@@ -74,6 +74,7 @@ data class SpeechRoute(
         const val ENGINE_DEFAULT = "default"
         const val ENGINE_SYSTEM = "system"
         const val ENGINE_HTTP = "http"
+        const val ENGINE_PLUGIN = "plugin"
         const val SOURCE_AUTO = "auto"
         const val SOURCE_MANUAL = "manual"
 
