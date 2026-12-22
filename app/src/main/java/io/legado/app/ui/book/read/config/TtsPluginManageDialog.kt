@@ -150,6 +150,8 @@ class TtsPluginManageDialogFragment : BaseDialogFragment(0) {
         setLayout(ViewGroup.LayoutParams.MATCH_PARENT, 0.9f)
     }
 
+    override fun onFragmentCreated(view: View, savedInstanceState: Bundle?) = Unit
+
     override fun onCreateView(
         inflater: LayoutInflater,
         container: ViewGroup?,
