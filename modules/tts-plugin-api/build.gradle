@@ -45,7 +45,7 @@ afterEvaluate {
                 from components.release
                 groupId = (project.findProperty("TTS_PLUGIN_API_GROUP") ?: "io.legado.tts").toString()
                 artifactId = "tts-plugin-api"
-                version = (project.findProperty("TTS_PLUGIN_API_VERSION") ?: "1.0.0").toString()
+                version = (project.findProperty("TTS_PLUGIN_API_VERSION") ?: "1.1.0").toString()
 
                 pom {
                     name = "Legado TTS Plugin API"
@@ -60,7 +60,7 @@ afterEvaluate {
             }
             maven {
                 name = "GitHubPackages"
-                def repoSlug = System.getenv("GITHUB_REPOSITORY") ?: "gedoor/legado"
+                def repoSlug = System.getenv("GITHUB_REPOSITORY") ?: "onestao/legado"
                 url = uri("https://maven.pkg.github.com/${repoSlug}")
                 credentials {
                     username = System.getenv("GITHUB_ACTOR") ?: (project.findProperty("gpr.user") ?: "").toString()

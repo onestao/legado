@@ -13,7 +13,6 @@ plugins {
     alias libs.plugins.ksp
 }
 apply from: 'download.gradle'
-def isolatedTtsTest = providers.gradleProperty("legadoTtsTest").map { it == "true" }.getOrElse(false)
 
 static def releaseTime() {
     return new Date().format("yy.MMddHH", TimeZone.getTimeZone("GMT+8"))
@@ -95,7 +94,7 @@ android {
             if (project.hasProperty("RELEASE_STORE_FILE")) {
                 signingConfig signingConfigs.myConfig
             }
-            applicationIdSuffix '.Archive'
+            applicationIdSuffix '.tts'
             if (getApplicationIdSuffix() == '.releaseA') {
                 manifestPlaceholders.put("app_name", "@string/app_name_a")
             } else if (getApplicationIdSuffix() == '.releaseS') {
@@ -112,9 +111,9 @@ android {
             if (project.hasProperty("RELEASE_STORE_FILE")) {
                 signingConfig signingConfigs.myConfig
             }
-            manifestPlaceholders.put("app_name", isolatedTtsTest ? "Legado TTS Test" : "@string/app_launcher_name")
+            manifestPlaceholders.put("app_name", "Legado TTS Test")
 
-            applicationIdSuffix = isolatedTtsTest ? '.tts.test' : '.debug'
+            applicationIdSuffix '.tts.test'
             versionNameSuffix 'debug'
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro', 'cronet-proguard-rules.pro'

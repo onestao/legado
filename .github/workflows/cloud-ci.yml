@@ -139,9 +139,6 @@ jobs:
           if [ "$TARGET_ABI" != "all" ]; then
             EXTRA_ARGS+=("-Pabi=$TARGET_ABI")
           fi
-          if [ "$GITHUB_REF_NAME" = "fix/legado-tts" ] && [ "$BUILD_MODE" = "debug-apk" ]; then
-            EXTRA_ARGS+=("-PlegadoTtsTest=true")
-          fi
 
           rm -rf dist "$APK_OUT_DIR"
           mkdir -p dist
