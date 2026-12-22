@@ -138,6 +138,9 @@ jobs:
           if [ "$TARGET_ABI" != "all" ]; then
             EXTRA_ARGS+=("-Pabi=$TARGET_ABI")
           fi
+          if [ "$GITHUB_REF_NAME" = "fix/legado-tts" ] && [ "$BUILD_MODE" = "debug-apk" ]; then
+            EXTRA_ARGS+=("-PlegadoTtsTest=true")
+          fi
 
           rm -rf dist "$APK_OUT_DIR"
           mkdir -p dist
@@ -158,6 +161,21 @@ jobs:
 
           cp "$APK_OUT_DIR"/*.apk dist/
           ls -lh dist/*.apk
+
+      - name: Verify isolated TTS test package
+        if: ${{ github.ref_name == 'fix/legado-tts' && (github.event_name == 'push' || inputs.mode == 'debug-apk') }}
+        shell: bash
+        run: |
+          AAPT=$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -type f -name aapt | sort -V | tail -n 1)
+          test -x "$AAPT"
+          APK=(dist/*.apk)
+          test "${#APK[@]}" -eq 1
+          BADGING=$("$AAPT" dump badging "${APK[0]}")
+          grep -F "package: name='io.legado.app.tts.test'" <<< "$BADGING"
+          grep -F "application-label:'Legado TTS Test'" <<< "$BADGING"
+          MANIFEST=$("$AAPT" dump xmltree "${APK[0]}" AndroidManifest.xml)
+          grep -F '"io.legado.app.tts.test.readerProvider"' <<< "$MANIFEST"
+          grep -F '"io.legado.app.tts.test.fileProvider"' <<< "$MANIFEST"
 
       - name: Save incremental build cache
         if: always()
