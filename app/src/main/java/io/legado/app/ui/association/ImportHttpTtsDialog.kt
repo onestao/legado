@@ -39,7 +39,6 @@ import androidx.compose.ui.unit.sp
 import androidx.fragment.app.viewModels
 import androidx.lifecycle.Observer
 import io.legado.app.R
-import io.legado.app.data.entities.HttpTTS
 import io.legado.app.ui.widget.compose.AppDialogFrame
 import io.legado.app.ui.widget.compose.ComposeDialogFragment
 import io.legado.app.ui.widget.compose.AppDialogSize
@@ -49,8 +48,8 @@ import io.legado.app.ui.widget.compose.rememberAppDialogStyle
 import io.legado.app.ui.widget.compose.toMiuixPalette
 import io.legado.app.ui.widget.dialog.CodeDialog
 import io.legado.app.ui.widget.dialog.WaitDialog
-import io.legado.app.utils.GSON
 import io.legado.app.utils.showDialogFragment
+import io.legado.app.utils.toastOnUi
 
 /**
  * 导入HttpTTS弹出窗口
@@ -195,8 +194,7 @@ class ImportHttpTtsDialog() : ComposeDialogFragment(),
                                 val localSource = checkSources.getOrNull(index)
                                 val stateText = when {
                                     localSource == null -> "新增"
-                                    item.lastUpdateTime > localSource.lastUpdateTime -> "更新"
-                                    else -> "已有"
+                                    else -> "已有，选中将更新"
                                 }
                                 ImportSourceItemRow(
                                     name = item.name ?: "",
@@ -206,7 +204,7 @@ class ImportHttpTtsDialog() : ComposeDialogFragment(),
                                     onCodeView = {
                                         showDialogFragment(
                                             CodeDialog(
-                                                GSON.toJson(item),
+                                                viewModel.sourceJson(index),
                                                 disableEdit = false,
                                                 requestId = index.toString()
                                             )
@@ -239,10 +237,11 @@ class ImportHttpTtsDialog() : ComposeDialogFragment(),
                         onClick = {
                             val waitDialog = WaitDialog(requireContext())
                             waitDialog.show()
-                            viewModel.importSelect {
-                                waitDialog.dismiss()
-                                dismissAllowingStateLoss()
-                            }
+                            viewModel.importSelect(
+                                onSuccess = { dismissAllowingStateLoss() },
+                                onError = { toastOnUi(it.localizedMessage ?: "导入音源失败") },
+                                onFinally = { waitDialog.dismiss() }
+                            )
                         },
                         primary = true,
                         cornerRadius = style.actionRadius
@@ -253,9 +252,9 @@ class ImportHttpTtsDialog() : ComposeDialogFragment(),
     }
 
     override fun onCodeSave(code: String, requestId: String?) {
-        requestId?.toInt()?.let {
-            HttpTTS.fromJson(code).getOrNull()?.let { source ->
-                viewModel.allSources[it] = source
+        requestId?.toIntOrNull()?.let {
+            viewModel.editPreview(it, code).onFailure { error ->
+                toastOnUi(error.localizedMessage ?: "音源配置无效")
             }
         }
     }

@@ -110,7 +110,7 @@ class HttpTtsEditDialog() : BaseDialogFragment(0) {
                     onLogin = ::saveAndLogin,
                     onFullEdit = ::openFullEdit,
                     onCopy = { context?.sendToClip(GSON.toJson(draft.toHttpTts(viewModel.id))) },
-                    onPaste = { viewModel.importFromClip { draft = it.toDraft() } },
+                    onPaste = { viewModel.importFromClip(draft.toHttpTts(viewModel.id)) { draft = it.toDraft() } },
                     onShowLoginHeader = ::showLoginHeader,
                     onClearLoginHeader = {
                         val tts = draft.toHttpTts(viewModel.id)
@@ -147,10 +147,10 @@ class HttpTtsEditDialog() : BaseDialogFragment(0) {
             toastOnUi("登录url不能为空")
             return
         }
-        viewModel.save(tts) {
+        viewModel.save(tts) { saved ->
             startActivity<SourceLoginActivity> {
                 putExtra("type", "httpTts")
-                putExtra("key", tts.id.toString())
+                putExtra("key", saved.id.toString())
             }
         }
     }
@@ -158,6 +158,10 @@ class HttpTtsEditDialog() : BaseDialogFragment(0) {
     private fun validate(httpTTS: HttpTTS): Boolean {
         if (httpTTS.name.isBlank()) {
             toastOnUi("名称不能为空")
+            return false
+        }
+        if (httpTTS.url.isBlank()) {
+            toastOnUi("朗读 URL 不能为空")
             return false
         }
         fun validJsonCatalog(value: String): Boolean {
@@ -247,7 +251,8 @@ private data class HttpTtsEditDraft(
     val loginUi: String = "",
     val loginCheckJs: String = "",
     val header: String = "",
-    val jsLib: String = ""
+    val jsLib: String = "",
+    val enabledCookieJar: Boolean? = false
 ) {
     fun field(field: HttpTtsField): String = when (field) {
         HttpTtsField.Name -> name
@@ -281,7 +286,7 @@ private data class HttpTtsEditDraft(
 
     fun toHttpTts(id: Long?): HttpTTS {
         return HttpTTS(
-            id = id ?: System.currentTimeMillis(),
+            id = id ?: HttpTTS.nextId(),
             name = name,
             url = url,
             contentType = contentType,
@@ -293,7 +298,8 @@ private data class HttpTtsEditDraft(
             header = header,
             jsLib = jsLib,
             speakersJson = speakersJson,
-            emotionsJson = emotionsJson
+            emotionsJson = emotionsJson,
+            enabledCookieJar = enabledCookieJar
         )
     }
 }
@@ -311,7 +317,8 @@ private fun HttpTTS.toDraft(): HttpTtsEditDraft {
         loginUi = loginUi.orEmpty(),
         loginCheckJs = loginCheckJs.orEmpty(),
         header = header.orEmpty(),
-        jsLib = jsLib.orEmpty()
+        jsLib = jsLib.orEmpty(),
+        enabledCookieJar = enabledCookieJar
     )
 }
 
@@ -389,6 +396,17 @@ private fun HttpTtsEditScreen(
                 EditField(HttpTtsField.ConcurrentRate, draft.concurrentRate, { onDraftChange(draft.copy(concurrentRate = it)) }, onFocus, singleLine = true)
                 EditField(HttpTtsField.SynthesisThreadCount, draft.synthesisThreadCount, { onDraftChange(draft.copy(synthesisThreadCount = it)) }, onFocus, singleLine = true)
                 EditField(HttpTtsField.LoginUrl, draft.loginUrl, { onDraftChange(draft.copy(loginUrl = it)) }, onFocus, minLines = 2)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                ) {
+                    Text("保留登录 Cookie", color = colors.text)
+                    androidx.compose.material3.Switch(
+                        checked = draft.enabledCookieJar == true,
+                        onCheckedChange = { onDraftChange(draft.copy(enabledCookieJar = it)) }
+                    )
+                }
                 EditField(HttpTtsField.LoginUi, draft.loginUi, { onDraftChange(draft.copy(loginUi = it)) }, onFocus, minLines = 3)
                 EditField(HttpTtsField.LoginCheckJs, draft.loginCheckJs, { onDraftChange(draft.copy(loginCheckJs = it)) }, onFocus, minLines = 3)
                 EditField(HttpTtsField.Header, draft.header, { onDraftChange(draft.copy(header = it)) }, onFocus, minLines = 3)

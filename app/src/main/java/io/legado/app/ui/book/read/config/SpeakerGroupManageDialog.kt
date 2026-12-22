@@ -60,6 +60,7 @@ import io.legado.app.help.readaloud.speech.SpeechVoiceEngineGroup
 import io.legado.app.help.readaloud.speech.SpeechVoiceGroupRepository
 import io.legado.app.help.readaloud.speech.SpeechVoiceOption
 import io.legado.app.help.readaloud.speech.SpeechRoute
+import io.legado.app.help.readaloud.speech.SpeakerCastingGender
 import io.legado.app.lib.theme.accentColor
 import io.legado.app.lib.theme.composeActionRadius
 import io.legado.app.lib.theme.composePanelRadius
@@ -147,7 +148,7 @@ class SpeakerGroupManageActivity : BaseActivity<ViewBinding>(
         editorTarget = null
     }
 
-    override fun saveGroup(group: ReadAloudSpeakerGroup?, name: String, enabled: Boolean) {
+    override fun saveGroup(group: ReadAloudSpeakerGroup?, name: String, enabled: Boolean, castingGender: String) {
         val value = name.trim()
         if (value.isBlank()) {
             toastOnUi("分组名称不能为空")
@@ -158,6 +159,7 @@ class SpeakerGroupManageActivity : BaseActivity<ViewBinding>(
             val saved = (group ?: ReadAloudSpeakerGroup()).copy(
                 name = value,
                 enabled = if (SpeechVoiceGroupRepository.isInvalidGroupName(value)) false else enabled,
+                castingGender = castingGender,
                 sortOrder = group?.sortOrder ?: ((appDb.readAloudSpeakerGroupDao.maxGroupOrder() ?: -1) + 1),
                 createdAt = group?.createdAt?.takeIf { it > 0L } ?: now,
                 updatedAt = now
@@ -318,7 +320,7 @@ class SpeakerGroupManageDialog : BaseDialogFragment(0), SpeakerGroupManageAction
         editorTarget = null
     }
 
-    override fun saveGroup(group: ReadAloudSpeakerGroup?, name: String, enabled: Boolean) {
+    override fun saveGroup(group: ReadAloudSpeakerGroup?, name: String, enabled: Boolean, castingGender: String) {
         val value = name.trim()
         if (value.isBlank()) {
             requireContext().toastOnUi("分组名称不能为空")
@@ -329,6 +331,7 @@ class SpeakerGroupManageDialog : BaseDialogFragment(0), SpeakerGroupManageAction
             val saved = (group ?: ReadAloudSpeakerGroup()).copy(
                 name = value,
                 enabled = if (SpeechVoiceGroupRepository.isInvalidGroupName(value)) false else enabled,
+                castingGender = castingGender,
                 sortOrder = group?.sortOrder ?: ((appDb.readAloudSpeakerGroupDao.maxGroupOrder() ?: -1) + 1),
                 createdAt = group?.createdAt?.takeIf { it > 0L } ?: now,
                 updatedAt = now
@@ -428,7 +431,7 @@ private interface SpeakerGroupManageActions {
     fun openNewGroupEditor()
     fun openGroupEditor(group: ReadAloudSpeakerGroup)
     fun closeGroupEditor()
-    fun saveGroup(group: ReadAloudSpeakerGroup?, name: String, enabled: Boolean)
+    fun saveGroup(group: ReadAloudSpeakerGroup?, name: String, enabled: Boolean, castingGender: String)
     fun toggleGroup(group: ReadAloudSpeakerGroup)
     fun requestDeleteGroup(group: ReadAloudSpeakerGroup)
     fun closeDeleteGroup()
@@ -508,7 +511,7 @@ private fun SpeakerGroupManageScreen(
                 group = editorTarget,
                 colors = colors,
                 onDismiss = actions::closeGroupEditor,
-                onSave = { name, enabled -> actions.saveGroup(editorTarget, name, enabled) }
+                onSave = { name, enabled, gender -> actions.saveGroup(editorTarget, name, enabled, gender.stored) }
             )
         }
         pickerTarget?.let { group ->
@@ -541,6 +544,8 @@ private fun SpeakerGroupCard(
     actions: SpeakerGroupManageActions
 ) {
     val invalidGroup = SpeechVoiceGroupRepository.isInvalidGroup(group)
+    var shownItems by remember(group.id) { mutableStateOf(8) }
+    val castingLabel = SpeakerCastingGender.effective(group.castingGender, group.name)?.label ?: "未指定性别"
     val switchPalette = rememberAppDialogStyle().toMiuixPalette()
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -556,7 +561,7 @@ private fun SpeakerGroupCard(
                         if (invalidGroup) {
                             "${items.size} 个失效发言人 · 不参与自动分配"
                         } else {
-                            "${items.size} 个发言人 · ${if (group.enabled) "已启用" else "已停用"}"
+                            "${items.size} 个发言人 · ${if (group.enabled) "已启用" else "已停用"} · $castingLabel"
                         },
                         color = colors.subText,
                         fontSize = 12.sp,
@@ -579,18 +584,23 @@ private fun SpeakerGroupCard(
                 )
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items.take(8).forEach { item ->
+                    items.take(shownItems).forEach { item ->
                         SpeakerItemRow(item = item, colors = colors, onDelete = { actions.deleteItem(item) })
                     }
-                    if (items.size > 8) {
-                        Text("还有 ${items.size - 8} 个发言人未展开", color = colors.subText, fontSize = 11.sp)
+                    if (shownItems < items.size) {
+                        TextButton(onClick = { shownItems += 16 }) {
+                            Text("显示更多（剩余 ${items.size - shownItems} 个）", color = colors.accent)
+                        }
+                    }
+                    if (shownItems > 8 && items.size > 8) {
+                        TextButton(onClick = { shownItems = 8 }) { Text("收起", color = colors.accent) }
                     }
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (!invalidGroup) {
                     SpeakerActionButton("添加发言人", colors, Modifier.weight(1f)) { actions.openSpeakerPicker(group) }
-                    SpeakerSubActionButton("重命名", colors, Modifier.weight(1f)) { actions.openGroupEditor(group) }
+                    SpeakerSubActionButton("编辑分组", colors, Modifier.weight(1f)) { actions.openGroupEditor(group) }
                 }
                 SpeakerSubActionButton("删除", colors, Modifier.weight(1f), danger = true) {
                     actions.requestDeleteGroup(group)
@@ -641,10 +651,11 @@ private fun GroupEditorDialog(
     group: ReadAloudSpeakerGroup?,
     colors: SpeakerManageColors,
     onDismiss: () -> Unit,
-    onSave: (String, Boolean) -> Unit
+    onSave: (String, Boolean, SpeakerCastingGender) -> Unit
 ) {
     var name by remember(group?.id) { mutableStateOf(group?.name.orEmpty()) }
     var enabled by remember(group?.id) { mutableStateOf(group?.enabled ?: true) }
+    var castingGender by remember(group?.id) { mutableStateOf(SpeakerCastingGender.fromStorage(group?.castingGender)) }
     val switchPalette = rememberAppDialogStyle().toMiuixPalette()
     Dialog(onDismissRequest = onDismiss) {
         Surface(
@@ -662,6 +673,23 @@ private fun GroupEditorDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+                Text("自动配音性别", color = colors.text, fontSize = 14.sp)
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    SpeakerCastingGender.entries.forEach { option ->
+                        androidx.compose.material3.FilterChip(
+                            selected = castingGender == option,
+                            onClick = { castingGender = option },
+                            label = { Text(option.label) }
+                        )
+                    }
+                }
+                if (castingGender == SpeakerCastingGender.AUTO &&
+                    SpeakerCastingGender.effective(castingGender.stored, name) == null) {
+                    Text("当前名称无法识别性别。请指定男、女或中性以参与自动配音。", color = colors.subText, fontSize = 12.sp)
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("启用分组", color = colors.text, fontSize = 14.sp, modifier = Modifier.weight(1f))
                     LegadoMiuixSwitch(
@@ -672,7 +700,7 @@ private fun GroupEditorDialog(
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     SpeakerSubActionButton("取消", colors, Modifier.weight(1f), onClick = onDismiss)
-                    SpeakerActionButton("保存", colors, Modifier.weight(1f)) { onSave(name, enabled) }
+                    SpeakerActionButton("保存", colors, Modifier.weight(1f)) { onSave(name, enabled, castingGender) }
                 }
             }
         }

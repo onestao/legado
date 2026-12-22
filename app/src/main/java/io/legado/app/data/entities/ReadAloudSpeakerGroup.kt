@@ -24,7 +24,9 @@ data class ReadAloudSpeakerGroup(
     @ColumnInfo(defaultValue = "0")
     val createdAt: Long = System.currentTimeMillis(),
     @ColumnInfo(defaultValue = "0")
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    @ColumnInfo(defaultValue = "auto")
+    val castingGender: String = "auto"
 ) {
     fun displayName(): String = name.ifBlank { "未命名分组" }
 }

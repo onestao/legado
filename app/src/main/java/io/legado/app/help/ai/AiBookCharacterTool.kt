@@ -12,6 +12,7 @@ import io.legado.app.help.book.characterBookKey
 import io.legado.app.help.character.BookCharacterIdentityMigrator
 import io.legado.app.help.character.BookCharacterProfileMeta
 import io.legado.app.help.readaloud.ReadAloudConfigChangeNotifier
+import io.legado.app.help.readaloud.speech.CharacterCastingBatch
 import io.legado.app.help.readaloud.speech.SpeechRoute
 import io.legado.app.help.readaloud.speech.SpeechRouteSanitizer
 import io.legado.app.help.readaloud.speech.SpeechVoiceAssigner
@@ -242,12 +243,10 @@ object AiBookCharacterTool {
 
     private fun batchAssignCharacterSpeechRoutesDefinition() = function(
         TOOL_BATCH_ASSIGN_CHARACTER_SPEECH_ROUTES,
-        "批量给角色分配配音。默认只处理未配置配音的角色，可选择只处理 AI 自动创建角色。"
+        "预览未配音角色的批量分配。不修改配音；请让用户在角色管理页确认应用。"
     ) {
         bookProps(this)
         put("autoCreatedOnly", booleanProp("可选，只处理 AI 自动创建角色。"))
-        put("unassignedOnly", booleanProp("可选，只处理未配置配音角色，默认 true。"))
-        put("overwrite", booleanProp("可选，是否覆盖已有配音。默认 false。"))
         put("limit", intProp("可选，最多处理数量，默认 200。"))
     }
 
@@ -619,37 +618,28 @@ object AiBookCharacterTool {
 
     private suspend fun batchAssignCharacterSpeechRoutes(args: JSONObject?): String = withContext(IO) {
         val book = resolveBook(args) ?: return@withContext errorJson("未找到书籍")
-        val bookKey = characterKey(book)
+        val bookKey = book.characterBookKey()
+        if (bookKey.isBlank()) return@withContext errorJson("请先打开这本书的角色管理")
         val autoCreatedOnly = args?.optBoolean("autoCreatedOnly", false) ?: false
-        val unassignedOnly = args?.optBoolean("unassignedOnly", true) ?: true
-        val overwrite = args?.optBoolean("overwrite", false) ?: false
         val limit = (args?.optInt("limit", 200) ?: 200).coerceIn(1, 500)
-        val httpTtsList = appDb.httpTTSDao.all
-        val updatedCharacters = mutableListOf<BookCharacter>()
-        appDb.bookCharacterDao.characters(bookKey)
-            .asSequence()
-            .filter { !autoCreatedOnly || it.autoCreated }
-            .filter { overwrite || !unassignedOnly || it.speechRouteJson.isBlank() }
-            .take(limit)
-            .forEach { character ->
-                val route = SpeechVoiceAssigner.assignRoute(character, httpTtsList)
-                if (route.isConfigured) {
-                    val updated = character.copy(
-                        speechRouteJson = route.toJson(),
-                        updatedAt = System.currentTimeMillis()
-                    )
-                    appDb.bookCharacterDao.updateCharacter(updated)
-                    updatedCharacters += updated
-                }
-            }
-        if (updatedCharacters.isNotEmpty()) {
-            ReadAloudConfigChangeNotifier.notifySpeech()
-        }
+        val plan = CharacterCastingBatch.execute(bookKey, limit, autoCreatedOnly).plan
         JSONObject().apply {
             put("ok", true)
-            put("updated", updatedCharacters.size)
+            put("previewOnly", true)
+            put("updated", 0)
+            put("eligible", plan.entries.size)
+            put("preserved", plan.preserved)
+            put("unmatched", plan.unmatched)
+            put("remaining", plan.remaining)
+            put("next", "在角色管理页选择「批量配音」，查看并确认预览。")
             put("characters", JSONArray().apply {
-                updatedCharacters.forEach { put(characterJson(it)) }
+                plan.entries.forEach { entry ->
+                    put(JSONObject().apply {
+                        put("id", entry.character.id)
+                        put("name", entry.character.name)
+                        put("speakerName", entry.route.speakerName)
+                    })
+                }
             })
         }.toString()
     }

@@ -2504,7 +2504,9 @@ object AiReadAloudRoleService {
             return resolveSegmentCharacters(segments, characters) to emptyList()
         }
         val now = System.currentTimeMillis()
-        val httpTtsList = appDb.httpTTSDao.all
+        val assignRoute by lazy(LazyThreadSafetyMode.NONE) {
+            SpeechVoiceAssigner.forCatalog(appDb.httpTTSDao.all)
+        }
         val existing = appDb.bookCharacterDao.characters(characterBookKey).toMutableList()
         val byName = existing.associateBy { it.name }.toMutableMap()
         val createdIds = mutableListOf<Long>()
@@ -2522,7 +2524,7 @@ object AiReadAloudRoleService {
             .forEach { candidate ->
                 val old = byName[candidate.name]
                 if (old == null) {
-                    val draft = BookCharacter(
+                    val profile = BookCharacter(
                         bookUrl = characterBookKey,
                         name = candidate.name,
                         identity = candidate.identity,
@@ -2532,34 +2534,26 @@ object AiReadAloudRoleService {
                         biography = candidate.evidence.ifBlank { segmentEvidenceByName[candidate.name].orEmpty() },
                         roleLevel = candidate.roleLevel,
                         sortOrder = (appDb.bookCharacterDao.maxCharacterOrder(characterBookKey) ?: -1) + 1,
-                        speechRouteJson = SpeechVoiceAssigner
-                            .assignRoute(
-                                BookCharacter(
-                                    bookUrl = characterBookKey,
-                                    name = candidate.name,
-                                    identity = candidate.identity,
-                                    gender = candidate.gender,
-                                    attributes = BookCharacterProfileMeta.mergeAgeIntoAttributes(candidate.age, ""),
-                                    appearance = candidate.appearance
-                                ),
-                                httpTtsList
-                            )
-                            .toJson(),
                         autoCreated = true,
                         source = "ai_read_aloud",
                         lastDetectedAt = now,
                         createdAt = now,
                         updatedAt = now
                     )
+                    val draft = profile.copy(speechRouteJson = assignRoute(profile).toJson())
                     val id = appDb.bookCharacterDao.insertCharacter(draft)
                     val saved = draft.copy(id = id)
                     byName[saved.name] = saved
                     existing += saved
                     createdIds += id
                     characterChanged = true
-                } else if (old.speechRouteJson.isBlank()) {
-                    val characterForRoute = old.copy(
-                        gender = old.gender.ifBlank { candidate.gender },
+                } else {
+                    // Recognition and casting are independent. Save new profile facts even if
+                    // no eligible group voice exists, and never replace an existing route here.
+                    val profile = old.copy(
+                        gender = if (BookCharacter.normalizeGender(old.gender).isBlank()) {
+                            BookCharacter.normalizeGender(candidate.gender).ifBlank { old.gender }
+                        } else old.gender,
                         identity = old.identity.ifBlank { candidate.identity },
                         appearance = old.appearance.ifBlank { candidate.appearance },
                         attributes = if (BookCharacterProfileMeta.ageOf(old).isBlank()) {
@@ -2568,36 +2562,12 @@ object AiReadAloudRoleService {
                             old.attributes
                         }
                     )
-                    val route = SpeechVoiceAssigner.assignRoute(characterForRoute, httpTtsList)
-                    if (route.isConfigured) {
-                        val updated = characterForRoute.copy(
-                            gender = old.gender.ifBlank { candidate.gender },
-                            identity = old.identity.ifBlank { candidate.identity },
-                            appearance = old.appearance.ifBlank { candidate.appearance },
-                            speechRouteJson = route.toJson(),
-                            lastDetectedAt = now,
-                            updatedAt = now
-                        )
-                        appDb.bookCharacterDao.updateCharacter(updated)
-                        byName[updated.name] = updated
-                        characterChanged = true
-                    }
-                } else {
-                    val updated = old.copy(
-                        gender = old.gender.ifBlank { candidate.gender },
-                        identity = old.identity.ifBlank { candidate.identity },
-                        appearance = old.appearance.ifBlank { candidate.appearance },
-                        attributes = if (BookCharacterProfileMeta.ageOf(old).isBlank()) {
-                            BookCharacterProfileMeta.mergeAgeIntoAttributes(candidate.age, old.attributes)
-                        } else {
-                            old.attributes
-                        },
-                        lastDetectedAt = now,
-                        updatedAt = now
-                    )
-                    if (updated != old) {
-                        appDb.bookCharacterDao.updateCharacter(updated)
-                        byName[updated.name] = updated
+                    val routeJson = old.speechRouteJson.ifBlank { assignRoute(profile).toJson() }
+                    val updated = profile.copy(speechRouteJson = routeJson)
+                    if (updated != old || old.speechRouteJson.isNotBlank()) {
+                        val dated = updated.copy(lastDetectedAt = now, updatedAt = now)
+                        appDb.bookCharacterDao.updateCharacter(dated)
+                        byName[dated.name] = dated
                         characterChanged = true
                     }
                 }
@@ -2608,7 +2578,7 @@ object AiReadAloudRoleService {
             .filter { it.speechRouteJson.isBlank() }
             .distinctBy { it.id }
             .forEach { old ->
-                val route = SpeechVoiceAssigner.assignRoute(old, httpTtsList)
+                val route = assignRoute(old)
                 if (route.isConfigured) {
                     val updated = old.copy(
                         speechRouteJson = route.toJson(),

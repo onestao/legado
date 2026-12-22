@@ -29,11 +29,25 @@ object SpeechVoiceGroupRepository {
         if (groups.isEmpty()) return emptyList()
         val blockedKeys = invalidRouteKeys()
         val itemsByGroup = appDb.readAloudSpeakerGroupDao.items().groupBy { it.groupId }
+        val engines = httpTtsList.associateBy { it.id }
+        val speakersById = httpTtsList.associate { engine ->
+            engine.id to SpeechVoiceCatalogParser.flattenSpeakers(engine.speakersJson).groupBy { it.toneID }
+        }
         return groups.mapNotNull { group ->
             val validItems = itemsByGroup[group.id]
                 .orEmpty()
-                .filter { isValidItem(it, httpTtsList) }
-                .filterNot { itemKey(it) in blockedKeys }
+                .mapNotNull itemLoop@ { item ->
+                    if (itemKey(item) in blockedKeys) return@itemLoop null
+                    if (item.engineType != SpeechRoute.ENGINE_HTTP) {
+                        return@itemLoop item.takeIf { isValidItem(it, httpTtsList) }
+                    }
+                    val id = item.engineValue.toLongOrNull() ?: return@itemLoop null
+                    val engine = engines[id] ?: return@itemLoop null
+                    if (item.toneID.isBlank()) return@itemLoop item.copy(engineName = engine.name)
+                    val speaker = speakersById[id]?.get(item.toneID)?.singleOrNull()
+                        ?: return@itemLoop null
+                    item.copy(engineName = engine.name, speakerName = speaker.speakerName)
+                }
             if (validItems.isEmpty()) {
                 null
             } else {
@@ -134,11 +148,7 @@ object SpeechVoiceGroupRepository {
                     .flatMap { it.items }
                 when {
                     item.toneID.isBlank() -> true
-                    speakers.isEmpty() -> false
-                    else -> speakers.any { speaker ->
-                        speaker.toneID == item.toneID &&
-                            (item.speakerName.isBlank() || speaker.speakerName == item.speakerName)
-                    }
+                    else -> speakers.count { it.toneID == item.toneID } == 1
                 }
             }
             else -> false
@@ -184,12 +194,16 @@ object SpeechVoiceGroupRepository {
     }
 
     fun routeKey(route: SpeechRoute): String {
-        return "${route.engineType}|${route.engineValue}|${route.toneID}|${route.speakerName}"
+        return routeIdentity(route.engineType, route.engineValue, route.toneID, route.speakerName)
     }
 
     fun itemKey(item: ReadAloudSpeakerGroupItem): String {
-        return "${item.engineType}|${item.engineValue}|${item.toneID}|${item.speakerName}"
+        return routeIdentity(item.engineType, item.engineValue, item.toneID, item.speakerName)
     }
+
+    private fun routeIdentity(engineType: String, engineValue: String, tone: String, name: String): String =
+        if (engineType == SpeechRoute.ENGINE_HTTP && tone.isNotBlank()) "$engineType|$engineValue|$tone|"
+        else "$engineType|$engineValue|$tone|$name"
 
     private fun invalidRouteKeys(): Set<String> {
         val invalidGroupIds = appDb.readAloudSpeakerGroupDao.groups()

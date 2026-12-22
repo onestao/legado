@@ -256,128 +256,39 @@ object SpeechVoiceCatalogParser {
 
 object SpeechVoiceAssigner {
 
-    private data class RouteCandidate(
-        val route: SpeechRoute,
-        val searchableText: String
-    )
-
     fun assignRoute(
         character: BookCharacter,
         httpTtsList: List<HttpTTS>
+    ): SpeechRoute = forCatalog(httpTtsList)(character)
+
+    /** Captures the eligible catalog once for a preview or database transaction. */
+    fun forCatalog(httpTtsList: List<HttpTTS>): (BookCharacter) -> SpeechRoute {
+        val groups = SpeechVoiceGroupRepository.managedGroups(httpTtsList)
+        return { character -> selectRoute(character, groups) }
+    }
+
+    internal fun selectRoute(
+        character: BookCharacter,
+        groups: List<ManagedSpeechVoiceGroup>
     ): SpeechRoute {
         val gender = BookCharacter.normalizeGender(character.gender)
-        val ageKeywords = ageKeywords(character)
-        val candidates = routesForCharacter(character, httpTtsList, gender, ageKeywords)
-            .ifEmpty {
-                SpeechVoiceGroupRepository.assignableRoutes(httpTtsList)
-                    .ifEmpty { SpeechVoiceCatalogRepository.assignableRoutes(httpTtsList) }
-            }
+        val age = ageKeywords(character)
+        val eligible = groups
+            .filter { it.group.enabled && !SpeechVoiceGroupRepository.isInvalidGroup(it.group) }
+            .filter { SpeakerCastingGender.accepts(it.group.castingGender, it.group.name, gender) }
+        val matchingAge = eligible.filter { group -> age.any { group.group.name.contains(it, ignoreCase = true) } }
+        val candidates = matchingAge.flatMap { it.routes }.ifEmpty { eligible.flatMap { it.routes } }
+            .filter { it.isConfigured }
+            .distinctBy(::stableRouteKey)
+            .sortedBy(::stableRouteKey)
         if (candidates.isEmpty()) return SpeechRoute()
-        return stablePick(character, candidates).copy(source = SpeechRoute.SOURCE_AUTO)
-    }
-
-    private fun routesForCharacter(
-        character: BookCharacter,
-        httpTtsList: List<HttpTTS>,
-        gender: String,
-        ageKeywords: List<String>
-    ): List<SpeechRoute> {
-        val managedCandidates = SpeechVoiceGroupRepository.managedGroups(httpTtsList)
-            .flatMap { group ->
-                group.items.mapNotNull { item ->
-                    RouteCandidate(
-                        route = item.toSpeechRoute(),
-                        searchableText = listOf(
-                            group.group.name,
-                            item.speakerName,
-                            item.engineName,
-                            item.sourceGroupName
-                        ).joinToString(" ")
-                    )
-                }
-            }
-        rankedRoutes(managedCandidates, gender, ageKeywords)?.let { return it }
-
-        val catalogCandidates = SpeechVoiceCatalogRepository.httpGroups(httpTtsList)
-            .flatMap { group ->
-                group.options.map { option ->
-                    val route = option.toRoute(group.emotions.firstOrNull(), SpeechRoute.SOURCE_AUTO)
-                    RouteCandidate(
-                        route = route,
-                        searchableText = listOf(
-                            group.title,
-                            option.speakerName,
-                            option.engineName,
-                            option.groupName,
-                            option.groupId
-                        ).joinToString(" ")
-                    )
-                }
-            }
-            .filterNot { SpeechVoiceGroupRepository.isBlockedRoute(it.route) }
-        rankedRoutes(catalogCandidates, gender, ageKeywords)?.let { return it }
-
-        val inferredGender = BookCharacter.inferGender(
-            listOf(character.name, character.identity, character.biography).joinToString(" ")
-        )
-        return if (inferredGender.isNotBlank() && inferredGender != gender) {
-            routesForCharacter(character.copy(gender = inferredGender), httpTtsList, inferredGender, ageKeywords)
-        } else {
-            emptyList()
-        }
-    }
-
-    private fun rankedRoutes(
-        candidates: List<RouteCandidate>,
-        gender: String,
-        ageKeywords: List<String>
-    ): List<SpeechRoute>? {
-        if (candidates.isEmpty()) return null
-        val genderMatched = if (gender.isBlank()) {
-            emptyList()
-        } else {
-            candidates.filter { matchesGender(gender, it.searchableText) }
-        }
-        val ageMatched = if (ageKeywords.isEmpty()) {
-            emptyList()
-        } else {
-            candidates.filter { matchesAge(ageKeywords, it.searchableText) }
-        }
-        val genderAgeMatched = if (genderMatched.isNotEmpty() && ageKeywords.isNotEmpty()) {
-            genderMatched.filter { matchesAge(ageKeywords, it.searchableText) }
-        } else {
-            emptyList()
-        }
-        val picked = when {
-            genderAgeMatched.isNotEmpty() -> genderAgeMatched
-            genderMatched.isNotEmpty() -> genderMatched
-            ageMatched.isNotEmpty() -> ageMatched
-            else -> return null
-        }
-        return picked.map { it.route }.distinctBy { it.routeKey() }
-    }
-
-    private fun stablePick(character: BookCharacter, candidates: List<SpeechRoute>): SpeechRoute {
         val stableKey = "${character.bookUrl}|${character.id}|${character.name}"
         val index = Math.floorMod(stableKey.hashCode(), candidates.size)
-        return candidates[index]
+        return candidates[index].copy(source = SpeechRoute.SOURCE_AUTO)
     }
 
-    private fun matchesGender(gender: String, vararg texts: String): Boolean {
-        val text = texts.joinToString(" ").lowercase()
-        return when (gender) {
-            BookCharacter.GENDER_MALE -> maleVoiceKeywords.any { text.contains(it) } &&
-                femaleVoiceKeywords.none { text.contains(it) }
-            BookCharacter.GENDER_FEMALE -> femaleVoiceKeywords.any { text.contains(it) }
-            else -> false
-        }
-    }
-
-    private fun matchesAge(ageKeywords: List<String>, vararg texts: String): Boolean {
-        if (ageKeywords.isEmpty()) return false
-        val text = texts.joinToString(" ").lowercase()
-        return ageKeywords.any { text.contains(it) }
-    }
+    private fun stableRouteKey(route: SpeechRoute): String =
+        "${route.engineType}|${route.engineValue}|${route.toneID}"
 
     private fun ageKeywords(character: BookCharacter): List<String> {
         val text = listOf(
@@ -400,11 +311,4 @@ object SpeechVoiceAssigner {
             else -> emptyList()
         }
     }
-
-    private fun SpeechRoute.routeKey(): String {
-        return "$engineType|$engineValue|$toneID|$speakerName"
-    }
-
-    private val maleVoiceKeywords = listOf("男", "男声", "男性", "male", "man", "boy", "少年", "青年", "大叔", "叔")
-    private val femaleVoiceKeywords = listOf("女", "女声", "女性", "female", "woman", "girl", "少女", "姐姐", "妹妹", "萝莉")
 }

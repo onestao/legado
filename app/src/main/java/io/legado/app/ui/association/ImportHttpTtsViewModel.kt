@@ -12,19 +12,23 @@ import io.legado.app.data.entities.HttpTTS
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.http.newCallResponseBody
 import io.legado.app.help.http.importHttpClient as okHttpClient
+import io.legado.app.ui.book.read.config.notifyHttpTtsSaved
+import io.legado.app.ui.book.read.config.requireSafeHttpTtsUpdate
 import io.legado.app.utils.isAbsUrl
 import io.legado.app.utils.isJsonArray
 import io.legado.app.utils.isJsonObject
 import io.legado.app.utils.isUri
 import io.legado.app.utils.readText
 import splitties.init.appCtx
+import java.util.concurrent.Callable
 
 class ImportHttpTtsViewModel(app: Application) : BaseViewModel(app) {
 
     val errorLiveData = MutableLiveData<String>()
     val successLiveData = MutableLiveData<Int>()
 
-    val allSources = arrayListOf<HttpTTS>()
+    val allSources = androidx.compose.runtime.mutableStateListOf<HttpTTS>()
+    private val entries = arrayListOf<HttpTTS.ImportEntry>()
     val checkSources = arrayListOf<HttpTTS?>()
     val selectStatus = androidx.compose.runtime.mutableStateListOf<Boolean>()
 
@@ -49,42 +53,74 @@ class ImportHttpTtsViewModel(app: Application) : BaseViewModel(app) {
             return count
         }
 
-    fun importSelect(finally: () -> Unit) {
+    fun sourceJson(index: Int): String = entries[index].originalJson
+
+    fun editPreview(index: Int, code: String): Result<Unit> = runCatching {
+        val replacement = HttpTTS.parseImport(code).getOrThrow()
+        val before = entries[index]
+        require(replacement.explicitId == before.explicitId) { "请重新导入以更改音源 ID" }
+        val updated = replacement.copy(source = replacement.source.copy(id = before.source.id))
+        entries[index] = updated
+        allSources[index] = updated.source
+    }
+
+    fun importSelect(onSuccess: () -> Unit, onError: (Throwable) -> Unit, onFinally: () -> Unit) {
+        val selected = selectStatus.indices.filter { selectStatus[it] }
+            .map { entries[it] to checkSources[it] }
         execute {
-            val selectSource = arrayListOf<HttpTTS>()
-            selectStatus.forEachIndexed { index, b ->
-                if (b) {
-                    selectSource.add(allSources[index])
+            val saved = appDb.runInTransaction(Callable {
+                val dao = appDb.httpTTSDao
+                val explicitIds = selected.mapNotNull { it.first.explicitId }
+                val reservedIds = explicitIds.toMutableSet()
+                require(explicitIds.size == reservedIds.size) { "选中的音源有重复 ID，请只保留一条" }
+                val updates = selected.map { (entry, expected) ->
+                    val id = entry.explicitId ?: HttpTTS.nextId { it in reservedIds || dao.get(it) != null }
+                    reservedIds.add(id)
+                    val previous = dao.get(id)
+                    require(previous == expected) { "音源已在别处修改，请重新打开导入预览" }
+                    val update = entry.mergeWith(previous).copy(id = id)
+                    requireSafeHttpTtsUpdate(previous, update)
+                    update
                 }
-            }
-            appDb.httpTTSDao.insert(*selectSource.toTypedArray())
-        }.onFinally {
-            finally.invoke()
-        }
+                dao.insert(*updates.toTypedArray())
+                updates
+            })
+            notifyHttpTtsSaved(saved)
+        }.onSuccess { onSuccess() }
+            .onError { onError(it) }
+            .onFinally { onFinally() }
     }
 
     fun importSource(text: String) {
         execute {
-            importSourceAwait(text.trim())
+            val parsed = importSourceAwait(text.trim())
+            val existing = parsed.map { entry ->
+                entry.explicitId?.let { id -> appDb.httpTTSDao.get(id) }
+            }
+            parsed to existing
         }.onError {
             errorLiveData.postValue("ImportError:${it.localizedMessage}")
             AppLog.put("ImportError:${it.localizedMessage}", it)
-        }.onSuccess {
-            comparisonSource()
+        }.onSuccess { (parsed, existing) ->
+            entries.clear()
+            entries.addAll(parsed)
+            checkSources.clear()
+            checkSources.addAll(existing)
+            allSources.clear()
+            allSources.addAll(entries.map { it.source })
+            selectStatus.clear()
+            selectStatus.addAll(existing.map { it == null })
+            successLiveData.postValue(allSources.size)
         }
     }
 
-    private suspend fun importSourceAwait(text: String) {
+    private suspend fun importSourceAwait(text: String): List<HttpTTS.ImportEntry> =
         when {
             text.isJsonObject() -> {
-                HttpTTS.fromJson(text).getOrThrow().let {
-                    allSources.add(it)
-                }
+                listOf(HttpTTS.parseImport(text).getOrThrow())
             }
 
-            text.isJsonArray() -> HttpTTS.fromJsonArray(text).getOrThrow().let { items ->
-                allSources.addAll(items)
-            }
+            text.isJsonArray() -> HttpTTS.parseImportArray(text).getOrThrow()
 
             text.isAbsUrl() -> {
                 importSourceUrl(text)
@@ -96,9 +132,8 @@ class ImportHttpTtsViewModel(app: Application) : BaseViewModel(app) {
 
             else -> throw NoStackTraceException(context.getString(R.string.wrong_format))
         }
-    }
 
-    private suspend fun importSourceUrl(url: String) {
+    private suspend fun importSourceUrl(url: String): List<HttpTTS.ImportEntry> =
         okHttpClient.newCallResponseBody {
             if (url.endsWith("#requestWithoutUA")) {
                 url(url.substringBeforeLast("#requestWithoutUA"))
@@ -109,17 +144,5 @@ class ImportHttpTtsViewModel(app: Application) : BaseViewModel(app) {
         }.readLimitedImportText().let {
             importSourceAwait(it)
         }
-    }
-
-    private fun comparisonSource() {
-        execute {
-            allSources.forEach {
-                val source = appDb.httpTTSDao.get(it.id)
-                checkSources.add(source)
-                selectStatus.add(source == null || source.lastUpdateTime < it.lastUpdateTime)
-            }
-            successLiveData.postValue(allSources.size)
-        }
-    }
 
 }

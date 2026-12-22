@@ -15,12 +15,14 @@ import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookCharacter
 import io.legado.app.help.character.BookCharacterIdentityMigrator
 import io.legado.app.help.readaloud.ReadAloudConfigChangeNotifier
+import io.legado.app.help.readaloud.speech.CharacterCastingBatch
 import io.legado.app.lib.dialogs.alert
 import io.legado.app.model.ReadBook
 import io.legado.app.ui.book.character.compose.CharacterManageScreen
 import io.legado.app.utils.startActivity
 import io.legado.app.utils.toastOnUi
 import kotlinx.coroutines.Dispatchers.IO
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -55,7 +57,8 @@ class BookCharacterManageActivity : BaseActivity<ViewBinding>(
                 onOpenCard = { openCard(it.id) },
                 onEdit = { openEdit(it.id) },
                 onDelete = ::delete,
-                onOpenRelations = ::openRelations
+                onOpenRelations = ::openRelations,
+                onBatchCasting = ::previewBatchCasting
             )
         }
         load()
@@ -113,6 +116,68 @@ class BookCharacterManageActivity : BaseActivity<ViewBinding>(
         startActivity<BookCharacterRelationActivity> {
             putExtra(EXTRA_BOOK_URL, bookUrl)
             putExtra(EXTRA_CHARACTER_BOOK_KEY, characterBookKey)
+        }
+    }
+
+    private var castingBusy = false
+
+    private fun previewBatchCasting() {
+        val key = characterBookKey
+        if (castingBusy || key.isBlank()) return
+        castingBusy = true
+        lifecycleScope.launch {
+            try {
+                val plan = withContext(IO) { CharacterCastingBatch.execute(key).plan }
+                if (isFinishing || isDestroyed || key != characterBookKey) return@launch
+                val summary = buildString {
+                    append("可分配 ${plan.entries.size} 人，保留已有配音 ${plan.preserved} 人，")
+                    append("没有合适音色 ${plan.unmatched} 人。")
+                    if (plan.remaining > 0) append("\n另有 ${plan.remaining} 人留在下一批。")
+                    plan.entries.take(12).forEach { entry ->
+                        val label = entry.route.speakerName.ifBlank { entry.route.toneID }
+                        append("\n${entry.character.displayName()} → $label")
+                    }
+                    if (plan.entries.size > 12) append("\n…（仅展示前 12 条）")
+                }
+                if (plan.entries.isEmpty()) {
+                    toastOnUi(summary)
+                } else {
+                    alert("预览批量配音") {
+                        setMessage(summary)
+                        yesButton { applyBatchCasting(key, plan.token) }
+                        noButton()
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                toastOnUi("无法生成配音预览，没有修改角色")
+            } finally {
+                castingBusy = false
+            }
+        }
+    }
+
+    private fun applyBatchCasting(key: String, token: String) {
+        if (castingBusy || key != characterBookKey) return
+        castingBusy = true
+        lifecycleScope.launch {
+            try {
+                val result = withContext(IO) { CharacterCastingBatch.execute(key, previewToken = token) }
+                if (!result.applied) {
+                    toastOnUi("配音候选已变化，请重新预览；没有修改角色")
+                    return@launch
+                }
+                toastOnUi("已给 ${result.plan.entries.size} 个未配音角色分配音色")
+                setResult(Activity.RESULT_OK)
+                load()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                toastOnUi("批量配音失败，请刷新角色列表确认结果")
+            } finally {
+                castingBusy = false
+            }
         }
     }
 

@@ -287,7 +287,8 @@ fun CharacterManageScreen(
     onOpenCard: (BookCharacter) -> Unit,
     onEdit: (BookCharacter) -> Unit,
     onDelete: (BookCharacter) -> Unit,
-    onOpenRelations: () -> Unit
+    onOpenRelations: () -> Unit,
+    onBatchCasting: () -> Unit = {}
 ) {
     val style = rememberCharacterStyle()
     val roleSections = remember(characters) { characterRoleSections(characters) }
@@ -305,6 +306,7 @@ fun CharacterManageScreen(
         onBack = onBack,
         actions = {
             TextButton(onClick = onOpenRelations) { Text("关系网", color = style.colors.accent) }
+            TextButton(onClick = onBatchCasting) { Text("批量配音", color = style.colors.accent) }
         }
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
