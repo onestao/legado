@@ -3439,6 +3439,7 @@ private fun roleSegmentVoiceLabel(segment: AiReadAloudRolePreviewSegment): Strin
             when (segment.engineType) {
                 SpeechRoute.ENGINE_SYSTEM -> "系统语音"
                 SpeechRoute.ENGINE_HTTP -> "HTTP TTS"
+                SpeechRoute.ENGINE_PLUGIN -> "插件语音"
                 else -> ""
             }
         }

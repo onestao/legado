@@ -155,6 +155,71 @@ object SpeechRouteSanitizer {
         )
     }
 
+    fun cleanDeletedPluginEngine(engineCode: String): CleanupResult {
+        var characterCount = 0
+        var bookCount = 0
+
+        appDb.bookCharacterDao.allCharacters()
+            .filter { routeReferencesPlugin(it.speechRouteJson, engineCode) }
+            .forEach { character ->
+                SpeechVoiceGroupRepository.markInvalidRoute(
+                    SpeechRoute.fromJson(character.speechRouteJson),
+                    reason = "插件语音包已删除"
+                )
+                appDb.bookCharacterDao.updateCharacter(
+                    character.copy(
+                        speechRouteJson = "",
+                        updatedAt = System.currentTimeMillis()
+                    )
+                )
+                characterCount++
+            }
+
+        appDb.bookDao.all
+            .filter { routeReferencesPlugin(it.getTtsEngine(), engineCode) }
+            .forEach { book ->
+                SpeechVoiceGroupRepository.markInvalidRoute(
+                    SpeechRoute.fromTtsEngineValue(book.getTtsEngine()),
+                    reason = "插件语音包已删除"
+                )
+                book.setTtsEngine(null)
+                appDb.bookDao.update(book)
+                bookCount++
+            }
+
+        val globalCleared = routeReferencesPlugin(AppConfig.ttsEngine, engineCode)
+        if (globalCleared) {
+            SpeechVoiceGroupRepository.markInvalidRoute(
+                SpeechRoute.fromTtsEngineValue(AppConfig.ttsEngine),
+                reason = "插件语音包已删除"
+            )
+            AppConfig.ttsEngine = null
+        }
+        ReadBook.book?.takeIf { routeReferencesPlugin(it.getTtsEngine(), engineCode) }?.setTtsEngine(null)
+        val groupsById = appDb.readAloudSpeakerGroupDao.groups().associateBy { it.id }
+        val speakerItems = appDb.readAloudSpeakerGroupDao.items()
+            .filter {
+                it.engineType == SpeechRoute.ENGINE_PLUGIN &&
+                    it.engineValue == engineCode &&
+                    groupsById[it.groupId]?.let(SpeechVoiceGroupRepository::isInvalidGroup) != true
+            }
+        SpeechVoiceGroupRepository.markInvalidItems(speakerItems, reason = "插件语音包已删除")
+
+        return CleanupResult(
+            characterCount = characterCount,
+            bookCount = bookCount,
+            speakerGroupItemCount = speakerItems.size,
+            globalCleared = globalCleared
+        )
+    }
+
+    private fun routeReferencesPlugin(value: String?, engineCode: String): Boolean {
+        val raw = value?.trim().orEmpty()
+        if (raw.isBlank()) return false
+        val route = SpeechRoute.fromTtsEngineValue(raw)
+        return route.engineType == SpeechRoute.ENGINE_PLUGIN && route.engineValue == engineCode
+    }
+
     private fun routeReferencesHttpTts(value: String?, httpTtsId: String): Boolean {
         val raw = value?.trim().orEmpty()
         if (raw.isBlank()) return false
@@ -164,6 +229,13 @@ object SpeechRouteSanitizer {
 
     private fun isValid(route: SpeechRoute, httpTtsList: List<HttpTTS>): Boolean {
         if (!route.isConfigured) return true
+        if (route.engineType == SpeechRoute.ENGINE_PLUGIN) {
+            // Preserve saved plugin routes while companion plugin is disabled or temporarily absent.
+            val pluginGroups = SpeechVoiceCatalogRepository.pluginGroups()
+            val group = pluginGroups.firstOrNull { it.engineValue == route.engineValue } ?: return true
+            if (route.toneID.isBlank()) return true
+            return group.options.isEmpty() || group.options.any { it.toneID == route.toneID }
+        }
         if (route.engineType != SpeechRoute.ENGINE_HTTP) return true
         val id = route.engineValue.toLongOrNull() ?: return false
         val httpTTS = httpTtsList.firstOrNull { it.id == id } ?: return false

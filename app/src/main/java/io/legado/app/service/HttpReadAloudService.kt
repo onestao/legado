@@ -50,6 +50,7 @@ import io.legado.app.help.readaloud.ReadAloudSpeakerLoudnessManager
 import io.legado.app.help.readaloud.ReadAloudSpeechPlan
 import io.legado.app.help.readaloud.ReadAloudSpeechPlanItem
 import io.legado.app.help.readaloud.ReadAloudSpeechPlanner
+import io.legado.app.help.readaloud.plugin.TtsPluginManager
 import io.legado.app.help.readaloud.speech.SpeechRoute
 import io.legado.app.help.readaloud.speech.SpeechVoiceCatalogRepository
 import io.legado.app.help.readaloud.speech.SpeechVoiceGroupRepository
@@ -179,6 +180,7 @@ class HttpReadAloudService : BaseReadAloudService(),
 
     override fun onDestroy() {
         super.onDestroy()
+        TtsPluginManager.cancelAll()
         downloadTask?.cancel()
         exoPlayer.release()
         cache.release()
@@ -205,6 +207,7 @@ class HttpReadAloudService : BaseReadAloudService(),
     }
 
     override fun playStop() {
+        TtsPluginManager.cancelAll()
         downloadTask?.cancel()
         exoPlayer.stop()
         exoPlayer.clearMediaItems()
@@ -564,7 +567,14 @@ class HttpReadAloudService : BaseReadAloudService(),
         httpTts: HttpTTS?
     ): SynthesisResult {
         return runCatching {
-            if (route?.engineType == SpeechRoute.ENGINE_SYSTEM || httpTts == null) {
+            if (route?.engineType == SpeechRoute.ENGINE_PLUGIN) {
+                val file = createSpeakFile(fileName)
+                val ok = TtsPluginManager.synthesizeToFileSuspend(file, route, speakText, speechRate)
+                if (!ok) {
+                    file.takeIf { it.exists() && it.length() <= 0L }?.delete()
+                }
+                ok
+            } else if (route?.engineType == SpeechRoute.ENGINE_SYSTEM || httpTts == null) {
                 synthesizeSystemSpeakFile(fileName, speakText, route ?: defaultSystemRoute())
             } else {
                 val inputStream = getSpeakStream(httpTts, speakText, route)
@@ -589,15 +599,19 @@ class HttpReadAloudService : BaseReadAloudService(),
     }
 
     private fun SpeakAudioRequest.synthesisThreadCount(): Int {
+        if (route?.engineType == SpeechRoute.ENGINE_PLUGIN) {
+            return TtsPluginManager.maxConcurrency(route.engineValue)
+        }
         if (route?.engineType == SpeechRoute.ENGINE_SYSTEM || httpTts == null) return 1
         return httpTts.synthesisThreadCount.coerceIn(1, 8)
     }
 
     private fun SpeakAudioRequest.engineLimitKey(): String {
-        return if (route?.engineType == SpeechRoute.ENGINE_SYSTEM || httpTts == null) {
-            "system:${route?.engineValue.orEmpty()}"
-        } else {
-            "http:${httpTts.id}"
+        return when {
+            route?.engineType == SpeechRoute.ENGINE_PLUGIN -> "plugin:${route.engineValue}"
+            route?.engineType == SpeechRoute.ENGINE_SYSTEM || httpTts == null ->
+                "system:${route?.engineValue.orEmpty()}"
+            else -> "http:${httpTts.id}"
         }
     }
 
@@ -634,6 +648,19 @@ class HttpReadAloudService : BaseReadAloudService(),
             InputStreamDataSource {
                 if (speakText.isEmpty()) {
                     resources.openRawResource(R.raw.silent_sound)
+                } else if (route?.engineType == SpeechRoute.ENGINE_PLUGIN) {
+                    kotlin.runCatching {
+                        runBlocking(lifecycleScope.coroutineContext[Job]!!) {
+                            getPluginStreamWithFallback(route, speakText, fileName)
+                        }
+                    }.onFailure {
+                        when (it) {
+                            is InterruptedException,
+                            is CancellationException -> Unit
+
+                            else -> pauseReadAloud()
+                        }
+                    }.getOrThrow()
                 } else if ((route?.engineType == SpeechRoute.ENGINE_SYSTEM || httpTts == null) && !fileName.isNullOrBlank()) {
                     val file = getSpeakFileAsMd5(fileName)
                     if (!hasSpeakFile(fileName)) {
@@ -687,7 +714,9 @@ class HttpReadAloudService : BaseReadAloudService(),
         fallbackRoutesFor(route).forEach { fallbackRoute ->
             currentCoroutineContext().ensureActive()
             val result = runCatching {
-                if (fallbackRoute.engineType == SpeechRoute.ENGINE_SYSTEM) {
+                if (fallbackRoute.engineType == SpeechRoute.ENGINE_PLUGIN) {
+                    TtsPluginManager.synthesizeToStreamSuspend(fallbackRoute, speakText, speechRate)
+                } else if (fallbackRoute.engineType == SpeechRoute.ENGINE_SYSTEM) {
                     val targetFileName = fileName ?: return@runCatching null
                     if (synthesizeSystemSpeakFile(targetFileName, speakText, fallbackRoute)) {
                         getSpeakFileAsMd5(targetFileName).inputStream()
@@ -900,8 +929,53 @@ class HttpReadAloudService : BaseReadAloudService(),
         return route ?: speechItem.route?.takeIf { it.isConfigured && speechItem.characterId <= 0L }
     }
 
+    private suspend fun getPluginStreamWithFallback(
+        route: SpeechRoute,
+        speakText: String,
+        fileName: String?
+    ): InputStream? {
+        val primary = runCatching {
+            TtsPluginManager.synthesizeToStreamSuspend(route, speakText, speechRate)
+        }
+        primary.getOrNull()?.let { return it }
+        if (!AppConfig.aiReadAloudRoleEnabled) {
+            primary.exceptionOrNull()?.let { throw it }
+            return null
+        }
+        var lastError = primary.exceptionOrNull()
+        fallbackRoutesFor(route).forEach { fallbackRoute ->
+            currentCoroutineContext().ensureActive()
+            val result = runCatching {
+                when (fallbackRoute.engineType) {
+                    SpeechRoute.ENGINE_PLUGIN -> TtsPluginManager.synthesizeToStreamSuspend(fallbackRoute, speakText, speechRate)
+                    SpeechRoute.ENGINE_SYSTEM -> {
+                        val targetFileName = fileName ?: return@runCatching null
+                        if (synthesizeSystemSpeakFile(targetFileName, speakText, fallbackRoute)) {
+                            getSpeakFileAsMd5(targetFileName).inputStream()
+                        } else {
+                            null
+                        }
+                    }
+                    else -> {
+                        val fallbackHttpTts = httpTtsForRoute(ReadAloud.httpTTS, fallbackRoute)
+                            ?: return@runCatching null
+                        getSpeakStream(fallbackHttpTts, speakText, fallbackRoute)
+                    }
+                }
+            }
+            result.getOrNull()?.let { stream ->
+                SpeechVoiceGroupRepository.markInvalidRoute(route, reason = "插件合成失败")
+                AppLog.putDebug("多角色插件 TTS 路由失败，已临时改用：${fallbackRoute.speakerName.ifBlank { fallbackRoute.engineType }}")
+                return stream
+            }
+            lastError = result.exceptionOrNull() ?: lastError
+        }
+        lastError?.let { throw it }
+        return null
+    }
+
     private fun httpTtsForRoute(defaultHttpTts: HttpTTS?, route: SpeechRoute?): HttpTTS? {
-        if (route?.engineType == SpeechRoute.ENGINE_SYSTEM) return null
+        if (route?.engineType == SpeechRoute.ENGINE_SYSTEM || route?.engineType == SpeechRoute.ENGINE_PLUGIN) return null
         val id = route?.engineValue?.toLongOrNull() ?: return defaultHttpTts
         return appDb.httpTTSDao.get(id) ?: defaultHttpTts
     }
@@ -1013,7 +1087,11 @@ class HttpReadAloudService : BaseReadAloudService(),
         route: SpeechRoute? = null
     ): String {
         val routeKey = route?.takeIf { it.isConfigured }?.toJson().orEmpty()
-        val engineKey = ReadAloud.httpTTS?.url ?: ReadAloud.ttsEngine.orEmpty()
+        val engineKey = if (route?.engineType == SpeechRoute.ENGINE_PLUGIN) {
+            "plugin:${route.engineValue}"
+        } else {
+            ReadAloud.httpTTS?.url ?: ReadAloud.ttsEngine.orEmpty()
+        }
         return MD5Utils.md5Encode16(textChapter.readAloudTitle()) + "_" +
                 MD5Utils.md5Encode16("$engineKey-|-$routeKey-|-$speechRate-|-$content")
     }

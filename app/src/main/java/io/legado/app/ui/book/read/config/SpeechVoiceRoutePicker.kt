@@ -133,7 +133,7 @@ fun speechRouteSummary(
     val group = groups.firstOrNull {
         it.engineType == route.engineType && it.engineValue == route.engineValue
     }
-    if (route.engineType == SpeechRoute.ENGINE_HTTP && group == null) return defaultText
+    if ((route.engineType == SpeechRoute.ENGINE_HTTP || route.engineType == SpeechRoute.ENGINE_PLUGIN) && group == null) return defaultText
     if (route.toneID.isNotBlank() && group?.options?.none { it.toneID == route.toneID } == true) {
         return defaultText
     }
@@ -141,6 +141,7 @@ fun speechRouteSummary(
     val parts = buildList {
         add(engineName ?: when (route.engineType) {
             SpeechRoute.ENGINE_HTTP -> "HTTP TTS"
+            SpeechRoute.ENGINE_PLUGIN -> "插件引擎"
             SpeechRoute.ENGINE_SYSTEM -> "系统 TTS"
             else -> "默认朗读"
         })
@@ -222,7 +223,8 @@ private fun SpeakerPickerList(
     var multi by remember(group.key) { mutableStateOf(false) }
     var selected by remember(group.key) { mutableStateOf(setOf<String>()) }
     var showGroups by remember(group.key) { mutableStateOf(false) }
-    val canManage = group.engineType == SpeechRoute.ENGINE_HTTP && group.options.any { it.explicitSpeaker }
+    val canManage = (group.engineType == SpeechRoute.ENGINE_HTTP || group.engineType == SpeechRoute.ENGINE_PLUGIN) &&
+        group.options.any { it.explicitSpeaker }
     val categories = remember(group) {
         group.options.map { it.groupName }.filter { it.isNotBlank() }.distinct()
     }

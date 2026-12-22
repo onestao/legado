@@ -1,0 +1,72 @@
+plugins {
+    alias libs.plugins.android.library
+    alias libs.plugins.kotlin.android
+    id 'maven-publish'
+}
+
+android {
+    compileSdk = compile_sdk_version
+    namespace = 'io.legado.tts.plugin.api'
+    kotlin {
+        jvmToolchain {
+            languageVersion.set(JavaLanguageVersion.of(17))
+        }
+    }
+    defaultConfig {
+        minSdk 21
+        targetSdk 36
+
+        consumerProguardFiles "consumer-rules.pro"
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    publishing {
+        singleVariant("release") {
+            withSourcesJar()
+        }
+    }
+    lint {
+        checkDependencies = true
+    }
+}
+
+dependencies {
+    implementation(libs.androidx.annotation)
+    testImplementation(libs.junit)
+}
+
+afterEvaluate {
+    publishing {
+        publications {
+            release(MavenPublication) {
+                from components.release
+                groupId = (project.findProperty("TTS_PLUGIN_API_GROUP") ?: "io.legado.tts").toString()
+                artifactId = "tts-plugin-api"
+                version = (project.findProperty("TTS_PLUGIN_API_VERSION") ?: "1.0.0").toString()
+
+                pom {
+                    name = "Legado TTS Plugin API"
+                    description = "Standard zero-dependency in-process TTS plugin SPI for Legado."
+                }
+            }
+        }
+        repositories {
+            maven {
+                name = "LocalDist"
+                url = layout.buildDirectory.dir("repo").get().asFile.toURI()
+            }
+            maven {
+                name = "GitHubPackages"
+                def repoSlug = System.getenv("GITHUB_REPOSITORY") ?: "gedoor/legado"
+                url = uri("https://maven.pkg.github.com/${repoSlug}")
+                credentials {
+                    username = System.getenv("GITHUB_ACTOR") ?: (project.findProperty("gpr.user") ?: "").toString()
+                    password = System.getenv("GITHUB_TOKEN") ?: (project.findProperty("gpr.key") ?: "").toString()
+                }
+            }
+        }
+    }
+}

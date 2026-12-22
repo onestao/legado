@@ -70,6 +70,7 @@ jobs:
             app/build
             modules/book/build
             modules/rhino/build
+            modules/tts-plugin-api/build
           key: legado-inc-${{ runner.os }}-${{ github.ref_name }}-${{ github.run_id }}
           restore-keys: |
             legado-inc-${{ runner.os }}-${{ github.ref_name }}-
@@ -80,7 +81,7 @@ jobs:
 
       - name: Compile check
         run: |
-          ./gradlew :app:compileAppDebugKotlin :app:compileAppDebugJavaWithJavac :app:compileAppDebugUnitTestKotlin \
+          ./gradlew :modules:tts-plugin-api:testDebugUnitTest :app:compileAppDebugKotlin :app:compileAppDebugJavaWithJavac :app:compileAppDebugUnitTestKotlin \
             -Dorg.gradle.jvmargs="-XX:+UseParallelGC -Xmx4g -Xms256m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
             --build-cache \
             --no-daemon \
@@ -108,7 +109,7 @@ jobs:
           if [ -n "$TEST_FILTER" ]; then
             FILTERS=(--tests "$TEST_FILTER")
           else
-            FILTERS=(--tests '*HttpTtsSafeImportTest' --tests '*SpeechVoiceCastingTest' --tests '*CharacterCastingBatchTest' --tests '*NextEdgeVoiceCatalogTest' --tests '*SpeakEngineBatchManagementTest')
+            FILTERS=(--tests '*HttpTtsSafeImportTest' --tests '*SpeechVoiceCastingTest' --tests '*CharacterCastingBatchTest' --tests '*NextEdgeVoiceCatalogTest' --tests '*SpeakEngineBatchManagementTest' --tests 'io.legado.app.help.readaloud.plugin.*')
           fi
           ./gradlew :app:testAppDebugUnitTest "${FILTERS[@]}" \
             -Dorg.gradle.jvmargs="-XX:+UseParallelGC -Xmx4g -Xms256m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
@@ -189,6 +190,7 @@ jobs:
             app/build
             modules/book/build
             modules/rhino/build
+            modules/tts-plugin-api/build
           key: legado-inc-${{ runner.os }}-${{ github.ref_name }}-${{ github.run_id }}
 
       - name: Upload APK artifact

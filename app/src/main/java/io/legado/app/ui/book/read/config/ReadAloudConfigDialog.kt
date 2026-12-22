@@ -255,6 +255,12 @@ class ReadAloudConfigDialog : BasePrefDialogFragment() {
                     SpeechRoute.ENGINE_HTTP -> route.engineValue.toLongOrNull()
                         ?.let { appDb.httpTTSDao.getName(it) }
                         ?: "HTTP TTS"
+                    SpeechRoute.ENGINE_PLUGIN -> runCatching {
+                        appDb.ttsPluginDao.getEngine(route.engineValue)?.name?.takeIf { it.isNotBlank() }
+                    }.getOrNull()
+                        ?: io.legado.app.help.readaloud.plugin.TtsPluginManager.findProvider(route.engineValue)
+                            ?.descriptor?.displayName?.takeIf { it.isNotBlank() }
+                        ?: route.engineValue.ifBlank { "插件引擎" }
                     SpeechRoute.ENGINE_SYSTEM -> route.speakerName.ifBlank { getString(R.string.system_tts) }
                     else -> getString(R.string.system_tts)
                 }

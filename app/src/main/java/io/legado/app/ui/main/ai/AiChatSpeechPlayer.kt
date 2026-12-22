@@ -9,6 +9,7 @@ import io.legado.app.constant.AppLog
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.HttpTTS
 import io.legado.app.exception.NoStackTraceException
+import io.legado.app.help.readaloud.plugin.TtsPluginManager
 import io.legado.app.help.readaloud.speech.SpeechRoute
 import io.legado.app.help.readaloud.speech.SpeechVoiceCatalogRepository
 import io.legado.app.help.readaloud.speech.SpeechVoiceGroupRepository
@@ -74,7 +75,7 @@ object AiChatSpeechPlayer : TextToSpeech.OnInitListener {
         val clean = sanitize(text)
         if (clean.isBlank()) return
         val route = SpeechRoute.fromJson(routeJson)
-        if (route.engineType == SpeechRoute.ENGINE_HTTP) {
+        if (route.engineType == SpeechRoute.ENGINE_HTTP || route.engineType == SpeechRoute.ENGINE_PLUGIN) {
             speakHttp(clean, route, playbackKey)
             return
         }
@@ -190,11 +191,27 @@ object AiChatSpeechPlayer : TextToSpeech.OnInitListener {
     }
 
     private suspend fun synthesizeHttp(text: String, route: SpeechRoute): HttpSynthesisResult {
-        val httpTts = httpTtsForRoute(route) ?: return HttpSynthesisResult(fallbackRoute = fallbackRoute(route))
         val file = File(speechCacheDir(), speechCacheName(text, route))
         if (file.exists() && file.length() > 0L) {
             return HttpSynthesisResult(file = file)
         }
+        if (route.engineType == SpeechRoute.ENGINE_PLUGIN) {
+            return runCatching {
+                val ok = TtsPluginManager.synthesizeToFileSuspend(file, route, text, AI_CHAT_SPEECH_SPEED)
+                if (ok && file.exists() && file.length() > 0L) {
+                    HttpSynthesisResult(file = file)
+                } else {
+                    file.delete()
+                    HttpSynthesisResult(fallbackRoute = fallbackRoute(route))
+                }
+            }.getOrElse { throwable ->
+                if (throwable is CancellationException) throw throwable
+                file.delete()
+                AppLog.put("AI 聊天插件 TTS 合成失败\n${throwable.localizedMessage}", throwable)
+                HttpSynthesisResult(fallbackRoute = fallbackRoute(route), error = throwable)
+            }
+        }
+        val httpTts = httpTtsForRoute(route) ?: return HttpSynthesisResult(fallbackRoute = fallbackRoute(route))
         return runCatching {
             val stream = getSpeakStream(httpTts, text, route)
             if (stream != null) {

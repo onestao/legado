@@ -29,6 +29,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -456,7 +457,8 @@ private fun SpeakerGroupManageScreen(
 ) {
     val colors = rememberSpeakerManageColors()
     val context = LocalContext.current
-    val engineGroups = remember(httpTtsList) {
+    val pluginCatalogVersion by io.legado.app.help.readaloud.plugin.TtsPluginManager.catalogVersion.collectAsState()
+    val engineGroups = remember(httpTtsList, pluginCatalogVersion) {
         SpeechVoiceCatalogRepository.allGroups(context, httpTtsList, includeSystem = true)
     }
     CompositionLocalProvider(

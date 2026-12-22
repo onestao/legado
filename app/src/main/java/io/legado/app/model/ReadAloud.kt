@@ -41,6 +41,9 @@ object ReadAloud {
         if (ttsEngine.isNullOrBlank() || route.engineType == SpeechRoute.ENGINE_SYSTEM) {
             return TTSReadAloudService::class.java
         }
+        if (route.engineType == SpeechRoute.ENGINE_PLUGIN) {
+            return HttpReadAloudService::class.java
+        }
         if (route.engineType == SpeechRoute.ENGINE_HTTP) {
             httpTTS = route.engineValue.toLongOrNull()?.let { appDb.httpTTSDao.get(it) }
             if (httpTTS != null) {

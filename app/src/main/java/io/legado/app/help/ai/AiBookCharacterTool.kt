@@ -402,6 +402,52 @@ object AiBookCharacterTool {
                 }
             }
         }
+        val pluginEngines = io.legado.app.help.readaloud.speech.SpeechVoiceCatalogRepository.pluginGroups()
+            .filter { it.warning.isBlank() }
+            .map { pluginGroup ->
+                JSONObject().apply {
+                    put("id", pluginGroup.key)
+                    put("name", pluginGroup.title)
+                    put("engineType", SpeechRoute.ENGINE_PLUGIN)
+                    put("engineValue", pluginGroup.engineValue)
+                    put("speakerGroups", JSONArray().apply {
+                        pluginGroup.options.groupBy { it.groupId.ifBlank { "default" } to it.groupName.ifBlank { "默认" } }
+                            .forEach { (keyPair, opts) ->
+                                put(JSONObject().apply {
+                                    put("groupId", keyPair.first)
+                                    put("groupName", keyPair.second)
+                                    put("items", JSONArray().apply {
+                                        opts.forEach { opt ->
+                                            val route = opt.toRoute(source = SpeechRoute.SOURCE_AUTO)
+                                            if (SpeechVoiceGroupRepository.isBlockedRoute(route)) return@forEach
+                                            put(JSONObject().apply {
+                                                put("speakerName", opt.speakerName)
+                                                put("toneID", opt.toneID)
+                                                put("tags", JSONArray())
+                                            })
+                                        }
+                                    })
+                                })
+                            }
+                    })
+                    put("emotionGroups", JSONArray().apply {
+                        if (pluginGroup.emotions.isNotEmpty()) {
+                            put(JSONObject().apply {
+                                put("groupId", "default")
+                                put("groupName", "默认")
+                                put("items", JSONArray().apply {
+                                    pluginGroup.emotions.forEach { emotion ->
+                                        put(JSONObject().apply {
+                                            put("emotionName", emotion.emotionName)
+                                            put("emotionTag", emotion.emotionTag)
+                                        })
+                                    }
+                                })
+                            })
+                        }
+                    })
+                }
+            }
         JSONObject().apply {
             put("ok", true)
             put("engines", JSONArray().apply {
@@ -422,6 +468,7 @@ object AiBookCharacterTool {
                     put("emotionGroups", JSONArray())
                 })
                 engines.forEach { put(it) }
+                pluginEngines.forEach { put(it) }
             })
             put("managedGroups", speechVoiceGroupsJson(includeDisabled = true, includeInvalid = false))
         }.toString()
@@ -1011,7 +1058,13 @@ object AiBookCharacterTool {
                 val engineName = obj.optString("engineName").trim()
                 val speakerName = obj.optString("speakerName").trim()
                     .ifBlank { engineName }
-                    .ifBlank { if (engineType == SpeechRoute.ENGINE_SYSTEM) "系统默认" else "HTTP TTS" }
+                    .ifBlank {
+                        when (engineType) {
+                            SpeechRoute.ENGINE_SYSTEM -> "系统默认"
+                            SpeechRoute.ENGINE_PLUGIN -> "插件引擎"
+                            else -> "HTTP TTS"
+                        }
+                    }
                 add(
                     ReadAloudSpeakerGroupItem(
                         groupId = groupId,
@@ -1147,14 +1200,17 @@ object AiBookCharacterTool {
 
     private fun routeFromArgs(args: JSONObject?, source: String): SpeechRoute {
         val engineValue = args?.optString("engineValue").orEmpty()
+        val explicitType = args?.optString("engineType").orEmpty().trim()
+        val resolvedType = when {
+            explicitType.equals(SpeechRoute.ENGINE_PLUGIN, ignoreCase = true) -> SpeechRoute.ENGINE_PLUGIN
+            explicitType.equals(SpeechRoute.ENGINE_HTTP, ignoreCase = true) -> SpeechRoute.ENGINE_HTTP
+            explicitType.equals(SpeechRoute.ENGINE_SYSTEM, ignoreCase = true) -> SpeechRoute.ENGINE_SYSTEM
+            engineValue.toLongOrNull() != null -> SpeechRoute.ENGINE_HTTP
+            engineValue.isNotBlank() -> SpeechRoute.ENGINE_SYSTEM
+            else -> SpeechRoute.ENGINE_DEFAULT
+        }
         return SpeechRoute(
-            engineType = if (engineValue.toLongOrNull() != null) {
-                SpeechRoute.ENGINE_HTTP
-            } else if (engineValue.isNotBlank()) {
-                SpeechRoute.ENGINE_SYSTEM
-            } else {
-                SpeechRoute.ENGINE_DEFAULT
-            },
+            engineType = resolvedType,
             engineValue = engineValue,
             speakerName = args?.optString("speakerName").orEmpty(),
             toneID = args?.optString("toneID").orEmpty()
