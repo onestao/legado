@@ -22,6 +22,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -41,6 +42,7 @@ import io.legado.app.help.readaloud.speech.SpeechEmotion
 import io.legado.app.help.readaloud.speech.SpeechRoute
 import io.legado.app.help.readaloud.speech.SpeechVoiceEngineGroup
 import io.legado.app.help.readaloud.speech.SpeechVoiceOption
+import io.legado.tts.plugin.api.TtsSpeakerDescriptor
 import io.legado.app.lib.theme.accentColor
 import io.legado.app.lib.theme.composeActionRadius
 import io.legado.app.lib.theme.composePanelRadius
@@ -214,6 +216,7 @@ private fun SpeakerPickerList(
 ) {
     var query by remember(group.key) { mutableStateOf("") }
     var category by remember(group.key) { mutableStateOf("") }
+    var quickFilter by remember(group.key) { mutableStateOf("") }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var sampleJob by remember(group.key) { mutableStateOf<Job?>(null) }
@@ -223,20 +226,52 @@ private fun SpeakerPickerList(
     var multi by remember(group.key) { mutableStateOf(false) }
     var selected by remember(group.key) { mutableStateOf(setOf<String>()) }
     var showGroups by remember(group.key) { mutableStateOf(false) }
-    val canManage = (group.engineType == SpeechRoute.ENGINE_HTTP || group.engineType == SpeechRoute.ENGINE_PLUGIN) &&
+    var tuningOption by remember(group.key) { mutableStateOf<SpeechVoiceOption?>(null) }
+    val speakerStyleSelection = remember(group.key) { mutableStateMapOf<String, SpeechEmotion?>() }
+    val expandedStyleKeys = remember(group.key) { mutableStateMapOf<String, Boolean>() }
+
+    val isPlugin = group.engineType == SpeechRoute.ENGINE_PLUGIN
+    val usePerSpeakerStyles = group.hasPerSpeakerStyles
+    val canManage = (group.engineType == SpeechRoute.ENGINE_HTTP || isPlugin) &&
         group.options.any { it.explicitSpeaker }
     val categories = remember(group) {
         group.options.map { it.groupName }.filter { it.isNotBlank() }.distinct()
     }
-    val filteredOptions = remember(group, query, category) {
+    val hasFemale = remember(group) { group.options.any { it.gender == TtsSpeakerDescriptor.GENDER_FEMALE } }
+    val hasMale = remember(group) { group.options.any { it.gender == TtsSpeakerDescriptor.GENDER_MALE } }
+    val hasStyled = remember(group) { group.options.any { it.styles.isNotEmpty() } }
+    val showQuickFilters = isPlugin && group.options.count { it.explicitSpeaker } > 6 &&
+        (hasFemale || hasMale || hasStyled)
+
+    val filteredOptions = remember(group, query, category, quickFilter) {
         val keyword = query.trim()
-        val options = group.options.filter { category.isBlank() || it.groupName == category }
+        val options = group.options.filter { opt ->
+            val catOk = category.isBlank() || opt.groupName == category
+            val filterOk = when (quickFilter) {
+                "female" -> opt.gender == TtsSpeakerDescriptor.GENDER_FEMALE
+                "male" -> opt.gender == TtsSpeakerDescriptor.GENDER_MALE
+                "styled" -> opt.styles.isNotEmpty()
+                else -> true
+            }
+            catOk && filterOk
+        }
         if (keyword.isBlank()) {
             options
         } else {
             options.filter { it.matchesKeyword(keyword) }
         }
     }
+
+    fun activeStyleFor(option: SpeechVoiceOption): SpeechEmotion? {
+        if (!usePerSpeakerStyles) return selectedEmotion
+        if (option.styles.isEmpty()) return null
+        if (speakerStyleSelection.containsKey(option.key)) return speakerStyleSelection[option.key]
+        if (routeMatchesOption(currentRoute, option) && currentRoute.emotionTag.isNotBlank()) {
+            option.styles.firstOrNull { it.emotionTag == currentRoute.emotionTag }?.let { return it }
+        }
+        return option.styles.firstOrNull()
+    }
+
     Column(modifier = Modifier.padding(top = 10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(group.title, Modifier.weight(1f), color = colors.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -271,7 +306,7 @@ private fun SpeakerPickerList(
                 .padding(bottom = 10.dp),
             singleLine = true,
             placeholder = {
-                Text("搜索发言人 / 分组 / toneID", color = colors.subText, fontSize = 13.sp)
+                Text("搜索发言人 / 分组 / 标签 / ID", color = colors.subText, fontSize = 13.sp)
             }
         )
         if (group.warning.isNotBlank()) {
@@ -281,6 +316,17 @@ private fun SpeakerPickerList(
                 fontSize = 12.sp,
                 modifier = Modifier.padding(bottom = 8.dp)
             )
+        }
+        if (showQuickFilters) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                EmotionChip("全部", quickFilter.isBlank(), colors) { quickFilter = "" }
+                if (hasFemale) EmotionChip("女声", quickFilter == "female", colors) { quickFilter = "female" }
+                if (hasMale) EmotionChip("男声", quickFilter == "male", colors) { quickFilter = "male" }
+                if (hasStyled) EmotionChip("有风格", quickFilter == "styled", colors) { quickFilter = "styled" }
+            }
         }
         if (categories.size > 1) {
             Row(
@@ -293,7 +339,7 @@ private fun SpeakerPickerList(
                 }
             }
         }
-        if (group.emotions.isNotEmpty()) {
+        if (!usePerSpeakerStyles && group.emotions.isNotEmpty()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -324,49 +370,94 @@ private fun SpeakerPickerList(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             items(filteredOptions, key = { it.key }) { option ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.weight(1f)) {
-                        PickerRow(
-                            title = option.speakerName,
-                            subtitle = listOf(option.groupName, option.toneID)
-                                .filter { it.isNotBlank() }.joinToString(" · ").ifBlank { group.title },
-                            selected = if (multi) option.key in selected else routeMatchesOption(currentRoute, option),
-                            colors = colors,
-                            trailing = if (option.explicitSpeaker) "选择" else "默认",
-                            selectedLabel = if (multi) "已选" else "当前",
-                            onClick = {
-                                if (multi) {
-                                    if (option.explicitSpeaker) {
-                                        selected = if (option.key in selected) selected - option.key else selected + option.key
-                                    }
-                                } else onRouteSelected(option.toRoute(selectedEmotion))
-                            }
-                        )
-                    }
-                    if (!multi && canManage && option.explicitSpeaker) {
-                        TextButton(onClick = {
-                            val generation = ++sampleGeneration
-                            val stop = sampleKey == option.key
-                            sampleJob?.cancel()
-                            sampleKey = null
-                            message = ""
-                            if (!stop) {
-                                sampleKey = option.key
-                                sampleJob = scope.launch {
-                                    try {
-                                        VoiceSamplePlayer.play(context, option.toRoute(selectedEmotion))
-                                    } catch (_: TimeoutCancellationException) {
-                                        if (sampleGeneration == generation) message = "试听超时，未切换其他音色"
-                                    } catch (cancelled: CancellationException) {
-                                        throw cancelled
-                                    } catch (_: Exception) {
-                                        if (sampleGeneration == generation) message = "此音色试听失败，请检查引擎或所选风格"
-                                    } finally {
-                                        if (sampleGeneration == generation) sampleKey = null
-                                    }
+                val activeStyle = activeStyleFor(option)
+                val stylesExpanded = expandedStyleKeys[option.key] == true
+                val metaSubtitle = buildList {
+                    if (option.groupName.isNotBlank()) add(option.groupName)
+                    if (option.toneID.isNotBlank()) add(option.toneID)
+                    if (option.description.isNotBlank()) add(option.description)
+                }.joinToString(" · ").ifBlank { group.title }
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f)) {
+                            PickerRow(
+                                title = option.speakerName,
+                                subtitle = metaSubtitle,
+                                avatarPath = option.avatarPath,
+                                selected = if (multi) option.key in selected else routeMatchesOption(currentRoute, option),
+                                colors = colors,
+                                trailing = if (option.explicitSpeaker) "选择" else "默认",
+                                selectedLabel = if (multi) "已选" else "当前",
+                                onClick = {
+                                    if (multi) {
+                                        if (option.explicitSpeaker) {
+                                            selected = if (option.key in selected) selected - option.key else selected + option.key
+                                        }
+                                    } else onRouteSelected(option.toRoute(activeStyle))
+                                }
+                            )
+                        }
+                        if (!multi && canManage && option.explicitSpeaker) {
+                            if (isPlugin) {
+                                TextButton(onClick = { tuningOption = option }) {
+                                    Text("调音", color = colors.subText, fontSize = 12.sp)
                                 }
                             }
-                        }) { Text(if (sampleKey == option.key) "停止" else "试听", color = colors.accent) }
+                            TextButton(onClick = {
+                                val generation = ++sampleGeneration
+                                val stop = sampleKey == option.key
+                                sampleJob?.cancel()
+                                sampleKey = null
+                                message = ""
+                                if (!stop) {
+                                    sampleKey = option.key
+                                    sampleJob = scope.launch {
+                                        try {
+                                            VoiceSamplePlayer.play(context, option.toRoute(activeStyle))
+                                        } catch (_: TimeoutCancellationException) {
+                                            if (sampleGeneration == generation) message = "试听超时，未切换其他音色"
+                                        } catch (cancelled: CancellationException) {
+                                            throw cancelled
+                                        } catch (e: Exception) {
+                                            if (sampleGeneration == generation) {
+                                                message = e.message?.takeIf { it.isNotBlank() }?.take(80)
+                                                    ?: "此音色试听失败，请检查引擎或所选风格"
+                                            }
+                                        } finally {
+                                            if (sampleGeneration == generation) sampleKey = null
+                                        }
+                                    }
+                                }
+                            }) { Text(if (sampleKey == option.key) "停止" else "试听", color = colors.accent) }
+                        }
+                    }
+                    if (!multi && usePerSpeakerStyles && option.styles.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(start = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TextButton(onClick = { expandedStyleKeys[option.key] = !stylesExpanded }) {
+                                Text(
+                                    "风格：${activeStyle?.emotionName ?: "默认"}${if (stylesExpanded) " ▲" else " ▼"}",
+                                    color = colors.accent,
+                                    fontSize = 11.sp
+                                )
+                            }
+                            if (stylesExpanded) {
+                                option.styles.forEach { style ->
+                                    EmotionChip(
+                                        text = style.emotionName,
+                                        selected = activeStyle?.emotionTag == style.emotionTag,
+                                        colors = colors,
+                                        onClick = { speakerStyleSelection[option.key] = style }
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -378,6 +469,20 @@ private fun SpeakerPickerList(
                 selected = emptySet()
                 multi = false
             }
+        }
+        tuningOption?.let { opt ->
+            TtsSpeakerTuningDialog(
+                engineCode = opt.engineValue,
+                speakerCode = opt.toneID,
+                speakerName = opt.speakerName,
+                sampleRate = opt.sampleRate,
+                description = opt.description,
+                initialSpeed = opt.speed,
+                initialPitch = opt.pitch,
+                initialVolume = opt.volume,
+                onDismiss = { tuningOption = null },
+                onSaved = { tuningOption = null }
+            )
         }
         if (!group.loginUrl.isNullOrBlank() && onLogin != null) {
             Surface(
@@ -403,9 +508,11 @@ private fun SpeakerPickerList(
 
 private fun SpeechVoiceOption.matchesKeyword(keyword: String): Boolean {
     return speakerName.contains(keyword, ignoreCase = true) ||
-            groupName.contains(keyword, ignoreCase = true) ||
-            toneID.contains(keyword, ignoreCase = true) ||
-            engineName.contains(keyword, ignoreCase = true)
+        groupName.contains(keyword, ignoreCase = true) ||
+        toneID.contains(keyword, ignoreCase = true) ||
+        engineName.contains(keyword, ignoreCase = true) ||
+        description.contains(keyword, ignoreCase = true) ||
+        tags.any { it.contains(keyword, ignoreCase = true) }
 }
 
 @Composable
@@ -416,6 +523,7 @@ private fun PickerRow(
     colors: SpeechVoicePickerColors,
     trailing: String,
     selectedLabel: String = "当前",
+    avatarPath: String = "",
     onClick: () -> Unit
 ) {
     Surface(
@@ -427,8 +535,12 @@ private fun PickerRow(
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 13.dp, vertical = 11.dp),
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            if (avatarPath.isNotBlank()) {
+                PluginAvatarThumbnail(avatarPath = avatarPath, size = 32.dp)
+            }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,

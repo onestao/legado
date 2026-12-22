@@ -2,13 +2,14 @@ package io.legado.app.help.readaloud.plugin
 
 import android.content.Context
 import android.net.Uri
+import com.google.gson.JsonArray
+import com.google.gson.JsonObject
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.TtsVoicePackEngine
 import io.legado.app.data.entities.TtsVoicePackSpeaker
 import io.legado.app.help.readaloud.ReadAloudConfigChangeNotifier
 import io.legado.app.help.readaloud.speech.SpeechRouteSanitizer
-import com.google.gson.JsonArray
-import com.google.gson.JsonObject
+import io.legado.app.model.ReadAloud
 import io.legado.tts.plugin.api.TtsPluginException
 import io.legado.tts.plugin.api.TtsVoiceStyle
 import splitties.init.appCtx
@@ -37,6 +38,57 @@ object TtsVoicePackRepository {
         return runCatching { appDb.ttsPluginDao.allSpeakers() }.getOrDefault(emptyList())
     }
 
+    fun packDiskSizeBytes(engineCode: String, context: Context = appCtx): Long {
+        val engineDir = runCatching {
+            appDb.ttsPluginDao.getEngine(engineCode)?.packPath
+                ?.takeIf { it.isNotBlank() }
+                ?.let(::File)
+        }.getOrNull() ?: enginePackDir(engineCode, context)
+        return directorySize(engineDir)
+    }
+
+    fun importFromUris(context: Context, uris: List<Uri>): ImportPackSummary {
+        if (uris.isEmpty()) {
+            throw TtsPluginException("未选择任何语音包文件")
+        }
+        if (uris.size == 1) {
+            return importFromUri(context, uris.first())
+        }
+        val importerNames = LinkedHashSet<String>()
+        val engineNames = ArrayList<String>()
+        val warnings = ArrayList<String>()
+        var totalEngines = 0
+        var totalSpeakers = 0
+        var successCount = 0
+        var lastError: Throwable? = null
+
+        uris.forEachIndexed { idx, uri ->
+            try {
+                val summary = importFromUri(context, uri)
+                successCount++
+                importerNames.add(summary.importerName)
+                totalEngines += summary.engineCount
+                totalSpeakers += summary.speakerCount
+                engineNames.addAll(summary.engineNames)
+                warnings.addAll(summary.packWarnings)
+            } catch (t: Throwable) {
+                lastError = t
+                val label = uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { null } ?: "第 ${idx + 1} 个文件"
+                warnings.add("$label 导入失败：${t.message ?: t.javaClass.simpleName}")
+            }
+        }
+        if (successCount == 0) {
+            throw lastError ?: TtsPluginException("全部语音包均导入失败")
+        }
+        return ImportPackSummary(
+            importerName = importerNames.joinToString(" / "),
+            engineCount = totalEngines,
+            speakerCount = totalSpeakers,
+            engineNames = engineNames,
+            packWarnings = warnings
+        )
+    }
+
     fun importFromUri(context: Context, uri: Uri): ImportPackSummary {
         val tempDir = File(context.cacheDir, "tts_pack_import").apply { mkdirs() }
         val tempZip = File(tempDir, "pack-${UUID.randomUUID()}.zip")
@@ -47,17 +99,26 @@ object TtsVoicePackRepository {
                 runCatching { it.canImport(tempZip, entryNames) }.getOrDefault(false)
             } ?: throw TtsPluginException("未找到支持该语音包格式的导入器")
 
-            val packs = importer.importPack(tempZip, packsRootDir(context))
-            if (packs.isEmpty()) {
+            val rootDir = packsRootDir(context)
+            val importedItems = if (importer is MultiTtsPackImporter) {
+                importer.importPackWithMeta(tempZip, rootDir)
+            } else {
+                importer.importPack(tempZip, rootDir).map { pack ->
+                    MultiTtsPackImporter.ImportedPackWithMeta(pack, emptyMap())
+                }
+            }
+            if (importedItems.isEmpty()) {
                 throw TtsPluginException("语音包导入结果为空")
             }
 
             val now = System.currentTimeMillis()
             var totalSpeakers = 0
-            val engineNames = ArrayList<String>(packs.size)
+            val engineNames = ArrayList<String>(importedItems.size)
+            val warnings = ArrayList<String>()
             appDb.runInTransaction(Callable {
                 val dao = appDb.ttsPluginDao
-                packs.forEach { pack ->
+                importedItems.forEach { item ->
+                    val pack = item.pack
                     val existing = dao.getEngine(pack.engineCode)
                     dao.upsertEngine(
                         TtsVoicePackEngine(
@@ -74,6 +135,7 @@ object TtsVoicePackRepository {
                     )
                     dao.deleteSpeakersByEngine(pack.engineCode)
                     val speakerEntities = pack.speakers.mapIndexed { idx, sp ->
+                        val extendDefaults = item.speakerExtendDefaults[sp.code].orEmpty()
                         TtsVoicePackSpeaker(
                             id = "${pack.engineCode}:${sp.code}",
                             engineCode = pack.engineCode,
@@ -88,7 +150,7 @@ object TtsVoicePackRepository {
                             pitch = sp.defaultPitch,
                             volume = sp.defaultVolume,
                             param = sp.param,
-                            extendUiJson = "",
+                            extendUiJson = MultiTtsYamlParser.encodeExtendDefaultsJson(extendDefaults),
                             stylesJson = encodeStylesJson(sp.styles),
                             avatarPath = sp.avatarPath,
                             isOnline = sp.isOnline,
@@ -100,23 +162,65 @@ object TtsVoicePackRepository {
                         dao.upsertSpeakers(speakerEntities)
                     }
                     totalSpeakers += speakerEntities.size
-                    engineNames.add(pack.engineName.ifBlank { pack.engineCode })
+                    val displayName = pack.engineName.ifBlank { pack.engineCode }
+                    engineNames.add(displayName)
+
+                    val provider = TtsPluginManager.findProvider(pack.engineCode)
+                    val packDir = pack.packDir
+                    if (provider != null && packDir != null) {
+                        val valid = runCatching { provider.validatePack(packDir) }.getOrDefault(false)
+                        if (!valid) {
+                            warnings.add("$displayName：离线/语音包结构校验未通过")
+                        }
+                    }
                 }
             })
             TtsPluginManager.bumpCatalogVersion()
-            ReadAloudConfigChangeNotifier.notifySpeech()
+            ReadAloud.refreshReadAloudClass()
+            ReadAloudConfigChangeNotifier.notifyEngine()
             return ImportPackSummary(
                 importerName = importer.displayName,
-                engineCount = packs.size,
+                engineCount = importedItems.size,
                 speakerCount = totalSpeakers,
-                engineNames = engineNames
+                engineNames = engineNames,
+                packWarnings = warnings
             )
         } finally {
             tempZip.delete()
         }
     }
 
+    fun updateSpeakerTuning(
+        engineCode: String,
+        speakerCode: String,
+        speed: Float,
+        pitch: Float,
+        volume: Float
+    ): Boolean {
+        val dao = appDb.ttsPluginDao
+        val existing = dao.getSpeaker(engineCode, speakerCode) ?: return false
+        val clampedSpeed = speed.coerceIn(0.5f, 2.0f)
+        val clampedPitch = pitch.coerceIn(0.5f, 2.0f)
+        val clampedVolume = volume.coerceIn(0.2f, 2.0f)
+        dao.updateSpeaker(
+            existing.copy(
+                speed = clampedSpeed,
+                pitch = clampedPitch,
+                volume = clampedVolume
+            )
+        )
+        TtsPluginManager.bumpCatalogVersion()
+        ReadAloudConfigChangeNotifier.notifyEngine()
+        return true
+    }
+
+    fun resetSpeakerTuning(engineCode: String, speakerCode: String): Boolean {
+        return updateSpeakerTuning(engineCode, speakerCode, speed = 1.0f, pitch = 1.0f, volume = 1.0f)
+    }
+
     fun deletePack(engineCode: String, context: Context = appCtx) {
+        TtsPluginManager.cancelEngine(engineCode)
+        TtsPluginManager.clearPluginCache(engineCode, context)
         val existing = appDb.ttsPluginDao.getEngine(engineCode)
         appDb.runInTransaction(Callable {
             appDb.ttsPluginDao.deleteEngine(engineCode)
@@ -127,7 +231,8 @@ object TtsVoicePackRepository {
         }
         runCatching { enginePackDir(engineCode, context).deleteRecursively() }
         TtsPluginManager.bumpCatalogVersion()
-        ReadAloudConfigChangeNotifier.notifySpeech()
+        ReadAloud.refreshReadAloudClass()
+        ReadAloudConfigChangeNotifier.notifyEngine()
     }
 
     internal fun encodeStylesJson(styles: List<TtsVoiceStyle>): String {
@@ -143,6 +248,16 @@ object TtsVoicePackRepository {
             )
         }
         return arr.toString()
+    }
+
+    private fun directorySize(file: File): Long {
+        if (!file.exists()) return 0L
+        if (file.isFile) return file.length()
+        var total = 0L
+        file.listFiles().orEmpty().forEach { child ->
+            total += directorySize(child)
+        }
+        return total
     }
 
     private fun copyUriToFile(context: Context, uri: Uri, dest: File) {

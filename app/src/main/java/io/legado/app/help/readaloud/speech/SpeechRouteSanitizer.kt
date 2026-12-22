@@ -200,7 +200,7 @@ object SpeechRouteSanitizer {
         val speakerItems = appDb.readAloudSpeakerGroupDao.items()
             .filter {
                 it.engineType == SpeechRoute.ENGINE_PLUGIN &&
-                    it.engineValue == engineCode &&
+                    it.engineValue.equals(engineCode, ignoreCase = true) &&
                     groupsById[it.groupId]?.let(SpeechVoiceGroupRepository::isInvalidGroup) != true
             }
         SpeechVoiceGroupRepository.markInvalidItems(speakerItems, reason = "插件语音包已删除")
@@ -217,7 +217,7 @@ object SpeechRouteSanitizer {
         val raw = value?.trim().orEmpty()
         if (raw.isBlank()) return false
         val route = SpeechRoute.fromTtsEngineValue(raw)
-        return route.engineType == SpeechRoute.ENGINE_PLUGIN && route.engineValue == engineCode
+        return route.engineType == SpeechRoute.ENGINE_PLUGIN && route.engineValue.equals(engineCode, ignoreCase = true)
     }
 
     private fun routeReferencesHttpTts(value: String?, httpTtsId: String): Boolean {
@@ -232,7 +232,7 @@ object SpeechRouteSanitizer {
         if (route.engineType == SpeechRoute.ENGINE_PLUGIN) {
             // Preserve saved plugin routes while companion plugin is disabled or temporarily absent.
             val pluginGroups = SpeechVoiceCatalogRepository.pluginGroups()
-            val group = pluginGroups.firstOrNull { it.engineValue == route.engineValue } ?: return true
+            val group = pluginGroups.firstOrNull { it.engineValue.equals(route.engineValue, ignoreCase = true) } ?: return true
             if (route.toneID.isBlank()) return true
             return group.options.isEmpty() || group.options.any { it.toneID == route.toneID }
         }

@@ -423,7 +423,10 @@ object AiBookCharacterTool {
                                             put(JSONObject().apply {
                                                 put("speakerName", opt.speakerName)
                                                 put("toneID", opt.toneID)
-                                                put("tags", JSONArray())
+                                                put("tags", JSONArray(opt.tags))
+                                                if (opt.description.isNotBlank()) {
+                                                    put("description", opt.description)
+                                                }
                                             })
                                         }
                                     })

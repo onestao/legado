@@ -117,6 +117,21 @@ class BookCharacterEditActivity : BaseActivity<ViewBinding>(
         load()
     }
 
+    override fun onResume() {
+        super.onResume()
+        refreshSpeechEngines()
+    }
+
+    private fun refreshSpeechEngines() {
+        lifecycleScope.launch {
+            speechEngines = withContext(IO) {
+                SpeechVoiceCatalogRepository
+                    .allGroups(applicationContext, appDb.httpTTSDao.all)
+                    .map { CharacterSpeechEngineUi(it) }
+            }
+        }
+    }
+
     private fun load() {
         lifecycleScope.launch {
             character = withContext(IO) {

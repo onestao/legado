@@ -6,7 +6,9 @@ import io.legado.app.data.appDb
 import io.legado.app.help.readaloud.plugin.TtsPluginManager
 import io.legado.app.help.readaloud.speech.SpeechRoute
 import io.legado.app.model.analyzeRule.AnalyzeUrl
+import io.legado.tts.plugin.api.TtsCancellationSignal
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -23,19 +25,49 @@ internal object VoiceSamplePlayer {
     private const val LIMIT = 2 * 1024 * 1024
     private const val SAMPLE = "你好，这是当前音色的试听。"
 
-    suspend fun play(context: Context, route: SpeechRoute) {
+    suspend fun play(
+        context: Context,
+        route: SpeechRoute,
+        speedOverride: Float? = null,
+        pitchOverride: Float? = null,
+        volumeOverride: Float? = null
+    ) {
         require(route.engineType == SpeechRoute.ENGINE_HTTP || route.engineType == SpeechRoute.ENGINE_PLUGIN)
-        val file = File(context.cacheDir, "legado-voice-preview-${UUID.randomUUID()}.audio")
+        var file = File(context.cacheDir, "legado-voice-preview-${UUID.randomUUID()}.audio")
         try {
             withTimeout(20_000) {
-                withContext(Dispatchers.IO) {
-                    if (route.engineType == SpeechRoute.ENGINE_PLUGIN) {
-                        val ok = TtsPluginManager.synthesizeToFileSuspend(file, route, SAMPLE, speechRate = 10)
-                        if (!ok || !file.exists() || file.length() == 0L) {
+                if (route.engineType == SpeechRoute.ENGINE_PLUGIN) {
+                    val signal = TtsCancellationSignal()
+                    val handle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+                        if (cause != null) signal.cancel()
+                    }
+                    try {
+                        val bytes = withContext(Dispatchers.IO) {
+                            TtsPluginManager.synthesizeToBytes(
+                                route = route,
+                                text = SAMPLE,
+                                speechRate = 10,
+                                externalCancellation = signal,
+                                scope = TtsPluginManager.SCOPE_SAMPLE,
+                                speedOverride = speedOverride,
+                                pitchOverride = pitchOverride,
+                                volumeOverride = volumeOverride
+                            )
+                        }
+                        if (bytes.isEmpty()) {
                             throw IOException("插件未返回可播放的音频")
                         }
-                        return@withContext
+                        val ext = if (isWavBytes(bytes)) "wav" else "mp3"
+                        file = File(context.cacheDir, "legado-voice-preview-${UUID.randomUUID()}.$ext")
+                        withContext(Dispatchers.IO) {
+                            file.writeBytes(bytes)
+                        }
+                    } finally {
+                        handle?.dispose()
                     }
+                    return@withTimeout
+                }
+                withContext(Dispatchers.IO) {
                     val id = requireNotNull(route.engineValue.toLongOrNull())
                     val source = requireNotNull(appDb.httpTTSDao.get(id))
                     val request = AnalyzeUrl(
@@ -97,5 +129,17 @@ internal object VoiceSamplePlayer {
         } finally {
             file.delete()
         }
+    }
+
+    private fun isWavBytes(bytes: ByteArray): Boolean {
+        return bytes.size >= 12 &&
+            bytes[0] == 'R'.code.toByte() &&
+            bytes[1] == 'I'.code.toByte() &&
+            bytes[2] == 'F'.code.toByte() &&
+            bytes[3] == 'F'.code.toByte() &&
+            bytes[8] == 'W'.code.toByte() &&
+            bytes[9] == 'A'.code.toByte() &&
+            bytes[10] == 'V'.code.toByte() &&
+            bytes[11] == 'E'.code.toByte()
     }
 }

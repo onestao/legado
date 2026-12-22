@@ -101,6 +101,12 @@ class MultiTtsYamlParserTest {
         val styles = MultiTtsYamlParser.parseExtendUiStyles(extendUi)
         assertEquals(2, styles.size)
         assertEquals("style", styles[0].paramKey)
+        assertEquals("533347185", styles[0].code)
         assertEquals(setOf("533347185", "130258"), styles.map { it.code }.toSet())
+
+        val defaults = MultiTtsYamlParser.parseExtendUiDefaults(extendUi)
+        assertEquals(mapOf("style" to "533347185"), defaults)
+        val encoded = MultiTtsYamlParser.encodeExtendDefaultsJson(defaults)
+        assertEquals(defaults, MultiTtsYamlParser.parseExtendDefaultsJson(encoded))
     }
 }

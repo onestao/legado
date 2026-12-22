@@ -159,6 +159,21 @@ class MyOfflineEngine(private val host: TtsPluginHost) : TtsEngineProvider {
 
 宿主已内置 `MultiTtsPackImporter`（支持 MultiTTS 在线/离线 `.zip` 语音包）。若插件需要支持自定义压缩包格式，可实现 `TtsVoicePackImporter` 并在 `createPackImporters` 中返回；宿主会优先询问插件导入器，再回退到内置导入器。
 
+### 3.5 API v1.1 向后兼容扩展（可选实现）
+
+v1.1 保持 `TtsPluginContract.API_VERSION = 1` 与 `API_MINOR_VERSION = 1`，不修改任何 v1.0 数据类构造签名，v1.0 插件 APK 无需重新编译即可正常加载运行。插件可按需检测 `host.capabilities` 并实现以下可选扩展接口：
+
+| 扩展能力 | 常量 / 接口 | 用途 |
+|---|---|---|
+| 多值响应头与重定向控制 | `CAP_HTTP_DETAILED` / `host.httpBridge.executeDetailed(...)` | 保留重复 `Set-Cookie` 等多值响应头，控制 `followRedirects` 与 `maxResponseBytes` |
+| WebSocket 桥 | `CAP_WEBSOCKET` / `host.webSocketBridge.connect(...)` | 复用宿主 OkHttp 栈实现流式在线 TTS WebSocket 协议，支持取消联动 |
+| 语音包目录查询 | `host.getPackDir(engineCode)` | 获取已导入并存在的语音包解压目录（无包时返回 `null`） |
+| 配置变更监听 | `CAP_CONFIG_LISTENER` / `TtsConfigurableProvider` | 用户在 UI 保存引擎参数后立即回调 `onConfigChanged(engineConfig)` |
+| 富类型配置表单 | `CAP_RICH_CONFIG` / `TtsRichConfigProvider` | 声明 `TEXT` / `SECRET` / `MULTILINE` / `NUMBER` / `BOOLEAN` / `SELECT` 控件（优先于 `configFields`） |
+| 健康诊断 | `CAP_DIAGNOSTICS` / `TtsDiagnosticProvider` | 在插件管理、引擎列表和参数配置弹窗中执行连通性/模型就绪检测并返回耗时 |
+| 动态音色拉取 | `CAP_DYNAMIC_SPEAKERS` / `TtsDynamicSpeakerProvider` | 支持用户点击「刷新音色」从在线或本地动态更新发言人目录，并保留用户调音值 |
+| 流式音频输出 | `CAP_STREAMING` / `TtsStreamingEngineProvider` | 通过 `TtsAudioStreamSink` 分块输出编码流（低首包延迟）或 raw PCM16 Mono（自动封装 WAV） |
+
 ---
 
 ## 4. MultiTTS 语音包字段映射

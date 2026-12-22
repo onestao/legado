@@ -2851,7 +2851,10 @@ object AiReadAloudRoleService {
             .joinToString("|") {
                 "${it.groupId}:${it.engineType}:${it.engineValue}:${it.speakerName}:${it.toneID}:${it.updatedAt}"
             }
-        return MD5Utils.md5Encode("$characters\n$engines\n$speakerGroups\n$speakerItems")
+        val pluginVersion = io.legado.app.help.readaloud.plugin.TtsPluginManager.catalogVersion.value
+        val pluginEngines = io.legado.app.help.readaloud.plugin.TtsVoicePackRepository.safeAllEngines()
+            .joinToString("|") { "${it.engineCode}:${it.updatedAt}" }
+        return MD5Utils.md5Encode("$characters\n$engines\n$speakerGroups\n$speakerItems\n$pluginVersion\n$pluginEngines")
     }
 
     private fun confirmUnitsDefinition(): JSONObject {

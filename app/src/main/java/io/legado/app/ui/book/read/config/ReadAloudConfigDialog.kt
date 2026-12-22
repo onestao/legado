@@ -60,6 +60,7 @@ private const val KEY_READ_ALOUD_SPEAKER_MANAGE = "readAloudSpeakerManage"
 private const val KEY_READ_ALOUD_LOUDNESS_RESET = "readAloudSpeakerLoudnessReset"
 private const val KEY_MEDIA_BUTTON_PER_NEXT = "mediaButtonPerNext"
 private const val KEY_SYS_TTS_CONFIG = "sysTtsConfig"
+private const val KEY_TTS_PLUGIN_MANAGE = "ttsPluginManage"
 private const val SPEAKER_MANAGE_SUMMARY =
     "管理多角色可用发言人；未绑定或失效时朗读会自动回退到默认配音，不在正文里反复提示"
 
@@ -120,6 +121,7 @@ enum class ReadAloudConfigGroup(
         "\u5f15\u64ce",
         setOf(
             PreferKey.ttsEngine,
+            KEY_TTS_PLUGIN_MANAGE,
             KEY_READ_ALOUD_SPEAKER_MANAGE,
             KEY_SYS_TTS_CONFIG
         )
@@ -680,12 +682,29 @@ class ReadAloudConfigDialog : BasePrefDialogFragment() {
         }
 
         private fun engineItems(): List<SettingItemSpec> {
+            val plugins = io.legado.app.help.readaloud.plugin.TtsPluginManager.pluginsFlow.value
+            val loadedPlugins = plugins.count {
+                it.status == io.legado.app.help.readaloud.plugin.TtsPluginStatus.LOADED
+            }
+            val packEngines = io.legado.app.help.readaloud.plugin.TtsVoicePackRepository.safeAllEngines()
+            val packSpeakers = io.legado.app.help.readaloud.plugin.TtsVoicePackRepository.safeAllSpeakers()
+            val pluginSummary = if (plugins.isEmpty() && packEngines.isEmpty()) {
+                "管理同进程 TTS 插件与 MultiTTS 语音包"
+            } else {
+                "已加载 $loadedPlugins/${plugins.size} 个插件 · ${packEngines.size} 个语音包 · ${packSpeakers.size} 个发言人"
+            }
             return listOf(
                 action(
                     key = PreferKey.ttsEngine,
                     title = getString(R.string.speak_engine),
                     summary = speakEngineSummary,
                     onClick = { showDialogFragment(SpeakEngineDialog()) }
+                ),
+                action(
+                    key = KEY_TTS_PLUGIN_MANAGE,
+                    title = "TTS 插件与语音包",
+                    summary = pluginSummary,
+                    onClick = { showDialogFragment(TtsPluginManageDialogFragment()) }
                 ),
                 action(
                     key = KEY_READ_ALOUD_SPEAKER_MANAGE,

@@ -1,21 +1,38 @@
 package io.legado.app.ui.book.read.config
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.os.Bundle
+import android.view.LayoutInflater
+import android.view.View
+import android.view.ViewGroup
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -25,6 +42,8 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -32,8 +51,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -42,10 +66,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.lifecycle.lifecycleScope
+import io.legado.app.base.BaseDialogFragment
+import io.legado.app.constant.AppLog
+import io.legado.app.data.appDb
+import io.legado.app.data.entities.TtsVoicePackEngine
+import io.legado.app.data.entities.TtsVoicePackSpeaker
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.readaloud.plugin.InstalledTtsPluginInfo
 import io.legado.app.help.readaloud.plugin.TtsPluginManager
 import io.legado.app.help.readaloud.plugin.TtsPluginStatus
+import io.legado.app.help.readaloud.plugin.TtsVoicePackRepository
+import io.legado.app.help.readaloud.speech.SpeechRoute
 import io.legado.app.lib.theme.accentColor
 import io.legado.app.lib.theme.composeActionRadius
 import io.legado.app.lib.theme.composePanelRadius
@@ -53,23 +85,127 @@ import io.legado.app.lib.theme.primaryTextColor
 import io.legado.app.lib.theme.secondaryTextColor
 import io.legado.app.lib.theme.uiTypeface
 import io.legado.app.utils.ColorUtils
-import io.legado.tts.plugin.api.TtsConfigField
+import io.legado.app.utils.sendToClip
+import io.legado.app.utils.setLayout
+import io.legado.app.utils.toastOnUi
+import io.legado.tts.plugin.api.TtsConfigInputType
+import io.legado.tts.plugin.api.TtsDynamicSpeakerProvider
+import io.legado.tts.plugin.api.TtsEngineHealth
+import io.legado.tts.plugin.api.TtsEngineMode
+import io.legado.tts.plugin.api.TtsRichConfigField
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.Locale
+
+/**
+ * Standalone DialogFragment wrapper so any screen (ReadAloudConfigDialog, ReadAloudPlayerPanel,
+ * SpeakEngineDialog) can open TTS Plugin Management with built-in multi-zip import support.
+ */
+class TtsPluginManageDialogFragment : BaseDialogFragment(0) {
+
+    private var importBusy by mutableStateOf(false)
+    private var importStatusMessage by mutableStateOf("")
+
+    private val importVoicePacksLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNullOrEmpty()) return@registerForActivityResult
+        val context = requireContext().applicationContext
+        importBusy = true
+        importStatusMessage = "正在导入 ${uris.size} 个语音包…"
+        lifecycleScope.launch {
+            try {
+                val summary = withContext(Dispatchers.IO) {
+                    TtsVoicePackRepository.importFromUris(context, uris)
+                }
+                val baseMsg = "已导入 ${summary.engineCount} 个引擎、${summary.speakerCount} 个发言人（${summary.importerName}）"
+                val warnMsg = if (summary.packWarnings.isNotEmpty()) {
+                    "\n提示：${summary.packWarnings.joinToString("；")}"
+                } else {
+                    ""
+                }
+                importStatusMessage = baseMsg + warnMsg
+                toastOnUi(baseMsg + warnMsg)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Throwable) {
+                val err = "导入语音包失败：${e.message ?: e.javaClass.simpleName}"
+                AppLog.put(err, e)
+                importStatusMessage = err
+                toastOnUi(err)
+            } finally {
+                importBusy = false
+            }
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        setLayout(ViewGroup.LayoutParams.MATCH_PARENT, 0.9f)
+    }
+
+    override fun onCreateView(
+        inflater: LayoutInflater,
+        container: ViewGroup?,
+        savedInstanceState: Bundle?
+    ): View {
+        return ComposeView(requireContext()).apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setContent {
+                TtsPluginManageDialog(
+                    onDismiss = ::dismissAllowingStateLoss,
+                    onImportVoicePack = {
+                        importVoicePacksLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
+                    },
+                    externalBusy = importBusy,
+                    externalStatus = importStatusMessage
+                )
+            }
+        }
+    }
+}
 
 @Composable
 internal fun TtsPluginManageDialog(
     onDismiss: () -> Unit,
-    onImportVoicePack: () -> Unit
+    onImportVoicePack: () -> Unit,
+    externalBusy: Boolean = false,
+    externalStatus: String = ""
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val colors = rememberTtsPluginColors()
     val plugins by TtsPluginManager.pluginsFlow.collectAsState()
+    val catalogVersion by TtsPluginManager.catalogVersion.collectAsState()
+    val packEngines by remember {
+        appDb.ttsPluginDao.flowAllEngines()
+            .catch { emit(emptyList()) }
+            .flowOn(Dispatchers.IO)
+    }.collectAsState(initial = emptyList())
+    val packSpeakers by remember {
+        appDb.ttsPluginDao.flowAllSpeakers()
+            .catch { emit(emptyList()) }
+            .flowOn(Dispatchers.IO)
+    }.collectAsState(initial = emptyList())
+
+    var selectedTab by remember { mutableIntStateOf(0) }
     var pendingTrust by remember { mutableStateOf<InstalledTtsPluginInfo?>(null) }
+    var pendingDeletePack by remember { mutableStateOf<TtsVoicePackEngine?>(null) }
+    var configTarget by remember { mutableStateOf<Triple<String, String, List<TtsRichConfigField>>?>(null) }
+    var speakersTarget by remember { mutableStateOf<TtsVoicePackEngine?>(null) }
     var busy by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf("") }
+    val diagResults = remember { mutableStateMapOf<String, TtsEngineHealth>() }
+    val diagBusy = remember { mutableStateMapOf<String, Boolean>() }
+
+    val effectiveBusy = busy || externalBusy
+    val displayedStatus = statusMessage.ifBlank { externalStatus }
 
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
@@ -84,7 +220,7 @@ internal fun TtsPluginManageDialog(
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .widthIn(max = 520.dp),
+                    .widthIn(max = 560.dp),
                 color = colors.page,
                 shape = RoundedCornerShape(context.composePanelRadius()),
                 border = BorderStroke(1.dp, colors.stroke)
@@ -107,8 +243,30 @@ internal fun TtsPluginManageDialog(
                         color = colors.subText,
                         fontSize = 11.sp,
                         lineHeight = 16.sp,
-                        modifier = Modifier.padding(top = 4.dp)
+                        modifier = Modifier.padding(top = 2.dp)
                     )
+                    // Segmented tabs
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 10.dp)
+                            .background(colors.card, RoundedCornerShape(context.composeActionRadius()))
+                            .padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        PluginTabPill(
+                            text = "已安装插件 (${plugins.size})",
+                            selected = selectedTab == 0,
+                            colors = colors,
+                            modifier = Modifier.weight(1f)
+                        ) { selectedTab = 0 }
+                        PluginTabPill(
+                            text = "语音包 (${packEngines.size})",
+                            selected = selectedTab == 1,
+                            colors = colors,
+                            modifier = Modifier.weight(1f)
+                        ) { selectedTab = 1 }
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -116,65 +274,177 @@ internal fun TtsPluginManageDialog(
                             .padding(top = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        PluginActionPill("重新扫描", colors, enabled = !busy) {
+                        PluginActionPill("重新扫描", colors, enabled = !effectiveBusy) {
                             busy = true
                             statusMessage = ""
                             scope.launch {
-                                val list = withContext(Dispatchers.IO) { TtsPluginManager.refreshPlugins() }
+                                val list = withContext(Dispatchers.IO) {
+                                    TtsPluginManager.refreshPlugins(notifyReadAloud = true)
+                                }
                                 statusMessage = "已扫描 ${list.size} 个插件"
                                 busy = false
                             }
                         }
-                        PluginActionPill("导入语音包 (.zip)", colors, enabled = !busy) {
+                        PluginActionPill("导入语音包 (.zip)", colors, enabled = !effectiveBusy) {
                             onImportVoicePack()
                         }
+                        PluginActionPill("清理插件缓存", colors, enabled = !effectiveBusy) {
+                            busy = true
+                            scope.launch {
+                                val freed = withContext(Dispatchers.IO) {
+                                    TtsPluginManager.clearPluginCache(context = context)
+                                }
+                                statusMessage = "已清理插件缓存（释放 ${formatBytes(freed)}）"
+                                busy = false
+                            }
+                        }
                     }
-                    if (statusMessage.isNotBlank()) {
+                    if (displayedStatus.isNotBlank()) {
                         Text(
-                            text = statusMessage,
+                            text = displayedStatus,
                             color = colors.subText,
                             fontSize = 11.sp,
+                            lineHeight = 16.sp,
                             modifier = Modifier.padding(top = 6.dp)
                         )
                     }
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 120.dp, max = 420.dp)
+                            .heightIn(min = 140.dp, max = 440.dp)
                             .padding(top = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        if (plugins.isEmpty()) {
-                            item {
-                                Text(
-                                    text = "未检测到已安装的 TTS 插件 APK。\n可安装实现 io.legado.tts.plugin.ACTION_TTS_PLUGIN 的伴生插件，或直接导入 MultiTTS 语音包。",
-                                    color = colors.subText,
-                                    fontSize = 12.sp,
-                                    lineHeight = 18.sp,
-                                    modifier = Modifier.padding(vertical = 18.dp)
-                                )
-                            }
-                        } else {
-                            items(plugins, key = { it.packageName }) { plugin ->
-                                PluginCard(
-                                    plugin = plugin,
-                                    colors = colors,
-                                    busy = busy,
-                                    onToggle = { checked ->
-                                        if (checked) {
-                                            pendingTrust = plugin
-                                        } else {
+                        if (selectedTab == 0) {
+                            if (plugins.isEmpty()) {
+                                item {
+                                    Text(
+                                        text = "未检测到已安装的 TTS 插件 APK。\n可安装实现 io.legado.tts.plugin.ACTION_TTS_PLUGIN 的伴生插件，或直接导入 MultiTTS 语音包。",
+                                        color = colors.subText,
+                                        fontSize = 12.sp,
+                                        lineHeight = 18.sp,
+                                        modifier = Modifier.padding(vertical = 18.dp)
+                                    )
+                                }
+                            } else {
+                                items(plugins, key = { it.packageName }) { plugin ->
+                                    PluginCard(
+                                        plugin = plugin,
+                                        catalogVersion = catalogVersion,
+                                        colors = colors,
+                                        busy = effectiveBusy,
+                                        diagResults = diagResults,
+                                        diagBusy = diagBusy,
+                                        onCopyFingerprint = {
+                                            context.sendToClip(plugin.certSha256)
+                                            context.toastOnUi("已复制签名 SHA-256")
+                                        },
+                                        onToggle = { checked ->
+                                            if (checked) {
+                                                pendingTrust = plugin
+                                            } else {
+                                                busy = true
+                                                scope.launch {
+                                                    withContext(Dispatchers.IO) {
+                                                        TtsPluginManager.setPluginEnabled(plugin.packageName, false)
+                                                    }
+                                                    busy = false
+                                                }
+                                            }
+                                        },
+                                        onRetrust = { pendingTrust = plugin },
+                                        onRetryLoad = {
                                             busy = true
+                                            statusMessage = "正在重试加载 ${plugin.displayName}…"
                                             scope.launch {
-                                                withContext(Dispatchers.IO) {
-                                                    TtsPluginManager.setPluginEnabled(plugin.packageName, false)
+                                                val updated = withContext(Dispatchers.IO) {
+                                                    TtsPluginManager.reloadPlugin(plugin.packageName)
+                                                }
+                                                statusMessage = if (updated?.status == TtsPluginStatus.LOADED) {
+                                                    "已加载：${plugin.displayName}"
+                                                } else {
+                                                    "加载失败：${updated?.errorMessage.orEmpty()}"
                                                 }
                                                 busy = false
                                             }
+                                        },
+                                        onOpenConfig = { code, title, fields ->
+                                            configTarget = Triple(code, title, fields)
+                                        },
+                                        onDiagnose = { code ->
+                                            diagBusy[code] = true
+                                            scope.launch {
+                                                val result = TtsPluginManager.checkEngineHealth(code)
+                                                diagResults[code] = result
+                                                diagBusy[code] = false
+                                            }
+                                        },
+                                        onRefreshSpeakers = { code, title ->
+                                            diagBusy[code] = true
+                                            statusMessage = "正在刷新「$title」音色列表…"
+                                            scope.launch {
+                                                runCatching {
+                                                    TtsPluginManager.refreshDynamicSpeakers(code)
+                                                }.onSuccess { count ->
+                                                    statusMessage = "已刷新「$title」$count 个音色"
+                                                    context.toastOnUi("已刷新 $count 个音色")
+                                                }.onFailure { err ->
+                                                    val msg = "刷新音色失败：${err.message ?: err.javaClass.simpleName}"
+                                                    statusMessage = msg
+                                                    context.toastOnUi(msg)
+                                                }
+                                                diagBusy[code] = false
+                                            }
                                         }
-                                    },
-                                    onRetrust = { pendingTrust = plugin }
-                                )
+                                    )
+                                }
+                            }
+                        } else {
+                            if (packEngines.isEmpty()) {
+                                item {
+                                    Text(
+                                        text = "尚未导入任何语音包。\n点击上方「导入语音包 (.zip)」可批量导入 MultiTTS 在线/离线语音包。",
+                                        color = colors.subText,
+                                        fontSize = 12.sp,
+                                        lineHeight = 18.sp,
+                                        modifier = Modifier.padding(vertical = 18.dp)
+                                    )
+                                }
+                            } else {
+                                val speakersByCode = packSpeakers.groupBy { it.engineCode.lowercase() }
+                                items(packEngines, key = { it.engineCode }) { engine ->
+                                    val speakers = speakersByCode[engine.engineCode.lowercase()].orEmpty()
+                                    VoicePackCard(
+                                        engine = engine,
+                                        speakerCount = speakers.size,
+                                        catalogVersion = catalogVersion,
+                                        colors = colors,
+                                        busy = effectiveBusy,
+                                        diagResult = diagResults[engine.engineCode],
+                                        isDiagnosing = diagBusy[engine.engineCode] == true,
+                                        onOpenSpeakers = { speakersTarget = engine },
+                                        onOpenConfig = { code, title, fields ->
+                                            configTarget = Triple(code, title, fields)
+                                        },
+                                        onDiagnose = { code ->
+                                            diagBusy[code] = true
+                                            scope.launch {
+                                                val result = TtsPluginManager.checkEngineHealth(code)
+                                                diagResults[code] = result
+                                                diagBusy[code] = false
+                                            }
+                                        },
+                                        onClearCache = { code, title ->
+                                            scope.launch {
+                                                val freed = withContext(Dispatchers.IO) {
+                                                    TtsPluginManager.clearPluginCache(code, context)
+                                                }
+                                                statusMessage = "已清理「$title」缓存（${formatBytes(freed)}）"
+                                            }
+                                        },
+                                        onDelete = { pendingDeletePack = engine }
+                                    )
+                                }
                             }
                         }
                     }
@@ -185,13 +455,28 @@ internal fun TtsPluginManageDialog(
 
     pendingTrust?.let { target ->
         AlertDialog(
-            onDismissRequest = { if (!busy) pendingTrust = null },
+            onDismissRequest = { if (!effectiveBusy) pendingTrust = null },
             title = { Text("确认信任插件：${target.displayName}") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("包名：${target.packageName}", fontSize = 12.sp)
                     Text("版本：${target.versionName} (${target.versionCode}) · API v${target.apiVersion}", fontSize = 12.sp)
-                    Text("签名 SHA-256：", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "签名 SHA-256：",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (target.certSha256.isNotBlank()) {
+                            TextButton(onClick = {
+                                context.sendToClip(target.certSha256)
+                                context.toastOnUi("已复制完整指纹")
+                            }) {
+                                Text("复制指纹", color = colors.accent, fontSize = 11.sp)
+                            }
+                        }
+                    }
                     Text(
                         target.certSha256.ifBlank { "(无法读取签名)" },
                         fontSize = 11.sp,
@@ -206,7 +491,7 @@ internal fun TtsPluginManageDialog(
             },
             confirmButton = {
                 TextButton(
-                    enabled = !busy && target.certSha256.isNotBlank(),
+                    enabled = !effectiveBusy && target.certSha256.isNotBlank(),
                     onClick = {
                         busy = true
                         scope.launch {
@@ -222,34 +507,102 @@ internal fun TtsPluginManageDialog(
                 }
             },
             dismissButton = {
-                TextButton(enabled = !busy, onClick = { pendingTrust = null }) {
+                TextButton(enabled = !effectiveBusy, onClick = { pendingTrust = null }) {
                     Text("取消", color = colors.subText)
                 }
             }
         )
     }
+
+    pendingDeletePack?.let { target ->
+        AlertDialog(
+            onDismissRequest = { if (!effectiveBusy) pendingDeletePack = null },
+            title = { Text("删除语音包") },
+            text = {
+                Text("确定删除「${target.name.ifBlank { target.engineCode }}」及其发音人数据吗？已引用该引擎的角色/书籍将被重置。")
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !effectiveBusy,
+                    onClick = {
+                        busy = true
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                TtsVoicePackRepository.deletePack(target.engineCode, context)
+                            }
+                            statusMessage = "已删除语音包：${target.name.ifBlank { target.engineCode }}"
+                            busy = false
+                            pendingDeletePack = null
+                        }
+                    }
+                ) {
+                    Text("确认删除", color = colors.danger)
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !effectiveBusy, onClick = { pendingDeletePack = null }) {
+                    Text("取消", color = colors.subText)
+                }
+            }
+        )
+    }
+
+    configTarget?.let { (code, title, fields) ->
+        TtsPluginEngineConfigDialog(
+            engineCode = code,
+            engineTitle = title,
+            fields = fields,
+            onDismiss = { configTarget = null },
+            onSaved = {
+                configTarget = null
+                diagResults.remove(code)
+                statusMessage = "已保存「$title」配置"
+                context.toastOnUi("已保存引擎配置")
+            }
+        )
+    }
+
+    speakersTarget?.let { engine ->
+        val speakers = packSpeakers.filter { it.engineCode.equals(engine.engineCode, ignoreCase = true) }
+        TtsVoicePackSpeakersDialog(
+            engine = engine,
+            speakers = speakers,
+            onDismiss = { speakersTarget = null }
+        )
+    }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun TtsPluginEngineConfigDialog(
     engineCode: String,
     engineTitle: String,
-    fields: List<TtsConfigField>,
+    fields: List<TtsRichConfigField>,
     onDismiss: () -> Unit,
     onSaved: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val colors = rememberTtsPluginColors()
-    val values = remember(engineCode) {
-        val current = TtsPluginManager.getEngineConfig(engineCode)
-        mutableStateMapOf<String, String>().apply {
-            fields.forEach { field ->
-                put(field.key, current[field.key] ?: field.defaultValue)
-            }
-        }
-    }
+    val values = remember(engineCode) { mutableStateMapOf<String, String>() }
+    val secretVisible = remember(engineCode) { mutableStateMapOf<String, Boolean>() }
+    var loading by remember(engineCode) { mutableStateOf(true) }
     var saving by remember { mutableStateOf(false) }
+    var testing by remember { mutableStateOf(false) }
+    var validationError by remember { mutableStateOf("") }
+    var testResult by remember { mutableStateOf<TtsEngineHealth?>(null) }
+
+    LaunchedEffect(engineCode, fields) {
+        loading = true
+        val current = withContext(Dispatchers.IO) {
+            TtsPluginManager.getEngineConfig(engineCode)
+        }
+        values.clear()
+        fields.forEach { field ->
+            values[field.key] = current[field.key] ?: field.defaultValue
+        }
+        loading = false
+    }
 
     Dialog(onDismissRequest = { if (!saving) onDismiss() }) {
         CompositionLocalProvider(
@@ -258,56 +611,205 @@ internal fun TtsPluginEngineConfigDialog(
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .widthIn(max = 480.dp),
+                    .widthIn(max = 500.dp),
                 color = colors.page,
                 shape = RoundedCornerShape(context.composePanelRadius()),
                 border = BorderStroke(1.dp, colors.stroke)
             ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             text = "配置 · $engineTitle",
                             color = colors.text,
                             fontSize = 17.sp,
                             fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         TextButton(enabled = !saving, onClick = onDismiss) {
                             Text("关闭", color = colors.subText)
                         }
                     }
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 360.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        items(fields, key = { it.key }) { field ->
-                            OutlinedTextField(
-                                value = values[field.key].orEmpty(),
-                                onValueChange = { values[field.key] = it },
-                                label = { Text(field.label + if (field.required) " *" else "") },
-                                placeholder = if (field.hint.isNotBlank()) ({ Text(field.hint) }) else null,
-                                singleLine = true,
-                                visualTransformation = if (field.secret) {
-                                    PasswordVisualTransformation()
-                                } else {
-                                    VisualTransformation.None
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            )
+                    if (loading) {
+                        Text("正在读取当前配置…", color = colors.subText, fontSize = 12.sp)
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 380.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            items(fields, key = { it.key }) { field ->
+                                val currentVal = values[field.key].orEmpty()
+                                val isMissing = field.required && validationError.isNotBlank() && currentVal.isBlank()
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    when (field.type) {
+                                        TtsConfigInputType.BOOLEAN -> {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = field.label + if (field.required) " *" else "",
+                                                        color = colors.text,
+                                                        fontSize = 13.sp,
+                                                        fontWeight = FontWeight.Medium
+                                                    )
+                                                    if (field.description.isNotBlank()) {
+                                                        Text(field.description, color = colors.subText, fontSize = 11.sp)
+                                                    }
+                                                }
+                                                Switch(
+                                                    checked = currentVal.equals("true", ignoreCase = true) || currentVal == "1",
+                                                    onCheckedChange = { values[field.key] = it.toString() }
+                                                )
+                                            }
+                                        }
+                                        TtsConfigInputType.SELECT -> {
+                                            Text(
+                                                text = field.label + if (field.required) " *" else "",
+                                                color = if (isMissing) colors.danger else colors.text,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                            if (field.description.isNotBlank()) {
+                                                Text(field.description, color = colors.subText, fontSize = 11.sp)
+                                            }
+                                            FlowRow(
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                field.options.forEach { option ->
+                                                    val selected = currentVal == option.value
+                                                    Surface(
+                                                        onClick = { values[field.key] = option.value },
+                                                        color = if (selected) colors.accent.copy(alpha = 0.14f) else colors.card,
+                                                        shape = RoundedCornerShape(context.composeActionRadius()),
+                                                        border = BorderStroke(1.dp, if (selected) colors.accent else colors.stroke)
+                                                    ) {
+                                                        Text(
+                                                            text = option.label,
+                                                            color = if (selected) colors.accent else colors.text,
+                                                            fontSize = 12.sp,
+                                                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        TtsConfigInputType.MULTILINE -> {
+                                            OutlinedTextField(
+                                                value = currentVal,
+                                                onValueChange = { values[field.key] = it },
+                                                label = { Text(field.label + if (field.required) " *" else "") },
+                                                placeholder = if (field.hint.isNotBlank()) ({ Text(field.hint) }) else null,
+                                                isError = isMissing,
+                                                minLines = 2,
+                                                maxLines = 5,
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                            if (field.description.isNotBlank()) {
+                                                Text(field.description, color = colors.subText, fontSize = 11.sp)
+                                            }
+                                        }
+                                        TtsConfigInputType.SECRET -> {
+                                            val revealed = secretVisible[field.key] == true
+                                            OutlinedTextField(
+                                                value = currentVal,
+                                                onValueChange = { values[field.key] = it },
+                                                label = { Text(field.label + if (field.required) " *" else "") },
+                                                placeholder = if (field.hint.isNotBlank()) ({ Text(field.hint) }) else null,
+                                                isError = isMissing,
+                                                singleLine = true,
+                                                visualTransformation = if (revealed) {
+                                                    VisualTransformation.None
+                                                } else {
+                                                    PasswordVisualTransformation()
+                                                },
+                                                trailingIcon = {
+                                                    TextButton(onClick = { secretVisible[field.key] = !revealed }) {
+                                                        Text(if (revealed) "隐藏" else "显示", color = colors.accent, fontSize = 11.sp)
+                                                    }
+                                                },
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                            if (field.description.isNotBlank()) {
+                                                Text(field.description, color = colors.subText, fontSize = 11.sp)
+                                            }
+                                        }
+                                        TtsConfigInputType.TEXT,
+                                        TtsConfigInputType.NUMBER -> {
+                                            OutlinedTextField(
+                                                value = currentVal,
+                                                onValueChange = { values[field.key] = it },
+                                                label = { Text(field.label + if (field.required) " *" else "") },
+                                                placeholder = if (field.hint.isNotBlank()) ({ Text(field.hint) }) else null,
+                                                isError = isMissing,
+                                                singleLine = true,
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                            if (field.description.isNotBlank()) {
+                                                Text(field.description, color = colors.subText, fontSize = 11.sp)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
-                    Row(
+                    if (validationError.isNotBlank()) {
+                        Text(validationError, color = colors.danger, fontSize = 11.sp)
+                    }
+                    testResult?.let { result ->
+                        val label = buildString {
+                            append(if (result.ok) "诊断通过：" else "诊断失败：")
+                            append(result.message)
+                            if (result.latencyMs >= 0L) append("（${result.latencyMs}ms）")
+                        }
+                        Text(
+                            text = label,
+                            color = if (result.ok) colors.accent else colors.danger,
+                            fontSize = 11.sp
+                        )
+                    }
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
+                        TextButton(
+                            enabled = !saving && !testing && !loading,
+                            onClick = {
+                                fields.forEach { values[it.key] = it.defaultValue }
+                                validationError = ""
+                                testResult = null
+                            }
+                        ) { Text("恢复默认", color = colors.subText) }
+                        TextButton(
+                            enabled = !saving && !testing && !loading,
+                            onClick = {
+                                testing = true
+                                testResult = null
+                                val snapshot = values.toMap()
+                                scope.launch {
+                                    testResult = TtsPluginManager.checkEngineHealth(engineCode, configOverride = snapshot)
+                                    testing = false
+                                }
+                            }
+                        ) { Text(if (testing) "测试中…" else "测试连接", color = colors.accent) }
                         TextButton(enabled = !saving, onClick = onDismiss) {
                             Text("取消", color = colors.subText)
                         }
                         TextButton(
-                            enabled = !saving,
+                            enabled = !saving && !loading,
                             onClick = {
+                                val missing = fields.filter { it.required && values[it.key]?.trim().isNullOrEmpty() }
+                                if (missing.isNotEmpty()) {
+                                    validationError = "请填写必填项：${missing.joinToString("、") { it.label }}"
+                                    return@TextButton
+                                }
+                                validationError = ""
                                 saving = true
                                 val snapshot = values.toMap()
                                 scope.launch {
@@ -318,9 +820,7 @@ internal fun TtsPluginEngineConfigDialog(
                                     onSaved()
                                 }
                             }
-                        ) {
-                            Text("保存", color = colors.accent)
-                        }
+                        ) { Text("保存", color = colors.accent, fontWeight = FontWeight.SemiBold) }
                     }
                 }
             }
@@ -329,12 +829,363 @@ internal fun TtsPluginEngineConfigDialog(
 }
 
 @Composable
+internal fun TtsVoicePackSpeakersDialog(
+    engine: TtsVoicePackEngine,
+    speakers: List<TtsVoicePackSpeaker>,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val colors = rememberTtsPluginColors()
+    var query by remember(engine.engineCode) { mutableStateOf("") }
+    var tuningTarget by remember { mutableStateOf<TtsVoicePackSpeaker?>(null) }
+    val filtered = remember(speakers, query) {
+        val term = query.trim()
+        if (term.isEmpty()) {
+            speakers
+        } else {
+            speakers.filter {
+                it.name.contains(term, ignoreCase = true) ||
+                    it.code.contains(term, ignoreCase = true) ||
+                    it.desc.contains(term, ignoreCase = true) ||
+                    it.groupName.contains(term, ignoreCase = true)
+            }
+        }
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        CompositionLocalProvider(
+            LocalTextStyle provides LocalTextStyle.current.copy(fontFamily = FontFamily(context.uiTypeface()))
+        ) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 520.dp),
+                color = colors.page,
+                shape = RoundedCornerShape(context.composePanelRadius()),
+                border = BorderStroke(1.dp, colors.stroke)
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "发音人调音 · ${engine.name.ifBlank { engine.engineCode }}",
+                            color = colors.text,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        TextButton(onClick = onDismiss) {
+                            Text("关闭", color = colors.subText)
+                        }
+                    }
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        placeholder = { Text("搜索发音人名称 / ID / 描述") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 120.dp, max = 420.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (filtered.isEmpty()) {
+                            item {
+                                Text("没有匹配的发音人", color = colors.subText, fontSize = 12.sp, modifier = Modifier.padding(12.dp))
+                            }
+                        } else {
+                            items(filtered, key = { it.id }) { sp ->
+                                val customized = !sp.speed.isDefaultTuning() ||
+                                    !sp.pitch.isDefaultTuning() ||
+                                    !sp.volume.isDefaultTuning()
+                                Surface(
+                                    onClick = { tuningTarget = sp },
+                                    color = colors.card,
+                                    shape = RoundedCornerShape(context.composeActionRadius()),
+                                    border = BorderStroke(1.dp, if (customized) colors.accent else colors.stroke),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        PluginAvatarThumbnail(avatarPath = sp.avatarPath, size = 34.dp)
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(sp.name.ifBlank { sp.code }, color = colors.text, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(
+                                                listOf(sp.groupName, sp.code, sp.desc).filter { it.isNotBlank() }.joinToString(" · "),
+                                                color = colors.subText,
+                                                fontSize = 11.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            if (customized) {
+                                                Text(
+                                                    "语速 ${formatFactor(sp.speed)} · 音高 ${formatFactor(sp.pitch)} · 音量 ${formatFactor(sp.volume)}",
+                                                    color = colors.accent,
+                                                    fontSize = 10.sp
+                                                )
+                                            }
+                                        }
+                                        Text("调音", color = colors.accent, fontSize = 12.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    tuningTarget?.let { sp ->
+        TtsSpeakerTuningDialog(
+            engineCode = sp.engineCode,
+            speakerCode = sp.code,
+            speakerName = sp.name.ifBlank { sp.code },
+            sampleRate = sp.sampleRate,
+            description = sp.desc,
+            initialSpeed = sp.speed,
+            initialPitch = sp.pitch,
+            initialVolume = sp.volume,
+            onDismiss = { tuningTarget = null },
+            onSaved = { tuningTarget = null }
+        )
+    }
+}
+
+@Composable
+internal fun TtsSpeakerTuningDialog(
+    engineCode: String,
+    speakerCode: String,
+    speakerName: String,
+    sampleRate: Int,
+    description: String = "",
+    initialSpeed: Float,
+    initialPitch: Float,
+    initialVolume: Float,
+    onDismiss: () -> Unit,
+    onSaved: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val colors = rememberTtsPluginColors()
+    var speed by remember(engineCode, speakerCode) { mutableFloatStateOf(initialSpeed.coerceIn(0.5f, 2.0f)) }
+    var pitch by remember(engineCode, speakerCode) { mutableFloatStateOf(initialPitch.coerceIn(0.5f, 2.0f)) }
+    var volume by remember(engineCode, speakerCode) { mutableFloatStateOf(initialVolume.coerceIn(0.2f, 2.0f)) }
+    var previewJob by remember(engineCode, speakerCode) { mutableStateOf<Job?>(null) }
+    var previewing by remember(engineCode, speakerCode) { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf("") }
+
+    Dialog(onDismissRequest = {
+        previewJob?.cancel()
+        if (!saving) onDismiss()
+    }) {
+        CompositionLocalProvider(
+            LocalTextStyle provides LocalTextStyle.current.copy(fontFamily = FontFamily(context.uiTypeface()))
+        ) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 460.dp),
+                color = colors.page,
+                shape = RoundedCornerShape(context.composePanelRadius()),
+                border = BorderStroke(1.dp, colors.stroke)
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "调音 · $speakerName",
+                                color = colors.text,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "$speakerCode · ${sampleRate}Hz",
+                                color = colors.subText,
+                                fontSize = 11.sp
+                            )
+                        }
+                        TextButton(onClick = {
+                            previewJob?.cancel()
+                            onDismiss()
+                        }) { Text("关闭", color = colors.subText) }
+                    }
+                    if (description.isNotBlank()) {
+                        Text(description, color = colors.subText, fontSize = 12.sp)
+                    }
+                    TuningSliderRow("基准语速", speed, 0.5f..2.0f, colors) { speed = it }
+                    TuningSliderRow("音高", pitch, 0.5f..2.0f, colors) { pitch = it }
+                    TuningSliderRow("音量", volume, 0.2f..2.0f, colors) { volume = it }
+                    if (message.isNotBlank()) {
+                        Text(message, color = colors.subText, fontSize = 11.sp)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(
+                            enabled = !saving,
+                            onClick = {
+                                previewJob?.cancel()
+                                if (previewing) {
+                                    previewing = false
+                                    return@TextButton
+                                }
+                                message = ""
+                                previewing = true
+                                val route = SpeechRoute(
+                                    engineType = SpeechRoute.ENGINE_PLUGIN,
+                                    engineValue = engineCode,
+                                    speakerName = speakerName,
+                                    toneID = speakerCode,
+                                    source = SpeechRoute.SOURCE_MANUAL
+                                )
+                                previewJob = scope.launch {
+                                    try {
+                                        VoiceSamplePlayer.play(
+                                            context = context,
+                                            route = route,
+                                            speedOverride = speed,
+                                            pitchOverride = pitch,
+                                            volumeOverride = volume
+                                        )
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (e: Throwable) {
+                                        message = "试听失败：${e.message?.take(80) ?: e.javaClass.simpleName}"
+                                    } finally {
+                                        previewing = false
+                                    }
+                                }
+                            }
+                        ) { Text(if (previewing) "停止试听" else "试听", color = colors.accent) }
+                        TextButton(
+                            enabled = !saving,
+                            onClick = {
+                                speed = 1.0f
+                                pitch = 1.0f
+                                volume = 1.0f
+                                message = "已重置为 1.00x（点击保存生效）"
+                            }
+                        ) { Text("恢复默认", color = colors.subText) }
+                        TextButton(
+                            enabled = !saving,
+                            onClick = {
+                                previewJob?.cancel()
+                                saving = true
+                                val s = speed
+                                val p = pitch
+                                val v = volume
+                                scope.launch {
+                                    val updated = withContext(Dispatchers.IO) {
+                                        TtsVoicePackRepository.updateSpeakerTuning(engineCode, speakerCode, s, p, v)
+                                    }
+                                    saving = false
+                                    if (updated) {
+                                        context.toastOnUi("已保存发音人调音")
+                                        onSaved()
+                                    } else {
+                                        message = "仅已导入语音包的发音人支持持久化调音"
+                                    }
+                                }
+                            }
+                        ) { Text("保存", color = colors.accent, fontWeight = FontWeight.SemiBold) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TuningSliderRow(
+    label: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    colors: TtsPluginColors,
+    onValueChange: (Float) -> Unit
+) {
+    Column {
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(label, color = colors.text, fontSize = 13.sp, modifier = Modifier.weight(1f))
+            Text(formatFactor(value), color = colors.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        }
+        Slider(
+            value = value,
+            onValueChange = onValueChange,
+            valueRange = range,
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+}
+
+@Composable
+internal fun PluginAvatarThumbnail(
+    avatarPath: String,
+    size: androidx.compose.ui.unit.Dp,
+    modifier: Modifier = Modifier
+) {
+    if (avatarPath.isBlank()) return
+    var bitmap by remember(avatarPath) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(avatarPath) {
+        bitmap = withContext(Dispatchers.IO) {
+            decodeSampledBitmap(avatarPath, 96, 96)
+        }
+    }
+    bitmap?.let { bmp ->
+        Image(
+            bitmap = bmp.asImageBitmap(),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = modifier
+                .size(size)
+                .clip(CircleShape)
+        )
+    }
+}
+
+private fun decodeSampledBitmap(path: String, reqWidth: Int, reqHeight: Int): Bitmap? {
+    val file = File(path)
+    if (!file.exists() || !file.isFile) return null
+    return runCatching {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while (bounds.outHeight / sample > reqHeight * 2 || bounds.outWidth / sample > reqWidth * 2) {
+            sample *= 2
+        }
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        BitmapFactory.decodeFile(path, opts)
+    }.getOrNull()
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 private fun PluginCard(
     plugin: InstalledTtsPluginInfo,
+    catalogVersion: Long,
     colors: TtsPluginColors,
     busy: Boolean,
+    diagResults: Map<String, TtsEngineHealth>,
+    diagBusy: Map<String, Boolean>,
+    onCopyFingerprint: () -> Unit,
     onToggle: (Boolean) -> Unit,
-    onRetrust: () -> Unit
+    onRetrust: () -> Unit,
+    onRetryLoad: () -> Unit,
+    onOpenConfig: (String, String, List<TtsRichConfigField>) -> Unit,
+    onDiagnose: (String) -> Unit,
+    onRefreshSpeakers: (String, String) -> Unit
 ) {
     val (statusText, statusColor) = when (plugin.status) {
         TtsPluginStatus.LOADED -> "已加载" to colors.accent
@@ -374,7 +1225,10 @@ private fun PluginCard(
                     onCheckedChange = onToggle
                 )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.Center
+            ) {
                 Text(statusText, color = statusColor, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                 Text("API v${plugin.apiVersion}", color = colors.subText, fontSize = 11.sp)
                 if (plugin.certSha256.isNotBlank()) {
@@ -382,19 +1236,19 @@ private fun PluginCard(
                         "SHA256:${plugin.certSha256.take(12)}…",
                         color = colors.subText,
                         fontSize = 10.sp,
-                        fontFamily = FontFamily.Monospace
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier.clickable(onClick = onCopyFingerprint)
+                    )
+                    Text(
+                        "复制指纹",
+                        color = colors.accent,
+                        fontSize = 10.sp,
+                        modifier = Modifier.clickable(onClick = onCopyFingerprint)
                     )
                 }
             }
             if (plugin.description.isNotBlank()) {
                 Text(plugin.description, color = colors.subText, fontSize = 11.sp)
-            }
-            if (plugin.loadedEngineCodes.isNotEmpty()) {
-                Text(
-                    "已提供引擎：${plugin.loadedEngineCodes.joinToString("、")}",
-                    color = colors.text,
-                    fontSize = 11.sp
-                )
             }
             if (plugin.errorMessage.isNotBlank()) {
                 Text(plugin.errorMessage, color = colors.danger, fontSize = 11.sp)
@@ -404,6 +1258,209 @@ private fun PluginCard(
                     Text("重新确认并信任", color = colors.accent, fontSize = 12.sp)
                 }
             }
+            if (plugin.status == TtsPluginStatus.LOAD_ERROR) {
+                TextButton(enabled = !busy, onClick = onRetryLoad) {
+                    Text("重试加载", color = colors.accent, fontSize = 12.sp)
+                }
+            }
+            if (plugin.status == TtsPluginStatus.LOADED && plugin.loadedEngineCodes.isNotEmpty()) {
+                plugin.loadedEngineCodes.forEach { code ->
+                    val provider = remember(code, catalogVersion) { TtsPluginManager.findProvider(code) }
+                    val fields = remember(code, catalogVersion) { TtsPluginManager.effectiveConfigFields(code) }
+                    val missing = remember(code, catalogVersion) {
+                        TtsPluginManager.missingRequiredConfigFields(code)
+                    }
+                    val engineTitle = provider?.descriptor?.displayName?.ifBlank { code } ?: code
+                    val modeText = when (provider?.descriptor?.mode) {
+                        TtsEngineMode.OFFLINE -> "离线"
+                        TtsEngineMode.HYBRID -> "混合"
+                        else -> "在线"
+                    }
+                    val concurrency = provider?.descriptor?.maxConcurrency?.coerceIn(1, 8) ?: 1
+                    val diag = diagResults[code]
+                    val checking = diagBusy[code] == true
+
+                    Surface(
+                        color = colors.page,
+                        shape = RoundedCornerShape(LocalContext.current.composeActionRadius()),
+                        border = BorderStroke(1.dp, colors.stroke),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp)
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    engineTitle,
+                                    color = colors.text,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text("$modeText · 并发 x$concurrency", color = colors.subText, fontSize = 10.sp)
+                            }
+                            Text(code, color = colors.subText, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                            if (missing.isNotEmpty()) {
+                                Text(
+                                    "缺少必填配置：${missing.joinToString("、") { it.label }}",
+                                    color = colors.danger,
+                                    fontSize = 10.sp
+                                )
+                            }
+                            diag?.let { h ->
+                                val msg = buildString {
+                                    append(if (h.ok) "✓ " else "✗ ")
+                                    append(h.message)
+                                    if (h.latencyMs >= 0L) append(" (${h.latencyMs}ms)")
+                                }
+                                Text(msg, color = if (h.ok) colors.accent else colors.danger, fontSize = 10.sp)
+                            }
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                if (fields.isNotEmpty()) {
+                                    TextButton(
+                                        enabled = !busy,
+                                        onClick = { onOpenConfig(code, engineTitle, fields) }
+                                    ) { Text("配置", color = colors.accent, fontSize = 11.sp) }
+                                }
+                                TextButton(
+                                    enabled = !busy && !checking,
+                                    onClick = { onDiagnose(code) }
+                                ) { Text(if (checking) "诊断中…" else "诊断", color = colors.accent, fontSize = 11.sp) }
+                                if (provider is TtsDynamicSpeakerProvider) {
+                                    TextButton(
+                                        enabled = !busy && !checking,
+                                        onClick = { onRefreshSpeakers(code, engineTitle) }
+                                    ) { Text("刷新音色", color = colors.accent, fontSize = 11.sp) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun VoicePackCard(
+    engine: TtsVoicePackEngine,
+    speakerCount: Int,
+    catalogVersion: Long,
+    colors: TtsPluginColors,
+    busy: Boolean,
+    diagResult: TtsEngineHealth?,
+    isDiagnosing: Boolean,
+    onOpenSpeakers: () -> Unit,
+    onOpenConfig: (String, String, List<TtsRichConfigField>) -> Unit,
+    onDiagnose: (String) -> Unit,
+    onClearCache: (String, String) -> Unit,
+    onDelete: () -> Unit
+) {
+    val context = LocalContext.current
+    val provider = remember(engine.engineCode, catalogVersion) { TtsPluginManager.findProvider(engine.engineCode) }
+    val fields = remember(engine.engineCode, catalogVersion) { TtsPluginManager.effectiveConfigFields(engine.engineCode) }
+    val packValid = remember(engine.engineCode, catalogVersion, provider) {
+        provider != null && TtsPluginManager.isPackValid(engine.engineCode)
+    }
+    var sizeBytes by remember(engine.engineCode, engine.updatedAt) { mutableStateOf(0L) }
+    LaunchedEffect(engine.engineCode, engine.updatedAt) {
+        sizeBytes = withContext(Dispatchers.IO) {
+            TtsVoicePackRepository.packDiskSizeBytes(engine.engineCode, context)
+        }
+    }
+    val title = engine.name.ifBlank { engine.engineCode }
+    val bindingLabel = when {
+        provider == null -> "未安装/未启用对应插件" to colors.danger
+        !packValid -> "语音包校验未通过" to colors.danger
+        else -> "已绑定 · ${provider.descriptor.displayName}" to colors.accent
+    }
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = colors.card,
+        shape = RoundedCornerShape(context.composeActionRadius()),
+        border = BorderStroke(1.dp, if (provider != null && packValid) colors.stroke else colors.danger.copy(alpha = 0.45f))
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = title,
+                        color = colors.text,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${engine.engineCode} · ${if (engine.isOffline) "离线" else "在线"} · ${speakerCount} 个发言人 · ${formatBytes(sizeBytes)}",
+                        color = colors.subText,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Text(bindingLabel.first, color = bindingLabel.second, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+            diagResult?.let { h ->
+                val msg = buildString {
+                    append(if (h.ok) "✓ " else "✗ ")
+                    append(h.message)
+                    if (h.latencyMs >= 0L) append(" (${h.latencyMs}ms)")
+                }
+                Text(msg, color = if (h.ok) colors.accent else colors.danger, fontSize = 10.sp)
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(enabled = !busy && speakerCount > 0, onClick = onOpenSpeakers) {
+                    Text("调音/发言人", color = colors.accent, fontSize = 11.sp)
+                }
+                if (provider != null && fields.isNotEmpty()) {
+                    TextButton(enabled = !busy, onClick = { onOpenConfig(engine.engineCode, title, fields) }) {
+                        Text("配置", color = colors.accent, fontSize = 11.sp)
+                    }
+                }
+                if (provider != null) {
+                    TextButton(enabled = !busy && !isDiagnosing, onClick = { onDiagnose(engine.engineCode) }) {
+                        Text(if (isDiagnosing) "诊断中…" else "诊断", color = colors.accent, fontSize = 11.sp)
+                    }
+                }
+                TextButton(enabled = !busy, onClick = { onClearCache(engine.engineCode, title) }) {
+                    Text("清缓存", color = colors.subText, fontSize = 11.sp)
+                }
+                TextButton(enabled = !busy, onClick = onDelete) {
+                    Text("删除", color = colors.danger, fontSize = 11.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PluginTabPill(
+    text: String,
+    selected: Boolean,
+    colors: TtsPluginColors,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        modifier = modifier.height(34.dp),
+        color = if (selected) colors.page else Color.Transparent,
+        shape = RoundedCornerShape(LocalContext.current.composeActionRadius()),
+        border = if (selected) BorderStroke(1.dp, colors.accent.copy(alpha = 0.4f)) else null
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Text(
+                text = text,
+                color = if (selected) colors.accent else colors.subText,
+                fontSize = 12.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
@@ -429,6 +1486,20 @@ private fun PluginActionPill(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
         )
     }
+}
+
+private fun Float.isDefaultTuning(): Boolean = kotlin.math.abs(this - 1.0f) < 0.005f
+
+private fun formatFactor(value: Float): String = String.format(Locale.ROOT, "%.2fx", value)
+
+private fun formatBytes(bytes: Long): String {
+    if (bytes <= 0L) return "0 B"
+    if (bytes < 1024L) return "$bytes B"
+    val kb = bytes / 1024.0
+    if (kb < 1024.0) return String.format(Locale.ROOT, "%.1f KB", kb)
+    val mb = kb / 1024.0
+    if (mb < 1024.0) return String.format(Locale.ROOT, "%.1f MB", mb)
+    return String.format(Locale.ROOT, "%.2f GB", mb / 1024.0)
 }
 
 private data class TtsPluginColors(

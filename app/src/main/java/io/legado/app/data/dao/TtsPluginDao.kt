@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Update
 import io.legado.app.data.entities.TtsPluginTrust
 import io.legado.app.data.entities.TtsVoicePackEngine
 import io.legado.app.data.entities.TtsVoicePackSpeaker
@@ -30,16 +31,16 @@ interface TtsPluginDao {
     @Query("SELECT * FROM tts_voice_pack_engines ORDER BY name COLLATE NOCASE, engineCode")
     fun flowAllEngines(): Flow<List<TtsVoicePackEngine>>
 
-    @Query("SELECT * FROM tts_voice_pack_engines WHERE engineCode = :engineCode")
+    @Query("SELECT * FROM tts_voice_pack_engines WHERE engineCode = :engineCode COLLATE NOCASE")
     fun getEngine(engineCode: String): TtsVoicePackEngine?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun upsertEngine(engine: TtsVoicePackEngine)
 
-    @Query("UPDATE tts_voice_pack_engines SET configJson = :configJson, updatedAt = :updatedAt WHERE engineCode = :engineCode")
+    @Query("UPDATE tts_voice_pack_engines SET configJson = :configJson, updatedAt = :updatedAt WHERE engineCode = :engineCode COLLATE NOCASE")
     fun updateEngineConfig(engineCode: String, configJson: String, updatedAt: Long)
 
-    @Query("DELETE FROM tts_voice_pack_engines WHERE engineCode = :engineCode")
+    @Query("DELETE FROM tts_voice_pack_engines WHERE engineCode = :engineCode COLLATE NOCASE")
     fun deleteEngine(engineCode: String)
 
     @Query("SELECT * FROM tts_voice_pack_speakers ORDER BY engineCode, sortOrder, name")
@@ -48,15 +49,21 @@ interface TtsPluginDao {
     @Query("SELECT * FROM tts_voice_pack_speakers ORDER BY engineCode, sortOrder, name")
     fun flowAllSpeakers(): Flow<List<TtsVoicePackSpeaker>>
 
-    @Query("SELECT * FROM tts_voice_pack_speakers WHERE engineCode = :engineCode ORDER BY sortOrder, name")
+    @Query("SELECT * FROM tts_voice_pack_speakers WHERE engineCode = :engineCode COLLATE NOCASE ORDER BY sortOrder, name")
     fun speakersByEngine(engineCode: String): List<TtsVoicePackSpeaker>
 
-    @Query("SELECT * FROM tts_voice_pack_speakers WHERE engineCode = :engineCode AND code = :code LIMIT 1")
+    @Query("SELECT * FROM tts_voice_pack_speakers WHERE engineCode = :engineCode COLLATE NOCASE AND code = :code LIMIT 1")
     fun getSpeaker(engineCode: String, code: String): TtsVoicePackSpeaker?
+
+    @Query("SELECT * FROM tts_voice_pack_speakers WHERE id = :id LIMIT 1")
+    fun getSpeakerById(id: String): TtsVoicePackSpeaker?
+
+    @Update
+    fun updateSpeaker(speaker: TtsVoicePackSpeaker)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun upsertSpeakers(speakers: List<TtsVoicePackSpeaker>)
 
-    @Query("DELETE FROM tts_voice_pack_speakers WHERE engineCode = :engineCode")
+    @Query("DELETE FROM tts_voice_pack_speakers WHERE engineCode = :engineCode COLLATE NOCASE")
     fun deleteSpeakersByEngine(engineCode: String)
 }

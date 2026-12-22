@@ -28,5 +28,6 @@ data class ImportPackSummary(
     val importerName: String,
     val engineCount: Int,
     val speakerCount: Int,
-    val engineNames: List<String>
+    val engineNames: List<String>,
+    val packWarnings: List<String> = emptyList()
 )

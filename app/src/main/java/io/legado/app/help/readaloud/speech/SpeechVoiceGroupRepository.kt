@@ -35,14 +35,14 @@ object SpeechVoiceGroupRepository {
         }
         val pluginGroupsByCode = SpeechVoiceCatalogRepository.pluginGroups()
             .filter { it.warning.isBlank() }
-            .associateBy { it.engineValue }
+            .associateBy { it.engineValue.lowercase() }
         return groups.mapNotNull { group ->
             val validItems = itemsByGroup[group.id]
                 .orEmpty()
                 .mapNotNull itemLoop@ { item ->
                     if (itemKey(item) in blockedKeys) return@itemLoop null
                     if (item.engineType == SpeechRoute.ENGINE_PLUGIN) {
-                        val pluginGroup = pluginGroupsByCode[item.engineValue] ?: return@itemLoop null
+                        val pluginGroup = pluginGroupsByCode[item.engineValue.lowercase()] ?: return@itemLoop null
                         if (item.toneID.isBlank()) return@itemLoop item.copy(engineName = pluginGroup.title)
                         val option = pluginGroup.options.firstOrNull { it.toneID == item.toneID }
                             ?: return@itemLoop null
@@ -163,7 +163,7 @@ object SpeechVoiceGroupRepository {
             }
             SpeechRoute.ENGINE_PLUGIN -> {
                 val pluginGroup = SpeechVoiceCatalogRepository.pluginGroups()
-                    .firstOrNull { it.engineValue == item.engineValue }
+                    .firstOrNull { it.engineValue.equals(item.engineValue, ignoreCase = true) }
                     ?: return false
                 when {
                     item.toneID.isBlank() -> true

@@ -6,12 +6,14 @@ import io.legado.tts.plugin.api.TtsVoicePackData
 import io.legado.tts.plugin.api.TtsVoicePackImporter
 import java.io.File
 import java.io.FileOutputStream
+import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 
 /**
  * Built-in importer for MultiTTS online and offline `.zip` voice packs.
- * Safely strips SnakeYAML Java class tags and defends against Zip Slip path traversal.
+ * Safely strips SnakeYAML Java class tags, defends against Zip Slip / zip bombs,
+ * and swaps extracted directories atomically.
  */
 class MultiTtsPackImporter : TtsVoicePackImporter {
 
@@ -23,11 +25,27 @@ class MultiTtsPackImporter : TtsVoicePackImporter {
     }
 
     override fun importPack(archiveFile: File, targetRootDir: File): List<TtsVoicePackData> {
+        return importPackWithMeta(archiveFile, targetRootDir).map { it.pack }
+    }
+
+    internal data class ImportedPackWithMeta(
+        val pack: TtsVoicePackData,
+        val speakerExtendDefaults: Map<String, Map<String, String>>
+    )
+
+    internal fun importPackWithMeta(
+        archiveFile: File,
+        targetRootDir: File
+    ): List<ImportedPackWithMeta> {
         if (!archiveFile.exists()) {
             throw TtsPluginException("语音包文件不存在: ${archiveFile.name}")
         }
+        targetRootDir.mkdirs()
         ZipFile(archiveFile).use { zip ->
             val entries = java.util.Collections.list(zip.entries())
+            if (entries.size > MAX_ENTRY_COUNT) {
+                throw TtsPluginException("压缩包文件数量超过上限（$MAX_ENTRY_COUNT）")
+            }
             val entryNames = entries.map { normalizeEntryName(it.name) }.toSet()
             val rootPrefix = findConfigPrefix(entryNames)
                 ?: throw TtsPluginException("压缩包内未找到 config.yaml")
@@ -62,7 +80,7 @@ class MultiTtsPackImporter : TtsVoicePackImporter {
                 throw TtsPluginException("config.yaml 中未解析出任何发音人配置")
             }
 
-            val packDatas = ArrayList<TtsVoicePackData>()
+            val packDatas = ArrayList<ImportedPackWithMeta>()
             val singleEngineCode = if (configMap.size == 1) configMap.keys.first() else null
             configMap.forEach { (engineCodeRaw, value) ->
                 val engineCode = engineCodeRaw.trim()
@@ -70,46 +88,115 @@ class MultiTtsPackImporter : TtsVoicePackImporter {
                 @Suppress("UNCHECKED_CAST")
                 val speakerMaps = value as? List<Map<String, Any?>> ?: return@forEach
                 val safeCode = sanitizeEngineCode(engineCode)
-                val engineDir = File(targetRootDir, safeCode).apply { mkdirs() }
-
-                extractEngineFiles(
-                    zip = zip,
-                    entries = entries,
-                    rootPrefix = rootPrefix,
-                    engineCode = engineCode,
-                    isSingleEngine = singleEngineCode == engineCode,
-                    destDir = engineDir
-                )
-
-                val speakers = speakerMaps.mapNotNull { raw ->
-                    parseSpeaker(raw, engineCode, engineDir)
-                }
-                if (speakers.isEmpty()) return@forEach
-
-                val meta = enginesMeta[engineCode] ?: EngineMeta(
-                    code = engineCode,
-                    name = engineCode,
-                    type = "inner",
-                    note = ""
-                )
-                val isOffline = speakers.any { !it.isOnline }
-                packDatas.add(
-                    TtsVoicePackData(
+                val engineDir = File(targetRootDir, safeCode)
+                val stagingDir = File(targetRootDir, ".staging-$safeCode-${UUID.randomUUID()}")
+                try {
+                    stagingDir.mkdirs()
+                    extractEngineFiles(
+                        zip = zip,
+                        entries = entries,
+                        rootPrefix = rootPrefix,
                         engineCode = engineCode,
-                        engineName = meta.name,
-                        engineType = meta.type,
-                        note = meta.note,
-                        packDir = engineDir,
-                        speakers = speakers,
-                        isOfflinePack = isOffline
+                        isSingleEngine = singleEngineCode == engineCode,
+                        destDir = stagingDir
                     )
-                )
+
+                    val extendDefaultsBySpeaker = LinkedHashMap<String, Map<String, String>>()
+                    val speakers = speakerMaps.mapNotNull { raw ->
+                        val parsed = parseSpeaker(raw, engineCode, engineDir, stagingDir) ?: return@mapNotNull null
+                        if (parsed.extendDefaults.isNotEmpty()) {
+                            extendDefaultsBySpeaker[parsed.descriptor.code] = parsed.extendDefaults
+                        }
+                        parsed.descriptor
+                    }
+                    if (speakers.isEmpty()) {
+                        stagingDir.deleteRecursively()
+                        return@forEach
+                    }
+
+                    swapDirectoryAtomically(stagingDir, engineDir)
+
+                    val meta = enginesMeta[engineCode] ?: EngineMeta(
+                        code = engineCode,
+                        name = engineCode,
+                        type = "inner",
+                        note = ""
+                    )
+                    val isOffline = speakers.any { !it.isOnline }
+                    packDatas.add(
+                        ImportedPackWithMeta(
+                            pack = TtsVoicePackData(
+                                engineCode = engineCode,
+                                engineName = meta.name,
+                                engineType = meta.type,
+                                note = meta.note,
+                                packDir = engineDir,
+                                speakers = speakers,
+                                isOfflinePack = isOffline
+                            ),
+                            speakerExtendDefaults = extendDefaultsBySpeaker
+                        )
+                    )
+                } catch (t: Throwable) {
+                    stagingDir.deleteRecursively()
+                    throw t
+                }
             }
 
             if (packDatas.isEmpty()) {
                 throw TtsPluginException("语音包内未包含有效的发音人条目")
             }
             return packDatas
+        }
+    }
+
+    private fun swapDirectoryAtomically(stagingDir: File, targetDir: File) {
+        if (!targetDir.exists()) {
+            if (!stagingDir.renameTo(targetDir)) {
+                copyDirectoryRecursively(stagingDir, targetDir)
+                stagingDir.deleteRecursively()
+            }
+            return
+        }
+        val backupDir = File(targetDir.parentFile, ".backup-${targetDir.name}-${UUID.randomUUID()}")
+        if (!targetDir.renameTo(backupDir)) {
+            targetDir.deleteRecursively()
+            if (!stagingDir.renameTo(targetDir)) {
+                copyDirectoryRecursively(stagingDir, targetDir)
+                stagingDir.deleteRecursively()
+            }
+            return
+        }
+        if (stagingDir.renameTo(targetDir)) {
+            backupDir.deleteRecursively()
+        } else {
+            val copied = runCatching {
+                copyDirectoryRecursively(stagingDir, targetDir)
+                stagingDir.deleteRecursively()
+            }.isSuccess
+            if (copied) {
+                backupDir.deleteRecursively()
+            } else {
+                targetDir.deleteRecursively()
+                backupDir.renameTo(targetDir)
+                throw TtsPluginException("替换语音包目录失败")
+            }
+        }
+    }
+
+    private fun copyDirectoryRecursively(src: File, dst: File) {
+        if (src.isDirectory) {
+            dst.mkdirs()
+            src.listFiles().orEmpty().forEach { child ->
+                copyDirectoryRecursively(child, File(dst, child.name))
+            }
+        } else {
+            dst.parentFile?.mkdirs()
+            src.inputStream().use { input ->
+                FileOutputStream(dst).use { output ->
+                    input.copyTo(output)
+                }
+            }
         }
     }
 
@@ -124,6 +211,8 @@ class MultiTtsPackImporter : TtsVoicePackImporter {
         val canonicalDest = destDir.canonicalFile
         val canonicalDestPrefix = canonicalDest.path + File.separator
         val engineSubPrefix = "${rootPrefix}${engineCode}/"
+        var totalExtractedBytes = 0L
+        val buffer = ByteArray(16 * 1024)
 
         for (entry in entries) {
             val normalized = normalizeEntryName(entry.name)
@@ -152,17 +241,31 @@ class MultiTtsPackImporter : TtsVoicePackImporter {
             canonicalTarget.parentFile?.mkdirs()
             zip.getInputStream(entry).use { input ->
                 FileOutputStream(canonicalTarget).use { output ->
-                    input.copyTo(output)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        totalExtractedBytes += read
+                        if (totalExtractedBytes > MAX_TOTAL_EXTRACTED_BYTES) {
+                            throw TtsPluginException("语音包解压体积超过安全上限（1 GiB）")
+                        }
+                        output.write(buffer, 0, read)
+                    }
                 }
             }
         }
     }
 
+    private data class ParsedSpeakerResult(
+        val descriptor: TtsSpeakerDescriptor,
+        val extendDefaults: Map<String, String>
+    )
+
     private fun parseSpeaker(
         raw: Map<String, Any?>,
         engineCode: String,
-        engineDir: File
-    ): TtsSpeakerDescriptor? {
+        finalEngineDir: File,
+        stagingDir: File
+    ): ParsedSpeakerResult? {
         val code = raw["code"]?.toString()?.trim().orEmpty()
         val name = raw["name"]?.toString()?.trim().orEmpty().ifBlank { code }
         if (code.isEmpty()) return null
@@ -187,9 +290,16 @@ class MultiTtsPackImporter : TtsVoicePackImporter {
 
         val extendUiRaw = raw["extendUI"]?.toString()?.trim().orEmpty()
         val styles = MultiTtsYamlParser.parseExtendUiStyles(extendUiRaw)
+        val extendDefaults = MultiTtsYamlParser.parseExtendUiDefaults(extendUiRaw)
 
         val avatarRaw = raw["avatar"]?.toString()?.trim().orEmpty()
-        val avatarPath = resolveAvatarPath(engineDir, engineCode, avatarRaw)
+        val avatarPath = resolveAvatarPath(finalEngineDir, stagingDir, engineCode, avatarRaw)
+
+        val groupName = when (mappedGender) {
+            TtsSpeakerDescriptor.GENDER_FEMALE -> "女声"
+            TtsSpeakerDescriptor.GENDER_MALE -> "男声"
+            else -> if (isOnline) "在线" else "离线"
+        }
 
         val tags = buildList {
             when (mappedGender) {
@@ -201,33 +311,45 @@ class MultiTtsPackImporter : TtsVoicePackImporter {
             if (desc.isNotBlank()) add(desc)
         }
 
-        return TtsSpeakerDescriptor(
-            code = code,
-            name = name,
-            groupName = if (isOnline) "在线" else "离线",
-            gender = mappedGender,
-            locale = locale,
-            sampleRate = sampleRate,
-            param = param,
-            defaultSpeed = speed,
-            defaultPitch = pitch,
-            defaultVolume = volume,
-            isOnline = isOnline,
-            description = desc,
-            avatarPath = avatarPath,
-            tags = tags,
-            styles = styles
+        return ParsedSpeakerResult(
+            descriptor = TtsSpeakerDescriptor(
+                code = code,
+                name = name,
+                groupName = groupName,
+                gender = mappedGender,
+                locale = locale,
+                sampleRate = sampleRate,
+                param = param,
+                defaultSpeed = speed,
+                defaultPitch = pitch,
+                defaultVolume = volume,
+                isOnline = isOnline,
+                description = desc,
+                avatarPath = avatarPath,
+                tags = tags,
+                styles = styles
+            ),
+            extendDefaults = extendDefaults
         )
     }
 
-    private fun resolveAvatarPath(engineDir: File, engineCode: String, avatar: String): String {
+    private fun resolveAvatarPath(
+        finalEngineDir: File,
+        stagingDir: File,
+        engineCode: String,
+        avatar: String
+    ): String {
         if (avatar.isBlank()) return ""
-        val candidates = listOf(
-            File(engineDir, "$engineCode/avatar/$avatar"),
-            File(engineDir, "avatar/$avatar"),
-            File(engineDir, avatar)
+        val relativeCandidates = listOf(
+            "$engineCode/avatar/$avatar",
+            "avatar/$avatar",
+            avatar
         )
-        return candidates.firstOrNull { it.exists() && it.isFile }?.absolutePath.orEmpty()
+        val match = relativeCandidates.firstOrNull { rel ->
+            val file = File(stagingDir, rel)
+            file.exists() && file.isFile
+        } ?: return ""
+        return File(finalEngineDir, match).absolutePath
     }
 
     private fun findConfigPrefix(entryNames: Set<String>): String? {
@@ -277,6 +399,8 @@ class MultiTtsPackImporter : TtsVoicePackImporter {
 
     companion object {
         const val IMPORTER_ID: String = "builtin.multitts"
+        private const val MAX_ENTRY_COUNT = 5_000
+        private const val MAX_TOTAL_EXTRACTED_BYTES = 1024L * 1024L * 1024L
 
         fun sanitizeEngineCode(code: String): String {
             return code.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "default" }

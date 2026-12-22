@@ -197,7 +197,13 @@ object AiChatSpeechPlayer : TextToSpeech.OnInitListener {
         }
         if (route.engineType == SpeechRoute.ENGINE_PLUGIN) {
             return runCatching {
-                val ok = TtsPluginManager.synthesizeToFileSuspend(file, route, text, AI_CHAT_SPEECH_SPEED)
+                val ok = TtsPluginManager.synthesizeToFileSuspend(
+                    file,
+                    route,
+                    text,
+                    AI_CHAT_SPEECH_SPEED,
+                    scope = TtsPluginManager.SCOPE_AI_CHAT
+                )
                 if (ok && file.exists() && file.length() > 0L) {
                     HttpSynthesisResult(file = file)
                 } else {
@@ -349,7 +355,12 @@ object AiChatSpeechPlayer : TextToSpeech.OnInitListener {
     }
 
     private fun speechCacheName(text: String, route: SpeechRoute): String {
-        val raw = listOf(text, route.toJson()).joinToString("|")
+        val fingerprint = if (route.engineType == SpeechRoute.ENGINE_PLUGIN) {
+            TtsPluginManager.cacheFingerprint(route.engineValue, route.toneID)
+        } else {
+            ""
+        }
+        val raw = listOf(text, route.toJson(), fingerprint).joinToString("|")
         return MD5Utils.md5Encode(raw) + ".audio"
     }
 

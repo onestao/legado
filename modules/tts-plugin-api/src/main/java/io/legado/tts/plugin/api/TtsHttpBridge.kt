@@ -60,9 +60,63 @@ data class TtsHttpResponse(
     }
 }
 
+data class TtsHttpOptions(
+    val followRedirects: Boolean = true,
+    val maxResponseBytes: Int = 16 * 1024 * 1024
+)
+
+data class TtsHttpMultiResponse(
+    val code: Int,
+    val headers: Map<String, List<String>>,
+    val body: ByteArray,
+    val contentType: String?
+) {
+    fun headerValues(name: String): List<String> {
+        return headers.entries
+            .firstOrNull { it.key.equals(name, ignoreCase = true) }
+            ?.value
+            .orEmpty()
+    }
+
+    fun firstHeader(name: String): String? {
+        return headerValues(name).firstOrNull()
+    }
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is TtsHttpMultiResponse) return false
+        return code == other.code &&
+            headers == other.headers &&
+            body.contentEquals(other.body) &&
+            contentType == other.contentType
+    }
+
+    override fun hashCode(): Int {
+        var result = code
+        result = 31 * result + headers.hashCode()
+        result = 31 * result + body.contentHashCode()
+        result = 31 * result + (contentType?.hashCode() ?: 0)
+        return result
+    }
+}
+
 interface TtsHttpBridge {
     fun execute(
         request: TtsHttpRequest,
         cancellation: TtsCancellationSignal? = null
     ): TtsHttpResponse
+
+    fun executeDetailed(
+        request: TtsHttpRequest,
+        options: TtsHttpOptions = TtsHttpOptions(),
+        cancellation: TtsCancellationSignal? = null
+    ): TtsHttpMultiResponse {
+        val legacy = execute(request, cancellation)
+        return TtsHttpMultiResponse(
+            code = legacy.code,
+            headers = legacy.headers.mapValues { listOf(it.value) },
+            body = legacy.body,
+            contentType = legacy.contentType
+        )
+    }
 }

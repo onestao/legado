@@ -180,7 +180,7 @@ class HttpReadAloudService : BaseReadAloudService(),
 
     override fun onDestroy() {
         super.onDestroy()
-        TtsPluginManager.cancelAll()
+        TtsPluginManager.cancelScope(TtsPluginManager.SCOPE_READ_ALOUD)
         downloadTask?.cancel()
         exoPlayer.release()
         cache.release()
@@ -207,7 +207,7 @@ class HttpReadAloudService : BaseReadAloudService(),
     }
 
     override fun playStop() {
-        TtsPluginManager.cancelAll()
+        TtsPluginManager.cancelScope(TtsPluginManager.SCOPE_READ_ALOUD)
         downloadTask?.cancel()
         exoPlayer.stop()
         exoPlayer.clearMediaItems()
@@ -569,7 +569,13 @@ class HttpReadAloudService : BaseReadAloudService(),
         return runCatching {
             if (route?.engineType == SpeechRoute.ENGINE_PLUGIN) {
                 val file = createSpeakFile(fileName)
-                val ok = TtsPluginManager.synthesizeToFileSuspend(file, route, speakText, speechRate)
+                val ok = TtsPluginManager.synthesizeToFileSuspend(
+                    file,
+                    route,
+                    speakText,
+                    speechRate,
+                    scope = TtsPluginManager.SCOPE_READ_ALOUD
+                )
                 if (!ok) {
                     file.takeIf { it.exists() && it.length() <= 0L }?.delete()
                 }
@@ -646,7 +652,7 @@ class HttpReadAloudService : BaseReadAloudService(),
     ): CacheDataSource.Factory {
         val upstreamFactory = DataSource.Factory {
             InputStreamDataSource {
-                if (speakText.isEmpty()) {
+                val stream: InputStream? = if (speakText.isEmpty()) {
                     resources.openRawResource(R.raw.silent_sound)
                 } else if (route?.engineType == SpeechRoute.ENGINE_PLUGIN) {
                     kotlin.runCatching {
@@ -684,7 +690,8 @@ class HttpReadAloudService : BaseReadAloudService(),
                             else -> pauseReadAloud()
                         }
                     }.getOrThrow()
-                } ?: resources.openRawResource(R.raw.silent_sound)
+                }
+                stream ?: resources.openRawResource(R.raw.silent_sound)
             }
         }
         val factory = CacheDataSource.Factory()
@@ -715,7 +722,12 @@ class HttpReadAloudService : BaseReadAloudService(),
             currentCoroutineContext().ensureActive()
             val result = runCatching {
                 if (fallbackRoute.engineType == SpeechRoute.ENGINE_PLUGIN) {
-                    TtsPluginManager.synthesizeToStreamSuspend(fallbackRoute, speakText, speechRate)
+                    TtsPluginManager.synthesizeToStreamSuspend(
+                        fallbackRoute,
+                        speakText,
+                        speechRate,
+                        scope = TtsPluginManager.SCOPE_READ_ALOUD
+                    )
                 } else if (fallbackRoute.engineType == SpeechRoute.ENGINE_SYSTEM) {
                     val targetFileName = fileName ?: return@runCatching null
                     if (synthesizeSystemSpeakFile(targetFileName, speakText, fallbackRoute)) {
@@ -935,7 +947,12 @@ class HttpReadAloudService : BaseReadAloudService(),
         fileName: String?
     ): InputStream? {
         val primary = runCatching {
-            TtsPluginManager.synthesizeToStreamSuspend(route, speakText, speechRate)
+            TtsPluginManager.synthesizeToStreamSuspend(
+                route,
+                speakText,
+                speechRate,
+                scope = TtsPluginManager.SCOPE_READ_ALOUD
+            )
         }
         primary.getOrNull()?.let { return it }
         if (!AppConfig.aiReadAloudRoleEnabled) {
@@ -947,7 +964,12 @@ class HttpReadAloudService : BaseReadAloudService(),
             currentCoroutineContext().ensureActive()
             val result = runCatching {
                 when (fallbackRoute.engineType) {
-                    SpeechRoute.ENGINE_PLUGIN -> TtsPluginManager.synthesizeToStreamSuspend(fallbackRoute, speakText, speechRate)
+                    SpeechRoute.ENGINE_PLUGIN -> TtsPluginManager.synthesizeToStreamSuspend(
+                        fallbackRoute,
+                        speakText,
+                        speechRate,
+                        scope = TtsPluginManager.SCOPE_READ_ALOUD
+                    )
                     SpeechRoute.ENGINE_SYSTEM -> {
                         val targetFileName = fileName ?: return@runCatching null
                         if (synthesizeSystemSpeakFile(targetFileName, speakText, fallbackRoute)) {
@@ -1088,7 +1110,7 @@ class HttpReadAloudService : BaseReadAloudService(),
     ): String {
         val routeKey = route?.takeIf { it.isConfigured }?.toJson().orEmpty()
         val engineKey = if (route?.engineType == SpeechRoute.ENGINE_PLUGIN) {
-            "plugin:${route.engineValue}"
+            "plugin:${route.engineValue}:${TtsPluginManager.cacheFingerprint(route.engineValue, route.toneID)}"
         } else {
             ReadAloud.httpTTS?.url ?: ReadAloud.ttsEngine.orEmpty()
         }
@@ -1106,7 +1128,8 @@ class HttpReadAloudService : BaseReadAloudService(),
     }
 
     private fun hasSpeakFile(name: String): Boolean {
-        return FileUtils.exist("${ttsFolderPath}$name.mp3")
+        val file = getSpeakFileAsMd5(name)
+        return file.exists() && file.length() > 0L
     }
 
     private fun getSpeakFileAsMd5(name: String): File {
@@ -1211,6 +1234,7 @@ class HttpReadAloudService : BaseReadAloudService(),
      * 更新朗读速度
      */
     override fun upSpeechRate(reset: Boolean) {
+        TtsPluginManager.cancelScope(TtsPluginManager.SCOPE_READ_ALOUD)
         downloadTask?.cancel()
         exoPlayer.stop()
         speechRate = AppConfig.speechRatePlay + 5
@@ -1302,6 +1326,7 @@ class HttpReadAloudService : BaseReadAloudService(),
     }
 
     private fun retryCurrentCue() {
+        TtsPluginManager.cancelScope(TtsPluginManager.SCOPE_READ_ALOUD)
         playIndexJob?.cancel()
         downloadTask?.cancel()
         exoPlayer.stop()

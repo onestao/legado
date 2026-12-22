@@ -1,5 +1,6 @@
 package io.legado.app.help.readaloud.plugin
 
+import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import io.legado.tts.plugin.api.TtsVoiceStyle
 
@@ -84,8 +85,15 @@ object MultiTtsYamlParser {
                 } else {
                     "style"
                 }
+                val defaultElem = obj.get("value")
+                val defaultCode = if (defaultElem != null && defaultElem.isJsonPrimitive) {
+                    defaultElem.asString.trim()
+                } else {
+                    ""
+                }
                 val candElem = obj.get("candidate")
                 if (candElem == null || !candElem.isJsonObject) continue
+                val groupStyles = ArrayList<TtsVoiceStyle>()
                 for ((code, labelElem) in candElem.asJsonObject.entrySet()) {
                     val label = if (labelElem != null && labelElem.isJsonPrimitive) {
                         labelElem.asString.trim()
@@ -93,14 +101,71 @@ object MultiTtsYamlParser {
                         ""
                     }
                     if (code.isNotBlank() && label.isNotBlank()) {
-                        out.add(TtsVoiceStyle(code = code, name = label, paramKey = paramKey))
+                        groupStyles.add(TtsVoiceStyle(code = code, name = label, paramKey = paramKey))
                     }
                 }
+                if (defaultCode.isNotEmpty()) {
+                    val defaultIdx = groupStyles.indexOfFirst { it.code == defaultCode }
+                    if (defaultIdx > 0) {
+                        val defaultStyle = groupStyles.removeAt(defaultIdx)
+                        groupStyles.add(0, defaultStyle)
+                    }
+                }
+                out.addAll(groupStyles)
             }
             out
         } catch (_: Throwable) {
             emptyList()
         }
+    }
+
+    fun parseExtendUiDefaults(extendUiJson: String?): Map<String, String> {
+        val raw = extendUiJson?.trim().orEmpty()
+        if (raw.isEmpty() || raw == "null") return emptyMap()
+        return try {
+            val root = JsonParser.parseString(raw)
+            if (!root.isJsonArray) return emptyMap()
+            val out = LinkedHashMap<String, String>()
+            for (elem in root.asJsonArray) {
+                if (!elem.isJsonObject) continue
+                val obj = elem.asJsonObject
+                val code = obj.get("code")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
+                val value = obj.get("value")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
+                if (code.isNotEmpty() && value.isNotEmpty()) {
+                    out[code] = value
+                }
+            }
+            out
+        } catch (_: Throwable) {
+            emptyMap()
+        }
+    }
+
+    fun encodeExtendDefaultsJson(defaults: Map<String, String>): String {
+        if (defaults.isEmpty()) return ""
+        return JsonObject().apply {
+            defaults.forEach { (k, v) ->
+                if (k.isNotBlank() && v.isNotBlank()) {
+                    addProperty(k, v)
+                }
+            }
+        }.toString()
+    }
+
+    fun parseExtendDefaultsJson(json: String?): Map<String, String> {
+        val raw = json?.trim().orEmpty()
+        if (raw.isEmpty() || raw == "{}" || raw == "null") return emptyMap()
+        return runCatching {
+            val root = JsonParser.parseString(raw)
+            if (!root.isJsonObject) return emptyMap()
+            val map = LinkedHashMap<String, String>()
+            for ((k, v) in root.asJsonObject.entrySet()) {
+                if (v != null && v.isJsonPrimitive && k.isNotBlank()) {
+                    map[k] = v.asString
+                }
+            }
+            map
+        }.getOrDefault(emptyMap())
     }
 
     private fun parseListOfMaps(

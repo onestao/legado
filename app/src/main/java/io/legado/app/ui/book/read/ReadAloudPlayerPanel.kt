@@ -157,7 +157,9 @@ import io.legado.app.lib.theme.composeActionShape
 import io.legado.app.lib.theme.composePanelShape
 import io.legado.app.ui.book.read.config.ReadAloudConfigDialog
 import io.legado.app.ui.book.read.config.ReaderSheetStyle
+import io.legado.app.ui.book.read.config.SpeakEngineDialog
 import io.legado.app.ui.book.read.config.SpeechVoiceRoutePickerDialog
+import io.legado.app.ui.book.read.config.TtsPluginManageDialogFragment
 import io.legado.app.ui.book.read.config.routeMatchesGroup
 import io.legado.app.ui.book.read.page.entities.ReadAloudCue
 import io.legado.app.ui.book.read.page.entities.ReadAloudTextCleaner
@@ -170,6 +172,7 @@ import io.legado.app.utils.ColorUtils
 import io.legado.app.utils.MD5Utils
 import io.legado.app.utils.getPrefBoolean
 import io.legado.app.utils.showDialogFragment
+import io.legado.app.utils.toastOnUi
 import io.legado.app.utils.startActivity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -1041,15 +1044,26 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
             pendingTtsEngineSwitch = null
         }
         ReadAloud.upReadAloudClass()
-        route.engineValue.toLongOrNull()
-            ?.let { appDb.httpTTSDao.get(it) }
-            ?.takeIf { !it.loginUrl.isNullOrBlank() && it.getLoginInfo().isNullOrBlank() }
-            ?.let { httpTts ->
-                context.startActivity<SourceLoginActivity> {
-                    putExtra("type", "httpTts")
-                    putExtra("key", httpTts.id.toString())
+        when (route.engineType) {
+            SpeechRoute.ENGINE_HTTP -> {
+                route.engineValue.toLongOrNull()
+                    ?.let { appDb.httpTTSDao.get(it) }
+                    ?.takeIf { !it.loginUrl.isNullOrBlank() && it.getLoginInfo().isNullOrBlank() }
+                    ?.let { httpTts ->
+                        context.startActivity<SourceLoginActivity> {
+                            putExtra("type", "httpTts")
+                            putExtra("key", httpTts.id.toString())
+                        }
+                    }
+            }
+            SpeechRoute.ENGINE_PLUGIN -> {
+                if (io.legado.app.help.readaloud.plugin.TtsPluginManager.findProvider(route.engineValue) == null) {
+                    context.toastOnUi("对应 TTS 插件未安装或未启用，请在引擎管理中启用")
+                } else if (io.legado.app.help.readaloud.plugin.TtsPluginManager.missingRequiredConfigFields(route.engineValue).isNotEmpty()) {
+                    context.toastOnUi("该插件引擎缺少必填参数，请在引擎管理中配置")
                 }
             }
+        }
         uiState = buildState(uiState.mode)
     }
 
@@ -1557,6 +1571,11 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
                 append(':')
                 append(MD5Utils.md5Encode(httpTts.emotionsJson))
             }
+            append("|pluginCatalog=")
+            append(io.legado.app.help.readaloud.plugin.TtsPluginManager.catalogVersion.value)
+            append(':')
+            append(io.legado.app.help.readaloud.plugin.TtsVoicePackRepository.safeAllEngines()
+                .joinToString(";") { "${it.engineCode}:${it.updatedAt}" })
             append("|speakerGroups=")
             append(runCatching {
                 val groups = appDb.readAloudSpeakerGroupDao.groups()
@@ -5077,18 +5096,56 @@ private fun EngineSheet(
     colors: PlayerColors,
     onEngineSelect: (String) -> Unit
 ) {
-    val actionShape = LocalContext.current.composeActionShape()
+    val context = LocalContext.current
+    val actionShape = context.composeActionShape()
     var pickerGroupKey by remember(state.ttsEngines) { mutableStateOf<String?>(null) }
     Column(
         modifier = Modifier.padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Text(
-            text = "\u6717\u8bfb\u5f15\u64ce",
-            color = colors.primaryText,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "\u6717\u8bfb\u5f15\u64ce",
+                color = colors.primaryText,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f)
+            )
+            Surface(
+                shape = actionShape,
+                color = colors.panel,
+                border = BorderStroke(1.dp, colors.panelBorder),
+                modifier = Modifier.clickable {
+                    (context as? AppCompatActivity)?.showDialogFragment(TtsPluginManageDialogFragment())
+                }
+            ) {
+                Text(
+                    text = "插件",
+                    color = colors.primaryText,
+                    fontSize = 11.sp,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            }
+            Surface(
+                shape = actionShape,
+                color = colors.panel,
+                border = BorderStroke(1.dp, colors.panelBorder),
+                modifier = Modifier.clickable {
+                    (context as? AppCompatActivity)?.showDialogFragment(SpeakEngineDialog())
+                }
+            ) {
+                Text(
+                    text = "管理",
+                    color = colors.primaryText,
+                    fontSize = 11.sp,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            }
+        }
         LazyColumn(
             modifier = Modifier
                 .fillMaxWidth()

@@ -67,9 +67,11 @@ class MultiTtsPackImporterTest {
         val importer = MultiTtsPackImporter()
         assertTrue(importer.canImport(zipFile, setOf("engines.yaml", "config.yaml")))
 
-        val packs = importer.importPack(zipFile, targetRoot)
-        assertEquals(1, packs.size)
-        val pack = packs[0]
+        val withMeta = importer.importPackWithMeta(zipFile, targetRoot)
+        assertEquals(1, withMeta.size)
+        assertEquals(mapOf("emotion" to "calm"), withMeta[0].speakerExtendDefaults["alice_v1"])
+
+        val pack = withMeta[0].pack
         assertEquals("demo_online", pack.engineCode)
         assertEquals("示例在线", pack.engineName)
         assertFalse(pack.isOfflinePack)
@@ -78,6 +80,7 @@ class MultiTtsPackImporterTest {
         val sp = pack.speakers[0]
         assertEquals("alice_v1", sp.code)
         assertEquals("爱丽丝", sp.name)
+        assertEquals("女声", sp.groupName)
         assertEquals("12345", sp.param)
         assertEquals(TtsSpeakerDescriptor.GENDER_FEMALE, sp.gender)
         assertTrue(sp.isOnline)
@@ -85,6 +88,34 @@ class MultiTtsPackImporterTest {
         assertTrue(File(sp.avatarPath).exists())
         assertEquals(2, sp.styles.size)
         assertEquals("emotion", sp.styles[0].paramKey)
+        assertEquals("calm", sp.styles[0].code)
+    }
+
+    @Test
+    fun reimportReplacesStaleFilesAtomically() {
+        val targetRoot = tempFolder.newFolder("atomic_packs")
+        val engineDir = File(targetRoot, "demo_swap").apply { mkdirs() }
+        val staleFile = File(engineDir, "stale.bin").apply { writeBytes(byteArrayOf(1)) }
+        assertTrue(staleFile.exists())
+
+        val zipFile = tempFolder.newFile("swap.zip")
+        writeZip(
+            zipFile,
+            mapOf(
+                "config.yaml" to """
+                    demo_swap:
+                    - code: v1
+                      name: V1
+                      gender: 1
+                """.trimIndent().toByteArray(),
+                "demo_swap/fresh.bin" to byteArrayOf(2, 3)
+            )
+        )
+        val packs = MultiTtsPackImporter().importPack(zipFile, targetRoot)
+        assertEquals(1, packs.size)
+        assertEquals("男声", packs[0].speakers[0].groupName)
+        assertFalse(File(engineDir, "stale.bin").exists())
+        assertTrue(File(engineDir, "demo_swap/fresh.bin").exists())
     }
 
     @Test
