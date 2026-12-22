@@ -108,7 +108,7 @@ jobs:
           if [ -n "$TEST_FILTER" ]; then
             FILTERS=(--tests "$TEST_FILTER")
           else
-            FILTERS=(--tests '*HttpTtsSafeImportTest' --tests '*SpeechVoiceCastingTest' --tests '*CharacterCastingBatchTest')
+            FILTERS=(--tests '*HttpTtsSafeImportTest' --tests '*SpeechVoiceCastingTest' --tests '*CharacterCastingBatchTest' --tests '*NextEdgeVoiceCatalogTest' --tests '*SpeakEngineBatchManagementTest')
           fi
           ./gradlew :app:testAppDebugUnitTest "${FILTERS[@]}" \
             -Dorg.gradle.jvmargs="-XX:+UseParallelGC -Xmx4g -Xms256m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \

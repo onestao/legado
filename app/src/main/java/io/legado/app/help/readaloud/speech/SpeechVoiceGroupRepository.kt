@@ -31,7 +31,7 @@ object SpeechVoiceGroupRepository {
         val itemsByGroup = appDb.readAloudSpeakerGroupDao.items().groupBy { it.groupId }
         val engines = httpTtsList.associateBy { it.id }
         val speakersById = httpTtsList.associate { engine ->
-            engine.id to SpeechVoiceCatalogParser.flattenSpeakers(engine.speakersJson).groupBy { it.toneID }
+            engine.id to SpeechVoiceCatalogRepository.speakerGroups(engine).flatMap { it.items }.groupBy { it.toneID }
         }
         return groups.mapNotNull { group ->
             val validItems = itemsByGroup[group.id]
@@ -144,7 +144,7 @@ object SpeechVoiceGroupRepository {
                 val httpTts = item.engineValue.toLongOrNull()
                     ?.let { id -> httpTtsList.firstOrNull { it.id == id } }
                     ?: return false
-                val speakers = SpeechVoiceCatalogParser.parseSpeakerGroups(httpTts.speakersJson)
+                val speakers = SpeechVoiceCatalogRepository.speakerGroups(httpTts)
                     .flatMap { it.items }
                 when {
                     item.toneID.isBlank() -> true

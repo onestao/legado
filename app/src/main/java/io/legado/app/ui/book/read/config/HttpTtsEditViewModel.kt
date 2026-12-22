@@ -10,7 +10,7 @@ import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.ConcurrentRateLimiter.Companion.concurrentRecordMap
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.readaloud.speech.SpeechRoute
-import io.legado.app.help.readaloud.speech.SpeechVoiceCatalogParser
+import io.legado.app.help.readaloud.speech.SpeechVoiceCatalogRepository
 import io.legado.app.model.ReadAloud
 import io.legado.app.model.ReadBook
 import io.legado.app.utils.getClipText
@@ -105,13 +105,20 @@ class HttpTtsEditViewModel(app: Application) : BaseViewModel(app) {
 // This guard never rewrites a book, character, group, or global setting.
 internal fun requireSafeHttpTtsUpdate(previous: HttpTTS?, updated: HttpTTS) {
     require(updated.name.isNotBlank() && updated.url.isNotBlank()) { "音源名称和 URL 不能为空" }
-    val removedTones = if (updated.speakersJson != previous?.speakersJson) {
-        val currentIds = HttpTTS.catalogIds(updated.speakersJson, HttpTTS.Catalog.SPEAKERS)
-        SpeechVoiceCatalogParser.flattenSpeakers(previous?.speakersJson).map { it.toneID }.toSet() - currentIds
+    val removedTones = if (updated.speakersJson != previous?.speakersJson ||
+        updated.jsLib != previous?.jsLib || updated.url != previous?.url
+    ) {
+        HttpTTS.catalogIds(updated.speakersJson, HttpTTS.Catalog.SPEAKERS)
+        val ids = SpeechVoiceCatalogRepository.speakerGroups(updated).flatMap { it.items }.map { it.toneID }.toSet()
+        previous?.let(SpeechVoiceCatalogRepository::speakerGroups).orEmpty()
+            .flatMap { it.items }.map { it.toneID }.toSet() - ids
     } else emptySet()
-    val removedEmotions = if (updated.emotionsJson != previous?.emotionsJson) {
-        val currentIds = HttpTTS.catalogIds(updated.emotionsJson, HttpTTS.Catalog.EMOTIONS)
-        SpeechVoiceCatalogParser.flattenEmotions(previous?.emotionsJson).map { it.emotionTag }.toSet() - currentIds
+    val removedEmotions = if (updated.emotionsJson != previous?.emotionsJson ||
+        updated.jsLib != previous?.jsLib || updated.url != previous?.url
+    ) {
+        HttpTTS.catalogIds(updated.emotionsJson, HttpTTS.Catalog.EMOTIONS)
+        val ids = SpeechVoiceCatalogRepository.emotions(updated).map { it.emotionTag }.toSet()
+        previous?.let(SpeechVoiceCatalogRepository::emotions).orEmpty().map { it.emotionTag }.toSet() - ids
     } else emptySet()
     if (removedTones.isEmpty() && removedEmotions.isEmpty()) return
 

@@ -374,6 +374,11 @@ class AnalyzeUrl(
      * 执行JS
      */
     fun evalJS(jsStr: String, result: Any? = null): Any? {
+        val legacyVoiceRule = (source as? io.legado.app.data.entities.HttpTTS)?.let {
+            io.legado.app.help.readaloud.speech.NextEdgeVoiceCatalog.adapt(
+                it, jsStr, currentToneID, currentEmotionTag
+            )
+        }
         val bindings = buildScriptBindings { bindings ->
             bindings["java"] = this
             bindings["baseUrl"] = baseUrl
@@ -393,7 +398,11 @@ class AnalyzeUrl(
             bindings["result"] = result
             bindings["infoMap"] = infoMap
         }
-        val sharedScope = source?.getShareScope(coroutineContext, dnsScope)
+        val sharedScope = if (legacyVoiceRule == null) {
+            source?.getShareScope(coroutineContext, dnsScope)
+        } else {
+            io.legado.app.model.SharedJsScope.getScope(legacyVoiceRule.library, coroutineContext, dnsScope)
+        }
         val scope = if (sharedScope == null) {
             RhinoScriptEngine.getRuntimeScope(bindings)
         } else {
@@ -401,7 +410,7 @@ class AnalyzeUrl(
                 prototype = sharedScope
             }
         }
-        return RhinoScriptEngine.eval(jsStr, scope, coroutineContext)
+        return RhinoScriptEngine.eval(legacyVoiceRule?.body ?: jsStr, scope, coroutineContext)
     }
 
     fun put(key: String, value: String): String {

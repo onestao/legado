@@ -47,6 +47,25 @@ data class SpeechVoiceEngineGroup(
 
 object SpeechVoiceCatalogRepository {
 
+    fun speakerGroups(source: HttpTTS): List<SpeechCatalogGroup<SpeechSpeaker>> {
+        val legacy = NextEdgeVoiceCatalog.groups(source)
+        if (source.speakersJson.isBlank()) return legacy
+        val declared = SpeechVoiceCatalogParser.parseSpeakerGroups(source.speakersJson)
+        if (legacy.isEmpty()) return declared
+        val knownIds = legacy.flatMap { it.items }.map { it.toneID }.toSet()
+        return declared.map { group -> group.copy(items = group.items.filter { it.toneID in knownIds }) }
+            .filter { it.items.isNotEmpty() }
+    }
+
+    fun emotions(source: HttpTTS): List<SpeechEmotion> {
+        val legacy = NextEdgeVoiceCatalog.styles(source)
+        if (source.emotionsJson.isBlank()) return legacy
+        val declared = SpeechVoiceCatalogParser.flattenEmotions(source.emotionsJson)
+        if (NextEdgeVoiceCatalog.groups(source).isEmpty()) return declared
+        val knownTags = legacy.map { it.emotionTag }.toSet()
+        return declared.filter { it.emotionTag in knownTags }
+    }
+
     fun allGroups(
         context: Context,
         httpTtsList: List<HttpTTS>,
@@ -60,8 +79,8 @@ object SpeechVoiceCatalogRepository {
 
     fun httpGroups(httpTtsList: List<HttpTTS>): List<SpeechVoiceEngineGroup> {
         return httpTtsList.map { httpTts ->
-            val emotions = SpeechVoiceCatalogParser.flattenEmotions(httpTts.emotionsJson)
-            val speakerGroups = SpeechVoiceCatalogParser.parseSpeakerGroups(httpTts.speakersJson)
+            val emotions = emotions(httpTts)
+            val speakerGroups = speakerGroups(httpTts)
             val speakerWarning = if (httpTts.speakersJson.isNotBlank() && speakerGroups.isEmpty()) {
                 "发言人 JSON 无效"
             } else {

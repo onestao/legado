@@ -24,6 +24,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,6 +47,10 @@ import io.legado.app.lib.theme.composePanelRadius
 import io.legado.app.lib.theme.primaryTextColor
 import io.legado.app.lib.theme.secondaryTextColor
 import io.legado.app.lib.theme.uiTypeface
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.launch
 
 @Composable
 fun SpeechVoiceRoutePickerDialog(
@@ -108,6 +113,7 @@ fun SpeechVoiceRoutePickerDialog(
                         selectedEmotion = selectedEmotion,
                         onEmotionChange = { selectedEmotion = it },
                         colors = colors,
+                        onBack = if (initialKey == null) ({ selectedGroupKey = null }) else onDismiss,
                         onRouteSelected = onRouteSelected,
                         onLogin = onLogin
                     )
@@ -152,7 +158,7 @@ private fun routeMatchesOption(route: SpeechRoute, option: SpeechVoiceOption): B
     return route.engineType == option.engineType &&
             route.engineValue == option.engineValue &&
             route.toneID == option.toneID &&
-            route.speakerName == option.speakerName
+            (route.toneID.isNotBlank() || route.speakerName == option.speakerName)
 }
 
 @Composable
@@ -201,27 +207,60 @@ private fun SpeakerPickerList(
     selectedEmotion: SpeechEmotion?,
     onEmotionChange: (SpeechEmotion?) -> Unit,
     colors: SpeechVoicePickerColors,
+    onBack: () -> Unit,
     onRouteSelected: (SpeechRoute) -> Unit,
     onLogin: ((SpeechVoiceEngineGroup) -> Unit)?
 ) {
     var query by remember(group.key) { mutableStateOf("") }
-    val filteredOptions = remember(group, query) {
+    var category by remember(group.key) { mutableStateOf("") }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var sampleJob by remember(group.key) { mutableStateOf<Job?>(null) }
+    var sampleKey by remember(group.key) { mutableStateOf<String?>(null) }
+    var sampleGeneration by remember(group.key) { mutableStateOf(0) }
+    var message by remember(group.key) { mutableStateOf("") }
+    var multi by remember(group.key) { mutableStateOf(false) }
+    var selected by remember(group.key) { mutableStateOf(setOf<String>()) }
+    var showGroups by remember(group.key) { mutableStateOf(false) }
+    val canManage = group.engineType == SpeechRoute.ENGINE_HTTP && group.options.any { it.explicitSpeaker }
+    val categories = remember(group) {
+        group.options.map { it.groupName }.filter { it.isNotBlank() }.distinct()
+    }
+    val filteredOptions = remember(group, query, category) {
         val keyword = query.trim()
+        val options = group.options.filter { category.isBlank() || it.groupName == category }
         if (keyword.isBlank()) {
-            group.options
+            options
         } else {
-            group.options.filter { option ->
-                option.matchesKeyword(keyword) ||
-                        group.title.contains(keyword, ignoreCase = true) ||
-                        group.subtitle.contains(keyword, ignoreCase = true) ||
-                        group.emotions.any {
-                            it.emotionName.contains(keyword, ignoreCase = true) ||
-                                    it.emotionTag.contains(keyword, ignoreCase = true)
-                        }
-            }
+            options.filter { it.matchesKeyword(keyword) }
         }
     }
     Column(modifier = Modifier.padding(top = 10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(group.title, Modifier.weight(1f), color = colors.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            TextButton(onClick = onBack) { Text("返回", color = colors.subText) }
+        }
+        if (canManage) {
+            Row(Modifier.horizontalScroll(rememberScrollState())) {
+                TextButton(onClick = {
+                    sampleGeneration++
+                    sampleJob?.cancel()
+                    sampleKey = null
+                    multi = !multi
+                    selected = emptySet()
+                }) { Text(if (multi) "取消多选" else "多选", color = colors.accent) }
+                if (multi) {
+                    TextButton(onClick = {
+                        val visible = filteredOptions.filter { it.explicitSpeaker }.map { it.key }.toSet()
+                        selected = if (visible.all { it in selected }) selected - visible else selected + visible
+                    }) { Text("全选筛选项", color = colors.accent) }
+                    TextButton(enabled = selected.isNotEmpty(), onClick = { showGroups = true }) {
+                        Text("加入分组 (${selected.size})")
+                    }
+                }
+            }
+        }
+        if (message.isNotBlank()) Text(message, color = colors.subText, fontSize = 12.sp)
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
@@ -230,7 +269,7 @@ private fun SpeakerPickerList(
                 .padding(bottom = 10.dp),
             singleLine = true,
             placeholder = {
-                Text("搜索发言人 / toneID / 情绪", color = colors.subText, fontSize = 13.sp)
+                Text("搜索发言人 / 分组 / toneID", color = colors.subText, fontSize = 13.sp)
             }
         )
         if (group.warning.isNotBlank()) {
@@ -240,6 +279,17 @@ private fun SpeakerPickerList(
                 fontSize = 12.sp,
                 modifier = Modifier.padding(bottom = 8.dp)
             )
+        }
+        if (categories.size > 1) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                EmotionChip("全部分组", category.isBlank(), colors) { category = "" }
+                categories.forEach { label ->
+                    EmotionChip(label, category == label, colors) { category = label }
+                }
+            }
         }
         if (group.emotions.isNotEmpty()) {
             Row(
@@ -272,17 +322,59 @@ private fun SpeakerPickerList(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             items(filteredOptions, key = { it.key }) { option ->
-                PickerRow(
-                    title = option.speakerName,
-                    subtitle = listOf(option.groupName, option.toneID)
-                        .filter { it.isNotBlank() }
-                        .joinToString(" · ")
-                        .ifBlank { group.title },
-                    selected = routeMatchesOption(currentRoute, option),
-                    colors = colors,
-                    trailing = if (option.explicitSpeaker) "选择" else "默认",
-                    onClick = { onRouteSelected(option.toRoute(selectedEmotion)) }
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) {
+                        PickerRow(
+                            title = option.speakerName,
+                            subtitle = listOf(option.groupName, option.toneID)
+                                .filter { it.isNotBlank() }.joinToString(" · ").ifBlank { group.title },
+                            selected = if (multi) option.key in selected else routeMatchesOption(currentRoute, option),
+                            colors = colors,
+                            trailing = if (option.explicitSpeaker) "选择" else "默认",
+                            selectedLabel = if (multi) "已选" else "当前",
+                            onClick = {
+                                if (multi) {
+                                    if (option.explicitSpeaker) {
+                                        selected = if (option.key in selected) selected - option.key else selected + option.key
+                                    }
+                                } else onRouteSelected(option.toRoute(selectedEmotion))
+                            }
+                        )
+                    }
+                    if (!multi && canManage && option.explicitSpeaker) {
+                        TextButton(onClick = {
+                            val generation = ++sampleGeneration
+                            val stop = sampleKey == option.key
+                            sampleJob?.cancel()
+                            sampleKey = null
+                            message = ""
+                            if (!stop) {
+                                sampleKey = option.key
+                                sampleJob = scope.launch {
+                                    try {
+                                        VoiceSamplePlayer.play(context, option.toRoute(selectedEmotion))
+                                    } catch (_: TimeoutCancellationException) {
+                                        if (sampleGeneration == generation) message = "试听超时，未切换其他音色"
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (_: Exception) {
+                                        if (sampleGeneration == generation) message = "此音色试听失败，请检查引擎或所选风格"
+                                    } finally {
+                                        if (sampleGeneration == generation) sampleKey = null
+                                    }
+                                }
+                            }
+                        }) { Text(if (sampleKey == option.key) "停止" else "试听", color = colors.accent) }
+                    }
+                }
+            }
+        }
+        if (showGroups) {
+            VoiceCatalogGroupDialog(group, selected, onDismiss = { showGroups = false }) { count ->
+                message = if (count > 0) "已加入 $count 个发言人" else "选中的发言人已在分组中"
+                showGroups = false
+                selected = emptySet()
+                multi = false
             }
         }
         if (!group.loginUrl.isNullOrBlank() && onLogin != null) {
@@ -321,6 +413,7 @@ private fun PickerRow(
     selected: Boolean,
     colors: SpeechVoicePickerColors,
     trailing: String,
+    selectedLabel: String = "当前",
     onClick: () -> Unit
 ) {
     Surface(
@@ -355,7 +448,7 @@ private fun PickerRow(
                 }
             }
             Text(
-                text = if (selected) "当前" else trailing,
+                text = if (selected) selectedLabel else trailing,
                 color = if (selected) colors.accent else colors.subText,
                 fontSize = 12.sp,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal

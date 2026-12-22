@@ -168,8 +168,8 @@ object SpeechRouteSanitizer {
         val id = route.engineValue.toLongOrNull() ?: return false
         val httpTTS = httpTtsList.firstOrNull { it.id == id } ?: return false
         if (route.toneID.isBlank()) return true
-        val speakers = SpeechVoiceCatalogParser
-            .parseSpeakerGroups(httpTTS.speakersJson)
+        val speakers = SpeechVoiceCatalogRepository
+            .speakerGroups(httpTTS)
             .flatMap { it.items }
         return speakers.any { it.toneID == route.toneID }
     }

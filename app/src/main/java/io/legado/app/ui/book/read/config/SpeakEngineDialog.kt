@@ -25,12 +25,15 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,6 +44,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -58,7 +63,6 @@ import io.legado.app.databinding.DialogEditTextBinding
 import io.legado.app.help.DirectLinkUpload
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.readaloud.speech.SpeechRoute
-import io.legado.app.help.readaloud.speech.SpeechRouteSanitizer
 import io.legado.app.help.readaloud.speech.SpeechVoiceCatalogRepository
 import io.legado.app.help.readaloud.speech.SpeechVoiceEngineGroup
 import io.legado.app.help.readaloud.speech.SpeechVoiceOption
@@ -72,6 +76,7 @@ import io.legado.app.lib.theme.secondaryTextColor
 import io.legado.app.lib.theme.uiTypeface
 import io.legado.app.model.ReadAloud
 import io.legado.app.model.ReadBook
+import io.legado.app.service.BaseReadAloudService
 import io.legado.app.ui.association.ImportHttpTtsDialog
 import io.legado.app.ui.association.showShibbolethDialog
 import io.legado.app.ui.file.HandleFileContract
@@ -99,7 +104,10 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.Callable
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * TTS 引擎管理。
@@ -112,6 +120,7 @@ class SpeakEngineDialog : BaseDialogFragment(0), SpeakEngineDialogActions {
     private var ttsEngine by mutableStateOf(ReadAloud.ttsEngine)
     private var httpTtsList by mutableStateOf<List<HttpTTS>>(emptyList())
     private var pickerGroupKey by mutableStateOf<String?>(null)
+    private var pendingBatchExport: List<HttpTTS>? = null
 
     private val importDocResult = registerForActivityResult(HandleFileContract()) {
         it.uri?.let { uri -> showDialogFragment(ImportHttpTtsDialog(uri.toString())) }
@@ -132,6 +141,32 @@ class SpeakEngineDialog : BaseDialogFragment(0), SpeakEngineDialogActions {
                 onPositive = { requireContext().sendToClip(url) },
                 onNeutral = { showShibbolethDialog(url, ShibbolethCodec.TTS_RULE) }
             )
+        }
+    }
+
+    private val batchExportResult = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        val engines = pendingBatchExport
+        pendingBatchExport = null
+        if (uri != null && !engines.isNullOrEmpty()) {
+            val context = requireContext().applicationContext
+            lifecycleScope.launch {
+                try {
+                    withContext(IO) {
+                        val json = GSON.toJson(engines)
+                        val stream = checkNotNull(context.contentResolver.openOutputStream(uri, "w"))
+                        stream.bufferedWriter(Charsets.UTF_8).use { it.write(json) }
+                    }
+                    context.toastOnUi("已导出 ${engines.size} 个音源")
+                } catch (canceled: CancellationException) {
+                    throw canceled
+                } catch (_: Exception) {
+                    context.toastOnUi("未能保存音源文件")
+                }
+            }
+        } else if (uri != null) {
+            toastOnUi("导出选择已失效，请重新选择")
         }
     }
 
@@ -205,29 +240,56 @@ class SpeakEngineDialog : BaseDialogFragment(0), SpeakEngineDialogActions {
     }
 
     override fun deleteHttpTts(httpTTS: HttpTTS) {
+        deleteHttpTtsBatch(listOf(httpTTS))
+    }
+
+    override fun deleteHttpTtsBatch(engines: List<HttpTTS>) {
+        if (engines.isEmpty()) return
+        val summary = engines.take(6).joinToString("、") { it.name } +
+            if (engines.size > 6) " 等" else ""
         showComposeConfirmDialog(
-            title = getString(R.string.draw),
-            message = getString(R.string.sure_del) + "\n" + httpTTS.name,
-            positiveText = getString(R.string.yes),
-            negativeText = getString(R.string.no),
+            title = "删除 ${engines.size} 个音源",
+            message = "$summary\n已被书籍、角色、发言人分组或朗读设置引用的音源不会被删除；有冲突时整批保持不变。",
+            positiveText = "确认删除",
+            negativeText = getString(R.string.cancel),
             onPositive = {
-                val appContext = requireContext().applicationContext
-                lifecycleScope.launch(IO) {
-                    appDb.httpTTSDao.delete(httpTTS)
-                    val result = SpeechRouteSanitizer.cleanDeletedHttpTts(httpTTS)
-                    if (result.changed) {
-                        val message = buildList {
-                            if (result.characterCount > 0) add("${result.characterCount} 个角色")
-                            if (result.bookCount > 0) add("${result.bookCount} 本书")
-                            if (result.speakerGroupItemCount > 0) add("${result.speakerGroupItemCount} 个发言人分组条目")
-                            if (result.globalCleared) add("通用朗读引擎")
-                        }.joinToString("、")
-                        appContext.toastOnUi("已清理 $message 的失效朗读配置")
+                lifecycleScope.launch {
+                    try {
+                        withContext(IO) {
+                            appDb.runInTransaction(Callable {
+                                val dao = appDb.httpTTSDao
+                                requireUnreferencedHttpTtsBatch(engines, protectedHttpTtsIds(), dao::get)
+                                dao.delete(*engines.toTypedArray())
+                            })
+                        }
+                        toastOnUi("已删除 ${engines.size} 个未引用音源")
+                    } catch (canceled: CancellationException) {
+                        throw canceled
+                    } catch (error: IllegalStateException) {
+                        toastOnUi(error.message ?: "未能删除音源")
+                    } catch (_: Exception) {
+                        toastOnUi("未能删除音源")
                     }
-                    notifyReadAloudEngineChanged()
                 }
             }
         )
+    }
+
+    private fun protectedHttpTtsIds(): Set<Long> = buildSet {
+        fun addRoute(route: SpeechRoute) {
+            if (route.engineType == SpeechRoute.ENGINE_HTTP) {
+                route.engineValue.toLongOrNull()?.let { add(it) }
+            }
+        }
+        addRoute(SpeechRoute.fromTtsEngineValue(AppConfig.ttsEngine))
+        addRoute(SpeechRoute.fromTtsEngineValue(ReadBook.book?.getTtsEngine()))
+        if (BaseReadAloudService.isRun) ReadAloud.httpTTS?.id?.let { add(it) }
+        if (AppConfig.aiReadAloudRoleEnabled) appDb.httpTTSDao.all.firstOrNull()?.id?.let { add(it) }
+        appDb.bookDao.all.forEach { addRoute(SpeechRoute.fromTtsEngineValue(it.getTtsEngine())) }
+        appDb.bookCharacterDao.allCharacters().forEach { addRoute(SpeechRoute.fromJson(it.speechRouteJson)) }
+        appDb.readAloudSpeakerGroupDao.items().forEach {
+            if (it.engineType == SpeechRoute.ENGINE_HTTP) it.engineValue.toLongOrNull()?.let { id -> add(id) }
+        }
     }
 
     private fun notifyReadAloudEngineChanged() {
@@ -302,6 +364,22 @@ class SpeakEngineDialog : BaseDialogFragment(0), SpeakEngineDialogActions {
         }
     }
 
+    override fun exportHttpTtsBatch(engines: List<HttpTTS>) {
+        if (engines.isEmpty() || pendingBatchExport != null) return
+        showComposeConfirmDialog(
+            title = "导出 ${engines.size} 个音源",
+            message = "导出的 JSON 可能包含接口地址、请求头或密钥。请保存到可信位置，不要公开分享。",
+            positiveText = "选择保存位置",
+            negativeText = getString(R.string.cancel),
+            onPositive = {
+                if (pendingBatchExport == null) {
+                    pendingBatchExport = engines.toList()
+                    batchExportResult.launch("httpTts-selected.json")
+                }
+            }
+        )
+    }
+
     override fun exportSelected() {
         val id = SpeechRoute.fromTtsEngineValue(ttsEngine).engineValue.toLongOrNull()
         val tts = id?.let { appDb.httpTTSDao.get(it) }
@@ -350,6 +428,7 @@ private interface SpeakEngineDialogActions {
     fun addHttpTts()
     fun editHttpTts(id: Long)
     fun deleteHttpTts(httpTTS: HttpTTS)
+    fun deleteHttpTtsBatch(engines: List<HttpTTS>)
     fun login(group: SpeechVoiceEngineGroup)
     fun importDefault()
     fun importLocal()
@@ -357,11 +436,13 @@ private interface SpeakEngineDialogActions {
     fun exportAll()
     fun exportSelected()
     fun exportHttpTts(httpTTS: HttpTTS)
+    fun exportHttpTtsBatch(engines: List<HttpTTS>)
     fun clearCache()
     fun close()
 }
 
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 private fun SpeakEngineScreen(
     ttsEngine: String?,
     httpTtsList: List<HttpTTS>,
@@ -373,6 +454,25 @@ private fun SpeakEngineScreen(
     val groups = rememberSpeechGroups(httpTtsList)
     val currentRoute = SpeechRoute.fromTtsEngineValue(ttsEngine)
     var importDialogVisible by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    var batchMode by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf(emptySet<Long>()) }
+    val httpById = remember(httpTtsList) { httpTtsList.associateBy { it.id } }
+    val shownGroups = remember(groups, query, batchMode) {
+        groups.filter { group ->
+            (!batchMode || group.engineType == SpeechRoute.ENGINE_HTTP) && group.matchesEngineSearch(query)
+        }
+    }
+    val shownIds = remember(shownGroups, httpById) {
+        shownGroups.mapNotNull { group -> group.loginKey.toLongOrNull()?.takeIf { it in httpById } }.toSet()
+    }
+    val chosen = remember(selectedIds, httpTtsList) { httpTtsList.filter { it.id in selectedIds } }
+    LaunchedEffect(httpById) {
+        selectedIds = selectedIds.intersect(httpById.keys)
+    }
+    fun toggleId(id: Long) {
+        selectedIds = if (id in selectedIds) selectedIds - id else selectedIds + id
+    }
     CompositionLocalProvider(
         LocalTextStyle provides LocalTextStyle.current.copy(fontFamily = FontFamily(context.uiTypeface()))
     ) {
@@ -400,35 +500,85 @@ private fun SpeakEngineScreen(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = 4.dp)
             )
-            EngineTopActions(
-                colors = colors,
-                onAdd = actions::addHttpTts,
-                onImport = { importDialogVisible = true },
-                onExportAll = actions::exportAll,
-                onClearCache = actions::clearCache,
-                modifier = Modifier.padding(top = 12.dp)
+            if (!batchMode) {
+                EngineTopActions(
+                    colors = colors,
+                    onAdd = actions::addHttpTts,
+                    onImport = { importDialogVisible = true },
+                    onBatch = { batchMode = true },
+                    onExportAll = actions::exportAll,
+                    onClearCache = actions::clearCache,
+                    modifier = Modifier.padding(top = 12.dp)
+                )
+            }
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                label = { Text("搜索引擎、音色或音色 ID") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
             )
+            if (batchMode) {
+                val hiddenCount = chosen.count { it.id !in shownIds }
+                val summary = if (hiddenCount > 0) "已选 ${chosen.size} 个，其中 $hiddenCount 个不在搜索结果中"
+                    else "已选 ${chosen.size} 个 HTTP 音源"
+                Text(summary, color = colors.subText, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    val allVisibleSelected = shownIds.isNotEmpty() && selectedIds.containsAll(shownIds)
+                    TextButton(
+                        onClick = {
+                            selectedIds = if (allVisibleSelected) selectedIds - shownIds else selectedIds + shownIds
+                        },
+                        enabled = shownIds.isNotEmpty()
+                    ) { Text(if (allVisibleSelected) "取消选择当前结果" else "全选当前结果") }
+                    TextButton(onClick = { selectedIds = emptySet() }, enabled = chosen.isNotEmpty()) {
+                        Text("取消全选")
+                    }
+                    TextButton(onClick = { actions.exportHttpTtsBatch(chosen) }, enabled = chosen.isNotEmpty()) {
+                        Text("导出选中")
+                    }
+                    TextButton(onClick = { actions.deleteHttpTtsBatch(chosen) }, enabled = chosen.isNotEmpty()) {
+                        Text("删除选中", color = if (chosen.isNotEmpty()) colors.danger else colors.subText)
+                    }
+                    TextButton(onClick = { batchMode = false; selectedIds = emptySet() }) { Text("退出批量") }
+                }
+            }
             LazyColumn(
                 modifier = Modifier
                     .weight(1f)
                     .padding(top = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(groups, key = { it.key }) { group ->
-                    val httpTts = httpTtsForGroup(group, httpTtsList)
+                if (shownGroups.isEmpty()) item {
+                    Text(
+                        if (query.isNotBlank()) "没有匹配的朗读引擎" else "没有可管理的 HTTP 音源",
+                        color = colors.subText,
+                        modifier = Modifier.padding(vertical = 12.dp)
+                    )
+                }
+                items(shownGroups, key = { it.key }) { group ->
+                    val httpTts = group.loginKey.toLongOrNull()?.let { httpById[it] }
                     EngineGroupRow(
                         group = group,
                         selected = routeMatchesGroup(currentRoute, group),
                         colors = colors,
-                        onClick = { actions.openSpeakerPicker(group) },
-                        onLogin = if (!group.loginUrl.isNullOrBlank()) {
+                        onClick = if (batchMode) null else ({ actions.openSpeakerPicker(group) }),
+                        batchChecked = if (batchMode) httpTts?.id?.let { it in selectedIds } else null,
+                        onBatchToggle = if (batchMode) httpTts?.let { tts -> { toggleId(tts.id) } } else null,
+                        onDirectory = if (!batchMode && group.options.any { it.explicitSpeaker }) {
+                            { actions.openSpeakerPicker(group) }
+                        } else null,
+                        onLogin = if (!batchMode && !group.loginUrl.isNullOrBlank()) {
                             { actions.login(group) }
                         } else {
                             null
                         },
-                        onEdit = httpTts?.let { { actions.editHttpTts(it.id) } },
-                        onExport = httpTts?.let { { actions.exportHttpTts(it) } },
-                        onDelete = httpTts?.let { { actions.deleteHttpTts(it) } }
+                        onEdit = httpTts?.takeUnless { batchMode }?.let { { actions.editHttpTts(it.id) } },
+                        onExport = httpTts?.takeUnless { batchMode }?.let { { actions.exportHttpTts(it) } },
+                        onDelete = httpTts?.takeUnless { batchMode }?.let { { actions.deleteHttpTts(it) } }
                     )
                 }
             }
@@ -469,9 +619,33 @@ private fun SpeakEngineScreen(
 @Composable
 private fun rememberSpeechGroups(httpTtsList: List<HttpTTS>): List<SpeechVoiceEngineGroup> {
     val context = LocalContext.current
-    return SpeechVoiceCatalogRepository.allGroups(context, httpTtsList)
+    val system = remember(context) { SpeechVoiceCatalogRepository.systemGroups(context) }
+    return remember(system, httpTtsList) { system + SpeechVoiceCatalogRepository.httpGroups(httpTtsList) }
 }
 
+internal fun SpeechVoiceEngineGroup.matchesEngineSearch(query: String): Boolean {
+    val term = query.trim()
+    if (term.isEmpty()) return true
+    return title.contains(term, ignoreCase = true) || options.any {
+        it.speakerName.contains(term, ignoreCase = true) ||
+            it.groupName.contains(term, ignoreCase = true) ||
+            it.toneID.contains(term, ignoreCase = true)
+    }
+}
+
+
+internal fun requireUnreferencedHttpTtsBatch(
+    expected: List<HttpTTS>,
+    protectedIds: Set<Long>,
+    lookup: (Long) -> HttpTTS?
+) {
+    check(expected.all { lookup(it.id) == it }) { "音源在确认前已变更，请刷新后重新选择" }
+    val blocked = expected.filter { it.id in protectedIds }
+    check(blocked.isEmpty()) {
+        val names = blocked.take(3).joinToString("、") { it.name.take(40) }
+        "有 ${blocked.size} 个音源仍在使用：$names。未删除任何音源。"
+    }
+}
 
 private fun httpTtsForGroup(group: SpeechVoiceEngineGroup, httpTtsList: List<HttpTTS>): HttpTTS? {
     val id = group.loginKey.toLongOrNull() ?: return null
@@ -483,6 +657,7 @@ private fun EngineTopActions(
     colors: SpeakEngineColors,
     onAdd: () -> Unit,
     onImport: () -> Unit,
+    onBatch: () -> Unit,
     onExportAll: () -> Unit,
     onClearCache: () -> Unit,
     modifier: Modifier = Modifier
@@ -495,6 +670,7 @@ private fun EngineTopActions(
     ) {
         SmallEngineAction("新增", onAdd, colors)
         SmallEngineAction("导入", onImport, colors)
+        SmallEngineAction("批量管理", onBatch, colors)
         SmallEngineAction("导出全部", onExportAll, colors)
         SmallEngineAction("清缓存", onClearCache, colors)
     }
@@ -556,24 +732,37 @@ private fun ImportChoiceRow(
 }
 
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 private fun EngineGroupRow(
     group: SpeechVoiceEngineGroup,
     selected: Boolean,
     colors: SpeakEngineColors,
-    onClick: () -> Unit,
+    onClick: (() -> Unit)?,
+    batchChecked: Boolean?,
+    onBatchToggle: (() -> Unit)?,
+    onDirectory: (() -> Unit)?,
     onLogin: (() -> Unit)?,
     onEdit: (() -> Unit)?,
     onExport: (() -> Unit)?,
     onDelete: (() -> Unit)?
 ) {
     Surface(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
+        modifier = Modifier.fillMaxWidth().then(
+            onClick?.let { Modifier.clickable(onClick = it) } ?: Modifier
+        ),
         color = if (selected) colors.accent.copy(alpha = 0.15f) else colors.card,
         shape = RoundedCornerShape(LocalContext.current.composeActionRadius()),
         border = BorderStroke(1.dp, if (selected) colors.accent else colors.stroke)
     ) {
         Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                if (batchChecked != null && onBatchToggle != null) {
+                    Checkbox(
+                        checked = batchChecked,
+                        onCheckedChange = { onBatchToggle() },
+                        modifier = Modifier.semantics { contentDescription = "选择 ${group.title}" }
+                    )
+                }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(group.title, color = colors.text, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(group.subtitle, color = colors.subText, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -596,11 +785,12 @@ private fun EngineGroupRow(
                     }
                 }
             }
-            if (onLogin != null || onEdit != null || onExport != null || onDelete != null) {
-                Row(
+            if (onDirectory != null || onLogin != null || onEdit != null || onExport != null || onDelete != null) {
+                FlowRow(
                     modifier = Modifier.padding(top = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    onDirectory?.let { InlineEngineAction("音色目录", colors.accent, it) }
                     onLogin?.let { InlineEngineAction("登录", colors.accent, it) }
                     onEdit?.let { InlineEngineAction("编辑", colors.accent, it) }
                     onExport?.let { InlineEngineAction("导出", colors.accent, it) }

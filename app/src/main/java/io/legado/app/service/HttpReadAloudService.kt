@@ -532,7 +532,11 @@ class HttpReadAloudService : BaseReadAloudService(),
             route = request.route,
             httpTts = request.httpTts
         )
-        if (primary.success || !AppConfig.aiReadAloudRoleEnabled) return primary
+        if (primary.success || !AppConfig.aiReadAloudRoleEnabled ||
+            request.httpTts?.let {
+                io.legado.app.help.readaloud.speech.NextEdgeVoiceCatalog.isExplicitVoice(it, request.route?.toneID)
+            } == true
+        ) return primary
         val fallbackRoutes = fallbackRoutesFor(request.route)
         var lastError = primary.error
         fallbackRoutes.forEach { route ->
@@ -673,7 +677,9 @@ class HttpReadAloudService : BaseReadAloudService(),
             getSpeakStream(httpTts, speakText, route)
         }
         primary.getOrNull()?.let { return it }
-        if (!AppConfig.aiReadAloudRoleEnabled) {
+        if (!AppConfig.aiReadAloudRoleEnabled ||
+            io.legado.app.help.readaloud.speech.NextEdgeVoiceCatalog.isExplicitVoice(httpTts, route?.toneID)
+        ) {
             primary.exceptionOrNull()?.let { throw it }
             return null
         }
@@ -750,7 +756,9 @@ class HttpReadAloudService : BaseReadAloudService(),
                     allowWebSocket = true,
                     coroutineContext = currentCoroutineContext()
                 )
-                val checkJs = httpTts.loginCheckJs
+                val checkJs = httpTts.loginCheckJs?.takeUnless {
+                    io.legado.app.help.readaloud.speech.NextEdgeVoiceCatalog.isExplicitVoice(httpTts, route?.toneID)
+                }
                 val response = kotlin.runCatching {
                     analyzeUrl.getResponseAwait().let {
                         currentCoroutineContext().ensureActive()
