@@ -64,7 +64,7 @@ class HttpTtsEditViewModel(app: Application) : BaseViewModel(app) {
             context.toastOnUi(it.localizedMessage ?: "保存音源失败")
         }.onSuccess {
             id = it.id
-            this.httpTTS = it
+            this@HttpTtsEditViewModel.httpTTS = it
             success?.invoke(it)
         }
     }
