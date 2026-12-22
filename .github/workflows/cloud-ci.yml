@@ -1,0 +1,164 @@
+name: Cloud Check & Build
+
+on:
+  push:
+    branches:
+      - main
+      - 'feat/**'
+      - 'fix/**'
+      - 'dev/**'
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Build mode (check-only / debug-apk / release-apk)"
+        required: true
+        type: choice
+        default: debug-apk
+        options:
+          - debug-apk
+          - check-only
+          - release-apk
+      abi:
+        description: "Target ABI for APK build"
+        required: true
+        type: choice
+        default: arm64-v8a
+        options:
+          - arm64-v8a
+          - armeabi-v7a
+          - all
+      test_filter:
+        description: "Optional Gradle --tests filter (e.g. *ReadAloud*)"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cloud-ci-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
+
+jobs:
+  check-and-build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: gradle
+
+      - name: Restore incremental build cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            .gradle
+            .kotlin
+            build
+            app/build
+            modules/book/build
+            modules/rhino/build
+          key: legado-inc-${{ runner.os }}-${{ github.ref_name }}-${{ github.run_id }}
+          restore-keys: |
+            legado-inc-${{ runner.os }}-${{ github.ref_name }}-
+            legado-inc-${{ runner.os }}-
+
+      - name: Grant gradlew permission
+        run: chmod +x gradlew
+
+      - name: Compile check
+        run: |
+          ./gradlew :app:compileAppDebugKotlin :app:compileAppDebugJavaWithJavac :app:compileAppDebugUnitTestKotlin \
+            -Dorg.gradle.jvmargs="-XX:+UseParallelGC -Xmx4g -Xms256m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
+            --build-cache \
+            --no-daemon \
+            --max-workers=2 \
+            --stacktrace
+
+      - name: Run targeted unit tests
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.test_filter != '' }}
+        env:
+          TEST_FILTER: ${{ inputs.test_filter }}
+        run: |
+          ./gradlew :app:testAppDebugUnitTest --tests "$TEST_FILTER" \
+            -Dorg.gradle.jvmargs="-XX:+UseParallelGC -Xmx4g -Xms256m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
+            --build-cache \
+            --no-daemon \
+            --max-workers=2 \
+            --stacktrace
+
+      - name: Build APK
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode != 'check-only' }}
+        env:
+          BUILD_MODE: ${{ inputs.mode }}
+          TARGET_ABI: ${{ inputs.abi }}
+        run: |
+          VERSION_NAME="3.$(TZ=Asia/Shanghai date +%y.%m%d%H%M)"
+          VERSION_CODE=$(($(date -u +%s) / 60))
+
+          if [ "$BUILD_MODE" = "release-apk" ]; then
+            GRADLE_TASK=":app:assembleAppRelease"
+            APK_OUT_DIR="app/build/outputs/apk/app/release"
+          else
+            GRADLE_TASK=":app:assembleAppDebug"
+            APK_OUT_DIR="app/build/outputs/apk/app/debug"
+          fi
+
+          EXTRA_ARGS=()
+          if [ "$TARGET_ABI" != "all" ]; then
+            EXTRA_ARGS+=("-Pabi=$TARGET_ABI")
+          fi
+
+          rm -rf dist "$APK_OUT_DIR"
+          mkdir -p dist
+
+          ./gradlew "$GRADLE_TASK" \
+            "${EXTRA_ARGS[@]}" \
+            -PVERSION_NAME="$VERSION_NAME" \
+            -PVERSION_CODE="$VERSION_CODE" \
+            -PRELEASE_STORE_FILE=ci-debug.keystore \
+            -PRELEASE_STORE_PASSWORD=legado-ci-debug \
+            -PRELEASE_KEY_ALIAS=legado-ci-debug \
+            -PRELEASE_KEY_PASSWORD=legado-ci-debug \
+            -Dorg.gradle.jvmargs="-XX:+UseParallelGC -Xmx4g -Xms256m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
+            --build-cache \
+            --no-daemon \
+            --max-workers=2 \
+            --stacktrace
+
+          cp "$APK_OUT_DIR"/*.apk dist/
+          ls -lh dist/*.apk
+
+      - name: Save incremental build cache
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            .gradle
+            .kotlin
+            build
+            app/build
+            modules/book/build
+            modules/rhino/build
+          key: legado-inc-${{ runner.os }}-${{ github.ref_name }}-${{ github.run_id }}
+
+      - name: Upload APK artifact
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode != 'check-only' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: legado-${{ inputs.mode }}-${{ inputs.abi }}
+          path: dist/*.apk
+          retention-days: 14
