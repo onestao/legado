@@ -236,6 +236,7 @@ object TtsVoicePackRepository {
         TtsPluginManager.clearPluginCache(engineCode, context)
         val existing = appDb.ttsPluginDao.getEngine(engineCode)
         appDb.runInTransaction(Callable {
+            appDb.ttsPluginDao.deleteSpeakersByEngine(engineCode)
             appDb.ttsPluginDao.deleteEngine(engineCode)
             SpeechRouteSanitizer.cleanDeletedPluginEngine(engineCode)
         })

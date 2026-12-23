@@ -481,10 +481,94 @@ object TtsPluginManager {
         return defaults + stored
     }
 
-    fun saveEngineConfig(engineCode: String, config: Map<String, String>) {
-        val json = JsonObject().apply {
+    internal const val ENGINE_TYPE_PLUGIN_INSTANCE = "plugin_instance"
+
+    internal fun instancePrefixFor(provider: TtsEngineProvider): String? {
+        val canonical = provider.descriptor.engineCode.trim().lowercase()
+        if (canonical.isEmpty() || canonical == "multitts_router") return null
+        val candidates = buildList {
+            add("${canonical}_")
+            if (canonical.startsWith("cloud_")) {
+                val short = canonical.removePrefix("cloud_").trim()
+                if (short.isNotEmpty()) add("${short}_")
+            }
+        }
+        return candidates.firstOrNull { prefix ->
+            runCatching { provider.supportsEngine("${prefix}probe") }.getOrDefault(false)
+        }
+    }
+
+    internal fun nextInstanceCode(
+        provider: TtsEngineProvider,
+        existingCodes: Set<String>,
+        suffixSupplier: () -> String = { UUID.randomUUID().toString().replace("-", "").take(8) }
+    ): String? {
+        val prefix = instancePrefixFor(provider) ?: return null
+        val existingLower = existingCodes.map { it.lowercase() }.toSet()
+        repeat(16) {
+            val suffix = suffixSupplier().trim().lowercase().filter { it.isLetterOrDigit() }
+            if (suffix.isNotEmpty()) {
+                val candidate = "$prefix$suffix"
+                if (candidate.lowercase() !in existingLower &&
+                    runCatching { provider.supportsEngine(candidate) }.getOrDefault(false)
+                ) {
+                    return candidate
+                }
+            }
+        }
+        return null
+    }
+
+    fun supportsCustomInstances(engineCode: String): Boolean {
+        val provider = findProvider(engineCode, includeDisabled = true) ?: return false
+        return instancePrefixFor(provider) != null
+    }
+
+    fun createEngineInstance(
+        templateEngineCode: String,
+        displayName: String,
+        initialConfig: Map<String, String>
+    ): TtsVoicePackEngine {
+        val provider = findProvider(templateEngineCode, includeDisabled = true)
+            ?: throw IllegalStateException("未找到可用的插件引擎：$templateEngineCode")
+        val existingCodes = appDb.ttsPluginDao.allEngines().map { it.engineCode }.toSet()
+        val newCode = nextInstanceCode(provider, existingCodes)
+            ?: throw IllegalStateException("该引擎不支持创建多实例：$templateEngineCode")
+        val cleanName = displayName.trim().ifBlank { provider.descriptor.displayName.ifBlank { newCode } }
+        val entity = TtsVoicePackEngine(
+            engineCode = newCode,
+            name = cleanName,
+            engineType = ENGINE_TYPE_PLUGIN_INSTANCE,
+            packPath = "",
+            isOffline = provider.descriptor.mode == TtsEngineMode.OFFLINE,
+            configJson = encodeConfigJson(initialConfig),
+            sourcePluginId = providerOwnerId(templateEngineCode),
+            updatedAt = System.currentTimeMillis()
+        )
+        appDb.ttsPluginDao.upsertEngine(entity)
+        bumpCatalogVersion()
+        runCatching { ReadAloud.refreshReadAloudClass() }
+        runCatching { ReadAloudConfigChangeNotifier.notifyEngine() }
+        return entity
+    }
+
+    fun renameEngineInstance(engineCode: String, newName: String) {
+        val cleanName = newName.trim()
+        require(cleanName.isNotEmpty()) { "实例名称不能为空" }
+        appDb.ttsPluginDao.updateEngineName(engineCode, cleanName, System.currentTimeMillis())
+        bumpCatalogVersion()
+        runCatching { ReadAloud.refreshReadAloudClass() }
+        runCatching { ReadAloudConfigChangeNotifier.notifyEngine() }
+    }
+
+    private fun encodeConfigJson(config: Map<String, String>): String {
+        return JsonObject().apply {
             config.forEach { (k, v) -> addProperty(k, v) }
         }.toString()
+    }
+
+    fun saveEngineConfig(engineCode: String, config: Map<String, String>) {
+        val json = encodeConfigJson(config)
         val existing = appDb.ttsPluginDao.getEngine(engineCode)
         val targetCode = existing?.engineCode ?: engineCode
         if (existing != null) {

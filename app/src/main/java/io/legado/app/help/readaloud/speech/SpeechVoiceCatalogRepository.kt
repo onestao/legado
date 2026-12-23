@@ -176,7 +176,9 @@ object SpeechVoiceCatalogRepository {
                         key = "plugin:$engineCode:${sp.code}",
                         engineType = SpeechRoute.ENGINE_PLUGIN,
                         engineValue = engineCode,
-                        engineName = provider?.descriptor?.displayName?.ifBlank { engineCode } ?: engineCode,
+                        engineName = engine?.name?.ifBlank { null }
+                            ?: provider?.descriptor?.displayName?.ifBlank { engineCode }
+                            ?: engineCode,
                         speakerName = sp.name.ifBlank { sp.code },
                         toneID = sp.code,
                         groupId = if (sp.isOnline) "online" else "offline",
@@ -200,8 +202,10 @@ object SpeechVoiceCatalogRepository {
                         key = "plugin:$engineCode:default",
                         engineType = SpeechRoute.ENGINE_PLUGIN,
                         engineValue = engineCode,
-                        engineName = provider.descriptor.displayName.ifBlank { engineCode },
-                        speakerName = provider.descriptor.displayName.ifBlank { engineCode },
+                        engineName = engine?.name?.ifBlank { null }
+                            ?: provider.descriptor.displayName.ifBlank { engineCode },
+                        speakerName = engine?.name?.ifBlank { null }
+                            ?: provider.descriptor.displayName.ifBlank { engineCode },
                         explicitSpeaker = false,
                         description = provider.descriptor.description
                     )

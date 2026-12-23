@@ -247,6 +247,8 @@ private fun SpeakerPickerList(
     var query by remember(group.key) { mutableStateOf("") }
     var category by remember(group.key) { mutableStateOf("") }
     var quickFilter by remember(group.key) { mutableStateOf("") }
+    var selectedTags by remember(group.key) { mutableStateOf(setOf<String>()) }
+    var showAllTags by remember(group.key) { mutableStateOf(false) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val metaVersion by TtsEngineMetadataStore.version.collectAsState()
@@ -280,21 +282,50 @@ private fun SpeakerPickerList(
     }
     val hasFemale = remember(group) { group.options.any { it.gender == TtsSpeakerDescriptor.GENDER_FEMALE } }
     val hasMale = remember(group) { group.options.any { it.gender == TtsSpeakerDescriptor.GENDER_MALE } }
+    val hasNeutral = remember(group) { group.options.any { it.gender == TtsSpeakerDescriptor.GENDER_NEUTRAL } }
     val hasStyled = remember(group) { group.options.any { it.styles.isNotEmpty() } }
-    val showQuickFilters = isPlugin && group.options.count { it.explicitSpeaker } > 6 &&
-        (hasFemale || hasMale || hasStyled)
+    val showQuickFilters = isPlugin && group.options.count { it.explicitSpeaker } >= 2 &&
+        (hasFemale || hasMale || hasNeutral || hasStyled)
+    val availableTags = remember(group, showQuickFilters) {
+        val excluded = if (showQuickFilters) setOf("女声", "男声", "中性") else emptySet()
+        val counts = LinkedHashMap<String, Int>()
+        group.options.forEach { opt ->
+            opt.tags.distinct().forEach { tag ->
+                val clean = tag.trim()
+                if (clean.isNotEmpty() && clean !in excluded) {
+                    counts[clean] = (counts[clean] ?: 0) + 1
+                }
+            }
+        }
+        counts.entries
+            .sortedWith(
+                compareBy<Map.Entry<String, Int>>(
+                    {
+                        val idx = PRIORITY_TAG_ORDER.indexOf(it.key)
+                        if (idx >= 0) idx else PRIORITY_TAG_ORDER.size
+                    },
+                    { -it.value },
+                    { it.key }
+                )
+            )
+            .map { it.key }
+    }
 
-    val filteredOptions = remember(group, query, category, quickFilter) {
+    val filteredOptions = remember(group, query, category, quickFilter, selectedTags) {
         val keyword = query.trim()
         val options = group.options.filter { opt ->
             val catOk = category.isBlank() || opt.groupName == category
             val filterOk = when (quickFilter) {
                 "female" -> opt.gender == TtsSpeakerDescriptor.GENDER_FEMALE
                 "male" -> opt.gender == TtsSpeakerDescriptor.GENDER_MALE
+                "neutral" -> opt.gender == TtsSpeakerDescriptor.GENDER_NEUTRAL
                 "styled" -> opt.styles.isNotEmpty()
                 else -> true
             }
-            catOk && filterOk
+            val tagsOk = selectedTags.isEmpty() || selectedTags.all { needed ->
+                opt.tags.any { it.equals(needed, ignoreCase = true) }
+            }
+            catOk && filterOk && tagsOk
         }
         if (keyword.isBlank()) {
             options
@@ -366,7 +397,32 @@ private fun SpeakerPickerList(
                 EmotionChip("全部", quickFilter.isBlank(), colors) { quickFilter = "" }
                 if (hasFemale) EmotionChip("女声", quickFilter == "female", colors) { quickFilter = "female" }
                 if (hasMale) EmotionChip("男声", quickFilter == "male", colors) { quickFilter = "male" }
+                if (hasNeutral) EmotionChip("中性", quickFilter == "neutral", colors) { quickFilter = "neutral" }
                 if (hasStyled) EmotionChip("有风格", quickFilter == "styled", colors) { quickFilter = "styled" }
+            }
+        }
+        if (isPlugin && availableTags.isNotEmpty()) {
+            val visibleTags = if (showAllTags) availableTags else availableTags.take(12)
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (selectedTags.isNotEmpty()) {
+                    EmotionChip("清除标签", false, colors) { selectedTags = emptySet() }
+                }
+                visibleTags.forEach { tag ->
+                    val isSelected = tag in selectedTags
+                    EmotionChip(tag, isSelected, colors) {
+                        selectedTags = if (isSelected) selectedTags - tag else selectedTags + tag
+                    }
+                }
+                if (availableTags.size > 12) {
+                    EmotionChip(
+                        if (showAllTags) "收起" else "更多 (${availableTags.size})",
+                        showAllTags,
+                        colors
+                    ) { showAllTags = !showAllTags }
+                }
             }
         }
         if (categories.size > 1) {
@@ -424,6 +480,7 @@ private fun SpeakerPickerList(
                             PickerRow(
                                 title = option.speakerName,
                                 subtitle = metaSubtitle,
+                                tags = option.tags,
                                 avatarPath = option.avatarPath,
                                 selected = if (multi) option.key in selected else routeMatchesOption(currentRoute, option),
                                 colors = colors,
@@ -605,6 +662,11 @@ private fun SpeakerPickerList(
     }
 }
 
+private val PRIORITY_TAG_ORDER = listOf(
+    "Fish官方", "官方", "专业", "可放心使用", "克隆", "生成", "手动",
+    "儿童", "年轻", "中年", "年长"
+)
+
 private fun SpeechVoiceOption.matchesKeyword(keyword: String): Boolean {
     return speakerName.contains(keyword, ignoreCase = true) ||
         groupName.contains(keyword, ignoreCase = true) ||
@@ -623,6 +685,7 @@ private fun PickerRow(
     trailing: String,
     selectedLabel: String = "当前",
     avatarPath: String = "",
+    tags: List<String> = emptyList(),
     onClick: () -> Unit
 ) {
     Surface(
@@ -657,6 +720,16 @@ private fun PickerRow(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(top = 3.dp)
+                    )
+                }
+                if (tags.isNotEmpty()) {
+                    Text(
+                        text = tags.take(6).joinToString(" · "),
+                        color = colors.accent.copy(alpha = 0.85f),
+                        fontSize = 10.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 2.dp)
                     )
                 }
             }

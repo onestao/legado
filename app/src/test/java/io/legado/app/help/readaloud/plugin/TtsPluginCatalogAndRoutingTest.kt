@@ -13,6 +13,7 @@ import io.legado.tts.plugin.api.TtsCancellationSignal
 import io.legado.tts.plugin.api.TtsEngineDescriptor
 import io.legado.tts.plugin.api.TtsEngineMode
 import io.legado.tts.plugin.api.TtsEngineProvider
+import io.legado.tts.plugin.api.TtsSpeakerDescriptor
 import io.legado.tts.plugin.api.TtsSynthesisRequest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -205,10 +206,90 @@ class TtsPluginCatalogAndRoutingTest {
         assertEquals(3, restored.size)
     }
 
+    @Test
+    fun customInstanceUsesCustomDisplayNameWithAndWithoutDynamicSpeakersAndGeneratesPrefixedCode() {
+        val openaiProvider = fakeProvider(
+            code = "cloud_openai",
+            name = "OpenAI 兼容语音",
+            prefixes = setOf("cloud_openai_", "openai_"),
+            builtIn = listOf(TtsSpeakerDescriptor(code = "alloy", name = "Alloy"))
+        )
+        val noPrefixProvider = fakeProvider(code = "fixed_only", name = "固定单实例")
+        val routerProvider = fakeProvider(
+            code = "multitts_router",
+            name = "路由兜底",
+            prefixes = setOf("multitts_router_")
+        )
+
+        assertEquals("cloud_openai_", TtsPluginManager.instancePrefixFor(openaiProvider))
+        assertEquals(null, TtsPluginManager.instancePrefixFor(noPrefixProvider))
+        assertEquals(null, TtsPluginManager.instancePrefixFor(routerProvider))
+
+        val code1 = TtsPluginManager.nextInstanceCode(openaiProvider, setOf("cloud_openai_a1b2c3")) { "A1B2-C3" }
+        assertEquals(null, code1) // collision on every repeat with same suffix
+
+        val seq = ArrayDeque(listOf("a1b2c3", "d4e5f6"))
+        val uniqueCode = TtsPluginManager.nextInstanceCode(openaiProvider, setOf("cloud_openai_a1b2c3")) {
+            seq.removeFirst()
+        }
+        assertEquals("cloud_openai_d4e5f6", uniqueCode)
+        assertTrue(openaiProvider.supportsEngine(uniqueCode!!))
+
+        // Before dynamic speaker refresh (falls back to builtInSpeakers): MUST show custom instance name.
+        val instanceBeforeRefresh = TtsVoicePackEngine(
+            engineCode = uniqueCode,
+            name = "硅基流动",
+            engineType = TtsPluginManager.ENGINE_TYPE_PLUGIN_INSTANCE,
+            isOffline = false
+        )
+        val beforeGroups = SpeechVoiceCatalogRepository.pluginGroups(
+            engines = listOf(instanceBeforeRefresh),
+            speakers = emptyList(),
+            providers = listOf(openaiProvider)
+        )
+        val beforeOpt = beforeGroups.first { it.engineValue == uniqueCode }.options.first()
+        assertEquals("硅基流动", beforeOpt.engineName)
+        assertEquals("alloy", beforeOpt.toneID)
+
+        // When provider has neither built-in nor dynamic speakers: MUST also show custom instance name.
+        val emptyProvider = fakeProvider(
+            code = "cloud_openai",
+            name = "OpenAI 兼容语音",
+            prefixes = setOf("cloud_openai_")
+        )
+        val fallbackGroups = SpeechVoiceCatalogRepository.pluginGroups(
+            engines = listOf(instanceBeforeRefresh),
+            speakers = emptyList(),
+            providers = listOf(emptyProvider)
+        )
+        val fallbackOpt = fallbackGroups.first { it.engineValue == uniqueCode }.options.first()
+        assertEquals("硅基流动", fallbackOpt.engineName)
+        assertEquals("硅基流动", fallbackOpt.speakerName)
+
+        // After dynamic speaker refresh + rename: MUST show renamed custom name.
+        val renamedInstance = instanceBeforeRefresh.copy(name = "硅基流动-主力")
+        val dynamicSpeaker = TtsVoicePackSpeaker(
+            id = "$uniqueCode:v1",
+            engineCode = uniqueCode,
+            code = "v1",
+            name = "克隆女声"
+        )
+        val afterGroups = SpeechVoiceCatalogRepository.pluginGroups(
+            engines = listOf(renamedInstance),
+            speakers = listOf(dynamicSpeaker),
+            providers = listOf(openaiProvider)
+        )
+        val afterOpt = afterGroups.first { it.engineValue == uniqueCode }.options.first()
+        assertEquals("硅基流动-主力", afterOpt.engineName)
+        assertEquals("v1", afterOpt.toneID)
+    }
+
     private fun fakeProvider(
         code: String,
         name: String,
-        aliases: Set<String> = emptySet()
+        aliases: Set<String> = emptySet(),
+        prefixes: Set<String> = emptySet(),
+        builtIn: List<TtsSpeakerDescriptor> = emptyList()
     ) = object : TtsEngineProvider {
         override val descriptor = TtsEngineDescriptor(
             engineCode = code,
@@ -217,9 +298,13 @@ class TtsPluginCatalogAndRoutingTest {
         )
 
         override fun supportsEngine(engineCode: String): Boolean {
-            return engineCode.equals(code, ignoreCase = true) ||
-                aliases.any { it.equals(engineCode, ignoreCase = true) }
+            val lower = engineCode.lowercase()
+            return lower == code.lowercase() ||
+                aliases.any { it.equals(engineCode, ignoreCase = true) } ||
+                prefixes.any { lower.startsWith(it.lowercase()) }
         }
+
+        override fun builtInSpeakers(): List<TtsSpeakerDescriptor> = builtIn
 
         override fun synthesize(request: TtsSynthesisRequest, cancellation: TtsCancellationSignal): TtsAudioData {
             return TtsAudioData.Pcm16Mono(24000, ByteArray(0))

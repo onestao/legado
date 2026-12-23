@@ -40,6 +40,9 @@ interface TtsPluginDao {
     @Query("UPDATE tts_voice_pack_engines SET configJson = :configJson, updatedAt = :updatedAt WHERE engineCode = :engineCode COLLATE NOCASE")
     fun updateEngineConfig(engineCode: String, configJson: String, updatedAt: Long)
 
+    @Query("UPDATE tts_voice_pack_engines SET name = :name, updatedAt = :updatedAt WHERE engineCode = :engineCode COLLATE NOCASE")
+    fun updateEngineName(engineCode: String, name: String, updatedAt: Long)
+
     @Query("DELETE FROM tts_voice_pack_engines WHERE engineCode = :engineCode COLLATE NOCASE")
     fun deleteEngine(engineCode: String)
 
