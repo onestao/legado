@@ -39,6 +39,10 @@ object MultiTtsYamlParser {
                 val (blockText, nextIdx) = readBlockScalar(lines, i + 1, indent, valuePart)
                 result[key] = blockText
                 i = nextIdx
+            } else if (isUnclosedQuotedScalar(valuePart)) {
+                val (joined, nextIdx) = readMultilineQuotedScalar(lines, i, valuePart)
+                result[key] = parseScalar(joined)
+                i = nextIdx
             } else if (valuePart.isEmpty()) {
                 val nextIdx = skipBlankAndComments(lines, i + 1)
                 if (nextIdx >= lines.size) {
@@ -205,6 +209,10 @@ object MultiTtsYamlParser {
                         val (block, nextIdx) = readBlockScalar(lines, i + 1, itemKeyIndent, valuePart)
                         itemMap[kv.first] = block
                         i = nextIdx
+                    } else if (isUnclosedQuotedScalar(valuePart)) {
+                        val (joined, nextIdx) = readMultilineQuotedScalar(lines, i, valuePart)
+                        itemMap[kv.first] = parseScalar(joined)
+                        i = nextIdx
                     } else {
                         itemMap[kv.first] = if (valuePart.isEmpty()) null else parseScalar(valuePart)
                         i++
@@ -235,6 +243,10 @@ object MultiTtsYamlParser {
                 if (isBlockScalarIndicator(valPart)) {
                     val (block, nextIdx) = readBlockScalar(lines, i + 1, mIndent, valPart)
                     itemMap[key] = block
+                    i = nextIdx
+                } else if (isUnclosedQuotedScalar(valPart)) {
+                    val (joined, nextIdx) = readMultilineQuotedScalar(lines, i, valPart)
+                    itemMap[key] = parseScalar(joined)
                     i = nextIdx
                 } else if (valPart.isEmpty()) {
                     val nextIdx = skipBlankAndComments(lines, i + 1)
@@ -287,6 +299,10 @@ object MultiTtsYamlParser {
                 val (block, nextIdx) = readBlockScalar(lines, i + 1, indent, valPart)
                 map[kv.first] = block
                 i = nextIdx
+            } else if (isUnclosedQuotedScalar(valPart)) {
+                val (joined, nextIdx) = readMultilineQuotedScalar(lines, i, valPart)
+                map[kv.first] = parseScalar(joined)
+                i = nextIdx
             } else {
                 map[kv.first] = if (valPart.isEmpty()) null else parseScalar(valPart)
                 i++
@@ -296,8 +312,65 @@ object MultiTtsYamlParser {
     }
 
     private fun isBlockScalarIndicator(value: String): Boolean {
-        return value == "|" || value == "|-" || value == "|+" ||
-            value == ">" || value == ">-" || value == ">+"
+        val core = stripInlineComment(value).trim()
+        return BLOCK_SCALAR_REGEX.matches(core)
+    }
+
+    private fun isUnclosedQuotedScalar(value: String): Boolean {
+        if (value.isEmpty()) return false
+        val quote = value[0]
+        if (quote != '\'' && quote != '"') return false
+        return !hasClosingQuote(value, quote)
+    }
+
+    private fun hasClosingQuote(value: String, quote: Char): Boolean {
+        var i = 1
+        while (i < value.length) {
+            val ch = value[i]
+            if (quote == '"' && ch == '\\') {
+                i += 2
+                continue
+            }
+            if (quote == '\'' && ch == '\'' && i + 1 < value.length && value[i + 1] == '\'') {
+                i += 2
+                continue
+            }
+            if (ch == quote) {
+                val tail = value.substring(i + 1).trim()
+                return tail.isEmpty() || tail.startsWith("#")
+            }
+            i++
+        }
+        return false
+    }
+
+    private fun readMultilineQuotedScalar(
+        lines: List<String>,
+        startIndex: Int,
+        firstPart: String
+    ): Pair<String, Int> {
+        val quote = firstPart[0]
+        val sb = StringBuilder(firstPart)
+        var i = startIndex + 1
+        while (i < lines.size) {
+            val nextLine = lines[i]
+            val trimmedNext = nextLine.trim()
+            if (trimmedNext.isEmpty()) {
+                sb.append('\n')
+            } else if (quote == '"' && sb.endsWith("\\") && !sb.endsWith("\\\\")) {
+                // YAML double-quoted trailing backslash escapes the line break
+                sb.setLength(sb.length - 1)
+                sb.append(trimmedNext)
+            } else {
+                if (sb.isNotEmpty() && sb.last() != '\n') sb.append(' ')
+                sb.append(trimmedNext)
+            }
+            i++
+            if (hasClosingQuote(sb.toString(), quote)) {
+                break
+            }
+        }
+        return sb.toString() to i
     }
 
     private fun readBlockScalar(
@@ -306,10 +379,12 @@ object MultiTtsYamlParser {
         parentIndent: Int,
         indicator: String
     ): Pair<String, Int> {
-        val folded = indicator.startsWith(">")
-        val stripChomp = indicator.endsWith("-")
+        val core = stripInlineComment(indicator).trim()
+        val folded = core.startsWith(">")
+        val stripChomp = core.contains('-')
+        val explicitIndent = core.firstOrNull { it in '1'..'9' }?.digitToIntOrNull()
         val blockLines = ArrayList<String>()
-        var blockIndent = -1
+        var blockIndent = if (explicitIndent != null) parentIndent + explicitIndent else -1
         var i = startIndex
         while (i < lines.size) {
             val raw = lines[i]
@@ -335,6 +410,8 @@ object MultiTtsYamlParser {
         }
         return text to i
     }
+
+    private val BLOCK_SCALAR_REGEX = Regex("^[|>](?:[1-9][-+]?|[-+]?[1-9]?)?$")
 
     private fun parseKeyValue(line: String): Pair<String, String>? {
         var inSingle = false
@@ -379,11 +456,17 @@ object MultiTtsYamlParser {
     private fun parseScalar(raw: String): Any? {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return null
-        if (trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length >= 2) {
-            return trimmed.substring(1, trimmed.length - 1).replace("''", "'")
+        if (trimmed.startsWith("'")) {
+            val end = findClosingQuoteIndex(trimmed, '\'')
+            if (end > 0) {
+                return trimmed.substring(1, end).replace("''", "'")
+            }
         }
-        if (trimmed.startsWith("\"") && trimmed.endsWith("\"") && trimmed.length >= 2) {
-            return unescapeDoubleQuoted(trimmed.substring(1, trimmed.length - 1))
+        if (trimmed.startsWith("\"")) {
+            val end = findClosingQuoteIndex(trimmed, '"')
+            if (end > 0) {
+                return unescapeDoubleQuoted(trimmed.substring(1, end))
+            }
         }
         // Strip trailing inline comment for unquoted values
         val unquoted = stripInlineComment(trimmed).trim()
@@ -393,6 +476,27 @@ object MultiTtsYamlParser {
             "false", "False", "FALSE" -> false
             else -> unquoted.toLongOrNull() ?: unquoted.toDoubleOrNull() ?: unquoted
         }
+    }
+
+    private fun findClosingQuoteIndex(value: String, quote: Char): Int {
+        var i = 1
+        while (i < value.length) {
+            val ch = value[i]
+            if (quote == '"' && ch == '\\') {
+                i += 2
+                continue
+            }
+            if (quote == '\'' && ch == '\'' && i + 1 < value.length && value[i + 1] == '\'') {
+                i += 2
+                continue
+            }
+            if (ch == quote) {
+                val tail = value.substring(i + 1).trim()
+                return if (tail.isEmpty() || tail.startsWith("#")) i else -1
+            }
+            i++
+        }
+        return -1
     }
 
     private fun unquoteScalar(raw: String): String {

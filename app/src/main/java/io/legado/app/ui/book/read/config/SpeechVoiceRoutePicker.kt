@@ -72,8 +72,9 @@ fun SpeechVoiceRoutePickerDialog(
 ) {
     val colors = rememberSpeechVoicePickerColors()
     val initialKey = initialGroupKey?.takeIf { key -> groups.any { it.key == key } }
-    var selectedGroupKey by remember(groups, initialKey) { mutableStateOf(initialKey) }
+    var selectedGroupKey by remember(initialKey) { mutableStateOf(initialKey) }
     val selectedGroup = selectedGroupKey?.let { key -> groups.firstOrNull { it.key == key } }
+        ?: initialKey?.let { key -> groups.firstOrNull { it.key == key } }
     var selectedEmotion by remember(selectedGroupKey, currentRoute.emotionTag) {
         mutableStateOf(selectedGroup?.emotions?.firstOrNull { it.emotionTag == currentRoute.emotionTag })
     }
@@ -494,7 +495,7 @@ private fun SpeakerPickerList(
                                         } catch (cancelled: CancellationException) {
                                             if (sampleGeneration == generation) message = ""
                                             throw cancelled
-                                        } catch (e: Exception) {
+                                        } catch (e: Throwable) {
                                             if (sampleGeneration == generation) {
                                                 message = e.message?.takeIf { it.isNotBlank() }?.take(80)
                                                     ?: "此音色试听失败，请检查引擎或所选风格"

@@ -991,13 +991,26 @@ internal fun TtsSpeakerTuningDialog(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val colors = rememberTtsPluginColors()
-    var speed by remember(engineCode, speakerCode) { mutableFloatStateOf(initialSpeed.coerceIn(0.5f, 2.0f)) }
-    var pitch by remember(engineCode, speakerCode) { mutableFloatStateOf(initialPitch.coerceIn(0.5f, 2.0f)) }
-    var volume by remember(engineCode, speakerCode) { mutableFloatStateOf(initialVolume.coerceIn(0.2f, 2.0f)) }
+    var speed by remember(engineCode, speakerCode) {
+        mutableFloatStateOf((if (initialSpeed.isFinite()) initialSpeed else 1.0f).coerceIn(0.5f, 2.0f))
+    }
+    var pitch by remember(engineCode, speakerCode) {
+        mutableFloatStateOf((if (initialPitch.isFinite()) initialPitch else 1.0f).coerceIn(0.5f, 2.0f))
+    }
+    var volume by remember(engineCode, speakerCode) {
+        mutableFloatStateOf((if (initialVolume.isFinite()) initialVolume else 1.0f).coerceIn(0.2f, 2.0f))
+    }
     var previewJob by remember(engineCode, speakerCode) { mutableStateOf<Job?>(null) }
     var previewing by remember(engineCode, speakerCode) { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
+
+    androidx.compose.runtime.DisposableEffect(engineCode, speakerCode) {
+        onDispose {
+            previewJob?.cancel()
+            VoiceSamplePlayer.stopCurrent()
+        }
+    }
 
     Dialog(onDismissRequest = {
         previewJob?.cancel()

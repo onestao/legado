@@ -5702,7 +5702,13 @@ private fun EngineSheet(
 ) {
     val context = LocalContext.current
     val actionShape = context.composeActionShape()
-    var pickerGroupKey by remember(state.ttsEngines) { mutableStateOf<String?>(null) }
+    var pickerGroupKey by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(state.ttsEngines) {
+        val current = pickerGroupKey
+        if (current != null && state.ttsEngines.none { it.key == current }) {
+            pickerGroupKey = null
+        }
+    }
     Column(
         modifier = Modifier.padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)

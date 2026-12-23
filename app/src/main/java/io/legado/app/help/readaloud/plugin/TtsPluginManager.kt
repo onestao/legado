@@ -296,20 +296,28 @@ object TtsPluginManager {
                     provider = direct
                 )
             }
+            // 两阶段跨插件匹配：专用引擎 Provider（含独立离线扩展插件）优先于主插件兜底路由，
+            // 彻底消除插件安装/加载顺序对 engineCode 别名解析的影响。
+            var fallbackRouterMatch: ResolvedPluginEngine? = null
             for ((pkg, loaded) in loadedPlugins) {
-                val match = loaded.providers.firstOrNull {
-                    it.descriptor.engineCode.equals(engineCode, ignoreCase = true) ||
-                        it.supportsEngine(engineCode)
-                }
-                if (match != null) {
-                    return ResolvedPluginEngine(
+                for (provider in loaded.providers) {
+                    val canonical = provider.descriptor.engineCode.trim()
+                    val matched = canonical.equals(engineCode, ignoreCase = true) ||
+                        provider.supportsEngine(engineCode)
+                    if (!matched) continue
+                    val resolved = ResolvedPluginEngine(
                         ownerPackage = pkg,
-                        canonicalEngineCode = match.descriptor.engineCode.trim().ifBlank { engineCode.trim() },
-                        provider = match
+                        canonicalEngineCode = canonical.ifBlank { engineCode.trim() },
+                        provider = provider
                     )
+                    if (canonical.equals("multitts_router", ignoreCase = true)) {
+                        if (fallbackRouterMatch == null) fallbackRouterMatch = resolved
+                    } else {
+                        return resolved
+                    }
                 }
             }
-            return null
+            return fallbackRouterMatch
         }
     }
 
@@ -930,6 +938,12 @@ object TtsPluginManager {
                 return provider.synthesize(request, signal)
             } catch (cancelled: TtsPluginCancelledException) {
                 throw cancelled
+            } catch (e: LinkageError) {
+                throw TtsPluginException(
+                    "插件原生库或接口链接失败：${e.message ?: e.javaClass.simpleName}",
+                    e,
+                    retryable = false
+                )
             } catch (e: TtsPluginException) {
                 attempt++
                 if (!e.retryable || signal.isCancelled || attempt >= MAX_RETRY_ATTEMPTS) {
@@ -1247,6 +1261,10 @@ object TtsPluginManager {
     ): Map<String, String> {
         val merged = LinkedHashMap<String, String>()
         merged.putAll(MultiTtsYamlParser.parseExtendDefaultsJson(speakerEntity?.extendUiJson))
+        val speakerOnline = speakerEntity?.isOnline ?: builtInSpeaker?.isOnline
+        if (speakerOnline != null) {
+            merged["_speaker_is_online"] = speakerOnline.toString()
+        }
         if (route.emotionTag.isNotBlank()) {
             val paramKey = when {
                 speakerEntity != null -> parseStylesJson(speakerEntity.stylesJson)

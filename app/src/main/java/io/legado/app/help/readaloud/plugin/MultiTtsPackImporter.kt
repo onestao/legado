@@ -21,7 +21,7 @@ class MultiTtsPackImporter : TtsVoicePackImporter {
     override val displayName: String = "MultiTTS 语音包"
 
     override fun canImport(archiveFile: File, entryNames: Set<String>): Boolean {
-        return findConfigPrefix(entryNames) != null
+        return findConfigLocation(entryNames) != null
     }
 
     override fun importPack(archiveFile: File, targetRootDir: File): List<TtsVoicePackData> {
@@ -30,7 +30,8 @@ class MultiTtsPackImporter : TtsVoicePackImporter {
 
     internal data class ImportedPackWithMeta(
         val pack: TtsVoicePackData,
-        val speakerExtendDefaults: Map<String, Map<String, String>>
+        val speakerExtendDefaults: Map<String, Map<String, String>>,
+        val hasExplicitEngineMeta: Boolean = true
     )
 
     internal fun importPackWithMeta(
@@ -47,12 +48,14 @@ class MultiTtsPackImporter : TtsVoicePackImporter {
                 throw TtsPluginException("压缩包文件数量超过上限（$MAX_ENTRY_COUNT）")
             }
             val entryNames = entries.map { normalizeEntryName(it.name) }.toSet()
-            val rootPrefix = findConfigPrefix(entryNames)
+            val configLocation = findConfigLocation(entryNames)
                 ?: throw TtsPluginException("压缩包内未找到 config.yaml")
+            val rootPrefix = configLocation.prefix
 
-            val configEntry = findEntry(zip, "${rootPrefix}config.yaml")
-                ?: throw TtsPluginException("无法读取 config.yaml")
-            val enginesEntry = findEntry(zip, "${rootPrefix}engines.yaml")
+            val configEntry = findEntry(zip, configLocation.configPath)
+                ?: throw TtsPluginException("无法读取 ${configLocation.configPath}")
+            val enginesEntry = findEntryIgnoreCase(zip, "${rootPrefix}engines.yaml")
+                ?: findEntryIgnoreCase(zip, "${rootPrefix}engines.yml")
 
             val configText = zip.getInputStream(configEntry).bufferedReader(Charsets.UTF_8).use { it.readText() }
             val configMap = MultiTtsYamlParser.parseRootMap(configText)
@@ -92,7 +95,7 @@ class MultiTtsPackImporter : TtsVoicePackImporter {
                 val stagingDir = File(targetRootDir, ".staging-$safeCode-${UUID.randomUUID()}")
                 try {
                     stagingDir.mkdirs()
-                    extractEngineFiles(
+                    val hasBinaryAssets = extractEngineFiles(
                         zip = zip,
                         entries = entries,
                         rootPrefix = rootPrefix,
@@ -103,7 +106,13 @@ class MultiTtsPackImporter : TtsVoicePackImporter {
 
                     val extendDefaultsBySpeaker = LinkedHashMap<String, Map<String, String>>()
                     val speakers = speakerMaps.mapNotNull { raw ->
-                        val parsed = parseSpeaker(raw, engineCode, engineDir, stagingDir) ?: return@mapNotNull null
+                        val parsed = parseSpeaker(
+                            raw = raw,
+                            engineCode = engineCode,
+                            finalEngineDir = engineDir,
+                            stagingDir = stagingDir,
+                            defaultOfflineWhenTypeOmitted = hasBinaryAssets
+                        ) ?: return@mapNotNull null
                         if (parsed.extendDefaults.isNotEmpty()) {
                             extendDefaultsBySpeaker[parsed.descriptor.code] = parsed.extendDefaults
                         }
@@ -114,15 +123,19 @@ class MultiTtsPackImporter : TtsVoicePackImporter {
                         return@forEach
                     }
 
-                    swapDirectoryAtomically(stagingDir, engineDir)
+                    // 对齐 MultiTTS：同引擎二次导入（含多语音包叠加、单音色增量包）执行文件合并而非整目录抹除，
+                    // 保留已导入的其他音色模型与共享资源（text.dat / licence.dat / zh-cn / common.jet 等）。
+                    mergeDirectoryAtomically(stagingDir, engineDir)
 
-                    val meta = enginesMeta[engineCode] ?: EngineMeta(
+                    val explicitMeta = enginesMeta[engineCode]
+                        ?: enginesMeta.entries.firstOrNull { it.key.equals(engineCode, ignoreCase = true) }?.value
+                    val meta = explicitMeta ?: EngineMeta(
                         code = engineCode,
                         name = engineCode,
                         type = "inner",
                         note = ""
                     )
-                    val isOffline = speakers.any { !it.isOnline }
+                    val isOffline = speakers.any { !it.isOnline } || hasBinaryAssets
                     packDatas.add(
                         ImportedPackWithMeta(
                             pack = TtsVoicePackData(
@@ -134,7 +147,8 @@ class MultiTtsPackImporter : TtsVoicePackImporter {
                                 speakers = speakers,
                                 isOfflinePack = isOffline
                             ),
-                            speakerExtendDefaults = extendDefaultsBySpeaker
+                            speakerExtendDefaults = extendDefaultsBySpeaker,
+                            hasExplicitEngineMeta = explicitMeta != null
                         )
                     )
                 } catch (t: Throwable) {
@@ -150,7 +164,13 @@ class MultiTtsPackImporter : TtsVoicePackImporter {
         }
     }
 
-    private fun swapDirectoryAtomically(stagingDir: File, targetDir: File) {
+    /**
+     * 将 [stagingDir] 合并到 [targetDir]：
+     * - 若 [targetDir] 尚不存在，直接原子重命名；
+     * - 若 [targetDir] 已存在（同引擎多次导入 / 增量单音色包），递归覆盖同名文件并保留已有其他文件，
+     *   避免像旧实现那样整目录替换导致前一个语音包的模型/共享授权被清空。
+     */
+    private fun mergeDirectoryAtomically(stagingDir: File, targetDir: File) {
         if (!targetDir.exists()) {
             if (!stagingDir.renameTo(targetDir)) {
                 copyDirectoryRecursively(stagingDir, targetDir)
@@ -158,28 +178,51 @@ class MultiTtsPackImporter : TtsVoicePackImporter {
             }
             return
         }
-        val backupDir = File(targetDir.parentFile, ".backup-${targetDir.name}-${UUID.randomUUID()}")
-        if (!targetDir.renameTo(backupDir)) {
-            targetDir.deleteRecursively()
-            if (!stagingDir.renameTo(targetDir)) {
-                copyDirectoryRecursively(stagingDir, targetDir)
-                stagingDir.deleteRecursively()
+        try {
+            mergeFilesInto(stagingDir, targetDir)
+        } finally {
+            stagingDir.deleteRecursively()
+        }
+    }
+
+    private fun mergeFilesInto(src: File, dst: File) {
+        if (src.isDirectory) {
+            if (dst.exists() && dst.isFile) {
+                dst.delete()
+            }
+            dst.mkdirs()
+            src.listFiles().orEmpty().forEach { child ->
+                mergeFilesInto(child, File(dst, child.name))
             }
             return
         }
-        if (stagingDir.renameTo(targetDir)) {
-            backupDir.deleteRecursively()
-        } else {
-            val copied = runCatching {
-                copyDirectoryRecursively(stagingDir, targetDir)
-                stagingDir.deleteRecursively()
-            }.isSuccess
-            if (copied) {
-                backupDir.deleteRecursively()
-            } else {
-                targetDir.deleteRecursively()
-                backupDir.renameTo(targetDir)
-                throw TtsPluginException("替换语音包目录失败")
+        dst.parentFile?.mkdirs()
+        if (dst.exists() && dst.isDirectory) {
+            dst.deleteRecursively()
+        }
+        if (dst.exists()) {
+            dst.delete()
+        }
+        if (!src.renameTo(dst)) {
+            val tmp = File(dst.parentFile, ".merge-${dst.name}-${UUID.randomUUID()}.tmp")
+            try {
+                src.inputStream().use { input ->
+                    FileOutputStream(tmp).use { output ->
+                        input.copyTo(output)
+                    }
+                }
+                if (dst.exists()) dst.delete()
+                if (!tmp.renameTo(dst)) {
+                    tmp.inputStream().use { input ->
+                        FileOutputStream(dst).use { output ->
+                            input.copyTo(output)
+                        }
+                    }
+                    tmp.delete()
+                }
+            } catch (t: Throwable) {
+                tmp.delete()
+                throw t
             }
         }
     }
@@ -207,11 +250,12 @@ class MultiTtsPackImporter : TtsVoicePackImporter {
         engineCode: String,
         isSingleEngine: Boolean,
         destDir: File
-    ) {
+    ): Boolean {
         val canonicalDest = destDir.canonicalFile
         val canonicalDestPrefix = canonicalDest.path + File.separator
         val engineSubPrefix = "${rootPrefix}${engineCode}/"
         var totalExtractedBytes = 0L
+        var hasBinaryAssets = false
         val buffer = ByteArray(16 * 1024)
 
         for (entry in entries) {
@@ -222,15 +266,18 @@ class MultiTtsPackImporter : TtsVoicePackImporter {
                 throw TtsPluginException("检测到非法路径条目 (Zip Slip): ${entry.name}")
             }
             if (entry.isDirectory) continue
+            if (isMetadataJunkEntry(normalized)) continue
             if (!normalized.startsWith(rootPrefix)) continue
 
             val relativeToRoot = normalized.removePrefix(rootPrefix)
-            if (relativeToRoot.isEmpty()) continue
+            if (relativeToRoot.isEmpty() || isMetadataJunkEntry(relativeToRoot)) continue
 
+            val relLower = relativeToRoot.lowercase()
+            val isYamlMeta = relLower == "engines.yaml" || relLower == "engines.yml" ||
+                relLower == "config.yaml" || relLower == "config.yml"
             val shouldExtract = isSingleEngine ||
-                normalized.startsWith(engineSubPrefix) ||
-                relativeToRoot == "engines.yaml" ||
-                relativeToRoot == "config.yaml"
+                normalized.startsWith(engineSubPrefix, ignoreCase = true) ||
+                isYamlMeta
             if (!shouldExtract) continue
 
             val targetFile = File(canonicalDest, relativeToRoot)
@@ -246,13 +293,17 @@ class MultiTtsPackImporter : TtsVoicePackImporter {
                         if (read < 0) break
                         totalExtractedBytes += read
                         if (totalExtractedBytes > MAX_TOTAL_EXTRACTED_BYTES) {
-                            throw TtsPluginException("语音包解压体积超过安全上限（1 GiB）")
+                            throw TtsPluginException("语音包解压体积超过安全上限（4 GiB）")
                         }
                         output.write(buffer, 0, read)
                     }
                 }
             }
+            if (!isYamlMeta && !isAvatarOrDocEntry(relLower)) {
+                hasBinaryAssets = true
+            }
         }
+        return hasBinaryAssets
     }
 
     private data class ParsedSpeakerResult(
@@ -264,7 +315,8 @@ class MultiTtsPackImporter : TtsVoicePackImporter {
         raw: Map<String, Any?>,
         engineCode: String,
         finalEngineDir: File,
-        stagingDir: File
+        stagingDir: File,
+        defaultOfflineWhenTypeOmitted: Boolean
     ): ParsedSpeakerResult? {
         val code = raw["code"]?.toString()?.trim().orEmpty()
         val name = raw["name"]?.toString()?.trim().orEmpty().ifBlank { code }
@@ -285,7 +337,8 @@ class MultiTtsPackImporter : TtsVoicePackImporter {
             1 -> TtsSpeakerDescriptor.GENDER_MALE
             else -> TtsSpeakerDescriptor.GENDER_UNKNOWN
         }
-        val rawType = raw["type"].asInt(1)
+        val defaultType = if (defaultOfflineWhenTypeOmitted) 0 else 1
+        val rawType = raw["type"].asInt(defaultType)
         val isOnline = rawType != 0
 
         val extendUiRaw = raw["extendUI"]?.toString()?.trim().orEmpty()
@@ -346,19 +399,55 @@ class MultiTtsPackImporter : TtsVoicePackImporter {
             avatar
         )
         val match = relativeCandidates.firstOrNull { rel ->
-            val file = File(stagingDir, rel)
-            file.exists() && file.isFile
+            val staged = File(stagingDir, rel)
+            val existing = File(finalEngineDir, rel)
+            (staged.exists() && staged.isFile) || (existing.exists() && existing.isFile)
         } ?: return ""
         return File(finalEngineDir, match).absolutePath
     }
 
-    private fun findConfigPrefix(entryNames: Set<String>): String? {
-        if ("config.yaml" in entryNames) return ""
-        val matching = entryNames.filter { name ->
-            val parts = name.split('/')
-            parts.size == 2 && parts[1] == "config.yaml"
+    private data class ConfigLocation(
+        val prefix: String,
+        val configPath: String
+    )
+
+    private fun findConfigLocation(entryNames: Set<String>): ConfigLocation? {
+        val candidates = entryNames
+            .map(::normalizeEntryName)
+            .filter { name ->
+                !isMetadataJunkEntry(name) &&
+                    (name.substringAfterLast('/').equals("config.yaml", ignoreCase = true) ||
+                        name.substringAfterLast('/').equals("config.yml", ignoreCase = true))
+            }
+        if (candidates.isEmpty()) return null
+        val picked = candidates.minWithOrNull(
+            compareBy<String>(
+                { it.count { ch -> ch == '/' } },
+                { if (it.endsWith(".yaml", ignoreCase = true)) 0 else 1 },
+                { it.length }
+            )
+        ) ?: return null
+        val slashIdx = picked.lastIndexOf('/')
+        val prefix = if (slashIdx < 0) "" else picked.substring(0, slashIdx + 1)
+        return ConfigLocation(prefix = prefix, configPath = picked)
+    }
+
+    private fun isMetadataJunkEntry(normalizedPath: String): Boolean {
+        if (normalizedPath.isEmpty()) return true
+        val parts = normalizedPath.split('/')
+        return parts.any { seg ->
+            seg.equals("__MACOSX", ignoreCase = true) ||
+                seg.startsWith("._") ||
+                seg.equals(".DS_Store", ignoreCase = true)
         }
-        return matching.singleOrNull()?.substringBefore("config.yaml")
+    }
+
+    private fun isAvatarOrDocEntry(relativeLower: String): Boolean {
+        val fileName = relativeLower.substringAfterLast('/')
+        if (relativeLower.contains("/avatar/") || relativeLower.startsWith("avatar/")) return true
+        return fileName.endsWith(".png") || fileName.endsWith(".jpg") || fileName.endsWith(".jpeg") ||
+            fileName.endsWith(".webp") || fileName.endsWith(".gif") || fileName.endsWith(".txt") ||
+            fileName.endsWith(".md")
     }
 
     private fun findEntry(zip: ZipFile, normalizedPath: String): ZipEntry? {
@@ -366,6 +455,15 @@ class MultiTtsPackImporter : TtsVoicePackImporter {
         while (entries.hasMoreElements()) {
             val e = entries.nextElement()
             if (normalizeEntryName(e.name) == normalizedPath) return e
+        }
+        return null
+    }
+
+    private fun findEntryIgnoreCase(zip: ZipFile, normalizedPath: String): ZipEntry? {
+        val entries = zip.entries()
+        while (entries.hasMoreElements()) {
+            val e = entries.nextElement()
+            if (normalizeEntryName(e.name).equals(normalizedPath, ignoreCase = true)) return e
         }
         return null
     }
@@ -399,8 +497,8 @@ class MultiTtsPackImporter : TtsVoicePackImporter {
 
     companion object {
         const val IMPORTER_ID: String = "builtin.multitts"
-        private const val MAX_ENTRY_COUNT = 5_000
-        private const val MAX_TOTAL_EXTRACTED_BYTES = 1024L * 1024L * 1024L
+        private const val MAX_ENTRY_COUNT = 20_000
+        private const val MAX_TOTAL_EXTRACTED_BYTES = 4L * 1024L * 1024L * 1024L
 
         fun sanitizeEngineCode(code: String): String {
             return code.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "default" }

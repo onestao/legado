@@ -92,30 +92,82 @@ class MultiTtsPackImporterTest {
     }
 
     @Test
-    fun reimportReplacesStaleFilesAtomically() {
+    fun reimportMergesFilesAndOverwritesCollidingEntriesLikeMultiTts() {
         val targetRoot = tempFolder.newFolder("atomic_packs")
-        val engineDir = File(targetRoot, "demo_swap").apply { mkdirs() }
-        val staleFile = File(engineDir, "stale.bin").apply { writeBytes(byteArrayOf(1)) }
-        assertTrue(staleFile.exists())
+        val engineDir = File(targetRoot, "demo_merge").apply { mkdirs() }
+        val existingModel = File(engineDir, "demo_merge/voice_a.bin").apply {
+            parentFile?.mkdirs()
+            writeBytes(byteArrayOf(1, 2))
+        }
+        val sharedFile = File(engineDir, "demo_merge/shared.dat").apply { writeBytes(byteArrayOf(9)) }
+        assertTrue(existingModel.exists())
 
-        val zipFile = tempFolder.newFile("swap.zip")
+        val zipFile = tempFolder.newFile("merge_addon.zip")
         writeZip(
             zipFile,
             mapOf(
                 "config.yaml" to """
-                    demo_swap:
-                    - code: v1
-                      name: V1
+                    demo_merge:
+                    - code: v2
+                      name: V2
                       gender: 1
                 """.trimIndent().toByteArray(),
-                "demo_swap/fresh.bin" to byteArrayOf(2, 3)
+                "demo_merge/voice_b.bin" to byteArrayOf(3, 4),
+                "demo_merge/shared.dat" to byteArrayOf(7, 8)
             )
         )
-        val packs = MultiTtsPackImporter().importPack(zipFile, targetRoot)
+        val withMeta = MultiTtsPackImporter().importPackWithMeta(zipFile, targetRoot)
+        assertEquals(1, withMeta.size)
+        assertFalse(withMeta[0].hasExplicitEngineMeta)
+        assertEquals("男声", withMeta[0].pack.speakers[0].groupName)
+        assertTrue(withMeta[0].pack.isOfflinePack)
+        assertFalse(withMeta[0].pack.speakers[0].isOnline)
+        // 原先已导入的 voice_a.bin 完整保留，新增 voice_b.bin，同名 shared.dat 原子更新
+        assertTrue(File(engineDir, "demo_merge/voice_a.bin").exists())
+        assertTrue(File(engineDir, "demo_merge/voice_b.bin").exists())
+        assertEquals(2, sharedFile.readBytes().size)
+    }
+
+    @Test
+    fun importsNestedConfigYmlIgnoringMacOsJunkAndPreservingMultilineParam() {
+        val zipFile = tempFolder.newFile("ms_nested.zip")
+        writeZip(
+            zipFile,
+            mapOf(
+                "__MACOSX/pack/._config.yml" to byteArrayOf(0, 1),
+                "pack/sub/config.yml" to """
+                    microsoft:
+                    - !!org.nobody.multitts.tts.speaker.Speaker
+                      code: zh-CN-XiaoxiaoNeural
+                      name: 晓晓离线
+                      gender: 0
+                      locale: zh-CN
+                      sampleRate: 24000
+                      type: 0
+                      param: |-
+                        Microsoft Server Speech Text to Speech Voice (zh-CN, XiaoxiaoNeural)
+                        M${'$'}LICENSE
+                """.trimIndent().toByteArray(),
+                "pack/sub/microsoft/zh-CN-XiaoxiaoNeural/voice.bin" to byteArrayOf(5, 6, 7)
+            )
+        )
+        val targetRoot = tempFolder.newFolder("nested_packs")
+        val importer = MultiTtsPackImporter()
+        val entryNames = setOf(
+            "__MACOSX/pack/._config.yml",
+            "pack/sub/config.yml",
+            "pack/sub/microsoft/zh-CN-XiaoxiaoNeural/voice.bin"
+        )
+        assertTrue(importer.canImport(zipFile, entryNames))
+        val packs = importer.importPack(zipFile, targetRoot)
         assertEquals(1, packs.size)
-        assertEquals("男声", packs[0].speakers[0].groupName)
-        assertFalse(File(engineDir, "stale.bin").exists())
-        assertTrue(File(engineDir, "demo_swap/fresh.bin").exists())
+        assertEquals("microsoft", packs[0].engineCode)
+        assertTrue(packs[0].isOfflinePack)
+        val sp = packs[0].speakers[0]
+        assertTrue(sp.param.contains("XiaoxiaoNeural"))
+        assertTrue(sp.param.contains("M\$LICENSE"))
+        assertTrue(File(packs[0].packDir, "microsoft/zh-CN-XiaoxiaoNeural/voice.bin").exists())
+        assertFalse(File(packs[0].packDir, "__MACOSX").exists())
     }
 
     @Test
@@ -149,6 +201,36 @@ class MultiTtsPackImporterTest {
         assertEquals(TtsSpeakerDescriptor.GENDER_MALE, packs[0].speakers[0].gender)
         assertFalse(packs[0].speakers[0].isOnline)
         assertTrue(File(packs[0].packDir, "demo_offline/model.onnx").exists())
+    }
+
+    @Test
+    fun parsesSnakeYamlWrappedMultilineQuotedParamAndIndentedBlockScalar() {
+        val yaml = """
+            sherpa:
+            - !!org.nobody.multitts.tts.speaker.Speaker
+              code: vits_zh
+              name: VITS中文
+              param: '{"model": "vits-zh.onnx",
+                "tokens": "tokens.txt",
+                "dataDir": "espeak-ng-data"}'
+              extendUI: |2-
+                  [
+                    {"code":"sid","name":"说话人","value":"0","candidate":{"0":"默认","1":"女声"}}
+                  ]
+              type: 0
+        """.trimIndent()
+        val parsed = MultiTtsYamlParser.parseRootMap(yaml)
+        @Suppress("UNCHECKED_CAST")
+        val list = parsed["sherpa"] as List<Map<String, Any?>>
+        assertEquals(1, list.size)
+        val sp = list[0]
+        val param = sp["param"].toString()
+        assertTrue(param.startsWith("{"))
+        assertTrue(param.contains("\"tokens\": \"tokens.txt\""))
+        assertTrue(param.endsWith("}"))
+        val styles = MultiTtsYamlParser.parseExtendUiStyles(sp["extendUI"]?.toString())
+        assertEquals(2, styles.size)
+        assertEquals("sid", styles[0].paramKey)
     }
 
     @Test

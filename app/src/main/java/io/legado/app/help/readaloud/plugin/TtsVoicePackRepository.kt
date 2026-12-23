@@ -120,22 +120,35 @@ object TtsVoicePackRepository {
                 importedItems.forEach { item ->
                     val pack = item.pack
                     val existing = dao.getEngine(pack.engineCode)
+                    val existingSpeakers = dao.speakersByEngine(pack.engineCode)
+                    val existingByCode = existingSpeakers.associateBy { it.code }
+                    var nextSortOrder = (existingSpeakers.maxOfOrNull { it.sortOrder } ?: -1) + 1
+                    val mergedName = when {
+                        item.hasExplicitEngineMeta && pack.engineName.isNotBlank() -> pack.engineName
+                        existing != null && existing.name.isNotBlank() -> existing.name
+                        else -> pack.engineName.ifBlank { pack.engineCode }
+                    }
+                    val mergedNote = pack.note.ifBlank { existing?.note.orEmpty() }
+                    val mergedOffline = (existing?.isOffline == true) || pack.isOfflinePack
                     dao.upsertEngine(
                         TtsVoicePackEngine(
                             engineCode = pack.engineCode,
-                            name = pack.engineName.ifBlank { pack.engineCode },
-                            engineType = pack.engineType.ifBlank { "inner" },
-                            note = pack.note,
+                            name = mergedName,
+                            engineType = pack.engineType.ifBlank { existing?.engineType?.ifBlank { "inner" } ?: "inner" },
+                            note = mergedNote,
                             packPath = pack.packDir?.absolutePath ?: existing?.packPath.orEmpty(),
-                            isOffline = pack.isOfflinePack,
+                            isOffline = mergedOffline,
                             configJson = existing?.configJson ?: "{}",
                             sourcePluginId = importer.importerId,
                             updatedAt = now
                         )
                     )
-                    dao.deleteSpeakersByEngine(pack.engineCode)
-                    val speakerEntities = pack.speakers.mapIndexed { idx, sp ->
+                    // 对齐 MultiTTS：同引擎二次导入（多语音包叠加/增量单音色包）合并发音人而非整表清空，
+                    // 同 code 覆盖更新元数据，已导入的其他音色完整保留。
+                    val speakerEntities = pack.speakers.map { sp ->
+                        val prev = existingByCode[sp.code]
                         val extendDefaults = item.speakerExtendDefaults[sp.code].orEmpty()
+                        val sortOrder = prev?.sortOrder ?: nextSortOrder++
                         TtsVoicePackSpeaker(
                             id = "${pack.engineCode}:${sp.code}",
                             engineCode = pack.engineCode,
@@ -152,17 +165,17 @@ object TtsVoicePackRepository {
                             param = sp.param,
                             extendUiJson = MultiTtsYamlParser.encodeExtendDefaultsJson(extendDefaults),
                             stylesJson = encodeStylesJson(sp.styles),
-                            avatarPath = sp.avatarPath,
+                            avatarPath = sp.avatarPath.ifBlank { prev?.avatarPath.orEmpty() },
                             isOnline = sp.isOnline,
                             tagsJson = JsonArray().apply { sp.tags.forEach(::add) }.toString(),
-                            sortOrder = idx
+                            sortOrder = sortOrder
                         )
                     }
                     if (speakerEntities.isNotEmpty()) {
                         dao.upsertSpeakers(speakerEntities)
                     }
                     totalSpeakers += speakerEntities.size
-                    val displayName = pack.engineName.ifBlank { pack.engineCode }
+                    val displayName = mergedName.ifBlank { pack.engineCode }
                     engineNames.add(displayName)
 
                     val provider = TtsPluginManager.findProvider(pack.engineCode)
