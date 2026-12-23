@@ -69,7 +69,8 @@ object KnowledgeVoiceWorkflow {
     fun linkedRows(catalog: List<KnowledgeVoiceCatalog.Entry>): List<KnowledgeWorkflow.Row> {
         val store=KnowledgeStore.instance
         val local=catalog.associateBy { it.voice.key }
-        return store.records(KnowledgeStore.VOICE_REVIEW,KnowledgeStore.GLOBAL_SCOPE).mapNotNull { row ->
+        val manual=KnowledgeVoiceCatalog.manualTagRecords()
+        val linked=store.records(KnowledgeStore.VOICE_REVIEW,KnowledgeStore.GLOBAL_SCOPE).mapNotNull { row ->
             val link=runCatching { GSON.fromJson(row.payload,KnowledgeVoiceLink::class.java) }.getOrNull() ?: return@mapNotNull null
             val entry=local[link.localKey]?.takeIf { KnowledgeVoiceCatalog.sameIdentity(link.localIdentity,it.voice.hint) }
             val review=link.review
@@ -77,13 +78,46 @@ object KnowledgeVoiceWorkflow {
                 review.tags.joinToString("、"),"来源：${link.sourceName}（外部测评，非本机实测）",
                 review.metrics.entries.joinToString("\n") { "${it.key}：${it.value}" }).filter(String::isNotBlank)
             val deletion=KnowledgeStore.Change(store.recordTarget(row),GSON.toJson(row),null)
+            val tag=entry?.let { value -> manual.firstOrNull { it.second.localKey==value.voice.key &&
+                KnowledgeVoiceCatalog.sameIdentity(it.second.localIdentity,value.voice.hint) }?.second?.tags.orEmpty().joinToString("、") }
             KnowledgeWorkflow.Row("linked:${row.id}",entry?.option?.speakerName ?: review.voice.displayName.ifBlank { review.voice.voiceId },
                 if(entry!=null) entry.option.engineName else "本机音色缺失或身份变化",
                 if(entry!=null) "REVIEW" else "MISSING",detail.joinToString("\n"),
                 review.evidence.map { listOf(it.source,it.location,it.url).filter(String::isNotBlank).joinToString(" · ") },
                 voiceOptions=entry?.let { listOf(KnowledgeWorkflow.Option("voice:${it.voice.key}",it.option.speakerName,it.option.engineName)) }.orEmpty(),
-                changes=listOf(deletion),defaultSelected=false)
+                changes=listOf(deletion),defaultSelected=false,manualTags=tag)
         }
+        val linkedKeys=store.records(KnowledgeStore.VOICE_REVIEW,KnowledgeStore.GLOBAL_SCOPE).mapNotNull {
+            runCatching { GSON.fromJson(it.payload,KnowledgeVoiceLink::class.java).localKey }.getOrNull()
+        }.toSet()
+        return linked + manual.filterNot { it.second.localKey in linkedKeys }.map { (record,value) ->
+            val entry=local[value.localKey]?.takeIf { KnowledgeVoiceCatalog.sameIdentity(value.localIdentity,it.voice.hint) }
+            KnowledgeWorkflow.Row("tags:${record.id}",entry?.option?.speakerName ?: value.localIdentity.displayName,
+                "本机人工标签",if(entry==null) "MISSING" else "REVIEW",
+                "人工标签：${value.tags.joinToString("、")}；没有外部测评数据。",
+                changes=listOf(KnowledgeStore.Change(store.recordTarget(record),GSON.toJson(record),null)),
+                defaultSelected=false,manualTags=entry?.let { value.tags.joinToString("、") })
+        }
+    }
+
+    fun manualTagChange(rowId:String, text:String, catalog:List<KnowledgeVoiceCatalog.Entry>): KnowledgeStore.Change? {
+        val store=KnowledgeStore.instance
+        val record=store.recordById(rowId.substringAfter(':')) ?: return null
+        val (key,identity)=when(record.kind) {
+            KnowledgeStore.VOICE_REVIEW -> GSON.fromJson(record.payload,KnowledgeVoiceLink::class.java).let { it.localKey to it.localIdentity }
+            KnowledgeStore.VOICE_TAGS -> GSON.fromJson(record.payload,KnowledgeManualVoiceTags::class.java).let { it.localKey to it.localIdentity }
+            else -> return null
+        }
+        require(catalog.any { it.voice.key==key && it.voice.available && KnowledgeVoiceCatalog.sameIdentity(identity,it.voice.hint) }) {
+            "本机音色身份已变化，不能修改标签"
+        }
+        val tags=text.split("、","，",",",";","；","\n").map(String::trim).filter(String::isNotBlank).map { it.take(100) }.distinct().take(30)
+        val id=KnowledgeVoiceCatalog.manualTagId(key,identity)
+        val old=store.recordById(id)
+        if(tags.isEmpty()) return old?.let { KnowledgeStore.Change(store.recordTarget(it),GSON.toJson(it),null) }
+        val next=KnowledgeStore.record(KnowledgeStore.VOICE_TAGS,KnowledgeStore.GLOBAL_SCOPE,id,KnowledgeManualVoiceTags(key,identity,tags))
+        if(old!=null && KnowledgeStore.equalSnapshot(old.payload,next.payload)) return null
+        return store.recordChange(next,old)
     }
 
     fun reviewRows(

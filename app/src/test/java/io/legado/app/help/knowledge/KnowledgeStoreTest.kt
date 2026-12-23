@@ -158,4 +158,35 @@ class KnowledgeStoreTest {
             assertNull(restored.groupSnapshot("青年"))
         } finally { other.close() }
     }
+
+    @Test fun duplicateLegacyGroupNamesRestoreWithoutOverwritingOrMultiplying() {
+        val group = io.legado.app.data.entities.ReadAloudSpeakerGroup(name="同名组",createdAt=0,updatedAt=10)
+        val item = io.legado.app.data.entities.ReadAloudSpeakerGroupItem(engineType="plugin",engineValue="voice",
+            toneID="a",speakerName="甲",createdAt=0,updatedAt=10)
+        val snapshots = listOf(KnowledgeStore.VoiceGroupSnapshot(group,listOf(item)),
+            KnowledgeStore.VoiceGroupSnapshot(group.copy(sortOrder=1),listOf(item.copy(toneID="b",speakerName="乙"))))
+        val record = KnowledgeStore.record(KnowledgeStore.CONDITION,KnowledgeStore.GLOBAL_SCOPE,"condition:duplicate","保留")
+        store.restoreRecords(listOf(record),snapshots)
+        store.restoreRecords(listOf(record),snapshots)
+        assertEquals(2,db.readAloudSpeakerGroupDao.groups().size)
+        assertEquals(setOf("a","b"),db.readAloudSpeakerGroupDao.items().map { it.toneID }.toSet())
+        assertEquals(record,store.recordById(record.id))
+        assertTrue(runCatching { store.groupSnapshot("同名组") }.isFailure)
+    }
+
+    @Test fun manualTagsDoNotReplaceExternalVoiceReviewAndAreReversible() {
+        val global=KnowledgeStore.GLOBAL_SCOPE
+        val identity=KnowledgeVoiceHint(engine="sample",voiceId="v")
+        val external=KnowledgeStore.record(KnowledgeStore.VOICE_REVIEW,global,"voice_review:sample",
+            KnowledgeVoiceLink("local",identity,KnowledgeVoiceReview(identity,metrics=mapOf("F0" to "200Hz")),"示例",1))
+        db.knowledgeDao.put(external)
+        val tags=KnowledgeStore.record(KnowledgeStore.VOICE_TAGS,global,"voice_tags:sample",
+            KnowledgeManualVoiceTags("local",identity,listOf("旁白")))
+        val saved=store.commit(store.plan("人工标签",global,listOf(store.recordChange(tags))))
+        assertTrue(saved.applied)
+        assertEquals(external,store.recordById(external.id))
+        assertTrue(store.undo(saved.batchId,global).applied)
+        assertNull(store.recordById(tags.id))
+        assertEquals(external,store.recordById(external.id))
+    }
 }

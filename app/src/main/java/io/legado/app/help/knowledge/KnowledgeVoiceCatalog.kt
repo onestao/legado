@@ -21,6 +21,12 @@ import io.legado.tts.plugin.api.TtsSpeakerDescriptor
     val confirmedAt: Long
 )
 
+@Keep data class KnowledgeManualVoiceTags(
+    val localKey: String,
+    val localIdentity: KnowledgeVoiceHint,
+    val tags: List<String>
+)
+
 @Keep data class KnowledgeRoleMetadata(
     val bookKey: String,
     val name: String,
@@ -41,6 +47,18 @@ import io.legado.tts.plugin.api.TtsSpeakerDescriptor
 /** Reads the existing catalogue; no requests to synthesis engines and no source configuration changes. */
 object KnowledgeVoiceCatalog {
     data class Entry(val voice: KnowledgeLocalVoice, val option: SpeechVoiceOption, val route: SpeechRoute)
+
+    fun manualTagRecords(): List<Pair<KnowledgeRecord, KnowledgeManualVoiceTags>> =
+        KnowledgeStore.instance.records(KnowledgeStore.VOICE_TAGS, KnowledgeStore.GLOBAL_SCOPE).mapNotNull { record ->
+            runCatching { GSON.fromJson(record.payload,KnowledgeManualVoiceTags::class.java).takeIf {
+                it.localKey.isNotBlank() && it.localIdentity.engine.isNotBlank() && it.tags.size <= 30
+            } }.getOrNull()
+                ?.let { record to it }
+        }
+
+    fun manualTagId(localKey: String, identity: KnowledgeVoiceHint): String =
+        KnowledgeStore.stableRecordId(KnowledgeStore.VOICE_TAGS, KnowledgeStore.GLOBAL_SCOPE,
+            localKey,identity.engine,identity.voiceId,identity.mode,identity.modelVersion,identity.modelFingerprint,identity.language)
 
     fun load(context: Context): List<Entry> {
         val http = appDb.httpTTSDao.all
@@ -117,19 +135,26 @@ object KnowledgeVoiceCatalog {
                 .mapNotNull { runCatching { GSON.fromJson(it.payload, KnowledgeVoiceLink::class.java) }.getOrNull() }
                 .groupBy { it.localKey }
         }.getOrDefault(emptyMap())
-        if (links.isEmpty()) return groups
+        val manual = runCatching { manualTagRecords().map { it.second }.groupBy { it.localKey } }.getOrDefault(emptyMap())
+        if (links.isEmpty() && manual.isEmpty()) return groups
         return groups.map { group -> group.copy(options = group.options.map { option ->
-            val matched = links[SpeechVoiceGroupRepository.optionKey(option)].orEmpty()
+            val key = SpeechVoiceGroupRepository.optionKey(option)
+            val matched = links[key].orEmpty()
                 .filter { sameIdentity(it.localIdentity, identity(option)) }
-            if (matched.isEmpty()) option else {
-                val first = matched.first().review
-                val summary = listOf(first.gender, first.age, first.style, first.quality)
+            val userTags = manual[key].orEmpty().filter { sameIdentity(it.localIdentity,identity(option)) }
+                .flatMap { it.tags }.filter(String::isNotBlank).distinct()
+            if (matched.isEmpty() && userTags.isEmpty()) option else {
+                val first = matched.firstOrNull()?.review
+                val summary = listOf(first?.gender.orEmpty(), first?.age.orEmpty(), first?.style.orEmpty(), first?.quality.orEmpty())
                     .filter(String::isNotBlank).joinToString(" · ")
-                val added = listOf(first.gender, first.age, first.style, first.quality) + first.tags + first.scenes
+                val added = listOf(first?.gender.orEmpty(),first?.age.orEmpty(),first?.style.orEmpty(),first?.quality.orEmpty()) +
+                    first?.tags.orEmpty() + first?.scenes.orEmpty()
                 option.copy(
-                    description = listOf(option.description, if (summary.isBlank()) "已关联外部音色测评" else "外部音色测评：$summary")
+                    description = listOf(option.description,
+                        if (matched.isEmpty()) "" else if (summary.isBlank()) "已关联外部音色测评" else "外部音色测评：$summary",
+                        userTags.takeIf { it.isNotEmpty() }?.joinToString("、",prefix="人工标签：").orEmpty())
                         .filter(String::isNotBlank).joinToString("\n"),
-                    tags = (option.tags + added).filter(String::isNotBlank).distinct()
+                    tags = (userTags + option.tags + added).filter(String::isNotBlank).distinct()
                 )
             }
         }) }

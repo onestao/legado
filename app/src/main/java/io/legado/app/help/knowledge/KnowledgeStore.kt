@@ -57,13 +57,14 @@ class KnowledgeStore(
         const val ROLE_META = "role_meta"
         const val RELATION_META = "relation_meta"
         const val VOICE_REVIEW = "voice_review"
+        const val VOICE_TAGS = "voice_tags"
         const val MAPPING = "mapping"
         const val CONDITION = "condition"
         const val GROUP_HINT = "group_hint"
         const val GLOBAL_SCOPE = "global"
         private const val MAX_CHANGES = 5000
         private const val MAX_PAYLOAD_CHARS = 12_000_000
-        private val allowedRecordKinds = setOf(ROLE_META, RELATION_META, VOICE_REVIEW, MAPPING, CONDITION, GROUP_HINT)
+        private val allowedRecordKinds = setOf(ROLE_META, RELATION_META, VOICE_REVIEW, VOICE_TAGS, MAPPING, CONDITION, GROUP_HINT)
         val instance: KnowledgeStore by lazy { KnowledgeStore(appDb) { ReadAloudConfigChangeNotifier.notifySpeech() } }
 
         fun stableRecordId(kind: String, scope: String, vararg keys: String): String =
@@ -202,7 +203,14 @@ class KnowledgeStore(
         require(row.id.isNotBlank() && row.id.length <= 160 && row.scope.isNotBlank() && row.scope.length <= 4096)
         require(row.kind in allowedRecordKinds || row.kind == BATCH)
         require(row.payload.length <= MAX_PAYLOAD_CHARS && row.updatedAt >= 0)
-        JsonParser.parseString(row.payload)
+        val parsed = JsonParser.parseString(row.payload)
+        if (row.kind == CONDITION) require(parsed.isJsonPrimitive && parsed.asJsonPrimitive.isString && parsed.asString.length <= 1500)
+        if (row.kind == VOICE_TAGS) {
+            require(parsed.isJsonObject)
+            val tag = GSON.fromJson(row.payload,KnowledgeManualVoiceTags::class.java)
+            require(tag.localKey.isNotBlank() && tag.localIdentity.engine.isNotBlank() && tag.localIdentity.voiceId.isNotBlank())
+            require(tag.tags.size <= 30 && tag.tags.all { it.isNotBlank() && it.length <= 100 })
+        }
         if (row.kind == BATCH) {
             val batch = GSON.fromJson(row.payload, Batch::class.java)
             require(batch.id == row.id && batch.scope == row.scope && batch.createdAt >= 0 && batch.undoneAt >= 0)
@@ -335,22 +343,50 @@ class KnowledgeStore(
             return
         }
         validateGroup(value, name)
-        val id = existing?.group?.id ?: dao.insertGroup(value.group.copy(id = 0))
-        if (existing != null) dao.updateGroup(value.group.copy(id = id))
-        // Items have no external FK; preserve all route fields and order, remap only local row ids.
+        saveGroupSnapshot(value, existing?.group?.id)
+    }
+
+    private fun saveGroupSnapshot(value: VoiceGroupSnapshot, existingId: Long?): Long {
+        val dao = db.readAloudSpeakerGroupDao
+        val id = existingId ?: dao.insertGroup(value.group.copy(id = 0))
+        if (existingId != null) dao.updateGroup(value.group.copy(id = id))
+        // Never use old local row ids when restoring the members of a portable snapshot.
         dao.deleteItemsByGroup(id)
         if (value.items.isNotEmpty()) dao.insertItems(value.items.map { it.copy(id = 0, groupId = id) })
+        return id
+    }
+
+    /** Older clients allowed duplicate names. Restore exact duplicates one-to-one; never overwrite
+     * an ambiguous pre-existing group. The optimistic undo path still rejects duplicate names. */
+    private fun restoreBackupGroups(groups: List<VoiceGroupSnapshot>) {
+        val dao = db.readAloudSpeakerGroupDao
+        val items = dao.items().groupBy { it.groupId }
+        val existing = dao.groups().map { VoiceGroupSnapshot(it, items[it.id].orEmpty()) }
+        fun key(value: VoiceGroupSnapshot) = value.group.name to value.group.createdAt
+        val oldByKey = existing.groupBy(::key)
+        val countByKey = groups.groupingBy(::key).eachCount()
+        val used = mutableSetOf<Long>()
+        for (group in groups) {
+            val candidates = oldByKey[key(group)].orEmpty().filterNot { it.group.id in used }
+            val exact = candidates.firstOrNull { equalSnapshot(groupJson(it), groupJson(group)) }
+            if (exact != null) {
+                used.add(exact.group.id)
+                continue
+            }
+            val unique = candidates.singleOrNull()?.takeIf { countByKey[key(group)] == 1 }
+            used.add(saveGroupSnapshot(group, unique?.group?.id))
+        }
     }
 
     /** New data is merged by stable record id. Missing file in a legacy backup is a no-op. */
     fun restoreRecords(restored: List<KnowledgeRecord>, groups: List<VoiceGroupSnapshot> = emptyList()) {
         require(restored.size <= 25_000 && restored.map { it.id }.distinct().size == restored.size)
         restored.forEach(::validateRecord)
-        require(groups.size <= 1000 && groups.map { it.group.name }.distinct().size == groups.size)
+        require(groups.size <= 1000)
         groups.forEach { validateGroup(it, it.group.name) }
         db.runInTransaction {
             restored.forEach(db.knowledgeDao::put)
-            groups.forEach { writeGroup(it.group.name, it) }
+            restoreBackupGroups(groups)
         }
         if (restored.isNotEmpty() || groups.isNotEmpty()) onChanged()
     }

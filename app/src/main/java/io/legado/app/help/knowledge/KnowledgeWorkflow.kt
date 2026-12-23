@@ -22,7 +22,8 @@ object KnowledgeWorkflow {
         val voiceOptions: List<Option> = emptyList(),
         val changes: List<KnowledgeStore.Change> = emptyList(),
         val dependencies: Set<String> = emptySet(),
-        val defaultSelected: Boolean = changes.isNotEmpty()
+        val defaultSelected: Boolean = changes.isNotEmpty(),
+        val manualTags: String? = null
     )
 
     fun roleMeta(bookKey: String): List<KnowledgeRoleMetadata> =

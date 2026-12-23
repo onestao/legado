@@ -56,6 +56,8 @@ class KnowledgeImportActivity : BaseActivity<ViewBinding>(fullScreen = false, im
     private var reviewChoices = mutableMapOf<Int, KnowledgeVoiceWorkflow.ReviewChoice>()
     private var castChoices = mutableMapOf<Long, String>()
     private var suggestions = emptyMap<String, KnowledgeAiVoiceRanker.Suggestion>()
+    private var analyzedCaseIds = emptySet<String>()
+    private var aiSummary = ""
     private var exportText: String? = null
     private var mismatchAcknowledged = false
     private var operationTitle = ""
@@ -123,7 +125,7 @@ class KnowledgeImportActivity : BaseActivity<ViewBinding>(fullScreen = false, im
     private fun replaceSource(file: KnowledgeInputs.SourceFile) {
         source = file; draft = null; rows = emptyList(); selected = emptySet()
         manualRoles.clear(); manualRoleVoices.clear(); reviewChoices.clear(); castChoices.clear()
-        suggestions = emptyMap(); mismatchAcknowledged = false
+        suggestions = emptyMap(); analyzedCaseIds = emptySet(); aiSummary = ""; mismatchAcknowledged = false
         state = state.copy(stage = KnowledgeUiStage.SOURCE, sourceName = file.name,
             sourceSummary = "${file.bytes.size / 1024} KB · 等待识别", canParse = true, canAnalyze = true,
             error = "", warnings = emptyList(), rows = emptyList(), canConfirm = false)
@@ -161,12 +163,20 @@ class KnowledgeImportActivity : BaseActivity<ViewBinding>(fullScreen = false, im
                 require(range.first >= 0 && range.last >= range.first && range.last < count) { "没有已读章节或所选范围无效" }
                 val batch = KnowledgeInputs.chapters(current,range.first,range.last)
                 require(batch.chapters.isNotEmpty()) { "选定章节尚无可用的本地正文" }
-                val evidence = if (state.allowWeb) KnowledgeWebEvidence.fetch(targetBook()) else emptyList()
+                var webWarning: KnowledgeIssue? = null
+                val evidence = if (state.allowWeb) try {
+                    KnowledgeWebEvidence.fetch(targetBook())
+                } catch (cancel: CancellationException) { throw cancel }
+                catch (_: Exception) {
+                    webWarning = KnowledgeIssue("联网补充","未获得可用搜索结果，本批仍可基于已选正文分析。")
+                    emptyList()
+                } else emptyList()
                 val extracted = KnowledgeAiDraftService.extract(targetBook(), batch.chapters.map {
                     KnowledgeAiDraftService.ChapterFragment(it.index,it.title,it.content)
                 }, state.additionalConditions, webEvidence = evidence, allowWebEvidence = state.allowWeb)
                 draft = extracted.copy(sourceName = "AI 章节分析", issues = extracted.issues +
                     batch.skipped.map { KnowledgeIssue(it,"未分析") } +
+                    listOfNotNull(webWarning) +
                     listOfNotNull(batch.continuationIndex?.let { KnowledgeIssue("章节范围", "本批有上限，请从第 ${it+1} 章继续分析") }))
             }
             KnowledgeUiMode.VOICE_REVIEWS, KnowledgeUiMode.ROLES -> {
@@ -190,8 +200,16 @@ class KnowledgeImportActivity : BaseActivity<ViewBinding>(fullScreen = false, im
                             KnowledgeAiVoiceRanker.Case("review:$index",review,candidates).takeIf { candidates.isNotEmpty() }
                         }
                     }
-                    if (cases.isNotEmpty()) suggestions = KnowledgeAiVoiceRanker.suggest(cases, state.additionalConditions)
-                        .associateBy { it.rowId }
+                    val pending = cases.filterNot { it.rowId in analyzedCaseIds }
+                    val batch = pending.take(24)
+                    if (batch.isNotEmpty()) {
+                        suggestions = suggestions + KnowledgeAiVoiceRanker.suggest(batch, state.additionalConditions)
+                            .associateBy { it.rowId }
+                        analyzedCaseIds = analyzedCaseIds + batch.map { it.rowId }
+                    }
+                    aiSummary = "AI 本批辅助排序 ${batch.size} 项；剩余 ${(pending.size-batch.size).coerceAtLeast(0)} 项可返回继续，未处理项保留本地候选。"
+                } else if(parsed.itemCount>0) {
+                    aiSummary = "此资料具有可直接识别的角色结构，保留原始事实；附加条件用于非标准资料的 AI 识别和关系分析。"
                 }
             }
             KnowledgeUiMode.CASTING -> Unit
@@ -275,6 +293,7 @@ class KnowledgeImportActivity : BaseActivity<ViewBinding>(fullScreen = false, im
         if (bookMismatch()) warnings.add("资料书名或作者与当前书籍不一致，确认时会再次提示。")
         if (d?.book?.coverage?.isNotBlank() == true) warnings.add("资料范围：${d.book.coverage}，可能含未读内容。")
         if (data.isEmpty()) warnings.add("本次没有可应用的数据，请检查资料类别或调整来源。")
+        if(aiSummary.isNotBlank()) warnings.add(aiSummary)
         state = state.copy(stage = KnowledgeUiStage.PREVIEW, warnings = warnings, sourceSummary = "共 ${data.size} 条候选")
         renderRows()
     }
@@ -316,7 +335,8 @@ class KnowledgeImportActivity : BaseActivity<ViewBinding>(fullScreen = false, im
                     relation?.let { listOf(KnowledgeUiField("from","关系起点（角色名或资料标识）",it.from),
                         KnowledgeUiField("to","关系终点（角色名或资料标识）",it.to),
                         KnowledgeUiField("relationName","关系名称",it.name),KnowledgeUiField("relationType","类别",it.type),
-                        KnowledgeUiField("relationDescription","补充说明",it.description)) }.orEmpty(),
+                        KnowledgeUiField("relationDescription","补充说明",it.description)) }.orEmpty() +
+                    row.manualTags?.let { listOf(KnowledgeUiField("manualTags","本机人工标签（用逗号分隔）",it)) }.orEmpty(),
                 alternatives=localOptions)
         }
         state = state.copy(rows=ui,canConfirm=rows.any { it.id in selected && it.changes.isNotEmpty() } &&
@@ -368,7 +388,19 @@ class KnowledgeImportActivity : BaseActivity<ViewBinding>(fullScreen = false, im
         draft=d.copy(roles=roles)
     }
     private fun applyEdits(id: String, values: Map<String,String>?, alternative: String?) = runWork("核对调整",true) {
-        if(id.startsWith("linked:") || id.startsWith("group:")) return@runWork
+        if(id.startsWith("linked:") || id.startsWith("tags:")) {
+            val tags=values?.get("manualTags") ?: return@runWork
+            val updated=withContext(IO) { KnowledgeVoiceWorkflow.manualTagChange(id,tags,catalog) }
+            if(updated==null) return@runWork
+            require(rows.none { it.id!=id && it.changes.any { change->change.target==updated.target } }) {
+                "这个音色的人工标签已在另一条资料中调整，请修改该条资料。"
+            }
+            rows=rows.map { if(it.id==id) it.copy(subtitle="更新本机人工标签（保留外部测评）",
+                changes=listOf(updated),manualTags=tags,details=it.details+"\n本次仅修改人工标签，不会删除任何测评。") else it }
+            select(listOf(id),true)
+            return@runWork
+        }
+        if(id.startsWith("group:")) return@runWork
         if (values != null) editDraft(id, values)
         if (alternative != null) recordAlternative(id, alternative)
         showPreview(false)
@@ -383,7 +415,7 @@ class KnowledgeImportActivity : BaseActivity<ViewBinding>(fullScreen = false, im
     }
     private fun browseReviews(grouping: Boolean) = runWork("读取已关联音色资料",true) {
         draft=null
-        operationTitle=if(grouping) "创建推荐音色分组" else "删除选中的外部音色资料"
+        operationTitle=if(grouping) "创建推荐音色分组" else "管理已关联音色资料"
         rows=withContext(IO) {
             catalog=KnowledgeVoiceCatalog.load(this@KnowledgeImportActivity)
             if(grouping) KnowledgeVoiceWorkflow.groupRows(catalog) else KnowledgeVoiceWorkflow.linkedRows(catalog)
@@ -391,7 +423,7 @@ class KnowledgeImportActivity : BaseActivity<ViewBinding>(fullScreen = false, im
         selected=emptySet()
         state=state.copy(stage=KnowledgeUiStage.PREVIEW,sourceSummary=operationTitle,
             warnings=listOf(if(grouping) "勾选后创建新的停用分组，不覆盖已有分组，原配音不变。"
-                else "勾选要移除的外部测评关联，确认后可撤销；不会删除本机音源或改变已配音角色。"))
+                else "直接勾选会移除该测评关联或人工标签；进入详情编辑本机标签时只保存标签修改。所有变更均可撤销，不会删除音源或改变角色配音。"))
         renderRows()
     }
     private fun confirm() {
@@ -458,6 +490,13 @@ class KnowledgeImportActivity : BaseActivity<ViewBinding>(fullScreen = false, im
                             "音色身份已变化，请重新匹配；本批未修改。"
                         }
                     }
+                    if(record.kind==KnowledgeStore.VOICE_TAGS) {
+                        val tag=io.legado.app.utils.GSON.fromJson(record.payload,KnowledgeManualVoiceTags::class.java)
+                        val actual=verified[tag.localKey]
+                        require(actual!=null && KnowledgeVoiceCatalog.sameIdentity(tag.localIdentity,actual.voice.hint)) {
+                            "音色身份已变化，请重新核对人工标签。"
+                        }
+                    }
                 }
             }
         }
@@ -488,6 +527,7 @@ class KnowledgeImportActivity : BaseActivity<ViewBinding>(fullScreen = false, im
     private fun condition(save:String) = runWork("保存 AI 附加条件",false) {
         val result=withContext(IO) { KnowledgeConditions.save(state.mode.name,scope,save) }
         require(result.applied) { result.reason }
+        if(save!=state.additionalConditions) { suggestions=emptyMap();analyzedCaseIds=emptySet();aiSummary="" }
         state=state.copy(savedConditions=save,additionalConditions=save)
     }
     private fun export() = runWork("正在准备分享文件",true) {
@@ -549,7 +589,10 @@ class KnowledgeImportActivity : BaseActivity<ViewBinding>(fullScreen = false, im
                 if(bytes.isEmpty() || bytes.size>KnowledgeInputs.MAX_FILE_BYTES) state=state.copy(error="粘贴内容为空或过大")
                 else replaceSource(KnowledgeInputs.SourceFile("粘贴资料.txt",bytes))
             }
-            is KnowledgeUiAction.ConditionsChanged -> state=state.copy(additionalConditions=action.text.take(1500))
+            is KnowledgeUiAction.ConditionsChanged -> {
+                suggestions=emptyMap();analyzedCaseIds=emptySet();aiSummary=""
+                state=state.copy(additionalConditions=action.text.take(1500))
+            }
             is KnowledgeUiAction.ScopeChanged -> state=state.copy(relationScope=action.scope)
             is KnowledgeUiAction.ChapterRangeChanged -> state=state.copy(chapterStart=action.start,chapterEnd=action.end)
             is KnowledgeUiAction.AllowWebChanged -> state=state.copy(allowWeb=action.enabled)
