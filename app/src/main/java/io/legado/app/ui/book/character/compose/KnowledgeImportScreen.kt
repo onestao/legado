@@ -58,6 +58,7 @@ data class KnowledgeImportUiState(
     val sourceName: String = "",
     val sourceSummary: String = "",
     val modelLabel: String = "",
+    val modelConfigured: Boolean = false,
     val additionalConditions: String = "",
     val savedConditions: String = "",
     val relationScope: KnowledgeRelationScope = KnowledgeRelationScope.READ,
@@ -85,6 +86,7 @@ sealed interface KnowledgeUiAction {
     object ChooseFile : KnowledgeUiAction
     object ParseSource : KnowledgeUiAction
     object AnalyzeAi : KnowledgeUiAction
+    object SelectAiModel : KnowledgeUiAction
     object SaveConditions : KnowledgeUiAction
     object ClearConditions : KnowledgeUiAction
     object OpenHistory : KnowledgeUiAction
@@ -320,7 +322,15 @@ private fun KnowledgeSource(state: KnowledgeImportUiState, style: CharacterStyle
     }
     KnowledgeCard(style) {
         Text("附加要求（可选）", color = style.colors.text, fontWeight = FontWeight.Bold)
-        if (state.modelLabel.isNotBlank()) Text("AI 模型：${state.modelLabel}", color = style.colors.subText)
+        if (state.mode != KnowledgeUiMode.CASTING) {
+            Text("本功能的 AI 模型", color = style.colors.text, fontWeight = FontWeight.Medium)
+            Text(state.modelLabel.ifBlank { "未选择可用模型" }, color = style.colors.subText)
+            OutlinedButton(onClick = { action(KnowledgeUiAction.SelectAiModel) }, enabled = enabled,
+                modifier = Modifier.fillMaxWidth()) {
+                Text(if (state.modelConfigured) "更换 AI 模型" else "选择或配置 AI 模型")
+            }
+            Text("只影响本功能，不改变聊天或朗读模型。", color = style.colors.subText)
+        }
         OutlinedTextField(state.additionalConditions, { action(KnowledgeUiAction.ConditionsChanged(it)) },
             Modifier.fillMaxWidth(), enabled = enabled, minLines = 2,
             placeholder = { Text("例如：保留已有配音，避免未读剧情剧透。") })

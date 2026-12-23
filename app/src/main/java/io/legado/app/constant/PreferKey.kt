@@ -51,6 +51,8 @@ object PreferKey {
     const val readAloudCapsuleStyle = "readAloudCapsuleStyle"
     const val readAloudCapsulePrimaryTone = "readAloudCapsulePrimaryTone"
     const val readAloudAutoExpandPlayer = "readAloudAutoExpandPlayer"
+    const val readAloudCapsuleAutoFold = "readAloudCapsuleAutoFold"
+    const val readAloudCapsuleGlobalInApp = "readAloudCapsuleGlobalInApp"
     const val readAloudInReaderSide = "readAloudInReaderSide"
     const val readAloudInReaderYPercent = "readAloudInReaderYPercent"
     const val ttsEngine = "appTtsEngine"

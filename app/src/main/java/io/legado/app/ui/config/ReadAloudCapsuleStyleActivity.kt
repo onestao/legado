@@ -1,8 +1,15 @@
 package io.legado.app.ui.config
 
 import android.os.Bundle
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.BackgroundColorSpan
+import android.util.TypedValue
 import android.view.View
 import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -56,27 +63,28 @@ import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.viewbinding.ViewBinding
 import io.legado.app.R
 import io.legado.app.base.BaseActivity
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.readaloud.ReadAloudConfigChangeNotifier
+import io.legado.app.ui.book.read.ReadAloudAppWideCapsuleController
 import io.legado.app.ui.book.read.ReadAloudCapsuleLogic
 import io.legado.app.ui.book.read.ReadAloudCapsulePrimaryTone
 import io.legado.app.ui.book.read.ReadAloudCapsuleStyle
 import io.legado.app.ui.book.read.ReadAloudFloatingCapsuleCard
 import io.legado.app.ui.book.read.ReadAloudQuickControlPopover
+import io.legado.app.ui.book.read.canUseLiquidGlass
 import io.legado.app.ui.book.read.rememberCapsulePalette
 import io.legado.app.ui.widget.compose.LegadoComposeTheme
 import io.legado.app.ui.widget.compose.rememberAppSettingPalette
 import io.legado.app.utils.ColorUtils
+import io.legado.app.utils.dpToPx
 import io.legado.app.utils.toastOnUi
 
 private data class PreviewBgPreset(
@@ -114,6 +122,8 @@ class ReadAloudCapsuleStyleActivity : BaseActivity<ViewBinding>() {
             ReadAloudCapsulePrimaryTone.fromPref(AppConfig.readAloudCapsulePrimaryTone)
         )
         var autoExpandPlayer by mutableStateOf(AppConfig.readAloudAutoExpandPlayer)
+        var autoFoldCapsule by mutableStateOf(AppConfig.readAloudCapsuleAutoFold)
+        var globalInAppCapsule by mutableStateOf(AppConfig.readAloudCapsuleGlobalInApp)
         var selectedBg by mutableStateOf(
             if (AppConfig.isNightTheme) PREVIEW_BG_PRESETS.last() else PREVIEW_BG_PRESETS.first()
         )
@@ -126,6 +136,8 @@ class ReadAloudCapsuleStyleActivity : BaseActivity<ViewBinding>() {
                         selectedStyle = selectedStyle,
                         selectedTone = selectedTone,
                         autoExpandPlayer = autoExpandPlayer,
+                        autoFoldCapsule = autoFoldCapsule,
+                        globalInAppCapsule = globalInAppCapsule,
                         selectedBg = selectedBg,
                         onBack = { finish() },
                         onSelectBg = { selectedBg = it },
@@ -143,6 +155,17 @@ class ReadAloudCapsuleStyleActivity : BaseActivity<ViewBinding>() {
                             autoExpandPlayer = enabled
                             AppConfig.readAloudAutoExpandPlayer = enabled
                             ReadAloudConfigChangeNotifier.notifyCapsule()
+                        },
+                        onAutoFoldChange = { enabled ->
+                            autoFoldCapsule = enabled
+                            AppConfig.readAloudCapsuleAutoFold = enabled
+                            ReadAloudConfigChangeNotifier.notifyCapsule()
+                        },
+                        onGlobalInAppChange = { enabled ->
+                            globalInAppCapsule = enabled
+                            AppConfig.readAloudCapsuleGlobalInApp = enabled
+                            ReadAloudConfigChangeNotifier.notifyCapsule()
+                            ReadAloudAppWideCapsuleController.requestSync()
                         },
                         onResetPosition = {
                             AppConfig.readAloudInReaderSide = ReadAloudCapsuleLogic.DEFAULT_SIDE
@@ -162,12 +185,16 @@ private fun ReadAloudCapsuleStyleScreen(
     selectedStyle: ReadAloudCapsuleStyle,
     selectedTone: ReadAloudCapsulePrimaryTone,
     autoExpandPlayer: Boolean,
+    autoFoldCapsule: Boolean,
+    globalInAppCapsule: Boolean,
     selectedBg: PreviewBgPreset,
     onBack: () -> Unit,
     onSelectBg: (PreviewBgPreset) -> Unit,
     onSelectStyle: (ReadAloudCapsuleStyle) -> Unit,
     onSelectTone: (ReadAloudCapsulePrimaryTone) -> Unit,
     onAutoExpandChange: (Boolean) -> Unit,
+    onAutoFoldChange: (Boolean) -> Unit,
+    onGlobalInAppChange: (Boolean) -> Unit,
     onResetPosition: () -> Unit
 ) {
     val settingPalette = rememberAppSettingPalette()
@@ -277,6 +304,7 @@ private fun ReadAloudCapsuleStyleScreen(
                 selected = selectedStyle == ReadAloudCapsuleStyle.A_MINIMAL_3,
                 bgColorArgb = selectedBg.colorArgb,
                 primaryTone = selectedTone,
+                previewHeight = 112.dp,
                 settingAccent = settingPalette.accent,
                 settingOnAccent = settingPalette.onAccent,
                 settingCardBg = cardBg,
@@ -284,18 +312,13 @@ private fun ReadAloudCapsuleStyleScreen(
                 settingPrimaryText = settingPalette.primaryText,
                 settingSecondaryText = settingPalette.secondaryText,
                 onSelect = { onSelectStyle(ReadAloudCapsuleStyle.A_MINIMAL_3) }
-            ) { capsulePalette ->
+            ) { capsulePalette, sampleSource ->
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .height(106.dp),
+                        .fillMaxSize()
+                        .padding(10.dp),
                     contentAlignment = Alignment.BottomEnd
                 ) {
-                    SimulatedReaderText(
-                        bgArgb = selectedBg.colorArgb,
-                        accent = settingPalette.accent,
-                        modifier = Modifier.fillMaxSize()
-                    )
                     ReadAloudFloatingCapsuleCard(
                         style = ReadAloudCapsuleStyle.A_MINIMAL_3,
                         palette = capsulePalette,
@@ -303,11 +326,13 @@ private fun ReadAloudCapsuleStyleScreen(
                         playbackBusy = false,
                         quickControlExpanded = false,
                         previewCover = true,
+                        glassSampleSource = sampleSource,
+                        positionKey = selectedBg.colorArgb xor selectedTone.ordinal,
                         onExpand = { minimalPlaying = !minimalPlaying },
                         onPlayPause = { minimalPlaying = !minimalPlaying },
                         onStop = { minimalPlaying = false },
                         onToggleQuickControl = {},
-                        modifier = Modifier.padding(4.dp)
+                        modifier = Modifier.padding(2.dp)
                     )
                 }
             }
@@ -319,6 +344,7 @@ private fun ReadAloudCapsuleStyleScreen(
                 selected = selectedStyle == ReadAloudCapsuleStyle.B1_COMPACT_4,
                 bgColorArgb = selectedBg.colorArgb,
                 primaryTone = selectedTone,
+                previewHeight = 196.dp,
                 settingAccent = settingPalette.accent,
                 settingOnAccent = settingPalette.onAccent,
                 settingCardBg = cardBg,
@@ -326,21 +352,16 @@ private fun ReadAloudCapsuleStyleScreen(
                 settingPrimaryText = settingPalette.primaryText,
                 settingSecondaryText = settingPalette.secondaryText,
                 onSelect = { onSelectStyle(ReadAloudCapsuleStyle.B1_COMPACT_4) }
-            ) { capsulePalette ->
+            ) { capsulePalette, sampleSource ->
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .height(200.dp)
+                        .fillMaxSize()
+                        .padding(10.dp)
                 ) {
-                    SimulatedReaderText(
-                        bgArgb = selectedBg.colorArgb,
-                        accent = settingPalette.accent,
-                        modifier = Modifier.fillMaxSize()
-                    )
                     Column(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
-                            .padding(4.dp),
+                            .padding(2.dp),
                         horizontalAlignment = Alignment.End,
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
@@ -364,6 +385,8 @@ private fun ReadAloudCapsuleStyleScreen(
                                 speechRate = previewRate,
                                 followSystemSpeechRate = false,
                                 timerMinute = previewTimer,
+                                glassSampleSource = sampleSource,
+                                positionKey = selectedBg.colorArgb xor selectedTone.ordinal xor previewTimer,
                                 onPrevParagraph = {},
                                 onNextParagraph = {},
                                 onOpenSettings = {},
@@ -382,6 +405,8 @@ private fun ReadAloudCapsuleStyleScreen(
                             playbackBusy = false,
                             quickControlExpanded = quickPopoverOpen,
                             previewCover = true,
+                            glassSampleSource = sampleSource,
+                            positionKey = selectedBg.colorArgb xor selectedTone.ordinal xor if (quickPopoverOpen) 7 else 0,
                             onExpand = { quickPlaying = !quickPlaying },
                             onPlayPause = { quickPlaying = !quickPlaying },
                             onStop = {
@@ -505,6 +530,80 @@ private fun ReadAloudCapsuleStyleScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .clickable { onAutoFoldChange(!autoFoldCapsule) }
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "贴边自动折叠为小气泡",
+                                color = settingPalette.primaryText,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "开启后静止 3.5 秒自动收起为贴边气泡，也可轻推屏幕边缘手动折叠",
+                                color = settingPalette.secondaryText,
+                                fontSize = 12.sp
+                            )
+                        }
+                        Switch(
+                            checked = autoFoldCapsule,
+                            onCheckedChange = onAutoFoldChange,
+                            colors = SwitchDefaults.colors(
+                                checkedTrackColor = settingPalette.accent,
+                                checkedThumbColor = settingPalette.onAccent
+                            )
+                        )
+                    }
+
+                    HorizontalDivider(
+                        color = settingPalette.divider,
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onGlobalInAppChange(!globalInAppCapsule) }
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "全应用界面显示悬浮小窗",
+                                color = settingPalette.primaryText,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "开启后在书架、发现、搜索、设置等页面也保留悬浮气泡，随时暂停或返回朗读",
+                                color = settingPalette.secondaryText,
+                                fontSize = 12.sp
+                            )
+                        }
+                        Switch(
+                            checked = globalInAppCapsule,
+                            onCheckedChange = onGlobalInAppChange,
+                            colors = SwitchDefaults.colors(
+                                checkedTrackColor = settingPalette.accent,
+                                checkedThumbColor = settingPalette.onAccent
+                            )
+                        )
+                    }
+
+                    HorizontalDivider(
+                        color = settingPalette.divider,
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
                             .clickable(role = Role.Button, onClick = onResetPosition)
                             .padding(horizontal = 16.dp, vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -546,6 +645,7 @@ private fun CapsulePreviewCard(
     selected: Boolean,
     bgColorArgb: Int,
     primaryTone: ReadAloudCapsulePrimaryTone,
+    previewHeight: androidx.compose.ui.unit.Dp,
     settingAccent: Color,
     settingOnAccent: Color,
     settingCardBg: Color,
@@ -553,12 +653,19 @@ private fun CapsulePreviewCard(
     settingPrimaryText: Color,
     settingSecondaryText: Color,
     onSelect: () -> Unit,
-    previewContent: @Composable (io.legado.app.ui.book.read.ReadAloudCapsulePalette) -> Unit
+    previewContent: @Composable (io.legado.app.ui.book.read.ReadAloudCapsulePalette, ViewGroup?) -> Unit
 ) {
+    var sampleSource by remember { mutableStateOf<ViewGroup?>(null) }
+    val glassActive = canUseLiquidGlass(
+        eInk = AppConfig.isEInkMode,
+        isEpubMode = false,
+        glassSampleSource = sampleSource,
+        effectMode = AppConfig.bottomBarEffectMode
+    )
     val capsulePalette = rememberCapsulePalette(
         readerBgArgb = bgColorArgb,
         primaryTone = primaryTone,
-        glassActive = false
+        glassActive = glassActive
     )
     val cardBorderColor by animateColorAsState(
         targetValue = if (selected) settingAccent else settingBorder,
@@ -639,52 +746,107 @@ private fun CapsulePreviewCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(start = 12.dp, end = 12.dp, bottom = 12.dp)
+                    .height(previewHeight)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(Color(bgColorArgb))
                     .border(1.dp, settingBorder.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
-                    .padding(12.dp)
             ) {
-                previewContent(capsulePalette)
+                SimulatedReaderGlassCanvas(
+                    bgArgb = bgColorArgb,
+                    accentArgb = ColorUtils.adjustAlpha(
+                        android.graphics.Color.argb(
+                            255,
+                            (settingAccent.red * 255).toInt(),
+                            (settingAccent.green * 255).toInt(),
+                            (settingAccent.blue * 255).toInt()
+                        ),
+                        if (ColorUtils.isColorLight(bgColorArgb)) 0.20f else 0.30f
+                    ),
+                    onSampleSourceReady = { sampleSource = it },
+                    modifier = Modifier.fillMaxSize()
+                )
+                previewContent(capsulePalette, sampleSource)
             }
         }
     }
 }
 
+private data class PreviewTextHolder(
+    val line1: TextView,
+    val line2: TextView,
+    val line3: TextView
+)
+
 @Composable
-private fun SimulatedReaderText(
+private fun SimulatedReaderGlassCanvas(
     bgArgb: Int,
-    accent: Color,
+    accentArgb: Int,
+    onSampleSourceReady: (ViewGroup?) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val isLight = ColorUtils.isColorLight(bgArgb)
-    val bodyColor = if (isLight) Color(0xFF2B2823) else Color(0xFFD5DAE3)
-    val mutedColor = bodyColor.copy(alpha = 0.62f)
-    val highlightBg = accent.copy(alpha = if (isLight) 0.16f else 0.24f)
+    val bodyArgb = if (isLight) 0xFF2B2823.toInt() else 0xFFD5DAE3.toInt()
+    val mutedArgb = ColorUtils.adjustAlpha(bodyArgb, 0.66f)
+    val strongArgb = ColorUtils.adjustAlpha(bodyArgb, 0.90f)
 
-    Column(
+    AndroidView(
         modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Text(
-            text = "夜风穿过竹林，远处的灯火在雾气里轻轻摇曳。",
-            color = mutedColor,
-            fontSize = 13.5.sp,
-            lineHeight = 20.sp,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
-        )
-        Text(
-            text = buildAnnotatedString {
-                withStyle(SpanStyle(background = highlightBg, color = bodyColor)) {
-                    append("他合上书页，听见窗外细雨敲打青瓦的声音，")
-                }
-                append("忽然觉得这一段旅程远比想象中更加悠长。")
-            },
-            color = bodyColor.copy(alpha = 0.85f),
-            fontSize = 13.5.sp,
-            lineHeight = 20.sp,
-            maxLines = 3,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
+        factory = { ctx ->
+            val container = FrameLayout(ctx)
+            val pad = 12.dpToPx()
+            val column = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(pad, pad, pad, pad)
+            }
+            val line1 = TextView(ctx).apply {
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                setLineSpacing(4f.dpToPx(), 1f)
+                text = "夜风穿过竹林，远处的灯火在雾气里轻轻摇曳，长街石阶映着一层温润微光。"
+            }
+            val line2 = TextView(ctx).apply {
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                setLineSpacing(4f.dpToPx(), 1f)
+                setPadding(0, 6.dpToPx(), 0, 0)
+            }
+            val line3 = TextView(ctx).apply {
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                setLineSpacing(4f.dpToPx(), 1f)
+                setPadding(0, 6.dpToPx(), 0, 0)
+                text = "檐下的水珠顺着瓦沟滑落，一滴接一滴敲在青苔上，像是替这场久别重逢计着拍子。"
+            }
+            column.addView(line1)
+            column.addView(line2)
+            column.addView(line3)
+            container.addView(
+                column,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            )
+            container.tag = PreviewTextHolder(line1, line2, line3)
+            onSampleSourceReady(container)
+            container
+        },
+        update = { container ->
+            container.setBackgroundColor(bgArgb)
+            val holder = container.tag as? PreviewTextHolder ?: return@AndroidView
+            holder.line1.setTextColor(mutedArgb)
+            val highlighted = "他合上书页，听见窗外细雨敲打青瓦的声音，"
+            val full = highlighted + "忽然觉得这一段旅程远比想象中更加悠长。"
+            holder.line2.text = SpannableStringBuilder(full).apply {
+                setSpan(
+                    BackgroundColorSpan(accentArgb),
+                    0,
+                    highlighted.length,
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                )
+            }
+            holder.line2.setTextColor(strongArgb)
+            holder.line3.setTextColor(mutedArgb)
+            container.invalidate()
+        },
+        onRelease = {
+            onSampleSourceReady(null)
+        }
+    )
 }

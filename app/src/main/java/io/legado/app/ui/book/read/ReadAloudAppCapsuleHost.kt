@@ -16,13 +16,19 @@ object ReadAloudAppCapsuleHost {
 
     private var pendingPanelOpenRequest: PendingPanelOpenRequest? = null
     private var readBookPanelVisible = false
+    private var appWideCapsuleVisible = false
 
     fun updateReadBookPanelActive(active: Boolean) {
         readBookPanelVisible = active
-        postEvent(EventBus.READ_ALOUD_PANEL_ACTIVE, active)
+        postEvent(EventBus.READ_ALOUD_PANEL_ACTIVE, isReadBookPanelVisible())
     }
 
-    fun isReadBookPanelVisible(): Boolean = readBookPanelVisible
+    fun updateAppWideCapsuleActive(active: Boolean) {
+        appWideCapsuleVisible = active
+        postEvent(EventBus.READ_ALOUD_PANEL_ACTIVE, isReadBookPanelVisible())
+    }
+
+    fun isReadBookPanelVisible(): Boolean = readBookPanelVisible || appWideCapsuleVisible
 
     fun requestReadAloudPanelOpen(bookUrl: String) {
         if (bookUrl.isBlank()) return

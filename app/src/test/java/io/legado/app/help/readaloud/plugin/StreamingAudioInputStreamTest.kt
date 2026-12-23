@@ -62,4 +62,31 @@ class StreamingAudioInputStreamTest {
         stream.close()
         assertTrue(signal.isCancelled)
     }
+
+    @Test(timeout = 2000)
+    fun everyReadAfterCleanEofReturnsImmediately() {
+        val stream = StreamingAudioInputStream(TtsCancellationSignal())
+        stream.push(byteArrayOf(5))
+        stream.complete()
+        assertEquals(5, stream.read())
+        repeat(10) { assertEquals(-1, stream.read(byteArrayOf(0, 0))) }
+        assertEquals(-1, stream.read())
+        stream.close()
+    }
+
+    @Test(timeout = 2000)
+    fun everyReadAfterFailedEofReportsTheSameError() {
+        val stream = StreamingAudioInputStream(TtsCancellationSignal())
+        stream.fail(IOException("synthetic failure"))
+        try {
+            repeat(3) {
+                try {
+                    stream.read()
+                    fail("Expected IOException")
+                } catch (e: IOException) {
+                    assertEquals("synthetic failure", e.message)
+                }
+            }
+        } finally { stream.close() }
+    }
 }

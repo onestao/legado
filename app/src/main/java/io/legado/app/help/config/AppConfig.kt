@@ -2514,6 +2514,14 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
         get() = appCtx.getPrefBoolean(PreferKey.readAloudAutoExpandPlayer, false)
         set(value) = appCtx.putPrefBoolean(PreferKey.readAloudAutoExpandPlayer, value)
 
+    var readAloudCapsuleAutoFold: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.readAloudCapsuleAutoFold, true)
+        set(value) = appCtx.putPrefBoolean(PreferKey.readAloudCapsuleAutoFold, value)
+
+    var readAloudCapsuleGlobalInApp: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.readAloudCapsuleGlobalInApp, true)
+        set(value) = appCtx.putPrefBoolean(PreferKey.readAloudCapsuleGlobalInApp, value)
+
     var readAloudInReaderSide: Int
         get() = appCtx.getPrefInt(PreferKey.readAloudInReaderSide, 1).coerceIn(0, 1)
         set(value) = appCtx.putPrefInt(PreferKey.readAloudInReaderSide, value.coerceIn(0, 1))

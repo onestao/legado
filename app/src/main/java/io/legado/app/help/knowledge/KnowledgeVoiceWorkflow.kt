@@ -9,6 +9,23 @@ import io.legado.app.utils.GSON
 
 /** Candidate generation and identity confirmation are deliberately separate from writes. */
 object KnowledgeVoiceWorkflow {
+    /** Stable partition: a persisted usable association is stronger than a preview choice. */
+    internal fun adaptationPriority(saved: Boolean, chosen: Boolean): Int = when {
+        saved -> 0
+        chosen -> 1
+        else -> 2
+    }
+
+    internal fun <T> adaptationOrder(rows: List<T>, priority: (T) -> Int): List<T> =
+        rows.sortedBy(priority)
+
+    internal fun savedAssociationUsable(voice: KnowledgeLocalVoice?, identity: KnowledgeVoiceHint): Boolean =
+        voice?.available == true && KnowledgeVoiceCatalog.sameIdentity(identity, voice.hint)
+
+    internal fun sameExternal(hint: KnowledgeVoiceHint, other: KnowledgeVoiceHint, sameSource: Boolean): Boolean =
+        (sameSource && hint == other && (hint.voiceId.isNotBlank() || hint.displayName.isNotBlank())) ||
+            (KnowledgeVoiceMatcher.baseIdentity(hint, other) && KnowledgeVoiceMatcher.qualification(hint, other) == null)
+
     data class ReviewDecision(
         val index: Int,
         val status: String,
@@ -70,9 +87,11 @@ object KnowledgeVoiceWorkflow {
         val store=KnowledgeStore.instance
         val local=catalog.associateBy { it.voice.key }
         val manual=KnowledgeVoiceCatalog.manualTagRecords()
+        val adaptedIds = mutableSetOf<String>()
         val linked=store.records(KnowledgeStore.VOICE_REVIEW,KnowledgeStore.GLOBAL_SCOPE).mapNotNull { row ->
             val link=runCatching { GSON.fromJson(row.payload,KnowledgeVoiceLink::class.java) }.getOrNull() ?: return@mapNotNull null
             val entry=local[link.localKey]?.takeIf { KnowledgeVoiceCatalog.sameIdentity(link.localIdentity,it.voice.hint) }
+            if (entry?.voice?.available == true) adaptedIds += "linked:${row.id}"
             val review=link.review
             val detail=listOf(review.gender,review.age,review.style,review.quality,review.scenes.joinToString("、"),
                 review.tags.joinToString("、"),"来源：${link.sourceName}（外部测评，非本机实测）",
@@ -90,13 +109,17 @@ object KnowledgeVoiceWorkflow {
         val linkedKeys=store.records(KnowledgeStore.VOICE_REVIEW,KnowledgeStore.GLOBAL_SCOPE).mapNotNull {
             runCatching { GSON.fromJson(it.payload,KnowledgeVoiceLink::class.java).localKey }.getOrNull()
         }.toSet()
-        return linked + manual.filterNot { it.second.localKey in linkedKeys }.map { (record,value) ->
+        val rows = linked + manual.filterNot { it.second.localKey in linkedKeys }.map { (record,value) ->
             val entry=local[value.localKey]?.takeIf { KnowledgeVoiceCatalog.sameIdentity(value.localIdentity,it.voice.hint) }
+            if (entry?.voice?.available == true) adaptedIds += "tags:${record.id}"
             KnowledgeWorkflow.Row("tags:${record.id}",entry?.option?.speakerName ?: value.localIdentity.displayName,
                 "本机人工标签",if(entry==null) "MISSING" else "REVIEW",
                 "人工标签：${value.tags.joinToString("、")}；没有外部测评数据。",
                 changes=listOf(KnowledgeStore.Change(store.recordTarget(record),GSON.toJson(record),null)),
                 defaultSelected=false,manualTags=entry?.let { value.tags.joinToString("、") })
+        }
+        return adaptationOrder(rows) { row ->
+            adaptationPriority(row.id in adaptedIds, false)
         }
     }
 
@@ -128,9 +151,26 @@ object KnowledgeVoiceWorkflow {
     ): List<KnowledgeWorkflow.Row> {
         val local = catalog.filter { it.voice.available }.associateBy { it.voice.key }
         val store = KnowledgeStore.instance
-        return decisions.mapNotNull { decision ->
+        // Only currently usable, identity-validated saved links count as completed adaptation.
+        // Read and index records once; never alter the selected choices or existing mappings.
+        fun usable(key: String, identity: KnowledgeVoiceHint): Boolean =
+            savedAssociationUsable(local[key]?.voice, identity)
+        val savedReviews = store.records(KnowledgeStore.VOICE_REVIEW, KnowledgeStore.GLOBAL_SCOPE)
+            .mapNotNull { row -> runCatching { GSON.fromJson(row.payload, KnowledgeVoiceLink::class.java) }.getOrNull() }
+            .filter { usable(it.localKey, it.localIdentity) }
+            .groupBy { it.review.voice.voiceId.trim() }
+        val savedMappings = store.records(KnowledgeStore.MAPPING, KnowledgeStore.GLOBAL_SCOPE)
+            .mapNotNull { row -> runCatching { GSON.fromJson(row.payload, Replacement::class.java) }.getOrNull() }
+            .filter { usable(it.localKey, it.localIdentity) }
+            .groupBy { it.externalVoice.voiceId.trim() }
+        val rows = decisions.mapNotNull { decision ->
             val review = draft.voiceReviews.getOrNull(decision.index) ?: return@mapNotNull null
             val hint = review.voice
+            val alreadyAdapted = savedReviews[hint.voiceId.trim()].orEmpty().any {
+                sameExternal(hint, it.review.voice, it.sourceName == draft.sourceName)
+            } || savedMappings[hint.voiceId.trim()].orEmpty().any {
+                sameExternal(hint, it.externalVoice, it.source == draft.sourceName)
+            }
             val id = "review:${decision.index}"
             val keys = decision.candidateKeys.distinct().filter { it in local }
             fun canConfirm(key: String): Boolean {
@@ -183,12 +223,13 @@ object KnowledgeVoiceWorkflow {
                 choice != null -> "UNCHANGED"
                 else -> decision.status
             }
-            KnowledgeWorkflow.Row(id, hint.displayName.ifBlank { hint.voiceId },
+            adaptationPriority(alreadyAdapted, entry != null) to KnowledgeWorkflow.Row(id, hint.displayName.ifBlank { hint.voiceId },
                 listOf(hint.engine, hint.voiceId, review.gender, review.age, review.style).filter(String::isNotBlank).joinToString(" · "),
                 status, decision.reason + if (choice?.confirmIdentity == false) "\n仅保存替代映射，不转移测评数据。" else "",
                 review.evidence.map { listOf(it.source, it.location, it.url).filter(String::isNotBlank).joinToString(" · ") },
                 options = options, changes = changes, defaultSelected = changes.isNotEmpty())
         }
+        return adaptationOrder(rows) { it.first }.map { it.second }
     }
 
     fun castRows(

@@ -42,9 +42,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
@@ -71,9 +73,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.boundsInParent
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -90,12 +94,14 @@ import androidx.compose.ui.viewinterop.AndroidView
 import io.legado.app.R
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.ReadBookConfig
+import io.legado.app.lib.theme.ThemeStore
 import io.legado.app.ui.book.read.config.ReaderSheetStyle
 import io.legado.app.ui.widget.StableLiquidGlassView
 import io.legado.app.ui.widget.compose.BookCoverImage
 import io.legado.app.ui.widget.image.CoverImageView
 import io.legado.app.utils.ColorUtils
 import io.legado.app.utils.dpToPx
+import kotlinx.coroutines.delay
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -179,13 +185,28 @@ internal enum class CollapsedTouchAction {
     DISMISS_POPOVER_AND_CONSUME
 }
 
+internal enum class ReentryOverlayAction {
+    NONE,
+    REFRESH_EXISTING,
+    SHOW_FOLDED_CAPSULE,
+    SHOW_EXPANDED_CAPSULE,
+    SHOW_FULL_PANEL
+}
+
 internal object ReadAloudCapsuleLogic {
     const val CAPSULE_HEIGHT_DP = 50
     const val CAPSULE_RADIUS_DP = 25
     const val CAPSULE_HORIZONTAL_PADDING_DP = 7
     const val CAPSULE_BUTTON_SIZE_DP = 36
+    const val BUBBLE_SIZE_DP = 44
+    const val BUBBLE_PLAYING_RADIUS_DP = 16
+    const val BUBBLE_PAUSED_RADIUS_DP = 22
+    const val BUBBLE_EDGE_TUCK_DP = 6
+    const val EDGE_FOLD_PUSH_THRESHOLD_DP = 8
+    const val EDGE_OVERDRAG_DP = 14
+    const val IDLE_FOLD_MILLIS = 3500L
     const val POPOVER_WIDTH_DP = 218
-    const val POPOVER_ESTIMATED_HEIGHT_DP = 96
+    const val POPOVER_ESTIMATED_HEIGHT_DP = 90
     const val POPOVER_RADIUS_DP = 20
     const val POPOVER_GAP_DP = 8
     const val SPEECH_RATE_MIN = 0
@@ -193,6 +214,110 @@ internal object ReadAloudCapsuleLogic {
     const val DEFAULT_SIDE = 1
     const val DEFAULT_Y_PERCENT = 92
     val TIMER_CYCLE = intArrayOf(0, 15, 30, 60)
+
+    fun resolveFoldedBubbleX(
+        side: Int,
+        screenWidthPx: Float,
+        insetLeftPx: Float,
+        insetRightPx: Float,
+        bubbleWidthPx: Float,
+        tuckPx: Float
+    ): Float {
+        return if (side.coerceIn(0, 1) == 0) {
+            insetLeftPx - tuckPx
+        } else {
+            screenWidthPx - insetRightPx - bubbleWidthPx + tuckPx
+        }
+    }
+
+    fun resolveFoldedBubbleY(
+        capsuleY: Float,
+        capsuleHeightPx: Float,
+        bubbleHeightPx: Float
+    ): Float {
+        return capsuleY + (capsuleHeightPx - bubbleHeightPx) / 2f
+    }
+
+    fun shouldFoldOnDragRelease(
+        dragX: Float,
+        minX: Float,
+        maxX: Float,
+        pushThresholdPx: Float
+    ): Boolean {
+        return dragX <= minX - pushThresholdPx || dragX >= maxX + pushThresholdPx
+    }
+
+    private val APP_WIDE_EXCLUDED_ACTIVITIES = setOf(
+        "ReadBookActivity",
+        "AudioPlayActivity",
+        "WelcomeActivity",
+        "Launcher1",
+        "Launcher2",
+        "Launcher3",
+        "Launcher4",
+        "Launcher5",
+        "Launcher6",
+        "Launcher7",
+        "ReadAloudCapsuleStyleActivity",
+        "PermissionActivity",
+        "AssociationActivity",
+        "QrcodeActivity"
+    )
+
+    fun resolveGlassOverlayAlphas(
+        glassActive: Boolean,
+        isLight: Boolean
+    ): Triple<Float, Float, Float> = when {
+        glassActive && isLight -> Triple(0.36f, 0.22f, 0.16f)
+        glassActive && !isLight -> Triple(0.32f, 0.20f, 0.14f)
+        isLight -> Triple(0.78f, 0.68f, 0.62f)
+        else -> Triple(0.74f, 0.64f, 0.58f)
+    }
+
+    fun resolvePrimaryToneFillAlpha(
+        primaryTone: ReadAloudCapsulePrimaryTone,
+        glassActive: Boolean,
+        isLight: Boolean
+    ): Float = when (primaryTone) {
+        ReadAloudCapsulePrimaryTone.SOFT -> when {
+            isLight && glassActive -> 0.62f
+            isLight -> 0.76f
+            glassActive -> 0.32f
+            else -> 0.38f
+        }
+        ReadAloudCapsulePrimaryTone.ACCENT -> 0.96f
+    }
+
+    fun shouldAttachAppWideCapsule(
+        activitySimpleName: String,
+        globalInAppEnabled: Boolean,
+        serviceRunning: Boolean
+    ): Boolean {
+        if (!globalInAppEnabled || !serviceRunning) return false
+        if (activitySimpleName.isBlank()) return false
+        return activitySimpleName !in APP_WIDE_EXCLUDED_ACTIVITIES
+    }
+
+    fun resolveReentryOverlayAction(
+        serviceRunning: Boolean,
+        matchesBook: Boolean,
+        anyOverlayActive: Boolean,
+        hasPendingExplicitOpen: Boolean,
+        autoExpandPlayer: Boolean,
+        autoFold: Boolean
+    ): ReentryOverlayAction {
+        if (!serviceRunning || !matchesBook || hasPendingExplicitOpen) {
+            return ReentryOverlayAction.NONE
+        }
+        if (anyOverlayActive) {
+            return ReentryOverlayAction.REFRESH_EXISTING
+        }
+        return when {
+            autoExpandPlayer -> ReentryOverlayAction.SHOW_FULL_PANEL
+            autoFold -> ReentryOverlayAction.SHOW_FOLDED_CAPSULE
+            else -> ReentryOverlayAction.SHOW_EXPANDED_CAPSULE
+        }
+    }
 
     fun nextTimerMinute(current: Int): Int = when (current) {
         0 -> 15
@@ -369,8 +494,13 @@ internal data class ReadAloudCapsulePalette(
     val isLight: Boolean,
     val eInk: Boolean,
     val surfaceBaseArgb: Int,
+    val glassTop: Color,
+    val glassCenter: Color,
+    val glassBottom: Color,
     val surfaceGlass: Color,
     val surfaceSolid: Color,
+    val rimTop: Color,
+    val rimBottom: Color,
     val rimBorder: Color,
     val topHighlight: Color,
     val divider: Color,
@@ -382,6 +512,7 @@ internal data class ReadAloudCapsulePalette(
     val secondaryContent: Color,
     val activeQuickFill: Color,
     val activeQuickContent: Color,
+    val edgeBadgeRing: Color,
     val textPrimary: Color,
     val textSecondary: Color
 )
@@ -418,8 +549,13 @@ internal fun resolveCapsulePalette(
             isLight = true,
             eInk = true,
             surfaceBaseArgb = AndroidColor.WHITE,
+            glassTop = Color.White,
+            glassCenter = Color.White,
+            glassBottom = Color.White,
             surfaceGlass = Color.White,
             surfaceSolid = Color.White,
+            rimTop = Color.Black,
+            rimBottom = Color.Black,
             rimBorder = Color.Black,
             topHighlight = Color.Transparent,
             divider = Color.Black.copy(alpha = 0.45f),
@@ -431,6 +567,7 @@ internal fun resolveCapsulePalette(
             secondaryContent = Color.Black,
             activeQuickFill = Color.Black,
             activeQuickContent = Color.White,
+            edgeBadgeRing = Color.Black,
             textPrimary = Color.Black,
             textSecondary = Color.Black.copy(alpha = 0.78f)
         )
@@ -439,72 +576,128 @@ internal fun resolveCapsulePalette(
     val isLight = ColorUtils.isColorLight(readerBgArgb)
     val effectiveAccent = if (accentArgb != 0) accentArgb else primaryArgb
     val effectivePrimary = if (primaryArgb != 0) primaryArgb else effectiveAccent
-    val foregroundArgb = if (isLight) AndroidColor.rgb(28, 27, 24) else AndroidColor.rgb(236, 239, 244)
-    val liftTarget = if (isLight) AndroidColor.WHITE else AndroidColor.rgb(30, 35, 44)
+    val foregroundArgb = if (isLight) AndroidColor.rgb(26, 25, 22) else AndroidColor.rgb(240, 244, 250)
+    val liftTarget = if (isLight) AndroidColor.WHITE else AndroidColor.rgb(34, 40, 50)
 
-    // M3E surfaceContainerHigh tinted gently from reader background and theme primary.
-    val lifted = ColorUtils.blendColors(readerBgArgb, liftTarget, if (isLight) 0.46f else 0.56f)
-    val surfaceBaseArgb = ColorUtils.blendColors(lifted, effectivePrimary, if (isLight) 0.055f else 0.11f)
-    val glassAlpha = when {
-        glassActive && isLight -> 0.78f
-        glassActive && !isLight -> 0.76f
-        isLight -> 0.88f
-        else -> 0.86f
-    }
-
-    val primaryContainerArgb = ColorUtils.blendColors(
-        surfaceBaseArgb,
-        effectiveAccent,
-        if (isLight) 0.22f else 0.34f
-    )
-    val onPrimaryContainerArgb = if (isLight) {
-        ColorUtils.blendColors(effectiveAccent, AndroidColor.rgb(18, 18, 18), 0.38f)
+    // M3E tonal surfaceContainerHigh base tinted gently from reader background & theme primary.
+    val lifted = ColorUtils.blendColors(readerBgArgb, liftTarget, if (isLight) 0.56f else 0.58f)
+    val surfaceBaseArgb = ColorUtils.blendColors(lifted, effectivePrimary, if (isLight) 0.06f else 0.12f)
+    val topBaseArgb = ColorUtils.blendColors(surfaceBaseArgb, AndroidColor.WHITE, if (isLight) 0.36f else 0.22f)
+    val bottomBaseArgb = if (isLight) {
+        surfaceBaseArgb
     } else {
-        ColorUtils.blendColors(effectiveAccent, AndroidColor.WHITE, 0.72f)
+        ColorUtils.blendColors(surfaceBaseArgb, AndroidColor.BLACK, 0.16f)
     }
-    val onSolidAccentArgb = if (ColorUtils.isColorLight(effectiveAccent)) {
+
+    // Keep live Liquid Glass visibly refractive & translucent (~70-82% live glass transmission),
+    // while non-API33 fallback stays gently frosted rather than opaque concrete.
+    val (topAlpha, centerAlpha, bottomAlpha) = ReadAloudCapsuleLogic.resolveGlassOverlayAlphas(
+        glassActive = glassActive,
+        isLight = isLight
+    )
+    val glassTop = Color(topBaseArgb).copy(alpha = topAlpha)
+    val glassCenter = Color(surfaceBaseArgb).copy(alpha = centerAlpha)
+    val glassBottom = Color(bottomBaseArgb).copy(alpha = bottomAlpha)
+
+    val strokeBase = ColorUtils.blendColors(effectivePrimary, foregroundArgb, 0.26f)
+    val rimTop = if (isLight) {
+        Color.White.copy(alpha = if (glassActive) 0.78f else 0.68f)
+    } else {
+        Color.White.copy(alpha = if (glassActive) 0.38f else 0.26f)
+    }
+    val rimBottom = Color(strokeBase).copy(alpha = if (isLight) 0.24f else 0.18f)
+
+    // Distinct M3E primary button tones:
+    // - SOFT: airy translucent tonal glass fill that harmonizes gently with the capsule.
+    // - ACCENT: vivid solid M3E accent fill with high-contrast glyph that pops clearly.
+    val softFillAlpha = ReadAloudCapsuleLogic.resolvePrimaryToneFillAlpha(
+        primaryTone = ReadAloudCapsulePrimaryTone.SOFT,
+        glassActive = glassActive,
+        isLight = isLight
+    )
+    val accentFillAlpha = ReadAloudCapsuleLogic.resolvePrimaryToneFillAlpha(
+        primaryTone = ReadAloudCapsulePrimaryTone.ACCENT,
+        glassActive = glassActive,
+        isLight = isLight
+    )
+    val softLightFill = Color(ColorUtils.blendColors(AndroidColor.WHITE, effectiveAccent, 0.24f))
+        .copy(alpha = softFillAlpha)
+    val softLightContent = Color(ColorUtils.blendColors(effectiveAccent, AndroidColor.rgb(18, 18, 18), 0.36f))
+    val softDarkFill = Color(ColorUtils.blendColors(effectiveAccent, AndroidColor.WHITE, 0.40f))
+        .copy(alpha = softFillAlpha)
+    val softDarkContent = Color(ColorUtils.blendColors(effectiveAccent, AndroidColor.WHITE, 0.84f))
+
+    val solidAccentArgb = if (isLight) {
+        effectiveAccent
+    } else {
+        ColorUtils.blendColors(effectiveAccent, AndroidColor.WHITE, 0.16f)
+    }
+    val onSolidAccentArgb = if (ColorUtils.isColorLight(solidAccentArgb)) {
         AndroidColor.rgb(18, 18, 18)
     } else {
         AndroidColor.WHITE
     }
-    val pausedSoftFill = Color(effectiveAccent).copy(alpha = if (isLight) 0.11f else 0.15f)
-    val strokeBase = ColorUtils.blendColors(effectivePrimary, foregroundArgb, 0.30f)
 
     val (playingFill, playingContent, pausedFill, pausedContent) = when (primaryTone) {
-        ReadAloudCapsulePrimaryTone.SOFT -> listOf(
-            Color(primaryContainerArgb),
-            Color(onPrimaryContainerArgb),
-            pausedSoftFill,
-            Color(onPrimaryContainerArgb)
-        )
+        ReadAloudCapsulePrimaryTone.SOFT -> if (isLight) {
+            listOf(
+                softLightFill,
+                softLightContent,
+                Color(effectiveAccent).copy(alpha = 0.14f),
+                softLightContent
+            )
+        } else {
+            listOf(
+                softDarkFill,
+                softDarkContent,
+                Color.White.copy(alpha = 0.13f),
+                Color.White.copy(alpha = 0.92f)
+            )
+        }
         ReadAloudCapsulePrimaryTone.ACCENT -> listOf(
-            Color(effectiveAccent),
+            Color(solidAccentArgb).copy(alpha = accentFillAlpha),
             Color(onSolidAccentArgb),
-            Color(primaryContainerArgb),
-            Color(onPrimaryContainerArgb)
+            Color(solidAccentArgb).copy(alpha = if (isLight) 0.26f else 0.42f),
+            if (isLight) softLightContent else Color.White
         )
     }
 
-    val secondaryBaseArgb = ColorUtils.blendColors(foregroundArgb, effectivePrimary, 0.25f)
+    val secondaryFill = if (isLight) {
+        Color(ColorUtils.blendColors(foregroundArgb, effectivePrimary, 0.22f))
+            .copy(alpha = if (glassActive) 0.11f else 0.09f)
+    } else {
+        Color.White.copy(alpha = if (glassActive) 0.13f else 0.11f)
+    }
+    val edgeBadgeRing = when (primaryTone) {
+        ReadAloudCapsulePrimaryTone.SOFT -> rimTop
+        ReadAloudCapsulePrimaryTone.ACCENT -> Color(solidAccentArgb).copy(alpha = 0.88f)
+    }
+
     return ReadAloudCapsulePalette(
         isLight = isLight,
         eInk = false,
         surfaceBaseArgb = surfaceBaseArgb,
-        surfaceGlass = Color(surfaceBaseArgb).copy(alpha = glassAlpha),
-        surfaceSolid = Color(surfaceBaseArgb).copy(alpha = if (isLight) 0.94f else 0.92f),
-        rimBorder = Color(strokeBase).copy(alpha = if (isLight) 0.18f else 0.22f),
-        topHighlight = Color.White.copy(alpha = if (isLight) 0.56f else 0.13f),
-        divider = Color(foregroundArgb).copy(alpha = 0.15f),
+        glassTop = glassTop,
+        glassCenter = glassCenter,
+        glassBottom = glassBottom,
+        surfaceGlass = glassCenter,
+        surfaceSolid = Color(surfaceBaseArgb).copy(alpha = if (isLight) 0.72f else 0.68f),
+        rimTop = rimTop,
+        rimBottom = rimBottom,
+        rimBorder = rimTop,
+        topHighlight = Color.White.copy(alpha = if (isLight) 0.42f else 0.18f),
+        divider = Color(foregroundArgb).copy(alpha = if (isLight) 0.16f else 0.20f),
         primaryPlayingFill = playingFill,
         primaryPlayingContent = playingContent,
         primaryPausedFill = pausedFill,
         primaryPausedContent = pausedContent,
-        secondaryFill = Color(secondaryBaseArgb).copy(alpha = if (isLight) 0.085f else 0.115f),
-        secondaryContent = Color(foregroundArgb).copy(alpha = 0.84f),
+        secondaryFill = secondaryFill,
+        secondaryContent = Color(foregroundArgb).copy(alpha = 0.88f),
         activeQuickFill = playingFill,
         activeQuickContent = playingContent,
-        textPrimary = Color(foregroundArgb).copy(alpha = 0.92f),
-        textSecondary = Color(foregroundArgb).copy(alpha = 0.68f)
+        edgeBadgeRing = edgeBadgeRing,
+        textPrimary = Color(foregroundArgb).copy(alpha = 0.94f),
+        textSecondary = Color(foregroundArgb).copy(alpha = 0.70f)
     )
 }
 
@@ -515,7 +708,8 @@ internal fun rememberCapsulePalette(
     glassActive: Boolean
 ): ReadAloudCapsulePalette {
     val context = LocalContext.current
-    val sheetPalette = remember(readerBgArgb, AppConfig.isNightTheme, AppConfig.isEInkMode) {
+    val themeStamp = ThemeStore.valuesChanged(context)
+    val sheetPalette = remember(readerBgArgb, AppConfig.isNightTheme, AppConfig.isEInkMode, themeStamp) {
         ReaderSheetStyle.resolve(context, readerBgArgb)
     }
     return remember(
@@ -537,17 +731,15 @@ internal fun rememberCapsulePalette(
     }
 }
 
-private fun canUseLiquidGlass(
+internal fun canUseLiquidGlass(
     eInk: Boolean,
-    isEpubMode: Boolean,
+    @Suppress("UNUSED_PARAMETER") isEpubMode: Boolean,
     glassSampleSource: ViewGroup?,
-    effectMode: String
+    @Suppress("UNUSED_PARAMETER") effectMode: String
 ): Boolean {
     return !eInk &&
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-        !isEpubMode &&
-        glassSampleSource != null &&
-        effectMode != "solid"
+        glassSampleSource != null
 }
 
 @Composable
@@ -567,11 +759,16 @@ private fun CapsuleGlassShell(
     val frostedMode = effectMode == "frosted"
     val rawLevel = if (frostedMode) AppConfig.frostedGlassLevel else AppConfig.liquidGlassLevel
     val glassLevel = (rawLevel.coerceIn(0, 100) / 200f).coerceIn(0f, 0.5f)
-    val effectiveShadow = if (palette.eInk) 0.dp else shadowElevation
+    // Avoid Android ambient shadow darkening the interior when rendering a translucent fallback without LiquidGlass.
+    val effectiveShadow = when {
+        palette.eInk -> 0.dp
+        glassEnabled -> shadowElevation
+        else -> 3.dp
+    }
     val shadowColor = if (palette.isLight) {
-        Color.Black.copy(alpha = 0.20f)
+        Color.Black.copy(alpha = 0.22f)
     } else {
-        Color.Black.copy(alpha = 0.45f)
+        Color.Black.copy(alpha = 0.46f)
     }
 
     Box(
@@ -592,7 +789,7 @@ private fun CapsuleGlassShell(
     ) {
         if (glassEnabled && glassSampleSource != null) {
             AndroidView(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.matchParentSize(),
                 factory = { ctx ->
                     StableLiquidGlassView(ctx).apply {
                         isClickable = false
@@ -607,30 +804,32 @@ private fun CapsuleGlassShell(
                     positionKey
                     view.bind(glassSampleSource)
                     val radiusPx = cornerRadius.value.dpToPx()
+                    // Keep blur light enough for a 44-50dp floating pill over text so refracted
+                    // characters and edge lens bending remain clearly visible.
                     val blurRadius = if (frostedMode) {
-                        (12f + glassLevel * 18f).dpToPx()
+                        (8f + glassLevel * 8f).dpToPx()
                     } else {
-                        (8f + glassLevel * 10f).dpToPx()
+                        (3.5f + glassLevel * 4.5f).dpToPx()
                     }
                     val tintAlpha = if (frostedMode) {
-                        0.05f + glassLevel * 0.10f
+                        0.08f + glassLevel * 0.06f
                     } else {
-                        0.02f + glassLevel * 0.05f
+                        0.03f + glassLevel * 0.04f
                     }
                     val dispersion = if (frostedMode) {
-                        (0.10f + glassLevel * 0.12f).coerceAtMost(0.28f)
+                        0.12f
                     } else {
-                        (0.20f + glassLevel * 0.24f).coerceAtMost(0.48f)
+                        (0.30f + glassLevel * 0.24f).coerceAtMost(0.56f)
                     }
                     val refractionHeight = if (frostedMode) {
-                        (14f + glassLevel * 8f).dpToPx()
+                        (12f + glassLevel * 6f).dpToPx()
                     } else {
-                        (20f + glassLevel * 10f).dpToPx()
+                        (14f + glassLevel * 6f).dpToPx()
                     }
                     val refractionOffset = if (frostedMode) {
-                        (24f + glassLevel * 14f).dpToPx()
+                        (22f + glassLevel * 12f).dpToPx()
                     } else {
-                        (38f + glassLevel * 20f).dpToPx()
+                        (36f + glassLevel * 20f).dpToPx()
                     }
                     view.setCornerRadius(radiusPx)
                     view.setBlurRadius(blurRadius)
@@ -651,14 +850,24 @@ private fun CapsuleGlassShell(
         }
         Box(
             modifier = Modifier
-                .fillMaxSize()
-                .background(if (glassEnabled) palette.surfaceGlass else palette.surfaceSolid)
+                .matchParentSize()
+                .background(
+                    if (palette.eInk) {
+                        Brush.verticalGradient(listOf(palette.surfaceSolid, palette.surfaceSolid))
+                    } else {
+                        Brush.verticalGradient(
+                            0f to palette.glassTop,
+                            0.48f to palette.glassCenter,
+                            1f to palette.glassBottom
+                        )
+                    }
+                )
                 .then(
                     if (!palette.eInk) {
                         Modifier.background(
                             Brush.verticalGradient(
                                 0f to palette.topHighlight,
-                                0.36f to Color.Transparent,
+                                0.30f to Color.Transparent,
                                 1f to Color.Transparent
                             )
                         )
@@ -666,8 +875,16 @@ private fun CapsuleGlassShell(
                         Modifier
                     }
                 )
-                .border(BorderStroke(1.dp, palette.rimBorder), shape),
-            content = content
+        )
+        content()
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .border(
+                    width = 1.dp,
+                    brush = Brush.verticalGradient(listOf(palette.rimTop, palette.rimBottom)),
+                    shape = shape
+                )
         )
     }
 }
@@ -1068,7 +1285,9 @@ internal fun ReadAloudQuickControlPopover(
         isEpubMode = isEpubMode,
         positionKey = positionKey,
         shadowElevation = 12.dp,
-        modifier = modifier.width(ReadAloudCapsuleLogic.POPOVER_WIDTH_DP.dp)
+        modifier = modifier
+            .width(ReadAloudCapsuleLogic.POPOVER_WIDTH_DP.dp)
+            .wrapContentHeight()
     ) {
         Column(
             modifier = Modifier
@@ -1247,6 +1466,118 @@ private fun PopoverActionChip(
 }
 
 @Composable
+private fun ReadAloudEdgeBubbleBadge(
+    palette: ReadAloudCapsulePalette,
+    playing: Boolean,
+    playbackBusy: Boolean,
+    side: Int,
+    coverUrl: String?,
+    bookName: String,
+    author: String,
+    sourceOrigin: String?,
+    coverForcePath: Boolean,
+    coverAllowNameOverlay: Boolean?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val badgeCorner by animateDpAsState(
+        targetValue = if (playing) 11.dp else 16.dp,
+        animationSpec = if (palette.eInk) tween(0) else spring(dampingRatio = 0.68f, stiffness = 420f),
+        label = "edgeBubbleBadgeCorner"
+    )
+    val badgeShape = RoundedCornerShape(badgeCorner)
+    val horizontalBias = if (side == 0) 4.dp else 0.dp
+    val endBias = if (side == 1) 4.dp else 0.dp
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(start = horizontalBias, end = endBias),
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .size(32.dp)
+                .clip(badgeShape)
+                .background(if (palette.eInk) Color.White else palette.primaryPlayingFill)
+                .border(
+                    width = if (palette.eInk) 1.dp else 1.25.dp,
+                    color = if (palette.eInk) Color.Black else palette.edgeBadgeRing,
+                    shape = badgeShape
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            BookCoverImage(
+                path = coverUrl,
+                name = bookName,
+                author = author,
+                sourceOrigin = sourceOrigin,
+                modifier = Modifier.fillMaxSize(),
+                style = CoverImageView.CoverStyle.FLAT,
+                loadOnlyWifi = false,
+                preferThumb = true,
+                forcePath = coverForcePath,
+                allowNameOverlay = coverAllowNameOverlay,
+                fillBounds = true
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        if (palette.eInk) {
+                            Color.White.copy(alpha = 0.72f)
+                        } else {
+                            Color.Black.copy(alpha = if (playing) 0.34f else 0.44f)
+                        }
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                when {
+                    playbackBusy -> {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(15.dp),
+                            strokeWidth = 1.8.dp,
+                            color = if (palette.eInk) Color.Black else Color.White,
+                            trackColor = (if (palette.eInk) Color.Black else Color.White).copy(alpha = 0.24f)
+                        )
+                    }
+                    playing && !palette.eInk -> {
+                        MiniWaveformBars()
+                    }
+                    playing -> {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_pause_24dp),
+                            contentDescription = "展开朗读悬浮窗",
+                            tint = Color.Black,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    else -> {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_play_24dp),
+                            contentDescription = "展开朗读悬浮窗",
+                            tint = if (palette.eInk) Color.Black else Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun resolveBoundsInOverlay(
+    overlayCoords: LayoutCoordinates?,
+    childCoords: LayoutCoordinates
+): RectF {
+    val rect = overlayCoords
+        ?.takeIf { it.isAttached && childCoords.isAttached }
+        ?.localBoundingBoxOf(childCoords, clipBounds = false)
+        ?: childCoords.boundsInRoot()
+    return RectF(rect.left, rect.top, rect.right, rect.bottom)
+}
+
+@Composable
 internal fun ReadAloudInReaderCapsuleOverlay(
     state: ReadAloudPlayerPanel.PlayerUiState,
     style: ReadAloudCapsuleStyle,
@@ -1254,9 +1585,14 @@ internal fun ReadAloudInReaderCapsuleOverlay(
     readerBgArgb: Int,
     side: Int,
     yPercent: Int,
+    folded: Boolean,
+    autoFold: Boolean,
+    interactionVersion: Int,
     quickPopoverVisible: Boolean,
     glassSampleSource: ViewGroup?,
     isEpubMode: Boolean,
+    onFoldedChange: (Boolean) -> Unit,
+    onInteraction: () -> Unit,
     onToggleQuickPopover: () -> Unit,
     onDismissQuickPopover: () -> Unit,
     onPersistPosition: (Int, Int) -> Unit,
@@ -1269,7 +1605,8 @@ internal fun ReadAloudInReaderCapsuleOverlay(
     onNextParagraph: () -> Unit,
     onOpenSettings: () -> Unit,
     onStepSpeechRate: (Int) -> Unit,
-    onCycleTimer: () -> Unit
+    onCycleTimer: () -> Unit,
+    bottomMarginDp: Dp = 26.dp
 ) {
     val effectMode = AppConfig.bottomBarEffectMode
     val glassActive = canUseLiquidGlass(AppConfig.isEInkMode, isEpubMode, glassSampleSource, effectMode)
@@ -1278,15 +1615,24 @@ internal fun ReadAloudInReaderCapsuleOverlay(
         primaryTone = primaryTone,
         glassActive = glassActive
     )
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+    var overlayCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .onGloballyPositioned { overlayCoords = it }
+    ) {
         val density = LocalDensity.current
         val layoutDirection = LocalLayoutDirection.current
         val widthPx = with(density) { maxWidth.toPx() }
         val heightPx = with(density) { maxHeight.toPx() }
         val capsuleWidthPx = with(density) { style.widthDp.dp.toPx() }
         val capsuleHeightPx = with(density) { ReadAloudCapsuleLogic.CAPSULE_HEIGHT_DP.dp.toPx() }
+        val bubbleSizePx = with(density) { ReadAloudCapsuleLogic.BUBBLE_SIZE_DP.dp.toPx() }
+        val bubbleTuckPx = with(density) { ReadAloudCapsuleLogic.BUBBLE_EDGE_TUCK_DP.dp.toPx() }
+        val edgePushThresholdPx = with(density) { ReadAloudCapsuleLogic.EDGE_FOLD_PUSH_THRESHOLD_DP.dp.toPx() }
+        val edgeOverdragPx = with(density) { ReadAloudCapsuleLogic.EDGE_OVERDRAG_DP.dp.toPx() }
         val sideMarginPx = with(density) { 14.dp.toPx() }
-        val bottomMarginPx = with(density) { 26.dp.toPx() }
+        val bottomMarginPx = with(density) { bottomMarginDp.toPx() }
         val avoidGapPx = with(density) { 12.dp.toPx() }
         val safeInsets = WindowInsets.safeDrawing
         val safeLeft = safeInsets.getLeft(density, layoutDirection).toFloat()
@@ -1294,7 +1640,7 @@ internal fun ReadAloudInReaderCapsuleOverlay(
         val safeTop = safeInsets.getTop(density).toFloat()
         val safeBottom = safeInsets.getBottom(density).toFloat()
 
-        val bounds = ReadAloudFloatingWindowLayout.bounds(
+        val expandedBounds = ReadAloudFloatingWindowLayout.bounds(
             screenWidth = widthPx.roundToInt(),
             screenHeight = heightPx.roundToInt(),
             insetLeft = safeLeft.roundToInt(),
@@ -1306,33 +1652,93 @@ internal fun ReadAloudInReaderCapsuleOverlay(
             sideMargin = sideMarginPx.roundToInt(),
             bottomMargin = bottomMarginPx.roundToInt()
         )
-        val minX = bounds.minX.toFloat()
-        val maxX = bounds.maxX.toFloat()
-        val minY = bounds.minY.toFloat()
-        val maxY = bounds.maxY.toFloat()
+        val minY = expandedBounds.minY.toFloat()
+        val maxY = expandedBounds.maxY.toFloat()
+
+        val bubbleMinX = ReadAloudCapsuleLogic.resolveFoldedBubbleX(
+            side = 0,
+            screenWidthPx = widthPx,
+            insetLeftPx = safeLeft,
+            insetRightPx = safeRight,
+            bubbleWidthPx = bubbleSizePx,
+            tuckPx = bubbleTuckPx
+        )
+        val bubbleMaxX = ReadAloudCapsuleLogic.resolveFoldedBubbleX(
+            side = 1,
+            screenWidthPx = widthPx,
+            insetLeftPx = safeLeft,
+            insetRightPx = safeRight,
+            bubbleWidthPx = bubbleSizePx,
+            tuckPx = bubbleTuckPx
+        ).coerceAtLeast(bubbleMinX)
+        val bubbleBounds = ReadAloudFloatingWindowBounds(
+            minX = bubbleMinX.roundToInt(),
+            maxX = bubbleMaxX.roundToInt(),
+            minY = expandedBounds.minY,
+            maxY = expandedBounds.maxY
+        )
 
         var dragging by remember { mutableStateOf(false) }
-        var dragX by remember { mutableFloatStateOf(ReadAloudFloatingWindowLayout.xForSide(side, bounds).toFloat()) }
-        var dragY by remember { mutableFloatStateOf(ReadAloudFloatingWindowLayout.yForPercent(yPercent, bounds).toFloat()) }
-
-        val anchoredX = ReadAloudFloatingWindowLayout.xForSide(side, bounds).toFloat()
-        val anchoredY = ReadAloudFloatingWindowLayout.yForPercent(yPercent, bounds).toFloat()
-
-        val targetX = if (dragging) dragX.coerceIn(minX, maxX) else anchoredX
-        val baseY = if (dragging) dragY.coerceIn(minY, maxY) else anchoredY
-        val targetY = if (dragging) {
-            baseY
-        } else {
-            ReadAloudCapsuleLogic.resolveAvoidedY(
-                baseX = targetX,
-                baseY = baseY,
-                capsuleWidthPx = capsuleWidthPx,
-                capsuleHeightPx = capsuleHeightPx,
-                minY = minY,
-                maxY = maxY,
-                avoidGapPx = avoidGapPx,
-                avoidBounds = FloatBounds.fromRectF(state.readMenuAvoidBounds)
+        var dragX by remember {
+            mutableFloatStateOf(
+                if (folded) {
+                    ReadAloudCapsuleLogic.resolveFoldedBubbleX(
+                        side = side,
+                        screenWidthPx = widthPx,
+                        insetLeftPx = safeLeft,
+                        insetRightPx = safeRight,
+                        bubbleWidthPx = bubbleSizePx,
+                        tuckPx = bubbleTuckPx
+                    )
+                } else {
+                    ReadAloudFloatingWindowLayout.xForSide(side, expandedBounds).toFloat()
+                }
             )
+        }
+        var dragY by remember {
+            mutableFloatStateOf(ReadAloudFloatingWindowLayout.yForPercent(yPercent, expandedBounds).toFloat())
+        }
+
+        val anchoredExpandedX = ReadAloudFloatingWindowLayout.xForSide(side, expandedBounds).toFloat()
+        val anchoredExpandedY = ReadAloudFloatingWindowLayout.yForPercent(yPercent, expandedBounds).toFloat()
+        val anchoredFoldedX = ReadAloudCapsuleLogic.resolveFoldedBubbleX(
+            side = side,
+            screenWidthPx = widthPx,
+            insetLeftPx = safeLeft,
+            insetRightPx = safeRight,
+            bubbleWidthPx = bubbleSizePx,
+            tuckPx = bubbleTuckPx
+        )
+        val avoidedExpandedY = ReadAloudCapsuleLogic.resolveAvoidedY(
+            baseX = if (folded) anchoredFoldedX else anchoredExpandedX,
+            baseY = anchoredExpandedY,
+            capsuleWidthPx = if (folded) bubbleSizePx else capsuleWidthPx,
+            capsuleHeightPx = capsuleHeightPx,
+            minY = minY,
+            maxY = maxY,
+            avoidGapPx = avoidGapPx,
+            avoidBounds = FloatBounds.fromRectF(state.readMenuAvoidBounds)
+        )
+        val anchoredFoldedY = ReadAloudCapsuleLogic.resolveFoldedBubbleY(
+            capsuleY = avoidedExpandedY,
+            capsuleHeightPx = capsuleHeightPx,
+            bubbleHeightPx = bubbleSizePx
+        )
+
+        val expandedDragMinX = safeLeft - edgeOverdragPx
+        val expandedDragMaxX = (widthPx - safeRight - capsuleWidthPx + edgeOverdragPx)
+            .coerceAtLeast(expandedDragMinX)
+
+        val targetX = when {
+            dragging && folded -> dragX.coerceIn(bubbleMinX, bubbleMaxX)
+            dragging -> dragX.coerceIn(expandedDragMinX, expandedDragMaxX)
+            folded -> anchoredFoldedX
+            else -> anchoredExpandedX
+        }
+        val targetY = when {
+            dragging -> dragY.coerceIn(minY, maxY)
+            folded -> anchoredFoldedY
+            else -> avoidedExpandedY
         }
 
         val animatedX by animateFloatAsState(
@@ -1357,16 +1763,62 @@ internal fun ReadAloudInReaderCapsuleOverlay(
         val renderedY = if (dragging) targetY else animatedY
         val positionKey = renderedX.roundToInt() * 31 + renderedY.roundToInt()
 
-        val latestAnchoredX by rememberUpdatedState(targetX)
-        val latestDisplayY by rememberUpdatedState(targetY)
-        val latestBounds by rememberUpdatedState(bounds)
+        val morphSpec = spring<Dp>(dampingRatio = 0.76f, stiffness = 420f)
+        val shellWidth by animateDpAsState(
+            targetValue = if (folded) ReadAloudCapsuleLogic.BUBBLE_SIZE_DP.dp else style.widthDp.dp,
+            animationSpec = if (palette.eInk) tween(0) else morphSpec,
+            label = "inReaderShellWidth"
+        )
+        val shellHeight by animateDpAsState(
+            targetValue = if (folded) ReadAloudCapsuleLogic.BUBBLE_SIZE_DP.dp else ReadAloudCapsuleLogic.CAPSULE_HEIGHT_DP.dp,
+            animationSpec = if (palette.eInk) tween(0) else morphSpec,
+            label = "inReaderShellHeight"
+        )
+        val targetShellCorner = if (folded) {
+            if (state.playing) {
+                ReadAloudCapsuleLogic.BUBBLE_PLAYING_RADIUS_DP.dp
+            } else {
+                ReadAloudCapsuleLogic.BUBBLE_PAUSED_RADIUS_DP.dp
+            }
+        } else {
+            ReadAloudCapsuleLogic.CAPSULE_RADIUS_DP.dp
+        }
+        val shellCorner by animateDpAsState(
+            targetValue = targetShellCorner,
+            animationSpec = if (palette.eInk) tween(0) else morphSpec,
+            label = "inReaderShellCorner"
+        )
+        val expandedContentAlpha by animateFloatAsState(
+            targetValue = if (folded) 0f else 1f,
+            animationSpec = tween(if (palette.eInk) 0 else if (folded) 100 else 180),
+            label = "inReaderExpandedAlpha"
+        )
+        val bubbleContentAlpha by animateFloatAsState(
+            targetValue = if (folded) 1f else 0f,
+            animationSpec = tween(if (palette.eInk) 0 else if (folded) 180 else 90),
+            label = "inReaderBubbleAlpha"
+        )
 
-        LaunchedEffect(style, quickPopoverVisible) {
-            if (style != ReadAloudCapsuleStyle.B1_COMPACT_4 && quickPopoverVisible) {
+        val latestRenderedX by rememberUpdatedState(renderedX)
+        val latestRenderedY by rememberUpdatedState(renderedY)
+        val latestExpandedBounds by rememberUpdatedState(expandedBounds)
+        val latestBubbleBounds by rememberUpdatedState(bubbleBounds)
+        val latestFolded by rememberUpdatedState(folded)
+        val latestOverlayCoords by rememberUpdatedState(overlayCoords)
+
+        LaunchedEffect(style, quickPopoverVisible, folded) {
+            if ((style != ReadAloudCapsuleStyle.B1_COMPACT_4 || folded) && quickPopoverVisible) {
                 onDismissQuickPopover()
             }
         }
-        val showPopover = quickPopoverVisible && style == ReadAloudCapsuleStyle.B1_COMPACT_4
+        val showPopover = !folded && quickPopoverVisible && style == ReadAloudCapsuleStyle.B1_COMPACT_4
+        // Auto-fold to edge bubble after idle when expanded and quick popover is closed.
+        LaunchedEffect(autoFold, folded, dragging, showPopover, state.foregroundActive, interactionVersion) {
+            if (autoFold && !folded && !dragging && !showPopover && state.foregroundActive) {
+                delay(ReadAloudCapsuleLogic.IDLE_FOLD_MILLIS)
+                onFoldedChange(true)
+            }
+        }
         // Avoid stale popover bounds during enter/exit animation or when hidden.
         LaunchedEffect(showPopover) {
             if (!showPopover) {
@@ -1374,7 +1826,7 @@ internal fun ReadAloudInReaderCapsuleOverlay(
             }
         }
 
-        // Quick-control popover positioned above capsule (or flipped below if tight at top)
+        // Quick-control popover positioned right above capsule (or flipped below if tight at top)
         val popoverWidthPx = with(density) { ReadAloudCapsuleLogic.POPOVER_WIDTH_DP.dp.toPx() }
         var popoverHeightPx by remember {
             mutableFloatStateOf(with(density) { ReadAloudCapsuleLogic.POPOVER_ESTIMATED_HEIGHT_DP.dp.toPx() })
@@ -1393,6 +1845,7 @@ internal fun ReadAloudInReaderCapsuleOverlay(
             minSafeTopY = safeTop + sideMarginPx,
             maxSafeBottomY = heightPx - safeBottom - bottomMarginPx
         )
+        val popoverPositionKey = placement.x.roundToInt() * 31 + placement.y.roundToInt()
 
         AnimatedVisibility(
             visible = showPopover,
@@ -1433,97 +1886,326 @@ internal fun ReadAloudInReaderCapsuleOverlay(
                 timerMinute = state.timerMinute,
                 glassSampleSource = glassSampleSource,
                 isEpubMode = isEpubMode,
-                positionKey = positionKey,
-                onPrevParagraph = onPrevParagraph,
-                onNextParagraph = onNextParagraph,
+                positionKey = popoverPositionKey,
+                onPrevParagraph = {
+                    onInteraction()
+                    onPrevParagraph()
+                },
+                onNextParagraph = {
+                    onInteraction()
+                    onNextParagraph()
+                },
                 onOpenSettings = {
                     onDismissQuickPopover()
                     onOpenSettings()
                 },
-                onStepSpeechRate = onStepSpeechRate,
-                onCycleTimer = onCycleTimer,
+                onStepSpeechRate = { delta ->
+                    onInteraction()
+                    onStepSpeechRate(delta)
+                },
+                onCycleTimer = {
+                    onInteraction()
+                    onCycleTimer()
+                },
                 modifier = Modifier.onGloballyPositioned { coords ->
                     val h = coords.size.height.toFloat()
                     if (h > 0f) {
                         popoverHeightPx = h
                     }
-                    val rect = coords.boundsInParent()
-                    onPopoverBounds(RectF(rect.left, rect.top, rect.right, rect.bottom))
+                    onPopoverBounds(resolveBoundsInOverlay(latestOverlayCoords, coords))
                 }
             )
         }
 
-        ReadAloudFloatingCapsuleCard(
-            style = style,
+        val buttonSize = ReadAloudCapsuleLogic.CAPSULE_BUTTON_SIZE_DP.dp
+        val buttonMorphSpec = spring<Dp>(dampingRatio = 0.65f, stiffness = 420f)
+        val playCorner by animateDpAsState(
+            targetValue = if (state.playing) 12.dp else 18.dp,
+            animationSpec = if (palette.eInk) tween(0) else buttonMorphSpec,
+            label = "inReaderPlayCorner"
+        )
+        val quickCorner by animateDpAsState(
+            targetValue = if (showPopover) 12.dp else 18.dp,
+            animationSpec = if (palette.eInk) tween(0) else buttonMorphSpec,
+            label = "inReaderQuickCorner"
+        )
+        val playBg by animateColorAsState(
+            targetValue = if (state.playing) palette.primaryPlayingFill else palette.primaryPausedFill,
+            animationSpec = tween(if (palette.eInk) 0 else 200),
+            label = "inReaderPlayBg"
+        )
+        val playFg by animateColorAsState(
+            targetValue = if (state.playing) palette.primaryPlayingContent else palette.primaryPausedContent,
+            animationSpec = tween(if (palette.eInk) 0 else 200),
+            label = "inReaderPlayFg"
+        )
+        val quickBg by animateColorAsState(
+            targetValue = if (showPopover) palette.activeQuickFill else palette.secondaryFill,
+            animationSpec = tween(if (palette.eInk) 0 else 200),
+            label = "inReaderQuickBg"
+        )
+        val quickFg by animateColorAsState(
+            targetValue = if (showPopover) palette.activeQuickContent else palette.secondaryContent,
+            animationSpec = tween(if (palette.eInk) 0 else 200),
+            label = "inReaderQuickFg"
+        )
+
+        CapsuleGlassShell(
             palette = palette,
-            playing = state.playing,
-            playbackBusy = state.playbackBusy,
-            quickControlExpanded = showPopover,
-            coverUrl = state.coverUrl,
-            bookName = state.bookName,
-            author = state.author,
-            sourceOrigin = state.sourceOrigin,
-            coverForcePath = state.coverForcePath,
-            coverAllowNameOverlay = state.coverAllowNameOverlay,
+            cornerRadius = shellCorner,
             glassSampleSource = glassSampleSource,
             isEpubMode = isEpubMode,
             positionKey = positionKey,
-            onExpand = {
-                onDismissQuickPopover()
-                onExpand()
-            },
-            onPlayPause = onPlayPause,
-            onStop = {
-                onDismissQuickPopover()
-                onStop()
-            },
-            onToggleQuickControl = onToggleQuickPopover,
             modifier = Modifier
                 .offset { IntOffset(renderedX.roundToInt(), renderedY.roundToInt()) }
+                .width(shellWidth)
+                .height(shellHeight)
                 .onGloballyPositioned { coords ->
-                    val rect = coords.boundsInParent()
-                    onCapsuleBounds(RectF(rect.left, rect.top, rect.right, rect.bottom))
+                    onCapsuleBounds(resolveBoundsInOverlay(latestOverlayCoords, coords))
                 }
-                .pointerInput(style, bounds.minX, bounds.maxX, bounds.minY, bounds.maxY) {
+                .pointerInput(
+                    style,
+                    expandedBounds.minX,
+                    expandedBounds.maxX,
+                    expandedBounds.minY,
+                    expandedBounds.maxY,
+                    bubbleBounds.minX,
+                    bubbleBounds.maxX
+                ) {
                     detectDragGestures(
                         onDragStart = {
                             onDismissQuickPopover()
-                            dragX = latestAnchoredX
-                            dragY = latestDisplayY
+                            dragX = latestRenderedX
+                            dragY = latestRenderedY
                             dragging = true
                         },
                         onDragEnd = {
-                            val currentBounds = latestBounds
-                            val snappedSide = ReadAloudFloatingWindowLayout.sideForX(
-                                dragX.roundToInt(),
-                                currentBounds
-                            )
-                            val savedPercent = ReadAloudFloatingWindowLayout.percentForY(
-                                dragY.roundToInt(),
-                                currentBounds
-                            )
-                            dragging = false
-                            onPersistPosition(snappedSide, savedPercent)
+                            val currentExpandedBounds = latestExpandedBounds
+                            val currentBubbleBounds = latestBubbleBounds
+                            val wasFolded = latestFolded
+                            if (wasFolded) {
+                                val snappedSide = ReadAloudFloatingWindowLayout.sideForX(
+                                    dragX.roundToInt(),
+                                    currentBubbleBounds
+                                )
+                                val capsuleEquivalentY = dragY - (capsuleHeightPx - bubbleSizePx) / 2f
+                                val savedPercent = ReadAloudFloatingWindowLayout.percentForY(
+                                    capsuleEquivalentY.roundToInt(),
+                                    currentExpandedBounds
+                                )
+                                dragging = false
+                                onPersistPosition(snappedSide, savedPercent)
+                            } else {
+                                val snappedSide = ReadAloudFloatingWindowLayout.sideForX(
+                                    dragX.roundToInt(),
+                                    currentExpandedBounds
+                                )
+                                val savedPercent = ReadAloudFloatingWindowLayout.percentForY(
+                                    dragY.roundToInt(),
+                                    currentExpandedBounds
+                                )
+                                val pushedToEdge = ReadAloudCapsuleLogic.shouldFoldOnDragRelease(
+                                    dragX = dragX,
+                                    minX = currentExpandedBounds.minX.toFloat(),
+                                    maxX = currentExpandedBounds.maxX.toFloat(),
+                                    pushThresholdPx = edgePushThresholdPx
+                                )
+                                dragging = false
+                                onPersistPosition(snappedSide, savedPercent)
+                                if (pushedToEdge) {
+                                    onFoldedChange(true)
+                                } else {
+                                    onInteraction()
+                                }
+                            }
                         },
                         onDragCancel = {
-                            val currentBounds = latestBounds
+                            val currentExpandedBounds = latestExpandedBounds
+                            val currentBubbleBounds = latestBubbleBounds
+                            val wasFolded = latestFolded
                             val snappedSide = ReadAloudFloatingWindowLayout.sideForX(
                                 dragX.roundToInt(),
-                                currentBounds
+                                if (wasFolded) currentBubbleBounds else currentExpandedBounds
                             )
+                            val yBase = if (wasFolded) {
+                                dragY - (capsuleHeightPx - bubbleSizePx) / 2f
+                            } else {
+                                dragY
+                            }
                             val savedPercent = ReadAloudFloatingWindowLayout.percentForY(
-                                dragY.roundToInt(),
-                                currentBounds
+                                yBase.roundToInt(),
+                                currentExpandedBounds
                             )
                             dragging = false
                             onPersistPosition(snappedSide, savedPercent)
+                            if (!wasFolded) {
+                                onInteraction()
+                            }
                         }
                     ) { change, dragAmount ->
                         change.consume()
-                        dragX = (dragX + dragAmount.x).coerceIn(minX, maxX)
-                        dragY = (dragY + dragAmount.y).coerceIn(minY, maxY)
+                        if (latestFolded) {
+                            dragX = (dragX + dragAmount.x).coerceIn(bubbleMinX, bubbleMaxX)
+                            dragY = (dragY + dragAmount.y).coerceIn(minY, maxY)
+                        } else {
+                            dragX = (dragX + dragAmount.x).coerceIn(expandedDragMinX, expandedDragMaxX)
+                            dragY = (dragY + dragAmount.y).coerceIn(minY, maxY)
+                        }
                     }
                 }
-        )
+        ) {
+            if (!folded || expandedContentAlpha > 0.02f) {
+                Row(
+                    modifier = Modifier
+                        .align(if (side == 1) Alignment.CenterEnd else Alignment.CenterStart)
+                        .requiredWidth(style.widthDp.dp)
+                        .height(ReadAloudCapsuleLogic.CAPSULE_HEIGHT_DP.dp)
+                        .graphicsLayer { alpha = expandedContentAlpha }
+                        .padding(horizontal = ReadAloudCapsuleLogic.CAPSULE_HORIZONTAL_PADDING_DP.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
+                ) {
+                    CapsuleCoverButton(
+                        coverUrl = state.coverUrl,
+                        bookName = state.bookName,
+                        author = state.author,
+                        sourceOrigin = state.sourceOrigin,
+                        coverForcePath = state.coverForcePath,
+                        coverAllowNameOverlay = state.coverAllowNameOverlay,
+                        previewCover = false,
+                        playing = state.playing,
+                        eInk = palette.eInk,
+                        palette = palette,
+                        onClick = {
+                            if (!folded) {
+                                onDismissQuickPopover()
+                                onExpand()
+                            }
+                        },
+                        modifier = Modifier.size(buttonSize)
+                    )
+                    if (style == ReadAloudCapsuleStyle.B1_COMPACT_4) {
+                        Box(
+                            modifier = Modifier
+                                .width(1.dp)
+                                .height(18.dp)
+                                .background(palette.divider)
+                        )
+                    }
+                    val playBorder = if (palette.eInk && !state.playing) {
+                        BorderStroke(1.dp, Color.Black)
+                    } else {
+                        null
+                    }
+                    Surface(
+                        onClick = {
+                            if (!folded) {
+                                onInteraction()
+                                onPlayPause()
+                            }
+                        },
+                        enabled = !folded,
+                        modifier = Modifier.size(buttonSize),
+                        shape = RoundedCornerShape(playCorner),
+                        color = playBg,
+                        border = playBorder
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            if (state.playbackBusy) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 1.8.dp,
+                                    color = playFg,
+                                    trackColor = playFg.copy(alpha = 0.22f)
+                                )
+                            } else {
+                                Icon(
+                                    painter = painterResource(
+                                        if (state.playing) R.drawable.ic_pause_24dp else R.drawable.ic_play_24dp
+                                    ),
+                                    contentDescription = if (state.playing) "暂停朗读" else "继续朗读",
+                                    tint = playFg,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                        }
+                    }
+                    val secondaryBorder = if (palette.eInk) {
+                        BorderStroke(1.dp, Color.Black.copy(alpha = 0.65f))
+                    } else {
+                        null
+                    }
+                    Surface(
+                        onClick = {
+                            if (!folded) {
+                                onDismissQuickPopover()
+                                onStop()
+                            }
+                        },
+                        enabled = !folded,
+                        modifier = Modifier.size(buttonSize),
+                        shape = CircleShape,
+                        color = palette.secondaryFill,
+                        border = secondaryBorder
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Box(
+                                modifier = Modifier
+                                    .size(11.dp)
+                                    .clip(RoundedCornerShape(3.dp))
+                                    .background(palette.secondaryContent)
+                            )
+                        }
+                    }
+                    if (style == ReadAloudCapsuleStyle.B1_COMPACT_4) {
+                        val quickBorder = if (palette.eInk && !showPopover) {
+                            BorderStroke(1.dp, Color.Black.copy(alpha = 0.65f))
+                        } else {
+                            null
+                        }
+                        Surface(
+                            onClick = {
+                                if (!folded) {
+                                    onInteraction()
+                                    onToggleQuickPopover()
+                                }
+                            },
+                            enabled = !folded,
+                            modifier = Modifier.size(buttonSize),
+                            shape = RoundedCornerShape(quickCorner),
+                            color = quickBg,
+                            border = quickBorder
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                QuickSlidersGlyph(
+                                    color = quickFg,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            if (folded || bubbleContentAlpha > 0.02f) {
+                ReadAloudEdgeBubbleBadge(
+                    palette = palette,
+                    playing = state.playing,
+                    playbackBusy = state.playbackBusy,
+                    side = side,
+                    coverUrl = state.coverUrl,
+                    bookName = state.bookName,
+                    author = state.author,
+                    sourceOrigin = state.sourceOrigin,
+                    coverForcePath = state.coverForcePath,
+                    coverAllowNameOverlay = state.coverAllowNameOverlay,
+                    onClick = {
+                        if (folded) {
+                            onFoldedChange(false)
+                        }
+                    },
+                    modifier = Modifier.graphicsLayer { alpha = bubbleContentAlpha }
+                )
+            }
+        }
     }
 }

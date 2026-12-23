@@ -5,6 +5,8 @@ import io.legado.app.help.ai.AiResolvedTool
 import io.legado.app.ui.main.ai.AiChatMessage
 import io.legado.app.ui.main.ai.AiModelConfig
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -88,15 +90,21 @@ object KnowledgeAiDraftService {
             来源：$source
             数据：$data
         """.trimIndent()
-        return try {
-            val response = AiChatService.requestSingleToolCall(
+        val response = try {
+            AiChatService.requestSingleToolCall(
                 messages = listOf(AiChatMessage(role = AiChatMessage.Role.USER, content = prompt)),
-                tool = tool, modelConfigOverride = model, includeChatContext = false
+                tool = tool, modelConfigOverride = model, includeChatContext = false,
+                firstResponseTimeoutMillis = 45_000L
             )
-            if (response.toolName != TOOL) failure(book, source, conditions, "模型没有返回有效草案工具调用")
-            else validate(response.arguments)
         } catch (cancel: CancellationException) { throw cancel }
-        catch (_: Exception) { failure(book, source, conditions, "该批识别失败，可缩小范围重试；未写入资料") }
+        catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            // Stop this batch instead of repeatedly sending requests to a failed endpoint.
+            error(knowledgeAiError(e))
+        }
+        currentCoroutineContext().ensureActive()
+        require(response.toolName == TOOL) { "模型没有返回有效草案工具调用，请更换支持工具调用的模型。" }
+        return validate(response.arguments)
     }
 
     fun validate(

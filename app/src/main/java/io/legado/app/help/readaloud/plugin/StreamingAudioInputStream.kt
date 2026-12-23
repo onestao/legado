@@ -23,6 +23,12 @@ class StreamingAudioInputStream(
     @Volatile
     private var failure: Throwable? = null
 
+    // The producer enqueues only one terminal marker. Keep the observed
+    // terminal outcome so every later InputStream read also returns promptly.
+    private var terminalFailure: IOException? = null
+    @Volatile
+    private var terminalReached = false
+
     private var currentChunk: ByteArray = EMPTY
     private var currentOffset: Int = 0
     private val singleByte = ByteArray(1)
@@ -67,6 +73,11 @@ class StreamingAudioInputStream(
 
     override fun read(b: ByteArray, off: Int, len: Int): Int {
         if (len == 0) return 0
+        if (closed.get()) return -1
+        if (terminalReached) {
+            terminalFailure?.let { throw it }
+            return -1
+        }
         while (currentOffset >= currentChunk.size) {
             if (closed.get()) return -1
             val next = try {
@@ -77,9 +88,9 @@ class StreamingAudioInputStream(
             } ?: continue
             if (next === EOF) {
                 val err = failure
-                if (err != null) {
-                    throw (err as? IOException) ?: IOException(err.message ?: err.javaClass.simpleName, err)
-                }
+                terminalFailure = err?.let { (it as? IOException) ?: IOException(it.message ?: it.javaClass.simpleName, it) }
+                terminalReached = true
+                terminalFailure?.let { throw it }
                 return -1
             }
             currentChunk = next

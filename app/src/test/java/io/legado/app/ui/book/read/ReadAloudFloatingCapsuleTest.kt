@@ -225,4 +225,226 @@ class ReadAloudFloatingCapsuleTest {
             )
         )
     }
+
+    @Test
+    fun `folded edge bubble tucks cleanly on either edge and centers vertically on capsule`() {
+        val leftX = ReadAloudCapsuleLogic.resolveFoldedBubbleX(
+            side = 0,
+            screenWidthPx = 1080f,
+            insetLeftPx = 0f,
+            insetRightPx = 0f,
+            bubbleWidthPx = 132f,
+            tuckPx = 18f
+        )
+        val rightX = ReadAloudCapsuleLogic.resolveFoldedBubbleX(
+            side = 1,
+            screenWidthPx = 1080f,
+            insetLeftPx = 0f,
+            insetRightPx = 0f,
+            bubbleWidthPx = 132f,
+            tuckPx = 18f
+        )
+        val bubbleY = ReadAloudCapsuleLogic.resolveFoldedBubbleY(
+            capsuleY = 1800f,
+            capsuleHeightPx = 150f,
+            bubbleHeightPx = 132f
+        )
+        assertEquals(-18f, leftX, 0.01f)
+        assertEquals(966f, rightX, 0.01f)
+        assertEquals(1809f, bubbleY, 0.01f)
+    }
+
+    @Test
+    fun `pushing capsule past side margin triggers immediate fold on drag release`() {
+        assertTrue(
+            ReadAloudCapsuleLogic.shouldFoldOnDragRelease(
+                dragX = 10f,
+                minX = 42f,
+                maxX = 492f,
+                pushThresholdPx = 24f
+            )
+        )
+        assertTrue(
+            ReadAloudCapsuleLogic.shouldFoldOnDragRelease(
+                dragX = 520f,
+                minX = 42f,
+                maxX = 492f,
+                pushThresholdPx = 24f
+            )
+        )
+        assertFalse(
+            ReadAloudCapsuleLogic.shouldFoldOnDragRelease(
+                dragX = 492f,
+                minX = 42f,
+                maxX = 492f,
+                pushThresholdPx = 24f
+            )
+        )
+    }
+
+    @Test
+    fun `reentry overlay policy restores bubble when service is running for the same book`() {
+        assertEquals(
+            ReentryOverlayAction.SHOW_FOLDED_CAPSULE,
+            ReadAloudCapsuleLogic.resolveReentryOverlayAction(
+                serviceRunning = true,
+                matchesBook = true,
+                anyOverlayActive = false,
+                hasPendingExplicitOpen = false,
+                autoExpandPlayer = false,
+                autoFold = true
+            )
+        )
+        assertEquals(
+            ReentryOverlayAction.SHOW_EXPANDED_CAPSULE,
+            ReadAloudCapsuleLogic.resolveReentryOverlayAction(
+                serviceRunning = true,
+                matchesBook = true,
+                anyOverlayActive = false,
+                hasPendingExplicitOpen = false,
+                autoExpandPlayer = false,
+                autoFold = false
+            )
+        )
+        assertEquals(
+            ReentryOverlayAction.SHOW_FULL_PANEL,
+            ReadAloudCapsuleLogic.resolveReentryOverlayAction(
+                serviceRunning = true,
+                matchesBook = true,
+                anyOverlayActive = false,
+                hasPendingExplicitOpen = false,
+                autoExpandPlayer = true,
+                autoFold = true
+            )
+        )
+        assertEquals(
+            ReentryOverlayAction.REFRESH_EXISTING,
+            ReadAloudCapsuleLogic.resolveReentryOverlayAction(
+                serviceRunning = true,
+                matchesBook = true,
+                anyOverlayActive = true,
+                hasPendingExplicitOpen = false,
+                autoExpandPlayer = false,
+                autoFold = true
+            )
+        )
+        assertEquals(
+            ReentryOverlayAction.NONE,
+            ReadAloudCapsuleLogic.resolveReentryOverlayAction(
+                serviceRunning = true,
+                matchesBook = false,
+                anyOverlayActive = false,
+                hasPendingExplicitOpen = false,
+                autoExpandPlayer = false,
+                autoFold = true
+            )
+        )
+        assertEquals(
+            ReentryOverlayAction.NONE,
+            ReadAloudCapsuleLogic.resolveReentryOverlayAction(
+                serviceRunning = false,
+                matchesBook = true,
+                anyOverlayActive = false,
+                hasPendingExplicitOpen = false,
+                autoExpandPlayer = false,
+                autoFold = true
+            )
+        )
+        assertEquals(
+            ReentryOverlayAction.NONE,
+            ReadAloudCapsuleLogic.resolveReentryOverlayAction(
+                serviceRunning = true,
+                matchesBook = true,
+                anyOverlayActive = false,
+                hasPendingExplicitOpen = true,
+                autoExpandPlayer = false,
+                autoFold = true
+            )
+        )
+    }
+
+    @Test
+    fun `app-wide capsule attaches to non-reader screens only when enabled and service running`() {
+        assertTrue(
+            ReadAloudCapsuleLogic.shouldAttachAppWideCapsule(
+                activitySimpleName = "MainActivity",
+                globalInAppEnabled = true,
+                serviceRunning = true
+            )
+        )
+        assertTrue(
+            ReadAloudCapsuleLogic.shouldAttachAppWideCapsule(
+                activitySimpleName = "BookInfoActivity",
+                globalInAppEnabled = true,
+                serviceRunning = true
+            )
+        )
+        assertFalse(
+            ReadAloudCapsuleLogic.shouldAttachAppWideCapsule(
+                activitySimpleName = "ReadBookActivity",
+                globalInAppEnabled = true,
+                serviceRunning = true
+            )
+        )
+        assertFalse(
+            ReadAloudCapsuleLogic.shouldAttachAppWideCapsule(
+                activitySimpleName = "ReadAloudCapsuleStyleActivity",
+                globalInAppEnabled = true,
+                serviceRunning = true
+            )
+        )
+        assertFalse(
+            ReadAloudCapsuleLogic.shouldAttachAppWideCapsule(
+                activitySimpleName = "MainActivity",
+                globalInAppEnabled = false,
+                serviceRunning = true
+            )
+        )
+        assertFalse(
+            ReadAloudCapsuleLogic.shouldAttachAppWideCapsule(
+                activitySimpleName = "MainActivity",
+                globalInAppEnabled = true,
+                serviceRunning = false
+            )
+        )
+    }
+
+    @Test
+    fun `liquid glass overlay stays translucent and clearly separates soft vs accent tone alphas`() {
+        val (lightTop, lightCenter, lightBottom) = ReadAloudCapsuleLogic.resolveGlassOverlayAlphas(
+            glassActive = true,
+            isLight = true
+        )
+        val (darkTop, darkCenter, darkBottom) = ReadAloudCapsuleLogic.resolveGlassOverlayAlphas(
+            glassActive = true,
+            isLight = false
+        )
+        assertTrue(lightTop <= 0.40f && lightCenter <= 0.25f && lightBottom <= 0.20f)
+        assertTrue(darkTop <= 0.36f && darkCenter <= 0.25f && darkBottom <= 0.20f)
+
+        val softDarkAlpha = ReadAloudCapsuleLogic.resolvePrimaryToneFillAlpha(
+            primaryTone = ReadAloudCapsulePrimaryTone.SOFT,
+            glassActive = true,
+            isLight = false
+        )
+        val accentDarkAlpha = ReadAloudCapsuleLogic.resolvePrimaryToneFillAlpha(
+            primaryTone = ReadAloudCapsulePrimaryTone.ACCENT,
+            glassActive = true,
+            isLight = false
+        )
+        val softLightAlpha = ReadAloudCapsuleLogic.resolvePrimaryToneFillAlpha(
+            primaryTone = ReadAloudCapsulePrimaryTone.SOFT,
+            glassActive = true,
+            isLight = true
+        )
+        val accentLightAlpha = ReadAloudCapsuleLogic.resolvePrimaryToneFillAlpha(
+            primaryTone = ReadAloudCapsulePrimaryTone.ACCENT,
+            glassActive = true,
+            isLight = true
+        )
+        assertTrue(softDarkAlpha <= 0.40f)
+        assertTrue(accentDarkAlpha >= 0.90f)
+        assertTrue(accentDarkAlpha - softDarkAlpha >= 0.50f)
+        assertTrue(accentLightAlpha - softLightAlpha >= 0.30f)
+    }
 }

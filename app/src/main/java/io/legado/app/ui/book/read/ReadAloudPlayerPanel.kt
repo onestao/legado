@@ -85,6 +85,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -418,6 +419,10 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
     private val capsuleBounds = RectF()
     private val quickPopoverBounds = RectF()
     private var quickPopoverVisible by mutableStateOf(false)
+    private var capsuleFolded by mutableStateOf(false)
+    private var capsuleAutoFold by mutableStateOf(AppConfig.readAloudCapsuleAutoFold)
+    private var capsuleInteractionVersion by mutableIntStateOf(0)
+    private var swallowingDismissGesture = false
     private var capsulePosition by mutableStateOf(CapsulePositionState())
     private var capsuleStyle by mutableStateOf(ReadAloudCapsuleStyle.fromPref(AppConfig.readAloudCapsuleStyle))
     private var capsulePrimaryTone by mutableStateOf(
@@ -470,10 +475,15 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
                 capsulePrimaryTone = capsulePrimaryTone,
                 inReaderSide = inReaderSide,
                 inReaderYPercent = inReaderYPercent,
+                capsuleFolded = capsuleFolded,
+                capsuleAutoFold = capsuleAutoFold,
+                capsuleInteractionVersion = capsuleInteractionVersion,
                 readerBgColor = readerBgColor,
                 quickPopoverVisible = quickPopoverVisible,
                 glassSampleSource = glassSampleSourceState,
                 isEpubMode = isEpubMode,
+                onCapsuleFoldedChange = ::updateCapsuleFolded,
+                onCapsuleInteraction = ::noteCapsuleInteraction,
                 onToggleQuickPopover = ::toggleQuickPopover,
                 onDismissQuickPopover = ::dismissQuickPopover,
                 onPersistCapsulePosition = ::persistInReaderPosition,
@@ -511,6 +521,7 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
     fun refreshCapsulePreferences() {
         capsuleStyle = ReadAloudCapsuleStyle.fromPref(AppConfig.readAloudCapsuleStyle)
         capsulePrimaryTone = ReadAloudCapsulePrimaryTone.fromPref(AppConfig.readAloudCapsulePrimaryTone)
+        capsuleAutoFold = AppConfig.readAloudCapsuleAutoFold
         inReaderSide = AppConfig.readAloudInReaderSide
         inReaderYPercent = AppConfig.readAloudInReaderYPercent
         val epub = isEpubModeProvider()
@@ -521,12 +532,21 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
         }
     }
 
-    fun showCapsule(force: Boolean = true) {
+    fun showCapsule(force: Boolean = true, startFolded: Boolean = false) {
         if (force) {
             dismissedForCurrentRun = false
         }
+        capsuleFolded = startFolded
+        capsuleInteractionVersion++
         dismissQuickPopover()
         refreshCapsulePreferences()
+        if (BaseReadAloudService.isRun && playbackPhase == ReadAloudPlaybackState.PHASE_STOPPED) {
+            playbackPhase = if (BaseReadAloudService.isPlay()) {
+                ReadAloudPlaybackState.PHASE_PLAYING
+            } else {
+                ReadAloudPlaybackState.PHASE_PAUSED
+            }
+        }
         showPanel(expand = false, animateFromBottom = false)
     }
 
@@ -538,6 +558,7 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
         if (force) {
             dismissedForCurrentRun = false
         }
+        capsuleFolded = false
         dismissQuickPopover()
         refreshCapsulePreferences()
         showPanel(expand = true, animateFromBottom = true)
@@ -1306,6 +1327,8 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
         opening = false
         panelPhase = PanelPhase.Hidden
         visibility = GONE
+        capsuleFolded = false
+        swallowingDismissGesture = false
         dismissQuickPopover()
         capsuleBounds.setEmpty()
         uiState = buildState(uiState.mode).copy(
@@ -1341,8 +1364,22 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
         quickPopoverBounds.set(bounds)
     }
 
+    private fun updateCapsuleFolded(folded: Boolean) {
+        if (folded) {
+            dismissQuickPopover()
+        } else {
+            capsuleInteractionVersion++
+        }
+        capsuleFolded = folded
+    }
+
+    private fun noteCapsuleInteraction() {
+        capsuleInteractionVersion++
+    }
+
     private fun toggleQuickPopover() {
-        if (capsuleStyle != ReadAloudCapsuleStyle.B1_COMPACT_4) return
+        if (capsuleStyle != ReadAloudCapsuleStyle.B1_COMPACT_4 || capsuleFolded) return
+        noteCapsuleInteraction()
         if (quickPopoverVisible) {
             dismissQuickPopover()
         } else {
@@ -1387,6 +1424,12 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (swallowingDismissGesture) {
+            if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
+                swallowingDismissGesture = false
+            }
+            return true
+        }
         if (visibility == VISIBLE &&
             panelPhase == PanelPhase.Collapsed &&
             !uiState.roleStatusVisible &&
@@ -1404,7 +1447,9 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
             ) {
                 CollapsedTouchAction.PASS_THROUGH -> return false
                 CollapsedTouchAction.DISMISS_POPOVER_AND_CONSUME -> {
+                    swallowingDismissGesture = true
                     dismissQuickPopover()
+                    noteCapsuleInteraction()
                     return true
                 }
                 CollapsedTouchAction.CONSUME -> Unit
@@ -2199,10 +2244,15 @@ private fun ReadAloudPlayerContent(
     capsulePrimaryTone: ReadAloudCapsulePrimaryTone,
     inReaderSide: Int,
     inReaderYPercent: Int,
+    capsuleFolded: Boolean,
+    capsuleAutoFold: Boolean,
+    capsuleInteractionVersion: Int,
     readerBgColor: Int,
     quickPopoverVisible: Boolean,
     glassSampleSource: ViewGroup?,
     isEpubMode: Boolean,
+    onCapsuleFoldedChange: (Boolean) -> Unit,
+    onCapsuleInteraction: () -> Unit,
     onToggleQuickPopover: () -> Unit,
     onDismissQuickPopover: () -> Unit,
     onPersistCapsulePosition: (Int, Int) -> Unit,
@@ -2504,9 +2554,14 @@ private fun ReadAloudPlayerContent(
                 readerBgArgb = readerBgColor,
                 side = inReaderSide,
                 yPercent = inReaderYPercent,
+                folded = capsuleFolded,
+                autoFold = capsuleAutoFold,
+                interactionVersion = capsuleInteractionVersion,
                 quickPopoverVisible = quickPopoverVisible,
                 glassSampleSource = glassSampleSource,
                 isEpubMode = isEpubMode,
+                onFoldedChange = onCapsuleFoldedChange,
+                onInteraction = onCapsuleInteraction,
                 onToggleQuickPopover = onToggleQuickPopover,
                 onDismissQuickPopover = onDismissQuickPopover,
                 onPersistPosition = onPersistCapsulePosition,
