@@ -1,5 +1,6 @@
 package io.legado.app.help.readaloud.speech
 
+import android.app.Application
 import io.legado.app.data.entities.HttpTTS
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -7,7 +8,12 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28], application = Application::class, manifest = Config.NONE)
 class HttpTtsGatewayConfigTest {
 
     @Before
