@@ -232,9 +232,8 @@ class TextChapterLayout(
     }
 
     private fun onCompleted() {
-        channel.close()
         try {
-            listener?.onLayoutCompleted()
+            completeChapterLayout(channel, listener)
         } catch (e: Exception) {
             e.printStackTrace()
             AppLog.put("调用布局进度监听回调出错\n${e.localizedMessage}", e)

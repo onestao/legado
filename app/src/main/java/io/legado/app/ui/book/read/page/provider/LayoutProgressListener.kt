@@ -1,6 +1,7 @@
 package io.legado.app.ui.book.read.page.provider
 
 import io.legado.app.ui.book.read.page.entities.TextPage
+import kotlinx.coroutines.channels.Channel
 
 interface LayoutProgressListener {
 
@@ -19,4 +20,13 @@ interface LayoutProgressListener {
      */
     fun onLayoutException(e: Throwable) {}
 
+}
+
+/** Publish the final chapter state before readers can observe end-of-layout. */
+internal fun completeChapterLayout(channel: Channel<TextPage>, listener: LayoutProgressListener?) {
+    try {
+        listener?.onLayoutCompleted()
+    } finally {
+        channel.close()
+    }
 }

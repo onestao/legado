@@ -158,7 +158,7 @@ jobs:
           if [ -n "$TEST_FILTER" ]; then
             FILTERS=(--tests "$TEST_FILTER")
           else
-            FILTERS=(--tests '*HttpTtsSafeImportTest' --tests '*HttpTtsGatewayConfigTest' --tests '*SpeechVoiceCastingTest' --tests '*CharacterCastingBatchTest' --tests '*NextEdgeVoiceCatalogTest' --tests '*SpeakEngineBatchManagementTest' --tests '*ReadAloudFloatingCapsuleTest' --tests '*ReadAloudFloatingWindowLayoutTest' --tests '*SpeechSpeedCorrectionTest' --tests '*SpeakerPickerAndFoldStateTest' --tests '*VoiceSampleAndArchiveTest' --tests '*AiReadAloudReidentifyTest' --tests 'io.legado.app.help.readaloud.plugin.*' --tests '*Knowledge*Test' --tests '*AiFreeWebSearchTest')
+            FILTERS=(--tests '*HttpTtsSafeImportTest' --tests '*HttpTtsGatewayConfigTest' --tests '*SpeechVoiceCastingTest' --tests '*CharacterCastingBatchTest' --tests '*NextEdgeVoiceCatalogTest' --tests '*SpeakEngineBatchManagementTest' --tests '*ReadAloudFloatingCapsuleTest' --tests '*ReadAloudFloatingWindowLayoutTest' --tests '*ReadBookReadAloudContractTest' --tests '*TextChapterLayoutCompletionTest' --tests '*SpeechSpeedCorrectionTest' --tests '*SpeakerPickerAndFoldStateTest' --tests '*VoiceSampleAndArchiveTest' --tests '*AiReadAloudReidentifyTest' --tests 'io.legado.app.help.readaloud.plugin.*' --tests '*Knowledge*Test' --tests '*AiFreeWebSearchTest')
           fi
           ./gradlew :app:testAppDebugUnitTest "${FILTERS[@]}" \
             -Dorg.gradle.jvmargs="-XX:+UseParallelGC -Xmx4g -Xms256m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \

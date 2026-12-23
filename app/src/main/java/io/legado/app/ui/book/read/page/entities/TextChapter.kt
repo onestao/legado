@@ -57,6 +57,7 @@ data class TextChapter(
 
     var listener: LayoutProgressListener? = null
 
+    @Volatile
     var isCompleted = false
 
     val paragraphs by lazy {
@@ -330,8 +331,11 @@ data class TextChapter(
 
     override fun onLayoutCompleted() {
         isCompleted = true
-        listener?.onLayoutCompleted()
-        listener = null
+        try {
+            listener?.onLayoutCompleted()
+        } finally {
+            listener = null
+        }
     }
 
     override fun onLayoutException(e: Throwable) {
