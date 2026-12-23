@@ -27,7 +27,17 @@ object DatabaseMigrations {
             migration_106_107, migration_107_108, migration_108_109, migration_109_110,
             migration_110_111, migration_111_112, MIGRATION_112_113, MIGRATION_113_114,
             MIGRATION_114_115,
+            MIGRATION_115_116,
         )
+    }
+
+    val MIGRATION_115_116 = object : Migration(115, 116) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS knowledge_records (id TEXT NOT NULL, kind TEXT NOT NULL, scope TEXT NOT NULL, payload TEXT NOT NULL, updatedAt INTEGER NOT NULL, PRIMARY KEY(id))"
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_knowledge_records_kind_scope ON knowledge_records (kind, scope)")
+        }
     }
 
     val MIGRATION_114_115 = object : Migration(114, 115) {

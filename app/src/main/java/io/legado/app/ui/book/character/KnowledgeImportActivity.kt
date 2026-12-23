@@ -1,0 +1,568 @@
+package io.legado.app.ui.book.character
+
+import android.net.Uri
+import android.os.Bundle
+import androidx.activity.addCallback
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.lifecycle.lifecycleScope
+import androidx.viewbinding.ViewBinding
+import io.legado.app.base.BaseActivity
+import io.legado.app.data.appDb
+import io.legado.app.data.entities.Book
+import io.legado.app.help.character.BookCharacterIdentityMigrator
+import io.legado.app.help.character.BookCharacterProfileMeta
+import io.legado.app.help.knowledge.*
+import io.legado.app.help.readaloud.speech.SpeechRoute
+import io.legado.app.help.readaloud.speech.SpeechVoiceGroupRepository
+import io.legado.app.lib.dialogs.alert
+import io.legado.app.ui.book.character.compose.*
+import io.legado.app.ui.book.character.compose.KnowledgeVoiceMatch as UiVoiceMatch
+import io.legado.app.ui.book.read.config.VoiceSamplePlayer
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers.IO
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.DateFormat
+import java.util.Date
+
+class KnowledgeImportActivity : BaseActivity<ViewBinding>(fullScreen = false, imageBg = false) {
+    companion object { const val EXTRA_MODE = "knowledgeMode" }
+
+    private lateinit var composeView: ComposeView
+    override val binding: ViewBinding by lazy {
+        composeView = ComposeView(this)
+        SimpleViewBinding(composeView)
+    }
+    private var state by mutableStateOf(KnowledgeImportUiState())
+    private val store get() = KnowledgeStore.instance
+    private var book: Book? = null
+    private var scope = KnowledgeStore.GLOBAL_SCOPE
+    private var source: KnowledgeInputs.SourceFile? = null
+    private var draft: KnowledgeDraft? = null
+    private var catalog = emptyList<KnowledgeVoiceCatalog.Entry>()
+    private var rows = emptyList<KnowledgeWorkflow.Row>()
+    private var selected = emptySet<String>()
+    private var undoBatch: KnowledgeStore.Batch? = null
+    private var work: Job? = null
+    private var audition: Job? = null
+    private var manualRoles = mutableMapOf<Int, Long>()
+    private var manualRoleVoices = mutableMapOf<Int, String>()
+    private var reviewChoices = mutableMapOf<Int, KnowledgeVoiceWorkflow.ReviewChoice>()
+    private var castChoices = mutableMapOf<Long, String>()
+    private var suggestions = emptyMap<String, KnowledgeAiVoiceRanker.Suggestion>()
+    private var exportText: String? = null
+    private var mismatchAcknowledged = false
+    private var operationTitle = ""
+    private val chooseFile = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { loadSource(it) }
+    }
+    private val saveFile = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        val text = exportText
+        exportText = null
+        if (uri != null && text != null) runWork("正在导出", false) {
+            withContext(IO) {
+                contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+                    ?: error("无法写入文件")
+            }
+            state = state.copy(sourceSummary = "已导出可分享的 JSON 资料")
+        }
+    }
+
+    override fun onActivityCreated(savedInstanceState: Bundle?) {
+        val mode = runCatching { KnowledgeUiMode.valueOf(intent.getStringExtra(EXTRA_MODE).orEmpty()) }
+            .getOrDefault(KnowledgeUiMode.ROLES)
+        state = state.copy(mode = mode, modelLabel = "使用 AI 设置中已配置的模型")
+        composeView.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        composeView.setContent { KnowledgeImportScreen(state, ::action) }
+        onBackPressedDispatcher.addCallback(this) { back() }
+        runWork("正在读取当前资料", true) {
+            val data = withContext(IO) {
+                val url = intent.getStringExtra(BookCharacterManageActivity.EXTRA_BOOK_URL).orEmpty()
+                val current = url.takeIf(String::isNotBlank)?.let(appDb.bookDao::getBook)
+                val key = if (mode == KnowledgeUiMode.VOICE_REVIEWS) KnowledgeStore.GLOBAL_SCOPE else
+                    intent.getStringExtra(BookCharacterManageActivity.EXTRA_CHARACTER_BOOK_KEY).orEmpty().ifBlank {
+                        BookCharacterIdentityMigrator.migrate(current)
+                    }
+                require(key.isNotBlank() && (mode == KnowledgeUiMode.VOICE_REVIEWS || current != null)) { "未找到当前书籍" }
+                Triple(current, key, KnowledgeVoiceCatalog.load(this@KnowledgeImportActivity))
+            }
+            book = data.first
+            scope = data.second
+            catalog = data.third
+            val saved = withContext(IO) { KnowledgeConditions.read(mode.name, scope) }
+            state = state.copy(bookTitle = book?.name.orEmpty(), additionalConditions = saved, savedConditions = saved,
+                chapterStart = "1", chapterEnd = (book?.durChapterIndex ?: 0).toString(),
+                groups = catalog.flatMap { it.voice.enabledGroups }.distinctBy { it.id }.map { KnowledgeUiGroup(it.id,it.name) },
+                canAnalyze = mode == KnowledgeUiMode.RELATIONS,
+                canParse = mode == KnowledgeUiMode.CASTING)
+        }
+    }
+
+    private fun runWork(label: String, cancellable: Boolean, block: suspend () -> Unit) {
+        if (state.busy) return
+        state = state.copy(busy = true, cancellable = cancellable, progressText = label, error = "")
+        work = lifecycleScope.launch {
+            try { block() }
+            catch (_: CancellationException) { state = state.copy(error = "已取消，未确认的数据不会保存。") }
+            catch (e: Exception) { state = state.copy(error = e.message?.take(300) ?: "操作未完成") }
+            finally { state = state.copy(busy = false, cancellable = false, progressText = ""); work = null }
+        }
+    }
+
+    private fun loadSource(uri: Uri) = runWork("正在读取文件", true) {
+        val file = KnowledgeInputs.read(this@KnowledgeImportActivity, uri)
+        replaceSource(file)
+    }
+
+    private fun replaceSource(file: KnowledgeInputs.SourceFile) {
+        source = file; draft = null; rows = emptyList(); selected = emptySet()
+        manualRoles.clear(); manualRoleVoices.clear(); reviewChoices.clear(); castChoices.clear()
+        suggestions = emptyMap(); mismatchAcknowledged = false
+        state = state.copy(stage = KnowledgeUiStage.SOURCE, sourceName = file.name,
+            sourceSummary = "${file.bytes.size / 1024} KB · 等待识别", canParse = true, canAnalyze = true,
+            error = "", warnings = emptyList(), rows = emptyList(), canConfirm = false)
+    }
+    private fun targetBook() = KnowledgeBook(title = book?.name.orEmpty(), author = book?.author.orEmpty())
+
+    private fun parse() = runWork("正在识别并准备预览", true) {
+        if (state.mode != KnowledgeUiMode.CASTING) {
+            val file = source ?: error("请选择或粘贴资料")
+            val parsed = withContext(IO) { KnowledgeImportParser.parse(file.bytes, file.name, state.additionalConditions) }
+            draft = parsed
+            if (parsed.itemCount == 0) {
+                state = state.copy(error = "未识别到可直接导入的内容，可使用 AI 辅助识别。",
+                    warnings = parsed.issues.map { it.message }.take(20))
+                return@runWork
+            }
+        }
+        showPreview(resetSelection = true)
+    }
+
+    private fun analyze() = runWork("AI 正在识别候选资料（不会自动保存）", true) {
+        when (state.mode) {
+            KnowledgeUiMode.RELATIONS -> {
+                val current = book ?: error("没有当前书籍")
+                val count = withContext(IO) { appDb.bookChapterDao.getChapterCount(current.bookUrl) }
+                val range = when (state.relationScope) {
+                    KnowledgeRelationScope.READ -> 0..(current.durChapterIndex - 1)
+                    KnowledgeRelationScope.CUSTOM -> {
+                        val start = state.chapterStart.toIntOrNull() ?: error("请输入起始章节")
+                        val end = state.chapterEnd.toIntOrNull() ?: error("请输入结束章节")
+                        (start-1)..(end-1)
+                    }
+                    KnowledgeRelationScope.FULL -> 0..(count-1)
+                }
+                require(range.first >= 0 && range.last >= range.first && range.last < count) { "没有已读章节或所选范围无效" }
+                val batch = KnowledgeInputs.chapters(current,range.first,range.last)
+                require(batch.chapters.isNotEmpty()) { "选定章节尚无可用的本地正文" }
+                val evidence = if (state.allowWeb) KnowledgeWebEvidence.fetch(targetBook()) else emptyList()
+                val extracted = KnowledgeAiDraftService.extract(targetBook(), batch.chapters.map {
+                    KnowledgeAiDraftService.ChapterFragment(it.index,it.title,it.content)
+                }, state.additionalConditions, webEvidence = evidence, allowWebEvidence = state.allowWeb)
+                draft = extracted.copy(sourceName = "AI 章节分析", issues = extracted.issues +
+                    batch.skipped.map { KnowledgeIssue(it,"未分析") } +
+                    listOfNotNull(batch.continuationIndex?.let { KnowledgeIssue("章节范围", "本批有上限，请从第 ${it+1} 章继续分析") }))
+            }
+            KnowledgeUiMode.VOICE_REVIEWS, KnowledgeUiMode.ROLES -> {
+                val file = source ?: error("请先选择或粘贴资料")
+                val parsed = draft ?: withContext(IO) { KnowledgeImportParser.parse(file.bytes, file.name, state.additionalConditions) }
+                // Unknown structures use an explicit AI action. Never send binary, macros, formulas or raw workbook.
+                draft = if (parsed.itemCount > 0) parsed else {
+                    val promptText = withContext(IO) { KnowledgeImportParser.textForAi(file.bytes,file.name,48_000) }
+                    require(promptText.isNotBlank()) { "无法安全提取文本" }
+                    KnowledgeAiDraftService.normalizeText(targetBook(), file.name, promptText, state.additionalConditions)
+                }
+                if (state.mode == KnowledgeUiMode.VOICE_REVIEWS) {
+                    val active = catalog.filter { it.voice.available }
+                    val cases = draft!!.voiceReviews.mapIndexedNotNull { index, review ->
+                        val match = KnowledgeVoiceMatcher.match(review, active.map { it.voice })
+                        if (match.status == KnowledgeMatchStatus.EXACT) null else {
+                            val keys = match.candidates.map { it.voiceKey }.toSet()
+                            val candidates = active.filter { it.voice.key in keys }.take(6).map {
+                                KnowledgeAiVoiceRanker.Candidate(it.voice.key,it.voice.hint,it.voice.gender,it.voice.age)
+                            }
+                            KnowledgeAiVoiceRanker.Case("review:$index",review,candidates).takeIf { candidates.isNotEmpty() }
+                        }
+                    }
+                    if (cases.isNotEmpty()) suggestions = KnowledgeAiVoiceRanker.suggest(cases, state.additionalConditions)
+                        .associateBy { it.rowId }
+                }
+            }
+            KnowledgeUiMode.CASTING -> Unit
+        }
+        showPreview(resetSelection = true)
+    }
+
+    private fun castingRows(): List<KnowledgeWorkflow.Row> {
+        val groups = state.groups.filter { it.selected }.map { it.id }.toSet()
+        require(groups.isNotEmpty()) { "请先启用并选中至少一个本地配音分组" }
+        val chars = appDb.bookCharacterDao.characters(scope)
+        val metadata = KnowledgeWorkflow.roleMeta(scope).groupBy { it.name }
+        val inputs = chars.map { row ->
+            val old = SpeechRoute.fromJson(row.speechRouteJson)
+            val imported = metadata[row.name].orEmpty().lastOrNull()?.role
+            KnowledgeCastingRole(row.id.toString(),
+                KnowledgeRole(name = row.name, gender = row.gender, age = BookCharacterProfileMeta.ageOf(row),
+                    roleType = row.roleLabel(), identity = row.identity, voice = imported?.voice),
+                old.takeIf { it.isConfigured }?.let(SpeechVoiceGroupRepository::routeKey),
+                requestedVoiceKey = castChoices[row.id])
+        }
+        val plan = KnowledgeVoiceAssignment.plan(inputs, catalog.map { it.voice },
+            KnowledgeCastingOptions(allowReuse = state.allowReuse, replaceExisting = state.castingPolicy == KnowledgeCastingPolicy.REASSIGN,
+                selectedGroupIds = groups, preferredTags = state.additionalConditions.split("，",",","、").map(String::trim).filter(String::isNotBlank).take(12)))
+        return KnowledgeVoiceWorkflow.castRows(scope,chars,plan.entries.mapNotNull { entry ->
+            entry.roleKey.toLongOrNull()?.let {
+                KnowledgeVoiceWorkflow.CastDecision(it,entry.candidateVoiceKeys,entry.proposedVoiceKey,entry.reason,
+                    entry.status !in setOf(KnowledgeCastingStatus.ASSIGNED,KnowledgeCastingStatus.REUSED))
+            }
+        },catalog)
+    }
+
+    private fun roleRows(d: KnowledgeDraft): List<KnowledgeWorkflow.Row> {
+        val entries = catalog.filter { it.voice.available }.associateBy { it.voice.key }
+        val overrides = manualRoleVoices.mapNotNull { (key,value) -> entries[value]?.route?.let { key to it } }.toMap()
+        val proposals = KnowledgeWorkflow.roleRows(scope,d,manualRoles,overrides)
+        return proposals.map { row ->
+            val index = row.id.removePrefix("role:").toIntOrNull()?.takeIf { row.id.startsWith("role:") }
+                ?: return@map row
+            val role = d.roles.getOrNull(index) ?: return@map row
+            val hint = role.voice ?: return@map row
+            val match = KnowledgeVoiceMatcher.match(hint, entries.values.map { it.voice }, role.gender,role.age)
+            // Any manual replacement is explicitly selected; never overwrite a current voice implicitly.
+            val keys = (match.candidates.map { it.voiceKey } + entries.keys).distinct()
+            val voiceOptions = keys.mapNotNull { key -> entries[key]?.let {
+                KnowledgeWorkflow.Option("voice:$key",it.option.speakerName.ifBlank { it.option.engineName },
+                    "${it.option.engineName} · ${it.option.toneID}" + if (key == match.exactVoiceKey) " · 同款" else " · 本地替代")
+            } }
+            row.copy(details = listOf(row.details,match.reason,"请选择可用的本地音色；未选择会保留现有配音。")
+                .filter(String::isNotBlank).joinToString("\n"),voiceOptions = voiceOptions)
+        }
+    }
+
+    private suspend fun showPreview(resetSelection: Boolean) {
+        operationTitle = state.mode.title
+        val previous = selected
+        val data = withContext(IO) {
+            catalog = KnowledgeVoiceCatalog.load(this@KnowledgeImportActivity)
+            when (state.mode) {
+                KnowledgeUiMode.CASTING -> castingRows()
+                KnowledgeUiMode.ROLES, KnowledgeUiMode.RELATIONS -> roleRows(draft ?: error("没有资料"))
+                KnowledgeUiMode.VOICE_REVIEWS -> {
+                    val d = draft ?: error("没有资料")
+                    val list = d.voiceReviews.mapIndexed { index, review ->
+                        val match = KnowledgeVoiceMatcher.match(review,catalog.map { it.voice })
+                        val suggestion = suggestions["review:$index"]
+                        val candidateKeys = match.candidates.map { it.voiceKey }
+                        KnowledgeVoiceWorkflow.ReviewDecision(index,match.status.name,
+                            if (suggestion != null) (listOf(suggestion.localKey) + candidateKeys).distinct() else candidateKeys,
+                            match.reason + (suggestion?.let { "\nAI 建议：${it.reason}" } ?: ""),match.exactVoiceKey)
+                    }
+                    KnowledgeVoiceWorkflow.reviewRows(d,list,catalog,reviewChoices)
+                }
+            }
+        }
+        rows = data
+        selected = if (resetSelection) rows.filter { it.defaultSelected }.map { it.id }.toSet()
+            else previous.intersect(rows.filter { it.changes.isNotEmpty() }.map { it.id }.toSet())
+        val d = draft
+        val warnings = d?.issues.orEmpty().map { "${it.location}：${it.message}" }.take(40).toMutableList()
+        if (bookMismatch()) warnings.add("资料书名或作者与当前书籍不一致，确认时会再次提示。")
+        if (d?.book?.coverage?.isNotBlank() == true) warnings.add("资料范围：${d.book.coverage}，可能含未读内容。")
+        if (data.isEmpty()) warnings.add("本次没有可应用的数据，请检查资料类别或调整来源。")
+        state = state.copy(stage = KnowledgeUiStage.PREVIEW, warnings = warnings, sourceSummary = "共 ${data.size} 条候选")
+        renderRows()
+    }
+
+    private fun renderRows() {
+        val selectedKeys = selected
+        val currentDraft = draft
+        val localByKey = catalog.associateBy { it.voice.key }
+        val ui = rows.map { row ->
+            val roleIndex = row.id.removePrefix("role:").toIntOrNull()?.takeIf { row.id.startsWith("role:") }
+            val role = roleIndex?.let { currentDraft?.roles?.getOrNull(it) }
+            val relationIndex = row.id.removePrefix("relation:").toIntOrNull()?.takeIf { row.id.startsWith("relation:") }
+            val relation = relationIndex?.let { currentDraft?.relations?.getOrNull(it) }
+            val reviewIndex = row.id.removePrefix("review:").toIntOrNull()?.takeIf { row.id.startsWith("review:") }
+            val castId = row.id.removePrefix("cast:").toLongOrNull()?.takeIf { row.id.startsWith("cast:") }
+            val chosen = when {
+                roleIndex != null -> manualRoleVoices[roleIndex]?.let { "voice:$it" }
+                reviewIndex != null -> reviewChoices[reviewIndex]?.let { (if(it.confirmIdentity) "same:" else "similar:") + it.localKey }
+                castId != null -> castChoices[castId]
+                else -> null
+            }
+            val localOptions = (row.options + row.voiceOptions).map { option ->
+                val realKey = option.id.removePrefix("same:").removePrefix("similar:").removePrefix("voice:")
+                val voice = localByKey[realKey]
+                KnowledgeUiAlternative(option.id,option.title,option.subtitle,
+                    when { option.id.startsWith("same:") || option.subtitle.endsWith("同款") -> UiVoiceMatch.EXACT
+                        option.id.startsWith("similar:") -> UiVoiceMatch.SIMILAR; else -> UiVoiceMatch.MANUAL },
+                    playable = voice?.route?.engineType in setOf(SpeechRoute.ENGINE_HTTP,SpeechRoute.ENGINE_PLUGIN),
+                    selected = option.id == chosen || roleIndex?.let { manualRoles[it]?.toString() == option.id } == true)
+            }
+            KnowledgeUiRow(row.id,row.title,row.subtitle,when(row.status) {
+                "ADD" -> KnowledgeRowStatus.NEW; "UNCHANGED","PRESERVED" -> KnowledgeRowStatus.PRESERVE
+                "CONFLICT" -> KnowledgeRowStatus.CONFLICT; "MISSING","UNRESOLVED" -> KnowledgeRowStatus.MISSING
+                else -> KnowledgeRowStatus.REVIEW
+            },row.id in selectedKeys, row.changes.isNotEmpty(),row.details.lines().filter(String::isNotBlank),row.evidence,
+                editable = role?.let { listOf(KnowledgeUiField("name","名称",it.name), KnowledgeUiField("gender","性别",it.gender),
+                    KnowledgeUiField("age","年龄",it.age),KnowledgeUiField("identity","身份",it.identity),
+                    KnowledgeUiField("description","简介",it.description)) }.orEmpty() +
+                    relation?.let { listOf(KnowledgeUiField("from","关系起点（角色名或资料标识）",it.from),
+                        KnowledgeUiField("to","关系终点（角色名或资料标识）",it.to),
+                        KnowledgeUiField("relationName","关系名称",it.name),KnowledgeUiField("relationType","类别",it.type),
+                        KnowledgeUiField("relationDescription","补充说明",it.description)) }.orEmpty(),
+                alternatives=localOptions)
+        }
+        state = state.copy(rows=ui,canConfirm=rows.any { it.id in selected && it.changes.isNotEmpty() } &&
+            rows.filter { it.id in selected }.all { selected.containsAll(it.dependencies) })
+    }
+
+    private fun select(ids: List<String>, enabled: Boolean) {
+        val allowed = rows.filter { it.changes.isNotEmpty() }.map { it.id }.toSet()
+        val candidates = ids.filter { it in allowed }.toSet()
+        selected = if (enabled) selected + candidates + rows.filter { it.id in candidates }.flatMap { it.dependencies }
+            else (selected - candidates).filterNot { id -> rows.firstOrNull { it.id == id }?.dependencies?.any { it in candidates } == true }.toSet()
+        renderRows()
+    }
+
+    private fun recordAlternative(rowId: String, key: String) {
+        val row = rows.firstOrNull { it.id == rowId } ?: return
+        require((row.options + row.voiceOptions).any { it.id == key }) { "该候选已变化，请重新预览" }
+        when {
+            rowId.startsWith("role:") -> {
+                val index = rowId.removePrefix("role:").toInt()
+                if(key.startsWith("voice:")) manualRoleVoices[index] = key.removePrefix("voice:")
+                else manualRoles[index] = key.toLong()
+            }
+            rowId.startsWith("review:") -> reviewChoices[rowId.removePrefix("review:").toInt()] =
+                KnowledgeVoiceWorkflow.ReviewChoice(key.removePrefix("same:").removePrefix("similar:"),key.startsWith("same:"))
+            rowId.startsWith("cast:") -> castChoices[rowId.removePrefix("cast:").toLong()] = key
+        }
+    }
+    private fun editDraft(id: String, values: Map<String,String>) {
+        if(id.startsWith("relation:")) {
+            val index=id.removePrefix("relation:").toIntOrNull() ?: return
+            val d=draft ?: return
+            val old=d.relations.getOrNull(index) ?: return
+            val relations=d.relations.toMutableList()
+            relations[index]=old.copy(from=values["from"]?.trim()?.take(200) ?: old.from,
+                to=values["to"]?.trim()?.take(200) ?: old.to, name=values["relationName"]?.trim()?.take(200) ?: old.name,
+                type=values["relationType"]?.trim()?.take(120) ?: old.type,
+                description=values["relationDescription"]?.take(2000) ?: old.description)
+            draft=d.copy(relations=relations)
+            return
+        }
+        val index = id.removePrefix("role:").toIntOrNull()?.takeIf { id.startsWith("role:") } ?: return
+        val d = draft ?: return
+        val existing = d.roles.getOrNull(index) ?: return
+        val roles = d.roles.toMutableList()
+        roles[index] = existing.copy(name = values["name"]?.trim()?.take(200) ?: existing.name,
+            gender = values["gender"]?.take(32) ?: existing.gender, age=values["age"]?.take(64) ?: existing.age,
+            identity=values["identity"]?.take(500) ?: existing.identity, description=values["description"]?.take(2000) ?: existing.description)
+        draft=d.copy(roles=roles)
+    }
+    private fun applyEdits(id: String, values: Map<String,String>?, alternative: String?) = runWork("核对调整",true) {
+        if(id.startsWith("linked:") || id.startsWith("group:")) return@runWork
+        if (values != null) editDraft(id, values)
+        if (alternative != null) recordAlternative(id, alternative)
+        showPreview(false)
+        select(listOf(id), true)
+    }
+
+    private fun bookMismatch(): Boolean {
+        val d = draft ?: return false
+        val current = book ?: return false
+        return (d.book.title.isNotBlank() && !d.book.title.trim().equals(current.name.trim(),true)) ||
+            (d.book.author.isNotBlank() && !d.book.author.trim().equals(current.author.trim(),true))
+    }
+    private fun browseReviews(grouping: Boolean) = runWork("读取已关联音色资料",true) {
+        draft=null
+        operationTitle=if(grouping) "创建推荐音色分组" else "删除选中的外部音色资料"
+        rows=withContext(IO) {
+            catalog=KnowledgeVoiceCatalog.load(this@KnowledgeImportActivity)
+            if(grouping) KnowledgeVoiceWorkflow.groupRows(catalog) else KnowledgeVoiceWorkflow.linkedRows(catalog)
+        }
+        selected=emptySet()
+        state=state.copy(stage=KnowledgeUiStage.PREVIEW,sourceSummary=operationTitle,
+            warnings=listOf(if(grouping) "勾选后创建新的停用分组，不覆盖已有分组，原配音不变。"
+                else "勾选要移除的外部测评关联，确认后可撤销；不会删除本机音源或改变已配音角色。"))
+        renderRows()
+    }
+    private fun confirm() {
+        if(state.stage == KnowledgeUiStage.UNDO_PREVIEW) {
+            val batch = undoBatch ?: return
+            runWork("正在安全撤销",false) {
+                val result=withContext(IO) {
+                    requireRoutesAvailable(batch.changes,undo=true)
+                    store.undo(batch.id,batch.scope)
+                }
+                require(result.applied) { result.reason }
+                state=state.copy(stage=KnowledgeUiStage.RESULT,resultSummary=listOf("已撤销 ${result.count} 项。后续修改未被覆盖。"),rows=emptyList(),canConfirm=false,lastBatchId="")
+            }
+            return
+        }
+        if(state.stage != KnowledgeUiStage.PREVIEW || !state.canConfirm) return
+        if(bookMismatch() && !mismatchAcknowledged) {
+            alert("书籍不一致") {
+                setMessage("确定将资料「${draft?.book?.title}」应用到「${book?.name}」吗？")
+                yesButton { mismatchAcknowledged=true; confirm() }
+                noButton()
+            }
+            return
+        }
+        runWork("正在保存已确认项目",false) {
+            val result=withContext(IO) {
+                val plan=KnowledgeWorkflow.preview(operationTitle.ifBlank { state.mode.title },scope,rows,selected)
+                requireRoutesAvailable(plan.changes,undo=false)
+                store.commit(plan)
+            }
+            require(result.applied) { result.reason }
+            rows=emptyList();selected=emptySet()
+            state=state.copy(stage=KnowledgeUiStage.RESULT,rows=emptyList(),canConfirm=false,lastBatchId=result.batchId,
+                resultSummary=listOf("已保存 ${result.count} 项修改。","可在操作记录查看或撤销这批修改。"))
+        }
+    }
+
+    private fun requireRoutesAvailable(changes: List<KnowledgeStore.Change>, undo: Boolean) {
+        val verified=KnowledgeVoiceCatalog.load(this).filter { it.voice.available }.associateBy { it.voice.key }
+        for(change in changes) {
+            val desired=if(undo) change.before else change.after
+            val prior=if(undo) change.after else change.before
+            if(desired==null) continue
+            when(change.target.kind) {
+                KnowledgeStore.ROLE -> {
+                    val now=io.legado.app.utils.GSON.fromJson(desired,io.legado.app.data.entities.BookCharacter::class.java)
+                    val old=prior?.let { io.legado.app.utils.GSON.fromJson(it,io.legado.app.data.entities.BookCharacter::class.java) }
+                    if(now.speechRouteJson==old?.speechRouteJson) continue
+                    val route=SpeechRoute.fromJson(now.speechRouteJson)
+                    require(!route.isConfigured || SpeechVoiceGroupRepository.routeKey(route) in verified) {
+                        "角色「${now.name}」的音色已不可用，请先检查本机音源；本批未修改。"
+                    }
+                }
+                KnowledgeStore.GROUP -> {
+                    val group=io.legado.app.utils.GSON.fromJson(desired,KnowledgeStore.VoiceGroupSnapshot::class.java)
+                    require(group.items.all { SpeechVoiceGroupRepository.itemKey(it) in verified }) { "分组中的音色已变化，请重新检查候选" }
+                }
+                KnowledgeStore.RECORD -> if(!undo && change.after!=null) {
+                    val record=io.legado.app.utils.GSON.fromJson(desired,io.legado.app.data.entities.KnowledgeRecord::class.java)
+                    if(record.kind==KnowledgeStore.VOICE_REVIEW) {
+                        val link=io.legado.app.utils.GSON.fromJson(record.payload,KnowledgeVoiceLink::class.java)
+                        val actual=verified[link.localKey]
+                        require(actual!=null && KnowledgeVoiceCatalog.sameIdentity(link.localIdentity,actual.voice.hint)) {
+                            "音色身份已变化，请重新匹配；本批未修改。"
+                        }
+                    }
+                }
+            }
+        }
+    }
+    private fun history() = runWork("读取操作记录",true) {
+        val batches=withContext(IO) { store.history(scope) }
+        state=state.copy(stage=KnowledgeUiStage.HISTORY,history=batches.sortedByDescending { it.createdAt }.map {
+            KnowledgeUiHistory(it.id,it.title,"${DateFormat.getDateTimeInstance().format(Date(it.createdAt))} · ${it.changes.size} 项",
+                it.undoneAt==0L,if(it.undoneAt!=0L) "已撤销" else "")
+        },canConfirm=false)
+    }
+    private fun previewUndo(id:String) = runWork("正在检查撤销是否安全",true) {
+        val batch=withContext(IO) { store.history(scope).firstOrNull { it.id==id } } ?: error("操作记录不存在")
+        require(batch.undoneAt==0L) { "该操作已撤销" }
+        val conflicts=withContext(IO) { store.undoConflicts(batch) }.toSet()
+        undoBatch=batch
+        state=state.copy(stage=KnowledgeUiStage.UNDO_PREVIEW,canConfirm=conflicts.isEmpty(),
+            rows=batch.changes.mapIndexed { index, change ->
+                val conflict=change.target in conflicts
+                val kind=when(change.target.kind) { KnowledgeStore.ROLE->"角色";KnowledgeStore.RELATION->"关系";
+                    KnowledgeStore.GROUP->"音色分组";else->"资料或配置" }
+                KnowledgeUiRow("undo:$index",kind,if(change.before==null) "移除本次新增项" else "恢复修改前状态",
+                    if(conflict) KnowledgeRowStatus.CONFLICT else KnowledgeRowStatus.REVIEW,selected=!conflict,selectable=false,
+                    details=listOf(if(conflict) "该项有后续修改，不会覆盖" else "当前状态与操作记录一致"))
+            },warnings=if(conflicts.isEmpty()) emptyList() else listOf("发现 ${conflicts.size} 项后续修改。为避免音色混乱，本批暂不能撤销。"))
+    }
+
+    private fun condition(save:String) = runWork("保存 AI 附加条件",false) {
+        val result=withContext(IO) { KnowledgeConditions.save(state.mode.name,scope,save) }
+        require(result.applied) { result.reason }
+        state=state.copy(savedConditions=save,additionalConditions=save)
+    }
+    private fun export() = runWork("正在准备分享文件",true) {
+        val json=withContext(IO) {
+            if(state.mode == KnowledgeUiMode.VOICE_REVIEWS) {
+                val list = store.records(KnowledgeStore.VOICE_REVIEW,KnowledgeStore.GLOBAL_SCOPE).mapNotNull {
+                    runCatching { io.legado.app.utils.GSON.fromJson(it.payload,KnowledgeVoiceLink::class.java).review }.getOrNull()
+                }
+                KnowledgeExporter.json(KnowledgeDraft(voiceReviews=list.map { it.copy(evidence=it.evidence.map { e->e.copy(excerpt="") }) }))
+            } else KnowledgeExporter.json(KnowledgeExporter.roles(targetBook(),appDb.bookCharacterDao.characters(scope),
+                appDb.bookCharacterDao.relations(scope),KnowledgeVoiceCatalog.load(this@KnowledgeImportActivity),
+                KnowledgeWorkflow.roleMeta(scope),KnowledgeWorkflow.relationMeta(scope)))
+        }
+        exportText=json
+        saveFile.launch(if(state.mode==KnowledgeUiMode.VOICE_REVIEWS) "音色资料.json" else "角色关系资料.json")
+    }
+    private fun audition(key:String) {
+        val realKey=key.removePrefix("same:").removePrefix("similar:").removePrefix("voice:")
+        val entry=catalog.firstOrNull { it.voice.key==realKey && it.voice.available } ?: return
+        if(entry.route.engineType !in setOf(SpeechRoute.ENGINE_HTTP,SpeechRoute.ENGINE_PLUGIN)) return
+        audition?.cancel()
+        audition=lifecycleScope.launch {
+            try { VoiceSamplePlayer.play(this@KnowledgeImportActivity,entry.route) }
+            catch(_:CancellationException) { }
+            catch(e:Exception) { state=state.copy(error=e.message?.take(200) ?: "试听失败") }
+        }
+    }
+    private fun back() {
+        if(state.busy) return
+        when(state.stage) {
+            KnowledgeUiStage.SOURCE -> finish()
+            KnowledgeUiStage.UNDO_PREVIEW -> history()
+            else -> state=state.copy(stage=KnowledgeUiStage.SOURCE,rows=emptyList(),canConfirm=false,error="",warnings=emptyList())
+        }
+    }
+    override fun onDestroy() {
+        // Cancel only a preview initiated here, not unrelated playback.
+        if(audition?.isActive==true) VoiceSamplePlayer.stopCurrent()
+        super.onDestroy()
+    }
+    private fun action(action:KnowledgeUiAction) {
+        if(state.busy && action != KnowledgeUiAction.CancelWork) return
+        when(action) {
+            KnowledgeUiAction.Back -> back()
+            KnowledgeUiAction.Done -> finish()
+            KnowledgeUiAction.ChooseFile -> chooseFile.launch(arrayOf("*/*"))
+            KnowledgeUiAction.ParseSource -> parse()
+            KnowledgeUiAction.AnalyzeAi -> analyze()
+            KnowledgeUiAction.SaveConditions -> condition(state.additionalConditions)
+            KnowledgeUiAction.ClearConditions -> condition("")
+            KnowledgeUiAction.OpenHistory -> history()
+            KnowledgeUiAction.Confirm -> confirm()
+            KnowledgeUiAction.CancelWork -> if(state.cancellable) work?.cancel() else Unit
+            KnowledgeUiAction.Export -> export()
+            KnowledgeUiAction.BrowseReviews -> browseReviews(false)
+            KnowledgeUiAction.SuggestGroups -> browseReviews(true)
+            is KnowledgeUiAction.PasteSource -> {
+                val bytes=action.text.toByteArray(Charsets.UTF_8)
+                if(bytes.isEmpty() || bytes.size>KnowledgeInputs.MAX_FILE_BYTES) state=state.copy(error="粘贴内容为空或过大")
+                else replaceSource(KnowledgeInputs.SourceFile("粘贴资料.txt",bytes))
+            }
+            is KnowledgeUiAction.ConditionsChanged -> state=state.copy(additionalConditions=action.text.take(1500))
+            is KnowledgeUiAction.ScopeChanged -> state=state.copy(relationScope=action.scope)
+            is KnowledgeUiAction.ChapterRangeChanged -> state=state.copy(chapterStart=action.start,chapterEnd=action.end)
+            is KnowledgeUiAction.AllowWebChanged -> state=state.copy(allowWeb=action.enabled)
+            is KnowledgeUiAction.CastingPolicyChanged -> state=state.copy(castingPolicy=action.policy)
+            is KnowledgeUiAction.AllowReuseChanged -> state=state.copy(allowReuse=action.enabled)
+            is KnowledgeUiAction.GroupChanged -> state=state.copy(groups=state.groups.map { if(it.id==action.id) it.copy(selected=action.selected) else it })
+            is KnowledgeUiAction.SelectRow -> select(listOf(action.id),action.selected)
+            is KnowledgeUiAction.SelectRows -> select(action.ids,action.selected)
+            is KnowledgeUiAction.EditRow -> applyEdits(action.id,action.values,null)
+            is KnowledgeUiAction.ChooseAlternative -> applyEdits(action.rowId,null,action.key)
+            is KnowledgeUiAction.ApplyRowEdits -> applyEdits(action.id,action.values,action.alternative)
+            is KnowledgeUiAction.Audition -> audition(action.key)
+            is KnowledgeUiAction.OpenUndo -> previewUndo(action.id)
+        }
+    }
+}

@@ -35,6 +35,9 @@ interface BookCharacterDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun insertCharacter(character: BookCharacter): Long
 
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    fun insertKnowledgeCharacter(character: BookCharacter): Long
+
     @Update
     fun updateCharacter(character: BookCharacter)
 
@@ -78,6 +81,9 @@ interface BookCharacterDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun insertRelation(relation: BookCharacterRelation): Long
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    fun insertKnowledgeRelation(relation: BookCharacterRelation): Long
 
     @Update
     fun updateRelation(relation: BookCharacterRelation)

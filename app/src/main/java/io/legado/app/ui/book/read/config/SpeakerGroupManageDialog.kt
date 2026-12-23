@@ -588,6 +588,14 @@ private fun SpeakerGroupManageScreen(
                     TextButton(onClick = actions::close) { Text("关闭", color = colors.subText) }
                 }
 
+                TextButton(onClick = {
+                    context.startActivity(android.content.Intent(context,
+                        io.legado.app.ui.book.character.KnowledgeImportActivity::class.java)
+                        .putExtra(io.legado.app.ui.book.character.KnowledgeImportActivity.EXTRA_MODE, "VOICE_REVIEWS"))
+                }, modifier = Modifier.fillMaxWidth()) {
+                    Text("导入音色评测", color = colors.accent)
+                }
+
                 // Top toolbar: 新建分组 / 全部折叠 / 全部展开
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(top = 12.dp),

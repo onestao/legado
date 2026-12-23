@@ -60,7 +60,14 @@ class BookCharacterRelationActivity : BaseActivity<ViewBinding>(
                 onDismissEdit = { editingRelation = null },
                 onSelectCenter = { selectedCenterId = it },
                 onOpenCard = ::openCharacterCard,
-                onSelectRelation = { selectedRelation = it }
+                onSelectRelation = { selectedRelation = it },
+                onAiCompleteRelations = {
+                    startActivity<KnowledgeImportActivity> {
+                        putExtra(KnowledgeImportActivity.EXTRA_MODE, "RELATIONS")
+                        putExtra(BookCharacterManageActivity.EXTRA_BOOK_URL, bookUrl)
+                        putExtra(BookCharacterManageActivity.EXTRA_CHARACTER_BOOK_KEY, characterBookKey)
+                    }
+                }
             )
         }
         load()

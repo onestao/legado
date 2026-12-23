@@ -1,0 +1,161 @@
+package io.legado.app.help.knowledge
+
+import android.app.Application
+import androidx.room.Room
+import io.legado.app.data.AppDatabase
+import io.legado.app.data.entities.BookCharacter
+import io.legado.app.data.entities.BookCharacterRelation
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28], application = Application::class, manifest = Config.NONE)
+class KnowledgeStoreTest {
+    private lateinit var db: AppDatabase
+    private lateinit var store: KnowledgeStore
+    private val book = "work:author/book"
+
+    @Before fun setup() {
+        db = Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(), AppDatabase::class.java)
+            .allowMainThreadQueries().build()
+        store = KnowledgeStore(db)
+    }
+    @After fun close() = db.close()
+
+    @Test fun undoPreservesOldRoleAndRouteAcrossStoreReopen() {
+        val original = BookCharacter(bookUrl = book, name = "Existing", speechRouteJson = """{"toneID":"old"}""")
+        db.bookCharacterDao.insertKnowledgeCharacter(original)
+        val local = db.bookCharacterDao.getCharacter(book, "Existing")!!
+        val changed = local.copy(biography = "added profile", updatedAt = local.updatedAt + 1)
+        val added = BookCharacter(bookUrl = book, name = "New")
+        val edge = BookCharacterRelation(bookUrl = book, relationName = "friend")
+        val plan = store.plan("import", book, listOf(store.roleChange(book, changed, local),
+            store.roleChange(book, added), store.relationChange(book, "Existing", "New", edge)))
+        val result = store.commit(plan)
+        assertTrue(result.applied)
+        assertEquals(2, db.bookCharacterDao.characters(book).size)
+        assertEquals(1, db.bookCharacterDao.relations(book).size)
+        assertEquals(local.speechRouteJson, db.bookCharacterDao.getCharacter(book, local.name)?.speechRouteJson)
+        val reopened = KnowledgeStore(db)
+        assertEquals(1, reopened.history(book).size)
+        assertTrue(reopened.undo(result.batchId, book).applied)
+        assertEquals(listOf(local), db.bookCharacterDao.characters(book))
+        assertTrue(db.bookCharacterDao.relations(book).isEmpty())
+        assertFalse(reopened.undo(result.batchId, book).applied)
+    }
+
+    @Test fun concurrentEditRejectsPlanWithNoHistory() {
+        db.bookCharacterDao.insertKnowledgeCharacter(BookCharacter(bookUrl = book, name = "A"))
+        val current = db.bookCharacterDao.getCharacter(book, "A")!!
+        val plan = store.plan("fill", book, listOf(store.roleChange(book, current.copy(biography = "new"), current)))
+        db.bookCharacterDao.updateCharacter(current.copy(biography = "manual"))
+        assertFalse(store.commit(plan).applied)
+        assertEquals("manual", db.bookCharacterDao.getCharacter(book, "A")!!.biography)
+        assertTrue(store.history(book).isEmpty())
+    }
+
+    @Test fun undoDoesNotCascadeLaterRelationship() {
+        val originalId = db.bookCharacterDao.insertKnowledgeCharacter(BookCharacter(bookUrl = book, name = "A"))
+        val added = BookCharacter(bookUrl = book, name = "B")
+        val result = store.commit(store.plan("add", book, listOf(store.roleChange(book, added))))
+        assertTrue(result.applied)
+        val addedId = db.bookCharacterDao.getCharacter(book, "B")!!.id
+        db.bookCharacterDao.insertKnowledgeRelation(BookCharacterRelation(bookUrl = book,
+            fromCharacterId = originalId, toCharacterId = addedId, relationName = "later"))
+        assertFalse(store.undo(result.batchId, book).applied)
+        assertNotNull(db.bookCharacterDao.getCharacter(book, "B"))
+        assertEquals(1, db.bookCharacterDao.relations(book).size)
+        assertEquals(0L, store.history(book).single().undoneAt)
+    }
+
+    @Test fun recordAndBatchBackupCanBeRestoredAndUndone() {
+        val profile = KnowledgeStore.record(KnowledgeStore.VOICE_REVIEW, KnowledgeStore.GLOBAL_SCOPE,
+            KnowledgeStore.stableRecordId(KnowledgeStore.VOICE_REVIEW, KnowledgeStore.GLOBAL_SCOPE, "voice"),
+            KnowledgeVoiceReview(voice = KnowledgeVoiceHint(engine = "test", voiceId = "one")))
+        val saved = store.commit(store.plan("voice import", KnowledgeStore.GLOBAL_SCOPE, listOf(store.recordChange(profile))))
+        assertTrue(saved.applied)
+        val backup = db.knowledgeDao.all()
+        val other = Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(), AppDatabase::class.java)
+            .allowMainThreadQueries().build()
+        try {
+            val restored = KnowledgeStore(other)
+            restored.restoreRecords(backup)
+            assertEquals(profile, restored.recordById(profile.id))
+            assertTrue(restored.undo(saved.batchId, KnowledgeStore.GLOBAL_SCOPE).applied)
+            assertNull(restored.recordById(profile.id))
+        } finally { other.close() }
+    }
+
+    @Test fun invalidBackupDoesNotPartiallyRestore() {
+        val good = KnowledgeStore.record(KnowledgeStore.CONDITION, KnowledgeStore.GLOBAL_SCOPE, "condition:one", "test")
+        val bad = good.copy(id = "condition:two", payload = "{broken")
+        assertTrue(runCatching { store.restoreRecords(listOf(good, bad)) }.isFailure)
+        assertTrue(db.knowledgeDao.all().isEmpty())
+    }
+
+    @Test fun conditionsCanBeRestoredThenUndoneWithoutChangingOtherRecords() {
+        val global = KnowledgeStore.GLOBAL_SCOPE
+        val id = KnowledgeStore.stableRecordId(KnowledgeStore.CONDITION, global, "VOICE_REVIEWS")
+        val old = KnowledgeStore.record(KnowledgeStore.CONDITION, global, id, "保留已有音色")
+        db.knowledgeDao.put(old)
+        val updated = old.copy(payload = "\"避免音色重复\"", updatedAt=old.updatedAt + 1)
+        val applied = store.commit(store.plan("附加条件",global,listOf(store.recordChange(updated,old))))
+        assertTrue(applied.applied)
+        val other = Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(), AppDatabase::class.java)
+            .allowMainThreadQueries().build()
+        try {
+            val restored = KnowledgeStore(other)
+            restored.restoreRecords(db.knowledgeDao.all())
+            assertEquals(updated,restored.recordById(id))
+            assertTrue(restored.undo(applied.batchId,global).applied)
+            assertEquals(old,restored.recordById(id))
+        } finally { other.close() }
+    }
+
+    @Test fun restoredRoleHistoryUsesStableNamesNotDatabaseIds() {
+        val original = BookCharacter(bookUrl = book, name = "A", speechRouteJson = """{"toneID":"original"}""")
+        db.bookCharacterDao.insertKnowledgeCharacter(original)
+        val before = db.bookCharacterDao.getCharacter(book, "A")!!
+        val result = store.commit(store.plan("replace voice", book, listOf(
+            store.roleChange(book, before.copy(speechRouteJson = """{"toneID":"replacement"}"""), before))))
+        assertTrue(result.applied)
+        val other = Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(), AppDatabase::class.java)
+            .allowMainThreadQueries().build()
+        try {
+            other.bookCharacterDao.insertKnowledgeCharacter(BookCharacter(bookUrl = "another", name = "Unrelated"))
+            val copy = db.bookCharacterDao.getCharacter(book, "A")!!.copy(id = 0L)
+            other.bookCharacterDao.insertKnowledgeCharacter(copy)
+            assertNotEquals(before.id, other.bookCharacterDao.getCharacter(book, "A")!!.id)
+            val restored = KnowledgeStore(other)
+            restored.restoreRecords(db.knowledgeDao.all())
+            assertTrue(restored.undo(result.batchId, book).applied)
+            assertEquals(before.speechRouteJson, other.bookCharacterDao.getCharacter(book, "A")!!.speechRouteJson)
+            assertNotNull(other.bookCharacterDao.getCharacter("another", "Unrelated"))
+        } finally { other.close() }
+    }
+
+    @Test fun speakerGroupChangesAreReversibleAndBackedUp() {
+        val group = io.legado.app.data.entities.ReadAloudSpeakerGroup(name = "青年")
+        val item = io.legado.app.data.entities.ReadAloudSpeakerGroupItem(engineType = "http",
+            engineValue = "123", speakerName = "A", toneID = "one")
+        val snapshot = KnowledgeStore.VoiceGroupSnapshot(group, listOf(item))
+        val saved = store.commit(store.plan("group voices", KnowledgeStore.GLOBAL_SCOPE, listOf(store.groupChange(snapshot))))
+        assertTrue(saved.applied)
+        assertEquals(1, store.groupsForBackup().size)
+        val other = Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(), AppDatabase::class.java)
+            .allowMainThreadQueries().build()
+        try {
+            val restored = KnowledgeStore(other)
+            restored.restoreRecords(db.knowledgeDao.all(), store.groupsForBackup())
+            assertEquals("one", restored.groupSnapshot("青年")!!.items.single().toneID)
+            assertTrue(restored.undo(saved.batchId, KnowledgeStore.GLOBAL_SCOPE).applied)
+            assertNull(restored.groupSnapshot("青年"))
+        } finally { other.close() }
+    }
+}

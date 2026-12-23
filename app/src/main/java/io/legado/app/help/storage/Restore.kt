@@ -212,6 +212,22 @@ object Restore {
             }
         }
         restoreBookCharacters(path)
+        // Legacy backups omit the file; do not clear any newer knowledge metadata.
+        if (File(path, Backup.knowledgeRecordsFileName).isFile || File(path, Backup.knowledgeSpeakerGroupsFileName).isFile) {
+            runCatching {
+                val records = if (File(path, Backup.knowledgeRecordsFileName).isFile)
+                    requireNotNull(fileToListT<io.legado.app.data.entities.KnowledgeRecord>(path, Backup.knowledgeRecordsFileName))
+                else emptyList()
+                val groups = if (File(path, Backup.knowledgeSpeakerGroupsFileName).isFile)
+                    requireNotNull(fileToListT<io.legado.app.help.knowledge.KnowledgeStore.VoiceGroupSnapshot>(path, Backup.knowledgeSpeakerGroupsFileName))
+                else emptyList()
+                io.legado.app.help.knowledge.KnowledgeStore.instance.restoreRecords(records, groups)
+            }.onFailure {
+                // Validate every record before the transaction; no partial knowledge writes.
+                AppLog.put("角色与音色资料恢复失败，已保留当前资料")
+                appCtx.toastOnUi("角色与音色资料恢复失败，已保留当前资料")
+            }
+        }
         File(path, "servers.json").takeIf {
             it.exists()
         }?.runCatching {

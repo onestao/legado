@@ -394,6 +394,11 @@
         <activity
             android:name=".ui.book.character.BookCharacterRelationActivity"
             android:launchMode="standard" />
+        <activity
+            android:name=".ui.book.character.KnowledgeImportActivity"
+            android:launchMode="standard"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize|stateHidden" />
         <!-- 搜索界面 -->
         <activity
             android:name=".ui.book.search.SearchActivity"

@@ -1308,6 +1308,27 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
         get() = appCtx.getPrefBoolean(PreferKey.aiTavilyEnabled, false)
         set(value) = appCtx.putPrefBoolean(PreferKey.aiTavilyEnabled, value)
 
+    var aiFreeSearchEnabled: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.aiFreeSearchEnabled, false)
+        set(value) = appCtx.putPrefBoolean(PreferKey.aiFreeSearchEnabled, value)
+
+    var aiFreeSearchEngine: String
+        get() = appCtx.getPrefString(PreferKey.aiFreeSearchEngine, "auto") ?: "auto"
+        set(value) = appCtx.putPrefString(PreferKey.aiFreeSearchEngine, value)
+
+    var aiFreeSearchPool: Set<String>
+        get() = appCtx.getPrefStringSet(PreferKey.aiFreeSearchPool,
+            mutableSetOf("parallel", "anysearch", "keenable"))?.toSet().orEmpty()
+        set(value) = appCtx.putPrefStringSet(PreferKey.aiFreeSearchPool, value.toMutableSet())
+
+    var aiFreeSearchSearxngUrl: String
+        get() = appCtx.getPrefString(PreferKey.aiFreeSearchSearxngUrl).orEmpty()
+        set(value) = appCtx.putPrefString(PreferKey.aiFreeSearchSearxngUrl, value.trim())
+
+    var aiFreeSearchDegoogUrl: String
+        get() = appCtx.getPrefString(PreferKey.aiFreeSearchDegoogUrl).orEmpty()
+        set(value) = appCtx.putPrefString(PreferKey.aiFreeSearchDegoogUrl, value.trim())
+
     var aiEnterToSend: Boolean
         get() = appCtx.getPrefBoolean(PreferKey.aiEnterToSend, true)
         set(value) = appCtx.putPrefBoolean(PreferKey.aiEnterToSend, value)

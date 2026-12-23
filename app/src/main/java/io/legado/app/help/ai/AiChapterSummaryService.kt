@@ -145,6 +145,8 @@ object AiChapterSummaryService {
             onStatus = onStatus,
             includeStructuredBlocks = false,
             useAllTools = false,
+            // Consolidate only the supplied summaries. Do not expose general web/MCP tools.
+            toolOverride = emptyList(),
             modelConfigOverride = AppConfig.aiSummaryModelConfig
         )
     }

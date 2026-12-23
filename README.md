@@ -8,6 +8,8 @@
 
 应用不内置书籍内容。你可以自行添加书源，也可以导入本地 TXT、EPUB 书籍。
 
+**NO CLAUDE** · [AI 使用声明](AI-USAGE.md)（项目仍遵循 GPLv3）。
+
 ## 下载与更新
 
 - [GitHub Releases](https://github.com/Rimchars/legado/releases)：公开版本、安装包和更新说明。

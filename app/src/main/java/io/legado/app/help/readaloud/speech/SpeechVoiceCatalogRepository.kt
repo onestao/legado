@@ -91,11 +91,11 @@ object SpeechVoiceCatalogRepository {
         includeArchived: Boolean = false,
         includeDisabledPlugins: Boolean = false
     ): List<SpeechVoiceEngineGroup> {
-        return buildList {
+        return io.legado.app.help.knowledge.KnowledgeVoiceCatalog.enrichGroups(buildList {
             if (includeSystem) addAll(systemGroups(context))
             addAll(httpGroups(httpTtsList, includeArchived = includeArchived))
             addAll(pluginGroups(includeDisabled = includeDisabledPlugins))
-        }
+        })
     }
 
     fun pluginGroups(

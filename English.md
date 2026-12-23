@@ -6,6 +6,8 @@ Reading Archive builds on the Legado branch maintained by Lyc, extending the ope
 
 The app does not include books or book sources. Add your own sources or import local TXT and EPUB files.
 
+**NO CLAUDE** · [AI Usage Notice](AI-USAGE.md) (the project remains GPLv3-licensed).
+
 ## Downloads
 
 - [GitHub Releases](https://github.com/Rimchars/legado/releases)

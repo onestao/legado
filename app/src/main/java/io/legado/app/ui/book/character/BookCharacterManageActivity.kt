@@ -58,7 +58,8 @@ class BookCharacterManageActivity : BaseActivity<ViewBinding>(
                 onEdit = { openEdit(it.id) },
                 onDelete = ::delete,
                 onOpenRelations = ::openRelations,
-                onBatchCasting = ::previewBatchCasting
+                onBatchCasting = { openKnowledge("CASTING") },
+                onImportKnowledge = { openKnowledge("ROLES") }
             )
         }
         load()
@@ -109,11 +110,17 @@ class BookCharacterManageActivity : BaseActivity<ViewBinding>(
     }
 
     private fun openRelations() {
-        if (characters.size < 2) {
-            toastOnUi("至少需要两个角色才能编辑关系网")
-            return
-        }
+        if (bookUrl.isBlank()) return
         startActivity<BookCharacterRelationActivity> {
+            putExtra(EXTRA_BOOK_URL, bookUrl)
+            putExtra(EXTRA_CHARACTER_BOOK_KEY, characterBookKey)
+        }
+    }
+
+    private fun openKnowledge(mode: String) {
+        if (bookUrl.isBlank()) return
+        startActivity<KnowledgeImportActivity> {
+            putExtra(KnowledgeImportActivity.EXTRA_MODE, mode)
             putExtra(EXTRA_BOOK_URL, bookUrl)
             putExtra(EXTRA_CHARACTER_BOOK_KEY, characterBookKey)
         }

@@ -1,0 +1,193 @@
+package io.legado.app.help.knowledge
+
+import io.legado.app.data.entities.BookCharacter
+import io.legado.app.data.entities.ReadAloudSpeakerGroup
+import io.legado.app.data.appDb
+import io.legado.app.help.readaloud.speech.SpeechRoute
+import io.legado.app.help.readaloud.speech.SpeechVoiceGroupRepository
+import io.legado.app.utils.GSON
+
+/** Candidate generation and identity confirmation are deliberately separate from writes. */
+object KnowledgeVoiceWorkflow {
+    data class ReviewDecision(
+        val index: Int,
+        val status: String,
+        val candidateKeys: List<String>,
+        val reason: String,
+        val exactKey: String? = null
+    )
+    data class CastDecision(
+        val roleId: Long,
+        val candidateKeys: List<String>,
+        val preferredKey: String?,
+        val reason: String,
+        val preserve: Boolean = true
+    )
+    data class ReviewChoice(val localKey: String, val confirmIdentity: Boolean)
+    data class Replacement(
+        val externalVoice: KnowledgeVoiceHint,
+        val localKey: String,
+        val localIdentity: KnowledgeVoiceHint,
+        val source: String
+    )
+
+    /** A recommendation is an unused, disabled group until the user explicitly enables it later. */
+    fun groupRows(catalog: List<KnowledgeVoiceCatalog.Entry>): List<KnowledgeWorkflow.Row> {
+        val store = KnowledgeStore.instance
+        val oldNames = appDb.readAloudSpeakerGroupDao.groups().map { it.name }.toSet()
+        val linked = store.records(KnowledgeStore.VOICE_REVIEW, KnowledgeStore.GLOBAL_SCOPE)
+            .mapNotNull { runCatching { GSON.fromJson(it.payload, KnowledgeVoiceLink::class.java) }.getOrNull() }
+            .groupBy { it.localKey }
+        val byGender = catalog.filter { it.voice.available && linked[it.voice.key].orEmpty().any { link ->
+            KnowledgeVoiceCatalog.sameIdentity(link.localIdentity, it.voice.hint)
+        } }.groupBy { entry ->
+            when (entry.voice.gender.lowercase()) {
+                "male", "男", "男性", "男声" -> "男声"
+                "female", "女", "女性", "女声" -> "女声"
+                "neutral", "中性" -> "中性"
+                else -> "未标注性别"
+            }
+        }
+        val now = System.currentTimeMillis()
+        return byGender.entries.sortedBy { it.key }.mapIndexed { index, (gender, voices) ->
+            val name = "音色资料 · $gender"
+            val existed = name in oldNames
+            val group = ReadAloudSpeakerGroup(name=name, enabled=false, createdAt=now, updatedAt=now,
+                castingGender=when(gender) { "男声" -> "male"; "女声" -> "female"; "中性" -> "neutral"; else -> "auto" })
+            val snapshot = KnowledgeStore.VoiceGroupSnapshot(group, voices.distinctBy { it.voice.key }.mapIndexed { order, entry ->
+                SpeechVoiceGroupRepository.itemFromOption(0,entry.option,order,now)
+            })
+            val changes = if (existed) emptyList() else listOf(store.groupChange(snapshot))
+            KnowledgeWorkflow.Row("group:$index",name,"${voices.size} 种可用音色",
+                if(existed) "UNCHANGED" else "ADD",
+                if(existed) "已有同名分组，不覆盖" else "新增后保持停用；可在发言人分组中启用与调整。",
+                voices.map { it.option.speakerName + " · " + it.option.engineName },
+                changes=changes,defaultSelected=false)
+        }
+    }
+
+    fun linkedRows(catalog: List<KnowledgeVoiceCatalog.Entry>): List<KnowledgeWorkflow.Row> {
+        val store=KnowledgeStore.instance
+        val local=catalog.associateBy { it.voice.key }
+        return store.records(KnowledgeStore.VOICE_REVIEW,KnowledgeStore.GLOBAL_SCOPE).mapNotNull { row ->
+            val link=runCatching { GSON.fromJson(row.payload,KnowledgeVoiceLink::class.java) }.getOrNull() ?: return@mapNotNull null
+            val entry=local[link.localKey]?.takeIf { KnowledgeVoiceCatalog.sameIdentity(link.localIdentity,it.voice.hint) }
+            val review=link.review
+            val detail=listOf(review.gender,review.age,review.style,review.quality,review.scenes.joinToString("、"),
+                review.tags.joinToString("、"),"来源：${link.sourceName}（外部测评，非本机实测）",
+                review.metrics.entries.joinToString("\n") { "${it.key}：${it.value}" }).filter(String::isNotBlank)
+            val deletion=KnowledgeStore.Change(store.recordTarget(row),GSON.toJson(row),null)
+            KnowledgeWorkflow.Row("linked:${row.id}",entry?.option?.speakerName ?: review.voice.displayName.ifBlank { review.voice.voiceId },
+                if(entry!=null) entry.option.engineName else "本机音色缺失或身份变化",
+                if(entry!=null) "REVIEW" else "MISSING",detail.joinToString("\n"),
+                review.evidence.map { listOf(it.source,it.location,it.url).filter(String::isNotBlank).joinToString(" · ") },
+                voiceOptions=entry?.let { listOf(KnowledgeWorkflow.Option("voice:${it.voice.key}",it.option.speakerName,it.option.engineName)) }.orEmpty(),
+                changes=listOf(deletion),defaultSelected=false)
+        }
+    }
+
+    fun reviewRows(
+        draft: KnowledgeDraft,
+        decisions: List<ReviewDecision>,
+        catalog: List<KnowledgeVoiceCatalog.Entry>,
+        choices: Map<Int, ReviewChoice> = emptyMap()
+    ): List<KnowledgeWorkflow.Row> {
+        val local = catalog.filter { it.voice.available }.associateBy { it.voice.key }
+        val store = KnowledgeStore.instance
+        return decisions.mapNotNull { decision ->
+            val review = draft.voiceReviews.getOrNull(decision.index) ?: return@mapNotNull null
+            val hint = review.voice
+            val id = "review:${decision.index}"
+            val keys = decision.candidateKeys.distinct().filter { it in local }
+            fun canConfirm(key: String): Boolean {
+                val localVoice = local[key]?.voice ?: return false
+                if (decision.status !in setOf("EXACT", "AMBIGUOUS")) return false
+                val actual = localVoice.hint
+                return (KnowledgeVoiceMatcher.baseIdentity(hint, actual) ||
+                    localVoice.confirmedIdentities.any { KnowledgeVoiceMatcher.baseIdentity(hint, it) &&
+                        KnowledgeVoiceMatcher.qualification(hint, it) == null }) &&
+                    KnowledgeVoiceMatcher.qualification(hint, actual) == null
+            }
+            val choice = choices[decision.index]?.takeIf { it.localKey in keys && (!it.confirmIdentity || canConfirm(it.localKey)) }
+                ?: decision.exactKey?.takeIf { decision.status == "EXACT" && it in keys && canConfirm(it) }
+                    ?.let { ReviewChoice(it, true) }
+            val entry = choice?.let { local[it.localKey] }
+            val changes = mutableListOf<KnowledgeStore.Change>()
+            if (entry != null && choice != null) {
+                if (choice.confirmIdentity) {
+                    val candidateRecord = KnowledgeVoiceCatalog.reviewRecord(entry, review, draft.sourceName)
+                    val old = store.recordById(candidateRecord.id)
+                    val oldLink = old?.let { runCatching { GSON.fromJson(it.payload, KnowledgeVoiceLink::class.java) }.getOrNull() }
+                    val newLink = GSON.fromJson(candidateRecord.payload, KnowledgeVoiceLink::class.java)
+                    if (oldLink == null || oldLink.copy(confirmedAt = 0) != newLink.copy(confirmedAt = 0)) {
+                        changes += store.recordChange(candidateRecord, old)
+                    }
+                } else {
+                    // Similar replacements are NOT assigned the imported measurement or identity.
+                    val replacement = Replacement(hint, entry.voice.key, KnowledgeVoiceCatalog.identity(entry.option), draft.sourceName)
+                    val recordId = KnowledgeStore.stableRecordId(KnowledgeStore.MAPPING, KnowledgeStore.GLOBAL_SCOPE,
+                        draft.sourceName, hint.engine, hint.voiceId, hint.displayName, entry.voice.key)
+                    val row = KnowledgeStore.record(KnowledgeStore.MAPPING, KnowledgeStore.GLOBAL_SCOPE, recordId, replacement)
+                    val old = store.recordById(recordId)
+                    if (old == null || !KnowledgeStore.equalSnapshot(old.payload, row.payload)) {
+                        changes += store.recordChange(row, old)
+                    }
+                }
+            }
+            val options = keys.flatMap { key ->
+                val option = local.getValue(key).option
+                val label = option.speakerName.ifBlank { option.engineName }
+                val subtitle = listOf(option.engineName, option.toneID).filter(String::isNotBlank).joinToString(" · ")
+                listOfNotNull(
+                    KnowledgeWorkflow.Option("same:$key", "$label（确认同一音色）", subtitle).takeIf { canConfirm(key) },
+                    KnowledgeWorkflow.Option("similar:$key", "$label（仅作相似替代）", subtitle)
+                )
+            }
+            val status = when {
+                changes.isNotEmpty() && choice?.confirmIdentity == true -> "MERGE"
+                changes.isNotEmpty() -> "REVIEW"
+                choice != null -> "UNCHANGED"
+                else -> decision.status
+            }
+            KnowledgeWorkflow.Row(id, hint.displayName.ifBlank { hint.voiceId },
+                listOf(hint.engine, hint.voiceId, review.gender, review.age, review.style).filter(String::isNotBlank).joinToString(" · "),
+                status, decision.reason + if (choice?.confirmIdentity == false) "\n仅保存替代映射，不转移测评数据。" else "",
+                review.evidence.map { listOf(it.source, it.location, it.url).filter(String::isNotBlank).joinToString(" · ") },
+                options = options, changes = changes, defaultSelected = changes.isNotEmpty())
+        }
+    }
+
+    fun castRows(
+        bookKey: String,
+        roles: List<BookCharacter>,
+        decisions: List<CastDecision>,
+        catalog: List<KnowledgeVoiceCatalog.Entry>,
+        manualRoutes: Map<Long, String> = emptyMap()
+    ): List<KnowledgeWorkflow.Row> {
+        val local = catalog.filter { it.voice.available }.associateBy { it.voice.key }
+        val byId = roles.associateBy { it.id }
+        val store = KnowledgeStore.instance
+        return decisions.mapNotNull { decision ->
+            val role = byId[decision.roleId] ?: return@mapNotNull null
+            val current = SpeechRoute.fromJson(role.speechRouteJson)
+            val oldKey = current.takeIf { it.isConfigured }?.let(SpeechVoiceGroupRepository::routeKey)
+            val keys = decision.candidateKeys.distinct().filter { it in local }
+            val selected = manualRoutes[role.id]?.takeIf { it in keys }
+                ?: decision.preferredKey?.takeIf { !decision.preserve && it in keys }
+            val target = selected?.let(local::get)
+            val changed = target != null && selected != oldKey
+            val alterations = if (changed && target != null) listOf(store.roleChange(bookKey,
+                role.copy(speechRouteJson = target.route.toJson(), updatedAt = System.currentTimeMillis()), role))
+            else emptyList()
+            val oldLabel = oldKey?.let { local[it]?.option?.speakerName ?: "原音色（未在可用目录）" } ?: "未分配"
+            val newLabel = target?.option?.speakerName ?: oldLabel
+            KnowledgeWorkflow.Row("cast:${role.id}", role.name, "$oldLabel → $newLabel",
+                when { changed -> "MERGE"; decision.preserve -> "UNCHANGED"; keys.isEmpty() -> "MISSING"; else -> "REVIEW" },
+                decision.reason, voiceOptions = keys.map { key ->
+                    val option = local.getValue(key).option
+                    KnowledgeWorkflow.Option(key, option.speakerName.ifBlank { option.engineName },
+                        listOf(option.engineName, option.toneID).filter(String::isNotBlank).joinToString(" · "))
+                }, changes = alterations, defaultSelected = changed)
+        }
+    }
+}

@@ -288,7 +288,8 @@ fun CharacterManageScreen(
     onEdit: (BookCharacter) -> Unit,
     onDelete: (BookCharacter) -> Unit,
     onOpenRelations: () -> Unit,
-    onBatchCasting: () -> Unit = {}
+    onBatchCasting: () -> Unit = {},
+    onImportKnowledge: () -> Unit = {}
 ) {
     val style = rememberCharacterStyle()
     val roleSections = remember(characters) { characterRoleSections(characters) }
@@ -320,6 +321,11 @@ fun CharacterManageScreen(
                         count = characters.size,
                         onAdd = onAdd
                     )
+                }
+                item {
+                    TextButton(onClick = onImportKnowledge, modifier = Modifier.fillMaxWidth()) {
+                        Text("导入／分享角色资料", color = style.colors.accent)
+                    }
                 }
                 if (characters.isEmpty()) {
                     item { EmptyCharacterCard("还没有角色，先添加主角或重要角色。") }
@@ -1129,7 +1135,8 @@ fun CharacterRelationScreen(
     onDismissEdit: () -> Unit,
     onSelectCenter: (Long) -> Unit,
     onOpenCard: (BookCharacter) -> Unit,
-    onSelectRelation: (BookCharacterRelation?) -> Unit
+    onSelectRelation: (BookCharacterRelation?) -> Unit,
+    onAiCompleteRelations: () -> Unit = {}
 ) {
     val style = rememberCharacterStyle()
     val relationCharacterIds = remember(relations) {
@@ -1158,6 +1165,7 @@ fun CharacterRelationScreen(
         subtitle = "主角视角 · ${graphCharacters.size} 个角色 · ${relations.size} 条关系",
         onBack = onBack,
         actions = {
+            TextButton(onClick = onAiCompleteRelations) { Text("AI 完善", color = style.colors.accent) }
             TextButton(onClick = onAddRelation) { Text("添加关系", color = style.colors.accent) }
         }
     ) {

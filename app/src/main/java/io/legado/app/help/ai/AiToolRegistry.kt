@@ -11,7 +11,8 @@ data class AiResolvedTool(
 
 object AiToolRegistry {
 
-    private const val TOOL_SETTINGS_VERSION = 16
+    private const val TOOL_SETTINGS_VERSION = 17
+    private val version17AddedDefaultTools = setOf(AiFreeWebSearch.TOOL_NAME)
     private val version2AddedDefaultTools = setOf(
         "list_speech_catalogs",
         "assign_character_speech_route",
@@ -149,6 +150,7 @@ object AiToolRegistry {
         "list_book_sources",
         "search_book_source",
         "search_web_tavily",
+        AiFreeWebSearch.TOOL_NAME,
         "get_book_source",
         "fetch_source_html",
         "debug_book_source",
@@ -232,7 +234,8 @@ object AiToolRegistry {
         "reading_ajax" to "阅读网络请求",
         "reading_webview" to "阅读 WebView",
         "capture_web_requests" to "抓包网络请求",
-        "search_web_tavily" to "联网搜索",
+        "search_web_tavily" to "Tavily 联网搜索",
+        AiFreeWebSearch.TOOL_NAME to "免费联网搜索",
         "generate_image" to "生成图片",
         "list_book_characters" to "读取角色资料",
         "upsert_book_character" to "新增或更新角色",
@@ -310,6 +313,7 @@ object AiToolRegistry {
         "reading_webview" to "阅读网络",
         "capture_web_requests" to "阅读网络",
         "search_web_tavily" to "联网搜索",
+        AiFreeWebSearch.TOOL_NAME to "联网搜索",
         "generate_image" to "AI 生图",
         "list_book_characters" to "角色资料",
         "upsert_book_character" to "角色资料",
@@ -402,6 +406,7 @@ object AiToolRegistry {
         val tools = AiBookshelfTool.resolvedTools().toMutableList()
         tools += AiLibraryTool.resolvedTools()
         tools += AiTavilyTool.resolvedTools()
+        tools += AiFreeWebSearch.resolvedTools()
         tools += AiBookSourceTool.resolvedTools()
         tools += AiReadingNetworkTool.resolvedTools()
         tools += AiSettingsTool.resolvedTools()
@@ -450,6 +455,7 @@ object AiToolRegistry {
                 if (AppConfig.aiEnabledToolNamesVersion < 13) addAll(version13AddedDefaultTools)
                 if (AppConfig.aiEnabledToolNamesVersion < 14) addAll(version14AddedDefaultTools)
                 if (AppConfig.aiEnabledToolNamesVersion < 15) addAll(version15AddedDefaultTools)
+                if (AppConfig.aiEnabledToolNamesVersion < 17) addAll(version17AddedDefaultTools)
             }
             val migrated = (stored.ifEmpty { defaultEnabledTools } + additions)
                 .minus(if (AppConfig.aiEnabledToolNamesVersion < 12) version12RemovedDefaultTools else emptySet())
