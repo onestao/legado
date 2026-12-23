@@ -168,7 +168,8 @@ android {
     testOptions {
         unitTests.all {
             maxHeapSize = '1536m'
-            systemProperty 'robolectric.dependency.repo.url', 'https://repo.maven.apache.org/maven2'
+            systemProperty 'robolectric.dependency.repo.url',
+                System.getenv('ROBOLECTRIC_REPO_URL') ?: 'https://repo.maven.apache.org/maven2'
         }
     }
     lint {
