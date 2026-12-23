@@ -1,5 +1,6 @@
 package io.legado.app.ui.widget.dialog
 
+import io.legado.app.ui.widget.compose.setLegadoContent
 import android.content.Context
 import android.graphics.drawable.ColorDrawable
 import android.view.ViewGroup
@@ -42,7 +43,7 @@ class WaitDialog(private val context: Context) : ComponentDialog(context) {
         setContentView(
             ComposeView(context).apply {
                 setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
-                setContent {
+                setLegadoContent {
                     val style = rememberAppDialogStyle()
                     CompositionLocalProvider(
                         LocalTextStyle provides LocalTextStyle.current.copy(fontFamily = style.bodyFontFamily)

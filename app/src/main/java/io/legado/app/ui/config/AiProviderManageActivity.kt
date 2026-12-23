@@ -1,5 +1,6 @@
 package io.legado.app.ui.config
 
+import io.legado.app.ui.widget.compose.setLegadoContent
 import android.content.Intent
 import android.os.Bundle
 import androidx.compose.foundation.clickable
@@ -67,7 +68,7 @@ class AiProviderManageActivity : BaseActivity<ActivityAiProviderManageBinding>()
         binding.composeRoot.setViewCompositionStrategy(
             ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed
         )
-        binding.composeRoot.setContent {
+        binding.composeRoot.setLegadoContent {
             AiProviderManageScreen(
                 providers = providersState,
                 modelCounts = modelCountsState,

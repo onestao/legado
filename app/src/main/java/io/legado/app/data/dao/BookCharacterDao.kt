@@ -29,17 +29,37 @@ interface BookCharacterDao {
     @Query("SELECT * FROM book_characters WHERE bookUrl = :bookUrl AND name = :name LIMIT 1")
     fun getCharacter(bookUrl: String, name: String): BookCharacter?
 
+    @Query("SELECT * FROM book_characters WHERE entityUuid = :uuid")
+    fun getCharacterByUuid(uuid: String): BookCharacter?
+
     @Query("SELECT MAX(sortOrder) FROM book_characters WHERE bookUrl = :bookUrl")
     fun maxCharacterOrder(bookUrl: String): Int?
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    fun insertCharacter(character: BookCharacter): Long
-
     @Insert(onConflict = OnConflictStrategy.ABORT)
-    fun insertKnowledgeCharacter(character: BookCharacter): Long
+    fun insertCharacterWithIdentity(character: BookCharacter): Long
+
+    @Transaction
+    fun insertCharacter(character: BookCharacter): Long = insertKnowledgeCharacter(character)
+
+    @Transaction
+    fun insertKnowledgeCharacter(character: BookCharacter): Long {
+        val uuid = character.entityUuid.orEmpty().ifBlank { BookCharacter.newEntityUuid() }
+        require(BookCharacter.validEntityUuid(uuid))
+        val inserted = insertCharacterWithIdentity(character.copy(entityUuid = uuid))
+        character.entityUuid = uuid
+        return inserted
+    }
 
     @Update
-    fun updateCharacter(character: BookCharacter)
+    fun updateCharacterWithIdentity(character: BookCharacter)
+
+    @Transaction
+    fun updateCharacter(character: BookCharacter) {
+        val current = getCharacter(character.id) ?: return
+        val uuid = character.entityUuid.orEmpty().ifBlank { current.entityUuid }
+        require(BookCharacter.validEntityUuid(uuid) && uuid == current.entityUuid) { "角色身份已变化" }
+        updateCharacterWithIdentity(character.copy(entityUuid = uuid))
+    }
 
     @Delete
     fun deleteCharacter(character: BookCharacter)

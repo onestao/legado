@@ -1,5 +1,6 @@
 package io.legado.app.ui.book.read.config
 
+import io.legado.app.ui.widget.compose.setLegadoContent
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
@@ -254,7 +255,7 @@ class SpeakEngineDialog : BaseDialogFragment(0), SpeakEngineDialogActions {
         ttsEngine = if (isGlobalEntry) AppConfig.ttsEngine else ReadAloud.ttsEngine
         return ComposeView(requireContext()).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-            setContent {
+            setLegadoContent {
                 SpeakEngineScreen(
                     isGlobalEntry = isGlobalEntry,
                     hasBookOverride = !ReadBook.book?.getTtsEngine().isNullOrBlank(),

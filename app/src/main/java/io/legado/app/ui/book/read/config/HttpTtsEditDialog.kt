@@ -1,5 +1,6 @@
 package io.legado.app.ui.book.read.config
 
+import io.legado.app.ui.widget.compose.setLegadoContent
 import android.app.Activity.RESULT_OK
 import android.content.Intent
 import android.os.Bundle
@@ -102,7 +103,7 @@ class HttpTtsEditDialog() : BaseDialogFragment(0) {
     ): View {
         return ComposeView(requireContext()).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-            setContent {
+            setLegadoContent {
                 HttpTtsEditScreen(
                     draft = draft,
                     onDraftChange = { draft = it },

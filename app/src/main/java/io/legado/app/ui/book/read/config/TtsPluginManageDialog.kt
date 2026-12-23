@@ -1,5 +1,6 @@
 package io.legado.app.ui.book.read.config
 
+import io.legado.app.ui.widget.compose.setLegadoContent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Bundle
@@ -161,7 +162,7 @@ class TtsPluginManageDialogFragment : BaseDialogFragment(0) {
     ): View {
         return ComposeView(requireContext()).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-            setContent {
+            setLegadoContent {
                 TtsPluginManageDialog(
                     onDismiss = ::dismissAllowingStateLoss,
                     onImportVoicePack = {

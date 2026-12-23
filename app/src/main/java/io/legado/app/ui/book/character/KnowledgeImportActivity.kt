@@ -25,6 +25,7 @@ import io.legado.app.lib.dialogs.alert
 import io.legado.app.lib.dialogs.selector
 import io.legado.app.ui.book.character.compose.*
 import io.legado.app.ui.book.character.compose.KnowledgeVoiceMatch as UiVoiceMatch
+import io.legado.app.ui.widget.compose.setLegadoContent
 import io.legado.app.ui.book.read.config.VoiceSamplePlayer
 import io.legado.app.ui.config.AiProviderManageActivity
 import io.legado.app.ui.main.ai.AiModelConfig
@@ -91,7 +92,7 @@ class KnowledgeImportActivity : BaseActivity<ViewBinding>(fullScreen = false, im
         state = state.copy(mode = mode)
         refreshModelLabel()
         composeView.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-        composeView.setContent { KnowledgeImportScreen(state, ::action) }
+        composeView.setLegadoContent { KnowledgeImportScreen(state, ::action) }
         onBackPressedDispatcher.addCallback(this) { back() }
         runWork("正在读取当前资料", true) {
             val data = withContext(IO) {
@@ -242,10 +243,10 @@ class KnowledgeImportActivity : BaseActivity<ViewBinding>(fullScreen = false, im
                 require(extracted.itemCount > 0) {
                     extracted.issues.take(3).joinToString("；") { it.message }.ifBlank { "AI 未识别到可核验的角色或关系，请调整模型或范围后重试。" }
                 }
-                draft = extracted.copy(sourceName = "AI 章节分析", issues = extracted.issues +
+                draft = KnowledgeIdentityResolver.resolve(extracted.copy(sourceName = "AI 章节分析", issues = extracted.issues +
                     batch.skipped.map { KnowledgeIssue(it,"未分析") } +
                     listOfNotNull(webWarning) +
-                    listOfNotNull(batch.continuationIndex?.let { KnowledgeIssue("章节范围", "本批有上限，请从第 ${it+1} 章继续分析") }))
+                    listOfNotNull(batch.continuationIndex?.let { KnowledgeIssue("章节范围", "本批有上限，请从第 ${it+1} 章继续分析") })))
             }
             KnowledgeUiMode.VOICE_REVIEWS, KnowledgeUiMode.ROLES -> {
                 val file = source ?: error("请先选择或粘贴资料")
@@ -335,7 +336,8 @@ class KnowledgeImportActivity : BaseActivity<ViewBinding>(fullScreen = false, im
     private fun roleRows(d: KnowledgeDraft): List<KnowledgeWorkflow.Row> {
         val entries = catalog.filter { it.voice.available }.associateBy { it.voice.key }
         val overrides = manualRoleVoices.mapNotNull { (key,value) -> entries[value]?.route?.let { key to it } }.toMap()
-        val proposals = KnowledgeWorkflow.roleRows(scope,d,manualRoles,overrides)
+        val proposals = KnowledgeWorkflow.roleRows(scope,d,manualRoles,overrides,
+            readCutoff = book?.durChapterIndex?.minus(1))
         return proposals.map { row ->
             val index = row.id.removePrefix("role:").toIntOrNull()?.takeIf { row.id.startsWith("role:") }
                 ?: return@map row
@@ -379,7 +381,10 @@ class KnowledgeImportActivity : BaseActivity<ViewBinding>(fullScreen = false, im
         selected = if (resetSelection) rows.filter { it.defaultSelected }.map { it.id }.toSet()
             else previous.intersect(rows.filter { it.changes.isNotEmpty() }.map { it.id }.toSet())
         val d = draft
-        val warnings = d?.issues.orEmpty().map { "${it.location}：${it.message}" }.take(40).toMutableList()
+        val warnings = d?.issues.orEmpty().groupBy { it.message }.map { (reason, group) ->
+            if (group.size == 1) "${group.first().location}：$reason"
+            else "${group.size} 项：$reason（${group.take(3).joinToString("、") { it.location }} 等）"
+        }.take(40).toMutableList()
         if (bookMismatch()) warnings.add("资料书名或作者与当前书籍不一致，确认时会再次提示。")
         if (d?.book?.coverage?.isNotBlank() == true) warnings.add("资料范围：${d.book.coverage}，可能含未读内容。")
         if (data.isEmpty()) warnings.add("本次没有可应用的数据，请检查资料类别或调整来源。")
@@ -422,7 +427,7 @@ class KnowledgeImportActivity : BaseActivity<ViewBinding>(fullScreen = false, im
                 editable = role?.let { listOf(KnowledgeUiField("name","名称",it.name), KnowledgeUiField("gender","性别",it.gender),
                     KnowledgeUiField("age","年龄",it.age),KnowledgeUiField("identity","身份",it.identity),
                     KnowledgeUiField("description","简介",it.description)) }.orEmpty() +
-                    relation?.let { listOf(KnowledgeUiField("from","关系起点（角色名或资料标识）",it.from),
+                    relation?.takeUnless { currentDraft?.analysisKind == "chapter_ai" }?.let { listOf(KnowledgeUiField("from","关系起点（角色名或资料标识）",it.from),
                         KnowledgeUiField("to","关系终点（角色名或资料标识）",it.to),
                         KnowledgeUiField("relationName","关系名称",it.name),KnowledgeUiField("relationType","类别",it.type),
                         KnowledgeUiField("relationDescription","补充说明",it.description)) }.orEmpty() +
@@ -459,6 +464,10 @@ class KnowledgeImportActivity : BaseActivity<ViewBinding>(fullScreen = false, im
         if(id.startsWith("relation:")) {
             val index=id.removePrefix("relation:").toIntOrNull() ?: return
             val d=draft ?: return
+            // Confirmed AI relationships were checked against a specific subject, predicate and object.
+            // Changing those fields here invalidates the evidence; manual relationships are added in
+            // the existing relation manager instead.
+            if (d.analysisKind == "chapter_ai") return
             val old=d.relations.getOrNull(index) ?: return
             val relations=d.relations.toMutableList()
             relations[index]=old.copy(from=values["from"]?.trim()?.take(200) ?: old.from,
@@ -626,7 +635,9 @@ class KnowledgeImportActivity : BaseActivity<ViewBinding>(fullScreen = false, im
                 val list = store.records(KnowledgeStore.VOICE_REVIEW,KnowledgeStore.GLOBAL_SCOPE).mapNotNull {
                     runCatching { io.legado.app.utils.GSON.fromJson(it.payload,KnowledgeVoiceLink::class.java).review }.getOrNull()
                 }
-                KnowledgeExporter.json(KnowledgeDraft(voiceReviews=list.map { it.copy(evidence=it.evidence.map { e->e.copy(excerpt="") }) }))
+                KnowledgeExporter.json(KnowledgeDraft(voiceReviews=list.map {
+                    it.copy(evidence=it.evidence.orEmpty().map { e->e.copy(excerpt="", spanId="", startOffset=null, endOffset=null) })
+                }))
             } else KnowledgeExporter.json(KnowledgeExporter.roles(targetBook(),appDb.bookCharacterDao.characters(scope),
                 appDb.bookCharacterDao.relations(scope),KnowledgeVoiceCatalog.load(this@KnowledgeImportActivity),
                 KnowledgeWorkflow.roleMeta(scope),KnowledgeWorkflow.relationMeta(scope)))

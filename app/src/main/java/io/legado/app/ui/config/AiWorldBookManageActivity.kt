@@ -1,5 +1,6 @@
 package io.legado.app.ui.config
 
+import io.legado.app.ui.widget.compose.setLegadoContent
 import android.os.Bundle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -46,7 +47,7 @@ class AiWorldBookManageActivity : BaseActivity<ActivityAiWorldBookManageBinding>
         binding.composeRoot.setViewCompositionStrategy(
             ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed
         )
-        binding.composeRoot.setContent {
+        binding.composeRoot.setLegadoContent {
             AiWorldBookManageRoute(
                 initialTargetType = intent.getStringExtra(EXTRA_TARGET_TYPE).orEmpty(),
                 initialTargetKey = intent.getStringExtra(EXTRA_TARGET_KEY).orEmpty(),

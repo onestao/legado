@@ -50,6 +50,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.ComposeView
+import io.legado.app.ui.widget.compose.setLegadoContent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.res.stringResource
@@ -273,7 +274,7 @@ class ThemeManageActivity : BaseActivity<ActivityThemeManageBinding>(),
                 0,
                 1f
             )
-            setContent {
+            setLegadoContent {
                 ThemePackageManageScreen(
                     entries = entriesState,
                     isNightTheme = isNightTheme,

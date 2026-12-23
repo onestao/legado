@@ -1,5 +1,6 @@
 package io.legado.app.ui.book.character
 
+import io.legado.app.ui.widget.compose.setLegadoContent
 import android.os.Bundle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,7 +46,7 @@ class BookCharacterRelationActivity : BaseActivity<ViewBinding>(
         bookUrl = intent.getStringExtra(BookCharacterManageActivity.EXTRA_BOOK_URL).orEmpty()
         characterBookKey = intent.getStringExtra(BookCharacterManageActivity.EXTRA_CHARACTER_BOOK_KEY).orEmpty()
         composeView.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-        composeView.setContent {
+        composeView.setLegadoContent {
             CharacterRelationScreen(
                 characters = characters,
                 relations = relations,

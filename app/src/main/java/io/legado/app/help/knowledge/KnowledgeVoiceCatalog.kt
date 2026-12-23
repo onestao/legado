@@ -32,7 +32,8 @@ import io.legado.tts.plugin.api.TtsSpeakerDescriptor
     val name: String,
     val role: KnowledgeRole,
     val sourceName: String,
-    val coverage: String
+    val coverage: String,
+    val entityUuid: String? = null
 )
 
 @Keep data class KnowledgeRelationMetadata(
@@ -41,7 +42,9 @@ import io.legado.tts.plugin.api.TtsSpeakerDescriptor
     val toName: String,
     val relation: KnowledgeRelation,
     val sourceName: String,
-    val coverage: String
+    val coverage: String,
+    val fromEntityUuid: String? = null,
+    val toEntityUuid: String? = null
 )
 
 /** Reads the existing catalogue; no requests to synthesis engines and no source configuration changes. */

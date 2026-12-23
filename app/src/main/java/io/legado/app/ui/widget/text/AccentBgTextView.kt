@@ -1,7 +1,7 @@
 package io.legado.app.ui.widget.text
 
 import android.content.Context
-import android.graphics.Color
+import android.content.res.ColorStateList
 import android.util.AttributeSet
 import androidx.appcompat.widget.AppCompatTextView
 import io.legado.app.R
@@ -47,12 +47,14 @@ class AccentBgTextView @JvmOverloads constructor(
             .setDefaultBgColor(accentColor)
             .setPressedBgColor(ColorUtils.darkenColor(accentColor))
             .create()
-        setTextColor(
-            if (ColorUtils.isColorLight(accentColor)) {
-                Color.BLACK
-            } else {
-                Color.WHITE
-            }
-        )
+        val backdrop = if (isInEditMode) context.getCompatColor(R.color.background)
+            else ThemeStore.backgroundColor(context)
+        setTextColor(ColorStateList(
+            arrayOf(intArrayOf(android.R.attr.state_pressed), intArrayOf()),
+            intArrayOf(
+                ColorUtils.contrastTextColor(ColorUtils.darkenColor(accentColor), backdrop),
+                ColorUtils.contrastTextColor(accentColor, backdrop)
+            )
+        ))
     }
 }

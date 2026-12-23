@@ -52,6 +52,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.ViewCompositionStrategy
@@ -140,14 +141,19 @@ fun rememberAppDialogStyle(): AppDialogStyle {
         } else {
             UiCorner.effectStrokeColor(surfaceBase)
         }
-    // 文字色按对话框实际背景明暗推导，而非全局 night 标志，避免深底深字/浅底白字
+    // Resolve contrast against the rendered background, including transparent custom surfaces.
+    val fallback = if (night) Color(0xff121212) else Color.White
+    val effectiveSurface = Color(ColorUtils.withAlpha(surfaceBase, layoutAlpha))
+        .compositeOver(Color(context.bottomBackground).compositeOver(fallback))
+    val readableText = readableForeground(effectiveSurface, Color(context.primaryTextColor))
+    val readableSecondary = readableForeground(effectiveSurface, Color(context.secondaryTextColor))
     return AppDialogStyle(
         accent = Color(accent),
-        onAccent = if (ColorUtils.isColorLight(accent)) Color.Black else Color.White,
+        onAccent = readableForeground(Color(accent), Color.White),
         surface = Color(ColorUtils.withAlpha(surfaceBase, layoutAlpha)),
         fieldSurface = Color(ColorUtils.withAlpha(fieldSurface, fieldAlpha)),
-        primaryText = Color(context.primaryTextColor),
-        secondaryText = Color(context.secondaryTextColor),
+        primaryText = readableText,
+        secondaryText = readableSecondary,
         stroke = Color(stroke),
         danger = Color(ContextCompat.getColor(context, R.color.md_red_500)),
         panelRadius = context.composePanelRadius(),
@@ -347,7 +353,7 @@ class ComposeTextInputDialog : ComposeDialogFragment() {
         val args = arguments ?: Bundle()
         return ComposeView(requireContext()).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-            setContent {
+            setLegadoContent {
                 DismissWhenCallbackMissing(
                     missing = onPositive == null,
                     dismiss = ::dismissAllowingStateLoss
@@ -489,7 +495,7 @@ class ComposeSuggestionTextInputDialog : ComposeDialogFragment() {
         val args = arguments ?: Bundle()
         return ComposeView(requireContext()).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-            setContent {
+            setLegadoContent {
                 DismissWhenCallbackMissing(
                     missing = onPositive == null,
                     dismiss = ::dismissAllowingStateLoss
@@ -701,7 +707,7 @@ class ComposeTextFormDialog : ComposeDialogFragment() {
         val args = arguments ?: Bundle()
         return ComposeView(requireContext()).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-            setContent {
+            setLegadoContent {
                 DismissWhenCallbackMissing(
                     missing = onPositive == null && onPositiveWithChecks == null,
                     dismiss = ::dismissAllowingStateLoss
@@ -948,7 +954,7 @@ class ComposeNumberPickerDialog : ComposeDialogFragment() {
         val args = arguments ?: Bundle()
         return ComposeView(requireContext()).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-            setContent {
+            setLegadoContent {
                 DismissWhenCallbackMissing(
                     missing = onPositive == null,
                     dismiss = ::dismissAllowingStateLoss
@@ -1244,7 +1250,7 @@ class ComposeMultiChoiceDialog : ComposeDialogFragment() {
         val args = arguments ?: Bundle()
         return ComposeView(requireContext()).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-            setContent {
+            setLegadoContent {
                 DismissWhenCallbackMissing(
                     missing = onPositive == null && onItemCheckedChange == null,
                     dismiss = ::dismissAllowingStateLoss
@@ -1418,7 +1424,7 @@ class ComposeConfirmDialog : ComposeDialogFragment() {
         val args = arguments ?: Bundle()
         return ComposeView(requireContext()).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-            setContent {
+            setLegadoContent {
                 val style = rememberAppDialogStyle()
                 val positiveText = args.getString(ARG_POSITIVE_TEXT)
                     .orEmpty()
@@ -1568,7 +1574,7 @@ class ComposeSingleChoiceDialog : ComposeDialogFragment() {
         val args = arguments ?: Bundle()
         return ComposeView(requireContext()).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-            setContent {
+            setLegadoContent {
                 DismissWhenCallbackMissing(
                     missing = onPositive == null,
                     dismiss = ::dismissAllowingStateLoss
@@ -1693,7 +1699,7 @@ class ComposeActionListDialog : ComposeDialogFragment() {
         val args = arguments ?: Bundle()
         return ComposeView(requireContext()).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-            setContent {
+            setLegadoContent {
                 DismissWhenCallbackMissing(
                     missing = onSelected == null,
                     dismiss = ::dismissAllowingStateLoss
@@ -2013,7 +2019,7 @@ class ComposeFetchedModelDialog : ComposeDialogFragment() {
         val args = arguments ?: Bundle()
         return ComposeView(requireContext()).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-            setContent {
+            setLegadoContent {
                 DismissWhenCallbackMissing(
                     missing = onAddSingle == null,
                     dismiss = ::dismissAllowingStateLoss

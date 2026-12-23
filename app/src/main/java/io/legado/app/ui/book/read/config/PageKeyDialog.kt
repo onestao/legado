@@ -33,6 +33,7 @@ import androidx.compose.ui.input.key.nativeKeyCode
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.ComposeView
+import io.legado.app.ui.widget.compose.setLegadoContent
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -65,7 +66,7 @@ class PageKeyDialog(private val context: Context) : ComponentDialog(context) {
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 )
                 setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
-                setContent {
+                setLegadoContent {
                     PageKeyContent(
                         prevKeys = prevKeys,
                         nextKeys = nextKeys,

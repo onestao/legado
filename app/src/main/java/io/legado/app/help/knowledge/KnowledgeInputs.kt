@@ -130,7 +130,7 @@ object KnowledgeInputs {
             val remaining = MAX_CHARS_PER_BATCH - consumed
             if (raw.length > remaining) {
                 if (results.isEmpty()) {
-                    results += ChapterText(chapter.index, chapter.title + "（本批仅前段）", raw.take(remaining))
+                    results += ChapterText(chapter.index, chapter.title, raw.take(remaining))
                     missing.add(chapter.title + " 后段未分析，需分段")
                     if (index < to) next = index + 1
                 } else next = index

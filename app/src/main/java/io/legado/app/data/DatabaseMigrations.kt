@@ -28,7 +28,17 @@ object DatabaseMigrations {
             migration_110_111, migration_111_112, MIGRATION_112_113, MIGRATION_113_114,
             MIGRATION_114_115,
             MIGRATION_115_116,
+            MIGRATION_116_117,
         )
+    }
+
+    // Preserve local primary keys, all relationships and voice routes; only add a portable identity.
+    val MIGRATION_116_117 = object : Migration(116, 117) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE book_characters ADD COLUMN entityUuid TEXT NOT NULL DEFAULT ''")
+            db.execSQL("UPDATE book_characters SET entityUuid = lower(hex(randomblob(16)))")
+            db.execSQL("CREATE UNIQUE INDEX index_book_characters_entityUuid ON book_characters(entityUuid)")
+        }
     }
 
     val MIGRATION_115_116 = object : Migration(115, 116) {

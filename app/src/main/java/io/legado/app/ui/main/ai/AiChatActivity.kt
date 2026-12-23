@@ -1,5 +1,6 @@
 package io.legado.app.ui.main.ai
 
+import io.legado.app.ui.widget.compose.setLegadoContent
 import android.content.Intent
 import android.os.Bundle
 import android.text.InputType
@@ -97,7 +98,7 @@ class AiChatActivity : BaseActivity<ActivityAiChatBinding>(
         binding.composeRoot.setViewCompositionStrategy(
             ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed
         )
-        binding.composeRoot.setContent {
+        binding.composeRoot.setLegadoContent {
             AiChatRoute(
                 viewModel = viewModel,
                 lifecycleOwner = this,

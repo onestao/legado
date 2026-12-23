@@ -101,19 +101,23 @@ jobs:
           import pathlib
           import subprocess
           root = pathlib.Path("app/schemas/io.legado.app.data.AppDatabase")
-          for version in (114, 115):
+          for version in (114, 115, 116):
               path = root / f"{version}.json"
               expected = subprocess.check_output(["git", "show", f"HEAD:{path.as_posix()}"])
               if json.loads(expected) != json.loads(path.read_bytes()):
                   raise SystemExit(f"Room schema {version} differs from the committed snapshot.")
-          current = json.loads((root / "116.json").read_bytes())
-          committed = json.loads(subprocess.check_output(["git", "show", f"HEAD:{root.as_posix()}/116.json"]))
-          assert current == committed, "Compiler-generated schema 116 differs from its committed snapshot."
-          previous = json.loads((root / "115.json").read_bytes())
+          current = json.loads((root / "117.json").read_bytes())
+          committed = json.loads(subprocess.check_output(["git", "show", f"HEAD:{root.as_posix()}/117.json"]))
+          assert current == committed, "Compiler-generated schema 117 differs from its committed snapshot."
+          previous = json.loads((root / "116.json").read_bytes())
           old_tables = {x["tableName"]: x for x in previous["database"]["entities"]}
           new_tables = {x["tableName"]: x for x in current["database"]["entities"]}
-          assert set(new_tables) - set(old_tables) == {"knowledge_records"}
-          assert all(new_tables.get(name) == definition for name, definition in old_tables.items())
+          assert set(new_tables) == set(old_tables)
+          assert all(new_tables[name] == definition for name, definition in old_tables.items() if name != "book_characters")
+          old, new = old_tables["book_characters"], new_tables["book_characters"]
+          assert new["fields"][:-1] == old["fields"] and new["fields"][-1]["columnName"] == "entityUuid"
+          assert new["indices"][:-1] == old["indices"] and new["indices"][-1]["columnNames"] == ["entityUuid"]
+          assert new["indices"][-1]["unique"] and new["primaryKey"] == old["primaryKey"]
           PY
 
       - name: Prepare isolated parser probe
@@ -127,7 +131,7 @@ jobs:
           pkg=$(dirname "$parser")
           mkdir -p knowledge-parser-harness/classes/io/legado/app/help/knowledge knowledge-parser-harness/lib
           dest=knowledge-parser-harness/classes/io/legado/app/help/knowledge
-          for name in KnowledgeImportParser KnowledgeXlsxReader KnowledgeYamlReader KnowledgeBook KnowledgeEvidence KnowledgeVoiceHint KnowledgeRole KnowledgeRelation KnowledgeVoiceReview KnowledgeIssue KnowledgeDraft; do
+          for name in KnowledgeImportParser KnowledgeXlsxReader KnowledgeYamlReader KnowledgeBook KnowledgeEvidence KnowledgeAttributeAssertion KnowledgeIdentityLink KnowledgeVoiceHint KnowledgeRole KnowledgeRelation KnowledgeVoiceReview KnowledgeIssue KnowledgeDraft; do
             cp "$pkg/$name"*.class "$dest/"
           done
           kotlin=$(find "$HOME/.gradle/caches/modules-2/files-2.1/org.jetbrains.kotlin/kotlin-stdlib" -type f -name 'kotlin-stdlib-*.jar' | sort -V | tail -1)
@@ -174,6 +178,7 @@ jobs:
           name: knowledge-validation
           path: |
             app/schemas/io.legado.app.data.AppDatabase/116.json
+            app/schemas/io.legado.app.data.AppDatabase/117.json
             app/build/test-results/testAppDebugUnitTest/
           if-no-files-found: ignore
           retention-days: 14
@@ -329,9 +334,9 @@ jobs:
           adb install -r "$test_apk"
           adb shell pm list instrumentation | grep -F 'io.legado.app.tts.test.test/androidx.test.runner.AndroidJUnitRunner'
           mkdir -p knowledge-device-results
-          adb shell am instrument -w -r -e class io.legado.app.KnowledgeDeviceTest \
+          adb shell am instrument -w -r -e class io.legado.app.KnowledgeDeviceTest,io.legado.app.BookCharacterIdentityMigrationTest,io.legado.app.ViewContrastDeviceTest \
             io.legado.app.tts.test.test/androidx.test.runner.AndroidJUnitRunner | tee knowledge-device-results/instrumentation.txt
-          grep -F 'OK (2 tests)' knowledge-device-results/instrumentation.txt
+          grep -F 'OK (5 tests)' knowledge-device-results/instrumentation.txt
       - name: Capture actual device screenshots
         if: always()
         shell: bash

@@ -74,6 +74,77 @@ class KnowledgeStoreTest {
         assertEquals(0L, store.history(book).single().undoneAt)
     }
 
+    @Test fun stableIdentityCannotOverwriteRecreatedNameAndRelation() {
+        val dao = db.bookCharacterDao
+        val a = BookCharacter(bookUrl = book, name = "A", entityUuid = BookCharacter.newEntityUuid())
+        val b = BookCharacter(bookUrl = book, name = "B", entityUuid = BookCharacter.newEntityUuid())
+        val change = store.roleChange(book, a)
+        val result = store.commit(store.plan("import", book, listOf(change, store.roleChange(book,b),
+            store.relationChange(book,"A","B",BookCharacterRelation(bookUrl=book,relationName="friend"),
+                fromEntityUuid=a.entityUuid,toEntityUuid=b.entityUuid))))
+        assertTrue(result.applied)
+        val localA = dao.getCharacterByUuid(a.entityUuid)!!
+        dao.deleteCharacter(localA)
+        val replacementId = dao.insertCharacter(localA.copy(id=0L,entityUuid="",speechRouteJson="manual replacement"))
+        val replacement = dao.getCharacter(replacementId)!!
+        assertNotEquals(a.entityUuid,replacement.entityUuid)
+        assertFalse(store.undo(result.batchId,book).applied)
+        assertEquals("manual replacement",dao.getCharacter(replacementId)!!.speechRouteJson)
+        assertNotNull(dao.getCharacterByUuid(b.entityUuid))
+    }
+
+    @Test fun sameNameInsertCannotReplaceRoleOrCascadeItsExistingEdge() {
+        val dao = db.bookCharacterDao
+        val a = dao.insertCharacter(BookCharacter(bookUrl=book,name="A",speechRouteJson="manual route"))
+        val b = dao.insertCharacter(BookCharacter(bookUrl=book,name="B"))
+        dao.insertKnowledgeRelation(BookCharacterRelation(bookUrl=book,fromCharacterId=a,toCharacterId=b,relationName="friend"))
+        assertTrue(runCatching { dao.insertCharacter(BookCharacter(bookUrl=book,name="A")) }.isFailure)
+        assertEquals("manual route",dao.getCharacter(a)!!.speechRouteJson)
+        assertEquals(1,dao.relations(book).size)
+    }
+
+    @Test fun backupUuidRemapsBothRelationEndpointsAndHistoryAcrossDevices() {
+        val a = BookCharacter(bookUrl=book,name="A",entityUuid=BookCharacter.newEntityUuid(),speechRouteJson="route")
+        val b = BookCharacter(bookUrl=book,name="B",entityUuid=BookCharacter.newEntityUuid())
+        val applied = store.commit(store.plan("import",book,listOf(store.roleChange(book,a),store.roleChange(book,b),
+            store.relationChange(book,"A","B",BookCharacterRelation(bookUrl=book,relationName="friend"),
+                fromEntityUuid=a.entityUuid,toEntityUuid=b.entityUuid))))
+        assertTrue(applied.applied)
+        val other=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),AppDatabase::class.java)
+            .allowMainThreadQueries().build()
+        try {
+            val otherDao=other.bookCharacterDao
+            otherDao.insertCharacter(BookCharacter(bookUrl="other",name="unrelated"))
+            val restored=KnowledgeStore(other)
+            restored.restoreBackup(db.bookCharacterDao.allCharacters(),db.bookCharacterDao.allRelations(),db.knowledgeDao.all())
+            val localA=otherDao.getCharacterByUuid(a.entityUuid)!!
+            val localB=otherDao.getCharacterByUuid(b.entityUuid)!!
+            assertNotEquals(db.bookCharacterDao.getCharacterByUuid(a.entityUuid)!!.id,localA.id)
+            assertEquals("route",localA.speechRouteJson)
+            assertEquals(localA.id,otherDao.relations(book).single().fromCharacterId)
+            assertEquals(localB.id,otherDao.relations(book).single().toCharacterId)
+            assertTrue(restored.undo(applied.batchId,book).applied)
+            assertTrue(otherDao.characters(book).isEmpty())
+            assertEquals(1,otherDao.characters("other").size)
+        } finally { other.close() }
+    }
+
+    @Test fun restoreConflictAndMalformedEdgeCannotPartiallyChangeExistingData() {
+        val dao=db.bookCharacterDao
+        val id=dao.insertCharacter(BookCharacter(bookUrl=book,name="A",speechRouteJson="manual"))
+        val before=dao.getCharacter(id)!!
+        val new=BookCharacter(id=1,bookUrl=book,name="B",entityUuid=BookCharacter.newEntityUuid())
+        val wrong=BookCharacter(id=2,bookUrl=book,name="A",entityUuid=BookCharacter.newEntityUuid())
+        assertTrue(runCatching { store.restoreBackup(listOf(new,wrong),emptyList(),emptyList()) }.isFailure)
+        assertEquals(listOf(before),dao.characters(book))
+        val invalid=BookCharacterRelation(bookUrl=book,fromCharacterId=1,toCharacterId=999,relationName="invalid")
+        assertTrue(runCatching { store.restoreBackup(listOf(new),listOf(invalid),emptyList()) }.isFailure)
+        assertEquals(listOf(before),dao.characters(book))
+        store.restoreBackup(listOf(before.copy(id=90,entityUuid="",speechRouteJson="")),emptyList(),emptyList())
+        assertEquals(before.entityUuid,dao.getCharacter(id)!!.entityUuid)
+        assertEquals("manual",dao.getCharacter(id)!!.speechRouteJson)
+    }
+
     @Test fun recordAndBatchBackupCanBeRestoredAndUndone() {
         val profile = KnowledgeStore.record(KnowledgeStore.VOICE_REVIEW, KnowledgeStore.GLOBAL_SCOPE,
             KnowledgeStore.stableRecordId(KnowledgeStore.VOICE_REVIEW, KnowledgeStore.GLOBAL_SCOPE, "voice"),

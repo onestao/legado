@@ -1,5 +1,6 @@
 package io.legado.app.ui.book.character
 
+import io.legado.app.ui.widget.compose.setLegadoContent
 import android.net.Uri
 import android.os.Bundle
 import android.view.Gravity
@@ -96,7 +97,7 @@ class BookCharacterEditActivity : BaseActivity<ViewBinding>(
         characterBookKey = intent.getStringExtra(BookCharacterManageActivity.EXTRA_CHARACTER_BOOK_KEY).orEmpty()
         characterId = intent.getLongExtra(BookCharacterManageActivity.EXTRA_CHARACTER_ID, 0L)
         composeView.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-        composeView.setContent {
+        composeView.setLegadoContent {
             CharacterEditScreen(
                 title = if (characterId > 0L) "编辑角色" else "添加角色",
                 draft = draft,
@@ -208,12 +209,13 @@ class BookCharacterEditActivity : BaseActivity<ViewBinding>(
                     createdAt = character.createdAt.takeIf { it > 0 } ?: now,
                     updatedAt = now
                 )
-                if (saving.id > 0) {
-                    appDb.bookCharacterDao.updateCharacter(saving)
-                } else {
-                    appDb.bookCharacterDao.insertCharacter(saving)
+                try {
+                    if (saving.id > 0) appDb.bookCharacterDao.updateCharacter(saving)
+                    else appDb.bookCharacterDao.insertCharacter(saving)
+                    true
+                } catch (_: android.database.sqlite.SQLiteConstraintException) {
+                    false
                 }
-                true
             }
             if (!result) {
                 toastOnUi("已存在同名角色")

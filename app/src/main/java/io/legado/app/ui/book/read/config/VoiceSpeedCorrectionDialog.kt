@@ -1,5 +1,6 @@
 package io.legado.app.ui.book.read.config
 
+import io.legado.app.ui.widget.compose.setLegadoContent
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
@@ -89,7 +90,7 @@ class VoiceSpeedCorrectionDialogFragment : BaseDialogFragment(0) {
         )
         return ComposeView(requireContext()).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-            setContent {
+            setLegadoContent {
                 VoiceSpeedCorrectionDialog(
                     target = target,
                     onDismiss = ::dismissAllowingStateLoss,

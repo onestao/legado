@@ -16,8 +16,8 @@ import java.util.UUID
 import java.util.concurrent.Callable
 
 /**
- * All confirmed knowledge mutations use one transaction. History uses semantic names/keys,
- * not local Room ids. A later edit or ambiguous restore blocks undo rather than overwriting it.
+ * All confirmed knowledge mutations use one transaction. Character history uses portable UUIDs,
+ * not local Room ids; legacy batches retain unique-name lookup and exact snapshot guards.
  */
 class KnowledgeStore(
     private val db: AppDatabase,
@@ -28,7 +28,9 @@ class KnowledgeStore(
         val scope: String,
         val name: String,
         val to: String = "",
-        val relationName: String = ""
+        val relationName: String = "",
+        val entityUuid: String? = null,
+        val toEntityUuid: String? = null
     )
     @Keep data class Change(val target: Target, val before: String?, val after: String?)
     @Keep data class Plan(
@@ -91,9 +93,11 @@ class KnowledgeStore(
         }
     }
 
-    fun roleTarget(bookKey: String, name: String) = Target(ROLE, bookKey, name)
-    fun relationTarget(bookKey: String, from: String, to: String, relation: String) =
-        Target(RELATION, bookKey, from, to, relation)
+    fun roleTarget(bookKey: String, name: String, entityUuid: String? = null) =
+        Target(ROLE, bookKey, name, entityUuid = entityUuid)
+    fun relationTarget(bookKey: String, from: String, to: String, relation: String,
+                       fromEntityUuid: String? = null, toEntityUuid: String? = null) =
+        Target(RELATION, bookKey, from, to, relation, fromEntityUuid, toEntityUuid)
     fun recordTarget(record: KnowledgeRecord) = Target(RECORD, record.scope, record.id)
     fun groupTarget(name: String) = Target(GROUP, GLOBAL_SCOPE, name)
 
@@ -106,16 +110,47 @@ class KnowledgeStore(
             require(target.to.isNotBlank() && target.to != target.name && target.relationName.isNotBlank())
             require(target.to.length <= 512 && target.relationName.length <= 200)
         } else require(target.to.isEmpty() && target.relationName.isEmpty())
+        if (target.entityUuid != null) require(target.kind in setOf(ROLE, RELATION) &&
+            BookCharacter.validEntityUuid(target.entityUuid))
+        if (target.kind == RELATION) {
+            require((target.entityUuid == null) == (target.toEntityUuid == null))
+            if (target.toEntityUuid != null) require(BookCharacter.validEntityUuid(target.toEntityUuid) &&
+                target.entityUuid != target.toEntityUuid)
+        } else require(target.toEntityUuid == null)
     }
+
+    private fun character(scope: String, name: String, uuid: String?): BookCharacter? =
+        if (uuid == null) db.bookCharacterDao.getCharacter(scope, name)
+        else db.bookCharacterDao.getCharacterByUuid(uuid)?.takeIf { it.bookUrl == scope }
+
+    private fun equivalent(target: Target, actual: String?, expected: String?): Boolean {
+        if (equalSnapshot(actual, expected)) return true
+        if (target.kind != ROLE || target.entityUuid != null || actual == null || expected == null) return false
+        // Legacy backup snapshots did not contain UUID. Only a unique-name target with an
+        // exact remaining snapshot, including its original creation time, may still be compared.
+        return runCatching {
+            val old = JsonParser.parseString(expected).asJsonObject
+            if (old.has("entityUuid") || (old.get("createdAt")?.asLong ?: 0L) <= 0L) false
+            else {
+                val current = JsonParser.parseString(actual).asJsonObject
+                current.remove("entityUuid")
+                current == old
+            }
+        }.getOrDefault(false)
+    }
+
+    // Two labels referring to the same portable ID are still one target.
+    private fun targetIdentity(target: Target): Target = if (target.entityUuid == null) target else
+        target.copy(name = target.entityUuid, to = target.toEntityUuid.orEmpty())
 
     fun snapshot(target: Target): String? {
         requireTarget(target)
         val chars = db.bookCharacterDao
         return when (target.kind) {
-            ROLE -> chars.getCharacter(target.scope, target.name)?.let(::roleJson)
+            ROLE -> character(target.scope, target.name, target.entityUuid)?.let(::roleJson)
             RELATION -> {
-                val from = chars.getCharacter(target.scope, target.name)?.id ?: return null
-                val to = chars.getCharacter(target.scope, target.to)?.id ?: return null
+                val from = character(target.scope, target.name, target.entityUuid)?.id ?: return null
+                val to = character(target.scope, target.to, target.toEntityUuid)?.id ?: return null
                 chars.getRelation(target.scope, from, to, target.relationName)?.let(::relationJson)
             }
             RECORD -> db.knowledgeDao.get(target.name)?.also {
@@ -127,13 +162,24 @@ class KnowledgeStore(
     }
 
     fun roleChange(bookKey: String, value: BookCharacter, expected: BookCharacter? = null): Change {
-        val target = roleTarget(bookKey, value.name)
-        return Change(target, expected?.let(::roleJson), roleJson(value.copy(bookUrl = bookKey)))
+        val uuid = expected?.entityUuid.orEmpty().ifBlank { value.entityUuid.orEmpty() }
+            .ifBlank { BookCharacter.newEntityUuid() }
+        require(value.entityUuid.orEmpty().isBlank() || value.entityUuid == uuid)
+        val target = roleTarget(bookKey, value.name, uuid)
+        return Change(target, expected?.let(::roleJson), roleJson(value.copy(bookUrl = bookKey, entityUuid = uuid)))
     }
 
     fun relationChange(bookKey: String, from: String, to: String, value: BookCharacterRelation,
-                       expected: BookCharacterRelation? = null): Change {
-        val target = relationTarget(bookKey, from, to, value.relationName)
+                       expected: BookCharacterRelation? = null,
+                       fromEntityUuid: String? = null, toEntityUuid: String? = null): Change {
+        require((fromEntityUuid == null) == (toEntityUuid == null))
+        // Callers may still pass old names. Use IDs if both already exist; newly created
+        // endpoints in the same preview must be supplied explicitly by the planner.
+        val resolvedFrom = fromEntityUuid ?: character(bookKey, from, null)?.entityUuid
+        val resolvedTo = toEntityUuid ?: character(bookKey, to, null)?.entityUuid
+        val target = if (!resolvedFrom.isNullOrBlank() && !resolvedTo.isNullOrBlank())
+            relationTarget(bookKey, from, to, value.relationName, resolvedFrom, resolvedTo)
+        else relationTarget(bookKey, from, to, value.relationName)
         return Change(target, expected?.let(::relationJson), relationJson(value.copy(bookUrl = bookKey)))
     }
 
@@ -163,7 +209,7 @@ class KnowledgeStore(
     fun plan(title: String, scope: String, changes: List<Change>): Plan {
         require(title.isNotBlank() && scope.isNotBlank())
         val meaningful = changes.filterNot { equalSnapshot(it.before, it.after) }
-        require(meaningful.size <= MAX_CHANGES && meaningful.map { it.target }.distinct().size == meaningful.size)
+        require(meaningful.size <= MAX_CHANGES && meaningful.map { targetIdentity(it.target) }.distinct().size == meaningful.size)
         require(meaningful.all { it.target.scope == scope ||
             (it.target.kind in setOf(RECORD, GROUP) && it.target.scope == GLOBAL_SCOPE) })
         meaningful.forEach { validate(it) }
@@ -182,6 +228,7 @@ class KnowledgeStore(
                 ROLE -> {
                     val row = GSON.fromJson(raw, BookCharacter::class.java)
                     require(row.bookUrl == change.target.scope && row.name == change.target.name && row.id == 0L)
+                    if (change.target.entityUuid != null) require(row.entityUuid == change.target.entityUuid)
                 }
                 RELATION -> {
                     val row = GSON.fromJson(raw, BookCharacterRelation::class.java)
@@ -214,7 +261,7 @@ class KnowledgeStore(
         if (row.kind == BATCH) {
             val batch = GSON.fromJson(row.payload, Batch::class.java)
             require(batch.id == row.id && batch.scope == row.scope && batch.createdAt >= 0 && batch.undoneAt >= 0)
-            require(batch.changes.size <= MAX_CHANGES && batch.changes.map { it.target }.distinct().size == batch.changes.size)
+            require(batch.changes.size <= MAX_CHANGES && batch.changes.map { targetIdentity(it.target) }.distinct().size == batch.changes.size)
             batch.changes.forEach { change ->
                 require(change.target.scope == batch.scope ||
                     (change.target.kind in setOf(RECORD, GROUP) && change.target.scope == GLOBAL_SCOPE))
@@ -229,11 +276,11 @@ class KnowledgeStore(
             return Result(false, reason = "预览已变化或没有可应用内容")
         val result = try {
             db.runInTransaction(Callable {
-                if (checked.changes.any { !equalSnapshot(snapshot(it.target), it.before) })
+                if (checked.changes.any { !equivalent(it.target, snapshot(it.target), it.before) })
                     return@Callable Result(false, reason = "资料已发生变化，请重新预览")
                 checked.changes.forEach { write(it.target, it.after) }
                 // Ensure the persisted snapshot truly reflects what was written.
-                check(checked.changes.all { equalSnapshot(snapshot(it.target), it.after) })
+                check(checked.changes.all { equivalent(it.target, snapshot(it.target), it.after) })
                 val now = System.currentTimeMillis()
                 val batch = Batch("batch:" + UUID.randomUUID().toString(), checked.title, checked.scope, now, checked.changes)
                 val row = KnowledgeRecord(batch.id, BATCH, batch.scope, GSON.toJson(batch), now)
@@ -254,7 +301,7 @@ class KnowledgeStore(
 
     /** Snapshot comparison is also performed again inside the undo transaction. */
     fun undoConflicts(batch: Batch): List<Target> = batch.changes.mapNotNull {
-        if (!equalSnapshot(snapshot(it.target), it.after)) it.target else null
+        if (!equivalent(it.target, snapshot(it.target), it.after)) it.target else null
     }
 
     fun undo(batchId: String, scope: String): Result {
@@ -270,7 +317,7 @@ class KnowledgeStore(
                     reason = "存在后续修改，保留当前数据，请先检查冲突")
                 // Reverse order: remove imported edges before deleting a newly imported role.
                 batch.changes.asReversed().forEach { write(it.target, it.before) }
-                check(batch.changes.all { equalSnapshot(snapshot(it.target), it.before) })
+                check(batch.changes.all { equivalent(it.target, snapshot(it.target), it.before) })
                 val now = System.currentTimeMillis()
                 db.knowledgeDao.put(row.copy(payload = GSON.toJson(batch.copy(undoneAt = now)), updatedAt = now))
                 Result(true, batch.changes.size, batch.id)
@@ -286,7 +333,7 @@ class KnowledgeStore(
         val dao = db.bookCharacterDao
         when (target.kind) {
             ROLE -> {
-                val current = dao.getCharacter(target.scope, target.name)
+                val current = character(target.scope, target.name, target.entityUuid)
                 if (raw == null) {
                     if (current != null) {
                         // Do not cascade-delete relationships added by later unrelated operations.
@@ -297,13 +344,13 @@ class KnowledgeStore(
                     }
                 } else {
                     val row = GSON.fromJson(raw, BookCharacter::class.java)
-                    if (current == null) dao.insertKnowledgeCharacter(row.copy(id = 0L))
-                    else dao.updateCharacter(row.copy(id = current.id))
+                    if (current == null) dao.insertKnowledgeCharacter(row.copy(id = 0L, entityUuid = row.entityUuid.orEmpty()))
+                    else dao.updateCharacter(row.copy(id = current.id, entityUuid = row.entityUuid.orEmpty().ifBlank { current.entityUuid }))
                 }
             }
             RELATION -> {
-                val fromId = dao.getCharacter(target.scope, target.name)?.id
-                val toId = dao.getCharacter(target.scope, target.to)?.id
+                val fromId = character(target.scope, target.name, target.entityUuid)?.id
+                val toId = character(target.scope, target.to, target.toEntityUuid)?.id
                 if (fromId == null || toId == null) {
                     check(raw == null)
                     return
@@ -380,14 +427,68 @@ class KnowledgeStore(
 
     /** New data is merged by stable record id. Missing file in a legacy backup is a no-op. */
     fun restoreRecords(restored: List<KnowledgeRecord>, groups: List<VoiceGroupSnapshot> = emptyList()) {
+        restoreBackup(emptyList(), emptyList(), restored, groups)
+    }
+
+    /** Character rows, endpoint remapping, metadata, history and groups restore atomically. */
+    fun restoreBackup(characters: List<BookCharacter>, relations: List<BookCharacterRelation>,
+                      restored: List<KnowledgeRecord>, groups: List<VoiceGroupSnapshot> = emptyList()) {
         require(restored.size <= 25_000 && restored.map { it.id }.distinct().size == restored.size)
         restored.forEach(::validateRecord)
         require(groups.size <= 1000)
         groups.forEach { validateGroup(it, it.group.name) }
+        require(characters.size <= 25_000 && relations.size <= 100_000)
+        require(characters.all { it.id > 0 && it.bookUrl.orEmpty().isNotBlank() && it.name.orEmpty().isNotBlank() &&
+            (it.entityUuid.orEmpty().isBlank() || BookCharacter.validEntityUuid(it.entityUuid)) })
+        require(characters.map { it.id }.distinct().size == characters.size)
+        require(characters.map { it.bookUrl to it.name }.distinct().size == characters.size)
+        val uuids = characters.map { it.entityUuid.orEmpty() }.filter(String::isNotBlank)
+        require(uuids.distinct().size == uuids.size)
+        val sourceById = characters.associateBy { it.id }
+        require(relations.all { it.fromCharacterId != it.toCharacterId && it.bookUrl.orEmpty().isNotBlank() &&
+            sourceById[it.fromCharacterId]?.bookUrl == it.bookUrl && sourceById[it.toCharacterId]?.bookUrl == it.bookUrl })
+        require(relations.map { listOf(it.bookUrl, it.fromCharacterId, it.toCharacterId,
+            it.relationName.orEmpty().ifBlank { "关系" }) }.distinct().size == relations.size)
         db.runInTransaction {
+            restoreBackupCharacters(characters, relations)
             restored.forEach(db.knowledgeDao::put)
             restoreBackupGroups(groups)
         }
-        if (restored.isNotEmpty() || groups.isNotEmpty()) onChanged()
+        if (characters.isNotEmpty() || relations.isNotEmpty() || restored.isNotEmpty() || groups.isNotEmpty()) onChanged()
+    }
+
+    private fun restoreBackupCharacters(characters: List<BookCharacter>, relations: List<BookCharacterRelation>) {
+        val dao = db.bookCharacterDao
+        val idMap = mutableMapOf<Long, Long>()
+        for (source in characters) {
+            val uuid = source.entityUuid.orEmpty()
+            val byName = dao.getCharacter(source.bookUrl, source.name)
+            val byUuid = uuid.takeIf(String::isNotBlank)?.let(dao::getCharacterByUuid)
+            // A portable UUID must never overwrite another entity which happens to share its name.
+            if (byUuid != null) require(byUuid.bookUrl == source.bookUrl && (byName == null || byName.id == byUuid.id))
+            if (uuid.isNotBlank() && byUuid == null) require(byName == null) { "备份角色身份与本机同名角色不同" }
+            val existing = if (uuid.isNotBlank()) byUuid else byName
+            val stable = uuid.ifBlank { existing?.entityUuid ?: BookCharacter.newEntityUuid() }
+            val saving = source.copy(id = existing?.id ?: 0L, entityUuid = stable,
+                // Old backup didn't carry an identity/possibly lacked a route: don't clear a local configured route.
+                speechRouteJson = source.speechRouteJson.orEmpty().ifBlank {
+                    if (uuid.isBlank()) existing?.speechRouteJson.orEmpty() else ""
+                }, updatedAt = source.updatedAt.takeIf { it > 0 } ?: System.currentTimeMillis())
+            val localId = if (existing == null) dao.insertKnowledgeCharacter(saving) else {
+                dao.updateCharacter(saving)
+                existing.id
+            }
+            idMap[source.id] = localId
+        }
+        for (source in relations) {
+            val from = idMap.getValue(source.fromCharacterId)
+            val to = idMap.getValue(source.toCharacterId)
+            val saving = source.copy(id = 0L, fromCharacterId = from, toCharacterId = to,
+                relationName = source.relationName.orEmpty().ifBlank { "关系" },
+                updatedAt = source.updatedAt.takeIf { it > 0 } ?: System.currentTimeMillis())
+            val existing = dao.getRelation(saving.bookUrl, from, to, saving.relationName)
+            if (existing == null) dao.insertKnowledgeRelation(saving)
+            else dao.updateRelation(saving.copy(id = existing.id))
+        }
     }
 }

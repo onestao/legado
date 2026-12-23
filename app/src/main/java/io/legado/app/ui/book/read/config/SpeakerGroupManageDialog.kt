@@ -1,5 +1,6 @@
 package io.legado.app.ui.book.read.config
 
+import io.legado.app.ui.widget.compose.setLegadoContent
 import android.content.Context
 import android.os.Bundle
 import android.view.LayoutInflater
@@ -235,7 +236,7 @@ class SpeakerGroupManageActivity : BaseActivity<ViewBinding>(
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
         composeView.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-        composeView.setContent {
+        composeView.setLegadoContent {
             SpeakerGroupManageScreen(
                 groups = groups,
                 speakerItems = items,
@@ -380,7 +381,7 @@ class SpeakerGroupManageDialog : BaseDialogFragment(0), SpeakerGroupManageAction
     ): View {
         return ComposeView(requireContext()).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-            setContent {
+            setLegadoContent {
                 SpeakerGroupManageScreen(
                     groups = groups,
                     speakerItems = items,

@@ -99,6 +99,7 @@ import io.legado.app.ui.book.read.config.speechRouteSummary
 import io.legado.app.ui.widget.compose.LegadoMiuixActionButton
 import io.legado.app.ui.widget.compose.LegadoMiuixCard
 import io.legado.app.ui.widget.compose.LegadoMiuixPalette
+import io.legado.app.ui.widget.compose.readableForeground
 import io.legado.app.ui.widget.compose.LegadoMiuixSlider
 import io.legado.app.utils.ColorUtils
 import kotlin.math.atan2
@@ -136,8 +137,8 @@ fun rememberCharacterStyle(): CharacterStyle {
     val page = ContextCompat.getColor(context, if (night) R.color.md_grey_900 else R.color.white)
     val card = if (night) 0xff202329.toInt() else 0xfff7f8fb.toInt()
     val cardAlt = ColorUtils.blendColors(card, accent, if (night) 0.18f else 0.08f)
-    val text = context.primaryTextColor
-    val subText = context.secondaryTextColor
+    val text = readableForeground(Color(card), Color(context.primaryTextColor))
+    val subText = readableForeground(Color(card), Color(context.secondaryTextColor))
     val stroke = if (night) 0x26ffffff else 0x17000000
     return CharacterStyle(
         colors = CharacterColors(
@@ -145,8 +146,8 @@ fun rememberCharacterStyle(): CharacterStyle {
             page = Color(page),
             card = Color(card),
             cardAlt = Color(cardAlt),
-            text = Color(text),
-            subText = Color(subText),
+            text = text,
+            subText = subText,
             stroke = Color(stroke),
             danger = Color(0xffe34f4f.toInt())
         ),
@@ -162,7 +163,8 @@ private fun CharacterStyle.toCharacterMiuixPalette(): LegadoMiuixPalette {
         surfaceVariant = colors.cardAlt,
         primaryText = colors.text,
         secondaryText = colors.subText,
-        danger = colors.danger
+        danger = colors.danger,
+        onAccent = readableForeground(colors.accent, colors.text)
     )
 }
 

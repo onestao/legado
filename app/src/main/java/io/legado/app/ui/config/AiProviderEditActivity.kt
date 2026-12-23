@@ -1,5 +1,6 @@
 package io.legado.app.ui.config
 
+import io.legado.app.ui.widget.compose.setLegadoContent
 import android.os.Bundle
 import android.view.View
 import android.view.ViewGroup
@@ -73,7 +74,7 @@ class AiProviderEditActivity : BaseActivity<ViewBinding>() {
                     setViewCompositionStrategy(
                         ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed
                     )
-                    setContent { AiProviderEditScreen() }
+                    setLegadoContent { AiProviderEditScreen() }
                 },
                 LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,

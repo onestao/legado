@@ -13,6 +13,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import io.legado.app.ui.widget.compose.readableForeground
 
 enum class KnowledgeUiMode(val title: String) {
     ROLES("导入角色资料"), RELATIONS("分析角色关系"), VOICE_REVIEWS("导入音色资料"), CASTING("适配角色配音")
@@ -457,7 +458,8 @@ private fun KnowledgeRowDialog(row: KnowledgeUiRow, style: CharacterStyle, actio
 
 @Composable
 private fun KnowledgeCard(style: CharacterStyle, content: @Composable ColumnScope.() -> Unit) {
-    Surface(color = style.colors.card, shape = RoundedCornerShape(style.radius), modifier = Modifier.fillMaxWidth()) {
+    Surface(color = style.colors.card, contentColor = style.colors.text,
+        shape = RoundedCornerShape(style.radius), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
     }
 }
@@ -474,5 +476,6 @@ private fun KnowledgeChoice(label: String, selected: Boolean, enabled: Boolean, 
 private fun KnowledgePrimary(text: String, enabled: Boolean, style: CharacterStyle, onClick: () -> Unit) {
     Button(onClick = onClick, enabled = enabled,
         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-        colors = ButtonDefaults.buttonColors(containerColor = style.colors.accent)) { Text(text) }
+        colors = ButtonDefaults.buttonColors(containerColor = style.colors.accent,
+            contentColor = readableForeground(style.colors.accent, style.colors.text))) { Text(text) }
 }

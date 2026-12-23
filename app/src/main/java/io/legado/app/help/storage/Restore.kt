@@ -212,22 +212,6 @@ object Restore {
             }
         }
         restoreBookCharacters(path)
-        // Legacy backups omit the file; do not clear any newer knowledge metadata.
-        if (File(path, Backup.knowledgeRecordsFileName).isFile || File(path, Backup.knowledgeSpeakerGroupsFileName).isFile) {
-            runCatching {
-                val records = if (File(path, Backup.knowledgeRecordsFileName).isFile)
-                    requireNotNull(fileToListT<io.legado.app.data.entities.KnowledgeRecord>(path, Backup.knowledgeRecordsFileName))
-                else emptyList()
-                val groups = if (File(path, Backup.knowledgeSpeakerGroupsFileName).isFile)
-                    requireNotNull(fileToListT<io.legado.app.help.knowledge.KnowledgeStore.VoiceGroupSnapshot>(path, Backup.knowledgeSpeakerGroupsFileName))
-                else emptyList()
-                io.legado.app.help.knowledge.KnowledgeStore.instance.restoreRecords(records, groups)
-            }.onFailure {
-                // Validate every record before the transaction; no partial knowledge writes.
-                AppLog.put("角色与音色资料恢复失败，已保留当前资料")
-                appCtx.toastOnUi("角色与音色资料恢复失败，已保留当前资料")
-            }
-        }
         File(path, "servers.json").takeIf {
             it.exists()
         }?.runCatching {
@@ -370,52 +354,23 @@ object Restore {
     }
 
     private fun restoreBookCharacters(path: String) {
-        val characters = fileToListT<BookCharacter>(path, Backup.bookCharactersFileName) ?: return
         kotlin.runCatching {
+            val characters = if (File(path, Backup.bookCharactersFileName).isFile)
+                requireNotNull(fileToListT<BookCharacter>(path, Backup.bookCharactersFileName)) else emptyList()
+            val relations = if (File(path, Backup.bookCharacterRelationsFileName).isFile)
+                requireNotNull(fileToListT<BookCharacterRelation>(path, Backup.bookCharacterRelationsFileName)) else emptyList()
+            // Older backups omit new files; missing means no change, malformed means abort.
+            val records = if (File(path, Backup.knowledgeRecordsFileName).isFile)
+                requireNotNull(fileToListT<io.legado.app.data.entities.KnowledgeRecord>(path, Backup.knowledgeRecordsFileName)) else emptyList()
+            val groups = if (File(path, Backup.knowledgeSpeakerGroupsFileName).isFile)
+                requireNotNull(fileToListT<io.legado.app.help.knowledge.KnowledgeStore.VoiceGroupSnapshot>(path, Backup.knowledgeSpeakerGroupsFileName)) else emptyList()
             restoreBookCharacterAvatars(path)
-            val idMap = hashMapOf<Long, Long>()
-            characters.forEach { character ->
-                val oldId = character.id
-                val normalized = character.copy(
-                    avatar = restoreBookCharacterAvatarPath(character.avatar),
-                    updatedAt = character.updatedAt.takeIf { it > 0 } ?: System.currentTimeMillis()
-                )
-                val exists = appDb.bookCharacterDao.getCharacter(normalized.bookUrl, normalized.name)
-                val newId = if (exists != null) {
-                    appDb.bookCharacterDao.updateCharacter(normalized.copy(id = exists.id))
-                    exists.id
-                } else {
-                    appDb.bookCharacterDao.insertCharacter(normalized.copy(id = 0L))
-                }
-                if (oldId > 0L) {
-                    idMap[oldId] = newId
-                }
-            }
-            fileToListT<BookCharacterRelation>(path, Backup.bookCharacterRelationsFileName)
-                ?.forEach { relation ->
-                    val fromId = idMap[relation.fromCharacterId] ?: return@forEach
-                    val toId = idMap[relation.toCharacterId] ?: return@forEach
-                    val saving = relation.copy(
-                        id = 0L,
-                        fromCharacterId = fromId,
-                        toCharacterId = toId,
-                        relationName = relation.relationName.ifBlank { "关系" },
-                        updatedAt = relation.updatedAt.takeIf { it > 0 } ?: System.currentTimeMillis()
-                    )
-                    val exists = appDb.bookCharacterDao.getRelation(
-                        saving.bookUrl,
-                        saving.fromCharacterId,
-                        saving.toCharacterId,
-                        saving.relationName
-                    )
-                    if (exists != null) {
-                        appDb.bookCharacterDao.updateRelation(saving.copy(id = exists.id))
-                    } else {
-                        appDb.bookCharacterDao.insertRelation(saving)
-                    }
-                }
+            val normalized = characters.map { it.copy(avatar = restoreBookCharacterAvatarPath(it.avatar.orEmpty()),
+                entityUuid = it.entityUuid.orEmpty()) }
+            io.legado.app.help.knowledge.KnowledgeStore.instance.restoreBackup(normalized, relations, records, groups)
         }.onFailure {
             AppLog.put("恢复角色资料出错\n${it.localizedMessage}", it)
+            appCtx.toastOnUi("角色与音色资料恢复失败，已保留当前资料")
         }
     }
 

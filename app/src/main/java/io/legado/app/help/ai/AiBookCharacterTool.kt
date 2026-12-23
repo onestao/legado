@@ -312,11 +312,15 @@ object AiBookCharacterTool {
             createdAt = old?.createdAt?.takeIf { it > 0 } ?: now,
             updatedAt = now
         )
-        val savedId = if (character.id > 0) {
-            appDb.bookCharacterDao.updateCharacter(character)
-            character.id
-        } else {
-            appDb.bookCharacterDao.insertCharacter(character)
+        val savedId = try {
+            if (character.id > 0) {
+                appDb.bookCharacterDao.updateCharacter(character)
+                character.id
+            } else {
+                appDb.bookCharacterDao.insertCharacter(character)
+            }
+        } catch (_: android.database.sqlite.SQLiteConstraintException) {
+            return@withContext errorJson("角色身份或同名资料已变化，请重新查询后确认")
         }
         if (old?.speechRouteJson.orEmpty() != character.speechRouteJson) {
             ReadAloudConfigChangeNotifier.notifySpeech()

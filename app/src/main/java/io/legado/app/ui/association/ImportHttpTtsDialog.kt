@@ -1,5 +1,6 @@
 package io.legado.app.ui.association
 
+import io.legado.app.ui.widget.compose.setLegadoContent
 import android.annotation.SuppressLint
 import android.content.DialogInterface
 import android.os.Bundle
@@ -89,7 +90,7 @@ class ImportHttpTtsDialog() : ComposeDialogFragment(),
         }
         return ComposeView(requireContext()).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-            setContent {
+            setLegadoContent {
                 ImportHttpTtsContent()
             }
         }

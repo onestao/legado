@@ -27,6 +27,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
+import io.legado.app.ui.widget.compose.setLegadoContent
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -127,7 +128,7 @@ class ConfigActivity : VMBaseActivity<ViewBinding, ConfigViewModel>() {
         titleComposeView.setViewCompositionStrategy(
             ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed
         )
-        titleComposeView.setContent {
+        titleComposeView.setLegadoContent {
             ConfigTopBar(
                 title = titleText,
                 onBack = ::supportFinishAfterTransition

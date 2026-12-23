@@ -1,5 +1,6 @@
 package io.legado.app.ui.book.read
 
+import io.legado.app.ui.widget.compose.setLegadoContent
 import android.content.Context
 import android.util.AttributeSet
 import android.view.MotionEvent
@@ -105,7 +106,7 @@ class ReadAiSummaryPanel @JvmOverloads constructor(
         clipToPadding = false
         setBackgroundColor(android.graphics.Color.TRANSPARENT)
         addView(composeView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-        composeView.setContent {
+        composeView.setLegadoContent {
             ReadAiSummaryContent(
                 state = uiState,
                 markwon = markwon,

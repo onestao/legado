@@ -15,7 +15,30 @@ import androidx.annotation.Keep
     val location: String = "",
     val excerpt: String = "",
     val url: String = "",
-    val chapter: String = ""
+    val chapter: String = "",
+    /** Offsets in the original chapter text (UTF-16, end exclusive). */
+    val startOffset: Int? = null,
+    val endOffset: Int? = null,
+    val spanId: String = "",
+    val chapterIndex: Int? = null
+)
+
+@Keep data class KnowledgeAttributeAssertion(
+    val field: String = "",
+    val value: String = "",
+    val factuality: String = "",
+    val evidence: List<KnowledgeEvidence> = emptyList(),
+    val revealChapter: Int? = null,
+    val effectiveFromChapter: Int? = null
+)
+
+@Keep data class KnowledgeIdentityLink(
+    val from: String = "",
+    val to: String = "",
+    val kind: String = "",
+    val evidence: List<KnowledgeEvidence> = emptyList(),
+    /** Set by independent validation, not by untrusted model output. */
+    val verified: Boolean = false
 )
 
 @Keep data class KnowledgeVoiceHint(
@@ -40,7 +63,9 @@ import androidx.annotation.Keep
     val identity: String = "",
     val description: String = "",
     val voice: KnowledgeVoiceHint? = null,
-    val evidence: List<KnowledgeEvidence> = emptyList()
+    val evidence: List<KnowledgeEvidence> = emptyList(),
+    val assertions: List<KnowledgeAttributeAssertion> = emptyList(),
+    val canonicalName: String = ""
 )
 
 @Keep data class KnowledgeRelation(
@@ -50,7 +75,10 @@ import androidx.annotation.Keep
     val type: String = "",
     val description: String = "",
     val strength: Int? = null,
-    val evidence: List<KnowledgeEvidence> = emptyList()
+    val evidence: List<KnowledgeEvidence> = emptyList(),
+    val factuality: String = "",
+    val revealChapter: Int? = null,
+    val effectiveFromChapter: Int? = null
 )
 
 @Keep data class KnowledgeVoiceReview(
@@ -80,7 +108,12 @@ import androidx.annotation.Keep
     val voiceReviews: List<KnowledgeVoiceReview> = emptyList(),
     val issues: List<KnowledgeIssue> = emptyList(),
     val sourceName: String = "",
-    val additionalConditions: String = ""
+    val additionalConditions: String = "",
+    val identityLinks: List<KnowledgeIdentityLink> = emptyList(),
+    /** Unverified edges are preview-only and must never create relationship mutations. */
+    val unconfirmedRelations: List<KnowledgeRelation> = emptyList(),
+    val analysisKind: String = "",
+    val identityResolved: Boolean = false
 ) {
-    val itemCount: Int get() = roles.size + relations.size + voiceReviews.size
+    val itemCount: Int get() = roles.size + relations.size + voiceReviews.size + unconfirmedRelations.orEmpty().size
 }

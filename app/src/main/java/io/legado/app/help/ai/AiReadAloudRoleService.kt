@@ -3167,7 +3167,13 @@ object AiReadAloudRoleService {
                         updatedAt = now
                     )
                     val draft = profile.copy(speechRouteJson = assignRoute(profile).toJson())
-                    val id = appDb.bookCharacterDao.insertCharacter(draft)
+                    val id = try {
+                        appDb.bookCharacterDao.insertCharacter(draft)
+                    } catch (_: android.database.sqlite.SQLiteConstraintException) {
+                        // A concurrent writer may have created this name. Do not replace its
+                        // identity, existing route or edges, nor assume it is this candidate.
+                        return@forEach
+                    }
                     val saved = draft.copy(id = id)
                     byName[saved.name] = saved
                     existing += saved

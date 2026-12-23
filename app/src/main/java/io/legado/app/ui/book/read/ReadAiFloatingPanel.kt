@@ -1,5 +1,6 @@
 ﻿package io.legado.app.ui.book.read
 
+import io.legado.app.ui.widget.compose.setLegadoContent
 import android.content.Intent
 import android.content.Context
 import android.util.AttributeSet
@@ -167,7 +168,7 @@ class ReadAiFloatingPanel @JvmOverloads constructor(
             composeView,
             LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
         )
-        composeView.setContent {
+        composeView.setLegadoContent {
             ReadAiPanelContent(
                 messages = messages,
                 historySessions = historySessions,

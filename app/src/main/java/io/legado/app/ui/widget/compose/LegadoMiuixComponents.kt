@@ -99,7 +99,7 @@ data class LegadoMiuixPalette(
     val primaryText: Color,
     val secondaryText: Color,
     val danger: Color,
-    val onAccent: Color = Color.White,
+    val onAccent: Color = readableForeground(accent, Color.White),
     val panelRadius: Dp? = null,
     val actionRadius: Dp? = null
 )
