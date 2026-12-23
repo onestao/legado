@@ -22,18 +22,17 @@ def name = "legado"
 def version = project.hasProperty("VERSION_NAME")
         ? project.property("VERSION_NAME").toString()
         : "3." + releaseTime()
-def gitCommitsText = ""
-try {
-    def gitRevList = ['git', 'rev-list', 'HEAD', '--count'].execute(null, rootDir)
-    gitRevList.waitFor()
-    gitCommitsText = gitRevList.in.text.trim()
-} catch (Throwable ignored) {
-    gitCommitsText = ""
+def rawVersionCode = project.findProperty("VERSION_CODE")?.toString()?.trim()
+def buildVersionCode
+if (rawVersionCode) {
+    if (!rawVersionCode.isInteger() || Integer.parseInt(rawVersionCode) <= 0) {
+        throw new GradleException("Invalid VERSION_CODE property: '${rawVersionCode}'")
+    }
+    buildVersionCode = Integer.parseInt(rawVersionCode)
+} else {
+    // Align default versionCode with CI's UTC epoch-minute formula so builds without -PVERSION_CODE never downgrade CI APKs.
+    buildVersionCode = Math.floorDiv(System.currentTimeMillis(), 60000L) as int
 }
-def gitCommits = gitCommitsText?.isInteger() ? Integer.parseInt(gitCommitsText) : 0
-def buildVersionCode = project.hasProperty("VERSION_CODE")
-        ? project.property("VERSION_CODE").toString().toInteger()
-        : 10000 + gitCommits
 
 android {
     compileSdk = compile_sdk_version
