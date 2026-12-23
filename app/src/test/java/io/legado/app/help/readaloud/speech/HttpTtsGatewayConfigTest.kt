@@ -1,7 +1,9 @@
 package io.legado.app.help.readaloud.speech
 
 import android.app.Application
+import android.net.Uri
 import io.legado.app.data.entities.HttpTTS
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -9,6 +11,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.mozilla.javascript.Context
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
@@ -19,6 +22,22 @@ class HttpTtsGatewayConfigTest {
     @Before
     fun setUp() {
         TtsEngineMetadataStore.resetForTest()
+    }
+
+    // Verify the generated rule's actual runtime output, not the spelling of
+    // JSON escapes (Android JSONObject may escape forward slashes).
+    private fun evaluateRule(rule: String, toneId: String): String {
+        assertTrue(rule.startsWith("@js:"))
+        val context = Context.enter()
+        try {
+            context.optimizationLevel = -1
+            val scope = context.initStandardObjects()
+            val inputs = "var speakText='测试 & 文本'; var speakSpeed=10; var currentToneID=" +
+                JSONObject.quote(toneId) + ";\n"
+            return Context.toString(context.evaluateString(scope, inputs + rule.removePrefix("@js:"), "gateway", 1, null))
+        } finally {
+            Context.exit()
+        }
     }
 
     @Test
@@ -87,9 +106,14 @@ class HttpTtsGatewayConfigTest {
                 speakers = speakers
             )
         )
-        assertTrue(openAi.url.startsWith("@js:"))
-        assertTrue(openAi.url.contains("/v1/audio/speech"))
-        assertTrue(openAi.url.contains("Bearer sk-test"))
+        val openAiRequest = evaluateRule(openAi.url, "v2").split(",", limit = 2)
+        assertEquals("https://api.openai.com/v1/audio/speech", openAiRequest[0])
+        val openAiOptions = JSONObject(openAiRequest[1])
+        assertEquals("POST", openAiOptions.getString("method"))
+        assertEquals("Bearer sk-test", openAiOptions.getJSONObject("headers").getString("Authorization"))
+        val openAiBody = JSONObject(openAiOptions.getString("body"))
+        assertEquals("测试 & 文本", openAiBody.getString("input"))
+        assertEquals("v2", openAiBody.getString("voice"))
         assertEquals(setOf("v1", "v2"), HttpTTS.catalogIds(openAi.speakersJson, HttpTTS.Catalog.SPEAKERS))
         val groups = SpeechVoiceCatalogParser.parseSpeakerGroups(openAi.speakersJson)
         assertEquals(2, groups.size)
@@ -108,6 +132,10 @@ class HttpTtsGatewayConfigTest {
         assertTrue(getSrc.url.startsWith("@js:"))
         assertTrue(getSrc.url.contains("encodeURIComponent"))
         assertTrue(!getSrc.url.contains(".endsWith("))
+        val getRequest = Uri.parse(evaluateRule(getSrc.url, "zhll_f2"))
+        assertEquals("/forward", getRequest.path)
+        assertEquals("测试 & 文本", getRequest.getQueryParameter("text"))
+        assertEquals("zhll_f2", getRequest.getQueryParameter("voice"))
         assertEquals(setOf("zhll_f2"), HttpTTS.catalogIds(getSrc.speakersJson, HttpTTS.Catalog.SPEAKERS))
 
         val postSrc = HttpTtsGatewayCompiler.compile(
@@ -120,8 +148,15 @@ class HttpTtsGatewayConfigTest {
                 extraParams = listOf(GatewayKeyValue("streaming", "true"), GatewayKeyValue("sample_rate", "24000"))
             )
         )
-        assertTrue(postSrc.url.contains("= true;"))
-        assertTrue(postSrc.url.contains("= 24000;"))
+        val postRequest = evaluateRule(postSrc.url, "speaker1").split(",", limit = 2)
+        assertEquals("http://127.0.0.1:8080/tts", postRequest[0])
+        val postOptions = JSONObject(postRequest[1])
+        assertEquals("POST", postOptions.getString("method"))
+        val postBody = JSONObject(postOptions.getString("body"))
+        assertEquals("测试 & 文本", postBody.getString("input"))
+        assertEquals("speaker1", postBody.getString("speaker"))
+        assertEquals(true, postBody.get("streaming"))
+        assertEquals(24000, postBody.getInt("sample_rate"))
     }
 
     @Test(expected = IllegalArgumentException::class)
