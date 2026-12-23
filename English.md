@@ -1,55 +1,45 @@
-# Reading Archive
+# Legado
 
 [English](English.md) · [中文](README.md)
 
-Reading Archive builds on the Legado branch maintained by Lyc, extending the open-source Android reader with reading layouts, themes, text-to-speech, AI tools and scheduled tasks.
+<p align="center"><img width="125" height="125" src="docs/archive_icon.svg" alt="Legado"></p>
+
+This fork builds on [gedoor/legado](https://github.com/gedoor/legado) → [Luoyacheng/legado](https://github.com/Luoyacheng/legado) → [Rimchars/legado](https://github.com/Rimchars/legado) (Reading Archive), focusing on an open **in-process TTS plugin ecosystem (API v1.1.0)**, **MultiTTS voice pack and engine management**, **floating read-aloud capsule & multi-role AI narration**, **reversible role/relation/voice knowledge import workflows**, and optional **free AI web search**, while retaining native & EPUB dual rendering, page templates, highlight rules, asset library, themes, and scheduled tasks.
 
 The app does not include books or book sources. Add your own sources or import local TXT and EPUB files.
 
 **NO CLAUDE** · [AI Usage Notice](AI-USAGE.md) (the project remains GPLv3-licensed).
 
-## Downloads
+## Highlights
 
-- [GitHub Releases](https://github.com/Rimchars/legado/releases)
-- [Gitee Releases](https://gitee.com/zziji/legado/releases)
-- [Gitee update channel](https://gitee.com/zziji/legado/releases/tag/latest-arm64-release)
+- **Isolated package IDs**: Release builds use `io.legado.app.tts` and debug builds use `io.legado.app.tts.test`, allowing side-by-side installation with upstream `io.legado.app.Archive` / `io.legado.app.debug`. Export a backup before migrating from an older build.
+- **Open in-process TTS plugin system (API v1.1.0)**: Zero-dependency [`:modules:tts-plugin-api`](modules/tts-plugin-api) SPI loaded in-process via `PathClassLoader` (no launcher icon, no separate background service). Includes host HTTP (multi-value headers) and WebSocket bridges, incremental streaming (encoded streams & PCM16 Mono auto-wrapped as WAV), rich typed config forms, live config change callbacks, health diagnostics, dynamic speaker refresh, SHA-256 certificate pinning, per-engine enable/disable toggles, hot reload on package install/update/remove, scoped cancellation, and bounded retries.
+- **MultiTTS voice pack & engine management**: Built-in safe-subset YAML importer for MultiTTS online/offline `.zip` packs (tag stripping, Zip Slip protection, extraction limits, atomic directory swap), plus extensible plugin importers via `TtsVoicePackImporter`. Direct entry via **My → Read-Aloud Engine Management** with inline HTTP preview, failure archive & recovery, custom engine groups, two-level vertical speaker selection, collapsible speaker groups, per-speaker tuning, and live playback speed calibration (`0.50×–2.00×`, speaker override → engine default → `1.00×`).
+- **Floating capsule & multi-role AI narration**: Floating read-aloud capsule with dual-style preview, persistent "Re-identify this chapter" action (atomic replacement preserving manual edits on failure/cancel), per-speaker emotion/style selection, and loudness normalization.
+- **Reversible role, relation & voice evaluation workflows**: Multi-format import (XLSX, CSV/TSV, JSON, YAML, TXT/Markdown, pasted text) with optional AI field mapping and extra instructions, evidence-backed AI relation drafts, local voice matching and substitute recommendations, persistent batch undo with conflict detection across restarts, and full integration with existing local/WebDAV backup and restore.
+- **Optional free AI web search (off by default)**: Supports anonymous MCP/REST engines (Parallel, AnySearch, Keenable) and experimental web engines for AI chat and reader Q&A. Sends only public search queries while keeping Tavily Key and custom MCP configurations.
+- **Reader foundation (from upstream)**: Native and EPUB text rendering, custom HTML/CSS/JS page templates and EPUB loading screens, local `.red` highlight rules, shared image/font library, day/night themes, scheduled tasks, DoH/DNS routing, and WebDAV/object storage backups.
 
-Version 15, `3.26.09242230`, is available as an arm64-v8a APK. See the release pages for downloads and full release notes.
+## Downloads, Builds & Plugin API
 
-## Features
-
-- Read from configurable book sources or local files, with bookmarks, chapter caching and reading progress.
-- Organize books with groups, custom tags, batch management and an immersive details page.
-- Use native rendering or EPUB rendering for ordinary text, with separate layout settings.
-- Import local Reeden `.red` highlight rules, search and edit rules, and select fonts and background images.
-- Customize first and continuation pages with HTML, CSS and JavaScript. Built-in themes include Minecraft, Asuka, Lord of the Mysteries and Doraemon. Scrolling templates keep the frame fixed while the text scrolls.
-- Customize EPUB loading screens in My → Interface settings. Camellia is the default, with day/night palettes and artwork extending behind the status bar.
-- Share locally imported images and fonts between highlight rules and page templates.
-- Preload nearby chapters and reuse laid-out WebViews to reduce work during page turns. Smooth mode prepares up to four nearby chapters; Extreme mode prepares up to six.
-- Configure themes, backgrounds, advanced headers and footers, comment bubbles and reading controls.
-- Use system or network TTS, text following, floating playback controls, and comic or video entry points.
-- Configure AI services and reading tools, scheduled tasks, backups, WebDAV and object storage.
-- Configure DNS/DoH providers, routing by feature, domain exceptions and DNS measurements.
-
-## Rendering differences
-
-Complex highlight artwork and CSS use EPUB rendering; native text supports basic text highlighting. Ordinary text in EPUB mode currently does not run paragraph rules or `pclick`; original image `click` actions and replacement rules remain supported. Page templates apply to ordinary text in EPUB mode and have a separate library backup.
-
-DoH is off by default and configuration changes require an app restart. Requests made internally by WebView pages and system or third-party TTS do not automatically follow native-client DNS routing.
+- **Releases**: [github.com/onestao/legado/releases](https://github.com/onestao/legado/releases)
+- **Debug Test APKs (GitHub Actions)**: [github.com/onestao/legado/actions](https://github.com/onestao/legado/actions) (pushes to `fix/legado-tts` build and verify `legado-debug-apk-arm64-v8a` with package name `io.legado.app.tts.test`)
+- **TTS Plugin API v1.1.0**: [tts-plugin-api-v1.1.0](https://github.com/onestao/legado/releases/tag/tts-plugin-api-v1.1.0) (`tts-plugin-api-1.1.0.jar`, `.aar`, `-sources.jar`, `.pom`, and `SHA256SUMS.txt`)
 
 ## Documentation
 
+- **[TTS Plugin Integration Guide (API v1.1.0, Chinese)](docs/tts-plugin-api.md)** — build independent open- or closed-source companion APKs against `tts-plugin-api-1.1.0.jar` or `io.legado.tts:tts-plugin-api:1.1.0` (`compileOnly`).
+- [Free web search (Chinese)](docs/ai-free-search.md)
+- [Web & Content Provider API](api.md)
 - [Full feature guide (Chinese)](docs/features.md)
-- [Version 15 release notes (Chinese)](docs/releases/2026-09-24-v15.md)
-- [Page templates](docs/reader-templates.md)
-- [Network and DNS](docs/doh-network.md)
+- [Page templates (Chinese)](docs/reader-templates.md)
+- [Network and DNS (Chinese)](docs/doh-network.md)
+- [Visual resource packages (Chinese)](docs/visual-resource-packages.md)
+- [Online package import (Chinese)](docs/online-package-import.md)
 - [Changelog](CHANGELOG.md)
-- [API](api.md)
-
-This release has passed automated checks, browser rendering comparisons and APK validation. Android device appearance, touch responsiveness and whole-app frame rate have not been measured.
 
 ## Credits
 
-Thanks to [gedoor/legado](https://github.com/gedoor/legado), [Luoyacheng/legado](https://github.com/Luoyacheng/legado) and their contributors. Thanks to Mingyue for the scheduled task contribution.
+Thanks to [gedoor/legado](https://github.com/gedoor/legado), [Luoyacheng/legado](https://github.com/Luoyacheng/legado), [Rimchars/legado](https://github.com/Rimchars/legado) and their contributors. Thanks to Mingyue for the scheduled task contribution.
 
 See [LICENSE](LICENSE) and the [third-party license notices](app/src/main/assets/LICENSE.md).
