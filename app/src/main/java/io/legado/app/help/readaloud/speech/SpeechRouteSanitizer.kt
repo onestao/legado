@@ -230,8 +230,8 @@ object SpeechRouteSanitizer {
     private fun isValid(route: SpeechRoute, httpTtsList: List<HttpTTS>): Boolean {
         if (!route.isConfigured) return true
         if (route.engineType == SpeechRoute.ENGINE_PLUGIN) {
-            // Preserve saved plugin routes while companion plugin is disabled or temporarily absent.
-            val pluginGroups = SpeechVoiceCatalogRepository.pluginGroups()
+            // Preserve saved plugin routes while companion plugin or sub-engine is disabled or temporarily absent.
+            val pluginGroups = SpeechVoiceCatalogRepository.pluginGroups(includeDisabled = true)
             val group = pluginGroups.firstOrNull { it.engineValue.equals(route.engineValue, ignoreCase = true) } ?: return true
             if (route.toneID.isBlank()) return true
             return group.options.isEmpty() || group.options.any { it.toneID == route.toneID }

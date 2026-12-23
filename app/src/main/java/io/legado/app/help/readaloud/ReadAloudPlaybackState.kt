@@ -15,7 +15,9 @@ data class ReadAloudPlaybackState(
     val playing: Boolean? = null,
     val buffering: Boolean = false,
     val serviceRunning: Boolean = false,
-    val sessionId: Long = 0L
+    val sessionId: Long = 0L,
+    val actualRouteJson: String = "",
+    val actualRouteFallback: Boolean = false
 ) {
     val busy: Boolean
         get() = buffering || phase == PHASE_PREPARING || phase == PHASE_BUFFERING

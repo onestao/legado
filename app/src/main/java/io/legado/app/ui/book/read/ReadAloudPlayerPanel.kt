@@ -6,6 +6,7 @@ import android.graphics.RectF
 import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.ImageView
 import androidx.activity.OnBackPressedCallback
@@ -145,8 +146,11 @@ import io.legado.app.help.readaloud.ReadAloudSpeechPlanItem
 import io.legado.app.help.readaloud.ReadAloudSpeechPlanner
 import io.legado.app.help.readaloud.ReadAloudPlaybackState
 import io.legado.app.help.readaloud.speech.SpeechRoute
+import io.legado.app.help.readaloud.speech.SpeechSpeedManager
 import io.legado.app.help.readaloud.speech.SpeechVoiceCatalogRepository
 import io.legado.app.help.readaloud.speech.SpeechVoiceEngineGroup
+import io.legado.app.help.readaloud.speech.SpeedCorrectionSource
+import io.legado.app.help.readaloud.speech.TtsEngineMetadataStore
 import io.legado.app.help.glide.ImageLoader
 import io.legado.app.model.BookCover
 import io.legado.app.model.ReadAloud
@@ -160,6 +164,8 @@ import io.legado.app.ui.book.read.config.ReaderSheetStyle
 import io.legado.app.ui.book.read.config.SpeakEngineDialog
 import io.legado.app.ui.book.read.config.SpeechVoiceRoutePickerDialog
 import io.legado.app.ui.book.read.config.TtsPluginManageDialogFragment
+import io.legado.app.ui.book.read.config.VoiceSpeedCorrectionDialog
+import io.legado.app.ui.book.read.config.VoiceSpeedTarget
 import io.legado.app.ui.book.read.config.routeMatchesGroup
 import io.legado.app.ui.book.read.page.entities.ReadAloudCue
 import io.legado.app.ui.book.read.page.entities.ReadAloudTextCleaner
@@ -175,8 +181,25 @@ import io.legado.app.utils.showDialogFragment
 import io.legado.app.utils.toastOnUi
 import io.legado.app.utils.startActivity
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
+
+internal fun isSameReidentifyContext(
+    currentBookUrl: String?,
+    currentChapterIndex: Int,
+    currentChapterUrl: String,
+    currentModelId: String,
+    targetBookUrl: String,
+    targetChapterIndex: Int,
+    targetChapterUrl: String,
+    targetModelId: String
+): Boolean {
+    return currentBookUrl == targetBookUrl &&
+        currentChapterIndex == targetChapterIndex &&
+        currentChapterUrl == targetChapterUrl &&
+        currentModelId == targetModelId
+}
 
 class ReadAloudPlayerPanel @JvmOverloads constructor(
     context: Context,
@@ -343,7 +366,15 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
         val speakerLoudnessEnabled: Boolean = AppConfig.readAloudSpeakerLoudnessEnabled,
         val speakerLoudnessGainPercent: Int = 100,
         val speakerLoudnessLearned: Boolean = false,
-        val speakerLoudnessLearnedCount: Int = 0
+        val speakerLoudnessLearnedCount: Int = 0,
+        val actualRoute: SpeechRoute = SpeechRoute(),
+        val actualRouteFallback: Boolean = false,
+        val actualEngineName: String = "系统默认",
+        val actualSpeakerName: String = "",
+        val actualPluginBaseSpeed: Float = 1.0f,
+        val voiceSpeedCorrection: Float = 1.00f,
+        val voiceSpeedSource: SpeedCorrectionSource = SpeedCorrectionSource.INHERITED_NONE,
+        val voiceSpeedFollowSystemBlocked: Boolean = false
     )
 
     private val composeView = ComposeView(context)
@@ -371,6 +402,13 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
     private var playbackCueKey = ""
     private var playbackCueText = ""
     private var playbackPlanKey = ""
+    private var playbackActualRouteJson = ""
+    private var playbackActualRouteFallback = false
+    private var reidentifyJob: kotlinx.coroutines.Job? = null
+    private var reidentifyRunning = false
+    private var reidentifyScope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main.immediate
+    )
     private var expanded = false
     private var opening = false
     private var panelPhase = PanelPhase.Hidden
@@ -378,7 +416,19 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
     private var readMenuAvoidBounds: RectF? = null
     private var openToken = 0
     private val capsuleBounds = RectF()
+    private val quickPopoverBounds = RectF()
+    private var quickPopoverVisible by mutableStateOf(false)
     private var capsulePosition by mutableStateOf(CapsulePositionState())
+    private var capsuleStyle by mutableStateOf(ReadAloudCapsuleStyle.fromPref(AppConfig.readAloudCapsuleStyle))
+    private var capsulePrimaryTone by mutableStateOf(
+        ReadAloudCapsulePrimaryTone.fromPref(AppConfig.readAloudCapsulePrimaryTone)
+    )
+    private var inReaderSide by mutableStateOf(AppConfig.readAloudInReaderSide)
+    private var inReaderYPercent by mutableStateOf(AppConfig.readAloudInReaderYPercent)
+    private var readerBgColor by mutableStateOf(resolveReaderBackgroundColor(false))
+    private var glassSampleSourceState by mutableStateOf<ViewGroup?>(null)
+    private var isEpubModeProvider: () -> Boolean = { false }
+    private var isEpubMode by mutableStateOf(false)
     private var switchingTtsEngine = false
     private var pendingTtsEngineSwitch: PendingTtsEngineSwitch? = null
     private var chapterModelCache: PlayerChapterModel? = null
@@ -416,12 +466,30 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
                 capsulePosition = capsulePosition,
                 onCapsulePositionChange = ::updateCapsulePosition,
                 onCapsuleBounds = ::updateCapsuleBounds,
+                capsuleStyle = capsuleStyle,
+                capsulePrimaryTone = capsulePrimaryTone,
+                inReaderSide = inReaderSide,
+                inReaderYPercent = inReaderYPercent,
+                readerBgColor = readerBgColor,
+                quickPopoverVisible = quickPopoverVisible,
+                glassSampleSource = glassSampleSourceState,
+                isEpubMode = isEpubMode,
+                onToggleQuickPopover = ::toggleQuickPopover,
+                onDismissQuickPopover = ::dismissQuickPopover,
+                onPersistCapsulePosition = ::persistInReaderPosition,
+                onPopoverBounds = ::updateQuickPopoverBounds,
+                onPrevParagraph = { ReadAloud.prevParagraph(context) },
+                onNextParagraph = { ReadAloud.nextParagraph(context) },
+                onStepSpeechRate = ::stepSpeechRate,
+                onCycleTimer = ::cycleTimer,
                 onOpenCharacters = { callBack?.openBookCharacters() },
                 onHideRoleDetail = ::hideRoleDetail,
                 onOpenRoleDetail = ::openRoleDetail,
                 onDismissRoleStatus = ::dismissRoleStatus,
                 onRetryRoleAssignment = ::retryRoleAssignment,
-                onRoleSegmentAssign = ::updateRoleSegmentAssignment
+                onRoleSegmentAssign = ::updateRoleSegmentAssignment,
+                onOpenRoleDetailFromSheet = ::openRoleDetailFromSheet,
+                onVoiceSpeedChanged = { refresh() }
             )
         }
     }
@@ -429,6 +497,37 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
     fun attach(lifecycleOwner: LifecycleOwner, callBack: CallBack) {
         this.callBack = callBack
         composeView.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+    }
+
+    fun setGlassSampleSource(source: ViewGroup?) {
+        glassSampleSourceState = source
+    }
+
+    fun setIsEpubModeProvider(provider: () -> Boolean) {
+        isEpubModeProvider = provider
+        refreshCapsulePreferences()
+    }
+
+    fun refreshCapsulePreferences() {
+        capsuleStyle = ReadAloudCapsuleStyle.fromPref(AppConfig.readAloudCapsuleStyle)
+        capsulePrimaryTone = ReadAloudCapsulePrimaryTone.fromPref(AppConfig.readAloudCapsulePrimaryTone)
+        inReaderSide = AppConfig.readAloudInReaderSide
+        inReaderYPercent = AppConfig.readAloudInReaderYPercent
+        val epub = isEpubModeProvider()
+        isEpubMode = epub
+        readerBgColor = resolveReaderBackgroundColor(epub)
+        if (capsuleStyle != ReadAloudCapsuleStyle.B1_COMPACT_4 && quickPopoverVisible) {
+            dismissQuickPopover()
+        }
+    }
+
+    fun showCapsule(force: Boolean = true) {
+        if (force) {
+            dismissedForCurrentRun = false
+        }
+        dismissQuickPopover()
+        refreshCapsulePreferences()
+        showPanel(expand = false, animateFromBottom = false)
     }
 
     fun open(force: Boolean = true) {
@@ -439,6 +538,8 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
         if (force) {
             dismissedForCurrentRun = false
         }
+        dismissQuickPopover()
+        refreshCapsulePreferences()
         showPanel(expand = true, animateFromBottom = true)
     }
 
@@ -458,8 +559,14 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
                     playbackBuffering = true
                 }
                 syncPlaybackUiState()
-                if (autoExpand && !dismissedForCurrentRun && (visibility != VISIBLE || !expanded)) {
-                    showPanel(animateFromBottom = true)
+                if (autoExpand && !dismissedForCurrentRun) {
+                    if (AppConfig.readAloudAutoExpandPlayer) {
+                        if (visibility != VISIBLE || !expanded) {
+                            showPanel(expand = true, animateFromBottom = true)
+                        }
+                    } else if (visibility != VISIBLE) {
+                        showCapsule(force = false)
+                    }
                 }
             }
 
@@ -565,6 +672,8 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
         playbackCueKey = state.cueKey
         playbackCueText = state.cueText
         playbackPlanKey = state.planKey
+        playbackActualRouteJson = state.actualRouteJson
+        playbackActualRouteFallback = state.actualRouteFallback
         if (cueChanged) {
             refresh()
         } else {
@@ -620,22 +729,230 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
         refresh()
     }
 
+    private fun openRoleDetailFromSheet() {
+        val book = ReadBook.book ?: run {
+            context.toastOnUi("当前未打开书籍")
+            return
+        }
+        val chapter = ReadBook.curTextChapter ?: run {
+            context.toastOnUi("当前章节尚未加载")
+            return
+        }
+        if (roleState != null &&
+            roleState?.bookUrl == book.bookUrl &&
+            roleState?.chapterIndex == chapter.chapter.index
+        ) {
+            roleDetailCollapsed = false
+            roleDetailClosed = false
+            if (roleStatusUntil <= System.currentTimeMillis()) {
+                roleStatusUntil = Long.MAX_VALUE
+            }
+            if (roleStatusText.isBlank()) {
+                roleStatusText = buildRoleStatusText(roleState!!)
+            }
+            refresh()
+            return
+        }
+        val baseCues = chapter.buildReadAloudCues(context.getPrefBoolean(PreferKey.readAloudByPage))
+        reidentifyScope.launch {
+            val cachedState = withContext(Dispatchers.IO) {
+                AiReadAloudRoleService.buildCachedRoleState(
+                    book = book,
+                    textChapter = chapter,
+                    paragraphs = baseCues.map { it.text }
+                )
+            }
+            if (ReadBook.book?.bookUrl != book.bookUrl ||
+                ReadBook.curTextChapter?.chapter?.index != chapter.chapter.index
+            ) {
+                return@launch
+            }
+            if (cachedState == null) {
+                context.toastOnUi("当前章节暂无分配明细，可点击「重新识别本章」")
+                return@launch
+            }
+            roleState = cachedState
+            roleDetailKey = "${cachedState.bookUrl}:${cachedState.chapterIndex}:${cachedState.stage}"
+            roleDetailCollapsed = false
+            roleDetailClosed = false
+            roleStatusRunning = false
+            roleStatusError = false
+            roleStatusText = buildRoleStatusText(cachedState)
+            roleStatusUntil = Long.MAX_VALUE
+            refresh()
+        }
+    }
+
     private fun retryRoleAssignment() {
-        val book = ReadBook.book ?: return
-        val bookUrl = BookCharacterIdentityMigrator.migrate(book).ifBlank { book.characterBookKey() }
-        val chapter = ReadBook.curTextChapter ?: return
-        AiReadAloudRoleService.clearChapterCache(bookUrl, chapter.chapter.index)
-        chapterModelCache = null
-        roleDetailCollapsed = true
-        roleDetailClosed = false
-        roleStatusText = "当前章节重新分配角色中"
+        if (reidentifyRunning || roleStatusRunning) {
+            context.toastOnUi("正在重新识别本章，请稍候")
+            return
+        }
+        if (!AppConfig.aiReadAloudRoleEnabled) {
+            context.toastOnUi("请先开启多角色朗读模式")
+            return
+        }
+        val modelConfig = AppConfig.aiReadAloudRoleModelConfig ?: run {
+            context.toastOnUi("未配置多角色 AI 模型")
+            return
+        }
+        if (AppConfig.aiProviderForModel(modelConfig)?.baseUrl.isNullOrBlank()) {
+            context.toastOnUi("多角色模型供应商地址无效")
+            return
+        }
+        val book = ReadBook.book ?: run {
+            context.toastOnUi("当前未打开书籍")
+            return
+        }
+        val chapter = ReadBook.curTextChapter?.takeIf { it.isCompleted } ?: run {
+            context.toastOnUi("当前章节尚未加载完成")
+            return
+        }
+        val baseCues = chapter.buildReadAloudCues(context.getPrefBoolean(PreferKey.readAloudByPage))
+        val paragraphs = baseCues.map { it.text }
+        if (paragraphs.all { it.isBlank() }) {
+            context.toastOnUi("当前章节无可识别的正文段落")
+            return
+        }
+        reidentifyScope.launch {
+            val hasOld = withContext(Dispatchers.IO) {
+                AiReadAloudRoleService.hasExistingChapterResult(book, chapter, paragraphs)
+            }
+            if (!isSameReidentifyContext(
+                    currentBookUrl = ReadBook.book?.bookUrl,
+                    currentChapterIndex = ReadBook.curTextChapter?.chapter?.index ?: -1,
+                    currentChapterUrl = ReadBook.curTextChapter?.chapter?.url.orEmpty(),
+                    currentModelId = AppConfig.aiReadAloudRoleModelConfig?.id.orEmpty(),
+                    targetBookUrl = book.bookUrl,
+                    targetChapterIndex = chapter.chapter.index,
+                    targetChapterUrl = chapter.chapter.url.orEmpty(),
+                    targetModelId = modelConfig.id
+                )
+            ) {
+                return@launch
+            }
+            if (hasOld) {
+                val activity = context as? AppCompatActivity
+                if (activity != null) {
+                    androidx.appcompat.app.AlertDialog.Builder(activity)
+                        .setTitle("重新识别本章角色")
+                        .setMessage("重新识别可能覆盖本章手动修正，并产生模型用量。此操作仅重新判定正文由谁说话，不会重置角色音色绑定。")
+                        .setNegativeButton(R.string.cancel, null)
+                        .setPositiveButton("重新识别") { _, _ ->
+                            if (isSameReidentifyContext(
+                                    currentBookUrl = ReadBook.book?.bookUrl,
+                                    currentChapterIndex = ReadBook.curTextChapter?.chapter?.index ?: -1,
+                                    currentChapterUrl = ReadBook.curTextChapter?.chapter?.url.orEmpty(),
+                                    currentModelId = AppConfig.aiReadAloudRoleModelConfig?.id.orEmpty(),
+                                    targetBookUrl = book.bookUrl,
+                                    targetChapterIndex = chapter.chapter.index,
+                                    targetChapterUrl = chapter.chapter.url.orEmpty(),
+                                    targetModelId = modelConfig.id
+                                )
+                            ) {
+                                executeReidentifyCurrentChapter(book, chapter, paragraphs, modelConfig.id)
+                            }
+                        }
+                        .show()
+                } else {
+                    executeReidentifyCurrentChapter(book, chapter, paragraphs, modelConfig.id)
+                }
+            } else {
+                executeReidentifyCurrentChapter(book, chapter, paragraphs, modelConfig.id)
+            }
+        }
+    }
+
+    private fun executeReidentifyCurrentChapter(
+        book: io.legado.app.data.entities.Book,
+        chapter: io.legado.app.ui.book.read.page.entities.TextChapter,
+        paragraphs: List<String>,
+        targetModelId: String
+    ) {
+        if (reidentifyRunning) return
+        val targetBookUrl = book.bookUrl
+        val targetChapterIndex = chapter.chapter.index
+        val targetChapterUrl = chapter.chapter.url.orEmpty()
+        reidentifyRunning = true
         roleStatusRunning = true
         roleStatusError = false
+        roleDetailClosed = false
+        roleStatusText = "重新识别本章角色中"
         roleStatusUntil = Long.MAX_VALUE
-        val pageIndex = ReadBook.durPageIndex
-        val startPos = (ReadBook.durChapterPos - chapter.getReadLength(pageIndex)).coerceAtLeast(0)
-        ReadAloud.play(context, play = true, pageIndex = pageIndex, startPos = startPos)
         refresh()
+
+        reidentifyJob?.cancel()
+        reidentifyJob = reidentifyScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    AiReadAloudRoleService.reidentifyChapter(
+                        book = book,
+                        textChapter = chapter,
+                        paragraphs = paragraphs,
+                        stage = AiReadAloudRoleState.STAGE_CURRENT
+                    )
+                }
+                // Guard against cross-writes if user switched book, chapter, or AI model while running.
+                val stillSameContext = isSameReidentifyContext(
+                    currentBookUrl = ReadBook.book?.bookUrl,
+                    currentChapterIndex = ReadBook.curTextChapter?.chapter?.index ?: -1,
+                    currentChapterUrl = ReadBook.curTextChapter?.chapter?.url.orEmpty(),
+                    currentModelId = AppConfig.aiReadAloudRoleModelConfig?.id.orEmpty(),
+                    targetBookUrl = targetBookUrl,
+                    targetChapterIndex = targetChapterIndex,
+                    targetChapterUrl = targetChapterUrl,
+                    targetModelId = targetModelId
+                )
+                if (!stillSameContext) return@launch
+
+                roleStatusRunning = false
+                when (result.status) {
+                    AiReadAloudRoleState.STATUS_SUCCESS -> {
+                        chapterModelCache = null
+                        roleStatusError = false
+                        roleStatusText = result.message.ifBlank { "本章角色重新识别完成" }
+                        roleStatusUntil = System.currentTimeMillis() + 6_000L
+                        // Rebuild active playback queue at the current position WITHOUT auto-starting!
+                        if (BaseReadAloudService.isRun) {
+                            ReadAloudConfigChangeNotifier.notifySpeech()
+                        }
+                    }
+                    AiReadAloudRoleState.STATUS_SKIPPED -> {
+                        chapterModelCache = null
+                        roleStatusError = false
+                        roleStatusText = result.message.ifBlank { "已保留手动修正" }
+                        roleStatusUntil = System.currentTimeMillis() + 6_000L
+                    }
+                    else -> {
+                        roleStatusError = true
+                        roleStatusText = result.error.ifBlank { "重新识别失败，请重试" }
+                        roleStatusUntil = Long.MAX_VALUE
+                        context.toastOnUi(roleStatusText)
+                    }
+                }
+                refresh()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } finally {
+                reidentifyRunning = false
+                val stillSameContext = isSameReidentifyContext(
+                    currentBookUrl = ReadBook.book?.bookUrl,
+                    currentChapterIndex = ReadBook.curTextChapter?.chapter?.index ?: -1,
+                    currentChapterUrl = ReadBook.curTextChapter?.chapter?.url.orEmpty(),
+                    currentModelId = AppConfig.aiReadAloudRoleModelConfig?.id.orEmpty(),
+                    targetBookUrl = targetBookUrl,
+                    targetChapterIndex = targetChapterIndex,
+                    targetChapterUrl = targetChapterUrl,
+                    targetModelId = targetModelId
+                )
+                if (roleStatusRunning) {
+                    roleStatusRunning = false
+                    if (stillSameContext) {
+                        refresh()
+                    }
+                }
+            }
+        }
     }
 
     private fun updateRoleSegmentAssignment(
@@ -744,6 +1061,8 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
     }
 
     private fun prepareChapterNavigation(chapterIndex: Int) {
+        reidentifyJob?.cancel()
+        reidentifyRunning = false
         chapterModelCache = null
         roleState = null
         roleStatusText = ""
@@ -760,6 +1079,8 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
         playbackCueKey = ""
         playbackCueText = ""
         playbackPlanKey = ""
+        playbackActualRouteJson = ""
+        playbackActualRouteFallback = false
         lastChapterStart = 0
         val bookUrl = ReadBook.book?.bookUrl.orEmpty()
         val chapterCount = ReadBook.chapterSize.coerceAtLeast(chapterIndex + 1)
@@ -820,6 +1141,9 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
 
     fun setForegroundActive(active: Boolean) {
         foregroundActive = active
+        if (active) {
+            refreshCapsulePreferences()
+        }
         syncPlaybackUiState()
     }
 
@@ -838,7 +1162,9 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
 
     fun setReadMenuVisible(visible: Boolean) {
         readMenuVisible = visible
-        if (!visible) {
+        if (visible) {
+            dismissQuickPopover()
+        } else {
             readMenuAvoidBounds = null
         }
         uiState = uiState.copy(
@@ -849,6 +1175,9 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
 
     fun setReadMenuAvoidBounds(bounds: RectF?) {
         readMenuVisible = bounds != null
+        if (bounds != null) {
+            dismissQuickPopover()
+        }
         readMenuAvoidBounds = bounds?.let(::RectF)
         uiState = uiState.copy(
             readMenuVisible = readMenuVisible,
@@ -859,7 +1188,17 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
     fun isExpanded(): Boolean = visibility == VISIBLE && expanded
 
     fun isFullPanelActive(): Boolean {
-        return visibility == VISIBLE && (panelPhase == PanelPhase.Opening || panelPhase == PanelPhase.Expanded)
+        return visibility == VISIBLE && ReadAloudCapsuleLogic.isFullPanelPhase(panelPhase)
+    }
+
+    fun isAnyOverlayActive(): Boolean {
+        return visibility == VISIBLE && ReadAloudCapsuleLogic.isOverlayPhase(panelPhase)
+    }
+
+    fun dismissQuickPopoverIfVisible(): Boolean {
+        if (!quickPopoverVisible) return false
+        dismissQuickPopover()
+        return true
     }
 
     fun close() {
@@ -867,13 +1206,19 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
     }
 
     fun refresh() {
+        refreshCapsulePreferences()
         uiState = buildState(uiState.mode)
     }
 
     fun onReadAloudConfigChanged(scope: String?) {
+        if (scope == EventBus.READ_ALOUD_CONFIG_SCOPE_CAPSULE) {
+            refreshCapsulePreferences()
+            return
+        }
         when (scope) {
             EventBus.READ_ALOUD_CONFIG_SCOPE_ENGINE,
-            EventBus.READ_ALOUD_CONFIG_SCOPE_SPEECH -> {
+            EventBus.READ_ALOUD_CONFIG_SCOPE_SPEECH,
+            EventBus.READ_ALOUD_CONFIG_SCOPE_AVAILABILITY -> {
                 invalidateTtsEngineOptions()
                 chapterModelCache = null
             }
@@ -890,8 +1235,9 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
 
     private fun showPanel(expand: Boolean = true, animateFromBottom: Boolean = true) {
         post {
-            val wasVisible = visibility == VISIBLE
+            val wasAnyOverlay = isAnyOverlayActive()
             val wasExpanded = expanded
+            refreshCapsulePreferences()
             if (expand && animateFromBottom && !AppConfig.isEInkMode) {
                 expanded = false
                 opening = true
@@ -923,8 +1269,8 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
                         readMenuAvoidBounds = readMenuAvoidBounds?.let(::RectF),
                         openToken = openToken
                     )
-                    if (!wasVisible || !wasExpanded) {
-                        callBack?.onReadAloudPlayerVisibilityChanged(true)
+                    if (!wasAnyOverlay || !wasExpanded) {
+                        callBack?.onReadAloudPlayerVisibilityChanged(isAnyOverlayActive())
                     }
                 }
                 return@post
@@ -948,18 +1294,19 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
                 readMenuAvoidBounds = readMenuAvoidBounds?.let(::RectF),
                 openToken = openToken
             )
-            if (!wasVisible || (!wasExpanded && expanded)) {
-                callBack?.onReadAloudPlayerVisibilityChanged(true)
+            if (!wasAnyOverlay || wasExpanded != expanded) {
+                callBack?.onReadAloudPlayerVisibilityChanged(isAnyOverlayActive())
             }
         }
     }
 
     private fun hidePanel() {
-        val wasVisible = visibility == VISIBLE
+        val wasAnyOverlay = isAnyOverlayActive()
         expanded = false
         opening = false
         panelPhase = PanelPhase.Hidden
         visibility = GONE
+        dismissQuickPopover()
         capsuleBounds.setEmpty()
         uiState = buildState(uiState.mode).copy(
             foregroundActive = false,
@@ -967,17 +1314,15 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
             opening = false,
             panelPhase = PanelPhase.Hidden
         )
-        if (wasVisible) {
+        if (wasAnyOverlay) {
             callBack?.onReadAloudPlayerVisibilityChanged(false)
         }
     }
 
     private fun closeByUser() {
-        if (BaseReadAloudService.isRun) {
-            dismissedForCurrentRun = true
-            hidePanel()
-        } else {
-            hidePanel()
+        when (ReadAloudCapsuleLogic.resolveClosePhase(BaseReadAloudService.isRun)) {
+            PanelPhase.Collapsed -> showCapsule(force = true)
+            else -> hidePanel()
         }
     }
 
@@ -992,6 +1337,48 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
         capsuleBounds.set(bounds)
     }
 
+    private fun updateQuickPopoverBounds(bounds: RectF) {
+        quickPopoverBounds.set(bounds)
+    }
+
+    private fun toggleQuickPopover() {
+        if (capsuleStyle != ReadAloudCapsuleStyle.B1_COMPACT_4) return
+        if (quickPopoverVisible) {
+            dismissQuickPopover()
+        } else {
+            quickPopoverVisible = true
+        }
+    }
+
+    private fun dismissQuickPopover() {
+        quickPopoverVisible = false
+        quickPopoverBounds.setEmpty()
+    }
+
+    private fun persistInReaderPosition(side: Int, yPercent: Int) {
+        val safeSide = side.coerceIn(0, 1)
+        val safePercent = yPercent.coerceIn(0, 100)
+        inReaderSide = safeSide
+        inReaderYPercent = safePercent
+        AppConfig.readAloudInReaderSide = safeSide
+        AppConfig.readAloudInReaderYPercent = safePercent
+    }
+
+    private fun stepSpeechRate(delta: Int) {
+        val baseRate = if (AppConfig.ttsFlowSys) AppConfig.defaultSpeechRate else AppConfig.ttsSpeechRate
+        if (AppConfig.ttsFlowSys) {
+            AppConfig.ttsFlowSys = false
+        }
+        AppConfig.ttsSpeechRate = ReadAloudCapsuleLogic.stepSpeechRate(baseRate, delta)
+        ReadAloud.upTtsSpeechRate(context)
+        refresh()
+    }
+
+    private fun cycleTimer() {
+        val current = BaseReadAloudService.timeMinute.takeIf { it > 0 } ?: 0
+        setTimer(ReadAloudCapsuleLogic.nextTimerMinute(current))
+    }
+
     private fun updateCapsulePosition(x: Float, y: Float) {
         val current = capsulePosition
         if (current.x != x || current.y != y) {
@@ -1000,11 +1387,27 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        if (visibility == VISIBLE && !expanded && !uiState.roleStatusVisible && !uiState.roleDetailVisible) {
-            if (ev.actionMasked == MotionEvent.ACTION_DOWN &&
-                !capsuleBounds.contains(ev.x, ev.y)
+        if (visibility == VISIBLE &&
+            panelPhase == PanelPhase.Collapsed &&
+            !uiState.roleStatusVisible &&
+            !uiState.roleDetailVisible
+        ) {
+            when (
+                ReadAloudCapsuleLogic.resolveTouchAction(
+                    actionMasked = ev.actionMasked,
+                    x = ev.x,
+                    y = ev.y,
+                    capsuleBounds = FloatBounds.fromRectF(capsuleBounds),
+                    quickPopoverVisible = quickPopoverVisible,
+                    quickPopoverBounds = FloatBounds.fromRectF(quickPopoverBounds)
+                )
             ) {
-                return false
+                CollapsedTouchAction.PASS_THROUGH -> return false
+                CollapsedTouchAction.DISMISS_POPOVER_AND_CONSUME -> {
+                    dismissQuickPopover()
+                    return true
+                }
+                CollapsedTouchAction.CONSUME -> Unit
             }
         }
         return super.dispatchTouchEvent(ev)
@@ -1336,9 +1739,43 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
                 !model.roleCacheReady
         val speechRoute = SpeechRoute.fromTtsEngineValue(ReadAloud.ttsEngine)
         val currentSpeechItem = model?.speechItems?.getOrNull(displayCueIndex)
+        val plannedRoute = currentSpeechItem?.route?.takeIf { it.isConfigured } ?: speechRoute
+        val actualRoute = playbackActualRouteJson
+            .takeIf { playbackCurrent && it.isNotBlank() }
+            ?.let(SpeechRoute::fromJson)
+            ?.takeIf { it.isConfigured }
+            ?: plannedRoute
+        val engineOptions = buildTtsEngineOptions()
+        val actualEngineGroup = engineOptions.firstOrNull {
+            it.group.engineType == actualRoute.engineType &&
+                (it.group.engineValue == actualRoute.engineValue ||
+                    (actualRoute.engineType == SpeechRoute.ENGINE_PLUGIN &&
+                        it.group.engineValue.equals(actualRoute.engineValue, ignoreCase = true)))
+        }?.group
+        val actualEngineName = actualEngineGroup?.title ?: when (actualRoute.engineType) {
+            SpeechRoute.ENGINE_HTTP -> actualRoute.engineValue.toLongOrNull()
+                ?.let { runCatching { appDb.httpTTSDao.getName(it) }.getOrNull() }
+                ?: "HTTP TTS"
+            SpeechRoute.ENGINE_PLUGIN -> io.legado.app.help.readaloud.plugin.TtsPluginManager
+                .findProvider(actualRoute.engineValue, includeDisabled = true)
+                ?.descriptor?.displayName?.ifBlank { actualRoute.engineValue }
+                ?: actualRoute.engineValue.ifBlank { "插件引擎" }
+            else -> actualRoute.speakerName.ifBlank { "系统默认" }
+        }
+        val actualSpeakerName = actualRoute.speakerName
+            .takeIf { actualRoute.toneID.isNotBlank() && it.isNotBlank() }
+            .orEmpty()
+        val actualPluginBaseSpeed = if (actualRoute.engineType == SpeechRoute.ENGINE_PLUGIN && actualRoute.toneID.isNotBlank()) {
+            actualEngineGroup?.options?.firstOrNull { it.toneID == actualRoute.toneID }?.speed ?: 1.0f
+        } else {
+            1.0f
+        }
+        val speedResolution = SpeechSpeedManager.resolve(actualRoute)
+        val isDirectSystemTts = actualRoute.engineType != SpeechRoute.ENGINE_HTTP &&
+            actualRoute.engineType != SpeechRoute.ENGINE_PLUGIN
         val loudnessInfo = ReadAloudSpeakerLoudnessManager.infoFor(
             currentSpeechItem,
-            currentSpeechItem?.route ?: speechRoute
+            actualRoute
         )
         val timerMinute = BaseReadAloudService.timeMinute
         val servicePlaying = playbackActualPlaying ?: BaseReadAloudService.isPlay()
@@ -1370,7 +1807,7 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
             chapterIndex = chapterSequence.coerceAtLeast(0),
             chapterCount = model?.chapterCount ?: ReadBook.chapterSize.coerceAtLeast(chapterSequence + 1),
             chapterPreview = model?.chapterPreview.orEmpty(),
-            ttsEngines = buildTtsEngineOptions(),
+            ttsEngines = engineOptions,
             speechRoute = speechRoute,
             characterPreview = model?.characterPreview.orEmpty(),
             audioInfo = model?.audioInfo ?: AudioInfoUi(enabled = AppConfig.aiReadAloudBgmEnabled),
@@ -1407,7 +1844,15 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
             speakerLoudnessEnabled = AppConfig.readAloudSpeakerLoudnessEnabled,
             speakerLoudnessGainPercent = (loudnessInfo.gain * 100f).roundToInt(),
             speakerLoudnessLearned = loudnessInfo.learned,
-            speakerLoudnessLearnedCount = ReadAloudSpeakerLoudnessManager.learnedSpeakerCount()
+            speakerLoudnessLearnedCount = ReadAloudSpeakerLoudnessManager.learnedSpeakerCount(),
+            actualRoute = actualRoute,
+            actualRouteFallback = playbackCurrent && playbackActualRouteFallback,
+            actualEngineName = actualEngineName,
+            actualSpeakerName = actualSpeakerName,
+            actualPluginBaseSpeed = actualPluginBaseSpeed,
+            voiceSpeedCorrection = speedResolution.effectiveMultiplier,
+            voiceSpeedSource = speedResolution.source,
+            voiceSpeedFollowSystemBlocked = isDirectSystemTts && AppConfig.ttsFlowSys
         )
     }
 
@@ -1573,6 +2018,8 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
             }
             append("|pluginCatalog=")
             append(io.legado.app.help.readaloud.plugin.TtsPluginManager.catalogVersion.value)
+            append("|meta=")
+            append(TtsEngineMetadataStore.version.value)
             append(':')
             append(io.legado.app.help.readaloud.plugin.TtsVoicePackRepository.safeAllEngines()
                 .joinToString(";") { "${it.engineCode}:${it.updatedAt}" })
@@ -1748,12 +2195,30 @@ private fun ReadAloudPlayerContent(
     capsulePosition: CapsulePositionState,
     onCapsulePositionChange: (Float, Float) -> Unit,
     onCapsuleBounds: (RectF) -> Unit,
+    capsuleStyle: ReadAloudCapsuleStyle,
+    capsulePrimaryTone: ReadAloudCapsulePrimaryTone,
+    inReaderSide: Int,
+    inReaderYPercent: Int,
+    readerBgColor: Int,
+    quickPopoverVisible: Boolean,
+    glassSampleSource: ViewGroup?,
+    isEpubMode: Boolean,
+    onToggleQuickPopover: () -> Unit,
+    onDismissQuickPopover: () -> Unit,
+    onPersistCapsulePosition: (Int, Int) -> Unit,
+    onPopoverBounds: (RectF) -> Unit,
+    onPrevParagraph: () -> Unit,
+    onNextParagraph: () -> Unit,
+    onStepSpeechRate: (Int) -> Unit,
+    onCycleTimer: () -> Unit,
     onOpenCharacters: () -> Unit,
     onHideRoleDetail: () -> Unit,
     onOpenRoleDetail: () -> Unit,
     onDismissRoleStatus: () -> Unit,
     onRetryRoleAssignment: () -> Unit,
-    onRoleSegmentAssign: (AiReadAloudRolePreviewSegment, String, Long, String) -> Unit
+    onRoleSegmentAssign: (AiReadAloudRolePreviewSegment, String, Long, String) -> Unit,
+    onOpenRoleDetailFromSheet: () -> Unit = {},
+    onVoiceSpeedChanged: () -> Unit = {}
 ) {
     val palette = ReaderSheetStyle.resolve(LocalContext.current)
     val colors = rememberPlayerColors(palette)
@@ -1765,6 +2230,7 @@ private fun ReadAloudPlayerContent(
     var sceneFullscreen by remember { mutableStateOf(false) }
     var sceneFullscreenTopBarHeight by remember { mutableStateOf(0.dp) }
     var editingRoleSegment by remember { mutableStateOf<AiReadAloudRolePreviewSegment?>(null) }
+    var voiceSpeedDialogTarget by remember { mutableStateOf<VoiceSpeedTarget?>(null) }
     val sceneFullscreenActive = sceneFullscreen &&
             state.mode == ReadAloudPlayerPanel.DisplayMode.Scene &&
             state.panelPhase == ReadAloudPlayerPanel.PanelPhase.Expanded &&
@@ -1908,6 +2374,22 @@ private fun ReadAloudPlayerContent(
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Spacer(modifier = Modifier.height(if (veryShort) 8.dp else 14.dp))
+                        QuickSpeedStrip(
+                            state = state,
+                            colors = colors,
+                            onOpenVoiceSpeed = {
+                                voiceSpeedDialogTarget = VoiceSpeedTarget(
+                                    route = state.actualRoute,
+                                    engineName = state.actualEngineName,
+                                    speakerName = state.actualSpeakerName,
+                                    isFallback = state.actualRouteFallback,
+                                    isDirectSystemTts = state.actualRoute.engineType != SpeechRoute.ENGINE_HTTP &&
+                                        state.actualRoute.engineType != SpeechRoute.ENGINE_PLUGIN,
+                                    pluginBaseSpeed = state.actualPluginBaseSpeed
+                                )
+                            }
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
                         MinimalProgress(state, colors, onProgressSeek)
                         Spacer(modifier = Modifier.height(if (veryShort) 8.dp else 12.dp))
                         PlayerControlDock(
@@ -1970,7 +2452,9 @@ private fun ReadAloudPlayerContent(
                         onChapterSelect = onChapterSelect,
                         onTimerChange = onTimerChange,
                         onEngineSelect = onEngineSelect,
-                        onOpenCharacters = onOpenCharacters
+                        onOpenCharacters = onOpenCharacters,
+                        onRetryRoleAssignment = onRetryRoleAssignment,
+                        onOpenRoleDetailFromSheet = onOpenRoleDetailFromSheet
                     )
                 }
             }
@@ -1997,6 +2481,47 @@ private fun ReadAloudPlayerContent(
         }
     }
         }
+        AnimatedVisibility(
+            visible = state.panelPhase == ReadAloudPlayerPanel.PanelPhase.Collapsed &&
+                state.serviceRunning,
+            enter = if (AppConfig.isEInkMode) {
+                fadeIn(tween(0))
+            } else {
+                fadeIn(tween(200, easing = FastOutSlowInEasing)) +
+                    scaleIn(initialScale = 0.90f, animationSpec = tween(220, easing = FastOutSlowInEasing))
+            },
+            exit = if (AppConfig.isEInkMode) {
+                fadeOut(tween(0))
+            } else {
+                fadeOut(tween(150, easing = FastOutSlowInEasing)) +
+                    scaleOut(targetScale = 0.92f, animationSpec = tween(150, easing = FastOutSlowInEasing))
+            }
+        ) {
+            ReadAloudInReaderCapsuleOverlay(
+                state = state,
+                style = capsuleStyle,
+                primaryTone = capsulePrimaryTone,
+                readerBgArgb = readerBgColor,
+                side = inReaderSide,
+                yPercent = inReaderYPercent,
+                quickPopoverVisible = quickPopoverVisible,
+                glassSampleSource = glassSampleSource,
+                isEpubMode = isEpubMode,
+                onToggleQuickPopover = onToggleQuickPopover,
+                onDismissQuickPopover = onDismissQuickPopover,
+                onPersistPosition = onPersistCapsulePosition,
+                onCapsuleBounds = onCapsuleBounds,
+                onPopoverBounds = onPopoverBounds,
+                onExpand = onExpand,
+                onPlayPause = onPlayPause,
+                onStop = onStop,
+                onPrevParagraph = onPrevParagraph,
+                onNextParagraph = onNextParagraph,
+                onOpenSettings = onOpenSettings,
+                onStepSpeechRate = onStepSpeechRate,
+                onCycleTimer = onCycleTimer
+            )
+        }
         RoleAssignmentProgressDialog(
             state = state,
             colors = colors,
@@ -2005,6 +2530,13 @@ private fun ReadAloudPlayerContent(
             onRetry = onRetryRoleAssignment,
             onEditSegment = { editingRoleSegment = it }
         )
+        voiceSpeedDialogTarget?.let { lockedTarget ->
+            VoiceSpeedCorrectionDialog(
+                target = lockedTarget,
+                onDismiss = { voiceSpeedDialogTarget = null },
+                onChanged = onVoiceSpeedChanged
+            )
+        }
         editingRoleSegment?.let { segment ->
             RoleSegmentEditDialog(
                 state = state,
@@ -2737,9 +3269,14 @@ private fun RoleAssignmentProgressDialog(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            RoleDialogAction("重新分配", colors, onRetry)
-                            RoleDialogAction("隐藏", colors, onHide)
-                            if (!state.roleStatusRunning) RoleDialogAction("关闭", colors, onDismiss)
+                            RoleDialogAction(
+                                text = if (state.roleStatusRunning) "识别中…" else "重新识别本章",
+                                colors = colors,
+                                enabled = !state.roleStatusRunning,
+                                onClick = onRetry
+                            )
+                            RoleDialogAction("隐藏", colors, onClick = onHide)
+                            if (!state.roleStatusRunning) RoleDialogAction("关闭", colors, onClick = onDismiss)
                         }
                     }
                     RoleAssignmentSummary(state, roleState, colors)
@@ -2761,21 +3298,80 @@ private fun RoleAssignmentProgressDialog(
 private fun RoleDialogAction(
     text: String,
     colors: PlayerColors,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    enabled: Boolean = true
 ) {
     Surface(
         onClick = onClick,
+        enabled = enabled,
         shape = RoundedCornerShape(LocalContext.current.composeActionRadius()),
-        color = colors.panel.copy(alpha = 0.7f),
+        color = colors.panel.copy(alpha = if (enabled) 0.7f else 0.35f),
         border = BorderStroke(1.dp, colors.panelBorder)
     ) {
         Text(
             text = text,
-            color = colors.primaryText,
+            color = if (enabled) colors.primaryText else colors.subtleText,
             fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
         )
+    }
+}
+
+@Composable
+private fun QuickSpeedStrip(
+    state: ReadAloudPlayerPanel.PlayerUiState,
+    colors: PlayerColors,
+    onOpenVoiceSpeed: () -> Unit
+) {
+    val actionShape = LocalContext.current.composeActionShape()
+    val globalText = if (state.followSystemSpeechRate) {
+        "全局 跟随系统"
+    } else {
+        "全局 ${SpeechSpeedManager.formatMultiplier((state.speechRate + 5) / 10f)}"
+    }
+    val voiceChipText = when {
+        state.voiceSpeedFollowSystemBlocked -> "当前引擎 · 跟随系统"
+        state.actualRoute.toneID.isNotBlank() ->
+            "当前音色 · ${SpeechSpeedManager.formatMultiplier(state.voiceSpeedCorrection)}"
+        else ->
+            "当前引擎 · ${SpeechSpeedManager.formatMultiplier(state.voiceSpeedCorrection)}"
+    }
+    val highlighted = !state.voiceSpeedFollowSystemBlocked &&
+        kotlin.math.abs(state.voiceSpeedCorrection - 1.0f) >= 0.005f
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Surface(
+            shape = actionShape,
+            color = colors.panel.copy(alpha = 0.72f),
+            border = BorderStroke(1.dp, colors.panelBorder)
+        ) {
+            Text(
+                text = globalText,
+                color = colors.secondaryText,
+                fontSize = 11.sp,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+            )
+        }
+        Surface(
+            onClick = onOpenVoiceSpeed,
+            shape = actionShape,
+            color = if (highlighted) colors.accent.copy(alpha = 0.22f) else colors.panel.copy(alpha = 0.85f),
+            border = BorderStroke(1.dp, if (highlighted) colors.accent else colors.panelBorder)
+        ) {
+            Text(
+                text = if (state.actualRouteFallback) "$voiceChipText · 回退" else voiceChipText,
+                color = if (highlighted) colors.accent else colors.primaryText,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+            )
+        }
     }
 }
 
@@ -4820,6 +5416,8 @@ private fun PlayerSheetPanel(
     onTimerChange: (Int) -> Unit,
     onEngineSelect: (String) -> Unit,
     onOpenCharacters: () -> Unit,
+    onRetryRoleAssignment: () -> Unit = {},
+    onOpenRoleDetailFromSheet: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val panelShape = LocalContext.current.composePanelShape()
@@ -4864,7 +5462,13 @@ private fun PlayerSheetPanel(
                     )
                     PlayerSheet.Timer -> TimerSheet(state, colors, onTimerChange)
                     PlayerSheet.Engine -> EngineSheet(state, colors, onEngineSelect)
-                    PlayerSheet.Characters -> CharactersSheet(state, colors, onOpenCharacters)
+                    PlayerSheet.Characters -> CharactersSheet(
+                        state = state,
+                        colors = colors,
+                        onOpenCharacters = onOpenCharacters,
+                        onRetryRoleAssignment = onRetryRoleAssignment,
+                        onOpenRoleDetail = onOpenRoleDetailFromSheet
+                    )
                     PlayerSheet.None -> Unit
                 }
             }
@@ -5230,7 +5834,9 @@ private fun EngineRow(
 private fun CharactersSheet(
     state: ReadAloudPlayerPanel.PlayerUiState,
     colors: PlayerColors,
-    onOpenCharacters: () -> Unit
+    onOpenCharacters: () -> Unit,
+    onRetryRoleAssignment: () -> Unit = {},
+    onOpenRoleDetail: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val actionShape = context.composeActionShape()
@@ -5254,6 +5860,62 @@ private fun CharactersSheet(
                 color = colors.subtleText,
                 fontSize = 12.sp
             )
+        }
+        if (state.multiRoleEnabled) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().height(36.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clickable(enabled = !state.roleStatusRunning, onClick = onRetryRoleAssignment),
+                        shape = actionShape,
+                        color = if (state.roleStatusRunning) colors.panel.copy(alpha = 0.5f) else colors.accent.copy(alpha = 0.18f),
+                        border = BorderStroke(1.dp, if (state.roleStatusRunning) colors.panelBorder else colors.accent.copy(alpha = 0.5f))
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                            modifier = Modifier.padding(horizontal = 8.dp)
+                        ) {
+                            if (state.roleStatusRunning) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(12.dp),
+                                    strokeWidth = 1.8.dp,
+                                    color = colors.accent,
+                                    trackColor = Color.Transparent
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                            }
+                            Text(
+                                text = if (state.roleStatusRunning) "正在识别本章…" else "重新识别本章",
+                                color = if (state.roleStatusRunning) colors.subtleText else colors.accent,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    SheetActionButton(
+                        text = "分配明细",
+                        colors = colors,
+                        shape = actionShape,
+                        modifier = Modifier.weight(0.75f),
+                        onClick = onOpenRoleDetail
+                    )
+                }
+                Text(
+                    text = "重新判定本章正文由谁说话，不重置角色音色绑定",
+                    color = colors.subtleText,
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
         if (state.characterPreview.isEmpty()) {
             Box(

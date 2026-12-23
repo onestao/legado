@@ -26,4 +26,12 @@ object ReadAloudConfigChangeNotifier {
     fun notifyAudio() {
         notify(EventBus.READ_ALOUD_CONFIG_SCOPE_AUDIO)
     }
+
+    fun notifyAvailability() {
+        notify(EventBus.READ_ALOUD_CONFIG_SCOPE_AVAILABILITY)
+    }
+
+    fun notifyCapsule() {
+        notify(EventBus.READ_ALOUD_CONFIG_SCOPE_CAPSULE)
+    }
 }

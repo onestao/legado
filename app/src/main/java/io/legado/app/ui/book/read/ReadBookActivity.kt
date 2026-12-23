@@ -304,6 +304,7 @@ class ReadBookActivity : BaseReadBookActivity(),
     ReaderTemplateDialog.PreviewHost {
 
     private var pendingReadAloudPlayerOpen = false
+    private var pendingReadAloudCapsuleOpen = false
     private var pendingReadAloudPanelIntentOpen = false
     private val shelfExitRequestGate = ShelfExitRequestGate()
     private var requestedReaderTemplate: EpubReaderTemplate? = null
@@ -546,7 +547,9 @@ class ReadBookActivity : BaseReadBookActivity(),
         binding.readAiPanel.attach(this)
         binding.readAiSummaryPanel.attach(this)
         binding.readAloudPlayerPanel.attach(this, this)
-        ReadAloudAppCapsuleHost.updateReadBookPanelActive(binding.readAloudPlayerPanel.isFullPanelActive())
+        binding.readAloudPlayerPanel.setGlassSampleSource(binding.readContentContainer)
+        binding.readAloudPlayerPanel.setIsEpubModeProvider { isEpubCoreMode() }
+        ReadAloudAppCapsuleHost.updateReadBookPanelActive(binding.readAloudPlayerPanel.isAnyOverlayActive())
         binding.readAloudPlayerPanel.post {
             consumeGlobalReadAloudPanelOpen()
         }
@@ -782,6 +785,9 @@ class ReadBookActivity : BaseReadBookActivity(),
             binding.readAloudPlayerPanel.close()
             return
         }
+        if (binding.readAloudPlayerPanel.dismissQuickPopoverIfVisible()) {
+            return
+        }
         if (binding.readAiPanel.isVisible) {
             if (!binding.readAiPanel.exitFullscreenIfNeeded()) {
                 binding.readAiPanel.close()
@@ -960,6 +966,7 @@ class ReadBookActivity : BaseReadBookActivity(),
             }
         }
         binding.readAloudPlayerPanel.setForegroundActive(true)
+        ReadAloudAppCapsuleHost.updateReadBookPanelActive(binding.readAloudPlayerPanel.isAnyOverlayActive())
         if (pendingReadAloudPanelIntentOpen && BaseReadAloudService.isRun) {
             binding.readAloudPlayerPanel.post {
                 openPendingReadAloudPanel()
@@ -996,6 +1003,13 @@ class ReadBookActivity : BaseReadBookActivity(),
         }
         justInitData = false
         networkChangedListener.unRegister()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) {
+            ReadAloudAppCapsuleHost.updateReadBookPanelActive(false)
+        }
     }
 
     override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
@@ -2223,6 +2237,7 @@ class ReadBookActivity : BaseReadBookActivity(),
     private fun openReadAloudPanelFromExternalRequest(): Boolean {
         if (!BaseReadAloudService.isRun) return false
         pendingReadAloudPlayerOpen = false
+        pendingReadAloudCapsuleOpen = false
         binding.readAloudPlayerPanel.post {
             binding.readAloudPlayerPanel.openFromBottom(force = true)
             binding.readAloudPlayerPanel.refresh()
@@ -4034,12 +4049,41 @@ class ReadBookActivity : BaseReadBookActivity(),
      * 显示朗读菜单
      */
     override fun showReadAloudDialog() {
+        if (AppConfig.readAloudAutoExpandPlayer) {
+            openReadAloudFullPlayer()
+            return
+        }
+        fun startOrShowCapsule() {
+            when {
+                !BaseReadAloudService.isRun -> {
+                    pendingReadAloudPlayerOpen = false
+                    pendingReadAloudCapsuleOpen = true
+                    onClickReadAloud()
+                }
+                BaseReadAloudService.pause -> {
+                    ReadAloud.resume(this)
+                    binding.readAloudPlayerPanel.showCapsule(force = true)
+                }
+                else -> binding.readAloudPlayerPanel.showCapsule(force = true)
+            }
+        }
+        if (binding.readMenu.isVisible) {
+            binding.readMenu.runMenuOut {
+                startOrShowCapsule()
+            }
+        } else {
+            startOrShowCapsule()
+        }
+    }
+
+    override fun openReadAloudFullPlayer() {
         fun openPlayerPanel() {
             binding.readAloudPlayerPanel.openFromBottom(force = true)
         }
         fun startOrOpenPlayerPanel() {
             when {
                 !BaseReadAloudService.isRun -> {
+                    pendingReadAloudCapsuleOpen = false
                     pendingReadAloudPlayerOpen = true
                     onClickReadAloud()
                 }
@@ -6137,6 +6181,7 @@ class ReadBookActivity : BaseReadBookActivity(),
         }
         observeEvent<ArrayList<Int>>(EventBus.UP_CONFIG) {
             handleReadConfigUpdate(it)
+            readAloudPlayerPanel.refreshCapsulePreferences()
         }
         observeEvent<Boolean>(EventBus.LIBRARY_CONTAINER_CHANGED) {
             val bookUrl = ReadBook.book?.bookUrl.orEmpty()
@@ -6155,13 +6200,26 @@ class ReadBookActivity : BaseReadBookActivity(),
             )
         }
         observeEvent<Int>(EventBus.ALOUD_STATE) {
-            val shouldOpenPendingPanel = pendingReadAloudPlayerOpen && it == Status.PLAY
-            readAloudPlayerPanel.onAloudState(it, autoExpand = !shouldOpenPendingPanel)
-            if (shouldOpenPendingPanel) {
-                pendingReadAloudPlayerOpen = false
-                readAloudPlayerPanel.openFromBottom(force = true)
-            } else if (it == Status.STOP) {
-                pendingReadAloudPlayerOpen = false
+            val shouldOpenPendingFull = pendingReadAloudPlayerOpen && it == Status.PLAY
+            val shouldOpenPendingCapsule = pendingReadAloudCapsuleOpen && it == Status.PLAY
+            readAloudPlayerPanel.onAloudState(
+                it,
+                autoExpand = !shouldOpenPendingFull && !shouldOpenPendingCapsule
+            )
+            when {
+                shouldOpenPendingFull -> {
+                    pendingReadAloudPlayerOpen = false
+                    pendingReadAloudCapsuleOpen = false
+                    readAloudPlayerPanel.openFromBottom(force = true)
+                }
+                shouldOpenPendingCapsule -> {
+                    pendingReadAloudCapsuleOpen = false
+                    readAloudPlayerPanel.showCapsule(force = true)
+                }
+                it == Status.STOP -> {
+                    pendingReadAloudPlayerOpen = false
+                    pendingReadAloudCapsuleOpen = false
+                }
             }
             if (it == Status.STOP || it == Status.PAUSE) {
                 if (isEpubCoreMode()) {

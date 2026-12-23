@@ -19,9 +19,11 @@ import io.legado.app.data.appDb
 import io.legado.app.data.entities.ReadAloudSpeakerGroup
 import io.legado.app.help.readaloud.ReadAloudConfigChangeNotifier
 import io.legado.app.help.readaloud.speech.SpeechRoute
+import io.legado.app.help.readaloud.speech.SpeechRouteAvailability
 import io.legado.app.help.readaloud.speech.SpeechVoiceCatalogRepository
 import io.legado.app.help.readaloud.speech.SpeechVoiceEngineGroup
 import io.legado.app.help.readaloud.speech.SpeechVoiceGroupRepository
+import io.legado.app.help.readaloud.speech.TtsEngineMetadataStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -89,13 +91,18 @@ private fun addToVoiceGroup(targetId: Long, engine: SpeechVoiceEngineGroup, chos
         val dao = appDb.readAloudSpeakerGroupDao
         require(dao.groups().any { it.id == targetId && !SpeechVoiceGroupRepository.isInvalidGroup(it) })
         val current = if (engine.engineType == SpeechRoute.ENGINE_PLUGIN) {
-            requireNotNull(SpeechVoiceCatalogRepository.pluginGroups().firstOrNull { it.engineValue == engine.engineValue })
+            requireNotNull(SpeechVoiceCatalogRepository.pluginGroups(includeDisabled = false).firstOrNull {
+                it.engineValue.equals(engine.engineValue, ignoreCase = true)
+            }) { "该插件引擎已停用或不可用" }
         } else {
             val id = requireNotNull(engine.engineValue.toLongOrNull())
+            check(!TtsEngineMetadataStore.isHttpArchived(id)) { "该 HTTP 音源已移入失效归档" }
             val source = requireNotNull(appDb.httpTTSDao.get(id))
-            SpeechVoiceCatalogRepository.httpGroups(listOf(source)).single()
+            SpeechVoiceCatalogRepository.httpGroups(listOf(source), includeArchived = false).single()
         }
-        val selected = current.options.filter { it.explicitSpeaker && it.key in chosen }
+        val selected = current.options.filter {
+            it.explicitSpeaker && it.key in chosen && SpeechRouteAvailability.isPlayable(it.toRoute())
+        }
         require(selected.map { it.key }.toSet() == chosen)
         val present = dao.itemsByGroup(targetId).map { SpeechVoiceGroupRepository.itemKey(it) }.toMutableSet()
         val start = (dao.maxItemOrder(targetId) ?: -1) + 1

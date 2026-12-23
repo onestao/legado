@@ -20,7 +20,9 @@ import io.legado.app.data.entities.TtsVoicePackEngine
 import io.legado.app.data.entities.TtsVoicePackSpeaker
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.readaloud.ReadAloudConfigChangeNotifier
+import io.legado.app.help.readaloud.speech.KnownPluginEngine
 import io.legado.app.help.readaloud.speech.SpeechRoute
+import io.legado.app.help.readaloud.speech.TtsEngineMetadataStore
 import io.legado.app.model.ReadAloud
 import io.legado.app.utils.MD5Utils
 import io.legado.tts.plugin.api.TtsAudioData
@@ -275,34 +277,141 @@ object TtsPluginManager {
         return refreshPlugins(notifyReadAloud = true).firstOrNull { it.packageName == packageName }
     }
 
-    fun findProvider(engineCode: String): TtsEngineProvider? {
+    data class ResolvedPluginEngine(
+        val ownerPackage: String,
+        val canonicalEngineCode: String,
+        val provider: TtsEngineProvider
+    )
+
+    fun resolveLoadedEngine(engineCode: String): ResolvedPluginEngine? {
         if (engineCode.isBlank()) return null
         val key = engineCode.lowercase()
         synchronized(lock) {
-            providerMap[key]?.let { return it }
-            return providerMap.values.firstOrNull { it.supportsEngine(engineCode) }
+            val direct = providerMap[key]
+            val owner = providerOwnerPackageMap[key]
+            if (direct != null && owner != null) {
+                return ResolvedPluginEngine(
+                    ownerPackage = owner,
+                    canonicalEngineCode = direct.descriptor.engineCode.trim().ifBlank { engineCode.trim() },
+                    provider = direct
+                )
+            }
+            for ((pkg, loaded) in loadedPlugins) {
+                val match = loaded.providers.firstOrNull {
+                    it.descriptor.engineCode.equals(engineCode, ignoreCase = true) ||
+                        it.supportsEngine(engineCode)
+                }
+                if (match != null) {
+                    return ResolvedPluginEngine(
+                        ownerPackage = pkg,
+                        canonicalEngineCode = match.descriptor.engineCode.trim().ifBlank { engineCode.trim() },
+                        provider = match
+                    )
+                }
+            }
+            return null
         }
+    }
+
+    fun resolveEngineIdentity(engineCode: String): Pair<String, String>? {
+        val raw = engineCode.trim()
+        if (raw.isEmpty()) return null
+        resolveLoadedEngine(raw)?.let { return it.ownerPackage to it.canonicalEngineCode }
+        TtsEngineMetadataStore.findKnownOwnerForEngine(raw)?.let { return it }
+        return runCatching {
+            appDb.ttsPluginDao.getEngine(raw)?.let { engine ->
+                engine.sourcePluginId.ifBlank { "unknown" } to engine.engineCode.ifBlank { raw }
+            }
+        }.getOrNull()
+    }
+
+    fun isSubEngineDisabled(packageName: String, engineCode: String): Boolean {
+        val canonical = synchronized(lock) {
+            val loaded = loadedPlugins[packageName]
+            loaded?.providers?.firstOrNull {
+                it.descriptor.engineCode.equals(engineCode, ignoreCase = true) ||
+                    it.supportsEngine(engineCode)
+            }?.descriptor?.engineCode?.trim()
+        } ?: TtsEngineMetadataStore.knownPluginEngines(packageName)
+            .firstOrNull { it.engineCode.equals(engineCode, ignoreCase = true) }?.engineCode
+            ?: engineCode.trim()
+        return TtsEngineMetadataStore.isPluginEngineDisabled(packageName, canonical)
+    }
+
+    fun isEngineManuallyDisabled(engineCode: String): Boolean {
+        if (engineCode.isBlank()) return false
+        val resolved = resolveLoadedEngine(engineCode)
+        if (resolved != null) {
+            return TtsEngineMetadataStore.isPluginEngineDisabled(
+                resolved.ownerPackage,
+                resolved.canonicalEngineCode
+            )
+        }
+        val known = TtsEngineMetadataStore.findKnownOwnerForEngine(engineCode) ?: return false
+        return TtsEngineMetadataStore.isPluginEngineDisabled(known.first, known.second)
+    }
+
+    fun setSubEngineEnabled(packageName: String, engineCode: String, enabled: Boolean) {
+        val (canonical, targetProvider) = synchronized(lock) {
+            val loaded = loadedPlugins[packageName]
+            val match = loaded?.providers?.firstOrNull {
+                it.descriptor.engineCode.equals(engineCode, ignoreCase = true) ||
+                    it.supportsEngine(engineCode)
+            }
+            val code = match?.descriptor?.engineCode?.trim()
+                ?: TtsEngineMetadataStore.knownPluginEngines(packageName)
+                    .firstOrNull { it.engineCode.equals(engineCode, ignoreCase = true) }?.engineCode
+                ?: engineCode.trim()
+            code to match
+        }
+        TtsEngineMetadataStore.setPluginEngineDisabled(
+            ownerPackage = packageName,
+            canonicalEngineCode = canonical,
+            disabled = !enabled
+        )
+        if (!enabled) {
+            cancelEngineOrProvider(canonical, targetProvider)
+        }
+        bumpCatalogVersion()
+        runCatching { ReadAloud.refreshReadAloudClass() }
+        runCatching { ReadAloudConfigChangeNotifier.notifyAvailability() }
+    }
+
+    fun findProvider(engineCode: String, includeDisabled: Boolean = false): TtsEngineProvider? {
+        val resolved = resolveLoadedEngine(engineCode) ?: return null
+        if (!includeDisabled &&
+            TtsEngineMetadataStore.isPluginEngineDisabled(
+                resolved.ownerPackage,
+                resolved.canonicalEngineCode
+            )
+        ) {
+            return null
+        }
+        return resolved.provider
     }
 
     fun getProviderOwnerPackage(engineCode: String): String? {
-        if (engineCode.isBlank()) return null
-        val key = engineCode.lowercase()
+        return resolveLoadedEngine(engineCode)?.ownerPackage
+            ?: TtsEngineMetadataStore.findKnownOwnerForEngine(engineCode)?.first
+    }
+
+    fun allProviders(includeDisabled: Boolean = false): List<TtsEngineProvider> {
         synchronized(lock) {
-            providerOwnerPackageMap[key]?.let { return it }
-            return loadedPlugins.entries.firstOrNull { (_, loaded) ->
-                loaded.providers.any { it.supportsEngine(engineCode) }
-            }?.key
+            if (includeDisabled) return providerMap.values.toList()
+            return providerMap.entries.mapNotNull { (key, provider) ->
+                val owner = providerOwnerPackageMap[key] ?: return@mapNotNull provider
+                val canonical = provider.descriptor.engineCode.trim().ifBlank { key }
+                if (TtsEngineMetadataStore.isPluginEngineDisabled(owner, canonical)) {
+                    null
+                } else {
+                    provider
+                }
+            }
         }
     }
 
-    fun allProviders(): List<TtsEngineProvider> {
-        synchronized(lock) {
-            return providerMap.values.toList()
-        }
-    }
-
-    fun safeAllProviders(): List<TtsEngineProvider> {
-        return runCatching { allProviders() }.getOrDefault(emptyList())
+    fun safeAllProviders(includeDisabled: Boolean = false): List<TtsEngineProvider> {
+        return runCatching { allProviders(includeDisabled) }.getOrDefault(emptyList())
     }
 
     fun allImporters(): List<TtsVoicePackImporter> {
@@ -313,11 +422,11 @@ object TtsPluginManager {
     }
 
     fun maxConcurrency(engineCode: String): Int {
-        return findProvider(engineCode)?.descriptor?.maxConcurrency?.coerceIn(1, 8) ?: 1
+        return findProvider(engineCode, includeDisabled = true)?.descriptor?.maxConcurrency?.coerceIn(1, 8) ?: 1
     }
 
     fun effectiveConfigFields(engineCode: String): List<TtsRichConfigField> {
-        val provider = findProvider(engineCode) ?: return emptyList()
+        val provider = findProvider(engineCode, includeDisabled = true) ?: return emptyList()
         if (provider is TtsRichConfigProvider) {
             val rich = runCatching { provider.richConfigFields() }.getOrDefault(emptyList())
             if (rich.isNotEmpty()) return rich
@@ -347,7 +456,7 @@ object TtsPluginManager {
     }
 
     fun isPackValid(engineCode: String): Boolean {
-        val provider = findProvider(engineCode) ?: return false
+        val provider = findProvider(engineCode, includeDisabled = true) ?: return false
         val engine = runCatching { appDb.ttsPluginDao.getEngine(engineCode) }.getOrNull()
         val packDir = resolvePackDir(engineCode, engine)
         val requiresPack = engine?.isOffline == true || provider.descriptor.mode == TtsEngineMode.OFFLINE
@@ -372,7 +481,7 @@ object TtsPluginManager {
         if (existing != null) {
             appDb.ttsPluginDao.updateEngineConfig(targetCode, json, System.currentTimeMillis())
         } else {
-            val provider = findProvider(engineCode)
+            val provider = findProvider(engineCode, includeDisabled = true)
             appDb.ttsPluginDao.upsertEngine(
                 TtsVoicePackEngine(
                     engineCode = targetCode,
@@ -386,7 +495,7 @@ object TtsPluginManager {
                 )
             )
         }
-        val provider = findProvider(targetCode)
+        val provider = findProvider(targetCode, includeDisabled = true)
         if (provider is TtsConfigurableProvider) {
             runCatching { provider.onConfigChanged(getEngineConfig(targetCode)) }
                 .onFailure { AppLog.put("通知插件配置变更失败 ($targetCode): ${it.localizedMessage}", it) }
@@ -400,7 +509,7 @@ object TtsPluginManager {
         engineCode: String,
         configOverride: Map<String, String>? = null
     ): TtsEngineHealth {
-        val provider = findProvider(engineCode)
+        val provider = findProvider(engineCode, includeDisabled = true)
             ?: return TtsEngineHealth(ok = false, message = "未找到可用的 TTS 插件引擎：$engineCode")
         val missing = missingRequiredConfigFields(engineCode, configOverride)
         if (missing.isNotEmpty()) {
@@ -463,7 +572,7 @@ object TtsPluginManager {
     }
 
     suspend fun refreshDynamicSpeakers(engineCode: String): Int {
-        val provider = findProvider(engineCode)
+        val provider = findProvider(engineCode, includeDisabled = true)
             ?: throw TtsPluginException("未找到可用的 TTS 插件引擎：$engineCode")
         if (provider !is TtsDynamicSpeakerProvider) {
             throw TtsPluginException("该引擎不支持动态刷新音色列表")
@@ -786,7 +895,17 @@ object TtsPluginManager {
 
     fun cancelEngine(engineCode: String) {
         val key = engineCode.lowercase()
-        cancelMatching { it.engineCodeLower == key }
+        val resolvedProvider = resolveLoadedEngine(engineCode)?.provider
+        cancelMatching {
+            it.engineCodeLower == key || (resolvedProvider != null && it.provider === resolvedProvider)
+        }
+    }
+
+    private fun cancelEngineOrProvider(engineCode: String, provider: TtsEngineProvider?) {
+        val key = engineCode.lowercase()
+        cancelMatching {
+            it.engineCodeLower == key || (provider != null && it.provider === provider)
+        }
     }
 
     private fun cancelMatching(predicate: (ActiveSynthesis) -> Boolean) {
@@ -846,8 +965,16 @@ object TtsPluginManager {
         volumeOverride: Float?
     ): PreparedSynthesis {
         val engineCode = route.engineValue
-        val provider = findProvider(engineCode)
+        val resolved = resolveLoadedEngine(engineCode)
             ?: throw NoStackTraceException("未找到可用的 TTS 插件引擎：$engineCode（请检查插件是否已安装并启用）")
+        if (TtsEngineMetadataStore.isPluginEngineDisabled(
+                resolved.ownerPackage,
+                resolved.canonicalEngineCode
+            )
+        ) {
+            throw NoStackTraceException("插件引擎已停用：$engineCode")
+        }
+        val provider = resolved.provider
         val engineEntity = runCatching { appDb.ttsPluginDao.getEngine(engineCode) }.getOrNull()
         val speakerEntity = runCatching {
             if (route.toneID.isNotBlank()) appDb.ttsPluginDao.getSpeaker(engineCode, route.toneID) else null
@@ -954,6 +1081,23 @@ object TtsPluginManager {
                 providers = providers,
                 importers = importers,
                 engineCodes = loadedCodes
+            )
+            TtsEngineMetadataStore.recordKnownPluginEngines(
+                ownerPackage = raw.packageName,
+                engines = providers.mapNotNull { provider ->
+                    val code = provider.descriptor.engineCode.trim()
+                    if (code.isEmpty()) return@mapNotNull null
+                    KnownPluginEngine(
+                        engineCode = code,
+                        displayName = provider.descriptor.displayName.ifBlank { code },
+                        mode = when (provider.descriptor.mode) {
+                            TtsEngineMode.OFFLINE -> "offline"
+                            TtsEngineMode.HYBRID -> "hybrid"
+                            else -> "online"
+                        },
+                        maxConcurrency = provider.descriptor.maxConcurrency.coerceIn(1, 8)
+                    )
+                }
             )
             raw.copy(
                 enabled = true,

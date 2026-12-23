@@ -26,6 +26,7 @@ import io.legado.app.ui.about.AboutActivity
 import io.legado.app.ui.about.ReadRecordActivity
 import io.legado.app.ui.book.bookmark.AllBookmarkActivity
 import io.legado.app.ui.book.cache.CacheManageActivity
+import io.legado.app.ui.book.read.config.SpeakEngineDialog
 import io.legado.app.ui.book.source.manage.BookSourceActivity
 import io.legado.app.ui.book.toc.rule.TxtTocRuleActivity
 import io.legado.app.ui.config.ConfigActivity
@@ -319,6 +320,9 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config),
         when (key) {
             "bookSourceManage" -> startActivity<BookSourceActivity>()
             "rssSourceManage" -> startActivity<RssSourceActivity>()
+            "speakEngineManage" -> showDialogFragment(
+                SpeakEngineDialog.newInstance(SpeakEngineDialog.ENTRY_MY_GLOBAL)
+            )
             "replaceManage" -> startActivity<ReplaceRuleActivity>()
             "dictRuleManage" -> startActivity<DictRuleActivity>()
             "txtTocRuleManage" -> startActivity<TxtTocRuleActivity>()
@@ -359,6 +363,12 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config),
                 rows = listOf(
                     actionRow("bookSourceManage", R.string.book_source_manage, R.string.book_source_manage_desc),
                     actionRow("rssSourceManage", R.string.rss_source_manage, R.string.rss_source_manage_summary),
+                    actionRow(
+                        key = "speakEngineManage",
+                        titleRes = R.string.speak_engine_manage,
+                        summaryRes = R.string.speak_engine_manage_summary,
+                        searchAliases = listOf("朗读", "引擎", "TTS", "语音", "朗读引擎管理")
+                    ),
                     actionRow("txtTocRuleManage", R.string.txt_toc_rule, R.string.config_txt_toc_rule),
                     actionRow("replaceManage", R.string.replace_purify, R.string.replace_purify_desc),
                     actionRow("dictRuleManage", R.string.dict_rule, R.string.config_dict_rule)
@@ -434,13 +444,15 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config),
         key: String,
         titleRes: Int,
         summaryRes: Int?,
-        danger: Boolean = false
+        danger: Boolean = false,
+        searchAliases: List<String> = emptyList()
     ): MySettingsRowModel {
         return MySettingsRowModel(
             key = key,
             title = getString(titleRes),
             summary = summaryRes?.let(::getString),
-            danger = danger
+            danger = danger,
+            searchAliases = searchAliases
         )
     }
 

@@ -329,7 +329,9 @@ object AiBookCharacterTool {
 
     private suspend fun listSpeechCatalogs(args: JSONObject?): String = withContext(IO) {
         val includeEmpty = args?.optBoolean("includeEmpty", true) ?: true
-        val engines = appDb.httpTTSDao.all.mapNotNull { httpTts ->
+        val engines = appDb.httpTTSDao.all
+            .filterNot { io.legado.app.help.readaloud.speech.TtsEngineMetadataStore.isHttpArchived(it.id) }
+            .mapNotNull { httpTts ->
             val speakerGroups = SpeechVoiceCatalogParser.parseSpeakerGroups(httpTts.speakersJson)
             val emotionGroups = SpeechVoiceCatalogParser.parseEmotionGroups(httpTts.emotionsJson)
             if (!includeEmpty && speakerGroups.isEmpty() && emotionGroups.isEmpty()) {
@@ -402,7 +404,8 @@ object AiBookCharacterTool {
                 }
             }
         }
-        val pluginEngines = io.legado.app.help.readaloud.speech.SpeechVoiceCatalogRepository.pluginGroups()
+        val pluginEngines = io.legado.app.help.readaloud.speech.SpeechVoiceCatalogRepository
+            .pluginGroups(includeDisabled = false)
             .filter { it.warning.isBlank() }
             .map { pluginGroup ->
                 JSONObject().apply {

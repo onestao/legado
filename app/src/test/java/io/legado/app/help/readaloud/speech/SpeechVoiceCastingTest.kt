@@ -1,11 +1,21 @@
 package io.legado.app.help.readaloud.speech
 
+import android.app.Application
 import io.legado.app.data.entities.BookCharacter
+import io.legado.app.data.entities.HttpTTS
 import io.legado.app.data.entities.ReadAloudSpeakerGroup
+import io.legado.app.data.entities.TtsVoicePackEngine
+import io.legado.app.data.entities.TtsVoicePackSpeaker
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28], application = Application::class, manifest = Config.NONE)
 class SpeechVoiceCastingTest {
 
     @Test
@@ -63,6 +73,44 @@ class SpeechVoiceCastingTest {
             SpeechVoiceAssigner.selectRoute(character, initial).toneID,
             SpeechVoiceAssigner.selectRoute(character, renamed).toneID
         )
+    }
+
+    @Test
+    fun assignableCatalogExcludesDisabledPluginsAndArchivedHttpSources() {
+        TtsEngineMetadataStore.resetForTest(TtsEngineMetadataStore.InMemoryStorage())
+        val activeHttp = HttpTTS(id = 11L, name = "活跃源", url = "https://active.invalid")
+        val archivedHttp = HttpTTS(id = 12L, name = "归档源", url = "https://archived.invalid")
+        TtsEngineMetadataStore.archiveHttpSources(listOf(archivedHttp), explicitReason = "失效") {
+            if (it == archivedHttp.id) archivedHttp else activeHttp
+        }.getOrThrow()
+
+        val httpSelectable = SpeechVoiceCatalogRepository.httpGroups(listOf(activeHttp, archivedHttp), includeArchived = false)
+        assertEquals(listOf("http:11"), httpSelectable.map { it.key })
+        assertEquals(2, SpeechVoiceCatalogRepository.httpGroups(listOf(activeHttp, archivedHttp), includeArchived = true).size)
+
+        val enabledEngine = TtsVoicePackEngine(engineCode = "edge-ok", name = "Edge OK")
+        val disabledEngine = TtsVoicePackEngine(engineCode = "edge-off", name = "Edge OFF")
+        val speakers = listOf(
+            TtsVoicePackSpeaker(id = "edge-ok:sp1", engineCode = "edge-ok", code = "sp1", name = "甲"),
+            TtsVoicePackSpeaker(id = "edge-off:sp2", engineCode = "edge-off", code = "sp2", name = "乙")
+        )
+        val pluginSelectable = SpeechVoiceCatalogRepository.pluginGroups(
+            engines = listOf(enabledEngine, disabledEngine),
+            speakers = speakers,
+            providers = emptyList(),
+            includeDisabled = false,
+            disabledCheck = { it.equals("edge-off", ignoreCase = true) }
+        )
+        assertEquals(listOf("plugin:edge-ok"), pluginSelectable.map { it.key })
+        val pluginAll = SpeechVoiceCatalogRepository.pluginGroups(
+            engines = listOf(enabledEngine, disabledEngine),
+            speakers = speakers,
+            providers = emptyList(),
+            includeDisabled = true,
+            disabledCheck = { it.equals("edge-off", ignoreCase = true) }
+        )
+        assertEquals(2, pluginAll.size)
+        assertTrue(pluginAll.first { it.engineValue == "edge-off" }.warning.contains("停用"))
     }
 
     private fun character(gender: String, age: String = "") =

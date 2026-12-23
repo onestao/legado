@@ -260,19 +260,22 @@ class ReadAloudConfigDialog : BasePrefDialogFragment() {
                     SpeechRoute.ENGINE_PLUGIN -> runCatching {
                         appDb.ttsPluginDao.getEngine(route.engineValue)?.name?.takeIf { it.isNotBlank() }
                     }.getOrNull()
-                        ?: io.legado.app.help.readaloud.plugin.TtsPluginManager.findProvider(route.engineValue)
+                        ?: io.legado.app.help.readaloud.plugin.TtsPluginManager.findProvider(route.engineValue, includeDisabled = true)
                             ?.descriptor?.displayName?.takeIf { it.isNotBlank() }
                         ?: route.engineValue.ifBlank { "插件引擎" }
                     SpeechRoute.ENGINE_SYSTEM -> route.speakerName.ifBlank { getString(R.string.system_tts) }
                     else -> getString(R.string.system_tts)
                 }
-                return buildList {
+                val base = buildList {
                     add(engineName)
                     route.speakerName
                         .takeIf { it.isNotBlank() && it != engineName }
                         ?.let(::add)
                     route.emotionName.takeIf { it.isNotBlank() }?.let(::add)
                 }.joinToString(" · ")
+                val suffix = io.legado.app.help.readaloud.speech.SpeechRouteAvailability
+                    .statusSuffixForDisplay(route)
+                return if (suffix != null) "$base（$suffix）" else base
             }
 
         override fun buildPageSpec(): SettingPageSpec {

@@ -14,6 +14,8 @@ import io.legado.app.help.MediaHelp
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.readaloud.ReadAloudPlaybackState
+import io.legado.app.help.readaloud.speech.SpeechRoute
+import io.legado.app.help.readaloud.speech.SpeechSpeedManager
 import io.legado.app.model.ReadAloud
 import io.legado.app.model.ReadBook
 import io.legado.app.utils.LogUtils
@@ -337,6 +339,38 @@ class TTSReadAloudService : BaseReadAloudService(), TextToSpeech.OnInitListener 
         }
     }
 
+    private fun currentSystemRoute(): SpeechRoute {
+        val route = ReadAloud.speechRoute
+        return if (route.engineType == SpeechRoute.ENGINE_SYSTEM) {
+            route
+        } else {
+            SpeechRoute(
+                engineType = SpeechRoute.ENGINE_SYSTEM,
+                engineValue = "",
+                speakerName = "系统默认"
+            )
+        }
+    }
+
+    override fun onReadAloudAudioConfigChanged() {
+        val tts = textToSpeech ?: return
+        if (!AppConfig.ttsFlowSys) {
+            val effectiveRate = SpeechSpeedManager.resolveDirectSystemTtsRate(
+                followSystem = false,
+                globalTtsSpeechRate = AppConfig.ttsSpeechRate,
+                route = currentSystemRoute()
+            ) ?: return
+            tts.setSpeechRate(effectiveRate)
+            if (isPlay()) {
+                // Apply on next utterance without restarting the whole chapter.
+                val cueIndex = nowSpeak
+                playStop()
+                syncToCueIndex(cueIndex)
+                play()
+            }
+        }
+    }
+
     /**
      * 更新朗读速度
      */
@@ -347,8 +381,12 @@ class TTSReadAloudService : BaseReadAloudService(), TextToSpeech.OnInitListener 
                 initTts()
             }
         } else {
-            val speechRate = (AppConfig.ttsSpeechRate + 5) / 10f
-            textToSpeech?.setSpeechRate(speechRate)
+            val effectiveRate = SpeechSpeedManager.resolveDirectSystemTtsRate(
+                followSystem = false,
+                globalTtsSpeechRate = AppConfig.ttsSpeechRate,
+                route = currentSystemRoute()
+            ) ?: ((AppConfig.ttsSpeechRate + 5) / 10f)
+            textToSpeech?.setSpeechRate(effectiveRate)
         }
     }
 
@@ -403,7 +441,9 @@ class TTSReadAloudService : BaseReadAloudService(), TextToSpeech.OnInitListener 
             val cueStartOffset = paragraphStartPos.takeIf { cueIndex == nowSpeak } ?: 0
             postReadAloudPlaybackPhase(
                 ReadAloudPlaybackState.PHASE_PLAYING,
-                cueIndex = cueIndex
+                cueIndex = cueIndex,
+                actualRouteJson = currentSystemRoute().toJson(),
+                actualRouteFallback = false
             )
             LogUtils.d(TAG, "onStart nowSpeak:$nowSpeak pageIndex:$pageIndex utteranceId:$s")
             textChapter?.let {

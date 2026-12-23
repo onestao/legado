@@ -698,7 +698,7 @@ class ReadMenu @JvmOverloads constructor(
         return when {
             ref.type == ReadMenuButtonConfig.TYPE_BUILTIN &&
                     ref.id == ReadMenuButtonConfig.Builtin.READ_ALOUD -> {
-                runMenuOut { callBack.showReadAloudDialog() }
+                runMenuOut { callBack.openReadAloudFullPlayer() }
                 true
             }
             ref.type == ReadMenuButtonConfig.TYPE_CUSTOM -> {
@@ -804,6 +804,7 @@ class ReadMenu @JvmOverloads constructor(
         fun showMoreSetting()
         fun openReadAiSummary()
         fun showReadAloudDialog()
+        fun openReadAloudFullPlayer() = showReadAloudDialog()
         fun upSystemUiVisibility()
         fun onClickReadAloud()
         fun showHelp()

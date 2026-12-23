@@ -10,6 +10,8 @@ import io.legado.app.base.BaseDialogFragment
 import io.legado.app.constant.EventBus
 import io.legado.app.databinding.DialogReadAloudBinding
 import io.legado.app.help.config.AppConfig
+import io.legado.app.help.readaloud.speech.SpeechRoute
+import io.legado.app.help.readaloud.speech.SpeechSpeedManager
 import io.legado.app.lib.theme.applyUiBodyTypefaceDeep
 import io.legado.app.lib.theme.uiTypeface
 import io.legado.app.model.ReadAloud
@@ -62,6 +64,7 @@ class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud) {
             ivTtsSpeechReduce.setColorFilter(textColor)
             tvTtsSpeed.setTextColor(palette.secondaryTextColor)
             tvTtsSpeedValue.setTextColor(textColor)
+            tvVoiceSpeedCorrection.setTextColor(palette.accentColor)
             ivTtsSpeechAdd.setColorFilter(textColor)
             ivCatalog.setColorFilter(textColor)
             tvCatalog.setTextColor(textColor)
@@ -82,6 +85,7 @@ class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud) {
         upTimerText(BaseReadAloudService.timeMinute)
         cbTtsFollowSys.isChecked = requireContext().getPrefBoolean("ttsFollowSys", true)
         upTtsSpeechRateEnabled(!cbTtsFollowSys.isChecked)
+        upVoiceSpeedCorrectionChip()
         upSeekTimer()
     }
 
@@ -115,7 +119,28 @@ class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud) {
         cbTtsFollowSys.setOnCheckedChangeListener { _, isChecked ->
             AppConfig.ttsFlowSys = isChecked
             upTtsSpeechRateEnabled(!isChecked)
+            upVoiceSpeedCorrectionChip()
             upTtsSpeechRate()
+        }
+        tvVoiceSpeedCorrection.setOnClickListener {
+            val route = ReadAloud.speechRoute
+            val engineName = when (route.engineType) {
+                SpeechRoute.ENGINE_HTTP -> route.engineValue.toLongOrNull()
+                    ?.let { io.legado.app.data.appDb.httpTTSDao.getName(it) } ?: "HTTP TTS"
+                SpeechRoute.ENGINE_PLUGIN -> io.legado.app.help.readaloud.plugin.TtsPluginManager
+                    .findProvider(route.engineValue, includeDisabled = true)?.descriptor?.displayName
+                    ?: route.engineValue.ifBlank { "插件引擎" }
+                else -> route.speakerName.ifBlank { "系统默认" }
+            }
+            VoiceSpeedCorrectionDialogFragment.newInstance(
+                VoiceSpeedTarget(
+                    route = route,
+                    engineName = engineName,
+                    speakerName = route.speakerName,
+                    isDirectSystemTts = route.engineType != SpeechRoute.ENGINE_HTTP &&
+                        route.engineType != SpeechRoute.ENGINE_PLUGIN
+                )
+            ).show(childFragmentManager, "voiceSpeedCorrection")
         }
         ivTtsSpeechReduce.setOnClickListener {
             seekTtsSpeechRate.progress = AppConfig.ttsSpeechRate - 1
@@ -217,9 +242,26 @@ class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud) {
         }
     }
 
+    @SuppressLint("SetTextI18n")
+    private fun upVoiceSpeedCorrectionChip() {
+        val route = ReadAloud.speechRoute
+        val isDirectSys = route.engineType != SpeechRoute.ENGINE_HTTP && route.engineType != SpeechRoute.ENGINE_PLUGIN
+        val label = if (isDirectSys && AppConfig.ttsFlowSys) {
+            "当前引擎 · 跟随系统"
+        } else {
+            val res = SpeechSpeedManager.resolve(route)
+            val prefix = if (route.toneID.isNotBlank()) "当前音色" else "当前引擎"
+            "$prefix · ${SpeechSpeedManager.formatMultiplier(res.effectiveMultiplier)}"
+        }
+        binding.tvVoiceSpeedCorrection.text = label
+    }
+
     override fun observeLiveBus() {
         observeEvent<Int>(EventBus.ALOUD_STATE) { upPlayState() }
         observeEvent<Int>(EventBus.READ_ALOUD_DS) { binding.seekTimer.progress = it }
+        observeEvent<android.os.Bundle>(EventBus.READ_ALOUD_CONFIG_CHANGED) {
+            upVoiceSpeedCorrectionChip()
+        }
     }
 
     interface CallBack {

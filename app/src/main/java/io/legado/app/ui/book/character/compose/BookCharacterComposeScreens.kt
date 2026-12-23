@@ -624,6 +624,7 @@ fun CharacterCardScreen(
     onBack: () -> Unit,
     onEdit: () -> Unit,
     speechEngines: List<CharacterSpeechEngineUi> = emptyList(),
+    allCatalogSpeechEngines: List<CharacterSpeechEngineUi> = speechEngines,
     onSpeechRouteChange: (String) -> Unit = {}
 ) {
     val style = rememberCharacterStyle()
@@ -648,7 +649,7 @@ fun CharacterCardScreen(
             contentPadding = androidx.compose.foundation.layout.PaddingValues(18.dp, 10.dp, 18.dp, 24.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            item { CharacterHeroCard(character, speechEngines, onSpeechRouteChange) }
+            item { CharacterHeroCard(character, speechEngines, allCatalogSpeechEngines, onSpeechRouteChange) }
             item { CharacterSection("身份", character.identity) }
             item { CharacterSection("技能", character.skills, minHeight = 112.dp) }
             item { CharacterSection("属性", character.attributes, minHeight = 112.dp) }
@@ -663,6 +664,7 @@ fun CharacterCardScreen(
 private fun CharacterHeroCard(
     character: BookCharacter,
     speechEngines: List<CharacterSpeechEngineUi>,
+    allCatalogSpeechEngines: List<CharacterSpeechEngineUi>,
     onSpeechRouteChange: (String) -> Unit
 ) {
     val style = rememberCharacterStyle()
@@ -757,6 +759,7 @@ private fun CharacterHeroCard(
             CharacterSpeechRouteQuickSwitch(
                 speechRouteJson = character.speechRouteJson,
                 speechEngines = speechEngines,
+                allCatalogSpeechEngines = allCatalogSpeechEngines,
                 onChange = onSpeechRouteChange
             )
         }
@@ -767,11 +770,13 @@ private fun CharacterHeroCard(
 private fun CharacterSpeechRouteQuickSwitch(
     speechRouteJson: String,
     speechEngines: List<CharacterSpeechEngineUi>,
+    allCatalogSpeechEngines: List<CharacterSpeechEngineUi> = speechEngines,
     onChange: (String) -> Unit
 ) {
     val style = rememberCharacterStyle()
     val route = remember(speechRouteJson) { SpeechRoute.fromJson(speechRouteJson) }
     val groups = remember(speechEngines) { speechEngines.map { it.group } }
+    val allGroups = remember(allCatalogSpeechEngines) { allCatalogSpeechEngines.map { it.group } }
     var pickerVisible by remember { mutableStateOf(false) }
     Surface(
         color = style.colors.page.copy(alpha = 0.58f),
@@ -787,7 +792,7 @@ private fun CharacterSpeechRouteQuickSwitch(
             Column(modifier = Modifier.weight(1f)) {
                 Text("角色配音", color = style.colors.subText, fontSize = 12.sp)
                 Text(
-                    text = speechRouteSummary(route, groups, defaultText = "使用默认朗读引擎"),
+                    text = speechRouteSummary(route, groups, defaultText = "使用默认朗读引擎", allCatalogGroups = allGroups),
                     color = style.colors.text,
                     fontSize = 13.sp,
                     maxLines = 1,
@@ -864,6 +869,7 @@ fun CharacterEditScreen(
     title: String,
     draft: CharacterEditDraft,
     speechEngines: List<CharacterSpeechEngineUi>,
+    allCatalogSpeechEngines: List<CharacterSpeechEngineUi> = speechEngines,
     onDraftChange: (CharacterEditDraft) -> Unit,
     onBack: () -> Unit,
     onSave: () -> Unit,
@@ -928,6 +934,7 @@ fun CharacterEditScreen(
                 CharacterSpeechRouteEditor(
                     speechRouteJson = draft.speechRouteJson,
                     speechEngines = speechEngines,
+                    allCatalogSpeechEngines = allCatalogSpeechEngines,
                     onChange = { onDraftChange(draft.copy(speechRouteJson = it)) }
                 )
             }
@@ -939,17 +946,19 @@ fun CharacterEditScreen(
 private fun CharacterSpeechRouteEditor(
     speechRouteJson: String,
     speechEngines: List<CharacterSpeechEngineUi>,
+    allCatalogSpeechEngines: List<CharacterSpeechEngineUi> = speechEngines,
     onChange: (String) -> Unit
 ) {
     val style = rememberCharacterStyle()
     val route = remember(speechRouteJson) { SpeechRoute.fromJson(speechRouteJson) }
     val groups = remember(speechEngines) { speechEngines.map { it.group } }
+    val allGroups = remember(allCatalogSpeechEngines) { allCatalogSpeechEngines.map { it.group } }
     var pickerVisible by remember { mutableStateOf(false) }
     Surface(color = style.colors.card, shape = RoundedCornerShape(style.radius)) {
         Column(modifier = Modifier.padding(16.dp)) {
             Text("角色配音", color = style.colors.subText, fontSize = 13.sp)
             Text(
-                text = speechRouteSummary(route, groups, defaultText = "使用书籍或全局默认朗读引擎"),
+                text = speechRouteSummary(route, groups, defaultText = "使用书籍或全局默认朗读引擎", allCatalogGroups = allGroups),
                 color = style.colors.text,
                 fontSize = 14.sp,
                 modifier = Modifier.padding(top = 8.dp)

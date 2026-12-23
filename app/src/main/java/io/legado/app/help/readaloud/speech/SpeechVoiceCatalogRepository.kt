@@ -87,19 +87,23 @@ object SpeechVoiceCatalogRepository {
     fun allGroups(
         context: Context,
         httpTtsList: List<HttpTTS>,
-        includeSystem: Boolean = true
+        includeSystem: Boolean = true,
+        includeArchived: Boolean = false,
+        includeDisabledPlugins: Boolean = false
     ): List<SpeechVoiceEngineGroup> {
         return buildList {
             if (includeSystem) addAll(systemGroups(context))
-            addAll(httpGroups(httpTtsList))
-            addAll(pluginGroups())
+            addAll(httpGroups(httpTtsList, includeArchived = includeArchived))
+            addAll(pluginGroups(includeDisabled = includeDisabledPlugins))
         }
     }
 
     fun pluginGroups(
         engines: List<TtsVoicePackEngine> = TtsVoicePackRepository.safeAllEngines(),
         speakers: List<TtsVoicePackSpeaker> = TtsVoicePackRepository.safeAllSpeakers(),
-        providers: List<TtsEngineProvider> = TtsPluginManager.safeAllProviders()
+        providers: List<TtsEngineProvider> = TtsPluginManager.safeAllProviders(includeDisabled = true),
+        includeDisabled: Boolean = false,
+        disabledCheck: (String) -> Boolean = TtsPluginManager::isEngineManuallyDisabled
     ): List<SpeechVoiceEngineGroup> {
         val providerByCode = LinkedHashMap<String, TtsEngineProvider>()
         providers.forEach { provider ->
@@ -123,6 +127,11 @@ object SpeechVoiceCatalogRepository {
             val engine = engineByCode[lowerCode]
             val provider = providerByCode[lowerCode]
                 ?: providers.firstOrNull { it.supportsEngine(engineCode) }
+            val canonicalCode = provider?.descriptor?.engineCode?.trim()?.ifBlank { engineCode } ?: engineCode
+            val manuallyDisabled = disabledCheck(canonicalCode) || disabledCheck(engineCode)
+            if (manuallyDisabled && !includeDisabled) {
+                return@mapNotNull null
+            }
             val packSpeakers = speakersByEngine[lowerCode].orEmpty()
             val builtInSpeakers = if (packSpeakers.isEmpty()) {
                 runCatching { provider?.builtInSpeakers().orEmpty() }.getOrDefault(emptyList())
@@ -216,7 +225,11 @@ object SpeechVoiceCatalogRepository {
             val hasEmptyAndNonEmpty = styleSignatures.any { it.isEmpty() } && nonEmptyStyleSets.isNotEmpty()
             val hasPerSpeakerStyles = nonEmptyStyleSets.size >= 2 || hasEmptyAndNonEmpty
 
-            val warning = resolvePluginWarning(engineCode, engine, provider)
+            val baseWarning = resolvePluginWarning(engineCode, engine, provider)
+            val warning = when {
+                manuallyDisabled -> "已在插件管理中停用"
+                else -> baseWarning
+            }
             val title = engine?.name?.ifBlank { engineCode }
                 ?: provider?.descriptor?.displayName?.ifBlank { engineCode }
                 ?: engineCode
@@ -248,8 +261,13 @@ object SpeechVoiceCatalogRepository {
         }
     }
 
-    fun httpGroups(httpTtsList: List<HttpTTS>): List<SpeechVoiceEngineGroup> {
-        return httpTtsList.map { httpTts ->
+    fun httpGroups(
+        httpTtsList: List<HttpTTS>,
+        includeArchived: Boolean = false
+    ): List<SpeechVoiceEngineGroup> {
+        return httpTtsList.mapNotNull { httpTts ->
+            val archived = TtsEngineMetadataStore.isHttpArchived(httpTts.id)
+            if (archived && !includeArchived) return@mapNotNull null
             val emotions = emotions(httpTts)
             val speakerGroups = speakerGroups(httpTts)
             val speakerWarning = if (httpTts.speakersJson.isNotBlank() && speakerGroups.isEmpty()) {
@@ -257,6 +275,10 @@ object SpeechVoiceCatalogRepository {
             } else {
                 ""
             }
+            val warning = listOf(
+                "已移入失效归档".takeIf { archived },
+                speakerWarning.takeIf { it.isNotBlank() }
+            ).filterNotNull().joinToString(" · ")
             val options = if (speakerGroups.isEmpty()) {
                 listOf(
                     SpeechVoiceOption(
@@ -290,7 +312,7 @@ object SpeechVoiceCatalogRepository {
                 val explicitCount = options.count { it.explicitSpeaker }
                 if (explicitCount > 0) add("${explicitCount} 个发言人")
                 if (emotions.isNotEmpty()) add("${emotions.size} 个情绪")
-                if (speakerWarning.isNotBlank()) add(speakerWarning)
+                if (warning.isNotBlank()) add(warning)
             }.joinToString(" · ").ifBlank { "普通 HTTP TTS" }
             SpeechVoiceEngineGroup(
                 key = "http:${httpTts.id}",
@@ -302,7 +324,7 @@ object SpeechVoiceCatalogRepository {
                 emotions = emotions,
                 loginKey = httpTts.id.toString(),
                 loginUrl = httpTts.loginUrl,
-                warning = speakerWarning
+                warning = warning
             )
         }
     }
@@ -340,8 +362,8 @@ object SpeechVoiceCatalogRepository {
     }
 
     fun assignableRoutes(httpTtsList: List<HttpTTS>): List<SpeechRoute> {
-        val httpGroups = httpGroups(httpTtsList)
-        val activePluginGroups = pluginGroups().filter { it.warning.isBlank() }
+        val httpGroups = httpGroups(httpTtsList, includeArchived = false)
+        val activePluginGroups = pluginGroups(includeDisabled = false).filter { it.warning.isBlank() }
         val explicitVoices = (httpGroups + activePluginGroups)
             .flatMap { group -> group.options.map { it to group.emotions.firstOrNull() } }
             .filter { (option, _) -> option.explicitSpeaker }

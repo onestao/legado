@@ -197,6 +197,20 @@
                 android:textColor="@color/primaryText"
                 android:textSize="14sp" />
 
+            <TextView
+                android:id="@+id/tv_voice_speed_correction"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center"
+                android:layout_marginStart="8dp"
+                android:background="?android:attr/selectableItemBackgroundBorderless"
+                android:clickable="true"
+                android:focusable="true"
+                android:paddingHorizontal="6dp"
+                android:paddingVertical="2dp"
+                android:textColor="@color/accent"
+                android:textSize="12sp" />
+
             <Space
                 android:layout_width="0dp"
                 android:layout_height="1dp"

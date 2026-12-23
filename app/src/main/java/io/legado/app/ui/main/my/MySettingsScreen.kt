@@ -69,7 +69,8 @@ internal data class MySettingsRowModel(
     val title: String,
     val summary: String? = null,
     val kind: MySettingsRowKind = MySettingsRowKind.Action,
-    val danger: Boolean = false
+    val danger: Boolean = false,
+    val searchAliases: List<String> = emptyList()
 )
 
 internal data class MySettingsSectionModel(
@@ -82,12 +83,12 @@ internal data class MyWebServiceUiState(
     val summary: String
 )
 
-private data class VisibleSection(
+internal data class VisibleSection(
     val title: String,
     val rows: List<VisibleRow>
 )
 
-private data class VisibleRow(
+internal data class VisibleRow(
     val row: MySettingsRowModel,
     val summary: String,
     val searchTarget: MySettingsSubSearchItem?
@@ -405,7 +406,7 @@ private fun EmptySettingsFrame(
     }
 }
 
-private fun buildVisibleSections(
+internal fun buildVisibleSections(
     sections: List<MySettingsSectionModel>,
     subSearchItems: List<MySettingsSubSearchItem>,
     searchQuery: String,
@@ -432,6 +433,7 @@ private fun buildVisibleSections(
                 || row.title.lowercase().contains(query)
                 || summary.lowercase().contains(query)
                 || row.key.lowercase().contains(query)
+                || row.searchAliases.any { it.lowercase().contains(query) }
                 || matchedSubItems.isNotEmpty()
             if (visible) {
                 VisibleRow(

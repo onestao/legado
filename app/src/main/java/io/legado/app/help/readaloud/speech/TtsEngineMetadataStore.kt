@@ -1,0 +1,932 @@
+package io.legado.app.help.readaloud.speech
+
+import androidx.annotation.VisibleForTesting
+import io.legado.app.constant.PreferKey
+import io.legado.app.data.entities.HttpTTS
+import io.legado.app.utils.MD5Utils
+import io.legado.app.utils.defaultSharedPreferences
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
+import org.json.JSONObject
+import splitties.init.appCtx
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.round
+
+data class KnownPluginEngine(
+    val engineCode: String,
+    val displayName: String,
+    val mode: String = "online",
+    val maxConcurrency: Int = 1
+)
+
+data class HttpTtsCustomGroup(
+    val id: String,
+    val name: String,
+    val sortOrder: Int = 0,
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L
+)
+
+enum class HttpTtsProbeStatus {
+    UNCHECKED,
+    AVAILABLE,
+    NEED_AUTH_OR_CONFIG,
+    TRANSIENT_FAILURE,
+    UNAVAILABLE
+}
+
+data class HttpTtsProbeRecord(
+    val httpTtsId: Long,
+    val status: HttpTtsProbeStatus,
+    val testedAt: Long,
+    val toneID: String = "",
+    val speakerName: String = "",
+    val emotionTag: String = "",
+    val reason: String = "",
+    val configSignature: String = "",
+    val stale: Boolean = false
+)
+
+data class HttpTtsArchiveRecord(
+    val httpTtsId: Long,
+    val archivedAt: Long,
+    val reason: String = "",
+    val testedAt: Long = 0L,
+    val previousGroupId: String? = null,
+    val previousGroupName: String = ""
+)
+
+data class RestoreHttpArchiveResult(
+    val restoredGroupId: String?,
+    val restoredGroupName: String?
+)
+
+/**
+ * Host-side metadata store for TTS engine management without altering Room schema v115.
+ * Backs plugin sub-engine switches, HTTP custom groups/membership, probe & archive states,
+ * speaker-group fold/expand states, and per-engine/per-voice speed corrections.
+ */
+object TtsEngineMetadataStore {
+
+    interface Storage {
+        fun getString(key: String): String?
+        fun putString(key: String, value: String)
+    }
+
+    class InMemoryStorage : Storage {
+        private val map = ConcurrentHashMap<String, String>()
+        override fun getString(key: String): String? = map[key]
+        override fun putString(key: String, value: String) {
+            map[key] = value
+        }
+    }
+
+    private class SharedPrefsStorage : Storage {
+        private val fallback = InMemoryStorage()
+
+        private fun prefs() = runCatching { appCtx.defaultSharedPreferences }.getOrNull()
+
+        override fun getString(key: String): String? {
+            val sp = prefs() ?: return fallback.getString(key)
+            return runCatching { sp.getString(key, null) }.getOrElse { fallback.getString(key) }
+        }
+
+        override fun putString(key: String, value: String) {
+            val sp = prefs()
+            if (sp == null) {
+                fallback.putString(key, value)
+                return
+            }
+            val saved = runCatching { sp.edit().putString(key, value).apply() }.isSuccess
+            if (!saved) {
+                fallback.putString(key, value)
+            }
+        }
+    }
+
+    private val RESERVED_GROUP_NAMES = setOf(
+        "全部",
+        "未分组",
+        "失效归档",
+        "失效发言人",
+        "系统",
+        "系统默认",
+        "插件",
+        "all",
+        "ungrouped",
+        "archived"
+    )
+
+    private const val MIN_SPEED = 0.50f
+    private const val MAX_SPEED = 2.00f
+    private const val SPEED_STEP = 0.05f
+
+    private val lock = Any()
+
+    @Volatile
+    private var storage: Storage = SharedPrefsStorage()
+
+    private val _version = MutableStateFlow(0L)
+    val version: StateFlow<Long> = _version.asStateFlow()
+
+    @VisibleForTesting
+    fun resetForTest(customStorage: Storage = InMemoryStorage()) {
+        synchronized(lock) {
+            storage = customStorage
+            _version.value = _version.value + 1L
+        }
+    }
+
+    @VisibleForTesting
+    fun useStorageForTest(customStorage: Storage) {
+        synchronized(lock) {
+            storage = customStorage
+            _version.value = _version.value + 1L
+        }
+    }
+
+    private fun bumpVersionLocked() {
+        _version.value = _version.value + 1L
+    }
+
+    // -------------------------------------------------------------------------
+    // 1. Plugin sub-engines (Req 2)
+    // -------------------------------------------------------------------------
+
+    fun pluginSubEngineKey(ownerPackage: String, canonicalEngineCode: String): String {
+        return "${ownerPackage.trim().lowercase()}|${canonicalEngineCode.trim().lowercase()}"
+    }
+
+    fun disabledPluginEngineKeys(): Set<String> = synchronized(lock) {
+        readDisabledPluginKeysLocked()
+    }
+
+    fun isPluginEngineDisabled(ownerPackage: String, canonicalEngineCode: String): Boolean {
+        if (ownerPackage.isBlank() || canonicalEngineCode.isBlank()) return false
+        val key = pluginSubEngineKey(ownerPackage, canonicalEngineCode)
+        return synchronized(lock) {
+            key in readDisabledPluginKeysLocked()
+        }
+    }
+
+    fun setPluginEngineDisabled(
+        ownerPackage: String,
+        canonicalEngineCode: String,
+        disabled: Boolean
+    ) {
+        if (ownerPackage.isBlank() || canonicalEngineCode.isBlank()) return
+        val key = pluginSubEngineKey(ownerPackage, canonicalEngineCode)
+        synchronized(lock) {
+            val set = readDisabledPluginKeysLocked().toMutableSet()
+            val changed = if (disabled) set.add(key) else set.remove(key)
+            if (changed) {
+                writeDisabledPluginKeysLocked(set)
+                bumpVersionLocked()
+            }
+        }
+    }
+
+    fun recordKnownPluginEngines(ownerPackage: String, engines: List<KnownPluginEngine>) {
+        val pkg = ownerPackage.trim()
+        if (pkg.isEmpty()) return
+        synchronized(lock) {
+            val all = readKnownPluginEnginesLocked().toMutableMap()
+            val normalized = engines
+                .filter { it.engineCode.isNotBlank() }
+                .distinctBy { it.engineCode.lowercase() }
+            if (all[pkg] != normalized) {
+                all[pkg] = normalized
+                writeKnownPluginEnginesLocked(all)
+                bumpVersionLocked()
+            }
+        }
+    }
+
+    fun knownPluginEngines(ownerPackage: String): List<KnownPluginEngine> {
+        val pkg = ownerPackage.trim()
+        if (pkg.isEmpty()) return emptyList()
+        return synchronized(lock) {
+            readKnownPluginEnginesLocked()[pkg].orEmpty()
+        }
+    }
+
+    fun findKnownOwnerForEngine(engineCode: String): Pair<String, String>? {
+        val target = engineCode.trim()
+        if (target.isEmpty()) return null
+        return synchronized(lock) {
+            val all = readKnownPluginEnginesLocked()
+            for ((pkg, engines) in all) {
+                val match = engines.firstOrNull { it.engineCode.equals(target, ignoreCase = true) }
+                if (match != null) return@synchronized pkg to match.engineCode
+            }
+            null
+        }
+    }
+
+    private fun readDisabledPluginKeysLocked(): Set<String> {
+        val raw = storage.getString(PreferKey.ttsDisabledPluginEngines).orEmpty()
+        if (raw.isBlank()) return emptySet()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildSet {
+                for (i in 0 until arr.length()) {
+                    arr.optString(i).trim().lowercase().takeIf { it.isNotEmpty() }?.let(::add)
+                }
+            }
+        }.getOrDefault(emptySet())
+    }
+
+    private fun writeDisabledPluginKeysLocked(keys: Set<String>) {
+        val arr = JSONArray()
+        keys.sorted().forEach(arr::put)
+        storage.putString(PreferKey.ttsDisabledPluginEngines, arr.toString())
+    }
+
+    private fun readKnownPluginEnginesLocked(): Map<String, List<KnownPluginEngine>> {
+        val raw = storage.getString(PreferKey.ttsKnownPluginEngines).orEmpty()
+        if (raw.isBlank()) return emptyMap()
+        return runCatching {
+            val root = JSONObject(raw)
+            val result = LinkedHashMap<String, List<KnownPluginEngine>>()
+            root.keys().forEach { pkg ->
+                val arr = root.optJSONArray(pkg) ?: return@forEach
+                val list = ArrayList<KnownPluginEngine>(arr.length())
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val code = obj.optString("code").trim()
+                    if (code.isEmpty()) continue
+                    list.add(
+                        KnownPluginEngine(
+                            engineCode = code,
+                            displayName = obj.optString("name").ifBlank { code },
+                            mode = obj.optString("mode").ifBlank { "online" },
+                            maxConcurrency = obj.optInt("maxConcurrency", 1).coerceIn(1, 8)
+                        )
+                    )
+                }
+                result[pkg] = list
+            }
+            result
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun writeKnownPluginEnginesLocked(map: Map<String, List<KnownPluginEngine>>) {
+        val root = JSONObject()
+        map.forEach { (pkg, engines) ->
+            val arr = JSONArray()
+            engines.forEach { e ->
+                arr.put(
+                    JSONObject().apply {
+                        put("code", e.engineCode)
+                        put("name", e.displayName)
+                        put("mode", e.mode)
+                        put("maxConcurrency", e.maxConcurrency)
+                    }
+                )
+            }
+            root.put(pkg, arr)
+        }
+        storage.putString(PreferKey.ttsKnownPluginEngines, root.toString())
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. HTTP Custom Groups (Req 4)
+    // -------------------------------------------------------------------------
+
+    fun validateCustomGroupName(
+        rawName: String,
+        excludeGroupId: String? = null
+    ): Result<String> = synchronized(lock) {
+        validateCustomGroupNameLocked(rawName, readHttpGroupsLocked(), excludeGroupId)
+    }
+
+    private fun validateCustomGroupNameLocked(
+        rawName: String,
+        groups: List<HttpTtsCustomGroup>,
+        excludeGroupId: String? = null
+    ): Result<String> {
+        val trimmed = rawName.trim()
+        if (trimmed.isEmpty()) {
+            return Result.failure(IllegalArgumentException("分组名称不能为空"))
+        }
+        if (trimmed.length > 40) {
+            return Result.failure(IllegalArgumentException("分组名称不能超过 40 个字符"))
+        }
+        if (RESERVED_GROUP_NAMES.any { it.equals(trimmed, ignoreCase = true) }) {
+            return Result.failure(IllegalArgumentException("“$trimmed”为系统保留名称，请换一个名称"))
+        }
+        val duplicate = groups.any {
+            it.id != excludeGroupId && it.name.equals(trimmed, ignoreCase = true)
+        }
+        if (duplicate) {
+            return Result.failure(IllegalArgumentException("已存在同名分组“$trimmed”"))
+        }
+        return Result.success(trimmed)
+    }
+
+    fun httpCustomGroups(): List<HttpTtsCustomGroup> = synchronized(lock) {
+        readHttpGroupsLocked()
+    }
+
+    fun httpGroupMembership(): Map<Long, String> = synchronized(lock) {
+        readHttpMembershipLocked()
+    }
+
+    fun httpGroupIdOf(httpTtsId: Long): String? = synchronized(lock) {
+        val groupId = readHttpMembershipLocked()[httpTtsId] ?: return null
+        groupId.takeIf { id -> readHttpGroupsLocked().any { it.id == id } }
+    }
+
+    fun createHttpGroup(rawName: String): Result<HttpTtsCustomGroup> = synchronized(lock) {
+        val groups = readHttpGroupsLocked().toMutableList()
+        val name = validateCustomGroupNameLocked(rawName, groups).getOrElse {
+            return Result.failure(it)
+        }
+        val now = System.currentTimeMillis()
+        val nextOrder = (groups.maxOfOrNull { it.sortOrder } ?: -1) + 1
+        val created = HttpTtsCustomGroup(
+            id = "grp_${UUID.randomUUID().toString().replace("-", "").take(16)}",
+            name = name,
+            sortOrder = nextOrder,
+            createdAt = now,
+            updatedAt = now
+        )
+        groups.add(created)
+        writeHttpGroupsLocked(groups)
+        bumpVersionLocked()
+        Result.success(created)
+    }
+
+    fun renameHttpGroup(groupId: String, rawName: String): Result<HttpTtsCustomGroup> = synchronized(lock) {
+        val groups = readHttpGroupsLocked().toMutableList()
+        val index = groups.indexOfFirst { it.id == groupId }
+        if (index < 0) {
+            return Result.failure(IllegalStateException("分组不存在或已被删除"))
+        }
+        val name = validateCustomGroupNameLocked(rawName, groups, excludeGroupId = groupId).getOrElse {
+            return Result.failure(it)
+        }
+        val updated = groups[index].copy(name = name, updatedAt = System.currentTimeMillis())
+        groups[index] = updated
+        writeHttpGroupsLocked(groups)
+        bumpVersionLocked()
+        Result.success(updated)
+    }
+
+    fun deleteHttpGroup(groupId: String): Boolean = synchronized(lock) {
+        val groups = readHttpGroupsLocked().toMutableList()
+        val removed = groups.removeAll { it.id == groupId }
+        if (!removed) return false
+        writeHttpGroupsLocked(groups)
+        val membership = readHttpMembershipLocked().toMutableMap()
+        val memberChanged = membership.entries.removeAll { it.value == groupId }
+        if (memberChanged) {
+            writeHttpMembershipLocked(membership)
+        }
+        bumpVersionLocked()
+        true
+    }
+
+    fun moveHttpSourcesToGroup(
+        expectedSources: List<HttpTTS>,
+        targetGroupId: String?,
+        lookup: (Long) -> HttpTTS?
+    ): Result<Int> = synchronized(lock) {
+        if (expectedSources.isEmpty()) {
+            return Result.failure(IllegalStateException("请先选择 HTTP 音源"))
+        }
+        val distinctSources = expectedSources.distinctBy { it.id }
+        val groups = readHttpGroupsLocked()
+        if (targetGroupId != null && groups.none { it.id == targetGroupId }) {
+            return Result.failure(IllegalStateException("目标分组已变更或被删除，未修改任何分组，请刷新后重试"))
+        }
+        val stale = distinctSources.any { lookup(it.id) == null }
+        if (stale) {
+            return Result.failure(IllegalStateException("选中的音源在提交前已变更或被删除，未修改任何分组，请刷新后重试"))
+        }
+        val membership = readHttpMembershipLocked().toMutableMap()
+        distinctSources.forEach { src ->
+            if (targetGroupId == null) {
+                membership.remove(src.id)
+            } else {
+                membership[src.id] = targetGroupId
+            }
+        }
+        writeHttpMembershipLocked(membership)
+        bumpVersionLocked()
+        Result.success(distinctSources.size)
+    }
+
+    fun moveHttpSourcesToNewGroup(
+        expectedSources: List<HttpTTS>,
+        rawName: String,
+        lookup: (Long) -> HttpTTS?
+    ): Result<HttpTtsCustomGroup> = synchronized(lock) {
+        if (expectedSources.isEmpty()) {
+            return Result.failure(IllegalStateException("请先选择 HTTP 音源"))
+        }
+        val distinctSources = expectedSources.distinctBy { it.id }
+        val groups = readHttpGroupsLocked().toMutableList()
+        val name = validateCustomGroupNameLocked(rawName, groups).getOrElse {
+            return Result.failure(it)
+        }
+        val stale = distinctSources.any { lookup(it.id) == null }
+        if (stale) {
+            return Result.failure(IllegalStateException("选中的音源在提交前已变更或被删除，未新建分组也未修改任何音源，请刷新后重试"))
+        }
+        val now = System.currentTimeMillis()
+        val nextOrder = (groups.maxOfOrNull { it.sortOrder } ?: -1) + 1
+        val created = HttpTtsCustomGroup(
+            id = "grp_${UUID.randomUUID().toString().replace("-", "").take(16)}",
+            name = name,
+            sortOrder = nextOrder,
+            createdAt = now,
+            updatedAt = now
+        )
+        groups.add(created)
+        writeHttpGroupsLocked(groups)
+        val membership = readHttpMembershipLocked().toMutableMap()
+        distinctSources.forEach { src -> membership[src.id] = created.id }
+        writeHttpMembershipLocked(membership)
+        bumpVersionLocked()
+        Result.success(created)
+    }
+
+    private fun readHttpGroupsLocked(): List<HttpTtsCustomGroup> {
+        val raw = storage.getString(PreferKey.ttsHttpCustomGroups).orEmpty()
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val id = obj.optString("id").trim()
+                    val name = obj.optString("name").trim()
+                    if (id.isEmpty() || name.isEmpty()) continue
+                    add(
+                        HttpTtsCustomGroup(
+                            id = id,
+                            name = name,
+                            sortOrder = obj.optInt("sortOrder", i),
+                            createdAt = obj.optLong("createdAt", 0L),
+                            updatedAt = obj.optLong("updatedAt", 0L)
+                        )
+                    )
+                }
+            }.sortedWith(compareBy<HttpTtsCustomGroup> { it.sortOrder }.thenBy { it.createdAt })
+        }.getOrDefault(emptyList())
+    }
+
+    private fun writeHttpGroupsLocked(groups: List<HttpTtsCustomGroup>) {
+        val arr = JSONArray()
+        groups.forEach { g ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", g.id)
+                    put("name", g.name)
+                    put("sortOrder", g.sortOrder)
+                    put("createdAt", g.createdAt)
+                    put("updatedAt", g.updatedAt)
+                }
+            )
+        }
+        storage.putString(PreferKey.ttsHttpCustomGroups, arr.toString())
+    }
+
+    private fun readHttpMembershipLocked(): Map<Long, String> {
+        val raw = storage.getString(PreferKey.ttsHttpGroupMembership).orEmpty()
+        if (raw.isBlank()) return emptyMap()
+        return runCatching {
+            val root = JSONObject(raw)
+            val map = LinkedHashMap<Long, String>()
+            root.keys().forEach { key ->
+                val id = key.toLongOrNull() ?: return@forEach
+                val groupId = root.optString(key).trim()
+                if (groupId.isNotEmpty()) map[id] = groupId
+            }
+            map
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun writeHttpMembershipLocked(map: Map<Long, String>) {
+        val root = JSONObject()
+        map.forEach { (id, groupId) -> root.put(id.toString(), groupId) }
+        storage.putString(PreferKey.ttsHttpGroupMembership, root.toString())
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. HTTP Probe States & Archive (Req 3)
+    // -------------------------------------------------------------------------
+
+    fun configSignature(source: HttpTTS): String {
+        val raw = listOf(
+            source.url,
+            source.contentType.orEmpty(),
+            source.header.orEmpty(),
+            source.loginUrl.orEmpty(),
+            source.loginUi.orEmpty(),
+            source.loginCheckJs.orEmpty(),
+            source.jsLib.orEmpty(),
+            (source.enabledCookieJar == true).toString(),
+            source.speakersJson,
+            source.emotionsJson
+        ).joinToString("\u0001")
+        return MD5Utils.md5Encode16(raw)
+    }
+
+    fun probeRecordFor(source: HttpTTS): HttpTtsProbeRecord? = synchronized(lock) {
+        val rec = readProbeRecordsLocked()[source.id] ?: return null
+        val currentSig = configSignature(source)
+        if (rec.configSignature.isNotBlank() && rec.configSignature != currentSig) {
+            rec.copy(stale = true)
+        } else {
+            rec
+        }
+    }
+
+    fun allProbeRecords(): Map<Long, HttpTtsProbeRecord> = synchronized(lock) {
+        readProbeRecordsLocked()
+    }
+
+    fun saveProbeResult(
+        source: HttpTTS,
+        route: SpeechRoute,
+        status: HttpTtsProbeStatus,
+        reason: String,
+        testedAt: Long = System.currentTimeMillis()
+    ) {
+        synchronized(lock) {
+            val map = readProbeRecordsLocked().toMutableMap()
+            map[source.id] = HttpTtsProbeRecord(
+                httpTtsId = source.id,
+                status = status,
+                testedAt = testedAt,
+                toneID = route.toneID,
+                speakerName = route.speakerName,
+                emotionTag = route.emotionTag,
+                reason = reason.take(120),
+                configSignature = configSignature(source),
+                stale = false
+            )
+            writeProbeRecordsLocked(map)
+            bumpVersionLocked()
+        }
+    }
+
+    fun markHttpProbeStaleIfConfigChanged(source: HttpTTS) {
+        synchronized(lock) {
+            val map = readProbeRecordsLocked().toMutableMap()
+            val existing = map[source.id] ?: return
+            val newSig = configSignature(source)
+            if (existing.configSignature != newSig && !existing.stale) {
+                map[source.id] = existing.copy(stale = true)
+                writeProbeRecordsLocked(map)
+                bumpVersionLocked()
+            }
+        }
+    }
+
+    fun markHttpProbeStale(httpTtsId: Long) {
+        synchronized(lock) {
+            val map = readProbeRecordsLocked().toMutableMap()
+            val existing = map[httpTtsId] ?: return
+            if (!existing.stale) {
+                map[httpTtsId] = existing.copy(stale = true)
+                writeProbeRecordsLocked(map)
+                bumpVersionLocked()
+            }
+        }
+    }
+
+    fun archivedHttpRecords(): Map<Long, HttpTtsArchiveRecord> = synchronized(lock) {
+        readArchiveRecordsLocked()
+    }
+
+    fun isHttpArchived(httpTtsId: Long): Boolean = synchronized(lock) {
+        httpTtsId in readArchiveRecordsLocked()
+    }
+
+    fun archiveHttpSources(
+        expectedSources: List<HttpTTS>,
+        explicitReason: String? = null,
+        lookup: (Long) -> HttpTTS?
+    ): Result<Int> = synchronized(lock) {
+        if (expectedSources.isEmpty()) {
+            return Result.failure(IllegalStateException("请先选择要归档的 HTTP 音源"))
+        }
+        val distinctSources = expectedSources.distinctBy { it.id }
+        val stale = distinctSources.any { lookup(it.id) == null }
+        if (stale) {
+            return Result.failure(IllegalStateException("选中的音源在归档前已变更或被删除，未归档任何音源，请刷新后重试"))
+        }
+        val now = System.currentTimeMillis()
+        val archive = readArchiveRecordsLocked().toMutableMap()
+        val probes = readProbeRecordsLocked()
+        val membership = readHttpMembershipLocked()
+        val groupsById = readHttpGroupsLocked().associateBy { it.id }
+        distinctSources.forEach { src ->
+            val probe = probes[src.id]
+            val prevGroupId = membership[src.id]?.takeIf { it in groupsById }
+            val prevGroupName = prevGroupId?.let { groupsById[it]?.name }.orEmpty()
+            val existing = archive[src.id]
+            val reason = explicitReason?.takeIf { it.isNotBlank() }
+                ?: probe?.reason?.takeIf { it.isNotBlank() }
+                ?: existing?.reason?.takeIf { it.isNotBlank() }
+                ?: "用户手动移入失效归档"
+            archive[src.id] = HttpTtsArchiveRecord(
+                httpTtsId = src.id,
+                archivedAt = now,
+                reason = reason.take(120),
+                testedAt = probe?.testedAt ?: existing?.testedAt ?: 0L,
+                previousGroupId = prevGroupId ?: existing?.previousGroupId,
+                previousGroupName = prevGroupName.ifBlank { existing?.previousGroupName.orEmpty() }
+            )
+        }
+        writeArchiveRecordsLocked(archive)
+        bumpVersionLocked()
+        Result.success(distinctSources.size)
+    }
+
+    fun restoreArchivedHttpSource(httpTtsId: Long): Result<RestoreHttpArchiveResult> = synchronized(lock) {
+        val archive = readArchiveRecordsLocked().toMutableMap()
+        val record = archive.remove(httpTtsId)
+            ?: return Result.failure(IllegalStateException("该音源不在失效归档中"))
+        writeArchiveRecordsLocked(archive)
+        val groupsById = readHttpGroupsLocked().associateBy { it.id }
+        val targetGroupId = record.previousGroupId?.takeIf { it in groupsById }
+        val membership = readHttpMembershipLocked().toMutableMap()
+        if (targetGroupId != null) {
+            membership[httpTtsId] = targetGroupId
+        } else if (record.previousGroupId != null) {
+            membership.remove(httpTtsId)
+        }
+        writeHttpMembershipLocked(membership)
+        bumpVersionLocked()
+        Result.success(
+            RestoreHttpArchiveResult(
+                restoredGroupId = targetGroupId,
+                restoredGroupName = targetGroupId?.let { groupsById[it]?.name }
+            )
+        )
+    }
+
+    private fun readProbeRecordsLocked(): Map<Long, HttpTtsProbeRecord> {
+        val raw = storage.getString(PreferKey.ttsHttpProbeStates).orEmpty()
+        if (raw.isBlank()) return emptyMap()
+        return runCatching {
+            val root = JSONObject(raw)
+            val result = LinkedHashMap<Long, HttpTtsProbeRecord>()
+            root.keys().forEach { key ->
+                val id = key.toLongOrNull() ?: return@forEach
+                val obj = root.optJSONObject(key) ?: return@forEach
+                val statusName = obj.optString("status")
+                val status = HttpTtsProbeStatus.entries.firstOrNull { it.name == statusName }
+                    ?: HttpTtsProbeStatus.UNCHECKED
+                result[id] = HttpTtsProbeRecord(
+                    httpTtsId = id,
+                    status = status,
+                    testedAt = obj.optLong("testedAt", 0L),
+                    toneID = obj.optString("toneID"),
+                    speakerName = obj.optString("speakerName"),
+                    emotionTag = obj.optString("emotionTag"),
+                    reason = obj.optString("reason"),
+                    configSignature = obj.optString("configSignature"),
+                    stale = obj.optBoolean("stale", false)
+                )
+            }
+            result
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun writeProbeRecordsLocked(map: Map<Long, HttpTtsProbeRecord>) {
+        val root = JSONObject()
+        map.forEach { (id, rec) ->
+            root.put(
+                id.toString(),
+                JSONObject().apply {
+                    put("status", rec.status.name)
+                    put("testedAt", rec.testedAt)
+                    put("toneID", rec.toneID)
+                    put("speakerName", rec.speakerName)
+                    put("emotionTag", rec.emotionTag)
+                    put("reason", rec.reason)
+                    put("configSignature", rec.configSignature)
+                    put("stale", rec.stale)
+                }
+            )
+        }
+        storage.putString(PreferKey.ttsHttpProbeStates, root.toString())
+    }
+
+    private fun readArchiveRecordsLocked(): Map<Long, HttpTtsArchiveRecord> {
+        val raw = storage.getString(PreferKey.ttsHttpArchivedSources).orEmpty()
+        if (raw.isBlank()) return emptyMap()
+        return runCatching {
+            val root = JSONObject(raw)
+            val result = LinkedHashMap<Long, HttpTtsArchiveRecord>()
+            root.keys().forEach { key ->
+                val id = key.toLongOrNull() ?: return@forEach
+                val obj = root.optJSONObject(key) ?: return@forEach
+                result[id] = HttpTtsArchiveRecord(
+                    httpTtsId = id,
+                    archivedAt = obj.optLong("archivedAt", 0L),
+                    reason = obj.optString("reason"),
+                    testedAt = obj.optLong("testedAt", 0L),
+                    previousGroupId = obj.optString("previousGroupId").takeIf { it.isNotBlank() },
+                    previousGroupName = obj.optString("previousGroupName")
+                )
+            }
+            result
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun writeArchiveRecordsLocked(map: Map<Long, HttpTtsArchiveRecord>) {
+        val root = JSONObject()
+        map.forEach { (id, rec) ->
+            root.put(
+                id.toString(),
+                JSONObject().apply {
+                    put("archivedAt", rec.archivedAt)
+                    put("reason", rec.reason)
+                    put("testedAt", rec.testedAt)
+                    put("previousGroupId", rec.previousGroupId.orEmpty())
+                    put("previousGroupName", rec.previousGroupName)
+                }
+            )
+        }
+        storage.putString(PreferKey.ttsHttpArchivedSources, root.toString())
+    }
+
+    // -------------------------------------------------------------------------
+    // 4. Speaker Group Fold / Expand State (Req 6)
+    // -------------------------------------------------------------------------
+
+    fun expandedSpeakerGroupIds(): Set<Long> = synchronized(lock) {
+        readExpandedSpeakerGroupIdsLocked()
+    }
+
+    fun isSpeakerGroupExpanded(groupId: Long): Boolean = synchronized(lock) {
+        groupId in readExpandedSpeakerGroupIdsLocked()
+    }
+
+    fun setSpeakerGroupExpanded(groupId: Long, expanded: Boolean) {
+        synchronized(lock) {
+            val set = readExpandedSpeakerGroupIdsLocked().toMutableSet()
+            val changed = if (expanded) set.add(groupId) else set.remove(groupId)
+            if (changed) {
+                writeExpandedSpeakerGroupIdsLocked(set)
+                bumpVersionLocked()
+            }
+        }
+    }
+
+    fun setAllSpeakerGroupsExpanded(groupIds: Collection<Long>, expanded: Boolean) {
+        synchronized(lock) {
+            val set = readExpandedSpeakerGroupIdsLocked().toMutableSet()
+            val changed = if (expanded) {
+                set.addAll(groupIds)
+            } else {
+                set.removeAll(groupIds.toSet())
+            }
+            if (changed) {
+                writeExpandedSpeakerGroupIdsLocked(set)
+                bumpVersionLocked()
+            }
+        }
+    }
+
+    fun onSpeakerGroupDeleted(groupId: Long) {
+        setSpeakerGroupExpanded(groupId, false)
+    }
+
+    private fun readExpandedSpeakerGroupIdsLocked(): Set<Long> {
+        val raw = storage.getString(PreferKey.ttsSpeakerGroupExpandedIds).orEmpty()
+        if (raw.isBlank()) return emptySet()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildSet {
+                for (i in 0 until arr.length()) {
+                    val id = arr.optLong(i, 0L)
+                    if (id > 0L) add(id)
+                }
+            }
+        }.getOrDefault(emptySet())
+    }
+
+    private fun writeExpandedSpeakerGroupIdsLocked(ids: Set<Long>) {
+        val arr = JSONArray()
+        ids.sorted().forEach(arr::put)
+        storage.putString(PreferKey.ttsSpeakerGroupExpandedIds, arr.toString())
+    }
+
+    // -------------------------------------------------------------------------
+    // 5. Speed Corrections (Req 8)
+    // -------------------------------------------------------------------------
+
+    fun allSpeedCorrections(): Map<String, Float> = synchronized(lock) {
+        readSpeedCorrectionsLocked()
+    }
+
+    fun speedCorrection(key: String): Float? = synchronized(lock) {
+        readSpeedCorrectionsLocked()[key]
+    }
+
+    fun setSpeedCorrection(key: String, multiplier: Float) {
+        if (key.isBlank()) return
+        val quantized = (round(multiplier.coerceIn(MIN_SPEED, MAX_SPEED) / SPEED_STEP) * SPEED_STEP)
+            .coerceIn(MIN_SPEED, MAX_SPEED)
+        synchronized(lock) {
+            val map = readSpeedCorrectionsLocked().toMutableMap()
+            val prev = map[key]
+            if (prev == null || kotlin.math.abs(prev - quantized) >= 0.001f) {
+                map[key] = quantized
+                writeSpeedCorrectionsLocked(map)
+                bumpVersionLocked()
+            }
+        }
+    }
+
+    fun removeSpeedCorrection(key: String) {
+        if (key.isBlank()) return
+        synchronized(lock) {
+            val map = readSpeedCorrectionsLocked().toMutableMap()
+            if (map.remove(key) != null) {
+                writeSpeedCorrectionsLocked(map)
+                bumpVersionLocked()
+            }
+        }
+    }
+
+    private fun readSpeedCorrectionsLocked(): Map<String, Float> {
+        val raw = storage.getString(PreferKey.ttsVoiceSpeedCorrections).orEmpty()
+        if (raw.isBlank()) return emptyMap()
+        return runCatching {
+            val root = JSONObject(raw)
+            val map = LinkedHashMap<String, Float>()
+            root.keys().forEach { key ->
+                val v = root.optDouble(key, Double.NaN).toFloat()
+                if (v.isFinite()) {
+                    map[key] = v.coerceIn(MIN_SPEED, MAX_SPEED)
+                }
+            }
+            map
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun writeSpeedCorrectionsLocked(map: Map<String, Float>) {
+        val root = JSONObject()
+        map.forEach { (k, v) -> root.put(k, v.toDouble()) }
+        storage.putString(PreferKey.ttsVoiceSpeedCorrections, root.toString())
+    }
+
+    // -------------------------------------------------------------------------
+    // 6. Lifecycle Hygiene
+    // -------------------------------------------------------------------------
+
+    fun onHttpTtsDeleted(ids: Collection<Long>) {
+        if (ids.isEmpty()) return
+        clearHttpTtsMetadataLocked(ids)
+    }
+
+    fun onHttpTtsNewlyCreated(ids: Collection<Long>) {
+        if (ids.isEmpty()) return
+        clearHttpTtsMetadataLocked(ids)
+    }
+
+    private fun clearHttpTtsMetadataLocked(ids: Collection<Long>) {
+        val idSet = ids.toSet()
+        synchronized(lock) {
+            var changed = false
+            val membership = readHttpMembershipLocked().toMutableMap()
+            if (membership.keys.removeAll(idSet)) {
+                writeHttpMembershipLocked(membership)
+                changed = true
+            }
+            val archive = readArchiveRecordsLocked().toMutableMap()
+            if (archive.keys.removeAll(idSet)) {
+                writeArchiveRecordsLocked(archive)
+                changed = true
+            }
+            val probes = readProbeRecordsLocked().toMutableMap()
+            if (probes.keys.removeAll(idSet)) {
+                writeProbeRecordsLocked(probes)
+                changed = true
+            }
+            val speeds = readSpeedCorrectionsLocked().toMutableMap()
+            val prefixes = idSet.flatMap { id -> listOf("http:$id", "http:$id#tone:") }
+            val speedChanged = speeds.keys.removeAll { key ->
+                idSet.any { id -> key == "http:$id" || key.startsWith("http:$id#tone:") }
+            }
+            if (speedChanged && prefixes.isNotEmpty()) {
+                writeSpeedCorrectionsLocked(speeds)
+                changed = true
+            }
+            if (changed) {
+                bumpVersionLocked()
+            }
+        }
+    }
+}

@@ -84,7 +84,8 @@ internal object CharacterCastingBatch {
                 .filter { !autoCreatedOnly || it.autoCreated }
             val engines = appDb.httpTTSDao.all
             val revision = engines.sortedBy { it.id }.joinToString(",") { "${it.id}:${it.lastUpdateTime}" } +
-                "|plugin:${io.legado.app.help.readaloud.plugin.TtsPluginManager.catalogVersion.value}"
+                "|plugin:${io.legado.app.help.readaloud.plugin.TtsPluginManager.catalogVersion.value}" +
+                "|meta:${TtsEngineMetadataStore.version.value}"
             val plan = plan(
                 bookKey, characters, limit.coerceIn(1, 500), revision,
                 SpeechVoiceAssigner.forCatalog(engines)

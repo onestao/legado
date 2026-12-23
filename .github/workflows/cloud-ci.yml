@@ -109,7 +109,7 @@ jobs:
           if [ -n "$TEST_FILTER" ]; then
             FILTERS=(--tests "$TEST_FILTER")
           else
-            FILTERS=(--tests '*HttpTtsSafeImportTest' --tests '*SpeechVoiceCastingTest' --tests '*CharacterCastingBatchTest' --tests '*NextEdgeVoiceCatalogTest' --tests '*SpeakEngineBatchManagementTest' --tests 'io.legado.app.help.readaloud.plugin.*')
+            FILTERS=(--tests '*HttpTtsSafeImportTest' --tests '*SpeechVoiceCastingTest' --tests '*CharacterCastingBatchTest' --tests '*NextEdgeVoiceCatalogTest' --tests '*SpeakEngineBatchManagementTest' --tests '*ReadAloudFloatingCapsuleTest' --tests '*ReadAloudFloatingWindowLayoutTest' --tests '*SpeechSpeedCorrectionTest' --tests '*SpeakerPickerAndFoldStateTest' --tests '*VoiceSampleAndArchiveTest' --tests '*AiReadAloudReidentifyTest' --tests 'io.legado.app.help.readaloud.plugin.*')
           fi
           ./gradlew :app:testAppDebugUnitTest "${FILTERS[@]}" \
             -Dorg.gradle.jvmargs="-XX:+UseParallelGC -Xmx4g -Xms256m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
@@ -170,7 +170,7 @@ jobs:
           test "${#APK[@]}" -eq 1
           BADGING=$("$AAPT" dump badging "${APK[0]}")
           grep -F "package: name='io.legado.app.tts.test'" <<< "$BADGING"
-          grep -F "application-label:'Legado TTS Test'" <<< "$BADGING"
+          grep -E "application-label:'(Legado|阅读)'" <<< "$BADGING"
           MANIFEST=$("$AAPT" dump xmltree "${APK[0]}" AndroidManifest.xml)
           grep -F '"io.legado.app.tts.test.readerProvider"' <<< "$MANIFEST"
           grep -F '"io.legado.app.tts.test.fileProvider"' <<< "$MANIFEST"

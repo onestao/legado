@@ -7,6 +7,7 @@ import io.legado.app.data.entities.TtsVoicePackSpeaker
 import io.legado.app.help.readaloud.speech.SpeechRoute
 import io.legado.app.help.readaloud.speech.SpeechVoiceCatalogRepository
 import io.legado.app.help.readaloud.speech.SpeechVoiceGroupRepository
+import io.legado.app.help.readaloud.speech.TtsEngineMetadataStore
 import io.legado.tts.plugin.api.TtsAudioData
 import io.legado.tts.plugin.api.TtsCancellationSignal
 import io.legado.tts.plugin.api.TtsEngineDescriptor
@@ -16,6 +17,7 @@ import io.legado.tts.plugin.api.TtsSynthesisRequest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -24,6 +26,14 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], application = Application::class, manifest = Config.NONE)
 class TtsPluginCatalogAndRoutingTest {
+
+    private lateinit var storage: TtsEngineMetadataStore.InMemoryStorage
+
+    @Before
+    fun setUp() {
+        storage = TtsEngineMetadataStore.InMemoryStorage()
+        TtsEngineMetadataStore.resetForTest(storage)
+    }
 
     @Test
     fun speechRouteRoundTripsPluginType() {
@@ -64,17 +74,7 @@ class TtsPluginCatalogAndRoutingTest {
         assertEquals(1, unloaded[0].emotions.size)
         assertEquals("warm", unloaded[0].emotions[0].emotionTag)
 
-        val fakeProvider = object : TtsEngineProvider {
-            override val descriptor = TtsEngineDescriptor(
-                engineCode = "demo_pack",
-                displayName = "示例插件",
-                mode = TtsEngineMode.ONLINE
-            )
-
-            override fun synthesize(request: TtsSynthesisRequest, cancellation: TtsCancellationSignal): TtsAudioData {
-                return TtsAudioData.Pcm16Mono(24000, ByteArray(0))
-            }
-        }
+        val fakeProvider = fakeProvider("demo_pack", "示例插件")
         val loaded = SpeechVoiceCatalogRepository.pluginGroups(
             engines = listOf(engine),
             speakers = listOf(speaker),
@@ -116,17 +116,7 @@ class TtsPluginCatalogAndRoutingTest {
             name = "普通男声",
             stylesJson = "[]"
         )
-        val fakeProvider = object : TtsEngineProvider {
-            override val descriptor = TtsEngineDescriptor(
-                engineCode = "styleengine",
-                displayName = "风格插件",
-                mode = TtsEngineMode.ONLINE
-            )
-
-            override fun synthesize(request: TtsSynthesisRequest, cancellation: TtsCancellationSignal): TtsAudioData {
-                return TtsAudioData.Pcm16Mono(24000, ByteArray(0))
-            }
-        }
+        val fakeProvider = fakeProvider("styleengine", "风格插件")
         val mixedGroups = SpeechVoiceCatalogRepository.pluginGroups(
             engines = listOf(engine),
             speakers = listOf(sp1, sp2),
@@ -146,5 +136,93 @@ class TtsPluginCatalogAndRoutingTest {
             providers = listOf(fakeProvider)
         )
         assertFalse(uniformGroups[0].hasPerSpeakerStyles)
+    }
+
+    @Test
+    fun disablingSingleSubEngineHidesItAndBlocksAliasesWithoutAffectingSiblings() {
+        val pkg = "com.example.multiplugin"
+        val pA = fakeProvider("engine_a", "引擎A")
+        val pB = fakeProvider("engine_b", "引擎B", aliases = setOf("engine_b_alias"))
+        val pC = fakeProvider("engine_c", "引擎C")
+
+        val packB = TtsVoicePackEngine(engineCode = "engine_b", name = "语音包B", sourcePluginId = pkg)
+        val spB = TtsVoicePackSpeaker(id = "engine_b:v1", engineCode = "engine_b", code = "v1", name = "音色B1")
+
+        // Disable B only (canonical code).
+        TtsEngineMetadataStore.setPluginEngineDisabled(pkg, "engine_b", disabled = true)
+
+        fun disabledCheck(code: String): Boolean {
+            val canonical = when {
+                code.equals("engine_b", ignoreCase = true) || code.equals("engine_b_alias", ignoreCase = true) -> "engine_b"
+                else -> code
+            }
+            return TtsEngineMetadataStore.isPluginEngineDisabled(pkg, canonical)
+        }
+
+        // Pure providers + voice-pack engine: normal catalog omits B and alias, keeps A and C.
+        val active = SpeechVoiceCatalogRepository.pluginGroups(
+            engines = listOf(packB),
+            speakers = listOf(spB),
+            providers = listOf(pA, pB, pC),
+            includeDisabled = false,
+            disabledCheck = ::disabledCheck
+        )
+        assertEquals(listOf("engine_a", "engine_c"), active.map { it.engineValue })
+
+        // Alias lookup also evaluates as disabled.
+        assertTrue(disabledCheck("ENGINE_B_ALIAS"))
+        assertTrue(disabledCheck("ENGINE_B"))
+        assertFalse(disabledCheck("engine_a"))
+        assertFalse(disabledCheck("engine_c"))
+
+        // Management view (includeDisabled = true) still sees B with warning label.
+        val all = SpeechVoiceCatalogRepository.pluginGroups(
+            engines = listOf(packB),
+            speakers = listOf(spB),
+            providers = listOf(pA, pB, pC),
+            includeDisabled = true,
+            disabledCheck = ::disabledCheck
+        )
+        assertEquals(3, all.size)
+        assertEquals("已在插件管理中停用", all.first { it.engineValue == "engine_b" }.warning)
+
+        // Same engine code in another package is NOT affected.
+        assertFalse(TtsEngineMetadataStore.isPluginEngineDisabled("com.other.plugin", "engine_b"))
+
+        // Persists across reload.
+        TtsEngineMetadataStore.useStorageForTest(storage)
+        assertTrue(TtsEngineMetadataStore.isPluginEngineDisabled(pkg, "engine_b"))
+
+        // Re-enable restores B.
+        TtsEngineMetadataStore.setPluginEngineDisabled(pkg, "engine_b", disabled = false)
+        val restored = SpeechVoiceCatalogRepository.pluginGroups(
+            engines = listOf(packB),
+            speakers = listOf(spB),
+            providers = listOf(pA, pB, pC),
+            includeDisabled = false,
+            disabledCheck = ::disabledCheck
+        )
+        assertEquals(3, restored.size)
+    }
+
+    private fun fakeProvider(
+        code: String,
+        name: String,
+        aliases: Set<String> = emptySet()
+    ) = object : TtsEngineProvider {
+        override val descriptor = TtsEngineDescriptor(
+            engineCode = code,
+            displayName = name,
+            mode = TtsEngineMode.ONLINE
+        )
+
+        override fun supportsEngine(engineCode: String): Boolean {
+            return engineCode.equals(code, ignoreCase = true) ||
+                aliases.any { it.equals(engineCode, ignoreCase = true) }
+        }
+
+        override fun synthesize(request: TtsSynthesisRequest, cancellation: TtsCancellationSignal): TtsAudioData {
+            return TtsAudioData.Pcm16Mono(24000, ByteArray(0))
+        }
     }
 }

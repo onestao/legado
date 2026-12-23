@@ -63,6 +63,12 @@
         app:iconSpaceReserved="false" />
 
     <io.legado.app.lib.prefs.Preference
+        android:key="read_aloud_capsule_manage"
+        android:summary="@string/read_aloud_capsule_manage_summary"
+        android:title="@string/read_aloud_capsule_manage"
+        app:iconSpaceReserved="false" />
+
+    <io.legado.app.lib.prefs.Preference
         android:key="epub_loading_templates"
         android:summary="@string/epub_loading_templates_summary"
         android:title="@string/epub_loading_templates"

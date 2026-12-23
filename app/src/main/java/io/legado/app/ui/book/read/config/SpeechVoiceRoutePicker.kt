@@ -21,6 +21,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -40,8 +42,11 @@ import androidx.compose.ui.window.Dialog
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.readaloud.speech.SpeechEmotion
 import io.legado.app.help.readaloud.speech.SpeechRoute
+import io.legado.app.help.readaloud.speech.SpeechRouteAvailability
+import io.legado.app.help.readaloud.speech.SpeechSpeedManager
 import io.legado.app.help.readaloud.speech.SpeechVoiceEngineGroup
 import io.legado.app.help.readaloud.speech.SpeechVoiceOption
+import io.legado.app.help.readaloud.speech.TtsEngineMetadataStore
 import io.legado.tts.plugin.api.TtsSpeakerDescriptor
 import io.legado.app.lib.theme.accentColor
 import io.legado.app.lib.theme.composeActionRadius
@@ -60,6 +65,7 @@ fun SpeechVoiceRoutePickerDialog(
     groups: List<SpeechVoiceEngineGroup>,
     currentRoute: SpeechRoute,
     initialGroupKey: String? = null,
+    selectActionLabel: String = "选择",
     onDismiss: () -> Unit,
     onRouteSelected: (SpeechRoute) -> Unit,
     onLogin: ((SpeechVoiceEngineGroup) -> Unit)? = null
@@ -115,6 +121,7 @@ fun SpeechVoiceRoutePickerDialog(
                         selectedEmotion = selectedEmotion,
                         onEmotionChange = { selectedEmotion = it },
                         colors = colors,
+                        selectActionLabel = selectActionLabel,
                         onBack = if (initialKey == null) ({ selectedGroupKey = null }) else onDismiss,
                         onRouteSelected = onRouteSelected,
                         onLogin = onLogin
@@ -129,28 +136,49 @@ fun SpeechVoiceRoutePickerDialog(
 fun speechRouteSummary(
     route: SpeechRoute,
     groups: List<SpeechVoiceEngineGroup>,
-    defaultText: String = "使用默认朗读引擎"
+    defaultText: String = "使用默认朗读引擎",
+    allCatalogGroups: List<SpeechVoiceEngineGroup> = groups
 ): String {
     if (!route.isConfigured) return defaultText
-    val group = groups.firstOrNull {
-        it.engineType == route.engineType && it.engineValue == route.engineValue
+    val statusSuffix = if (route.engineType == SpeechRoute.ENGINE_HTTP || route.engineType == SpeechRoute.ENGINE_PLUGIN) {
+        SpeechRouteAvailability.statusSuffixForDisplay(route)
+    } else {
+        null
     }
-    if ((route.engineType == SpeechRoute.ENGINE_HTTP || route.engineType == SpeechRoute.ENGINE_PLUGIN) && group == null) return defaultText
-    if (route.toneID.isNotBlank() && group?.options?.none { it.toneID == route.toneID } == true) {
+    val group = groups.firstOrNull {
+        it.engineType == route.engineType &&
+            (it.engineValue == route.engineValue ||
+                (route.engineType == SpeechRoute.ENGINE_PLUGIN && it.engineValue.equals(route.engineValue, ignoreCase = true)))
+    } ?: allCatalogGroups.firstOrNull {
+        it.engineType == route.engineType &&
+            (it.engineValue == route.engineValue ||
+                (route.engineType == SpeechRoute.ENGINE_PLUGIN && it.engineValue.equals(route.engineValue, ignoreCase = true)))
+    }
+    if ((route.engineType == SpeechRoute.ENGINE_HTTP || route.engineType == SpeechRoute.ENGINE_PLUGIN) &&
+        group == null && statusSuffix == null
+    ) {
+        return defaultText
+    }
+    if (route.toneID.isNotBlank() &&
+        group != null &&
+        group.options.none { it.toneID == route.toneID } &&
+        statusSuffix == null
+    ) {
         return defaultText
     }
     val engineName = group?.title
     val parts = buildList {
         add(engineName ?: when (route.engineType) {
             SpeechRoute.ENGINE_HTTP -> "HTTP TTS"
-            SpeechRoute.ENGINE_PLUGIN -> "插件引擎"
+            SpeechRoute.ENGINE_PLUGIN -> route.engineValue.ifBlank { "插件引擎" }
             SpeechRoute.ENGINE_SYSTEM -> "系统 TTS"
             else -> "默认朗读"
         })
         route.speakerName.takeIf { it.isNotBlank() }?.let(::add)
         route.emotionName.takeIf { it.isNotBlank() }?.let(::add)
     }
-    return parts.distinct().joinToString(" · ")
+    val base = parts.distinct().joinToString(" · ")
+    return if (statusSuffix != null) "$base（$statusSuffix）" else base
 }
 
 fun routeMatchesGroup(route: SpeechRoute, group: SpeechVoiceEngineGroup): Boolean {
@@ -210,6 +238,7 @@ private fun SpeakerPickerList(
     selectedEmotion: SpeechEmotion?,
     onEmotionChange: (SpeechEmotion?) -> Unit,
     colors: SpeechVoicePickerColors,
+    selectActionLabel: String = "选择",
     onBack: () -> Unit,
     onRouteSelected: (SpeechRoute) -> Unit,
     onLogin: ((SpeechVoiceEngineGroup) -> Unit)?
@@ -219,21 +248,32 @@ private fun SpeakerPickerList(
     var quickFilter by remember(group.key) { mutableStateOf("") }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val metaVersion by TtsEngineMetadataStore.version.collectAsState()
     var sampleJob by remember(group.key) { mutableStateOf<Job?>(null) }
     var sampleKey by remember(group.key) { mutableStateOf<String?>(null) }
+    var samplePhase by remember(group.key) { mutableStateOf<VoiceSamplePlayer.PreviewPhase?>(null) }
     var sampleGeneration by remember(group.key) { mutableStateOf(0) }
     var message by remember(group.key) { mutableStateOf("") }
     var multi by remember(group.key) { mutableStateOf(false) }
     var selected by remember(group.key) { mutableStateOf(setOf<String>()) }
     var showGroups by remember(group.key) { mutableStateOf(false) }
     var tuningOption by remember(group.key) { mutableStateOf<SpeechVoiceOption?>(null) }
+    var speedTargetOption by remember(group.key) { mutableStateOf<SpeechVoiceOption?>(null) }
     val speakerStyleSelection = remember(group.key) { mutableStateMapOf<String, SpeechEmotion?>() }
     val expandedStyleKeys = remember(group.key) { mutableStateMapOf<String, Boolean>() }
 
+    DisposableEffect(group.key) {
+        onDispose {
+            sampleGeneration++
+            sampleJob?.cancel()
+            VoiceSamplePlayer.stopCurrent()
+        }
+    }
+
     val isPlugin = group.engineType == SpeechRoute.ENGINE_PLUGIN
+    val canPreview = group.engineType == SpeechRoute.ENGINE_HTTP || isPlugin
     val usePerSpeakerStyles = group.hasPerSpeakerStyles
-    val canManage = (group.engineType == SpeechRoute.ENGINE_HTTP || isPlugin) &&
-        group.options.any { it.explicitSpeaker }
+    val canManage = canPreview && group.options.any { it.explicitSpeaker }
     val categories = remember(group) {
         group.options.map { it.groupName }.filter { it.isNotBlank() }.distinct()
     }
@@ -386,7 +426,7 @@ private fun SpeakerPickerList(
                                 avatarPath = option.avatarPath,
                                 selected = if (multi) option.key in selected else routeMatchesOption(currentRoute, option),
                                 colors = colors,
-                                trailing = if (option.explicitSpeaker) "选择" else "默认",
+                                trailing = if (option.explicitSpeaker) selectActionLabel else "默认",
                                 selectedLabel = if (multi) "已选" else "当前",
                                 onClick = {
                                     if (multi) {
@@ -397,8 +437,22 @@ private fun SpeakerPickerList(
                                 }
                             )
                         }
-                        if (!multi && canManage && option.explicitSpeaker) {
-                            if (isPlugin) {
+                        if (!multi && canPreview) {
+                            val speedResolution = remember(option.key, metaVersion) {
+                                SpeechSpeedManager.resolve(option.toRoute(activeStyle))
+                            }
+                            TextButton(onClick = { speedTargetOption = option }) {
+                                Text(
+                                    if (kotlin.math.abs(speedResolution.effectiveMultiplier - 1.0f) >= 0.005f) {
+                                        SpeechSpeedManager.formatMultiplier(speedResolution.effectiveMultiplier)
+                                    } else {
+                                        "语速"
+                                    },
+                                    color = if (kotlin.math.abs(speedResolution.effectiveMultiplier - 1.0f) >= 0.005f) colors.accent else colors.subText,
+                                    fontSize = 11.sp
+                                )
+                            }
+                            if (isPlugin && option.explicitSpeaker) {
                                 TextButton(onClick = { tuningOption = option }) {
                                     Text("调音", color = colors.subText, fontSize = 12.sp)
                                 }
@@ -407,16 +461,38 @@ private fun SpeakerPickerList(
                                 val generation = ++sampleGeneration
                                 val stop = sampleKey == option.key
                                 sampleJob?.cancel()
+                                VoiceSamplePlayer.stopCurrent()
                                 sampleKey = null
+                                samplePhase = null
                                 message = ""
                                 if (!stop) {
                                     sampleKey = option.key
+                                    samplePhase = VoiceSamplePlayer.PreviewPhase.SYNTHESIZING
+                                    message = "正在合成：${option.speakerName}…"
                                     sampleJob = scope.launch {
                                         try {
-                                            VoiceSamplePlayer.play(context, option.toRoute(activeStyle))
+                                            VoiceSamplePlayer.play(
+                                                context = context,
+                                                route = option.toRoute(activeStyle),
+                                                onPhase = { phase ->
+                                                    if (sampleGeneration == generation) {
+                                                        samplePhase = phase
+                                                        message = when (phase) {
+                                                            VoiceSamplePlayer.PreviewPhase.SYNTHESIZING ->
+                                                                "正在合成：${option.speakerName}…"
+                                                            VoiceSamplePlayer.PreviewPhase.PLAYING ->
+                                                                "播放中：${option.speakerName}"
+                                                        }
+                                                    }
+                                                }
+                                            )
+                                            if (sampleGeneration == generation) {
+                                                message = "试听可用：${option.speakerName}"
+                                            }
                                         } catch (_: TimeoutCancellationException) {
                                             if (sampleGeneration == generation) message = "试听超时，未切换其他音色"
                                         } catch (cancelled: CancellationException) {
+                                            if (sampleGeneration == generation) message = ""
                                             throw cancelled
                                         } catch (e: Exception) {
                                             if (sampleGeneration == generation) {
@@ -424,11 +500,21 @@ private fun SpeakerPickerList(
                                                     ?: "此音色试听失败，请检查引擎或所选风格"
                                             }
                                         } finally {
-                                            if (sampleGeneration == generation) sampleKey = null
+                                            if (sampleGeneration == generation) {
+                                                sampleKey = null
+                                                samplePhase = null
+                                            }
                                         }
                                     }
                                 }
-                            }) { Text(if (sampleKey == option.key) "停止" else "试听", color = colors.accent) }
+                            }) {
+                                val previewLabel = when {
+                                    sampleKey == option.key && samplePhase == VoiceSamplePlayer.PreviewPhase.SYNTHESIZING -> "停止"
+                                    sampleKey == option.key -> "停止"
+                                    else -> "试听"
+                                }
+                                Text(previewLabel, color = colors.accent)
+                            }
                         }
                     }
                     if (!multi && usePerSpeakerStyles && option.styles.isNotEmpty()) {
@@ -469,6 +555,18 @@ private fun SpeakerPickerList(
                 selected = emptySet()
                 multi = false
             }
+        }
+        speedTargetOption?.let { opt ->
+            VoiceSpeedCorrectionDialog(
+                target = VoiceSpeedTarget(
+                    route = opt.toRoute(activeStyleFor(opt)),
+                    engineName = group.title,
+                    speakerName = opt.speakerName,
+                    isDirectSystemTts = false,
+                    pluginBaseSpeed = opt.speed
+                ),
+                onDismiss = { speedTargetOption = null }
+            )
         }
         tuningOption?.let { opt ->
             TtsSpeakerTuningDialog(

@@ -12,6 +12,7 @@ import io.legado.app.data.entities.HttpTTS
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.http.newCallResponseBody
 import io.legado.app.help.http.importHttpClient as okHttpClient
+import io.legado.app.help.readaloud.speech.TtsEngineMetadataStore
 import io.legado.app.ui.book.read.config.notifyHttpTtsSaved
 import io.legado.app.ui.book.read.config.requireSafeHttpTtsUpdate
 import io.legado.app.utils.isAbsUrl
@@ -68,11 +69,12 @@ class ImportHttpTtsViewModel(app: Application) : BaseViewModel(app) {
         val selected = selectStatus.indices.filter { selectStatus[it] }
             .map { entries[it] to checkSources[it] }
         execute {
-            val saved = appDb.runInTransaction(Callable {
+            val (newIds, updatedSources) = appDb.runInTransaction(Callable {
                 val dao = appDb.httpTTSDao
                 val explicitIds = selected.mapNotNull { it.first.explicitId }
                 val reservedIds = explicitIds.toMutableSet()
                 require(explicitIds.size == reservedIds.size) { "选中的音源有重复 ID，请只保留一条" }
+                val createdIds = ArrayList<Long>()
                 val updates = selected.map { (entry, expected) ->
                     val id = entry.explicitId ?: HttpTTS.nextId { it in reservedIds || dao.get(it) != null }
                     reservedIds.add(id)
@@ -80,12 +82,19 @@ class ImportHttpTtsViewModel(app: Application) : BaseViewModel(app) {
                     require(previous == expected) { "音源已在别处修改，请重新打开导入预览" }
                     val update = entry.mergeWith(previous).copy(id = id)
                     requireSafeHttpTtsUpdate(previous, update)
+                    if (previous == null) createdIds.add(id)
                     update
                 }
                 dao.insert(*updates.toTypedArray())
-                updates
+                createdIds to updates
             })
-            notifyHttpTtsSaved(saved)
+            if (newIds.isNotEmpty()) {
+                TtsEngineMetadataStore.onHttpTtsNewlyCreated(newIds)
+            }
+            updatedSources.filter { it.id !in newIds }.forEach {
+                TtsEngineMetadataStore.markHttpProbeStaleIfConfigChanged(it)
+            }
+            notifyHttpTtsSaved(updatedSources)
         }.onSuccess { onSuccess() }
             .onError { onError(it) }
             .onFinally { onFinally() }

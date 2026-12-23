@@ -84,6 +84,7 @@ class BookCharacterEditActivity : BaseActivity<ViewBinding>(
     private var character = BookCharacter()
     private var draft by mutableStateOf(CharacterEditDraft())
     private var speechEngines by mutableStateOf<List<CharacterSpeechEngineUi>>(emptyList())
+    private var allCatalogSpeechEngines by mutableStateOf<List<CharacterSpeechEngineUi>>(emptyList())
     private val waitDialog by lazy { WaitDialog(this) }
 
     private val selectAvatar = registerForActivityResult(HandleFileContract()) { result ->
@@ -124,11 +125,18 @@ class BookCharacterEditActivity : BaseActivity<ViewBinding>(
 
     private fun refreshSpeechEngines() {
         lifecycleScope.launch {
-            speechEngines = withContext(IO) {
-                SpeechVoiceCatalogRepository
-                    .allGroups(applicationContext, appDb.httpTTSDao.all)
+            val (selectable, catalogAll) = withContext(IO) {
+                val httpAll = appDb.httpTTSDao.all
+                val sel = SpeechVoiceCatalogRepository
+                    .allGroups(applicationContext, httpAll, includeArchived = false, includeDisabledPlugins = false)
                     .map { CharacterSpeechEngineUi(it) }
+                val all = SpeechVoiceCatalogRepository
+                    .allGroups(applicationContext, httpAll, includeArchived = true, includeDisabledPlugins = true)
+                    .map { CharacterSpeechEngineUi(it) }
+                sel to all
             }
+            speechEngines = selectable
+            allCatalogSpeechEngines = catalogAll
         }
     }
 
@@ -142,11 +150,18 @@ class BookCharacterEditActivity : BaseActivity<ViewBinding>(
                 characterBookKey = key
                 loaded ?: BookCharacter(bookUrl = key)
             }
-            speechEngines = withContext(IO) {
-                SpeechVoiceCatalogRepository
-                    .allGroups(applicationContext, appDb.httpTTSDao.all)
+            val (selectable, catalogAll) = withContext(IO) {
+                val httpAll = appDb.httpTTSDao.all
+                val sel = SpeechVoiceCatalogRepository
+                    .allGroups(applicationContext, httpAll, includeArchived = false, includeDisabledPlugins = false)
                     .map { CharacterSpeechEngineUi(it) }
+                val all = SpeechVoiceCatalogRepository
+                    .allGroups(applicationContext, httpAll, includeArchived = true, includeDisabledPlugins = true)
+                    .map { CharacterSpeechEngineUi(it) }
+                sel to all
             }
+            speechEngines = selectable
+            allCatalogSpeechEngines = catalogAll
             draft = character.toDraft()
         }
     }

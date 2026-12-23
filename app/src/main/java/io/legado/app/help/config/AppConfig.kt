@@ -2471,6 +2471,36 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
             value.coerceIn(15, 90)
         )
 
+    var readAloudCapsuleStyle: String
+        get() = appCtx.getPrefString(PreferKey.readAloudCapsuleStyle, "b1_compact_4")
+            ?.takeIf { it == "a_minimal_3" || it == "b1_compact_4" }
+            ?: "b1_compact_4"
+        set(value) = appCtx.putPrefString(
+            PreferKey.readAloudCapsuleStyle,
+            value.takeIf { it == "a_minimal_3" || it == "b1_compact_4" } ?: "b1_compact_4"
+        )
+
+    var readAloudCapsulePrimaryTone: String
+        get() = appCtx.getPrefString(PreferKey.readAloudCapsulePrimaryTone, "soft")
+            ?.takeIf { it == "soft" || it == "accent" }
+            ?: "soft"
+        set(value) = appCtx.putPrefString(
+            PreferKey.readAloudCapsulePrimaryTone,
+            value.takeIf { it == "soft" || it == "accent" } ?: "soft"
+        )
+
+    var readAloudAutoExpandPlayer: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.readAloudAutoExpandPlayer, false)
+        set(value) = appCtx.putPrefBoolean(PreferKey.readAloudAutoExpandPlayer, value)
+
+    var readAloudInReaderSide: Int
+        get() = appCtx.getPrefInt(PreferKey.readAloudInReaderSide, 1).coerceIn(0, 1)
+        set(value) = appCtx.putPrefInt(PreferKey.readAloudInReaderSide, value.coerceIn(0, 1))
+
+    var readAloudInReaderYPercent: Int
+        get() = appCtx.getPrefInt(PreferKey.readAloudInReaderYPercent, 92).coerceIn(0, 100)
+        set(value) = appCtx.putPrefInt(PreferKey.readAloudInReaderYPercent, value.coerceIn(0, 100))
+
     val replaceEnableDefault get() = appCtx.getPrefBoolean(PreferKey.replaceEnableDefault, true)
 
     val webDavDir get() = appCtx.getPrefString(PreferKey.webDavDir, "legado")

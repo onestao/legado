@@ -11,6 +11,7 @@ import io.legado.app.help.ConcurrentRateLimiter.Companion.concurrentRecordMap
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.readaloud.speech.SpeechRoute
 import io.legado.app.help.readaloud.speech.SpeechVoiceCatalogRepository
+import io.legado.app.help.readaloud.speech.TtsEngineMetadataStore
 import io.legado.app.model.ReadAloud
 import io.legado.app.model.ReadBook
 import io.legado.app.utils.getClipText
@@ -56,10 +57,15 @@ class HttpTtsEditViewModel(app: Application) : BaseViewModel(app) {
                 val updated = httpTTS.copy(id = targetId, lastUpdateTime = System.currentTimeMillis())
                 requireSafeHttpTtsUpdate(current, updated)
                 dao.insert(updated)
-                updated
+                current to updated
             })
-            notifyHttpTtsSaved(listOf(saved))
-            saved
+            if (saved.first == null) {
+                TtsEngineMetadataStore.onHttpTtsNewlyCreated(listOf(saved.second.id))
+            } else {
+                TtsEngineMetadataStore.markHttpProbeStaleIfConfigChanged(saved.second)
+            }
+            notifyHttpTtsSaved(listOf(saved.second))
+            saved.second
         }.onError {
             context.toastOnUi(it.localizedMessage ?: "保存音源失败")
         }.onSuccess {

@@ -120,6 +120,29 @@ abstract class BaseReadAloudService : BaseService(),
         private const val READ_FROM_POSITION_TIMEOUT_MILLIS = 15_000L
 
         private var suppressNextStopEvent = false
+        @Volatile
+        private var activeInstance: BaseReadAloudService? = null
+        private val playbackStateMutationVersion = AtomicLong(0L)
+        @Volatile
+        private var previewPauseToken: Long? = null
+
+        fun pauseForVoicePreview(): Long? {
+            val svc = activeInstance ?: return null
+            if (!isPlay()) return null
+            svc.pauseReadAloud(abandonFocus = true)
+            val token = playbackStateMutationVersion.get()
+            previewPauseToken = token
+            return token
+        }
+
+        fun resumeAfterVoicePreview(token: Long?) {
+            if (token == null) return
+            val svc = activeInstance ?: return
+            if (isRun && pause && previewPauseToken == token && playbackStateMutationVersion.get() == token) {
+                previewPauseToken = null
+                svc.resumeReadAloud()
+            }
+        }
 
     }
 
@@ -198,6 +221,8 @@ abstract class BaseReadAloudService : BaseService(),
         private set
 
     private fun beginReadAloudSession(bookUrl: String?, chapter: TextChapter?): Long {
+        playbackStateMutationVersion.incrementAndGet()
+        previewPauseToken = null
         val sessionId = sessionSeed.incrementAndGet()
         activeSessionId = sessionId
         playbackBookUrl = bookUrl.orEmpty()
@@ -281,6 +306,7 @@ abstract class BaseReadAloudService : BaseService(),
     @SuppressLint("WakelockTimeout")
     override fun onCreate() {
         super.onCreate()
+        activeInstance = this
         isRun = true
         pause = false
         readAloudPanelActive = ReadAloudAppCapsuleHost.isReadBookPanelVisible()
@@ -342,6 +368,7 @@ abstract class BaseReadAloudService : BaseService(),
                 }
                 EventBus.READ_ALOUD_CONFIG_SCOPE_ENGINE -> restartOrRebuildReadAloud()
                 EventBus.READ_ALOUD_CONFIG_SCOPE_SPEECH -> rebuildCurrentReadAloud()
+                EventBus.READ_ALOUD_CONFIG_SCOPE_AVAILABILITY -> onEngineAvailabilityChanged()
             }
         }
         observeEvent<Boolean>(EventBus.READ_ALOUD_PANEL_ACTIVE) { active ->
@@ -369,6 +396,10 @@ abstract class BaseReadAloudService : BaseService(),
     }
 
     protected open fun onReadAloudAudioConfigChanged() = Unit
+
+    protected open fun onEngineAvailabilityChanged() {
+        restartOrRebuildReadAloud()
+    }
 
     protected fun speakerLoudnessInfo(cueIndex: Int = nowSpeak): ReadAloudSpeakerLoudnessManager.LoudnessInfo {
         return ReadAloudSpeakerLoudnessManager.infoFor(
@@ -398,7 +429,7 @@ abstract class BaseReadAloudService : BaseService(),
         stopSelf()
     }
 
-    private fun rebuildCurrentReadAloud() {
+    protected fun rebuildCurrentReadAloud() {
         val (targetPageIndex, targetStartPos) = currentReadAloudStart() ?: return
         val shouldPlay = !pause
         playStop()
@@ -414,6 +445,11 @@ abstract class BaseReadAloudService : BaseService(),
     }
 
     override fun onDestroy() {
+        if (activeInstance === this) {
+            activeInstance = null
+        }
+        playbackStateMutationVersion.incrementAndGet()
+        previewPauseToken = null
         floatingWindow?.dispose()
         floatingWindow = null
         super.onDestroy()
@@ -772,6 +808,8 @@ abstract class BaseReadAloudService : BaseService(),
 
     @SuppressLint("WakelockTimeout")
     open fun play() {
+        playbackStateMutationVersion.incrementAndGet()
+        previewPauseToken = null
         if (useWakeLock) {
             if (!wakeLock.isHeld) wakeLock.acquire()
             wifiLock?.let { if (!it.isHeld) it.acquire() }
@@ -789,6 +827,8 @@ abstract class BaseReadAloudService : BaseService(),
 
     @CallSuper
     open fun pauseReadAloud(abandonFocus: Boolean = true) {
+        playbackStateMutationVersion.incrementAndGet()
+        previewPauseToken = null
         if (useWakeLock) {
             if (wakeLock.isHeld) wakeLock.release()
             wifiLock?.let { if (it.isHeld) it.release() }
@@ -808,6 +848,8 @@ abstract class BaseReadAloudService : BaseService(),
     @SuppressLint("WakelockTimeout")
     @CallSuper
     open fun resumeReadAloud() {
+        playbackStateMutationVersion.incrementAndGet()
+        previewPauseToken = null
         if (resumeBlockedReadAloudIfNeeded()) return
         resumeReadAloudInternal()
     }
@@ -853,7 +895,9 @@ abstract class BaseReadAloudService : BaseService(),
         cueIndex: Int = nowSpeak,
         message: String = "",
         playing: Boolean? = null,
-        buffering: Boolean = phase == ReadAloudPlaybackState.PHASE_BUFFERING
+        buffering: Boolean = phase == ReadAloudPlaybackState.PHASE_BUFFERING,
+        actualRouteJson: String = "",
+        actualRouteFallback: Boolean = false
     ) {
         val isPlaying = playing ?: when (phase) {
             ReadAloudPlaybackState.PHASE_PLAYING -> isPlay()
@@ -878,7 +922,9 @@ abstract class BaseReadAloudService : BaseService(),
             playing = isPlaying,
             buffering = buffering,
             serviceRunning = isRun,
-            sessionId = activeSessionId
+            sessionId = activeSessionId,
+            actualRouteJson = actualRouteJson,
+            actualRouteFallback = actualRouteFallback
         )
         floatingPlaybackState = state
         bgmPlayer.onPlaybackState(state)

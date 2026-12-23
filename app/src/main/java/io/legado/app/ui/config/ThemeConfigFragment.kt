@@ -14,6 +14,7 @@ import io.legado.app.help.LauncherIconHelp
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.EpubLoadingTemplateStore
 import io.legado.app.help.config.ThemeConfig
+import io.legado.app.ui.book.read.ReadAloudCapsuleStyle
 import io.legado.app.ui.config.compose.ComposeSettingFragment
 import io.legado.app.ui.config.compose.SettingActionSpec
 import io.legado.app.ui.config.compose.SettingChoiceOption
@@ -106,6 +107,21 @@ class ThemeConfigFragment : ComposeSettingFragment(), MenuProvider {
                             title = getString(R.string.bubble_manage),
                             summary = getString(R.string.bubble_manage_summary),
                             onClick = { startActivity<BubbleManageActivity>() }
+                        ),
+                        SettingActionSpec(
+                            key = KEY_READ_ALOUD_CAPSULE_MANAGE,
+                            title = getString(R.string.read_aloud_capsule_manage),
+                            summary = getString(
+                                R.string.read_aloud_capsule_current_summary,
+                                when (ReadAloudCapsuleStyle.fromPref(AppConfig.readAloudCapsuleStyle)) {
+                                    ReadAloudCapsuleStyle.A_MINIMAL_3 ->
+                                        getString(R.string.read_aloud_capsule_style_minimal)
+                                    ReadAloudCapsuleStyle.B1_COMPACT_4 ->
+                                        getString(R.string.read_aloud_capsule_style_quick)
+                                }
+                            ),
+                            searchKeys = listOf("朗读", "悬浮窗", "悬浮小窗", "胶囊", "播控", "极简按钮", "快捷操作"),
+                            onClick = { startActivity<ReadAloudCapsuleStyleActivity>() }
                         ),
                         SettingActionSpec(
                             key = KEY_EPUB_LOADING_TEMPLATES,
@@ -205,6 +221,7 @@ class ThemeConfigFragment : ComposeSettingFragment(), MenuProvider {
         private const val KEY_TOP_BAR_MANAGE = "top_bar_manage"
         private const val KEY_BOOK_INFO_MANAGE = "book_info_manage"
         private const val KEY_BUBBLE_MANAGE = "bubble_manage"
+        private const val KEY_READ_ALOUD_CAPSULE_MANAGE = "read_aloud_capsule_manage"
         private const val KEY_SHARE_NOTE_TEMPLATE_MANAGE = "share_note_template_manage"
         private const val KEY_EPUB_LOADING_TEMPLATES = "epub_loading_templates"
     }

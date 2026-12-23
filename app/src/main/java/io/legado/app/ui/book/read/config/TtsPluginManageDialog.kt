@@ -77,7 +77,9 @@ import io.legado.app.help.readaloud.plugin.InstalledTtsPluginInfo
 import io.legado.app.help.readaloud.plugin.TtsPluginManager
 import io.legado.app.help.readaloud.plugin.TtsPluginStatus
 import io.legado.app.help.readaloud.plugin.TtsVoicePackRepository
+import io.legado.app.help.readaloud.speech.KnownPluginEngine
 import io.legado.app.help.readaloud.speech.SpeechRoute
+import io.legado.app.help.readaloud.speech.TtsEngineMetadataStore
 import io.legado.app.lib.theme.accentColor
 import io.legado.app.lib.theme.composeActionRadius
 import io.legado.app.lib.theme.composePanelRadius
@@ -185,6 +187,7 @@ internal fun TtsPluginManageDialog(
     val colors = rememberTtsPluginColors()
     val plugins by TtsPluginManager.pluginsFlow.collectAsState()
     val catalogVersion by TtsPluginManager.catalogVersion.collectAsState()
+    val metadataVersion by TtsEngineMetadataStore.version.collectAsState()
     val packEngines by remember {
         appDb.ttsPluginDao.flowAllEngines()
             .catch { emit(emptyList()) }
@@ -333,6 +336,7 @@ internal fun TtsPluginManageDialog(
                                     PluginCard(
                                         plugin = plugin,
                                         catalogVersion = catalogVersion,
+                                        metadataVersion = metadataVersion,
                                         colors = colors,
                                         busy = effectiveBusy,
                                         diagResults = diagResults,
@@ -352,6 +356,16 @@ internal fun TtsPluginManageDialog(
                                                     }
                                                     busy = false
                                                 }
+                                            }
+                                        },
+                                        onToggleSubEngine = { pkg, code, enabled ->
+                                            busy = true
+                                            scope.launch {
+                                                withContext(Dispatchers.IO) {
+                                                    TtsPluginManager.setSubEngineEnabled(pkg, code, enabled)
+                                                }
+                                                statusMessage = if (enabled) "已开启引擎：$code" else "已停用引擎：$code"
+                                                busy = false
                                             }
                                         },
                                         onRetrust = { pendingTrust = plugin },
@@ -420,6 +434,7 @@ internal fun TtsPluginManageDialog(
                                         engine = engine,
                                         speakerCount = speakers.size,
                                         catalogVersion = catalogVersion,
+                                        metadataVersion = metadataVersion,
                                         colors = colors,
                                         busy = effectiveBusy,
                                         diagResult = diagResults[engine.engineCode],
@@ -1177,12 +1192,14 @@ private fun decodeSampledBitmap(path: String, reqWidth: Int, reqHeight: Int): Bi
 private fun PluginCard(
     plugin: InstalledTtsPluginInfo,
     catalogVersion: Long,
+    metadataVersion: Long,
     colors: TtsPluginColors,
     busy: Boolean,
     diagResults: Map<String, TtsEngineHealth>,
     diagBusy: Map<String, Boolean>,
     onCopyFingerprint: () -> Unit,
     onToggle: (Boolean) -> Unit,
+    onToggleSubEngine: (String, String, Boolean) -> Unit,
     onRetrust: () -> Unit,
     onRetryLoad: () -> Unit,
     onOpenConfig: (String, String, List<TtsRichConfigField>) -> Unit,
@@ -1265,45 +1282,118 @@ private fun PluginCard(
                     Text("重试加载", color = colors.accent, fontSize = 12.sp)
                 }
             }
-            if (plugin.status == TtsPluginStatus.LOADED && plugin.loadedEngineCodes.isNotEmpty()) {
-                plugin.loadedEngineCodes.forEach { code ->
-                    val provider = remember(code, catalogVersion) { TtsPluginManager.findProvider(code) }
-                    val fields = remember(code, catalogVersion) { TtsPluginManager.effectiveConfigFields(code) }
-                    val missing = remember(code, catalogVersion) {
-                        TtsPluginManager.missingRequiredConfigFields(code)
+            val masterLoaded = plugin.status == TtsPluginStatus.LOADED
+            val displayedEngines = remember(plugin.packageName, plugin.status, plugin.loadedEngineCodes, catalogVersion, metadataVersion) {
+                if (masterLoaded && plugin.loadedEngineCodes.isNotEmpty()) {
+                    plugin.loadedEngineCodes.map { code ->
+                        val provider = TtsPluginManager.findProvider(code, includeDisabled = true)
+                        KnownPluginEngine(
+                            engineCode = provider?.descriptor?.engineCode?.trim()?.ifBlank { code } ?: code,
+                            displayName = provider?.descriptor?.displayName?.ifBlank { code } ?: code,
+                            mode = when (provider?.descriptor?.mode) {
+                                TtsEngineMode.OFFLINE -> "offline"
+                                TtsEngineMode.HYBRID -> "hybrid"
+                                else -> "online"
+                            },
+                            maxConcurrency = provider?.descriptor?.maxConcurrency?.coerceIn(1, 8) ?: 1
+                        )
                     }
-                    val engineTitle = provider?.descriptor?.displayName?.ifBlank { code } ?: code
-                    val modeText = when (provider?.descriptor?.mode) {
-                        TtsEngineMode.OFFLINE -> "离线"
-                        TtsEngineMode.HYBRID -> "混合"
+                } else {
+                    TtsEngineMetadataStore.knownPluginEngines(plugin.packageName)
+                }
+            }
+            if (displayedEngines.isNotEmpty()) {
+                Text(
+                    text = "已加载引擎 (${displayedEngines.size})",
+                    color = colors.subText,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+                displayedEngines.forEach { known ->
+                    val code = known.engineCode
+                    val provider = remember(code, catalogVersion, masterLoaded) {
+                        if (masterLoaded) TtsPluginManager.findProvider(code, includeDisabled = true) else null
+                    }
+                    val fields = remember(code, catalogVersion, masterLoaded) {
+                        if (masterLoaded) TtsPluginManager.effectiveConfigFields(code) else emptyList()
+                    }
+                    val missing = remember(code, catalogVersion, masterLoaded) {
+                        if (masterLoaded) TtsPluginManager.missingRequiredConfigFields(code) else emptyList()
+                    }
+                    val subDisabled = remember(plugin.packageName, code, metadataVersion, catalogVersion) {
+                        TtsPluginManager.isSubEngineDisabled(plugin.packageName, code)
+                    }
+                    val subEnabled = !subDisabled
+                    val engineTitle = known.displayName.ifBlank { code }
+                    val modeText = when (known.mode) {
+                        "offline" -> "离线"
+                        "hybrid" -> "混合"
                         else -> "在线"
                     }
-                    val concurrency = provider?.descriptor?.maxConcurrency?.coerceIn(1, 8) ?: 1
+                    val concurrency = known.maxConcurrency.coerceIn(1, 8)
                     val diag = diagResults[code]
                     val checking = diagBusy[code] == true
+                    val stateLabel = when {
+                        !masterLoaded -> "插件总开关已关闭 · 恢复后${if (subEnabled) "启用" else "保持停用"}"
+                        subEnabled -> "已启用"
+                        else -> "已停用（不参与选择与朗读）"
+                    }
 
                     Surface(
                         color = colors.page,
                         shape = RoundedCornerShape(LocalContext.current.composeActionRadius()),
-                        border = BorderStroke(1.dp, colors.stroke),
+                        border = BorderStroke(
+                            1.dp,
+                            if (masterLoaded && !subEnabled) colors.danger.copy(alpha = 0.35f) else colors.stroke
+                        ),
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(top = 4.dp)
                     ) {
-                        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(
-                                    engineTitle,
-                                    color = colors.text,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    modifier = Modifier.weight(1f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                        Column(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        engineTitle,
+                                        color = if (masterLoaded && subEnabled) colors.text else colors.subText,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        "$code · $modeText · 并发 x$concurrency",
+                                        color = colors.subText,
+                                        fontSize = 10.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Switch(
+                                    checked = subEnabled,
+                                    enabled = !busy && masterLoaded,
+                                    onCheckedChange = { checked ->
+                                        onToggleSubEngine(plugin.packageName, code, checked)
+                                    }
                                 )
-                                Text("$modeText · 并发 x$concurrency", color = colors.subText, fontSize = 10.sp)
                             }
-                            Text(code, color = colors.subText, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                            Text(
+                                text = stateLabel,
+                                color = when {
+                                    !masterLoaded -> colors.subText
+                                    subEnabled -> colors.accent
+                                    else -> colors.danger
+                                },
+                                fontSize = 10.sp
+                            )
                             if (missing.isNotEmpty()) {
                                 Text(
                                     "缺少必填配置：${missing.joinToString("、") { it.label }}",
@@ -1319,22 +1409,24 @@ private fun PluginCard(
                                 }
                                 Text(msg, color = if (h.ok) colors.accent else colors.danger, fontSize = 10.sp)
                             }
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                if (fields.isNotEmpty()) {
-                                    TextButton(
-                                        enabled = !busy,
-                                        onClick = { onOpenConfig(code, engineTitle, fields) }
-                                    ) { Text("配置", color = colors.accent, fontSize = 11.sp) }
-                                }
-                                TextButton(
-                                    enabled = !busy && !checking,
-                                    onClick = { onDiagnose(code) }
-                                ) { Text(if (checking) "诊断中…" else "诊断", color = colors.accent, fontSize = 11.sp) }
-                                if (provider is TtsDynamicSpeakerProvider) {
+                            if (masterLoaded) {
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    if (fields.isNotEmpty()) {
+                                        TextButton(
+                                            enabled = !busy,
+                                            onClick = { onOpenConfig(code, engineTitle, fields) }
+                                        ) { Text("配置", color = colors.accent, fontSize = 11.sp) }
+                                    }
                                     TextButton(
                                         enabled = !busy && !checking,
-                                        onClick = { onRefreshSpeakers(code, engineTitle) }
-                                    ) { Text("刷新音色", color = colors.accent, fontSize = 11.sp) }
+                                        onClick = { onDiagnose(code) }
+                                    ) { Text(if (checking) "诊断中…" else "诊断", color = colors.accent, fontSize = 11.sp) }
+                                    if (provider is TtsDynamicSpeakerProvider) {
+                                        TextButton(
+                                            enabled = !busy && !checking,
+                                            onClick = { onRefreshSpeakers(code, engineTitle) }
+                                        ) { Text("刷新音色", color = colors.accent, fontSize = 11.sp) }
+                                    }
                                 }
                             }
                         }
@@ -1351,6 +1443,7 @@ private fun VoicePackCard(
     engine: TtsVoicePackEngine,
     speakerCount: Int,
     catalogVersion: Long,
+    metadataVersion: Long,
     colors: TtsPluginColors,
     busy: Boolean,
     diagResult: TtsEngineHealth?,
@@ -1362,7 +1455,12 @@ private fun VoicePackCard(
     onDelete: () -> Unit
 ) {
     val context = LocalContext.current
-    val provider = remember(engine.engineCode, catalogVersion) { TtsPluginManager.findProvider(engine.engineCode) }
+    val provider = remember(engine.engineCode, catalogVersion) {
+        TtsPluginManager.findProvider(engine.engineCode, includeDisabled = true)
+    }
+    val manuallyDisabled = remember(engine.engineCode, catalogVersion, metadataVersion) {
+        TtsPluginManager.isEngineManuallyDisabled(engine.engineCode)
+    }
     val fields = remember(engine.engineCode, catalogVersion) { TtsPluginManager.effectiveConfigFields(engine.engineCode) }
     val packValid = remember(engine.engineCode, catalogVersion, provider) {
         provider != null && TtsPluginManager.isPackValid(engine.engineCode)
@@ -1376,6 +1474,7 @@ private fun VoicePackCard(
     val title = engine.name.ifBlank { engine.engineCode }
     val bindingLabel = when {
         provider == null -> "未安装/未启用对应插件" to colors.danger
+        manuallyDisabled -> "已在插件管理中停用" to colors.danger
         !packValid -> "语音包校验未通过" to colors.danger
         else -> "已绑定 · ${provider.descriptor.displayName}" to colors.accent
     }

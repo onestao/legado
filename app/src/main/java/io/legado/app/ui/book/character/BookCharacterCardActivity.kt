@@ -37,6 +37,7 @@ class BookCharacterCardActivity : BaseActivity<ViewBinding>(
     private var characterId: Long = 0L
     private var character by mutableStateOf<BookCharacter?>(null)
     private var speechEngines by mutableStateOf<List<CharacterSpeechEngineUi>>(emptyList())
+    private var allCatalogSpeechEngines by mutableStateOf<List<CharacterSpeechEngineUi>>(emptyList())
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
         bookUrl = intent.getStringExtra(BookCharacterManageActivity.EXTRA_BOOK_URL).orEmpty()
@@ -49,6 +50,7 @@ class BookCharacterCardActivity : BaseActivity<ViewBinding>(
                 onBack = ::finish,
                 onEdit = ::openEdit,
                 speechEngines = speechEngines,
+                allCatalogSpeechEngines = allCatalogSpeechEngines,
                 onSpeechRouteChange = ::updateSpeechRoute
             )
         }
@@ -68,10 +70,14 @@ class BookCharacterCardActivity : BaseActivity<ViewBinding>(
         }
         lifecycleScope.launch {
             val data = withContext(IO) {
-                appDb.bookCharacterDao.getCharacter(characterId) to
-                    SpeechVoiceCatalogRepository
-                        .allGroups(applicationContext, appDb.httpTTSDao.all)
-                        .map { CharacterSpeechEngineUi(it) }
+                val httpAll = appDb.httpTTSDao.all
+                val selectable = SpeechVoiceCatalogRepository
+                    .allGroups(applicationContext, httpAll, includeArchived = false, includeDisabledPlugins = false)
+                    .map { CharacterSpeechEngineUi(it) }
+                val catalogAll = SpeechVoiceCatalogRepository
+                    .allGroups(applicationContext, httpAll, includeArchived = true, includeDisabledPlugins = true)
+                    .map { CharacterSpeechEngineUi(it) }
+                Triple(appDb.bookCharacterDao.getCharacter(characterId), selectable, catalogAll)
             }
             val item = data.first
             if (item == null) {
@@ -81,6 +87,7 @@ class BookCharacterCardActivity : BaseActivity<ViewBinding>(
             }
             character = item
             speechEngines = data.second
+            allCatalogSpeechEngines = data.third
         }
     }
 
