@@ -363,11 +363,15 @@ class SpeakEngineDialog : BaseDialogFragment(0), SpeakEngineDialogActions {
     }
 
     override fun addHttpTts() {
-        showDialogFragment<HttpTtsEditDialog>()
+        showDialogFragment<HttpTtsGatewayDialog>()
     }
 
     override fun editHttpTts(id: Long) {
-        showDialogFragment(HttpTtsEditDialog(id))
+        if (TtsEngineMetadataStore.httpGatewayProfileJson(id) != null) {
+            showDialogFragment(HttpTtsGatewayDialog(id))
+        } else {
+            showDialogFragment(HttpTtsEditDialog(id))
+        }
     }
 
     override fun deleteHttpTts(httpTTS: HttpTTS) {

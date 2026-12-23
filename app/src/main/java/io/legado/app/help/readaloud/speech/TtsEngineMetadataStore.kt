@@ -883,6 +883,58 @@ object TtsEngineMetadataStore {
     }
 
     // -------------------------------------------------------------------------
+    // 5b. HTTP TTS Gateway Profiles (No-JSON Visual Wizard Config)
+    // -------------------------------------------------------------------------
+
+    fun httpGatewayProfileJson(httpTtsId: Long): String? = synchronized(lock) {
+        readGatewayProfilesLocked()[httpTtsId]
+    }
+
+    fun setHttpGatewayProfileJson(httpTtsId: Long, json: String) {
+        if (httpTtsId == 0L || json.isBlank()) return
+        synchronized(lock) {
+            val map = readGatewayProfilesLocked().toMutableMap()
+            if (map[httpTtsId] != json) {
+                map[httpTtsId] = json
+                writeGatewayProfilesLocked(map)
+                bumpVersionLocked()
+            }
+        }
+    }
+
+    fun removeHttpGatewayProfileJson(httpTtsId: Long) {
+        if (httpTtsId == 0L) return
+        synchronized(lock) {
+            val map = readGatewayProfilesLocked().toMutableMap()
+            if (map.remove(httpTtsId) != null) {
+                writeGatewayProfilesLocked(map)
+                bumpVersionLocked()
+            }
+        }
+    }
+
+    private fun readGatewayProfilesLocked(): Map<Long, String> {
+        val raw = storage.getString(PreferKey.ttsHttpGatewayProfiles).orEmpty()
+        if (raw.isBlank()) return emptyMap()
+        return runCatching {
+            val root = JSONObject(raw)
+            val map = LinkedHashMap<Long, String>()
+            root.keys().forEach { key ->
+                val id = key.toLongOrNull() ?: return@forEach
+                val value = root.optString(key, "").takeIf { it.isNotBlank() } ?: return@forEach
+                map[id] = value
+            }
+            map
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun writeGatewayProfilesLocked(map: Map<Long, String>) {
+        val root = JSONObject()
+        map.forEach { (id, json) -> root.put(id.toString(), json) }
+        storage.putString(PreferKey.ttsHttpGatewayProfiles, root.toString())
+    }
+
+    // -------------------------------------------------------------------------
     // 6. Lifecycle Hygiene
     // -------------------------------------------------------------------------
 
@@ -922,6 +974,11 @@ object TtsEngineMetadataStore {
             }
             if (speedChanged && prefixes.isNotEmpty()) {
                 writeSpeedCorrectionsLocked(speeds)
+                changed = true
+            }
+            val gateways = readGatewayProfilesLocked().toMutableMap()
+            if (gateways.keys.removeAll(idSet)) {
+                writeGatewayProfilesLocked(gateways)
                 changed = true
             }
             if (changed) {

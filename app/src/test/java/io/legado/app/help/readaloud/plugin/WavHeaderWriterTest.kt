@@ -31,4 +31,26 @@ class WavHeaderWriterTest {
         assertEquals(pcm.size, buf.getInt(40))
         assertArrayEquals(pcm, wav.copyOfRange(44, wav.size))
     }
+
+    @Test
+    fun createsStreamingPcm16MonoHeaderWithValidFields() {
+        val header = WavHeaderWriter.createStreamingPcm16MonoHeader(16000)
+
+        assertEquals(44, header.size)
+        assertEquals("RIFF", String(header, 0, 4, Charsets.US_ASCII))
+        assertEquals("WAVE", String(header, 8, 4, Charsets.US_ASCII))
+        assertEquals("fmt ", String(header, 12, 4, Charsets.US_ASCII))
+        assertEquals("data", String(header, 36, 4, Charsets.US_ASCII))
+
+        val buf = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
+        assertEquals(16, buf.getInt(16))
+        assertEquals(1, buf.getShort(20).toInt())
+        assertEquals(1, buf.getShort(22).toInt())
+        assertEquals(16000, buf.getInt(24))
+        assertEquals(32000, buf.getInt(28))
+        assertEquals(2, buf.getShort(32).toInt())
+        assertEquals(16, buf.getShort(34).toInt())
+        assertEquals(0x7FFFF000, buf.getInt(40))
+        assertEquals(36 + 0x7FFFF000, buf.getInt(4))
+    }
 }

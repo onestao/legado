@@ -21,6 +21,7 @@ import androidx.media3.datasource.cache.CacheDataSink
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.offline.DefaultDownloaderFactory
@@ -127,7 +128,12 @@ class HttpReadAloudService : BaseReadAloudService(),
         }
     }
     private val exoPlayer: ExoPlayer by lazy {
-        ExoPlayer.Builder(this, renderersFactory).build()
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(1_500, 15_000, 350, 600)
+            .build()
+        ExoPlayer.Builder(this, renderersFactory)
+            .setLoadControl(loadControl)
+            .build()
     }
     private val ttsFolderPath: String by lazy {
         cacheDir.absolutePath + File.separator + "httpTTS" + File.separator

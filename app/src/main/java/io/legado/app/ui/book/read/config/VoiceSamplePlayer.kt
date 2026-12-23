@@ -268,6 +268,7 @@ internal object VoiceSamplePlayer {
         pitchOverride: Float? = null,
         volumeOverride: Float? = null,
         allowArchivedHttp: Boolean = false,
+        httpSourceOverride: HttpTTS? = null,
         onPhase: (PreviewPhase) -> Unit = {}
     ) {
         require(route.engineType == SpeechRoute.ENGINE_HTTP || route.engineType == SpeechRoute.ENGINE_PLUGIN)
@@ -324,6 +325,17 @@ internal object VoiceSamplePlayer {
                         }
                     } finally {
                         handle?.dispose()
+                    }
+                } else if (httpSourceOverride != null) {
+                    withContext(Dispatchers.IO) {
+                        httpFetcher.fetchToFile(
+                            httpTts = httpSourceOverride,
+                            route = route,
+                            speakText = SAMPLE,
+                            speakSpeed = speakSpeed,
+                            targetFile = file,
+                            maxBytes = LIMIT
+                        )
                     }
                 } else {
                     val id = route.engineValue.toLongOrNull()

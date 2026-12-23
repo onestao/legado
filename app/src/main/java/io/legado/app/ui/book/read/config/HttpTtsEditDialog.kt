@@ -47,6 +47,7 @@ import io.legado.app.R
 import io.legado.app.base.BaseDialogFragment
 import io.legado.app.data.entities.HttpTTS
 import io.legado.app.help.config.AppConfig
+import io.legado.app.help.readaloud.speech.TtsEngineMetadataStore
 import io.legado.app.lib.theme.accentColor
 import io.legado.app.lib.theme.composeActionRadius
 import io.legado.app.lib.theme.composePanelRadius
@@ -126,15 +127,25 @@ class HttpTtsEditDialog() : BaseDialogFragment(0) {
     }
 
     override fun onFragmentCreated(view: View, savedInstanceState: Bundle?) {
+        val initialJson = arguments?.getString(ARG_INITIAL_JSON)
         viewModel.initData(arguments) {
             draft = it.toDraft()
+            if (!initialJson.isNullOrBlank()) {
+                runCatching { GSON.fromJson(initialJson, HttpTTS::class.java) }
+                    .getOrNull()?.let { override -> draft = override.toDraft() }
+            }
+        }
+        if (arguments?.getLong("id", 0L) == 0L && !initialJson.isNullOrBlank()) {
+            runCatching { GSON.fromJson(initialJson, HttpTTS::class.java) }
+                .getOrNull()?.let { override -> draft = override.toDraft() }
         }
     }
 
     private fun save() {
         val tts = draft.toHttpTts(viewModel.id)
         if (!validate(tts)) return
-        viewModel.save(tts) {
+        viewModel.save(tts) { saved ->
+            TtsEngineMetadataStore.removeHttpGatewayProfileJson(saved.id)
             dismissAllowingStateLoss()
             toastOnUi("保存成功")
         }
@@ -221,6 +232,19 @@ class HttpTtsEditDialog() : BaseDialogFragment(0) {
 
     private fun dismissWithoutConfirm() {
         super.dismiss()
+    }
+
+    companion object {
+        private const val ARG_INITIAL_JSON = "initialJson"
+
+        fun newInstance(id: Long = 0L, initialJson: String? = null): HttpTtsEditDialog {
+            return HttpTtsEditDialog().apply {
+                arguments = Bundle().apply {
+                    if (id != 0L) putLong("id", id)
+                    if (!initialJson.isNullOrBlank()) putString(ARG_INITIAL_JSON, initialJson)
+                }
+            }
+        }
     }
 }
 

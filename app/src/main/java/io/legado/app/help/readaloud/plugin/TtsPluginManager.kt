@@ -71,6 +71,7 @@ import java.util.UUID
 import java.util.concurrent.Callable
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Discovers, verifies, loads (in-process via PathClassLoader), and invokes companion TTS plugin APKs.
@@ -789,11 +790,10 @@ object TtsPluginManager {
         pluginIoScope.launch {
             val isRawPcm = AtomicBoolean(false)
             val pcmRate = intArrayOf(prepared.request.sampleRate.coerceAtLeast(8000))
-            val pcmBuffer = ByteArrayOutputStream()
-            val headerSeen = AtomicBoolean(false)
+            val pcmHeaderSent = AtomicBoolean(false)
+            val pcmBytesWritten = AtomicLong(0L)
             val sink = object : TtsAudioStreamSink {
                 override fun onAudioHeader(mimeType: String, sampleRate: Int, isRawPcm16Mono: Boolean) {
-                    headerSeen.set(true)
                     isRawPcm.set(isRawPcm16Mono)
                     if (sampleRate > 0) pcmRate[0] = sampleRate
                 }
@@ -802,29 +802,22 @@ object TtsPluginManager {
                     signal.throwIfCancelled()
                     if (length <= 0) return
                     if (isRawPcm.get()) {
-                        if (pcmBuffer.size() + length > MAX_STREAM_PCM_BYTES) {
+                        if (pcmBytesWritten.addAndGet(length.toLong()) > MAX_STREAM_PCM_BYTES) {
                             throw TtsPluginException("流式 PCM 音频超过 32 MiB 上限")
                         }
-                        pcmBuffer.write(bytes, offset, length)
-                    } else {
-                        stream.push(bytes, offset, length)
+                        if (pcmHeaderSent.compareAndSet(false, true)) {
+                            stream.push(WavHeaderWriter.createStreamingPcm16MonoHeader(pcmRate[0]))
+                        }
                     }
+                    stream.push(bytes, offset, length)
                 }
 
                 override fun onComplete() {
-                    if (isRawPcm.get() && pcmBuffer.size() > 0) {
-                        val wav = WavHeaderWriter.wrapPcm16MonoAsWav(pcmBuffer.toByteArray(), pcmRate[0])
-                        stream.push(wav)
-                    }
                     stream.complete()
                 }
             }
             try {
                 provider.synthesizeStream(prepared.request, sink, signal)
-                if (isRawPcm.get() && pcmBuffer.size() > 0) {
-                    val wav = WavHeaderWriter.wrapPcm16MonoAsWav(pcmBuffer.toByteArray(), pcmRate[0])
-                    stream.push(wav)
-                }
                 stream.complete()
             } catch (t: Throwable) {
                 stream.fail(t)

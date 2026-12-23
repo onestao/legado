@@ -64,6 +64,7 @@ object PreferKey {
     const val ttsHttpArchivedSources = "ttsHttpArchivedSourcesV1"
     const val ttsSpeakerGroupExpandedIds = "ttsSpeakerGroupExpandedIdsV1"
     const val ttsVoiceSpeedCorrections = "ttsVoiceSpeedCorrectionsV1"
+    const val ttsHttpGatewayProfiles = "ttsHttpGatewayProfilesV1"
     const val prevKeys = "prevKeyCodes"
     const val nextKeys = "nextKeyCodes"
     const val showDiscovery = "showDiscovery"

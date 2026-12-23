@@ -5,16 +5,30 @@ package io.legado.app.help.readaloud.plugin
  */
 object WavHeaderWriter {
 
+    private const val STREAMING_UNKNOWN_DATA_SIZE = 0x7FFFF000
+
+    fun createStreamingPcm16MonoHeader(sampleRate: Int): ByteArray {
+        val safeRate = if (sampleRate > 0) sampleRate else 24000
+        val out = ByteArray(44)
+        writeHeader(out, safeRate, STREAMING_UNKNOWN_DATA_SIZE)
+        return out
+    }
+
     fun wrapPcm16MonoAsWav(pcm: ByteArray, sampleRate: Int): ByteArray {
         val safeRate = if (sampleRate > 0) sampleRate else 24000
+        val out = ByteArray(44 + pcm.size)
+        writeHeader(out, safeRate, pcm.size)
+        System.arraycopy(pcm, 0, out, 44, pcm.size)
+        return out
+    }
+
+    private fun writeHeader(out: ByteArray, safeRate: Int, dataSize: Int) {
         val channels = 1
         val bitsPerSample = 16
         val byteRate = safeRate * channels * bitsPerSample / 8
         val blockAlign = channels * bitsPerSample / 8
-        val dataSize = pcm.size
         val riffChunkSize = 36 + dataSize
 
-        val out = ByteArray(44 + dataSize)
         // "RIFF"
         out[0] = 'R'.code.toByte()
         out[1] = 'I'.code.toByte()
@@ -44,8 +58,6 @@ object WavHeaderWriter {
         out[38] = 't'.code.toByte()
         out[39] = 'a'.code.toByte()
         writeIntLE(out, 40, dataSize)
-        System.arraycopy(pcm, 0, out, 44, dataSize)
-        return out
     }
 
     private fun writeIntLE(buf: ByteArray, offset: Int, value: Int) {
