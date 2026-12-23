@@ -283,9 +283,16 @@ jobs:
           set -euo pipefail
           test -e /dev/kvm
           sudo chmod a+rw /dev/kvm
-          sdkmanager "emulator" "platform-tools" "system-images;android-34;google_apis;x86_64"
-          echo no | avdmanager create avd -n knowledge_ui -k "system-images;android-34;google_apis;x86_64" --device "pixel_2"
-          nohup "$ANDROID_HOME/emulator/emulator" -avd knowledge_ui -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect > "$RUNNER_TEMP/knowledge-emulator.log" 2>&1 &
+          SDK_ROOT=${ANDROID_SDK_ROOT:-$ANDROID_HOME}
+          SDK_MANAGER=$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager | sort -V | tail -1)
+          test -x "$SDK_MANAGER"
+          AVD_MANAGER="$(dirname "$SDK_MANAGER")/avdmanager"
+          test -x "$AVD_MANAGER"
+          "$SDK_MANAGER" --sdk_root="$SDK_ROOT" "emulator" "platform-tools" "system-images;android-34;google_apis;x86_64"
+          export PATH="$SDK_ROOT/platform-tools:$PATH"
+          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+          "$AVD_MANAGER" create avd -n knowledge_ui -k "system-images;android-34;google_apis;x86_64" --device "pixel_2" <<< no
+          nohup "$SDK_ROOT/emulator/emulator" -avd knowledge_ui -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect > "$RUNNER_TEMP/knowledge-emulator.log" 2>&1 &
           timeout 240 adb wait-for-device
           timeout 240 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = "1" ]; do sleep 3; done'
           adb shell input keyevent 82
@@ -311,6 +318,9 @@ jobs:
         shell: bash
         run: |
           mkdir -p knowledge-device-results
+          if test -f "$RUNNER_TEMP/knowledge-emulator.log"; then
+            cp "$RUNNER_TEMP/knowledge-emulator.log" knowledge-device-results/emulator.log
+          fi
           if adb get-state 2>/dev/null | grep -q device; then
             for label in 01-source 02-preview 03-result 04-undo 05-restored; do
               if adb shell run-as io.legado.app.tts.test test -f "files/knowledge-ui/$label.png"; then
