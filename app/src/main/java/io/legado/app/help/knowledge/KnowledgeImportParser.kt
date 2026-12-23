@@ -161,6 +161,16 @@ object KnowledgeImportParser {
     internal fun isReviewHeader(row: List<String>) = row.any { key(it) in setOf("声学性别","声学年龄","发声质量","音色id","toneid","voiceid","音色名","音色名称") } &&
         row.any { key(it) in setOf("引擎代码","引擎","engine","音色id","voiceid","toneid") }
 
+    /** Require an actual identity or endpoint header, not simply acoustic metric columns. */
+    internal fun sheetFamily(row: List<String>): String? {
+        val fields = row.map(::key).toSet()
+        if (fields.any { it in setOf("from","fromname","来源角色","起点","角色a") } &&
+            fields.any { it in setOf("to","toname","目标角色","终点","角色b") }) return "relation"
+        if (isReviewHeader(row)) return "voice"
+        if (fields.any { it in setOf("name","角色名","角色名称","人物名称","姓名","人物","名称") }) return "role"
+        return null
+    }
+
     private class Fields(val obj: JsonObject) {
         val all = obj.entrySet().associate { key(it.key) to it.value }
         fun get(vararg aliases: String): JsonElement? = aliases.firstNotNullOfOrNull {

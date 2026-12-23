@@ -87,6 +87,13 @@ class KnowledgeImportParserTest {
         assertFalse(text.contains("DO_NOT_EVALUATE"))
     }
 
+    @Test fun acousticDetailWithoutIdentityColumnsIsNotImportedAsAnotherVoiceTable() {
+        val result = KnowledgeImportParser.parse(workbook(detailWithoutIdentity = true), "voices.xlsx")
+        assertEquals(1, result.voiceReviews.size)
+        assertFalse(result.issues.any { it.message.contains("音色缺少 ID 与名称") })
+        assertTrue(result.issues.any { it.message.contains("未重复导入其他表") })
+    }
+
     @Test fun malformedAndUnsafeInputsDoNotProducePartialDrafts() {
         val invalid=listOf(
             "roles:\n- name: 甲\n  aliases: &x [A, B]",
@@ -106,17 +113,18 @@ class KnowledgeImportParserTest {
         assertTrue(KnowledgeImportParser.textForAi("x".repeat(200).toByteArray(),"x.txt",64).length<=64)
     }
 
-    private fun workbook(dtd:Boolean=false):ByteArray {
+    private fun workbook(dtd:Boolean=false, detailWithoutIdentity:Boolean=false):ByteArray {
         val root = """<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="全量总表" sheetId="1" r:id="rId1"/><sheet name="重复明细" sheetId="2" r:id="rId2"/></sheets></workbook>"""
         val rels = """<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/></Relationships>"""
         val header = """<row r="1"><c r="A1" t="inlineStr"><is><t>引擎代码</t></is></c><c r="B1" t="inlineStr"><is><t>音色ID</t></is></c><c r="C1" t="inlineStr"><is><t>显示名</t></is></c><c r="D1" t="inlineStr"><is><t>F0 中位数</t></is></c></row>"""
         val row = """<row r="2"><c r="A2" t="inlineStr"><is><t>e</t></is></c><c r="B2" t="s"><v>0</v></c><c r="C2" t="inlineStr"><is><r><t>甲</t></r><r><t>声</t></r></is></c><c r="D2"><f>DO_NOT_EVALUATE()</f><v>900</v></c></row>"""
         val sheet = """<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>$header$row</sheetData></worksheet>"""
+        val detail = """<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>voice</t></is></c><c r="B1" t="inlineStr"><is><t>声学性别</t></is></c><c r="C1" t="inlineStr"><is><t>发声质量</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>e_007</t></is></c><c r="B2" t="inlineStr"><is><t>女</t></is></c><c r="C2" t="inlineStr"><is><t>良</t></is></c></row></sheetData></worksheet>"""
         val shared = """<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><t>007</t></si></sst>"""
         return ByteArrayOutputStream().also { bytes ->
             ZipOutputStream(bytes).use { zip ->
                 val entries=mapOf("xl/workbook.xml" to if(dtd) "<!DOCTYPE workbook [<!ENTITY x SYSTEM 'file:///invalid'>]>$root" else root,
-                    "xl/_rels/workbook.xml.rels" to rels,"xl/sharedStrings.xml" to shared,"xl/worksheets/sheet1.xml" to sheet,"xl/worksheets/sheet2.xml" to sheet)
+                    "xl/_rels/workbook.xml.rels" to rels,"xl/sharedStrings.xml" to shared,"xl/worksheets/sheet1.xml" to sheet,"xl/worksheets/sheet2.xml" to if(detailWithoutIdentity) detail else sheet)
                 entries.forEach { (name,data)->zip.putNextEntry(ZipEntry(name));zip.write(data.toByteArray());zip.closeEntry() }
             }
         }.toByteArray()

@@ -69,7 +69,12 @@ internal object KnowledgeXlsxReader {
         }
         if (allSheets) return Result(tables, issues)
         if (tables.isEmpty()) return Result(emptyList(), issues + KnowledgeIssue("工作簿", "无可读取工作表"))
-        val eligible = tables.filter { table -> table.rows.take(30).any { KnowledgeImportParser.headerScore(it) >= 2 } }
+        val eligible = tables.mapNotNull { table ->
+            val header = table.rows.take(30).maxByOrNull(KnowledgeImportParser::headerScore)
+            val family = header?.takeIf { KnowledgeImportParser.headerScore(it) >= 2 }
+                ?.let(KnowledgeImportParser::sheetFamily)
+            family?.let { table to it }
+        }
         if (eligible.isEmpty()) return Result(emptyList(), issues + KnowledgeIssue("工作簿", "未找到可识别工作表，建议 AI 识别"))
         fun rank(t: Table): Int {
             val name = t.name.lowercase()
@@ -81,9 +86,7 @@ internal object KnowledgeXlsxReader {
             return primary + (t.rows.take(30).maxOfOrNull(KnowledgeImportParser::headerScore) ?: 0) * 10
         }
         // One primary sheet per record family; supporting tabs often duplicate the primary data.
-        val selected = eligible.groupBy { t -> t.rows.take(30).maxByOrNull(KnowledgeImportParser::headerScore)
-            ?.let(KnowledgeImportParser::isReviewHeader) == true }
-            .values.map { group -> group.maxByOrNull(::rank)!! }
+        val selected = eligible.groupBy({ it.second }, { it.first }).values.map { group -> group.maxByOrNull(::rank)!! }
         val skipped = tables.filterNot { it in selected }
         if (skipped.isNotEmpty()) issues.add(KnowledgeIssue("工作簿", "优先选用主表：" + selected.joinToString { it.name } +
             "；未重复导入其他表：" + skipped.joinToString { it.name } + "。可另行 AI 识别。"))

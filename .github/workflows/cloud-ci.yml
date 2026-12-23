@@ -40,7 +40,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: cloud-ci-${{ github.ref }}-${{ github.event_name }}
+  group: cloud-ci-${{ github.ref }}-${{ github.event_name }}${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[knowledge-ui-smoke]') && '-device-smoke' || '' }}
   cancel-in-progress: ${{ github.event_name == 'push' }}
 
 jobs:
@@ -256,4 +256,73 @@ jobs:
         with:
           name: legado-${{ inputs.mode || 'debug-apk' }}-${{ inputs.abi || 'arm64-v8a' }}
           path: dist/*.apk
+          retention-days: 14
+
+  knowledge-device-smoke:
+    # Device validation is deliberately opt-in per commit; ordinary pushes do not start an emulator.
+    if: ${{ github.event_name == 'push' && github.ref_name == 'fix/legado-tts' && contains(github.event.head_commit.message, '[knowledge-ui-smoke]') }}
+    needs: check-and-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: gradle
+      - name: Build isolated x86_64 test APKs
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleAppDebug :app:assembleAppDebugAndroidTest -Pabi=x86_64 \
+            -Dorg.gradle.jvmargs="-XX:+UseParallelGC -Xmx4g -Xms256m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
+            --build-cache --no-daemon --max-workers=2 --stacktrace
+      - name: Start Android emulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -e /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          sdkmanager "emulator" "platform-tools" "system-images;android-34;google_apis;x86_64"
+          echo no | avdmanager create avd -n knowledge_ui -k "system-images;android-34;google_apis;x86_64" --device "pixel_2"
+          nohup "$ANDROID_HOME/emulator/emulator" -avd knowledge_ui -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect > "$RUNNER_TEMP/knowledge-emulator.log" 2>&1 &
+          timeout 240 adb wait-for-device
+          timeout 240 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = "1" ]; do sleep 3; done'
+          adb shell input keyevent 82
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell settings put global animator_duration_scale 0
+      - name: Run real Android migration and UI flow
+        shell: bash
+        run: |
+          set -euo pipefail
+          app_apk=$(find app/build/outputs/apk/app/debug -name '*.apk' -print -quit)
+          test_apk=$(find app/build/outputs/apk/androidTest -name '*.apk' -print -quit)
+          test -n "$app_apk" && test -n "$test_apk"
+          adb install -r "$app_apk"
+          adb install -r "$test_apk"
+          adb shell pm list instrumentation | grep -F 'io.legado.app.tts.test.test/androidx.test.runner.AndroidJUnitRunner'
+          mkdir -p knowledge-device-results
+          adb shell am instrument -w -r -e class io.legado.app.KnowledgeDeviceTest \
+            io.legado.app.tts.test.test/androidx.test.runner.AndroidJUnitRunner | tee knowledge-device-results/instrumentation.txt
+          grep -F 'OK (2 tests)' knowledge-device-results/instrumentation.txt
+      - name: Capture actual device screenshots
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p knowledge-device-results
+          if adb get-state 2>/dev/null | grep -q device; then
+            for label in 01-source 02-preview 03-result 04-undo 05-restored; do
+              if adb shell run-as io.legado.app.tts.test test -f "files/knowledge-ui/$label.png"; then
+                adb exec-out run-as io.legado.app.tts.test cat "files/knowledge-ui/$label.png" > "knowledge-device-results/$label.png"
+              fi
+            done
+            adb logcat -d -t 500 > knowledge-device-results/logcat.txt || true
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: knowledge-device-results
+          path: knowledge-device-results/
+          if-no-files-found: ignore
           retention-days: 14

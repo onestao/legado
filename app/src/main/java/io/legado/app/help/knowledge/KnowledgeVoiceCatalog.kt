@@ -104,7 +104,7 @@ object KnowledgeVoiceCatalog {
             else -> ""
         }
         return KnowledgeVoiceHint(engine = engine, voiceId = option.toneID, displayName = option.speakerName,
-            mode = mode, group = option.groupName)
+            mode = mode, group = option.groupName, language = option.locale)
     }
 
     /**
@@ -140,6 +140,7 @@ object KnowledgeVoiceCatalog {
         if (saved.engine.isBlank() || saved.voiceId.isBlank()) return false
         if (!saved.engine.equals(current.engine, ignoreCase = true) || saved.voiceId != current.voiceId) return false
         if (saved.mode.isNotBlank() && saved.mode != current.mode) return false
+        if (saved.language.isNotBlank() && !KnowledgeVoiceMatcher.languageCompatible(saved.language,current.language)) return false
         if (saved.modelFingerprint.isNotBlank() && saved.modelFingerprint != current.modelFingerprint) return false
         if (saved.modelVersion.isNotBlank() && saved.modelVersion != current.modelVersion) return false
         return true

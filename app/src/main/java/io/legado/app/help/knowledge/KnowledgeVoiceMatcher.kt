@@ -118,7 +118,6 @@ object KnowledgeVoiceMatcher {
     internal fun qualification(a: KnowledgeVoiceHint, b: KnowledgeVoiceHint): String? {
         val pairs = listOf(
             Triple("运行模式", mode(a.mode), mode(b.mode)),
-            Triple("语言", normalized(a.language), normalized(b.language)),
             Triple("模型版本", a.modelVersion.trim(), b.modelVersion.trim()),
             Triple("模型指纹", a.modelFingerprint.trim().lowercase(Locale.ROOT), b.modelFingerprint.trim().lowercase(Locale.ROOT))
         )
@@ -127,7 +126,24 @@ object KnowledgeVoiceMatcher {
             if (left.isBlank() || right.isBlank()) return "$label 未知"
             if (left != right) return "$label 冲突"
         }
+        if (a.language.isNotBlank() || b.language.isNotBlank()) {
+            if (a.language.isBlank() || b.language.isBlank()) return "语言 未知"
+            if (!languageCompatible(a.language,b.language)) return "语言 冲突"
+        }
         return null
+    }
+
+    /** A generic language label can match a declared locale, but two different explicit locales cannot. */
+    internal fun languageCompatible(a: String,b: String): Boolean {
+        fun language(value: String): String = when (val normalized = value.trim().lowercase(Locale.ROOT).replace('_','-')) {
+            "中文", "汉语", "普通话", "chinese" -> "zh"
+            "英文", "英语", "english" -> "en"
+            else -> normalized
+        }
+        val left=language(a); val right=language(b)
+        if(left.isBlank() || right.isBlank()) return false
+        return left==right || (left.indexOf('-')<0 && right.startsWith("$left-")) ||
+            (right.indexOf('-')<0 && left.startsWith("$right-"))
     }
 
     private fun engine(value: String): String = Normalizer.normalize(value.trim(), Normalizer.Form.NFKC)

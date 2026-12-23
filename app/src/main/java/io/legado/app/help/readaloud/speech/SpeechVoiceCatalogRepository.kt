@@ -32,7 +32,8 @@ data class SpeechVoiceOption(
     val speed: Float = 1.0f,
     val pitch: Float = 1.0f,
     val volume: Float = 1.0f,
-    val sampleRate: Int = 24000
+    val sampleRate: Int = 24000,
+    val locale: String = ""
 ) {
     fun toRoute(emotion: SpeechEmotion? = null, source: String = SpeechRoute.SOURCE_MANUAL): SpeechRoute {
         return SpeechRoute(
@@ -164,7 +165,8 @@ object SpeechVoiceCatalogRepository {
                         speed = sp.speed,
                         pitch = sp.pitch,
                         volume = sp.volume,
-                        sampleRate = sp.sampleRate
+                        sampleRate = sp.sampleRate,
+                        locale = sp.locale
                     )
                 }
             } else if (builtInSpeakers.isNotEmpty()) {
@@ -188,7 +190,8 @@ object SpeechVoiceCatalogRepository {
                         speed = sp.defaultSpeed,
                         pitch = sp.defaultPitch,
                         volume = sp.defaultVolume,
-                        sampleRate = sp.sampleRate
+                        sampleRate = sp.sampleRate,
+                        locale = sp.locale
                     )
                 }
             } else if (provider != null) {

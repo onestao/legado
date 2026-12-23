@@ -41,6 +41,16 @@ class KnowledgeVoiceMatcherTest {
         assertEquals(listOf("a"), KnowledgeVoiceMatcher.reorder(match, listOf("invented", "a")).candidates.map { it.voiceKey })
         assertNull(KnowledgeVoiceMatcher.reorder(match, listOf("a")).exactVoiceKey)
     }
+
+    @Test fun genericChineseLanguageMatchesDeclaredChineseLocaleNotAnotherLanguage() {
+        val imported = hint(mode = "online").copy(language = "中文")
+        assertEquals("a",KnowledgeVoiceMatcher.match(imported,
+            listOf(local("a", imported.copy(language = "zh-CN")))).exactVoiceKey)
+        assertNull(KnowledgeVoiceMatcher.match(imported,
+            listOf(local("a", imported.copy(language = "en-US")))).exactVoiceKey)
+        assertNull(KnowledgeVoiceMatcher.match(imported.copy(language = "zh-CN"),
+            listOf(local("a", imported.copy(language = "zh-TW")))).exactVoiceKey)
+    }
 }
 
 class KnowledgeVoiceAssignmentTest {
