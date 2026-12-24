@@ -27,7 +27,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ListItem
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
@@ -70,6 +71,8 @@ import io.legado.app.ui.book.character.KnowledgeImportActivity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.flowOn
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.res.stringResource
@@ -83,6 +86,8 @@ import io.legado.app.data.entities.TtsVoicePackEngine
 import io.legado.app.databinding.ActivityAudioResourceManagementBinding
 import io.legado.app.help.readaloud.plugin.TtsPluginManager
 import io.legado.app.ui.widget.compose.AppChromeTopBar
+import io.legado.app.ui.widget.compose.AppSettingDensity
+import io.legado.app.ui.widget.compose.AppNativeSectionSurface
 import io.legado.app.ui.widget.compose.AppManagementListRow
 import io.legado.app.ui.widget.compose.LegadoComposeTheme
 import io.legado.app.ui.widget.compose.rememberAppManagementPalette
@@ -247,32 +252,35 @@ internal fun AudioResourceHome(onBack: () -> Unit, onSection: (AudioResourceMana
     val palette = rememberAppManagementPalette()
     val colors = rememberReadableFullPageSettingPalette()
     val useMiuix = AppConfig.isEInkMode || rememberUiDesignSettings().engine == UiDesignEngine.MIUIX
-    val radius = with(LocalDensity.current) { colors.panelRadiusPx.toDp() }
+    val scroll = if (useMiuix && !AppConfig.isEInkMode) MiuixScrollBehavior() else null
     Surface(Modifier.fillMaxSize(), color = colors.page) {
-        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)
+            .then(scroll?.let { Modifier.nestedScroll(it.nestedScrollConnection) } ?: Modifier)) {
             AppChromeTopBar(stringResource(R.string.audio_resource_management), colors.page,
-                colors.primaryText, palette, onBack) {}
+                colors.primaryText, palette, onBack, largeTitle = true, miuixScrollBehavior = scroll) {}
             CompositionLocalProvider(LocalTextStyle provides LocalTextStyle.current.copy(fontFamily = colors.bodyFontFamily)) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                     LazyColumn(
                         modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth().fillMaxSize().testTag("audio-settings-list"),
-                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 24.dp),
-                        verticalArrangement = Arrangement.spacedBy(18.dp)
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = AppSettingDensity.FirstSectionTop, bottom = 24.dp),
+                        verticalArrangement = Arrangement.spacedBy(AppSettingDensity.SectionTop)
                     ) {
                         // Retain each logical destination key and original row testTag/callback.
                         audioResourceDestinationGroups.forEach { (title, group) ->
                             item(key = "audio-group:" + group.first().section.name) {
                                 Column {
                                     Text(stringResource(title), color = colors.secondaryText,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        modifier = Modifier.padding(start = 12.dp, bottom = 8.dp))
-                                    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(radius))
-                                        .then(fullPageSettingSurface(colors, drawPanelImage = false, groupMaterial = true))) {
+                                        fontSize = AppSettingDensity.SectionTitleSize,
+                                        modifier = Modifier.padding(start = 12.dp, bottom = AppSettingDensity.SectionBottom))
+                                    AppNativeSectionSurface(colors, drawPanelImage = false) {
                                         group.forEachIndexed { index, destination ->
                                             key(destination.section.name) {
-                                                if (index > 0) HorizontalDivider(
-                                                    Modifier.padding(start = 56.dp, end = 16.dp), color = colors.divider)
-                                                AudioResourceRow(destination, colors, useMiuix) { onSection(destination.section) }
+                                                if (index > 0) {
+                                                    if (useMiuix) HorizontalDivider(
+                                                        Modifier.padding(start = 56.dp, end = 16.dp), color = colors.divider)
+                                                    else HorizontalDivider(thickness = 2.dp, color = colors.page)
+                                                }
+                                                AudioResourceRow(destination, colors, useMiuix, index, group.size) { onSection(destination.section) }
                                             }
                                         }
                                     }
@@ -286,31 +294,37 @@ internal fun AudioResourceHome(onBack: () -> Unit, onSection: (AudioResourceMana
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun AudioResourceRow(destination: AudioResourceDestination, colors: AppSettingPalette, useMiuix: Boolean, onClick: () -> Unit) {
+private fun AudioResourceRow(destination: AudioResourceDestination, colors: AppSettingPalette, useMiuix: Boolean, index: Int, count: Int, onClick: () -> Unit) {
     val title = stringResource(destination.title)
-    val summary = stringResource(destination.summary)
-    val modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp).testTag("audio-destination:" + destination.section.name)
+    val summary = if (index < 3 && destination.section in setOf(
+        AudioResourceManagementActivity.Section.ENGINES, AudioResourceManagementActivity.Section.PLUGINS,
+        AudioResourceManagementActivity.Section.VOICES)) stringResource(destination.summary) else null
+    val modifier = Modifier.fillMaxWidth().heightIn(min = AppSettingDensity.MinTouch).testTag("audio-destination:" + destination.section.name)
     val leading: @Composable () -> Unit = {
         Icon(painterResource(destination.icon), contentDescription = null,
-            tint = colors.accent, modifier = Modifier.size(24.dp))
+            tint = colors.secondaryText, modifier = Modifier.size(22.dp))
     }
     if (useMiuix) {
         SuperArrow(title = title, summary = summary, modifier = modifier, startAction = leading,
             titleColor = BasicComponentDefaults.titleColor(color = colors.primaryText, disabledColor = colors.disabledText),
             summaryColor = BasicComponentDefaults.summaryColor(color = colors.secondaryText, disabledColor = colors.disabledText),
-            insideMargin = PaddingValues(horizontal = 16.dp, vertical = 12.dp), onClick = onClick)
+            insideMargin = PaddingValues(horizontal = AppSettingDensity.RowHorizontal, vertical = AppSettingDensity.NativeRowVertical), onClick = onClick)
     } else {
         val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
-        ListItem(modifier = modifier.clickable(indication = ripple(), interactionSource = remember { MutableInteractionSource() },
-                role = Role.Button, onClick = onClick),
+        SegmentedListItem(onClick = onClick, modifier = modifier,
+            shapes = ListItemDefaults.segmentedShapes(index = index, count = count),
             leadingContent = leading,
-            headlineContent = { Text(title, color = colors.primaryText, style = MaterialTheme.typography.bodyLarge) },
-            supportingContent = { Text(summary, color = colors.secondaryText, style = MaterialTheme.typography.bodyMedium) },
+            supportingContent = summary?.let { detail -> { Text(detail, color = colors.secondaryText, style = MaterialTheme.typography.bodySmall) } },
             trailingContent = {
                 Icon(painterResource(R.drawable.ic_arrow_right), contentDescription = null, tint = colors.secondaryText,
                     modifier = Modifier.size(20.dp).graphicsLayer { scaleX = if (rtl) -1f else 1f })
-            }, colors = ListItemDefaults.colors(containerColor = Color.Transparent))
+            },
+            contentPadding = PaddingValues(horizontal = AppSettingDensity.RowHorizontal, vertical = AppSettingDensity.MaterialRowVertical),
+            colors = ListItemDefaults.colors(containerColor = Color.Transparent)) {
+            Text(title, color = colors.primaryText, style = MaterialTheme.typography.bodyLarge)
+        }
     }
 }
 
@@ -338,13 +352,13 @@ class AudioVoiceDirectoryFragment : Fragment() {
                                 palette.settings.primaryText, palette,
                                 { (activity as? AudioResourceManagementActivity)?.returnFromSection(this@AudioVoiceDirectoryFragment) }) {}
                             AppManagementListRow(title = "浏览与试听音色", subtitle = "按音源查找、试听、语速和音色参数",
-                                palette = palette, selectionVisible = false, minHeight = 68.dp,
+                                palette = palette, selectionVisible = false, minHeight = AppSettingDensity.MinTouch,
                                 onClick = { browse = true })
                             AppManagementListRow(title = "自动配音分组", subtitle = "管理角色可用音色与男女声分组",
-                                palette = palette, selectionVisible = false, minHeight = 68.dp,
+                                palette = palette, selectionVisible = false, minHeight = AppSettingDensity.MinTouch,
                                 onClick = { startActivity(Intent(requireContext(), SpeakerGroupManageActivity::class.java)) })
                             AppManagementListRow(title = "音色测评与适配资料", subtitle = "导入已有音色评价并适配本地音源",
-                                palette = palette, selectionVisible = false, minHeight = 68.dp,
+                                palette = palette, selectionVisible = false, minHeight = AppSettingDensity.MinTouch,
                                 onClick = { startActivity(Intent(requireContext(), KnowledgeImportActivity::class.java)
                                     .putExtra(KnowledgeImportActivity.EXTRA_MODE, "VOICE_REVIEWS")) })
                         }

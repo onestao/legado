@@ -1,5 +1,6 @@
 package io.legado.app.ui.config
 
+import io.legado.app.ui.widget.compose.setLegadoContent
 import android.net.Uri
 import android.os.Bundle
 import android.view.View
@@ -108,7 +109,7 @@ class AdvancedTitleManageActivity : BaseActivity<ActivityThemeManageBinding>(),
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT
                 )
-                setContent {
+                setLegadoContent {
                     AdvancedTitleManageScreen(
                         entries = entriesState.value,
                         activeId = activeIdState.value,

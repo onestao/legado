@@ -1,10 +1,11 @@
 package io.legado.app.ui.config
 
-import android.app.ActivityManager
 import android.content.Context
 import android.os.Build
 import android.os.Bundle
 import android.view.View
+import androidx.compose.runtime.Composable
+import io.legado.app.ui.config.compose.SettingItemSpec
 import com.jaredrummler.android.colorpicker.ColorPickerDialog
 import com.jaredrummler.android.colorpicker.ColorPickerDialogListener
 import io.legado.app.R
@@ -52,6 +53,12 @@ class ThemeConfigFragment : ComposeSettingFragment(), ColorPickerDialogListener 
 
     override fun buildPageSpec(): SettingPageSpec = appearancePageSpec()
 
+    override fun pageHeaderKeys(page: SettingPageSpec): Set<String> =
+        appearanceHeaderKeys(page, UiDesignPreferences.read(requireContext()).engine, AppConfig.isEInkMode)
+
+    @Composable override fun PageHeader(page: SettingPageSpec, onItemClick: (SettingItemSpec) -> Unit) =
+        AppearanceControls(page, onItemClick)
+
     /** One appearance page: actual preference-backed controls and existing specialist editors.
      * Grouped by the same user-facing domains as legado-vox/legado-with-MD3, not by storage modules.
      */
@@ -62,6 +69,7 @@ class ThemeConfigFragment : ComposeSettingFragment(), ColorPickerDialogListener 
             SettingSectionSpec(
                 title = getString(R.string.appearance_fonts_background),
                 items = listOf(
+                    uiFontSizeSetting(),
                     SettingActionSpec(
                         key = AppearanceSettingsRoutes.FONT_EDITOR,
                         title = getString(R.string.appearance_font_settings),
@@ -253,7 +261,7 @@ class ThemeConfigFragment : ComposeSettingFragment(), ColorPickerDialogListener 
                             getString(R.string.ui_design_engine_m3e_summary))
                     ),
                     selectedValue = settings.engine.name,
-                    summary = getString(if (AppConfig.isEInkMode) R.string.ui_design_engine_eink else R.string.ui_design_engine_summary),
+                    summary = if (AppConfig.isEInkMode) getString(R.string.ui_design_engine_eink) else null,
                     onSelected = { value -> updateDesign { it.copy(engine = UiDesignEngine.valueOf(value)) } }
                 ),
                 SettingChoiceSpec(
@@ -277,6 +285,14 @@ class ThemeConfigFragment : ComposeSettingFragment(), ColorPickerDialogListener 
                     }),
                     onSelected = { value -> updateDesign { it.copy(colorMode = UiDesignColorMode.valueOf(value)) } }
                 ),
+                SettingSwitchSpec(
+                    key = "appearance_eink_toggle",
+                    title = resources.getStringArray(R.array.theme_mode).last(),
+                    checked = AppConfig.isEInkMode,
+                    visible = true,
+                    onCheckedChange = { checked -> updateStringSetting(PreferKey.themeMode, if (checked) "3" else "0") }
+                ),
+                glassSetting(),
                 SettingActionSpec(
                     key = UiDesignPreferences.SEED_ARGB,
                     title = getString(R.string.ui_design_seed),
@@ -301,7 +317,6 @@ class ThemeConfigFragment : ComposeSettingFragment(), ColorPickerDialogListener 
                     enabled = seedSelected,
                     onSelected = { value -> updateDesign { it.copy(paletteStyle = value) } }
                 ),
-                glassSetting(),
                 SettingActionSpec(
                     key = AppearanceSettingsRoutes.KIT_MANAGE,
                     title = getString(R.string.appearance_kit_manage),
@@ -327,12 +342,44 @@ class ThemeConfigFragment : ComposeSettingFragment(), ColorPickerDialogListener 
         )
     }
 
+    private fun uiFontSizeSetting(): SettingChoiceSpec {
+        val settings = UiDesignPreferences.read(requireContext())
+        val options = buildList {
+            add(SettingChoiceOption("0", getString(R.string.appearance_font_follow_theme)))
+            add(SettingChoiceOption("-1", getString(R.string.appearance_system_font_scale)))
+            for (scale in 8..16) {
+                val amount = String.format(java.util.Locale.ROOT, "%.1f×", scale / 10f)
+                add(SettingChoiceOption(scale.toString(), when (scale) {
+                    9 -> getString(R.string.appearance_font_compact, amount)
+                    10 -> getString(R.string.appearance_font_normal, amount)
+                    13 -> getString(R.string.appearance_font_large, amount)
+                    else -> amount
+                }))
+            }
+        }
+        return SettingChoiceSpec(
+            key = UiDesignPreferences.FONT_SCALE,
+            title = getString(R.string.appearance_ui_font_size),
+            options = options,
+            selectedValue = settings.uiFontScale.toString(),
+            summary = getString(R.string.appearance_ui_font_size_summary),
+            onSelected = { raw ->
+                val value = raw.toIntOrNull()?.let(UiDesignPreferences::normalizedFontScale)
+                if (value != null && value != UiDesignPreferences.read(requireContext()).uiFontScale) {
+                    updateDesign { it.copy(uiFontScale = value) }
+                    // The observed Compose density updates in place, including
+                    // the current preview. Legacy Android Views receive the chosen
+                    // configuration on their next open. No global RECREATE: that
+                    // would reset multiple hosts and their playback overlays.
+                }
+            }
+        )
+    }
+
     private fun glassSetting(): SettingSwitchSpec {
         val settings = UiDesignPreferences.read(requireContext())
         val glassUnavailable = AppConfig.isEInkMode
-        val staticOnly = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-            ((requireContext().getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)
-                ?.isLowRamDevice ?: true)
+        val staticOnly = Build.VERSION.SDK_INT < Build.VERSION_CODES.S
         return SettingSwitchSpec(
             key = UiDesignPreferences.GLASS,
             title = getString(R.string.ui_design_glass),

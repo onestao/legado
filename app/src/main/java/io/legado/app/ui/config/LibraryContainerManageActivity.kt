@@ -1,5 +1,6 @@
 package io.legado.app.ui.config
 
+import io.legado.app.ui.widget.compose.setLegadoContent
 import android.os.Bundle
 import android.view.Menu
 import android.view.MenuItem
@@ -89,7 +90,7 @@ class LibraryContainerManageActivity : BaseActivity<ActivityS3ContainerManageBin
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
-            setContent {
+            setLegadoContent {
                 LibraryContainerManageScreen(
                     containers = containersState.value,
                     onBack = { finish() },

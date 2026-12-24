@@ -24,9 +24,9 @@
     <string name="ui_design_palette_vibrant">鲜明活力</string>
     <string name="ui_design_palette_expressive">丰富对比</string>
     <string name="ui_design_glass">液态玻璃与轻量材质</string>
-    <string name="ui_design_glass_summary">设置页使用静态玻璃材质；组件支持模糊时使用已开启的模糊效果。关闭本项不会清除组件原有配置。</string>
+    <string name="ui_design_glass_summary">在支持的浮动导航和弹层控件使用玻璃；普通设置列表保留原生表面。透明度在导航栏配置中调节，关闭不清除组件配置。</string>
     <string name="ui_design_glass_unavailable">墨水屏使用实底，已保存的选择不变。</string>
-    <string name="ui_design_glass_static">此设备使用轻量静态玻璃材质，不执行模糊。</string>
+    <string name="ui_design_glass_static">此设备回退到正常原生表面，不执行模糊。</string>
     <string name="ui_design_color_eink">墨水屏模式暂时沿用现有主题配色，已保存的选择不变。</string>
     <string name="ui_design_engine_eink">墨水屏模式暂用 Miuix，已保存的界面风格将在退出墨水屏模式后恢复。</string>
 </resources>

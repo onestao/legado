@@ -11,6 +11,19 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.Box
+import androidx.compose.material3.Text
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.unit.dp
+import io.legado.app.ui.main.bookshelf.compose.BookListCardSurface
+import io.legado.app.ui.main.bookshelf.compose.rememberBookshelfListRenderConfig
+import io.legado.app.ui.main.bookshelf.compose.classicCardMetrics
+import io.legado.app.ui.main.bookshelf.compose.roundedCardMetrics
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -50,6 +63,75 @@ class NativeBookshelfGroupRailTest {
     @Test fun miuixGroupRailDispatchesStableIdAndSelectedFrame() = verifyRail(UiDesignEngine.MIUIX)
     @Test fun materialEmptyShelfRendersRealIcon() = verifyEmptyShelf(UiDesignEngine.MATERIAL_EXPRESSIVE)
     @Test fun miuixEmptyShelfRendersRealIcon() = verifyEmptyShelf(UiDesignEngine.MIUIX)
+    @Test fun materialListCardDensityAndClicks() = verifyCardDensity(UiDesignEngine.MATERIAL_EXPRESSIVE)
+    @Test fun miuixListCardDensityAndClicks() = verifyCardDensity(UiDesignEngine.MIUIX)
+
+    /** Mount the actual card shell used by BookshelfListItem, not a mock screen.
+     * No network, DB, or private book-cover data needed for the geometry fixture. */
+    private fun verifyCardDensity(engine: UiDesignEngine) {
+        assumeTrue(System.getProperty("native.qa.resources.enabled") == "true")
+        RuntimeEnvironment.getApplication().injectAsAppCtx()
+        val owner = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val activity = owner.get()
+        val oldDesign = UiDesignPreferences.read(activity)
+        val oldEInk = AppConfig.isEInkMode
+        val view = ComposeView(activity)
+        val root = FrameLayout(activity)
+        val density = activity.resources.displayMetrics.density
+        val width = (360f * density).toInt()
+        val height = (700f * density).toInt()
+        val clicked = mutableListOf<Int>()
+        try {
+            AppConfig.isEInkMode = false
+            UiDesignPreferences.write(activity, oldDesign.copy(engine = engine, glass = false, uiFontScale = 10))
+            root.addView(view, FrameLayout.LayoutParams(width, height))
+            activity.setContentView(root)
+            val cases = listOf(false to false, false to true, true to false, true to true)
+            view.setContent { LegadoComposeTheme {
+                val config = rememberBookshelfListRenderConfig()
+                Column {
+                    cases.forEachIndexed { index, (rounded, compact) ->
+                        val metrics = if (rounded) config.roundedCardMetrics(compact) else config.classicCardMetrics(compact)
+                        BookListCardSurface(rounded, compact, config,
+                            modifier = Modifier.testTag("card-shell:$index"),
+                            onClick = { clicked += index }) {
+                            Box(Modifier.width(metrics.coverWidth).height(metrics.coverWidth * 4f / 3f))
+                            Text("QA card $index")
+                        }
+                    }
+                }
+            } }
+            repeat(16) {
+                androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
+                root.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+                root.layout(0,0,width,height)
+            }
+            fun find(v: View): ViewRootForTest? {
+                if (v is ViewRootForTest) return v
+                if (v is ViewGroup) for (i in 0 until v.childCount)
+                    find(v.getChildAt(i))?.let { return it }
+                return null
+            }
+            val nodes = checkNotNull(find(view)).semanticsOwner.getAllSemanticsNodes(true)
+            val expectedMin = listOf(108f, 82f, 116f, 100f)
+            cases.indices.forEach { index ->
+                val shell = nodes.first { it.config.getOrNull(SemanticsProperties.TestTag) == "card-shell:$index" }
+                val dp = shell.boundsInRoot.height / density
+                assertTrue("Card $index actual height $dp", dp >= expectedMin[index] - 1f && dp <= expectedMin[index] + 18f)
+                val action = nodes.first { it.config.getOrNull(SemanticsProperties.Text)?.any { t -> t.text == "QA card $index" } == true &&
+                    SemanticsActions.OnClick in it.config }
+                assertTrue(checkNotNull(action.config.getOrNull(SemanticsActions.OnClick)?.action)())
+            }
+            assertEquals(cases.indices.toList(), clicked)
+        } finally {
+            view.disposeComposition()
+            UiDesignPreferences.write(activity, oldDesign)
+            AppConfig.isEInkMode = oldEInk
+            owner.pause().stop().destroy()
+        }
+    }
     private fun verifyEmptyShelf(engine: UiDesignEngine) {
         assumeTrue(System.getProperty("native.qa.resources.enabled") == "true")
         RuntimeEnvironment.getApplication().injectAsAppCtx()
@@ -160,7 +242,8 @@ class NativeBookshelfGroupRailTest {
                 assertEquals(true,node(11L).config.getOrNull(SemanticsProperties.Selected))
             val before=frame();save(before,"bookshelf-rail-${engine.name}-before")
             val bounds=node(29L).boundsInRoot
-            assertTrue(bounds.width>0 && bounds.height>0)
+            assertTrue("Group tab touch target must be at least 48dp: $bounds",
+                bounds.width >= 48f * density - 1f && bounds.height >= 48f * density - 1f)
             val time=SystemClock.uptimeMillis()
             for((action,offset) in listOf(MotionEvent.ACTION_DOWN to 0L,MotionEvent.ACTION_UP to 50L)) {
                 val e=MotionEvent.obtain(time,time+offset,action,bounds.center.x,bounds.center.y,0)

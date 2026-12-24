@@ -233,7 +233,7 @@ class BookshelfFragment2() : BaseBookshelfFragment(R.layout.fragment_bookshelf2)
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
                     start = 8.dp,
-                    top = marginDp + 24.dp,
+                    top = marginDp + 8.dp,
                     end = 8.dp,
                     bottom = marginDp + bottomBarPadding + 12.dp
                 )
@@ -245,7 +245,7 @@ class BookshelfFragment2() : BaseBookshelfFragment(R.layout.fragment_bookshelf2)
                 ) { item ->
                     BookshelfGridItem(
                         item = item,
-                        modifier = if (AppConfig.isEInkMode) Modifier else Modifier.animateItem(),
+                        modifier = (if (AppConfig.isEInkMode) Modifier else Modifier.animateItem()).padding(marginDp.coerceAtLeast(2.dp)),
                         fragment = this@BookshelfFragment2,
                         lifecycle = viewLifecycleOwner.lifecycle,
                         onClick = ::onComposeItemClick,
@@ -327,7 +327,7 @@ class BookshelfFragment2() : BaseBookshelfFragment(R.layout.fragment_bookshelf2)
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
                     start = 8.dp,
-                    top = marginDp + 24.dp,
+                    top = marginDp + 8.dp,
                     end = 8.dp,
                     bottom = marginDp + bottomBarPadding + 12.dp
                 )

@@ -230,6 +230,13 @@ jobs:
               --tests 'io.legado.app.ui.book.read.config.ReadAloudConfigDialogLayoutTest'
               --tests 'io.legado.app.ui.config.compose.FullPageSettingsContractTest'
               --tests '*OfficialUpdatePolicyTest'
+              --tests '*LegadoBackdropPolicyTest'
+              --tests '*SpeechRatePopupPolicyTest'
+              --tests '*ReadAloudFloatingCapsuleTest'
+              --tests '*ReadAloudPanelLayoutTest'
+              --tests '*PlayerControlTonesTest'
+              --tests '*GeneratedNeutralSurfaceRolesTest'
+              --tests '*FloatingGlassRimDrawableTest'
             )
           else
             FILTERS=(--tests '*HttpTtsSafeImportTest' --tests '*HttpTtsGatewayConfigTest' --tests '*SpeechVoiceCastingTest' --tests '*CharacterCastingBatchTest' --tests '*NextEdgeVoiceCatalogTest' --tests '*SpeakEngineBatchManagementTest' --tests '*ReadAloudFloatingCapsuleTest' --tests '*ReadAloudFloatingWindowLayoutTest' --tests '*ReadBookReadAloudContractTest' --tests '*TextChapterLayoutCompletionTest' --tests '*ReadAloudResumePolicyTest' --tests '*SpeechSpeedCorrectionTest' --tests '*SpeakerPickerAndFoldStateTest' --tests '*VoiceSampleAndArchiveTest' --tests '*AiReadAloudReidentifyTest' --tests 'io.legado.app.help.readaloud.plugin.*' --tests '*Knowledge*Test' --tests '*AiFreeWebSearchTest' --tests '*UiDesign*Test' --tests '*UiGlassPolicyTest' --tests '*ReaderChromeContrastTest' --tests '*UiForegroundContrastTest' --tests '*ReaderSheetStyleContrastTest' --tests '*ReadAloudPanelLayoutTest' --tests '*ReadAloudConfigDialogLayoutTest' --tests '*PluginManagementNavigationTest')

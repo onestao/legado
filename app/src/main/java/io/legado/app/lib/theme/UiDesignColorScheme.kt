@@ -8,6 +8,7 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import com.materialkolor.hct.Hct
 import com.materialkolor.scheme.SchemeExpressive
 import com.materialkolor.scheme.SchemeNeutral
@@ -26,7 +27,8 @@ object UiDesignColorSchemes {
     @Synchronized
     fun system(context: Context, night: Boolean, fingerprint: Long): ColorScheme =
         systemCache.getOrPut(SystemKey(fingerprint, night)) {
-            if (night) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+            (if (night) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context))
+                .withOrdinaryNeutralSurfaces()
         }
     private val seedCache = object : LinkedHashMap<SeedKey, ColorScheme>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<SeedKey, ColorScheme>?): Boolean = size > 16
@@ -73,8 +75,43 @@ object UiDesignColorSchemes {
             onSecondaryFixed = Color(scheme.onSecondaryFixed), onSecondaryFixedVariant = Color(scheme.onSecondaryFixedVariant),
             tertiaryFixed = Color(scheme.tertiaryFixed), tertiaryFixedDim = Color(scheme.tertiaryFixedDim),
             onTertiaryFixed = Color(scheme.onTertiaryFixed), onTertiaryFixedVariant = Color(scheme.onTertiaryFixedVariant),
-        )
+        ).withOrdinaryNeutralSurfaces()
     }
+}
+
+/** Native Material You action tones stay intact. Ordinary background/surface roles
+ * reuse the original HCT tone and hue with restrained chroma, avoiding an entire
+ * pink/blue/etc page when only the selected action is meant to be accented.
+ * Applied once in the existing palette caches; legacy explicit user themes still
+ * return null below and keep their stored background/card/muted settings. */
+private fun ColorScheme.withOrdinaryNeutralSurfaces(): ColorScheme {
+    fun neutral(color: Color): Color {
+        if (color.alpha != 1f) return color
+        fun channelSpread(argb: Int): Int {
+            val channels = listOf(argb ushr 16 and 255, argb ushr 8 and 255, argb and 255)
+            return channels.max() - channels.min()
+        }
+        val argb = color.toArgb()
+        val hct = Hct.fromInt(argb)
+        if (hct.chroma <= 4.0 && channelSpread(argb) <= 8) return color
+        // At very high lightness CAM16 chroma=4 can still yield a clearly
+        // pink #FFF0F0-like field. Limit visible channel spread as well, never
+        // replace the user's chosen accent or change the original palette tone.
+        val restrained = Hct.from(hct.hue, minOf(hct.chroma, 1.0), hct.tone).toInt()
+        return Color(if (channelSpread(restrained) <= 8) restrained
+            else Hct.from(hct.hue, 0.0, hct.tone).toInt())
+    }
+    return copy(
+        background = neutral(background), surface = neutral(surface),
+        surfaceVariant = neutral(surfaceVariant),
+        surfaceBright = neutral(surfaceBright), surfaceDim = neutral(surfaceDim),
+        surfaceContainerLowest = neutral(surfaceContainerLowest),
+        surfaceContainerLow = neutral(surfaceContainerLow),
+        surfaceContainer = neutral(surfaceContainer),
+        surfaceContainerHigh = neutral(surfaceContainerHigh),
+        surfaceContainerHighest = neutral(surfaceContainerHighest),
+        inverseSurface = neutral(inverseSurface)
+    )
 }
 
 /** null means the existing user theme owns colors (also forced on e-ink). */

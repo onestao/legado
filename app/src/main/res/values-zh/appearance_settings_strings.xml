@@ -8,8 +8,8 @@
     <string name="appearance_layout_motion">布局与动效</string>
     <string name="appearance_cards_lists">卡片与列表</string>
     <string name="appearance_reader_launch">阅读与启动</string>
-    <string name="appearance_font_settings">字体设置</string>
-    <string name="appearance_font_settings_summary">调整当前主题的界面、标题字体、颜色与字号 · %1$s</string>
+    <string name="appearance_font_settings">主题字体</string>
+    <string name="appearance_font_settings_summary">调整主题的界面、标题字体、颜色与默认字号 · %1$s</string>
     <string name="appearance_system_font_scale">系统字号</string>
     <string name="appearance_background_settings">背景图片</string>
     <string name="appearance_background_settings_summary">设置当前主题的主页、书籍详情和面板背景</string>
@@ -21,4 +21,10 @@
     <string name="appearance_custom_theme_name">%1$s（自定义）</string>
     <string name="appearance_edit_current_theme">自定义当前主题</string>
     <string name="appearance_save_apply">保存并应用</string>
+    <string name="appearance_ui_font_size">界面字号</string>
+    <string name="appearance_ui_font_size_summary">仅调整界面，独立于阅读正文。当前界面即时更新，旧式页面重新打开后生效。恢复默认由主题或系统决定。</string>
+    <string name="appearance_font_follow_theme">默认（主题／系统）</string>
+    <string name="appearance_font_compact">紧凑（%1$s）</string>
+    <string name="appearance_font_normal">标准（%1$s）</string>
+    <string name="appearance_font_large">大字（%1$s）</string>
 </resources>

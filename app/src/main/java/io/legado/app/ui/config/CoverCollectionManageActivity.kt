@@ -1,5 +1,6 @@
 package io.legado.app.ui.config
 
+import io.legado.app.ui.widget.compose.setLegadoContent
 import android.net.Uri
 import android.os.Bundle
 import android.view.Menu
@@ -62,7 +63,7 @@ class CoverCollectionManageActivity : BaseActivity<ActivityCoverCollectionManage
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
-            setContent {
+            setLegadoContent {
                 CoverCollectionManageScreen(
                     isNight = isNightState.value,
                     entries = entriesState.value,

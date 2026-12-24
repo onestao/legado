@@ -61,6 +61,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import io.legado.app.R
+import io.legado.app.help.config.AppConfig
 import io.legado.app.ui.widget.compose.AppDialogStyle
 import io.legado.app.ui.widget.compose.ComposeDialogFragment
 import io.legado.app.ui.widget.compose.AppDialogSize
@@ -169,7 +170,7 @@ class BookshelfConfigDialog : ComposeDialogFragment() {
         showBookname = 0,
         listItemStyle = 0,
         listIntroLines = 2,
-        margin = 12
+        margin = AppConfig.bookshelfMargin
     )
     private var onApply: ((BookshelfConfigValues) -> Unit)? = null
     private var onPreviewMarginChange: ((Int) -> Unit)? = null

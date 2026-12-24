@@ -242,8 +242,9 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
         set(value) {
             appCtx.putPrefInt(PreferKey.showBooknameLayout, value)
         }
+    internal fun defaultBookshelfMarginPx(density: Float): Int = kotlin.math.round(5f * density).toInt()
     var bookshelfMargin: Int
-        get() = appCtx.getPrefInt(PreferKey.bookshelfMargin, 12)
+        get() = appCtx.getPrefInt(PreferKey.bookshelfMargin, defaultBookshelfMarginPx(appCtx.resources.displayMetrics.density))
         set(value) {
             appCtx.putPrefInt(PreferKey.bookshelfMargin, value)
         }

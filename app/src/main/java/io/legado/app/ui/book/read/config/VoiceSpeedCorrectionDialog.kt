@@ -2,33 +2,25 @@ package io.legado.app.ui.book.read.config
 
 import androidx.compose.foundation.layout.heightIn
 import io.legado.app.ui.widget.compose.LegadoComposeTheme
-import io.legado.app.ui.widget.compose.LegadoMiuixSlider
-import io.legado.app.ui.widget.compose.LegadoMiuixCard
-import io.legado.app.ui.widget.compose.rememberAppDialogStyle
-import io.legado.app.ui.widget.compose.toMiuixPalette
+import io.legado.app.ui.widget.compose.LegadoBackdrop
 
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.LocalTextStyle
-import androidx.compose.material3.Slider
-import androidx.compose.material3.Surface
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -37,20 +29,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.ViewCompositionStrategy
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.fragment.app.DialogFragment
 import androidx.activity.ComponentDialog
 import android.app.Dialog
 import android.view.Window
 import androidx.compose.ui.platform.testTag
+import io.legado.app.R
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.readaloud.speech.GlobalSpeechRateScale
 import io.legado.app.help.readaloud.ReadAloudConfigChangeNotifier
@@ -58,14 +46,7 @@ import io.legado.app.help.readaloud.speech.SpeechRoute
 import io.legado.app.help.readaloud.speech.SpeechSpeedManager
 import io.legado.app.help.readaloud.speech.SpeedCorrectionSource
 import io.legado.app.help.readaloud.speech.TtsEngineMetadataStore
-import io.legado.app.lib.theme.accentColor
-import io.legado.app.lib.theme.composeActionRadius
-import io.legado.app.lib.theme.composePanelRadius
-import io.legado.app.lib.theme.primaryTextColor
-import io.legado.app.lib.theme.secondaryTextColor
-import io.legado.app.lib.theme.uiTypeface
 import io.legado.app.model.ReadAloud
-import io.legado.app.utils.ColorUtils
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -150,29 +131,29 @@ class VoiceSpeedCorrectionDialogFragment : DialogFragment() {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun VoiceSpeedCorrectionDialog(
+    target: VoiceSpeedTarget, onDismiss: () -> Unit, onChanged: () -> Unit = {}
+) = VoiceSpeedCorrectionDialog(target, onDismiss, onChanged, inlineHost = false)
+
+@Composable
+internal fun VoiceSpeedCorrectionDialog(
     target: VoiceSpeedTarget,
     onDismiss: () -> Unit,
-    onChanged: () -> Unit = {}
+    onChanged: () -> Unit = {},
+    inlineHost: Boolean,
+    inlineBackdrop: LegadoBackdrop? = null
 ) {
     // Lock the actual route before its next spoken segment changes.
     val lockedOpenTarget = remember { target }
-    SpeechRatePopupDialog(onDismiss) { window ->
-        VoiceSpeedCorrectionContent(window, lockedOpenTarget, onDismiss, onChanged)
+    SpeechRatePopupDialog(onDismiss, inlineHost, inlineBackdrop) { window, backdrop ->
+        VoiceSpeedCorrectionContent(window, lockedOpenTarget, onDismiss, backdrop, onChanged)
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun VoiceSpeedCorrectionContent(window: Window, target: VoiceSpeedTarget, onDismiss: () -> Unit, onChanged: () -> Unit) {
+private fun VoiceSpeedCorrectionContent(window: Window?, target: VoiceSpeedTarget, onDismiss: () -> Unit,
+    inlineBackdrop: LegadoBackdrop? = null, onChanged: () -> Unit) {
     val context = LocalContext.current
-    val style = rememberAppDialogStyle()
-    val accent = style.accent
-    val cardColor = style.fieldSurface.copy(alpha = 1f)
-    val textColor = style.primaryText
-    val subTextColor = style.secondaryText
-    val dangerColor = style.danger
-    val palette = style.toMiuixPalette()
-
     // Lock the editing target at open time so switching speakers on next sentence never shifts it.
     val lockedTarget = remember { target }
     val hasExplicitSpeaker = lockedTarget.route.toneID.isNotBlank()
@@ -218,139 +199,97 @@ private fun VoiceSpeedCorrectionContent(window: Window, target: VoiceSpeedTarget
     }
 
     val sourceLabel = when (resolution.source) {
-        SpeedCorrectionSource.VOICE_OVERRIDE -> "仅此音色覆盖"
-        SpeedCorrectionSource.ENGINE_DEFAULT -> "继承此引擎默认"
-        SpeedCorrectionSource.INHERITED_NONE -> "未设置（1.00×）"
+        SpeedCorrectionSource.VOICE_OVERRIDE -> "单音色"
+        SpeedCorrectionSource.ENGINE_DEFAULT -> "引擎默认"
+        SpeedCorrectionSource.INHERITED_NONE -> "未设置"
     }
-    val globalLabel = if (followSystem) {
-        "全局语速：跟随系统"
-    } else {
-        "全局语速：${GlobalSpeechRateScale.format(AppConfig.ttsSpeechRatePercent)}"
-    }
+    val globalLabel = if (followSystem) "全局 · 系统"
+        else "全局 ${GlobalSpeechRateScale.format(AppConfig.ttsSpeechRatePercent)}"
     val speakerDisplay = lockedTarget.speakerName.ifBlank { lockedTarget.route.speakerName }
     val showFollowSystemWarning = followSystem && lockedTarget.isDirectSystemTts
 
-    SpeechRatePopupFrame(window, "语速校正", onDismiss) {
-                    Text("作用范围：当前引擎或音色（非全局）", color = accent, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                    Text(buildList {
-                        add(lockedTarget.engineName)
-                        if (hasExplicitSpeaker && speakerDisplay.isNotBlank()) add(speakerDisplay)
-                        if (lockedTarget.isFallback) add("回退音源")
-                    }.joinToString(" · "), color = textColor, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
-                    Text("已锁定本次调整目标；拖动结束或点击加减即生效。", color = subTextColor, fontSize = 13.sp)
+    val valueLabel = SpeechSpeedManager.formatMultiplier(draftMultiplier)
+    SpeechRatePopupFrame(window, "语速校正", valueLabel, onDismiss, inlineBackdrop) { style ->
+        val accent = style.accent
+        val cardColor = style.fieldSurface
+        val textColor = style.primaryText
+        val subTextColor = style.secondaryText
+        val dangerColor = style.danger
+        val chipColors = FilterChipDefaults.filterChipColors(
+            containerColor = cardColor, labelColor = textColor,
+            selectedContainerColor = accent, selectedLabelColor = style.onAccent)
+        // Provider/voice identity remains visible and locked for the entire edit.
+        Text(buildList {
+            add(lockedTarget.engineName)
+            if (hasExplicitSpeaker && speakerDisplay.isNotBlank()) add(speakerDisplay)
+            if (lockedTarget.isFallback) add("回退音源")
+        }.joinToString(" · "), color = textColor, style = MaterialTheme.typography.bodyMedium)
 
-                    LegadoMiuixCard(color = cardColor, contentColor = textColor,
-                        cornerRadius = context.composeActionRadius(), modifier = Modifier.fillMaxWidth()) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Text(globalLabel, color = subTextColor, fontSize = 11.sp)
-                            if (lockedTarget.route.engineType == SpeechRoute.ENGINE_PLUGIN &&
-                                abs(lockedTarget.pluginBaseSpeed - 1.0f) > 0.005f
-                            ) {
-                                Text(
-                                    "插件音色基准：${SpeechSpeedManager.formatMultiplier(lockedTarget.pluginBaseSpeed)}",
-                                    color = subTextColor,
-                                    fontSize = 11.sp
-                                )
-                            }
-                            Text(
-                                "生效校正：${SpeechSpeedManager.formatMultiplier(resolution.effectiveMultiplier)} · 来源：$sourceLabel",
-                                color = accent,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                        }
-                    }
-
-                    if (showFollowSystemWarning) {
-                        Surface(
-                            color = dangerColor.copy(alpha = 0.10f),
-                            shape = RoundedCornerShape(context.composeActionRadius()),
-                            border = BorderStroke(1.dp, dangerColor.copy(alpha = 0.35f))
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text(
-                                    "当前全局跟随系统语速，系统直读无法叠加校正。关闭全局跟随后生效。",
-                                    color = dangerColor,
-                                    fontSize = 11.sp,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                TextButton(onClick = {
-                                    AppConfig.ttsFlowSys = false
-                                    followSystem = false
-                                    // Existing global rate command already refreshes service; do not trigger AUDIO/replay.
-                                    ReadAloud.upTtsSpeechRate(context)
-                                    onChanged()
-                                }) {
-                                    Text("关闭全局跟随", color = dangerColor, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                                }
-                            }
-                        }
-                    }
-
-                    if (hasExplicitSpeaker) {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            FilterChip(
-                                selected = editScope == SpeedEditScope.VOICE,
-                                onClick = { editScope = SpeedEditScope.VOICE },
-                                label = { Text("仅此音色") }
-                            )
-                            FilterChip(
-                                selected = editScope == SpeedEditScope.ENGINE,
-                                onClick = { editScope = SpeedEditScope.ENGINE },
-                                label = { Text("此引擎默认") }
-                            )
-                        }
-                    } else {
-                        Text("作用范围：此引擎默认（无独立音色）", color = subTextColor, fontSize = 11.sp)
-                    }
-
-                    Text("当前设定：${SpeechSpeedManager.formatMultiplier(draftMultiplier)}",
-                        color = textColor, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-                    // Correction is a multiplier, not the absolute global rate. Keep storage 0.05 grid.
-                    val correctionSteps = listOf(50,55,65,70,75,80,85,90,95,100,105,110,120,125,135,145,155,180,200)
-                    fun indexOfCorrection() = correctionSteps.indices.minByOrNull {
-                        abs(correctionSteps[it] - draftMultiplier * 100f)
-                    } ?: 9
-                    var correctionEdited by remember(editScope,currentScopeValue) { mutableStateOf(false) }
-                    fun adjacent(delta:Int): Float = if(delta<0)
-                        (correctionSteps.lastOrNull{it < (draftMultiplier*100f).roundToInt()} ?: correctionSteps.first()) / 100f
-                    else (correctionSteps.firstOrNull{it > (draftMultiplier*100f).roundToInt()} ?: correctionSteps.last()) / 100f
-                    LegadoMiuixSlider(value = indexOfCorrection().toFloat(),
-                        onValueChange = { value ->
-                            val index = value.roundToInt().coerceIn(0,correctionSteps.lastIndex)
-                            if(abs(correctionSteps[index]/100f-draftMultiplier)>0.001f) {draftMultiplier=correctionSteps[index]/100f; correctionEdited=true}
-                        },
-                        onValueChangeFinished = { if(correctionEdited){correctionEdited=false;commit(draftMultiplier)} },
-                        valueRange = 0f..correctionSteps.lastIndex.toFloat(),
-                        steps = correctionSteps.size-2, palette = palette, modifier = Modifier.fillMaxWidth())
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        TextButton(onClick = { commit(adjacent(-1)) },
-                            enabled = draftMultiplier > SpeechSpeedManager.MIN_CORRECTION + 0.001f,
-                            modifier = Modifier.heightIn(min = 48.dp).testTag("speed-correction-minus")) { Text("− 一档") }
-                        TextButton(onClick = { commit(adjacent(1)) },
-                            enabled = draftMultiplier < SpeechSpeedManager.MAX_CORRECTION - 0.001f,
-                            modifier = Modifier.heightIn(min = 48.dp).testTag("speed-correction-plus")) { Text("+ 一档") }
-                        TextButton(enabled = hasScopeOverride, onClick = ::clearScope,
-                            modifier = Modifier.heightIn(min = 48.dp).testTag("speed-correction-clear")) { Text("恢复继承") }
-                    }
-                    Text(
-                        text = "音色覆盖优先于引擎默认，二者不相乘。合成语速或播放补偿取决于音源能力；后续语句采用新语速，不重识别角色。",
-                        color = subTextColor,
-                        fontSize = 11.sp
-                    )
+        if (hasExplicitSpeaker) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                FilterChip(colors = chipColors, shape = RoundedCornerShape(50), selected = editScope == SpeedEditScope.VOICE,
+                    onClick = { editScope = SpeedEditScope.VOICE }, modifier = Modifier.heightIn(min = 48.dp)
+                        .testTag("speed-correction-scope-voice"), label = { Text("单音色") })
+                FilterChip(colors = chipColors, shape = RoundedCornerShape(50), selected = editScope == SpeedEditScope.ENGINE,
+                    onClick = { editScope = SpeedEditScope.ENGINE }, modifier = Modifier.heightIn(min = 48.dp)
+                        .testTag("speed-correction-scope-engine"), label = { Text("引擎默认") })
+            }
+        } else {
+            Text("引擎默认", color = subTextColor, style = MaterialTheme.typography.labelMedium)
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(globalLabel, color = subTextColor, style = MaterialTheme.typography.labelMedium)
+            Text("生效 ${SpeechSpeedManager.formatMultiplier(resolution.effectiveMultiplier)} · $sourceLabel",
+                color = subTextColor, style = MaterialTheme.typography.labelMedium)
+            if (lockedTarget.route.engineType == SpeechRoute.ENGINE_PLUGIN &&
+                abs(lockedTarget.pluginBaseSpeed - 1.0f) > 0.005f) {
+                Text("插件基准 ${SpeechSpeedManager.formatMultiplier(lockedTarget.pluginBaseSpeed)}",
+                    color = subTextColor, style = MaterialTheme.typography.labelMedium)
+            }
+        }
+        if (showFollowSystemWarning) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("系统直读跟随系统时不叠加校正", color = dangerColor,
+                    style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                TextButton(onClick = {
+                    AppConfig.ttsFlowSys = false
+                    followSystem = false
+                    ReadAloud.upTtsSpeechRate(context)
+                    onChanged()
+                }, colors = ButtonDefaults.textButtonColors(contentColor = dangerColor),
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("speed-correction-unfollow")) {
+                    Text("关闭跟随")
+                }
+            }
+        }
+        // Correction is a multiplier; keep the original 0.05 storage grid and release-to-commit.
+        val correctionSteps = listOf(50,55,65,70,75,80,85,90,95,100,105,110,120,125,135,145,155,180,200)
+        fun indexOfCorrection() = correctionSteps.indices.minByOrNull {
+            abs(correctionSteps[it] - draftMultiplier * 100f)
+        } ?: 9
+        var correctionEdited by remember(editScope, currentScopeValue) { mutableStateOf(false) }
+        fun adjacent(delta: Int): Float = if (delta < 0)
+            (correctionSteps.lastOrNull { it < (draftMultiplier * 100f).roundToInt() } ?: correctionSteps.first()) / 100f
+        else (correctionSteps.firstOrNull { it > (draftMultiplier * 100f).roundToInt() } ?: correctionSteps.last()) / 100f
+        CompactRateSlider(value = indexOfCorrection().toFloat(),
+            onValueChange = { value ->
+                val index = value.roundToInt().coerceIn(0, correctionSteps.lastIndex)
+                if (abs(correctionSteps[index] / 100f - draftMultiplier) > 0.001f) {
+                    draftMultiplier = correctionSteps[index] / 100f
+                    correctionEdited = true
+                }
+            }, onValueChangeFinished = { if (correctionEdited) { correctionEdited = false; commit(draftMultiplier) } },
+            style = style, valueRange = 0f..correctionSteps.lastIndex.toFloat(), steps = correctionSteps.size - 2,
+            modifier = Modifier.testTag("speed-correction-slider"), label = "语速校正", valueLabel = valueLabel)
+        RatePopupRangeLabels("0.50×", "1.00×", "2.00×", style)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically) {
+            RatePopupIcon(R.drawable.ic_reduce, "减一档", "speed-correction-minus", style,
+                enabled = draftMultiplier > SpeechSpeedManager.MIN_CORRECTION + 0.001f) { commit(adjacent(-1)) }
+            RatePopupIcon(R.drawable.ic_add, "加一档", "speed-correction-plus", style,
+                enabled = draftMultiplier < SpeechSpeedManager.MAX_CORRECTION - 0.001f) { commit(adjacent(1)) }
+            RatePopupIcon(R.drawable.ic_restore, "恢复继承", "speed-correction-clear", style,
+                enabled = hasScopeOverride, onClick = ::clearScope)
+        }
     }
 }

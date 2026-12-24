@@ -68,7 +68,7 @@ class NativeAudioResourceHomeTest {
             AppConfig.themeMode = mode
             AppConfig.isEInkMode = false
             UiDesignPreferences.write(activity, UiDesignPreferences.read(activity).copy(
-                engine = engine, colorMode = UiDesignColorMode.SEED, seedArgb = 0xff6750a4.toInt(), glass = false))
+                engine = engine, colorMode = UiDesignColorMode.SEED, seedArgb = 0xff6750a4.toInt(), glass = false, uiFontScale = 10))
             host.setContent { LegadoComposeTheme { AudioResourceHome({}, { calls.add(it) }) } }
             fun settle() {
                 repeat(12) {
@@ -82,15 +82,42 @@ class NativeAudioResourceHomeTest {
             fun frame() = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888).also {
                 root.draw(Canvas(it))
             }
+            val tag = "audio-destination:" + AudioResourceManagementActivity.Section.ENGINES.name
+            fun firstRowBounds() = checkNotNull(findRoot(host)).semanticsOwner.getAllSemanticsNodes(true)
+                .first { it.config.getOrNull(SemanticsProperties.TestTag) == tag }.boundsInRoot
+            val plainBounds = firstRowBounds()
+            // Validate the actual initial scroll position, before any ScrollToIndex.
+            // The prior end-of-traversal capture was intentionally scrolled and
+            // therefore is not representative of this first screen.
+            fun textBounds(resId: Int) = checkNotNull(findRoot(host)).semanticsOwner.getAllSemanticsNodes(true)
+                .first { node -> node.config.getOrNull(SemanticsProperties.Text)?.any {
+                    it.text == activity.getString(resId)
+                } == true }.boundsInRoot
+            val toolbarTitle = textBounds(io.legado.app.R.string.audio_resource_management)
+            val firstHeading = textBounds(io.legado.app.R.string.audio_resource_group_resources)
+            val density = activity.resources.displayMetrics.density
+            assertTrue("Initial section heading must be completely visible: toolbar=$toolbarTitle heading=$firstHeading",
+                firstHeading.top >= toolbarTitle.bottom &&
+                    firstHeading.height >= 12f * density &&
+                    firstHeading.bottom <= root.height.toFloat())
+            assertTrue("First native destination must appear below its header",
+                plainBounds.top >= firstHeading.bottom)
+            println("INITIAL $engine toolbar=$toolbarTitle heading=$firstHeading firstRow=$plainBounds viewport=${root.width}x${root.height} density=$density")
             val plain = frame()
+            System.getProperty("native.qa.preview.dir")?.let { dir ->
+                val out = File(dir).apply { mkdirs() }
+                File(out, "audio-home-" + engine.name + (if (night) "-dark-initial.png" else "-light-initial.png"))
+                    .outputStream().use { assertTrue(plain.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            }
             UiDesignPreferences.write(activity, UiDesignPreferences.read(activity).copy(glass = true))
             settle()
             val material = frame()
             try {
-                val tag = "audio-destination:" + AudioResourceManagementActivity.Section.ENGINES.name
-                val row = checkNotNull(findRoot(host)).semanticsOwner.getAllSemanticsNodes(true)
-                    .first { it.config.getOrNull(SemanticsProperties.TestTag) == tag }.boundsInRoot
-                // Compare multiple actual background samples near upper and lower interior edges, outside central glyphs.
+                val row = firstRowBounds()
+                assertEquals("Glass must not move ordinary native list rows", plainBounds, row)
+                // User approved true glass on floating/overlay controls only, not on
+                // normal lists. Compare actual row interior pixels across the toggle;
+                // D's dedicated GPU/overlay tests own glass material appearance.
                 fun delta(a: Int, b: Int): Int = listOf(0, 8, 16).maxOf {
                     kotlin.math.abs(((a ushr it) and 255) - ((b ushr it) and 255))
                 }
@@ -102,7 +129,7 @@ class NativeAudioResourceHomeTest {
                             delta(plain.getPixel(x,y), material.getPixel(x,y)) >= 8) changed++
                     }
                 }
-                assertTrue("Actual glass material should visibly alter at least two background samples, changed=$changed", changed >= 2)
+                assertEquals("Enabling overlay glass must not dye ordinary native settings rows", 0, changed)
                 System.getProperty("native.qa.preview.dir")?.let { dir ->
                     val out = File(dir).apply { mkdirs() }
                     listOf("off" to plain, "on" to material).forEach { (label, bitmap) ->
@@ -141,7 +168,7 @@ class NativeAudioResourceHomeTest {
                 val bmp = Bitmap.createBitmap(root.width,root.height,Bitmap.Config.ARGB_8888)
                 try {
                     root.draw(Canvas(bmp))
-                    File(out,"audio-home-" + engine.name + (if(night) "-dark.png" else "-light.png"))
+                    File(out,"audio-home-" + engine.name + (if(night) "-dark-after-navigation.png" else "-light-after-navigation.png"))
                         .outputStream().use { assertTrue(bmp.compress(Bitmap.CompressFormat.PNG,100,it)) }
                 } finally { bmp.recycle() }
             }

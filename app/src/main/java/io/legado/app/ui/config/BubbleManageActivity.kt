@@ -1,5 +1,6 @@
 package io.legado.app.ui.config
 
+import io.legado.app.ui.widget.compose.setLegadoContent
 import android.app.Activity.RESULT_OK
 import android.content.Intent
 import android.net.Uri
@@ -141,7 +142,7 @@ class BubbleManageActivity : BaseActivity<ActivityThemeManageBinding>(),
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
-            setContent {
+            setLegadoContent {
                 BubbleManageScreen(
                     entries = entriesState.value,
                     summary = summaryState.value,

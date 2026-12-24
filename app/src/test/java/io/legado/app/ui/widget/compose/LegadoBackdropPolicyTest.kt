@@ -1,0 +1,130 @@
+package io.legado.app.ui.widget.compose
+
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.luminance
+import org.junit.Assert.*
+import org.junit.Test
+
+class LegadoBackdropPolicyTest {
+    @Test fun eligibilityUsesActualHardwareNotAnimationOrCrossWindowBlur() {
+        assertTrue(LegadoBackdropPolicy.enabled(31, true, false, true))
+        assertTrue(LegadoBackdropPolicy.enabled(36, true, false, true))
+        assertFalse(LegadoBackdropPolicy.enabled(30, true, false, true))
+        assertFalse(LegadoBackdropPolicy.enabled(36, false, false, true))
+        assertFalse(LegadoBackdropPolicy.enabled(36, true, true, true))
+        assertFalse(LegadoBackdropPolicy.enabled(36, true, false, false))
+    }
+
+    @Test fun onlyBoundedSourcesAreDefaultAndStripNeverExceedsBudget() {
+        assertTrue(LegadoBackdropPolicy.direct(1080, 560, 840))
+        assertFalse(LegadoBackdropPolicy.direct(1080, 2400, 840))
+        assertTrue(LegadoBackdropPolicy.direct(1440, 700, 840))
+        assertEquals(980, LegadoBackdropPolicy.stripHeight(1440, 3168, 980))
+        assertTrue(LegadoBackdropPolicy.covers(40f, 2400f, 1360, 768, 1440, 2188, 980))
+        assertFalse(LegadoBackdropPolicy.direct(2560, 840, 840))
+        assertFalse(LegadoBackdropPolicy.direct(0, 40, 840))
+        assertFalse(LegadoBackdropPolicy.direct(Int.MAX_VALUE, Int.MAX_VALUE, Int.MAX_VALUE))
+        for (width in listOf(1, 320, 1080, 1440, 2560, 3840, Int.MAX_VALUE)) {
+            val band = LegadoBackdropPolicy.stripHeight(width, 2400, 840)
+            assertTrue(band <= 840)
+            assertTrue(width.toLong() * band <= LegadoBackdropPolicy.MAX_CAPTURE_PIXELS)
+        }
+        assertEquals(0, LegadoBackdropPolicy.stripHeight(0, 1400, 840))
+        assertEquals(0, LegadoBackdropPolicy.stripHeight(1080, 0, 840))
+    }
+
+    @Test fun consumerCropCoversHighDpiDockAndCenteredModal() {
+        val source = IntSize(1440, 3168)
+        val dock = checkNotNull(LegadoBackdropPolicy.plan(source, Offset(42f, 2300f), IntSize(1356, 820), 84))
+        assertTrue(dock.rect.height < source.height)
+        assertTrue(dock.recorded.width.toLong() * dock.recorded.height <= LegadoBackdropPolicy.MAX_CAPTURE_PIXELS)
+        val modal = checkNotNull(LegadoBackdropPolicy.plan(source, Offset(56f, 1040f), IntSize(1328, 1088), 84))
+        assertTrue(modal.rect.top > 0)
+        assertTrue(modal.rect.bottom < source.height)
+        assertTrue(modal.recorded.width.toLong() * modal.recorded.height <= LegadoBackdropPolicy.MAX_CAPTURE_PIXELS)
+        val tall = checkNotNull(LegadoBackdropPolicy.plan(source, Offset(56f, 684f), IntSize(1328, 1800), 84))
+        assertTrue(tall.recorded.height < tall.rect.height)
+        assertTrue(tall.recorded.width.toLong() * tall.recorded.height <= LegadoBackdropPolicy.MAX_CAPTURE_PIXELS)
+        assertNull(LegadoBackdropPolicy.plan(source, Offset(-100f, 0f), IntSize(1328, 1000), 84))
+    }
+
+    @Test fun effectMustBeInsideRecordedRealSource() {
+        val band = LegadoBackdropPolicy.stripHeight(1080, 2400, 840)
+        val top = 2400 - band
+        assertTrue(LegadoBackdropPolicy.covers(24f, (top + 24).toFloat(), 1024, band - 48, 1080, top, band))
+        assertFalse(LegadoBackdropPolicy.covers(0f, 0f, 1024, 500, 1080, top, band))
+        assertFalse(LegadoBackdropPolicy.covers(24f, (top + 12).toFloat(), 1080, 300, 1080, top, band))
+        assertFalse(LegadoBackdropPolicy.covers(0f, (top + 1).toFloat(), 1080, band, 1080, top, band))
+        assertFalse(LegadoBackdropPolicy.covers(Float.NaN, top.toFloat(), 100, 100, 1080, top, band))
+    }
+
+    @Test fun lightAngleUsesShortestContinuousDirection() {
+        assertEquals(181f, LegadoBackdropPolicy.nearestAngle(179f,-179f),0.01f)
+        assertEquals(-181f, LegadoBackdropPolicy.nearestAngle(-179f,179f),0.01f)
+        assertEquals(45f, LegadoBackdropPolicy.nearestAngle(45f,45.4f),0.01f)
+        assertEquals(90f, LegadoBackdropPolicy.nearestAngle(45f,90f),0.01f)
+    }
+
+    @Test fun textAndControlGeometryUseIndependentAccessibleThresholds() {
+        val surface = Color.White
+        val text = Color.Black
+        val brightControl = Color(0xff777777)
+        assertNull(safeBackdropTint(surface, listOf(text, brightControl), .44f))
+        val tint = checkNotNull(safeBackdropTint(surface, listOf(text), .44f, listOf(brightControl)))
+        for (behind in listOf(Color.Black, Color.White)) {
+            val visible = tint.compositeOver(behind)
+            fun contrast(foreground: Color): Float {
+                val fg = foreground.compositeOver(visible).luminance()
+                val bg = visible.luminance()
+                return (maxOf(fg,bg)+.05f)/(minOf(fg,bg)+.05f)
+            }
+            assertTrue(contrast(text) >= 4.5f)
+            assertTrue(contrast(brightControl) >= 3f)
+        }
+    }
+
+    @Test fun knownOpaqueSourceEnvelopeAllowsOnlyProvenAdditionalTransparency() {
+        val surface = Color(0xfff7dfdc)
+        val text = Color(0xff301c1c)
+        val accent = Color(0xff884641)
+        val generic = checkNotNull(safeBackdropTint(surface, listOf(text), .44f, listOf(accent)))
+        val known = listOf(Color(0xffccb5b3), Color(0xfffff8f6))
+        val tint = checkNotNull(safeBackdropTint(surface, listOf(text), .44f, listOf(accent), known))
+        assertTrue(tint.alpha < generic.alpha)
+        assertEquals(generic, safeBackdropTint(surface,listOf(text),.44f,listOf(accent),emptyList()))
+        assertEquals(generic, safeBackdropTint(surface,listOf(text),.44f,listOf(accent),listOf(Color.Transparent)))
+        for (bg in known) {
+            val visible = tint.compositeOver(bg).luminance()
+            val fgText = text.compositeOver(tint.compositeOver(bg)).luminance()
+            val fgAccent = accent.compositeOver(tint.compositeOver(bg)).luminance()
+            assertTrue((visible + .05f)/(fgText + .05f) >= 4.5f)
+            assertTrue((visible + .05f)/(fgAccent + .05f) >= 3f)
+        }
+    }
+
+    @Test fun actualForegroundsNotHypotheticalNeutralMustPass() {
+        val cases = listOf(
+            Color(0xfffaf7f2) to listOf(Color(0xff202020), Color(0xff454545)),
+            Color(0xff17171a) to listOf(Color(0xffeeeeee), Color(0xffc0c0c0))
+        )
+        for ((surface, foregrounds) in cases) {
+            val tint = checkNotNull(safeBackdropTint(surface, foregrounds, .44f))
+            assertTrue(tint.alpha in .43f.. .90f)
+            for (behind in listOf(Color.Black, Color.White)) {
+                val back = tint.compositeOver(behind).luminance()
+                for (foreground in foregrounds) {
+                    val fg = foreground.compositeOver(tint.compositeOver(behind)).luminance()
+                    assertTrue((maxOf(back, fg) + .05f) / (minOf(back, fg) + .05f) >= 4.5f)
+                }
+            }
+        }
+        assertTrue(checkNotNull(safeBackdropTint(Color.White, listOf(Color.Black), .44f)).alpha < .60f)
+        assertNull(safeBackdropTint(Color.White, emptyList(), .80f))
+        assertNull(safeBackdropTint(Color.White, listOf(Color.White), .80f))
+        assertNull(safeBackdropTint(Color.Black, listOf(Color.Black), .80f))
+        assertNull(safeBackdropTint(Color.White, listOf(Color.Black), Float.NaN))
+    }
+}

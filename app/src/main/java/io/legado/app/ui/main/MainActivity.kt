@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Outline
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
@@ -17,6 +18,7 @@ import android.view.Menu
 import android.view.MenuItem
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewOutlineProvider
 import android.view.ViewGroup
 import android.view.ViewConfiguration
 import android.view.WindowInsets
@@ -816,10 +818,26 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        updateFloatingGlassLight(ev)
         if (handleSidebarSwipe(ev)) {
             return true
         }
         return super.dispatchTouchEvent(ev)
+    }
+
+    private fun updateFloatingGlassLight(event: MotionEvent) {
+        if (!usesNativeMainChrome() || isStandardBottomMode()) return
+        val moving = event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_MOVE
+        val motionEnabled = mainPageMotionEnabled()
+        val screen = IntArray(2)
+        for (shell in arrayOf(binding.bottomNavigationShellOverlay, binding.searchButtonShellOverlay)) {
+            val rim = shell.background as? FloatingGlassRimDrawable ?: continue
+            shell.getLocationOnScreen(screen)
+            val x = event.rawX - screen[0]
+            val y = event.rawY - screen[1]
+            rim.moveLight(x, y, moving && shell.isShown && x >= 0f && x <= shell.width && y >= 0f && y <= shell.height,
+                motionEnabled)
+        }
     }
 
     private fun handleSidebarSwipe(ev: MotionEvent): Boolean {
@@ -930,8 +948,17 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         val searchHidden = isFloatingSearchHidden()
         searchButtonContainer.isVisible = !standardMode && !searchHidden
         val originalHorizontalPadding = resources.getDimensionPixelSize(R.dimen.main_bottom_nav_horizontal_padding)
-        val originalOuterPadding = resources.getDimensionPixelSize(R.dimen.main_bottom_controls_horizontal_padding)
-        val floatingSearchWidth = if (searchHidden) 0 else resources.getDimensionPixelSize(R.dimen.main_search_button_size) + resources.getDimensionPixelSize(R.dimen.main_bottom_bar_gap)
+        val nativeFloating = !standardMode && usesNativeMainChrome()
+        val nativeMiuix = UiDesignPreferences.read(this@MainActivity).engine == UiDesignEngine.MIUIX
+        val originalOuterPadding = if (nativeFloating) (if (nativeMiuix) 18 else 12).dpToPx()
+            else resources.getDimensionPixelSize(R.dimen.main_bottom_controls_horizontal_padding)
+        val searchSize = if (nativeFloating) 56.dpToPx() else resources.getDimensionPixelSize(R.dimen.main_search_button_size)
+        val searchGap = if (nativeFloating) 8.dpToPx() else resources.getDimensionPixelSize(R.dimen.main_bottom_bar_gap)
+        val floatingSearchWidth = if (searchHidden) 0 else searchSize + searchGap
+        searchButtonContainer.layoutParams = searchButtonContainer.layoutParams.apply {
+            width = searchSize
+            height = searchSize
+        }
         val availableWidth = root.width.takeIf { it > 0 } ?: resources.configuration.screenWidthDp.dpToPx()
         val touchBudget = (availableWidth - bottomMenuCount * 48.dpToPx() - (if (standardMode) 0 else floatingSearchWidth)).coerceAtLeast(0)
         val horizontalPadding = if (usesNativeMainChrome()) minOf(originalHorizontalPadding, touchBudget / 2) else originalHorizontalPadding
@@ -940,7 +967,9 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
             if (standardMode && usesNativeMainChrome() && UiDesignPreferences.read(this@MainActivity).engine == UiDesignEngine.MATERIAL_EXPRESSIVE)
                 maxOf(it, 80.dpToPx()) else it
         }
-        val floatingContentHeight = resources.getDimensionPixelSize(R.dimen.main_bottom_bar_height)
+        val floatingContentHeight = resources.getDimensionPixelSize(R.dimen.main_bottom_bar_height).let {
+            if (usesNativeMainChrome()) maxOf(it, 63.dpToPx()) else it
+        }
         bottomControls.setPadding(
             if (standardMode) 0 else outerPadding,
             bottomControls.paddingTop,
@@ -993,7 +1022,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
                 connect(R.id.bottom_navigation_glass, ConstraintSet.TOP, ConstraintSet.PARENT_ID, ConstraintSet.TOP)
             } else {
                 connect(R.id.bottom_navigation_glass, ConstraintSet.END, R.id.search_button_container, ConstraintSet.START)
-                setMargin(R.id.bottom_navigation_glass, ConstraintSet.END, resources.getDimensionPixelSize(R.dimen.main_bottom_bar_gap))
+                setMargin(R.id.bottom_navigation_glass, ConstraintSet.END, searchGap)
                 connect(R.id.bottom_navigation_glass, ConstraintSet.BOTTOM, R.id.search_button_container, ConstraintSet.BOTTOM)
                 connect(R.id.bottom_navigation_glass, ConstraintSet.TOP, R.id.search_button_container, ConstraintSet.TOP)
             }
@@ -1070,8 +1099,9 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     }
 
     private fun floatingBottomControlsBottomPadding(): Int {
-        return bottomNavigationInset +
-                resources.getDimensionPixelSize(R.dimen.main_bottom_controls_bottom_padding)
+        return if (usesNativeMainChrome() && !isStandardBottomMode())
+            maxOf(20.dpToPx(), bottomNavigationInset + 8.dpToPx())
+        else bottomNavigationInset + resources.getDimensionPixelSize(R.dimen.main_bottom_controls_bottom_padding)
     }
 
     private fun placeAiFloatingBall(ball: View, animate: Boolean, attached: Boolean): Boolean = binding.run {
@@ -1548,13 +1578,26 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
 
     private fun setupLiquidGlass() {
         binding.run {
+            bottomNavigationGlassView.onGlassReadyChanged = null
+            searchButtonGlassView.onGlassReadyChanged = null
             val standardMode = isStandardBottomMode()
-            val bottomPillRadius = measuredPillRadius(bottomNavigationGlass, bottomBarCornerRadius)
+            val nativeFloating = usesNativeMainChrome() && !standardMode
+            val nativeMiuix = UiDesignPreferences.read(this@MainActivity).engine == UiDesignEngine.MIUIX
+            val targetRadius = (if (nativeMiuix) 26f else 31f).dpToPx()
+            val bottomPillRadius = if (nativeFloating) minOf(measuredPillRadius(bottomNavigationGlass, targetRadius), targetRadius)
+                else measuredPillRadius(bottomNavigationGlass, bottomBarCornerRadius)
             val searchPillRadius = measuredPillRadius(searchButtonContainer, searchButtonCornerRadius)
             val indicatorPillRadius = measuredPillRadius(
                 bottomNavigationIndicatorContainer,
                 bottomIndicatorCornerRadius
             )
+            if (nativeFloating) {
+                applyFloatingGlassOutline(bottomNavigationGlass, bottomPillRadius)
+                applyFloatingGlassOutline(searchButtonContainer, searchPillRadius)
+            } else {
+                bottomNavigationGlass.outlineProvider = ViewOutlineProvider.BACKGROUND
+                searchButtonContainer.outlineProvider = ViewOutlineProvider.BACKGROUND
+            }
             if (AppConfig.isEInkMode) {
                 bottomNavigationGlassView.visibility = android.view.View.GONE
                 bottomNavigationIndicatorContainer.visibility = android.view.View.GONE
@@ -1646,7 +1689,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
             val blurRadius = if (frostedMode) {
                 (12f + glassLevel * 18f).dpToPx()
             } else {
-                (8f + glassLevel * 10f).dpToPx()
+                (9f + glassLevel * 7f).dpToPx()
             }
             val tintAlpha = if (frostedMode) {
                 0.05f + glassLevel * 0.10f
@@ -1656,30 +1699,24 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
             val dispersion = if (frostedMode) {
                 (0.10f + glassLevel * 0.12f).coerceAtMost(0.28f)
             } else {
-                (0.20f + glassLevel * 0.24f).coerceAtMost(0.48f)
+                (0.28f + glassLevel * 0.25f).coerceAtMost(0.55f)
             }
             val refractionHeight = if (frostedMode) {
                 (14f + glassLevel * 8f).dpToPx()
             } else {
-                (22f + glassLevel * 12f).dpToPx()
+                (24f + glassLevel * 12f).dpToPx()
             }
             val refractionOffset = if (frostedMode) {
                 (26f + glassLevel * 16f).dpToPx()
             } else {
-                (42f + glassLevel * 24f).dpToPx()
+                (50f + glassLevel * 22f).dpToPx()
             }
-            bottomNavigationShellOverlay.background = createLiquidGlassShellDrawable(
-                glassLevel = glassLevel,
-                cornerRadius = bottomPillRadius,
-                oval = false,
-                selected = false
-            )
-            searchButtonShellOverlay.background = createLiquidGlassShellDrawable(
-                glassLevel = glassLevel,
-                cornerRadius = searchPillRadius,
-                oval = true,
-                selected = false
-            )
+            bottomNavigationShellOverlay.background = if (bottomNavigationGlassView.glassReady)
+                createLiquidGlassShellDrawable(glassLevel, bottomPillRadius, oval = false, selected = false)
+            else createSolidBottomShellDrawable(bottomPillRadius, oval = false)
+            searchButtonShellOverlay.background = if (searchButtonGlassView.glassReady)
+                createLiquidGlassShellDrawable(glassLevel, searchPillRadius, oval = true, selected = false)
+            else createSolidBottomShellDrawable(searchPillRadius, oval = true)
             bottomNavigationIndicatorOverlay.background = createLiquidGlassShellDrawable(
                 glassLevel = glassLevel,
                 cornerRadius = indicatorPillRadius,
@@ -1693,6 +1730,21 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
                 }
                 return
             }
+            bottomNavigationGlassView.onGlassReadyChanged = { ready ->
+                bottomNavigationShellOverlay.background = if (ready) createLiquidGlassShellDrawable(
+                    glassLevel, bottomPillRadius, oval = false, selected = false
+                ) else createSolidBottomShellDrawable(bottomPillRadius, oval = false)
+            }
+            searchButtonGlassView.onGlassReadyChanged = { ready ->
+                searchButtonShellOverlay.background = if (ready) createLiquidGlassShellDrawable(
+                    glassLevel, searchPillRadius, oval = true, selected = false
+                ) else createSolidBottomShellDrawable(searchPillRadius, oval = true)
+            }
+            // When waiting for layout/driver, preserve the readable solid shell.
+            if (!bottomNavigationGlassView.glassReady) bottomNavigationShellOverlay.background =
+                createSolidBottomShellDrawable(bottomPillRadius, oval = false)
+            if (!searchButtonGlassView.glassReady) searchButtonShellOverlay.background =
+                createSolidBottomShellDrawable(searchPillRadius, oval = true)
             setupLiquidGlassView(
                 liquidGlassView = bottomNavigationGlassView,
                 cornerRadius = bottomPillRadius,
@@ -1766,6 +1818,20 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         } else {
             binding.bottomNavigationView.createThemeColorStateList()
         }
+    }
+
+    private class FloatingGlassOutline(var radius: Float) : ViewOutlineProvider() {
+        override fun getOutline(view: View, outline: Outline) {
+            outline.setRoundRect(0, 0, view.width, view.height, radius)
+            outline.alpha = .65f
+        }
+    }
+
+    private fun applyFloatingGlassOutline(view: View, radius: Float) {
+        val old = view.outlineProvider as? FloatingGlassOutline
+        if (old == null) view.outlineProvider = FloatingGlassOutline(radius)
+        else if (old.radius != radius) old.radius = radius else return
+        view.invalidateOutline()
     }
 
     private fun measuredPillRadius(view: View, fallback: Float): Float {
@@ -2030,17 +2096,19 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         cornerRadius: Float,
         oval: Boolean,
         selected: Boolean
-    ): GradientDrawable {
+    ): Drawable {
         val baseColor = bottomBackground
         val isLight = AppColorUtils.isColorLight(baseColor)
         val surfaceColor = if (isLight) Color.WHITE else Color.rgb(22, 24, 28)
         val fallbackBoost = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) 0.08f else 0f
-        val startAlpha = (0.18f + glassLevel * 0.16f + fallbackBoost).coerceIn(0f, 0.44f)
-        val centerAlpha = (0.10f + glassLevel * 0.12f + fallbackBoost * 0.65f).coerceIn(0f, 0.32f)
-        val endAlpha = (0.08f + glassLevel * 0.10f + fallbackBoost * 0.45f).coerceIn(0f, 0.26f)
+        // Let the real refraction remain visible. The overlay is only an illuminated
+        // material rim on top of an active renderer, not a substitute for backdrop blur.
+        val startAlpha = (0.12f + glassLevel * 0.11f + fallbackBoost).coerceIn(0f, 0.31f)
+        val centerAlpha = (0.03f + glassLevel * 0.05f + fallbackBoost * 0.65f).coerceIn(0f, 0.16f)
+        val endAlpha = (0.06f + glassLevel * 0.07f + fallbackBoost * 0.45f).coerceIn(0f, 0.21f)
         val selectedBoost = if (selected) 0.05f else 0f
-        val strokeAlpha = (0.18f + glassLevel * 0.16f + selectedBoost).coerceIn(0f, 0.42f)
-        return GradientDrawable(
+        val strokeAlpha = (0.55f + glassLevel * 0.2f + selectedBoost).coerceIn(0f, 0.85f)
+        val material = GradientDrawable(
             GradientDrawable.Orientation.TOP_BOTTOM,
             intArrayOf(
                 AppColorUtils.withAlpha(surfaceColor, startAlpha + selectedBoost),
@@ -2053,10 +2121,13 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
                 setCornerRadius(cornerRadius)
             }
             setStroke(
-                1.dpToPx(),
-                bottomBarBorderColor() ?: AppColorUtils.withAlpha(surfaceColor, strokeAlpha)
+                1.2f.dpToPx().toInt().coerceAtLeast(1),
+                bottomBarBorderColor() ?: AppColorUtils.withAlpha(Color.WHITE, strokeAlpha)
             )
         }
+        // Only called for a ready navigation/search renderer. The old non-native
+        // selection indicator keeps its original independent material behavior.
+        return if (selected) material else FloatingGlassRimDrawable(material, cornerRadius, oval, 2f.dpToPx())
     }
 
     private fun bottomBarBorderColor(

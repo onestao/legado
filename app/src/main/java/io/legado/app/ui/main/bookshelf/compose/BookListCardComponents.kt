@@ -4,6 +4,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import io.legado.app.ui.widget.compose.LegadoMiuixCard
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Row
@@ -42,7 +43,7 @@ fun BookshelfListRenderConfig.roundedCardMetrics(compact: Boolean): BookListCard
     return BookListCardMetrics(
         minHeight = if (compact) roundedCompactMinHeight else roundedMinHeight,
         horizontalPadding = if (compact) 10.dp else 12.dp,
-        verticalPadding = if (compact) 8.dp else 10.dp,
+        verticalPadding = if (compact) 5.dp else 6.dp,
         coverWidth = if (compact) cardCompactCoverWidth else cardCoverWidth,
         cornerRadius = palette.actionRadius
     )
@@ -69,7 +70,7 @@ fun BookListCardSurface(
     val row: @Composable () -> Unit = {
         Row(
             modifier = Modifier.fillMaxWidth().heightIn(min = metrics.minHeight)
-                .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+                .combinedClickable(role = Role.Button, onClick = onClick, onLongClick = onLongClick)
                 .padding(horizontal = metrics.horizontalPadding, vertical = metrics.verticalPadding),
             verticalAlignment = Alignment.CenterVertically
         ) { content(metrics) }

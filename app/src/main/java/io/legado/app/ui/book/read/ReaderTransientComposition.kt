@@ -5,8 +5,12 @@ import android.view.View
 import android.view.ViewGroup
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.findViewTreeLifecycleOwner
+import androidx.lifecycle.setViewTreeLifecycleOwner
 import androidx.lifecycle.setViewTreeViewModelStoreOwner
 import io.legado.app.ui.widget.compose.installViewTreeOwnersFrom
 
@@ -23,10 +27,19 @@ internal class ReaderTransientComposition(context: Context, anchor: View) : View
     override val viewModelStore = ViewModelStore()
     val view = ComposeView(context).apply {
         id = View.generateViewId()
-        // Compose 1.12 resolves its context from the nearest lifecycle OR saved-state
-        // owner tag, not the nearest VM owner tag. Install the inherited owners explicitly
-        // on this root so Compose really selects our private store.
         installViewTreeOwnersFrom(anchor)
+        // Compose 1.12 findViewTreeComposeViewRoot resolves its context from the
+        // nearest distinct lifecycle OR saved-state owner tag, not the nearest VM
+        // owner tag. Replicating the exact Activity owner tag is insufficient:
+        // findDepthToTag coalesces equal tags and can climb to the Activity root.
+        // This identity boundary delegates the SAME lifecycle (no new registry,
+        // events, or observers), while preserving the parent's saved-state owner.
+        val hostLifecycle = checkNotNull(findViewTreeLifecycleOwner()) {
+            "A reader transient composition requires its host lifecycle"
+        }.lifecycle
+        setViewTreeLifecycleOwner(object : LifecycleOwner {
+            override val lifecycle: Lifecycle = hostLifecycle
+        })
         setViewTreeViewModelStoreOwner(this@ReaderTransientComposition)
         setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
     }

@@ -12,6 +12,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import io.legado.app.help.config.AppConfig
+import io.legado.app.lib.theme.UiDesignEngine
+import io.legado.app.lib.theme.rememberUiDesignSettings
+import io.legado.app.ui.config.compose.readableSettingColor
+import top.yukonga.miuix.kmp.basic.TextButton as NativeMiuixTextButton
+import top.yukonga.miuix.kmp.basic.ButtonDefaults as NativeMiuixButtonDefaults
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import io.legado.app.ui.widget.compose.LegadoMiuixPalette
@@ -37,16 +45,36 @@ internal fun AudioCompactAction(
     palette: LegadoMiuixPalette,
     enabled: Boolean = true,
     emphasized: Boolean = false,
+    modifier: Modifier = Modifier,
+    danger: Boolean = false,
     onClick: () -> Unit
 ) {
-    // Text actions match management list controls without forcing full-width Miuix button sizing.
+    // HapeLee 4c55607: native Miuix TextButton for compact action rails,
+    // native Material TextButton under M3E. One callback; do not clone controls.
+    val nativeTarget = modifier.widthIn(min = 48.dp).heightIn(min = 48.dp)
+    val requestedInk = if (danger) palette.danger else if (emphasized) palette.accent else palette.primaryText
+    val fill = if (emphasized && enabled) palette.accent.copy(alpha = 0.08f) else Color.Transparent
+    val ink = readableSettingColor(requestedInk, fill.compositeOver(palette.surface))
+    if (AppConfig.isEInkMode || rememberUiDesignSettings().engine == UiDesignEngine.MIUIX) {
+        NativeMiuixTextButton(
+            text = label, onClick = onClick, enabled = enabled, modifier = nativeTarget,
+            minWidth = 48.dp, minHeight = 48.dp,
+            insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+            colors = NativeMiuixButtonDefaults.textButtonColors(
+                color = fill, disabledColor = Color.Transparent, textColor = ink,
+                disabledTextColor = palette.secondaryText.copy(alpha = 0.65f)
+            )
+        )
+        return
+    }
     TextButton(
         onClick = onClick,
         enabled = enabled,
-        modifier = Modifier.widthIn(min = 48.dp).heightIn(min = 48.dp),
+        modifier = nativeTarget,
         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
         colors = ButtonDefaults.textButtonColors(
-            contentColor = palette.accent,
+            containerColor = fill,
+            contentColor = ink,
             disabledContentColor = palette.secondaryText.copy(alpha = 0.65f)
         )
     ) {

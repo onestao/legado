@@ -2,6 +2,7 @@ package io.legado.app.ui.widget.compose
 
 import android.widget.ImageView
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -35,6 +36,10 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -54,12 +59,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -90,6 +102,9 @@ import top.yukonga.miuix.kmp.basic.Button as MiuixButton
 import top.yukonga.miuix.kmp.basic.ButtonDefaults as MiuixButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card as MiuixCard
 import top.yukonga.miuix.kmp.basic.CardDefaults as MiuixCardDefaults
+import top.yukonga.miuix.kmp.basic.IconButton as MiuixNativeIconButton
+import top.yukonga.miuix.kmp.basic.RadioButton as MiuixNativeRadioButton
+import top.yukonga.miuix.kmp.basic.RadioButtonDefaults as MiuixNativeRadioButtonDefaults
 import top.yukonga.miuix.kmp.basic.Slider as MiuixSlider
 import top.yukonga.miuix.kmp.basic.SliderDefaults as MiuixSliderDefaults
 import top.yukonga.miuix.kmp.basic.Switch as MiuixSwitch
@@ -151,8 +166,25 @@ fun LegadoResourceIcon(
 }
 
 @Composable
-private fun canUseRealMiuix(): Boolean =
-    AppConfig.isEInkMode || rememberUiDesignSettings().engine == UiDesignEngine.MIUIX
+private fun canUseRealMiuix(): Boolean = appUsesMiuix()
+
+/** Native icon-only action with full effective target; caller supplies accessible label/icon. */
+@Composable
+fun AppNativeIconButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    content: @Composable () -> Unit
+) {
+    val target = modifier.size(AppSettingDensity.MinTouch)
+    if (appUsesMiuix()) {
+        MiuixNativeIconButton(onClick = onClick, modifier = target, enabled = enabled,
+            backgroundColor = Color.Transparent, minWidth = AppSettingDensity.MinTouch,
+            minHeight = AppSettingDensity.MinTouch, content = content)
+    } else {
+        IconButton(onClick = onClick, modifier = target, enabled = enabled, content = content)
+    }
+}
 
 @Composable
 fun LegadoMiuixCard(
@@ -272,17 +304,12 @@ fun LegadoMiuixSwitch(
     modifier: Modifier = Modifier,
     enabled: Boolean = true
 ) {
-    val switchModifier = modifier.shadow(
-        elevation = if (enabled) 3.dp else 1.dp,
-        shape = RoundedCornerShape(50),
-        clip = false
-    )
     if (canUseRealMiuix()) {
         MiuixSwitch(
             checked = checked,
             onCheckedChange = onCheckedChange,
             enabled = enabled,
-            modifier = switchModifier,
+            modifier = modifier,
             colors = MiuixSwitchDefaults.switchColors(
                 checkedThumbColor = palette.onAccent,
                 uncheckedThumbColor = palette.secondaryText.copy(alpha = 0.72f),
@@ -326,11 +353,28 @@ fun LegadoMiuixSlider(
     onValueChangeFinished: (() -> Unit)? = null
 ) {
     if (canUseRealMiuix()) {
+        val accessibleModifier = if (enabled && onValueChangeFinished != null &&
+            valueRange.endInclusive > valueRange.start) Modifier.semantics {
+            setProgress { requested ->
+                val clamped = requested.coerceIn(valueRange)
+                val intervals = steps + 1
+                val next = if (steps > 0) {
+                    val fraction = (clamped - valueRange.start) / (valueRange.endInclusive - valueRange.start)
+                    valueRange.start + (fraction * intervals).roundToInt() *
+                        (valueRange.endInclusive - valueRange.start) / intervals
+                } else clamped
+                if (next == value.coerceIn(valueRange)) false else {
+                    onValueChange(next)
+                    onValueChangeFinished()
+                    true
+                }
+            }
+        } else Modifier
         MiuixSlider(
             value = value,
             onValueChange = onValueChange,
             onValueChangeFinished = onValueChangeFinished,
-            modifier = modifier.fillMaxWidth(),
+            modifier = modifier.fillMaxWidth().then(accessibleModifier),
             valueRange = valueRange,
             steps = steps,
             enabled = enabled,
@@ -577,25 +621,29 @@ fun LegadoMiuixFloatingPanel(
     val resolvedCornerRadius = cornerRadius ?: palette.panelRadius ?: LocalContext.current.composePanelRadius()
     val progress by animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
-        animationSpec = tween(durationMillis = MIUIX_PANEL_ANIMATION_MS),
-        label = "legadoMiuixFloatingPanel"
+        animationSpec = if (AppConfig.isEInkMode) snap() else tween(durationMillis = MIUIX_PANEL_ANIMATION_MS),
+        label = "legadoNativeFloatingPanel"
     )
-    Surface(
-        modifier = modifier
-            .width(width)
-            .graphicsLayer {
-                alpha = progress
-                scaleX = 0.96f + 0.04f * progress
-                scaleY = 0.96f + 0.04f * progress
-                translationY = (1f - progress) * 12f
-            },
-        shape = RoundedCornerShape(resolvedCornerRadius),
-        color = palette.surface,
-        contentColor = palette.primaryText,
-        tonalElevation = 0.dp,
-        shadowElevation = 12.dp
-    ) {
-        Column(modifier = Modifier.padding(contentPadding), content = content)
+    val panelModifier = modifier.width(width).graphicsLayer {
+        alpha = progress
+        scaleX = 0.96f + 0.04f * progress
+        scaleY = 0.96f + 0.04f * progress
+        translationY = (1f - progress) * 12f
+    }
+    // Keep the existing safe Popup/host; native Miuix WindowDialog uses a different
+    // NavigationEvent owner path and was observed crashing with this Activity stack.
+    if (canUseRealMiuix()) {
+        MiuixCard(modifier = panelModifier.shadow(if (AppConfig.isEInkMode) 0.dp else 12.dp,
+            RoundedCornerShape(resolvedCornerRadius), clip = false),
+            cornerRadius = resolvedCornerRadius, insideMargin = contentPadding,
+            colors = MiuixCardDefaults.defaultColors(color = palette.surface, contentColor = palette.primaryText),
+            content = content)
+    } else {
+        Surface(modifier = panelModifier, shape = RoundedCornerShape(resolvedCornerRadius),
+            color = palette.surface, contentColor = palette.primaryText, tonalElevation = 0.dp,
+            shadowElevation = if (AppConfig.isEInkMode) 0.dp else 12.dp) {
+            Column(modifier = Modifier.padding(contentPadding), content = content)
+        }
     }
 }
 
@@ -615,35 +663,27 @@ fun LegadoMiuixChoiceRow(
     textAlign: TextAlign = TextAlign.Center
 ) {
     val actionRadius = palette.actionRadius ?: LocalContext.current.composeActionRadius()
+    val miuix = canUseRealMiuix()
     val contentAlpha = if (enabled) 1f else 0.42f
-    val selectedColor = palette.accent.copy(alpha = contentAlpha)
-    val primaryColor = palette.primaryText.copy(alpha = contentAlpha)
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = minHeight)
-            .clickable(enabled = enabled, onClick = onClick),
-        shape = RoundedCornerShape(actionRadius),
-        color = if (selected) palette.accent.copy(alpha = 0.14f) else palette.surfaceVariant,
-        contentColor = if (selected) selectedColor else primaryColor,
-        tonalElevation = 0.dp,
-        shadowElevation = 0.dp
-    ) {
+    val target = maxOf(minHeight, AppSettingDensity.MinTouch)
+    val container = if (selected) palette.accent.copy(alpha = if (miuix) .12f else .08f)
+        .compositeOver(palette.surface) else palette.surface
+    val primary = readableForeground(container, if (selected) palette.accent else palette.primaryText)
+    val detail = readableForeground(container, palette.secondaryText)
+    val color = primary.copy(alpha = contentAlpha)
+    val rowModifier = modifier.fillMaxWidth().heightIn(min = target)
+        .then(if (showSelectedMark) Modifier.semantics {
+            this.selected = selected
+            role = Role.RadioButton
+        } else Modifier)
+    val rowContent: @Composable () -> Unit = {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = minHeight)
-                .padding(
-                    horizontal = if (compact) 11.dp else 13.dp,
-                    vertical = if (compact) 7.dp else 9.dp
-                ),
+            modifier = Modifier.fillMaxWidth().heightIn(min = target)
+                .padding(horizontal = if (compact) 11.dp else 13.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             leadingIconName?.let { iconName ->
-                LegadoResourceIcon(
-                    iconName = iconName,
-                    modifier = Modifier.size(if (compact) 28.dp else 34.dp)
-                )
+                LegadoResourceIcon(iconName = iconName, modifier = Modifier.size(if (compact) 24.dp else 32.dp))
                 Spacer(modifier = Modifier.width(if (compact) 9.dp else 12.dp))
             }
             Column(
@@ -654,50 +694,48 @@ fun LegadoMiuixChoiceRow(
                     else -> Alignment.CenterHorizontally
                 }
             ) {
-                Text(
-                    text = text,
-                    color = if (selected) selectedColor else primaryColor,
-                    textAlign = textAlign,
+                Text(text = text, color = color, textAlign = textAlign,
                     modifier = Modifier.fillMaxWidth(),
-                    fontSize = if (compact) 13.sp else 14.sp,
+                    style = if (miuix) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.titleMedium,
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
                 description?.takeIf { it.isNotBlank() }?.let {
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = it,
-                        color = palette.secondaryText.copy(alpha = contentAlpha),
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(text = it, color = detail.copy(alpha = contentAlpha),
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = if (LocalDensity.current.fontScale > 1.2f) 2 else 1,
+                        overflow = TextOverflow.Ellipsis)
                 }
             }
             if (showSelectedMark) {
-                Spacer(modifier = Modifier.width(10.dp))
-                Box(
-                    modifier = Modifier
-                        .size(18.dp)
-                        .clip(CircleShape)
-                        .then(
-                            if (selected) Modifier.background(selectedColor)
-                            else Modifier.border(1.5.dp, primaryColor.copy(alpha = 0.4f), CircleShape)
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (selected) {
-                        Box(
-                            modifier = Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(palette.onAccent.copy(alpha = 0.94f))
-                        )
-                    }
+                Spacer(Modifier.width(10.dp))
+                // Display-only native marks: the whole native row is the single action.
+                if (miuix) {
+                    MiuixNativeRadioButton(selected = selected, onClick = null, enabled = enabled,
+                        colors = MiuixNativeRadioButtonDefaults.radioButtonColors(
+                            selectedColor = palette.accent, disabledSelectedColor = palette.accent.copy(alpha = .42f)))
+                } else {
+                    RadioButton(selected = selected, onClick = null, enabled = enabled,
+                        colors = RadioButtonDefaults.colors(selectedColor = palette.accent,
+                            unselectedColor = primary, disabledSelectedColor = palette.accent.copy(alpha = .42f)))
                 }
             }
         }
+    }
+    if (miuix) {
+        val cardColors = MiuixCardDefaults.defaultColors(color = container, contentColor = color)
+        if (enabled) MiuixCard(modifier = rowModifier, cornerRadius = actionRadius,
+            insideMargin = PaddingValues(0.dp), colors = cardColors, onClick = onClick) { rowContent() }
+        else MiuixCard(modifier = rowModifier.semantics { disabled() }, cornerRadius = actionRadius,
+            insideMargin = PaddingValues(0.dp), colors = cardColors) { rowContent() }
+    } else if (showSelectedMark) {
+        Surface(selected = selected, onClick = onClick, enabled = enabled, modifier = rowModifier,
+            shape = RoundedCornerShape(actionRadius), color = container, contentColor = color,
+            tonalElevation = 0.dp, shadowElevation = 0.dp, content = rowContent)
+    } else {
+        Surface(onClick = onClick, enabled = enabled, modifier = rowModifier,
+            shape = RoundedCornerShape(actionRadius), color = container, contentColor = color,
+            tonalElevation = 0.dp, shadowElevation = 0.dp, content = rowContent)
     }
 }
 

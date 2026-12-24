@@ -262,6 +262,11 @@ dependencies {
     implementation(libs.preference.ktx)
     implementation(libs.androidx.constraintlayout)
     implementation(libs.liquidglass)
+    // Android-only Backdrop 1.0.6, Kotlin 2.3.10. Shapes' KMP ui dependency
+    // uses the same androidx classes; use this app's existing Compose BOM.
+    implementation(libs.kyant.backdrop) {
+        exclude group: "org.jetbrains.compose.ui"
+    }
     implementation(libs.androidx.swiperefreshlayout)
     implementation(libs.androidx.recyclerview)
     implementation(libs.androidx.viewpager2)

@@ -4,12 +4,23 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.content.res.XmlResourceParser
 import android.os.Bundle
-import android.view.Menu
-import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
-import androidx.appcompat.widget.SearchView
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
+import io.legado.app.ui.widget.compose.useMiuixChrome
+import io.legado.app.help.config.AppConfig
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import io.legado.app.R
@@ -17,9 +28,6 @@ import io.legado.app.base.BaseFragment
 import io.legado.app.constant.EventBus
 import io.legado.app.constant.PreferKey
 import io.legado.app.databinding.FragmentMyConfigBinding
-import io.legado.app.lib.theme.TopBarSearchStyle
-import io.legado.app.lib.theme.applyUiBodyTypefaceDeep
-import io.legado.app.lib.theme.uiTypeface
 import io.legado.app.model.AutoTask
 import io.legado.app.service.WebService
 import io.legado.app.ui.about.AboutActivity
@@ -41,6 +49,10 @@ import io.legado.app.ui.replace.ReplaceRuleActivity
 import io.legado.app.ui.rss.source.manage.RssSourceActivity
 import io.legado.app.ui.widget.compose.ComposeActionListDialog
 import io.legado.app.ui.widget.compose.LegadoComposeTheme
+import io.legado.app.ui.widget.compose.AppChromeTopBar
+import io.legado.app.ui.widget.compose.AppChromeIconAction
+import io.legado.app.ui.widget.compose.AppChromeSearch
+import io.legado.app.ui.widget.compose.rememberAppManagementPalette
 import io.legado.app.ui.config.compose.SETTINGS_SEARCH_ORIGIN_EXTRA
 import io.legado.app.utils.defaultSharedPreferences
 import io.legado.app.utils.getPrefBoolean
@@ -100,8 +112,6 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config),
     override val position: Int? get() = arguments?.getInt("position")
 
     private val binding by viewBinding(FragmentMyConfigBinding::bind)
-    private val settingsSearchView: SearchView
-        get() = binding.root.findViewById(R.id.search_view)
     private val searchQueryState = mutableStateOf("")
     private val webServiceState = mutableStateOf(
         MyWebServiceUiState(checked = false, summary = "")
@@ -113,12 +123,12 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config),
     private val subSearchItems by lazy(LazyThreadSafetyMode.NONE) { buildSubSearchItems() }
 
     override fun onFragmentCreated(view: View, savedInstanceState: Bundle?) {
-        setSupportToolbar(binding.titleBar.toolbar)
+        // The actual layout contains only the Compose host. Tolerate an old
+        // resource shell during an in-place preview, without creating a second toolbar.
+        binding.root.findViewById<View>(R.id.title_bar)?.visibility = View.GONE
+        binding.root.findViewById<View>(R.id.search_view)?.visibility = View.GONE
         requireContext().putPrefBoolean(PreferKey.webService, WebService.isRun)
         searchQueryState.value = savedInstanceState?.getString("mySettingsSearchQuery") ?: searchQueryState.value
-        initSearchView()
-        if (searchQueryState.value.isNotBlank()) settingsSearchView.setQuery(searchQueryState.value, false)
-        applySearchBarStyle()
         installComposeContent()
         updateSettingsState()
     }
@@ -146,16 +156,6 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config),
     override fun onPause() {
         requireContext().defaultSharedPreferences.unregisterOnSharedPreferenceChangeListener(this)
         super.onPause()
-    }
-
-    override fun onCompatCreateOptionsMenu(menu: Menu) {
-        menuInflater.inflate(R.menu.main_my, menu)
-    }
-
-    override fun onCompatOptionsItemSelected(item: MenuItem) {
-        when (item.itemId) {
-            R.id.menu_help -> showHelp("appHelp")
-        }
     }
 
     override fun onSharedPreferenceChanged(sharedPreferences: SharedPreferences?, key: String?) {
@@ -186,7 +186,23 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config),
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
                 LegadoComposeTheme {
-                MySettingsScreen(
+                    val palette = rememberAppManagementPalette()
+                    val scroll = if (useMiuixChrome() && !AppConfig.isEInkMode) MiuixScrollBehavior() else null
+                    Column(Modifier.fillMaxSize().background(palette.settings.page).statusBarsPadding()
+                        .then(scroll?.let { Modifier.nestedScroll(it.nestedScrollConnection) } ?: Modifier)) {
+                        AppChromeTopBar(
+                            title = stringResource(R.string.my), color = palette.settings.page,
+                            contentColor = palette.settings.primaryText, palette = palette, onBack = null,
+                            largeTitle = true, miuixScrollBehavior = scroll
+                        ) {
+                            AppChromeIconAction(R.drawable.ic_help, stringResource(R.string.help),
+                                palette.settings.primaryText, onClick = { showHelp("appHelp") })
+                        }
+                        AppChromeSearch(query = searchQueryState.value, hint = stringResource(R.string.search),
+                            palette = palette, onQueryChange = ::applySearchQuery,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp))
+                        Box(Modifier.weight(1f)) {
+                        MySettingsScreen(
                     sections = sections,
                     subSearchItems = subSearchItems,
                     searchQuery = searchQueryState.value,
@@ -199,38 +215,17 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config),
                     onAutoTaskServiceCheckedChange = ::setAutoTaskServiceEnabled,
                     onAutoTaskServiceClick = ::handleAutoTaskServiceClick,
                     onRowClick = ::handleRowClick
-                )
+                        )
+                        }
+                    }
                 }
             }
         }
         binding.preFragment.addView(composeView)
     }
 
-    private fun initSearchView() {
-        settingsSearchView.setOnQueryTextListener(object : SearchView.OnQueryTextListener {
-            override fun onQueryTextSubmit(query: String?): Boolean {
-                applySearchQuery(query)
-                return true
-            }
-
-            override fun onQueryTextChange(newText: String?): Boolean {
-                applySearchQuery(newText)
-                return true
-            }
-        })
-        settingsSearchView.setOnCloseListener {
-            applySearchQuery("")
-            false
-        }
-    }
-
-    private fun applySearchQuery(query: String?) {
-        searchQueryState.value = query?.trim().orEmpty()
-    }
-
-    private fun applySearchBarStyle() {
-        settingsSearchView.applyUiBodyTypefaceDeep(requireContext().uiTypeface())
-        TopBarSearchStyle.apply(settingsSearchView)
+    private fun applySearchQuery(query: String) {
+        searchQueryState.value = query
     }
 
     private fun updateSettingsState() {

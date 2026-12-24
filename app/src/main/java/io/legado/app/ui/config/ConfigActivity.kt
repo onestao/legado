@@ -40,6 +40,9 @@ import io.legado.app.lib.theme.rememberUiDesignSettings
 import io.legado.app.ui.widget.compose.LegadoComposeTheme
 import io.legado.app.ui.config.compose.readableSettingColor
 import top.yukonga.miuix.kmp.basic.SmallTopAppBar as MiuixSmallTopAppBar
+import top.yukonga.miuix.kmp.basic.TopAppBar as MiuixLargeTopAppBar
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.font.FontWeight
 import top.yukonga.miuix.kmp.basic.IconButton as MiuixIconButton
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -156,7 +159,7 @@ class ConfigActivity : VMBaseActivity<ViewBinding, ConfigViewModel>() {
         )
         titleComposeView.setContent {
             LegadoComposeTheme {
-                ConfigTopBar(title = titleText, menuWidthDp = menuWidthDp, onBack = ::supportFinishAfterTransition)
+                ConfigTopBar(title = titleText, menuWidthDp = menuWidthDp, appearance = titleText == getString(R.string.appearance_settings), onBack = ::supportFinishAfterTransition)
             }
         }
         val configTag = AppearanceSettingsRoutes.resolveConfigTag(
@@ -231,14 +234,23 @@ class ConfigActivity : VMBaseActivity<ViewBinding, ConfigViewModel>() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ConfigTopBar(title: String, menuWidthDp: Int, onBack: () -> Unit) {
+private fun ConfigTopBar(title: String, menuWidthDp: Int, appearance: Boolean = false, onBack: () -> Unit) {
     val palette = rememberAppSettingPalette()
     val surface = palette.page.copy(alpha = 1f)
     val foreground = readableSettingColor(palette.primaryText, surface)
     val useMiuix = AppConfig.isEInkMode || rememberUiDesignSettings().engine == UiDesignEngine.MIUIX
     CompositionLocalProvider(LocalTextStyle provides LocalTextStyle.current.copy(fontFamily = palette.bodyFontFamily)) {
         Column(Modifier.fillMaxWidth().background(surface).statusBarsPadding()) {
-            if (useMiuix) {
+            if (useMiuix && appearance && !AppConfig.isEInkMode) {
+                MiuixLargeTopAppBar(title = title, largeTitle = title, color = surface,
+                    titleColor = foreground, largeTitleColor = foreground,
+                    defaultWindowInsetsPadding = false,
+                    navigationIcon = {
+                        MiuixIconButton(onClick = onBack, minWidth = 48.dp, minHeight = 48.dp) {
+                            Icon(painterResource(R.drawable.ic_arrow_back), stringResource(R.string.back), tint = foreground)
+                        }
+                    })
+            } else if (useMiuix) {
                 MiuixSmallTopAppBar(title = title, color = surface, titleColor = foreground,
                     defaultWindowInsetsPadding = false,
                     navigationIcon = {
@@ -248,7 +260,9 @@ private fun ConfigTopBar(title: String, menuWidthDp: Int, onBack: () -> Unit) {
                     }, actions = { if (menuWidthDp > 0) Spacer(Modifier.width(menuWidthDp.dp)) })
             } else {
                 TopAppBar(title = { Text(title, color = foreground, fontFamily = palette.titleFontFamily,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    fontSize = if (appearance) 22.sp else androidx.compose.material3.LocalTextStyle.current.fontSize,
+                    fontWeight = if (appearance) FontWeight.SemiBold else androidx.compose.material3.LocalTextStyle.current.fontWeight) },
                     navigationIcon = { IconButton(onClick = onBack) {
                         Icon(painterResource(R.drawable.ic_arrow_back), stringResource(R.string.back), tint = foreground)
                     } }, actions = { if (menuWidthDp > 0) Spacer(Modifier.width(menuWidthDp.dp)) },

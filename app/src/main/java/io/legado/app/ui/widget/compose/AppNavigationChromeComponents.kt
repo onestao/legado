@@ -62,12 +62,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.legado.app.R
 import io.legado.app.help.config.AppConfig
+import io.legado.app.lib.theme.UiCorner
 import io.legado.app.lib.theme.UiDesignEngine
 import io.legado.app.lib.theme.rememberUiDesignSettings
 import top.yukonga.miuix.kmp.anim.folmeSpring
 import top.yukonga.miuix.kmp.basic.IconButton as MiuixIconButton
 import top.yukonga.miuix.kmp.basic.NavigationBar as MiuixNavigationBar
 import top.yukonga.miuix.kmp.basic.SmallTopAppBar as MiuixSmallTopAppBar
+import top.yukonga.miuix.kmp.basic.TopAppBar as MiuixLargeTopAppBar
+import top.yukonga.miuix.kmp.basic.ScrollBehavior as MiuixChromeScrollBehavior
 import top.yukonga.miuix.kmp.basic.TextField as MiuixTextField
 
 @Composable
@@ -145,6 +148,22 @@ internal fun AppChromeTopBar(
     palette: AppManagementPalette,
     onBack: (() -> Unit)?,
     actions: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit
+) = AppChromeTopBar(title, color, contentColor, palette, onBack, largeTitle = false, actions = actions)
+
+/** Explicit opt-in for approved large-heading pages only. The caller owns the
+ * remembered native scroll behavior and applies its nestedScrollConnection to
+ * the actual scrolling content; the existing compact ABI remains unchanged. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun AppChromeTopBar(
+    title: String,
+    color: Color,
+    contentColor: Color,
+    palette: AppManagementPalette,
+    onBack: (() -> Unit)?,
+    largeTitle: Boolean,
+    miuixScrollBehavior: MiuixChromeScrollBehavior? = null,
+    actions: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit
 ) {
     val navigation: @Composable () -> Unit = {
         onBack?.let {
@@ -156,7 +175,15 @@ internal fun AppChromeTopBar(
             )
         }
     }
-    if (useMiuixChrome()) {
+    if (useMiuixChrome() && largeTitle && !AppConfig.isEInkMode) {
+        MiuixLargeTopAppBar(
+            title = title, largeTitle = title, color = color,
+            titleColor = contentColor, largeTitleColor = contentColor,
+            navigationIcon = navigation, actions = actions,
+            scrollBehavior = miuixScrollBehavior,
+            defaultWindowInsetsPadding = false
+        )
+    } else if (useMiuixChrome()) {
         MiuixSmallTopAppBar(
             title = title,
             color = color,
@@ -170,6 +197,8 @@ internal fun AppChromeTopBar(
             title = {
                 Text(
                     text = title,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontSize = 22.sp,
                     fontWeight = FontWeight.SemiBold,
                     fontFamily = palette.settings.titleFontFamily,
                     maxLines = 1,
@@ -242,6 +271,9 @@ internal fun AppChromeSearch(
     val background = opaqueChromeSurface(Color(colors.row), colors.page, AppConfig.isNightTheme)
     val foreground = readableChromeColor(colors.primaryText, background)
     val muted = readableChromeColor(colors.secondaryText, background)
+    val isMiuix = useMiuixChrome()
+    val searchRadius = if (AppConfig.isEInkMode) palette.miuix.actionRadius ?: AppChromeSpacing.SearchRadius
+        else (if (isMiuix) 12.dp else 24.dp) * UiCorner.scale()
     val leading: @Composable () -> Unit = {
         Icon(painterResource(R.drawable.ic_search), contentDescription = null,
             tint = muted, modifier = Modifier.size(AppChromeSpacing.IconSize))
@@ -254,13 +286,13 @@ internal fun AppChromeSearch(
             onClick = { onQueryChange("") }
         )
     }
-    if (useMiuixChrome()) {
+    if (isMiuix) {
         MiuixTextField(
             value = query,
             onValueChange = onQueryChange,
             modifier = modifier.fillMaxWidth().heightIn(min = AppChromeSpacing.TouchTarget),
             backgroundColor = background,
-            cornerRadius = palette.miuix.actionRadius ?: AppChromeSpacing.SearchRadius,
+            cornerRadius = searchRadius,
             label = hint,
             labelColor = muted,
             borderColor = colors.accent,
@@ -280,7 +312,7 @@ internal fun AppChromeSearch(
             placeholder = { Text(hint, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis) },
             leadingIcon = leading,
             trailingIcon = trailing,
-            shape = RoundedCornerShape(palette.miuix.actionRadius ?: AppChromeSpacing.SearchRadius),
+            shape = RoundedCornerShape(searchRadius),
             colors = TextFieldDefaults.colors(
                 focusedContainerColor = background, unfocusedContainerColor = background,
                 focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,

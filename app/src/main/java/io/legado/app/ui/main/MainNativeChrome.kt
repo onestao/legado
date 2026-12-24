@@ -18,6 +18,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -30,6 +32,9 @@ import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.ShortNavigationBar
+import androidx.compose.material3.ShortNavigationBarArrangement
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -39,6 +44,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -122,6 +128,7 @@ internal fun Drawable?.snapshotMainChromeIcon(context: Context, selected: Boolea
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun MainNativeChrome(snapshot: MainChromeSnapshot, onClick: (Int) -> Unit, onLongClick: (Int) -> Unit) {
     LegadoComposeTheme {
@@ -148,6 +155,20 @@ internal fun MainNativeChrome(snapshot: MainChromeSnapshot, onClick: (Int) -> Un
                 snapshot.tabs.forEach { tab -> key(tab.menuId) {
                     MainChromeSlot(tab, snapshot, miuix, Modifier.width(48.dp), onClick, onLongClick)
                 } }
+            }
+        } else if (!snapshot.standard && !miuix) {
+            // Real M3 Expressive floating bar shell. Keep existing progress-aware slots
+            // because the native item has no long-press API for the merged discovery route.
+            ShortNavigationBar(modifier = Modifier.fillMaxWidth().fillMaxHeight(),
+                containerColor = Color.Transparent, windowInsets = WindowInsets(0, 0, 0, 0),
+                arrangement = ShortNavigationBarArrangement.EqualWeight) {
+                // ShortNavigationBar's item measurement expects native item internals;
+                // use a single full-width Row to share width for arbitrary legacy icons.
+                Row(Modifier.fillMaxWidth().fillMaxHeight().selectableGroup()) {
+                    snapshot.tabs.forEach { tab -> key(tab.menuId) {
+                        MainChromeSlot(tab, snapshot, miuix = false, Modifier.weight(1f), onClick, onLongClick)
+                    } }
+                }
             }
         } else {
             AppChromeNavigationSurface(snapshot.standard) {
@@ -193,8 +214,14 @@ private fun MainChromeSlot(
     )
     val indicator = snapshot.pagerProgress?.indicator(tab.menuId) ?: animatedIndicator
     val ink = if (miuix) MiuixTheme.colorScheme.onSurfaceContainer else MaterialTheme.colorScheme.onSurface
-    val active = if (miuix) MiuixTheme.colorScheme.primary else MaterialTheme.colorScheme.primary
-    val pill = if (miuix) MiuixTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.secondaryContainer
+    val inactive = if (miuix) ink.copy(alpha = .70f) else MaterialTheme.colorScheme.onSurfaceVariant
+    val active = if (miuix) ink else MaterialTheme.colorScheme.primary
+    // The confirmed M3 Expressive design uses the active accent family, not an
+    // unrelated default secondary-purple container mixed with legacy blue icons.
+    val pill = if (miuix) MiuixTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.primaryContainer
+    val activeIcon = if (miuix) ink else MaterialTheme.colorScheme.onPrimaryContainer
+    val iconColor = if (selected) activeIcon else inactive
+    val stockTint = if (tab.tint != null) iconColor.copy(alpha = iconColor.alpha * if (tab.enabled) 1f else .38f).toArgb() else null
     val shape = RoundedCornerShape(20.dp)
     Column(
         modifier = modifier.fillMaxHeight().clip(shape)
@@ -212,21 +239,28 @@ private fun MainChromeSlot(
         verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
     ) {
         Box(contentAlignment = Alignment.Center, modifier = Modifier.height(32.dp)) {
-            Box(Modifier.width(if (snapshot.standard && !miuix) 64.dp else 48.dp).height(30.dp).clip(shape).background(pill.copy(alpha = indicator * 0.92f)))
-            MainChromeIcon(tab, 24, selected)
+            if (!miuix || snapshot.standard) {
+                Box(Modifier.width(if (snapshot.standard && !miuix) 64.dp else 54.dp)
+                    .height(if (snapshot.standard) 30.dp else 28.dp).clip(RoundedCornerShape(50))
+                    .background(pill.copy(alpha = indicator * .88f)))
+            }
+            MainChromeIcon(tab, 24, selected, stockTint)
         }
-        if (snapshot.standard) Text(
+        // In floating mode reserve the same label baseline for every destination;
+        // only the selected label is visible, preserving pager/long-press hit geometry.
+        if (snapshot.standard || selected) Text(
             tab.title,
-            color = if (selected) active else ink,
+            color = if (selected && !miuix) active else ink,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            fontSize = if (snapshot.standard) 12.sp else 11.sp,
+            lineHeight = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 2.dp),
-        )
+        ) else Spacer(Modifier.height(with(LocalDensity.current) { 14.sp.toDp() }))
     }
 }
 
 @Composable
-private fun MainChromeIcon(tab: MainChromeTab, iconDp: Int, selected: Boolean) {
+private fun MainChromeIcon(tab: MainChromeTab, iconDp: Int, selected: Boolean, themeTint: Int? = tab.tint) {
     BadgedBox(badge = {
         if (tab.badge > 0) Badge { Text(tab.badge.toString(), maxLines = 1) }
     }) {
@@ -243,7 +277,7 @@ private fun MainChromeIcon(tab: MainChromeTab, iconDp: Int, selected: Boolean) {
                 val drawable = tab.icon?.constantState?.newDrawable(view.resources)?.mutate() ?: tab.icon
                 drawable?.state = tab.icon?.state ?: intArrayOf()
                 view.setImageDrawable(drawable)
-                if (tab.tint != null) view.setColorFilter(tab.tint) else view.clearColorFilter()
+                if (themeTint != null) view.setColorFilter(themeTint) else view.clearColorFilter()
             },
             onRelease = { it.setImageDrawable(null) },
             modifier = Modifier.size(iconDp.dp),

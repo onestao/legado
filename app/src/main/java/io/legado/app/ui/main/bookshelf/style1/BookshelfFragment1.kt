@@ -73,7 +73,7 @@ class BookshelfFragment1() : BaseBookshelfFragment(R.layout.fragment_bookshelf1)
 
     private fun syncNativeGroupRail(): Boolean {
         val slot = binding.bookshelfGroupRail
-        val show = binding.topBar.isRegularStyle() && nativeGroups.value.isNotEmpty() && !AppConfig.isEInkMode
+        val show = binding.topBar.isRegularStyle() && nativeGroups.value.size > 1 && !AppConfig.isEInkMode
         val wasMounted = slot.childCount != 0
         if (show) {
             if (!wasMounted) {
@@ -97,7 +97,7 @@ class BookshelfFragment1() : BaseBookshelfFragment(R.layout.fragment_bookshelf1)
         }
         if (show != wasMounted) {
             binding.topBar.setPrimaryItems(
-                if (show) emptyList() else bookGroups.map { RoundedTagBarView.Item(it.groupName) },
+                if (show || bookGroups.size <= 1) emptyList() else bookGroups.map { RoundedTagBarView.Item(it.groupName) },
                 if (show) -1 else currentGroupIndex.coerceIn(-1, bookGroups.lastIndex)
             )
         }
@@ -312,7 +312,8 @@ class BookshelfFragment1() : BaseBookshelfFragment(R.layout.fragment_bookshelf1)
     }
 
     private fun updateHeaderTitle() {
-        binding.topBar.setTitle(selectedGroup?.groupName ?: getString(R.string.bookshelf))
+        binding.topBar.setTitle(if (binding.topBar.isRegularStyle() || selectedGroup?.groupId == BookGroup.IdAll) getString(R.string.bookshelf)
+            else selectedGroup?.groupName ?: getString(R.string.bookshelf))
         renderGroupSelector()
     }
 
@@ -321,7 +322,7 @@ class BookshelfFragment1() : BaseBookshelfFragment(R.layout.fragment_bookshelf1)
         nativeSelectedGroup.value = bookGroups.getOrNull(currentGroupIndex)?.groupId
         val showNative = syncNativeGroupRail()
         binding.topBar.setPrimaryItems(
-            if (showNative) emptyList() else bookGroups.map { RoundedTagBarView.Item(it.groupName) },
+            if (showNative || bookGroups.size <= 1) emptyList() else bookGroups.map { RoundedTagBarView.Item(it.groupName) },
             if (showNative) -1 else currentGroupIndex.coerceIn(-1, bookGroups.lastIndex)
         )
         scheduleTopBarOverlayUpdate()
@@ -360,6 +361,8 @@ class BookshelfFragment1() : BaseBookshelfFragment(R.layout.fragment_bookshelf1)
             selectedBookTag = ""
             fragmentMap[groupId]?.setBookTagFilter("")
         }
+        // No filter exists when All is the only possible tag. Keep its state, not an empty visual rail.
+        binding.topBar.showTags(tags.isNotEmpty())
         binding.topBar.tagsBar.submitItems(
             bookTags.map { RoundedTagBarView.Item(it.ifBlank { allText }) },
             bookTags.indexOf(selectedBookTag).takeIf { it >= 0 } ?: 0

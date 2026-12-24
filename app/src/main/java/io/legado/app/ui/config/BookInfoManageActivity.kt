@@ -1,5 +1,6 @@
 package io.legado.app.ui.config
 
+import io.legado.app.ui.widget.compose.setLegadoContent
 import android.os.Bundle
 import android.view.ViewGroup
 import androidx.compose.runtime.mutableStateOf
@@ -47,7 +48,7 @@ class BookInfoManageActivity : BaseActivity<ActivityThemeManageBinding>() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
-            setContent {
+            setLegadoContent {
                 BookInfoManageScreen(
                     style = styleState.value,
                     components = componentsState.value,

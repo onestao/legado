@@ -69,6 +69,7 @@ import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
@@ -125,6 +126,13 @@ import io.legado.app.ui.association.showShibbolethDialog
 import io.legado.app.ui.file.HandleFileContract
 import io.legado.app.ui.login.SourceLoginActivity
 import io.legado.app.ui.widget.compose.AppChromeTopBar
+import io.legado.app.ui.widget.compose.LegadoBackdropRegion
+import io.legado.app.ui.widget.compose.rememberLegadoBackdrop
+import io.legado.app.ui.widget.compose.legadoBackdropSource
+import io.legado.app.ui.widget.compose.AppChromeSearch
+import io.legado.app.ui.widget.compose.AppChromeIconAction
+import io.legado.app.ui.widget.compose.AppChromeOverflow
+import io.legado.app.ui.widget.compose.AppManagementMenuAction
 import io.legado.app.ui.widget.compose.AppManagementCard
 import io.legado.app.ui.widget.compose.rememberAppManagementPalette
 import io.legado.app.ui.config.compose.rememberReadableFullPageSettingPalette
@@ -1107,16 +1115,44 @@ private fun SpeakEngineScreen(
         }
     }
 
+    val speedBackdrop = if (speedTarget != null) rememberLegadoBackdrop(
+        allowBoundedStripCapture = true, captureRegion = LegadoBackdropRegion.CENTER) else null
     CompositionLocalProvider(
         LocalTextStyle provides LocalTextStyle.current.copy(fontFamily = FontFamily(context.uiTypeface()))
     ) {
         Surface(modifier = Modifier.fillMaxSize(), color = colors.page) {
-            Column(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 8.dp)) {
+            Column(modifier = Modifier.fillMaxSize().legadoBackdropSource(speedBackdrop)
+                .background(colors.page).then(if (speedTarget != null) Modifier.semantics { hideFromAccessibility() } else Modifier)
+                .windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 8.dp)) {
                 AppChromeTopBar(
                     title = if (isGlobalEntry) "音源与引擎" else "选择朗读音色",
                     color = colors.page, contentColor = colors.text,
                     palette = rememberAppManagementPalette(), onBack = actions::close
-                ) {}
+                ) {
+                    if (isGlobalEntry && viewTab == 0 && !batchMode) {
+                    EngineTopActions(
+                        colors = colors,
+                        onAdd = actions::addHttpTts,
+                        onImport = { importDialogVisible = true },
+                        onBatch = { batchMode = true },
+                        onSuggest = {
+                            suggestionReviews = null
+                            serviceSuggestionError = false
+                            showServiceSuggestions = true
+                        },
+                        canUndoGrouping = canUndoGrouping,
+                        onUndoGrouping = {
+                            if (!groupingBusy) {
+                                groupingBusy = true
+                                actions.undoHttpGrouping { groupingBusy = false }
+                            }
+                        },
+                        onExportAll = actions::exportAll,
+                        onClearCache = actions::clearCache,
+                        modifier = Modifier
+                    )
+                }
+                }
                 Text(
                     text = headerSummary,
                     color = colors.subText,
@@ -1151,45 +1187,17 @@ private fun SpeakEngineScreen(
                     onSelect = ::switchTab
                 )
 
-                if (isGlobalEntry && viewTab == 0 && !batchMode) {
-                    EngineTopActions(
-                        colors = colors,
-                        onAdd = actions::addHttpTts,
-                        onImport = { importDialogVisible = true },
-                        onBatch = { batchMode = true },
-                        onSuggest = {
-                            suggestionReviews = null
-                            serviceSuggestionError = false
-                            showServiceSuggestions = true
-                        },
-                        canUndoGrouping = canUndoGrouping,
-                        onUndoGrouping = {
-                            if (!groupingBusy) {
-                                groupingBusy = true
-                                actions.undoHttpGrouping { groupingBusy = false }
-                            }
-                        },
-                        onExportAll = actions::exportAll,
-                        onClearCache = actions::clearCache,
-                        modifier = Modifier.padding(top = 10.dp)
-                    )
-                }
-
                 // Search + vertical dropdown HTTP custom group filter
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    AudioRuleTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        label = if (viewTab == 1) "搜索归档音源" else "搜索引擎、音色或音色 ID",
-                        surface = colors.card,
-                        textColor = colors.text,
-                        subTextColor = colors.subText,
-                        accent = colors.accent,
-                        singleLine = true,
+                    AppChromeSearch(
+                        query = query,
+                        onQueryChange = { query = it },
+                        hint = if (viewTab == 1) "搜索归档音源" else "搜索引擎、音色或音色 ID",
+                        palette = rememberAppManagementPalette(),
                         modifier = Modifier.weight(1f)
                     )
                     if (viewTab == 0) {
@@ -1559,7 +1567,9 @@ private fun SpeakEngineScreen(
             speedTarget?.let { target ->
                 VoiceSpeedCorrectionDialog(
                     target = target,
-                    onDismiss = { speedTarget = null }
+                    onDismiss = { speedTarget = null },
+                    inlineHost = true,
+                    inlineBackdrop = speedBackdrop
                 )
             }
 
@@ -2085,23 +2095,20 @@ private fun EngineTopActions(
     onClearCache: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var showManagement by remember { mutableStateOf(false) }
-    AudioCompactActions(modifier) {
-        AudioCompactAction("新增音源", colors.toAudioPalette(), emphasized = true, onClick = onAdd)
-        AudioCompactAction("导入", colors.toAudioPalette(), onClick = onImport)
-        AudioCompactAction("智能归组", colors.toAudioPalette(), onClick = onSuggest)
-        Box {
-            TextButton(onClick = { showManagement = true }) { Text("管理", color = colors.accent) }
-            DropdownMenu(expanded = showManagement, onDismissRequest = { showManagement = false }) {
-                Text("资源管理", color = colors.subText, fontSize = 12.sp, modifier = Modifier.padding(12.dp))
-                DropdownMenuItem(text = { Text("批量管理") }, onClick = { showManagement = false; onBatch() })
-                DropdownMenuItem(text = { Text("撤销上次归组") }, enabled = canUndoGrouping,
-                    onClick = { showManagement = false; onUndoGrouping() })
-                HorizontalDivider()
-                DropdownMenuItem(text = { Text("导出全部") }, onClick = { showManagement = false; onExportAll() })
-                DropdownMenuItem(text = { Text("清缓存") }, onClick = { showManagement = false; onClearCache() })
-            }
-        }
+    val palette = rememberAppManagementPalette()
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        AppChromeIconAction(R.drawable.ic_add, "新增音源", colors.text, onClick = onAdd)
+        AppChromeOverflow(
+            actionsProvider = { listOf(
+                AppManagementMenuAction("导入", onClick = onImport),
+                AppManagementMenuAction("智能归组", onClick = onSuggest),
+                AppManagementMenuAction("批量管理", onClick = onBatch),
+                AppManagementMenuAction("撤销上次归组", enabled = canUndoGrouping, onClick = onUndoGrouping),
+                AppManagementMenuAction("导出全部", onClick = onExportAll),
+                AppManagementMenuAction("清缓存", onClick = onClearCache)
+            ) },
+            palette = palette
+        )
     }
 }
 
@@ -2195,15 +2202,11 @@ private fun EngineGroupRow(
     onDelete: (() -> Unit)?
 ) {
     AppManagementCard(
-        palette = rememberAppManagementPalette().let { palette ->
-            if (!selected) palette else palette.copy(settings = palette.settings.copy(
-                row = colors.accent.copy(alpha = 0.12f).compositeOver(colors.card).toArgb()
-            ))
-        },
+        palette = rememberAppManagementPalette(),
         modifier = modifier,
         onClick = onClick,
         drawPanelImage = false,
-        insidePadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+        insidePadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
     ) {
         Column {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2215,8 +2218,8 @@ private fun EngineGroupRow(
                     )
                 }
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(group.title, color = colors.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text(group.subtitle, color = colors.subText, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(group.title, color = colors.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(group.subtitle, color = colors.subText, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
                 if (selected) {
                     Text("当前", color = colors.accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)

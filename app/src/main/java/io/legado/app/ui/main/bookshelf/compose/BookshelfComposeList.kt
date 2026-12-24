@@ -85,14 +85,14 @@ data class BookshelfListPalette(
 data class BookshelfListRenderConfig(
     val palette: BookshelfListPalette,
     val panelImage: Drawable?,
-    val classicMinHeight: Dp = 112.dp,
+    val classicMinHeight: Dp = 108.dp,
     val classicCompactMinHeight: Dp = 82.dp,
-    val roundedMinHeight: Dp = 154.dp,
-    val roundedCompactMinHeight: Dp = 112.dp,
+    val roundedMinHeight: Dp = 116.dp,
+    val roundedCompactMinHeight: Dp = 100.dp,
     val classicCoverWidth: Dp = 78.dp,
     val classicCompactCoverWidth: Dp = 58.dp,
-    val cardCoverWidth: Dp = 94.dp,
-    val cardCompactCoverWidth: Dp = 68.dp
+    val cardCoverWidth: Dp = 84.dp,
+    val cardCompactCoverWidth: Dp = 64.dp
 )
 
 @Composable
@@ -239,6 +239,7 @@ private fun BookshelfClassicListItem(
             item = item,
             width = metrics.coverWidth,
             style = CoverImageView.CoverStyle.COMPACT,
+            palette = palette,
             fragment = fragment,
             lifecycle = lifecycle
         )
@@ -248,9 +249,10 @@ private fun BookshelfClassicListItem(
                 item = item, compact = compact, palette = palette,
                 showIntro = true, showTags = false, introMaxLines = introMaxLines
             )
-            if (stackedStatus) BookshelfListStatus(item = item, palette = palette, stacked = true)
+            if (stackedStatus) BookshelfListStatus(item = item, palette = palette, stacked = true, showIndicator = false)
         }
-        if (!stackedStatus) BookshelfListStatus(item = item, palette = palette)
+        if (!stackedStatus && item is BookshelfBookItemUi && !item.lastUpdateText.isNullOrBlank())
+            BookshelfListStatus(item = item, palette = palette, showIndicator = false)
     }
 }
 
@@ -282,6 +284,7 @@ private fun BookshelfRoundedCardListItem(
             item = item,
             width = metrics.coverWidth,
             style = CoverImageView.CoverStyle.LIST,
+            palette = palette,
             fragment = fragment,
             lifecycle = lifecycle
         )
@@ -291,9 +294,10 @@ private fun BookshelfRoundedCardListItem(
                 item = item, compact = compact, palette = palette,
                 showIntro = true, showTags = true, introMaxLines = introMaxLines
             )
-            if (stackedStatus) BookshelfListStatus(item = item, palette = palette, stacked = true)
+            if (stackedStatus) BookshelfListStatus(item = item, palette = palette, stacked = true, showIndicator = false)
         }
-        if (!stackedStatus) BookshelfListStatus(item = item, palette = palette)
+        if (!stackedStatus && item is BookshelfBookItemUi && !item.lastUpdateText.isNullOrBlank())
+            BookshelfListStatus(item = item, palette = palette, showIndicator = false)
     }
 }
 
@@ -302,6 +306,7 @@ private fun BookshelfCoverBlock(
     item: BookshelfItemUi,
     width: Dp,
     style: CoverImageView.CoverStyle,
+    palette: BookshelfListPalette,
     fragment: Fragment?,
     lifecycle: Lifecycle?,
     modifier: Modifier = Modifier
@@ -314,6 +319,13 @@ private fun BookshelfCoverBlock(
             fragment = fragment,
             lifecycle = lifecycle
         )
+        if (item is BookshelfBookItemUi) {
+            Box(Modifier.align(Alignment.TopEnd).padding(3.dp)) {
+                if (item.isUpdating) Box(Modifier.clip(CircleShape).background(Color.Black.copy(alpha = 0.52f)).padding(3.dp)) {
+                    DailyPageProgress(Color.White, size = 16.dp)
+                } else BookshelfUnreadBadge(item, palette)
+            }
+        }
     }
 }
 
@@ -379,13 +391,14 @@ private fun BookshelfListTextContent(
         Text(
             text = item.displayName,
             color = palette.primaryText,
-            fontSize = 16.sp,
+            fontSize = 15.sp,
+            lineHeight = 20.sp,
             fontWeight = FontWeight.SemiBold,
             fontFamily = palette.titleFontFamily,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
-        Spacer(modifier = Modifier.height(if (compact) 4.dp else 6.dp))
+        Spacer(modifier = Modifier.height(3.dp))
         when (item) {
             is BookshelfBookItemUi -> BookshelfBookMeta(
                 item = item,
@@ -424,7 +437,8 @@ private fun BookshelfBookMeta(
                 .filter { !it.isNullOrBlank() }
                 .joinToString(" • "),
             color = palette.secondaryText,
-            fontSize = 13.sp,
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
             fontFamily = palette.bodyFontFamily,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis
@@ -452,11 +466,11 @@ private fun BookshelfBookMeta(
                 text = intro,
                 color = palette.secondaryText,
                 fontSize = 12.sp,
-                lineHeight = 17.sp,
+                lineHeight = 16.sp,
                 fontFamily = palette.bodyFontFamily,
                 maxLines = introMaxLines,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = if (compact) 3.dp else 4.dp)
+                modifier = Modifier.padding(top = 3.dp)
             )
         }
     }
@@ -480,7 +494,7 @@ private fun BookshelfMetaLine(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(top = 3.dp),
+            .padding(top = 2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(
@@ -493,9 +507,10 @@ private fun BookshelfMetaLine(
         Text(
             text = text,
             color = palette.secondaryText,
-            fontSize = 13.sp,
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
             fontFamily = palette.bodyFontFamily,
-            maxLines = 2,
+            maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
     }
@@ -536,16 +551,17 @@ private fun BookshelfListStatus(
     item: BookshelfItemUi,
     palette: BookshelfListPalette,
     modifier: Modifier = Modifier,
-    stacked: Boolean = false
+    stacked: Boolean = false,
+    showIndicator: Boolean = true
 ) {
-    if (item !is BookshelfBookItemUi) return
+    if (item !is BookshelfBookItemUi || (!showIndicator && item.lastUpdateText.isNullOrBlank())) return
     Column(
         modifier = modifier.then(if (stacked) Modifier.fillMaxWidth().padding(top = 6.dp)
             else Modifier.padding(start = 8.dp).widthIn(min = 42.dp, max = 86.dp)),
         horizontalAlignment = if (stacked) Alignment.Start else Alignment.End,
         verticalArrangement = Arrangement.Center
     ) {
-        if (item.isUpdating) {
+        if (showIndicator && item.isUpdating) {
             Box(
                 modifier = Modifier
                     .clip(CircleShape)
@@ -555,7 +571,7 @@ private fun BookshelfListStatus(
             ) {
                 DailyPageProgress(Color.White, size = 16.dp)
             }
-        } else {
+        } else if (showIndicator) {
             BookshelfUnreadBadge(item = item, palette = palette)
         }
         item.lastUpdateText?.takeIf { it.isNotBlank() }?.let {

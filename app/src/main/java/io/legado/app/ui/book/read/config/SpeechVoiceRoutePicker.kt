@@ -9,10 +9,14 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.ui.window.DialogProperties
 import io.legado.app.ui.widget.compose.LegadoComposeTheme
 import io.legado.app.ui.widget.compose.AppChromeTopBar
+import io.legado.app.ui.widget.compose.LegadoBackdropRegion
+import io.legado.app.ui.widget.compose.rememberLegadoBackdrop
+import io.legado.app.ui.widget.compose.legadoBackdropSource
 import io.legado.app.ui.widget.compose.AppChromeSearch
 import io.legado.app.ui.widget.compose.rememberAppManagementPalette
 import io.legado.app.ui.widget.compose.LegadoMiuixCard
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
 import androidx.compose.material3.FilterChip
 import io.legado.app.lib.theme.UiDesignEngine
 import io.legado.app.lib.theme.rememberUiDesignSettings
@@ -49,6 +53,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.hideFromAccessibility
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -96,13 +102,17 @@ fun SpeechVoiceRoutePickerDialog(
     var selectedEmotion by remember(selectedGroupKey, currentRoute.emotionTag) {
         mutableStateOf(selectedGroup?.emotions?.firstOrNull { it.emotionTag == currentRoute.emotionTag })
     }
-    val back = { if (selectedGroup != null && initialKey == null) selectedGroupKey = null else onDismiss() }
+    var speedTarget by remember(selectedGroupKey) { mutableStateOf<VoiceSpeedTarget?>(null) }
+    val back = { if (speedTarget != null) speedTarget = null
+        else if (selectedGroup != null && initialKey == null) selectedGroupKey = null else onDismiss() }
     Dialog(onDismissRequest = back, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         LegadoComposeTheme {
         val context = LocalContext.current
         CompositionLocalProvider(
             LocalTextStyle provides LocalTextStyle.current.copy(fontFamily = FontFamily(context.uiTypeface()))
         ) {
+            val speedBackdrop = if (speedTarget != null) rememberLegadoBackdrop(
+                allowBoundedStripCapture = true, captureRegion = LegadoBackdropRegion.CENTER) else null
             Surface(
                 modifier = Modifier
                     .fillMaxSize(),
@@ -110,7 +120,9 @@ fun SpeechVoiceRoutePickerDialog(
                 shape = RoundedCornerShape(context.composePanelRadius()),
                 border = BorderStroke(1.dp, colors.stroke)
             ) {
-                Column(modifier = Modifier.fillMaxSize().systemBarsPadding().imePadding().padding(horizontal = 16.dp)) {
+                Column(modifier = Modifier.fillMaxSize().legadoBackdropSource(speedBackdrop).background(colors.page)
+                    .then(if (speedTarget != null) Modifier.semantics { hideFromAccessibility() } else Modifier)
+                    .systemBarsPadding().imePadding().padding(horizontal = 16.dp)) {
                     AppChromeTopBar(selectedGroup?.title ?: title, colors.page, colors.text,
                         rememberAppManagementPalette(), back) {}
                 if (selectedGroup == null) {
@@ -131,9 +143,14 @@ fun SpeechVoiceRoutePickerDialog(
                         allowSelection = allowSelection,
                         onBack = if (initialKey == null) ({ selectedGroupKey = null }) else onDismiss,
                         onRouteSelected = onRouteSelected,
-                        onLogin = onLogin
+                        onLogin = onLogin,
+                        onSpeedTarget = { speedTarget = it }
                     )
                 }
+                }
+                speedTarget?.let { target ->
+                    VoiceSpeedCorrectionDialog(target, onDismiss = { speedTarget = null },
+                        inlineHost = true, inlineBackdrop = speedBackdrop)
                 }
             }
         }
@@ -251,7 +268,8 @@ private fun SpeakerPickerList(
     allowSelection: Boolean = true,
     onBack: () -> Unit,
     onRouteSelected: (SpeechRoute) -> Unit,
-    onLogin: ((SpeechVoiceEngineGroup) -> Unit)?
+    onLogin: ((SpeechVoiceEngineGroup) -> Unit)?,
+    onSpeedTarget: (VoiceSpeedTarget) -> Unit
 ) {
     var query by remember(group.key) { mutableStateOf("") }
     var category by remember(group.key) { mutableStateOf("") }
@@ -270,7 +288,6 @@ private fun SpeakerPickerList(
     var selected by remember(group.key) { mutableStateOf(setOf<String>()) }
     var showGroups by remember(group.key) { mutableStateOf(false) }
     var tuningOption by remember(group.key) { mutableStateOf<SpeechVoiceOption?>(null) }
-    var speedTargetOption by remember(group.key) { mutableStateOf<SpeechVoiceOption?>(null) }
     val speakerStyleSelection = remember(group.key) { mutableStateMapOf<String, SpeechEmotion?>() }
     val expandedStyleKeys = remember(group.key) { mutableStateMapOf<String, Boolean>() }
 
@@ -501,7 +518,10 @@ private fun SpeakerPickerList(
                             val speedResolution = remember(option.key, metaVersion) {
                                 SpeechSpeedManager.resolve(option.toRoute(activeStyle))
                             }
-                            TextButton(onClick = { speedTargetOption = option }) {
+                            TextButton(onClick = { onSpeedTarget(VoiceSpeedTarget(
+                                route = option.toRoute(activeStyleFor(option)), engineName = group.title,
+                                speakerName = option.speakerName, isDirectSystemTts = false,
+                                pluginBaseSpeed = option.speed)) }) {
                                 Text(
                                     if (kotlin.math.abs(speedResolution.effectiveMultiplier - 1.0f) >= 0.005f) {
                                         SpeechSpeedManager.formatMultiplier(speedResolution.effectiveMultiplier)
@@ -637,18 +657,6 @@ private fun SpeakerPickerList(
                 selected = emptySet()
                 multi = false
             }
-        }
-        speedTargetOption?.let { opt ->
-            VoiceSpeedCorrectionDialog(
-                target = VoiceSpeedTarget(
-                    route = opt.toRoute(activeStyleFor(opt)),
-                    engineName = group.title,
-                    speakerName = opt.speakerName,
-                    isDirectSystemTts = false,
-                    pluginBaseSpeed = opt.speed
-                ),
-                onDismiss = { speedTargetOption = null }
-            )
         }
         tuningOption?.let { opt ->
             TtsSpeakerTuningDialog(

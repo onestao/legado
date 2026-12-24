@@ -189,8 +189,10 @@ class NativePluginSpeakerManagementTest {
         }
     }
 
+    @Test fun materialActualEngineDetails() = verifyActualEngineDetails(UiDesignEngine.MATERIAL_EXPRESSIVE, false)
+    @Test fun miuixActualEngineDetailsDark() = verifyActualEngineDetails(UiDesignEngine.MIUIX, true)
     @Suppress("UNCHECKED_CAST")
-    @Test fun materialActualEngineDetails() {
+    private fun verifyActualEngineDetails(engine: UiDesignEngine, night: Boolean) {
         val code = "native_management_qa"
         val providerName = "测试服务"
         val provider = object : TtsEngineProvider, TtsCustomConfigActivityProvider, TtsRichConfigProvider, TtsDynamicSpeakerProvider {
@@ -209,7 +211,7 @@ class NativePluginSpeakerManagementTest {
         val oldOwner = owners.put(code, "test.plugin")
         val callbacks = mutableListOf<String>()
         try {
-            withHost(UiDesignEngine.MATERIAL_EXPRESSIVE, false, false, content = {
+            withHost(engine, night, false, content = {
                 VoicePackCard(
                     engine = TtsVoicePackEngine(code, name = "测试引擎"), showDetails = true, onOpenDetails = {},
                     speakerCount = 9, catalogVersion = 0L, metadataVersion = 0L, colors = rememberTtsPluginColors(),
@@ -231,7 +233,7 @@ class NativePluginSpeakerManagementTest {
                 assertTrue(targets[0].boundsInRoot.top < targets[1].boundsInRoot.top)
                 assertTrue(targets[1].boundsInRoot.top < targets[3].boundsInRoot.top)
                 assertTrue(targets[3].boundsInRoot.top < targets.last().boundsInRoot.top)
-                capture("plugin-engine-details-material")
+                capture("plugin-engine-details-${engine.name}-${if (night) "dark" else "light"}")
                 targets.forEach(::click)
                 assertEquals(listOf("speakers","config","advanced","rename","refresh","diagnose","cache","delete-confirm-request"), callbacks)
             }
@@ -262,7 +264,7 @@ class NativePluginSpeakerManagementTest {
             AppConfig.themeMode = mode
             AppConfig.isEInkMode = false
             UiDesignPreferences.write(activity, UiDesignPreferences.read(activity).copy(
-                engine = engine, colorMode = UiDesignColorMode.SEED, glass = false))
+                engine = engine, colorMode = UiDesignColorMode.SEED, glass = false, uiFontScale = if (large) 15 else 10))
             frame.addView(host, FrameLayout.LayoutParams(width, height))
             activity.setContentView(frame)
             host.setContent {

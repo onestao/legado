@@ -8,8 +8,8 @@
     <string name="appearance_layout_motion">Layout and motion</string>
     <string name="appearance_cards_lists">Cards and lists</string>
     <string name="appearance_reader_launch">Reader and launch</string>
-    <string name="appearance_font_settings">Font settings</string>
-    <string name="appearance_font_settings_summary">Edit UI and title fonts, colors, and size · %1$s</string>
+    <string name="appearance_font_settings">Theme fonts</string>
+    <string name="appearance_font_settings_summary">Edit the theme UI and title fonts, colors and default size · %1$s</string>
     <string name="appearance_system_font_scale">System font size</string>
     <string name="appearance_background_settings">Background images</string>
     <string name="appearance_background_settings_summary">Edit main, book detail and panel backgrounds for the current theme</string>
@@ -21,4 +21,10 @@
     <string name="appearance_custom_theme_name">%1$s (custom)</string>
     <string name="appearance_edit_current_theme">Customize current theme</string>
     <string name="appearance_save_apply">Save and apply</string>
+    <string name="appearance_ui_font_size">App font size</string>
+    <string name="appearance_ui_font_size_summary">Changes app controls, not book text. This screen updates immediately; older screens inherit the size when reopened. Choose the theme/system default to reset.</string>
+    <string name="appearance_font_follow_theme">Theme / system default</string>
+    <string name="appearance_font_compact">Compact (%1$s)</string>
+    <string name="appearance_font_normal">Normal (%1$s)</string>
+    <string name="appearance_font_large">Large (%1$s)</string>
 </resources>

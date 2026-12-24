@@ -21,6 +21,7 @@ import io.legado.app.ui.widget.compose.LegadoComposeTheme
 import io.legado.app.lib.theme.rememberUiDesignSettings
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getAllSemanticsNodes
@@ -33,6 +34,7 @@ import io.legado.app.lib.theme.UiDesignEngine
 import io.legado.app.lib.theme.UiDesignPreferences
 import io.legado.app.utils.defaultSharedPreferences
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.Before
@@ -64,6 +66,8 @@ class NativeMainChromeInteractionTest {
     @Test fun miuixStandardNavigationDispatchesRealMenuIds() = verifyNavigation(UiDesignEngine.MIUIX, true, false)
     @Test fun materialStandardNavigationDispatchesRealMenuIds() = verifyNavigation(UiDesignEngine.MATERIAL_EXPRESSIVE, true, false)
     @Test fun materialCompactDarkNavigationDispatchesRealMenuIds() = verifyNavigation(UiDesignEngine.MATERIAL_EXPRESSIVE, false, true)
+    @Test fun materialNarrowLargeFontNavigationDispatchesRealMenuIds() = verifyNavigation(UiDesignEngine.MATERIAL_EXPRESSIVE, false, true, narrowLargeFont = true)
+    @Test fun miuixNarrowLargeFontNavigationDispatchesRealMenuIds() = verifyNavigation(UiDesignEngine.MIUIX, false, false, narrowLargeFont = true)
 
     @Test fun themeRepeatedUpdatesAndEngineSwitchKeepOneLiveSubtree() {
         RuntimeEnvironment.getApplication().injectAsAppCtx()
@@ -150,13 +154,14 @@ class NativeMainChromeInteractionTest {
         assertEquals(mounts,disposals)
     }
 
-    private fun verifyNavigation(engine: UiDesignEngine, standard: Boolean, night: Boolean) {
+    private fun verifyNavigation(engine: UiDesignEngine, standard: Boolean, night: Boolean, narrowLargeFont: Boolean = false) {
         RuntimeEnvironment.getApplication().injectAsAppCtx()
         val owner = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val activity = owner.get()
         val prefs=activity.defaultSharedPreferences
         val keys=UiDesignPreferences.keys+PreferKey.themeMode
         val saved=prefs.all.filterKeys { it in keys }
+        val oldConfig = android.content.res.Configuration(activity.resources.configuration)
         val oldThemeMode=AppConfig.themeMode
         val oldEInk=AppConfig.isEInkMode
         try {
@@ -175,18 +180,22 @@ class NativeMainChromeInteractionTest {
         val icons = listOf(R.drawable.ic_bottom_books, R.drawable.ic_bottom_explore, R.drawable.ic_bottom_rss_feed, R.drawable.ic_bottom_person)
         val selected = mutableStateOf(ids.first())
         val clicked = mutableListOf<Int>()
+        val longPressed = mutableListOf<Int>()
         val tabs = ids.indices.map { i -> MainChromeTab(ids[i], activity.getString(titles[i]),
-            ContextCompat.getDrawable(activity, icons[i]), null, enabled = i != 2) }
+            ContextCompat.getDrawable(activity, icons[i]), if (i == 3) null else 0xff0044ee.toInt(), longPress = i == 1, enabled = i != 2) }
         val root = FrameLayout(activity)
         val bar = ComposeView(activity)
         val dp = activity.resources.displayMetrics.density
-        val width = (360 * dp).toInt().coerceAtLeast(360)
-        val height = ((if (standard && engine == UiDesignEngine.MATERIAL_EXPRESSIVE) 80 else if (standard) 66 else 48) * dp).toInt().coerceAtLeast(48)
+        if (narrowLargeFont) activity.resources.updateConfiguration(
+            android.content.res.Configuration(oldConfig).apply { fontScale = 1.35f }, activity.resources.displayMetrics)
+        val widthDp = if (narrowLargeFont) 320 else 360
+        val width = (widthDp * dp).toInt().coerceAtLeast(widthDp)
+        val height = ((if (standard && engine == UiDesignEngine.MATERIAL_EXPRESSIVE) 80 else if (standard) 66 else 63) * dp).toInt().coerceAtLeast(48)
         root.addView(bar, FrameLayout.LayoutParams(width, height))
         activity.setContentView(root)
         bar.setContent {
             MainNativeChrome(MainChromeSnapshot(tabs, selected.value, standard, animate = false),
-                onClick = { clicked += it; selected.value = it }, onLongClick = {})
+                onClick = { clicked += it; selected.value = it }, onLongClick = { longPressed += it })
         }
         try {
             fun settle() {
@@ -199,7 +208,7 @@ class NativeMainChromeInteractionTest {
             }
             settle()
             val composeRoot = checkNotNull(findComposeRoot(bar)) { "Compose owner not attached" }
-            val frameName = "chrome-${engine.name}-${if (standard) "standard" else "compact"}-${if (night) "dark" else "light"}"
+            val frameName = "chrome-${engine.name}-${if (standard) "standard" else "compact"}-${if (night) "dark" else "light"}-${widthDp}dp"
             fun assertSelected(index: Int) {
                 tabs.forEachIndexed { i, tab ->
                     val node = findTabNode(composeRoot, tab.title)
@@ -228,6 +237,19 @@ class NativeMainChromeInteractionTest {
             val before = render(root, width, height, night)
             try {
                 saveFrame(before, "$frameName-before")
+                assertSelected(0)
+                // Native semantics exposes the exact merged Discovery long-click action
+                // without route selection. Real taps below exercise actual touch dispatch.
+                // Headless Robolectric doesn't advance the Compose pointer timeout with
+                // synthesized DOWN/UP + ShadowLooper delay, so physical hold remains a
+                // separate real-device gate rather than a claimed passing synthetic test.
+                val longAction = findTabNode(composeRoot, tabs[1].title).config
+                    .getOrNull(SemanticsActions.OnLongClick)?.action
+                assertNotNull("Discovery must have the native long-click action", longAction)
+                assertTrue(longAction!!.invoke())
+                settle()
+                assertEquals(listOf(ids[1]), longPressed)
+                assertTrue(clicked.isEmpty())
                 assertSelected(0)
                 tapTab(1)
                 settle()
@@ -269,6 +291,7 @@ class NativeMainChromeInteractionTest {
                     else -> Unit
                 } }
             }.commit()
+            activity.resources.updateConfiguration(oldConfig,activity.resources.displayMetrics)
             AppConfig.themeMode=oldThemeMode
             AppConfig.isEInkMode=oldEInk
             owner.pause().stop().destroy()

@@ -34,8 +34,8 @@ class ReadAloudPanelLayoutTest {
 
     @Test
     fun featureWidthsGrowWithFontScaleInsteadOfTruncatingTimerText() {
-        assertEquals(76f, ReadAloudPanelLayout.featureMinWidth(1f))
-        assertEquals(114f, ReadAloudPanelLayout.featureMinWidth(1.5f))
+        assertEquals(64f, ReadAloudPanelLayout.featureMinWidth(1f))
+        assertEquals(96f, ReadAloudPanelLayout.featureMinWidth(1.5f))
     }
 
     @Test

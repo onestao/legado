@@ -154,20 +154,19 @@ fun BookshelfGridItem(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .clip(RoundedCornerShape(8.dp))
             .combinedClickable(
                 role = Role.Button,
                 onClick = { onClick(item) },
                 onLongClick = { onLongClick(item) }
             )
-            .padding(8.dp),
+            .padding(vertical = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp)),
+                .clip(RoundedCornerShape(7.dp)),
             contentAlignment = Alignment.TopEnd
         ) {
             BookshelfCover(
@@ -201,22 +200,17 @@ fun BookshelfGridItem(
                 text = item.displayName,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 6.dp),
+                    .padding(top = 4.dp),
                 color = titleColor,
                 fontSize = 13.sp,
                 fontFamily = titleFontFamily,
                 fontWeight = FontWeight.Medium,
-                textAlign = TextAlign.Start,
+                textAlign = TextAlign.Center,
                 maxLines = 2,
                 minLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
-            if (item is BookshelfBookItemUi && item.display.author.isNotBlank()) {
-                Text(item.display.author, modifier = Modifier.fillMaxWidth().padding(top = 3.dp),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.labelSmall, maxLines = 1,
-                    overflow = TextOverflow.Ellipsis)
-            }
+
         }
     }
 }

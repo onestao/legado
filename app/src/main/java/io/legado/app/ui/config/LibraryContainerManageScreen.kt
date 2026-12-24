@@ -2,6 +2,7 @@ package io.legado.app.ui.config
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -19,6 +20,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -27,6 +29,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -34,6 +39,8 @@ import androidx.compose.ui.unit.sp
 import io.legado.app.R
 import io.legado.app.help.book.library.LibraryContainerConfig
 import io.legado.app.help.book.library.LibraryContainerManager
+import io.legado.app.ui.widget.compose.AppChromeTopBar
+import io.legado.app.ui.widget.compose.AppChromeIconAction
 import io.legado.app.ui.widget.compose.AppManagementCard
 import io.legado.app.ui.widget.compose.AppListSpacing
 import io.legado.app.ui.widget.compose.AppManagementMenuAction
@@ -66,19 +73,22 @@ internal fun LibraryContainerManageScreen(
                     .navigationBarsPadding()
             ) {
                 LibraryContainerTopBar(
-                    onBack = onBack,
+                    onBack = onBack, onAdd = onAdd,
                     pageMenuActions = pageMenuActions
                 )
                 Text(
-                    text = "书库容器只用于同步阅读章节缓存，不参与备份、主题、气泡或缓存包同步。阅读时会先读取目录索引，只有命中缓存章节才请求正文。",
+                    text = "仅同步阅读章节缓存，不参与备份、主题、气泡或缓存包。目录索引命中后才请求章节正文。",
                     color = palette.settings.secondaryText,
-                    fontSize = 13.sp,
-                    lineHeight = 18.sp,
+                    style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(start = 16.dp, top = 6.dp, end = 16.dp)
                 )
-                LazyColumn(
+                if(containers.isEmpty()) {
+                    Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center) {
+                        Text("暂无书库容器",style=MaterialTheme.typography.bodyMedium,color=palette.settings.secondaryText)
+                    }
+                } else LazyColumn(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth(),
@@ -94,17 +104,7 @@ internal fun LibraryContainerManageScreen(
                         )
                     }
                 }
-                LegadoMiuixActionButton(
-                    text = "添加书库容器",
-                    palette = palette.miuix,
-                    onClick = onAdd,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    primary = true,
-                    cornerRadius = palette.miuix.actionRadius,
-                    minHeight = 46.dp
-                )
+
             }
         }
     }
@@ -112,54 +112,13 @@ internal fun LibraryContainerManageScreen(
 
 @Composable
 private fun LibraryContainerTopBar(
-    onBack: () -> Unit,
+    onBack: () -> Unit, onAdd: () -> Unit,
     pageMenuActions: () -> List<AppManagementMenuAction>
 ) {
     val palette = rememberAppManagementPalette()
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(54.dp)
-            .padding(horizontal = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Surface(
-            modifier = Modifier
-                .size(42.dp)
-                .clickable(onClick = onBack),
-            shape = RoundedCornerShape(palette.miuix.actionRadius ?: 12.dp),
-            color = Color.Transparent,
-            contentColor = palette.settings.primaryText,
-            tonalElevation = 0.dp,
-            shadowElevation = 0.dp
-        ) {
-            Row(
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_arrow_back),
-                    contentDescription = null,
-                    tint = palette.settings.primaryText,
-                    modifier = Modifier.size(22.dp)
-                )
-            }
-        }
-        Text(
-            text = "书库容器",
-            color = palette.settings.primaryText,
-            fontSize = 20.sp,
-            fontWeight = FontWeight.SemiBold,
-            fontFamily = palette.settings.titleFontFamily,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
-        )
-        AppManagementMoreActionButton(
-            actionsProvider = pageMenuActions,
-            palette = palette,
-            contentDescription = "更多"
-        )
+    AppChromeTopBar("书库容器", palette.settings.page, palette.settings.primaryText, palette, onBack) {
+        AppChromeIconAction(R.drawable.ic_add,"添加书库容器",palette.settings.primaryText,onAdd)
+        AppManagementMoreActionButton(actionsProvider=pageMenuActions,palette=palette,contentDescription="更多")
     }
 }
 
@@ -184,48 +143,54 @@ private fun LibraryContainerCard(
     val minUpload = if (item.minUploadChars > 0) "最少${item.minUploadChars}字" else "不过滤短章"
     val dailyLimit = if (item.dailyUploadLimit > 0) "每日${item.dailyUploadLimit}章" else "每日不限"
     val lockState = if (item.lockedImported) " · 加密导入" else ""
-    val stateText = "状态：${if (container.enabled) "启用" else "禁用"}$lockState · 书源优先 · ${item.sourceUrls.size} 个书源 · $minUpload · $dailyLimit"
+    val stateText = buildAnnotatedString {
+        append("状态：")
+        withStyle(SpanStyle(color = if(container.enabled) palette.settings.accent else palette.settings.secondaryText,
+            fontWeight = if(container.enabled) FontWeight.Medium else FontWeight.Normal)) {
+            append(if(container.enabled) "启用" else "禁用")
+        }
+        append("$lockState · 书源优先 · ${item.sourceUrls.size} 个书源 · $minUpload · $dailyLimit")
+    }
 
     AppManagementCard(
         palette = palette,
         modifier = Modifier
             .fillMaxWidth(),
         onClick = onClick,
-        insidePadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
+        insidePadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = displayName,
                     color = palette.settings.primaryText,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Spacer(modifier = Modifier.height(5.dp))
+                Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = "${container.bucket}/${container.prefix.trim('/')}",
                     color = palette.settings.secondaryText,
-                    fontSize = 13.sp,
-                    maxLines = 1,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
-                Spacer(modifier = Modifier.height(4.dp))
+                Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = capacityText,
                     color = palette.settings.secondaryText,
-                    fontSize = 13.sp,
-                    maxLines = 1,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
-                Spacer(modifier = Modifier.height(4.dp))
+                Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = stateText,
-                    color = if (container.enabled) palette.settings.accent else palette.settings.secondaryText,
-                    fontSize = 12.sp,
-                    fontWeight = if (container.enabled) FontWeight.Medium else FontWeight.Normal,
-                    maxLines = 1,
+                    color = palette.settings.secondaryText,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }

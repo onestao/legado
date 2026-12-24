@@ -6,6 +6,7 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import androidx.annotation.StringRes
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.ComposeView
@@ -74,6 +75,11 @@ abstract class ComposeSettingFragment : Fragment(),
     /** Separate persisted scroll positions for dialog tabs. */
     protected open val compactDialogKey: String = "default"
 
+    /** Optional specialist controls: the page spec still owns storage, search and callbacks. */
+    protected open fun pageHeaderKeys(page: SettingPageSpec): Set<String> = emptySet()
+
+    @Composable protected open fun PageHeader(page: SettingPageSpec, onItemClick: (SettingItemSpec) -> Unit) = Unit
+
     private val refreshTick = mutableIntStateOf(0)
     private val scrollTargetKey = mutableStateOf<String?>(null)
     private var targetKeyHandled = false
@@ -96,8 +102,14 @@ abstract class ComposeSettingFragment : Fragment(),
             setContent {
                 refreshTick.intValue
                 LegadoComposeTheme {
+                    val page = buildPageSpec()
+                    val headerKeys = pageHeaderKeys(page)
                     SettingSpecScreen(
-                        page = buildPageSpec(),
+                        page = page,
+                        pageHeaderKeys = headerKeys,
+                        pageHeader = if (headerKeys.isEmpty()) null else {
+                            { PageHeader(page, ::handleItemClick) }
+                        },
                         scrollTargetKey = scrollTargetKey.value,
                         drawPanelImage = drawPanelImage,
                         compactDialog = compactDialog,

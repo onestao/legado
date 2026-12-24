@@ -32,6 +32,10 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
 import io.legado.app.constant.PreferKey
+import io.legado.app.constant.EventBus
+import io.legado.app.utils.eventObservable
+import androidx.lifecycle.Observer
+import io.legado.app.service.BaseReadAloudService
 import io.legado.app.databinding.ItemFindBookBinding
 import io.legado.app.help.config.AppConfig
 import io.legado.app.lib.theme.UiDesignColorMode
@@ -68,7 +72,12 @@ class NativeMyExploreInteractionTest {
     }
     @Test fun materialRealGroupedRows() = verifyMy(UiDesignEngine.MATERIAL_EXPRESSIVE,false)
     @Test fun miuixRealGroupedRowsDark() = verifyMy(UiDesignEngine.MIUIX,true)
-    private fun verifyMy(engine:UiDesignEngine, night:Boolean) {
+    @Test fun materialCompact360() = verifyMy(UiDesignEngine.MATERIAL_EXPRESSIVE,false,360)
+    @Test fun miuixCompact360() = verifyMy(UiDesignEngine.MIUIX,true,360)
+    @Test fun materialCompactNarrowLargeText() = verifyMy(UiDesignEngine.MATERIAL_EXPRESSIVE,false,280,1.4f)
+    @Test fun miuixCompactNarrowLargeText() = verifyMy(UiDesignEngine.MIUIX,true,280,1.4f)
+
+    private fun verifyMy(engine:UiDesignEngine, night:Boolean, width:Int=420, fontScale:Float=1f) {
         val owner=Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val activity=owner.get()
         val oldMode=AppConfig.themeMode; val oldInk=AppConfig.isEInkMode
@@ -76,12 +85,12 @@ class NativeMyExploreInteractionTest {
         val keys=UiDesignPreferences.keys+PreferKey.themeMode
         val saved=prefs.all.filterKeys {it in keys}
         val host=ComposeView(activity); val root=FrameLayout(activity)
-        root.addView(host,FrameLayout.LayoutParams(420,720)); activity.setContentView(root)
+        root.addView(host,FrameLayout.LayoutParams(width,720)); activity.setContentView(root)
         val calls=mutableListOf<String>()
         val query=mutableStateOf("")
         val web=mutableStateOf(MyWebServiceUiState(false,"Off"))
         val sections=listOf(
-            MySettingsSectionModel("Rules", listOf(MySettingsRowModel("bookSourceManage","Sources"),MySettingsRowModel("dictRuleManage","Dictionary"))),
+            MySettingsSectionModel("Rules", listOf(MySettingsRowModel("bookSourceManage","Sources"),MySettingsRowModel("dictRuleManage","Dictionary","Configure dictionary rules"))),
             MySettingsSectionModel("Services",listOf(MySettingsRowModel("webService","Web","",MySettingsRowKind.WebService))),
             MySettingsSectionModel("Additional", listOf(MySettingsRowModel("rssSourceManage","RSS source"), MySettingsRowModel("ai_setting","AI options"))),
         )
@@ -91,7 +100,7 @@ class NativeMyExploreInteractionTest {
             prefs.edit().putString(PreferKey.themeMode,mode).commit()
             AppConfig.themeMode=mode; AppConfig.isEInkMode=false
             UiDesignPreferences.write(activity,UiDesignPreferences.read(activity).copy(engine=engine,
-                colorMode=UiDesignColorMode.SEED,seedArgb=0xff6750a4.toInt(),glass=false))
+                colorMode=UiDesignColorMode.SEED,seedArgb=0xff6750a4.toInt(),glass=false,uiFontScale=if(fontScale==1f) 0 else (fontScale*10).toInt()))
             host.setContent { LegadoComposeTheme {
                 MySettingsScreen(sections,search,query.value,"Light",web.value,MyWebServiceUiState(false,"Off"),
                     {},{calls+="switch";web.value=web.value.copy(checked=it)},{calls+="details"},
@@ -99,7 +108,7 @@ class NativeMyExploreInteractionTest {
             }}
             fun settle() {repeat(12){
                 Snapshot.sendApplyNotifications();shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
-                root.measure(View.MeasureSpec.makeMeasureSpec(420,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(720,View.MeasureSpec.EXACTLY));root.layout(0,0,420,720)
+                root.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(720,View.MeasureSpec.EXACTLY));root.layout(0,0,width,720)
             }}
             fun nodeTag(tag:String)=checkNotNull(findRoot(host)).semanticsOwner.getAllSemanticsNodes(true)
                 .firstOrNull{it.config.getOrNull(SemanticsProperties.TestTag)==tag}
@@ -112,7 +121,25 @@ class NativeMyExploreInteractionTest {
             }
             settle()
             assertNotNull(nodeTag("my-section:0")); assertNotNull(nodeTag("my-section:1"))
-            frame(root,"my-${engine.name}-${if(night) "dark" else "light"}")
+            val density=activity.resources.displayMetrics.density
+            val source=checkNotNull(nodeTag("my-row:bookSourceManage")).boundsInRoot
+            val dict=checkNotNull(nodeTag("my-row:dictRuleManage")).boundsInRoot
+            val webBounds=checkNotNull(nodeTag("my-row:webService")).boundsInRoot
+            val section0=checkNotNull(nodeTag("my-section:0")).boundsInRoot
+            val section1=checkNotNull(nodeTag("my-section:1")).boundsInRoot
+            println("actual My bounds engine=$engine width=$width scale=$fontScale source=${source.height/density}dp dict=${dict.height/density}dp web=${webBounds.height/density}dp gap=${(section1.top-section0.bottom)/density}dp")
+            assertTrue(source.height/density >= 47f)
+            assertTrue(dict.height/density >= 47f)
+            if (fontScale==1f) {
+                assertTrue("ordinary single-line row should not be an oversized 72dp two-line tile",dict.height/density <= 64f)
+                assertTrue("full size web control",webBounds.height/density >= 47f)
+            }
+            assertTrue("rows must not overlap",source.bottom <= dict.top + 1)
+            val original=buildVisibleSections(sections,search,"",web.value,MyWebServiceUiState(false,"Off"),"Light")
+            assertEquals("",original.first().rows[1].displaySummary(""))
+            val indexed=buildVisibleSections(sections,search,"Configure dictionary",web.value,MyWebServiceUiState(false,"Off"),"Light")
+            assertEquals("Configure dictionary rules",indexed.single().rows.single().displaySummary("Configure dictionary"))
+            frame(root,"my-${engine.name}-${if(night) "dark" else "light"}-${width}-${fontScale}")
             click("my-row:bookSourceManage"); click("my-row:webService"); click("my-switch:webService")
             assertEquals(listOf("bookSourceManage:","details","switch"),calls)
             assertTrue(web.value.checked)
@@ -207,6 +234,30 @@ class NativeMyExploreInteractionTest {
             val searchResults = buildVisibleSections(listOf(section), search, "themeMode",
                 MyWebServiceUiState(false, ""), MyWebServiceUiState(false, ""), "")
             assertEquals(PreferKey.themeMode, searchResults.single().rows.single().searchTarget?.key)
+            val size = items.single { it.key == UiDesignPreferences.FONT_SCALE } as SettingChoiceSpec
+            assertEquals(listOf("0","-1")+(8..16).map { it.toString() },size.options.map { it.value })
+            val runningField = BaseReadAloudService::class.java.getDeclaredField("isRun").apply { isAccessible = true }
+            val oldRunning = runningField.getBoolean(null)
+            var fontRecreateEvents = 0
+            val recreateObservable = eventObservable<String>(EventBus.RECREATE)
+            val recreateObserver = Observer<String> { fontRecreateEvents++ }
+            recreateObservable.observeForever(recreateObserver)
+            try {
+                runningField.setBoolean(null, true)
+                size.onSelected("9")
+                assertEquals(9,UiDesignPreferences.read(activity).uiFontScale)
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(300))
+                assertEquals("Font selection must not recreate hosts during playback",0,fontRecreateEvents)
+                runningField.setBoolean(null, false)
+                size.onSelected("12")
+                size.onSelected("0")
+                assertEquals(0,UiDesignPreferences.read(activity).uiFontScale)
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(300))
+                assertEquals("Font preview/reset do not dispatch a global recreate",0,fontRecreateEvents)
+            } finally {
+                runningField.setBoolean(null, oldRunning)
+                recreateObservable.removeObserver(recreateObserver)
+            }
             val mode = items.single { it.key == PreferKey.themeMode } as SettingChoiceSpec
             assertEquals(listOf("0", "1", "2", "3"), mode.options.map { it.value })
             val home = items.single { it.key == PreferKey.defaultHomePage } as SettingChoiceSpec
@@ -247,7 +298,20 @@ class NativeMyExploreInteractionTest {
                 .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty() }
                 .map { it.text }
             assertTrue("theme style control must be rendered", texts.contains(activity.getString(R.string.ui_design_engine)))
-            assertTrue("theme mode control must be rendered", texts.contains(activity.getString(R.string.theme_mode)))
+            val headerNodes = checkNotNull(findRoot(fragment.requireView())).semanticsOwner.getAllSemanticsNodes(true)
+            if (engine == UiDesignEngine.MATERIAL_EXPRESSIVE) {
+                assertTrue("real M3 mode selector and palette preview must render",
+                    headerNodes.any { it.config.getOrNull(SemanticsProperties.TestTag) == "appearance-mode-segments" } &&
+                    headerNodes.any { it.config.getOrNull(SemanticsProperties.TestTag) == "appearance-palette-preview" })
+                val seed = headerNodes.single { it.config.getOrNull(SemanticsProperties.TestTag) == "appearance-color:SEED" }
+                assertTrue("palette control maintains 48dp target", seed.boundsInRoot.height >= 48f)
+                val existing = headerNodes.single { it.config.getOrNull(SemanticsProperties.TestTag) == "appearance-color:EXISTING" }
+                assertTrue(checkNotNull(existing.config.getOrNull(SemanticsActions.OnClick)?.action)())
+                assertEquals(UiDesignColorMode.EXISTING, UiDesignPreferences.read(activity).colorMode)
+            } else {
+                assertTrue("native Miuix mode row has its true choice value", texts.contains(activity.getString(R.string.theme_mode)))
+                assertTrue(headerNodes.any { it.config.getOrNull(SemanticsProperties.TestTag) == "appearance-head:" + UiDesignPreferences.COLOR_MODE })
+            }
             frame(root, "appearance-${engine.name}-top")
         } finally {
             (fragment.view as? ComposeView)?.disposeComposition()

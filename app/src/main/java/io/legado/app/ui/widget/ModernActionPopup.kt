@@ -1,5 +1,7 @@
 package io.legado.app.ui.widget
 
+import io.legado.app.ui.widget.compose.AppDialogSurfaceRole
+import io.legado.app.ui.widget.compose.setLegadoContent
 import android.content.Context
 import android.view.KeyEvent
 import android.view.Menu
@@ -178,7 +180,7 @@ object ModernActionPopup {
             anchorDetachListener = anchorDetachListener,
             hostDetachListener = hostDetachListener
         )
-        overlay.setContent {
+        overlay.setLegadoContent {
             ModernActionPopupOverlay(
                 snapshot = snapshot,
                 actions = actions,
@@ -303,7 +305,7 @@ object ModernActionPopup {
             },
             hostDetachListener = hostDetachListener
         )
-        overlay.setContent {
+        overlay.setLegadoContent {
             ModernActionPopupOverlay(
                 snapshot = snapshot,
                 actions = actions,
@@ -418,7 +420,7 @@ object ModernActionPopup {
         visible: Boolean,
         onDismiss: () -> Unit
     ) {
-        val style = rememberAppDialogStyle()
+        val style = rememberAppDialogStyle(AppDialogSurfaceRole.Menu)
         val palette = style.toMiuixPalette()
         val panelShape = RoundedCornerShape(style.panelRadius)
         val context = LocalContext.current

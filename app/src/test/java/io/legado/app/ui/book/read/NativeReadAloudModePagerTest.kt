@@ -80,6 +80,8 @@ class NativeReadAloudModePagerTest {
         val host=ComposeView(activity);val root=FrameLayout(activity)
         val selected=mutableStateOf(ReadAloudPlayerPanel.DisplayMode.Scene)
         var sceneClicks=0;var globalClicks=0;var correctionClicks=0
+        val seekCalls = mutableListOf<Float>()
+        val progress = mutableStateOf(0f)
         try {
             @Suppress("DEPRECATION")
             activity.resources.updateConfiguration(android.content.res.Configuration(oldConfig).apply { this.fontScale=fontScale },activity.resources.displayMetrics)
@@ -98,13 +100,20 @@ class NativeReadAloudModePagerTest {
                     QuickSpeedStrip(ReadAloudPlayerPanel.PlayerUiState(speechRate=160,followSystemSpeechRate=false,
                         voiceSpeedCorrection=1.05f),colors,
                         onOpenGlobalSpeed={globalClicks++},onOpenVoiceSpeed={correctionClicks++})
+                    MinimalProgress(ReadAloudPlayerPanel.PlayerUiState(
+                        progress=progress.value, paragraphCount=5, chapterKey="native-compact"),
+                        colors) { seekCalls.add(it); progress.value = it }
                 }
             } }
             fun settle(){repeat(20) {
                 Snapshot.sendApplyNotifications();shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
                 root.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(height,View.MeasureSpec.EXACTLY));root.layout(0,0,width,height)
             }}
-            fun tag(name:String)=checkNotNull(checkNotNull(findRoot(host)).semanticsOwner.getAllSemanticsNodes(true)
+            fun tag(name:String)=checkNotNull(checkNotNull(findRoot(host)).semanticsOwner
+                // Native Button/Tab merge visual-only descendants for TalkBack.
+                // Keep actual action/selected checks on merged nodes; inspect the
+                // real unmerged visual descendant for the exact same layout bounds.
+                .getAllSemanticsNodes(!name.endsWith(":visual"))
                 .firstOrNull { it.config.getOrNull(SemanticsProperties.TestTag)==name }) { "Missing real node $name" }
             settle()
             val density=activity.resources.displayMetrics.density
@@ -125,6 +134,34 @@ class NativeReadAloudModePagerTest {
             assertTrue(checkNotNull(tag("player-speed-global").config.getOrNull(SemanticsActions.OnClick)?.action)())
             assertTrue(checkNotNull(tag("player-speed-correction").config.getOrNull(SemanticsActions.OnClick)?.action)())
             assertEquals(1,globalClicks);assertEquals(1,correctionClicks)
+            // Accessibility seek must complete one snapped cue, in either native
+            // engine (Miuix 0.8.8's stock SetProgress does not call finish).
+            val setProgress = checkNotNull(tag("player-progress").config.getOrNull(SemanticsActions.SetProgress)?.action)
+            assertTrue(setProgress(0.68f))
+            assertEquals(listOf(0.75f),seekCalls)
+            settle()
+            assertFalse(checkNotNull(tag("player-progress").config.getOrNull(SemanticsActions.SetProgress)?.action)(0.75f))
+            assertEquals(1,seekCalls.size)
+            // Real pointer input remains preview-only until finger release.
+            val seekBounds = tag("player-progress").boundsInRoot
+            val down = SystemClock.uptimeMillis()
+            val dispatchView = checkNotNull(findRoot(host)).view
+            fun touch(action: Int, fraction: Float, step: Long): Boolean {
+                val event = MotionEvent.obtain(down, down + step, action,
+                    seekBounds.left + seekBounds.width * fraction, seekBounds.center.y, 0)
+                val handled = try { dispatchView.dispatchTouchEvent(event) } finally { event.recycle() }
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
+                return handled
+            }
+            assertTrue("Seek slider accepts actual touch",touch(MotionEvent.ACTION_DOWN,0.75f,0L))
+            val moved1 = touch(MotionEvent.ACTION_MOVE,0.43f,16L)
+            val moved2 = touch(MotionEvent.ACTION_MOVE,0.26f,32L)
+            assertTrue("Seek slider accepts actual drag",moved1 || moved2)
+            assertEquals("Never seek while dragging",1,seekCalls.size)
+            assertTrue(touch(MotionEvent.ACTION_UP,0.26f,48L))
+            settle()
+            assertEquals("Exactly one committed seek on release",2,seekCalls.size)
+            assertEquals(0.25f,seekCalls.last(),0.001f)
             System.getProperty("native.qa.preview.dir")?.let { dir ->
                 val out=File(dir);out.mkdirs();val bmp=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888)
                 try { root.draw(Canvas(bmp));File(out,"compact-chrome-${engine.name}-${width}x${height}.png").outputStream().use { assertTrue(bmp.compress(Bitmap.CompressFormat.PNG,100,it)) } }

@@ -32,7 +32,10 @@ object ReadAloudPanelLayout {
         )
     }
 
-    fun featureMinWidth(fontScale: Float): Float = 76f * fontScale.coerceIn(1f, 2.5f)
+    // Four compact native actions must fit a 360dp reader dock (including
+    // its insets and padding). Larger text still scales the minimum and uses
+    // the existing scroll fallback rather than clipping labels.
+    fun featureMinWidth(fontScale: Float): Float = 64f * fontScale.coerceIn(1f, 2.5f)
 
     /**
      * Prefer a measured dock anchor. If the available height is insufficient, let the sheet overlap

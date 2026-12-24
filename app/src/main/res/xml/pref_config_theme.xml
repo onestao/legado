@@ -18,6 +18,11 @@
         android:title="@string/appearance_kit_manage" />
 
     <io.legado.app.lib.prefs.Preference
+        android:key="uiDesignFontScale"
+        android:summary="@string/appearance_ui_font_size_summary"
+        android:title="@string/appearance_ui_font_size" />
+
+    <io.legado.app.lib.prefs.Preference
         android:key="appearance_font_editor"
         android:summary="@string/appearance_font_settings_summary"
         android:title="@string/appearance_font_settings" />

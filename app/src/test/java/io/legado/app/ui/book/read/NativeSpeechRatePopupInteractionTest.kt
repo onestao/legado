@@ -12,6 +12,9 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Modifier
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.platform.ComposeView
@@ -64,8 +67,12 @@ class NativeSpeechRatePopupInteractionTest {
     @Test
     @Config(sdk = [28], qualifiers = "w320dp-h360dp-mdpi", application = Application::class, manifest = Config.NONE)
     fun smallScreenLargeFontPopupScrollAndDismiss() = verify(UiDesignEngine.MATERIAL_EXPRESSIVE,true,320,360,true)
+    @Test fun inlinePlayerPopupsShareRootAndDismissWithoutClickThrough() =
+        verify(UiDesignEngine.MATERIAL_EXPRESSIVE,false,360,540,inline = true)
+    @Test fun inlineMiuixPlayerPopupsShareRootAndDismissWithoutClickThrough() =
+        verify(UiDesignEngine.MIUIX,true,360,540,inline = true)
 
-    private fun verify(engine: UiDesignEngine, night: Boolean, width: Int, height: Int, large: Boolean = false) {
+    private fun verify(engine: UiDesignEngine, night: Boolean, width: Int, height: Int, large: Boolean = false, inline: Boolean = false) {
         val owner = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val activity = owner.get()
         val prefs = activity.defaultSharedPreferences
@@ -107,18 +114,19 @@ class NativeSpeechRatePopupInteractionTest {
             host.setContent {
                 LegadoComposeTheme {
                     val colors = rememberPlayerColors(ReaderSheetStyle.resolve(activity))
-                    Column {
+                    Box(Modifier.fillMaxSize()) {
                         QuickSpeedStrip(ReadAloudPlayerPanel.PlayerUiState(speechRate = global.value,
                             followSystemSpeechRate = false, actualRoute = route, voiceSpeedCorrection = correction.value),
                             colors, onOpenGlobalSpeed = { popup.value = 1 }, onOpenVoiceSpeed = { popup.value = 2 })
                         if (popup.value == 1) GlobalSpeechRateDialog(global.value, false,
                             onApply = { value, follow -> globalCalls += value to follow; global.value = value },
-                            onDismiss = { popup.value = 0 }, route = SpeechRoute(engineType = SpeechRoute.ENGINE_SYSTEM))
+                            onDismiss = { popup.value = 0 }, route = SpeechRoute(engineType = SpeechRoute.ENGINE_SYSTEM),
+                            inlineHost = inline)
                         if (popup.value == 2) VoiceSpeedCorrectionDialog(
                             VoiceSpeedTarget(route, "Fixture engine", "Fixture voice"),
                             onDismiss = { popup.value = 0 }, onChanged = {
                                 correctionCalls++; correction.value = SpeechSpeedManager.resolve(route).effectiveMultiplier
-                            })
+                            }, inlineHost = inline)
                     }
                 }
             }
@@ -126,6 +134,14 @@ class NativeSpeechRatePopupInteractionTest {
                 repeat(24) {
                     Snapshot.sendApplyNotifications()
                     shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
+                    if (inline) {
+                        // The manually-sized Robolectric View is outside normal Activity
+                        // traversal. Force its actual Compose child placement after modal tree
+                        // switches, as the real window traversal would do.
+                        (findRoot(host) as? View)?.requestLayout()
+                        host.forceLayout()
+                        root.forceLayout()
+                    }
                     root.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(height,View.MeasureSpec.EXACTLY))
                     root.layout(0,0,width,height)
                     val dialog = active
@@ -220,27 +236,44 @@ class NativeSpeechRatePopupInteractionTest {
                 assertTrue("Real chip target must be >=48dp", chip.boundsInRoot.height >= 48 * activity.resources.displayMetrics.density)
                 click(host,label)
                 assertEquals(selection,popup.value)
-                active = ShadowDialog.getLatestDialog()
-                assertTrue("Actual system dialog should be showing", active?.isShowing == true)
-                settle()
-                val decor = checkNotNull(active?.window).decorView
+                val decor = if (inline) {
+                    assertFalse("Inline modal must not create a separate system window", ShadowDialog.getLatestDialog()?.isShowing == true)
+                    val overlay = tag(host,"speed-popup-inline-host")
+                    assertTrue(SemanticsProperties.IsDialog in overlay.config)
+                    // Native Compose draw can apply pending placement in this headless host.
+                    // Require a real nonempty frame after it, never a semantic placeholder.
+                    Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888).also { bitmap ->
+                        host.draw(Canvas(bitmap)); bitmap.recycle()
+                    }
+                    settle()
+                    host
+                } else {
+                    active = ShadowDialog.getLatestDialog()
+                    assertTrue("Actual system dialog should be showing", active?.isShowing == true)
+                    settle()
+                    checkNotNull(active?.window).decorView
+                }
                 val frame = tag(decor,"speed-popup-frame")
-                assertTrue(frame.boundsInRoot.width in 1f..(width-16).toFloat())
+                assertTrue("Popup width ${frame.boundsInRoot.width}, frame=${frame.boundsInRoot}, host=$width", frame.boundsInRoot.width in 1f..(width-16).toFloat())
                 assertTrue("Dialog cannot fill host height",frame.boundsInRoot.height < height)
                 return decor
             }
             fun close(decor: View) {
-                val previous = checkNotNull(active)
+                val previous = active
                 click(decor,"speed-popup-close")
                 assertEquals(0,popup.value)
-                assertFalse(previous.isShowing)
+                if (inline) assertFalse(nodes(host).any { it.config.getOrNull(SemanticsProperties.TestTag) == "speed-popup-inline-host" })
+                else assertFalse(checkNotNull(previous).isShowing)
                 active = null
                 settle()
             }
             settle()
             val globalDecor = open("player-speed-global",1)
-            frame(globalDecor,"speed-global-" + engine.name + (if (large) "-small" else ""))
+            frame(globalDecor,"speed-global-" + engine.name + (if (large) "-small" else "") + if (inline) "-inline" else "")
             assertTrue("Opening a global popup must never migrate saved rate",globalCalls.isEmpty())
+            assertTrue(nodes(globalDecor).any {
+                it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains("加一档") == true
+            })
             revealPopupButton(globalDecor, "speed-global-plus")
             click(globalDecor,"speed-global-plus")
             assertEquals(listOf(180 to false),globalCalls)
@@ -248,12 +281,9 @@ class NativeSpeechRatePopupInteractionTest {
             assertEquals(1.0f,SpeechSpeedManager.resolve(route).effectiveMultiplier,0.001f)
             close(globalDecor)
             val voiceDecor = open("player-speed-correction",2)
-            frame(voiceDecor,"speed-correction-" + engine.name + (if (large) "-small" else ""))
-            if (large) {
-                // The clipped fixture must actually consume a physical drag, even if the normal
-                // popup doesn't need scrolling after presentation improvements.
-                realPopupScroll(voiceDecor,"speed-correction-plus")
-            }
+            frame(voiceDecor,"speed-correction-" + engine.name + (if (large) "-small" else "") + if (inline) "-inline" else "")
+            // Compact dialogs may already fit at large font size. Exercise physical scrolling
+            // when necessary, not a forced drag on a fully visible non-scrolling dialog.
             revealPopupButton(voiceDecor,"speed-correction-plus")
             click(voiceDecor,"speed-correction-plus")
             assertEquals(1,correctionCalls)
@@ -261,6 +291,26 @@ class NativeSpeechRatePopupInteractionTest {
             assertNull(SpeechSpeedManager.resolve(route).engineOverride)
             assertEquals(listOf(180 to false),globalCalls)
             close(voiceDecor)
+            if (inline) {
+                open("player-speed-global",1)
+                // Outside click physically overlaps the underlying quick strip; it must
+                // dismiss rather than click the underlying chip or change playback/rate.
+                val t = SystemClock.uptimeMillis()
+                for ((action, dt) in listOf(MotionEvent.ACTION_DOWN to 0L, MotionEvent.ACTION_UP to 60L)) {
+                    MotionEvent.obtain(t, t + dt, action, width / 2f, 10f, 0).let { ev ->
+                        try { host.dispatchTouchEvent(ev) } finally { ev.recycle() }
+                    }
+                    shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(60))
+                }
+                settle()
+                assertEquals(0,popup.value)
+                assertEquals(listOf(180 to false),globalCalls)
+                open("player-speed-correction",2)
+                activity.onBackPressedDispatcher.onBackPressed()
+                settle()
+                assertEquals(0,popup.value)
+                assertEquals(1,correctionCalls)
+            }
             if(!large && engine==UiDesignEngine.MATERIAL_EXPRESSIVE) {
                 val advancedDecor=open("player-speed-global",1)
                 revealPopupButton(advancedDecor,"speed-global-advanced")

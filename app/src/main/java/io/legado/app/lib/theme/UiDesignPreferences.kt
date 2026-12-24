@@ -22,6 +22,8 @@ data class UiDesignSettings(
     val paletteStyle: String = "TONAL_SPOT",
     // Permission for existing individual glass effects, not a request to enable them.
     val glass: Boolean = true,
+    /** 0: retain theme/system policy, -1: explicitly follow system, 8..16: size x10. */
+    val uiFontScale: Int = 0,
 )
 
 /** These preferences use the regular config backup/restore path; original theme values are untouched. */
@@ -31,7 +33,8 @@ object UiDesignPreferences {
     const val SEED_ARGB = "uiDesignSeedArgb"
     const val PALETTE_STYLE = "uiDesignPaletteStyle"
     const val GLASS = "uiDesignGlass"
-    val keys: Set<String> = setOf(ENGINE, COLOR_MODE, SEED_ARGB, PALETTE_STYLE, GLASS)
+    const val FONT_SCALE = "uiDesignFontScale"
+    val keys: Set<String> = setOf(ENGINE, COLOR_MODE, SEED_ARGB, PALETTE_STYLE, GLASS, FONT_SCALE)
     val paletteStyles: Set<String> = setOf("TONAL_SPOT", "NEUTRAL", "VIBRANT", "EXPRESSIVE")
 
     fun read(context: Context): UiDesignSettings {
@@ -43,6 +46,7 @@ object UiDesignPreferences {
             SEED_ARGB to runCatching { prefs.getInt(SEED_ARGB, UiDesignSettings().seedArgb) }.getOrNull(),
             PALETTE_STYLE to runCatching { prefs.getString(PALETTE_STYLE, null) }.getOrNull(),
             GLASS to runCatching { prefs.getBoolean(GLASS, true) }.getOrNull(),
+            FONT_SCALE to runCatching { prefs.getInt(FONT_SCALE, 0) }.getOrNull(),
         ))
     }
 
@@ -52,6 +56,7 @@ object UiDesignPreferences {
         seedArgb = opaqueSeed(values[SEED_ARGB] as? Int ?: UiDesignSettings().seedArgb),
         paletteStyle = normalizedStyle(values[PALETTE_STYLE] as? String),
         glass = values[GLASS] as? Boolean ?: true,
+        uiFontScale = normalizedFontScale(values[FONT_SCALE] as? Int ?: 0),
     )
 
     fun write(context: Context, settings: UiDesignSettings) {
@@ -61,8 +66,11 @@ object UiDesignPreferences {
             .putInt(SEED_ARGB, opaqueSeed(settings.seedArgb))
             .putString(PALETTE_STYLE, normalizedStyle(settings.paletteStyle))
             .putBoolean(GLASS, settings.glass)
+            .putInt(FONT_SCALE, normalizedFontScale(settings.uiFontScale))
             .apply()
     }
+
+    internal fun normalizedFontScale(value: Int): Int = if (value == -1 || value in 8..16) value else 0
 
     internal fun opaqueSeed(value: Int): Int = value or 0xff000000.toInt()
     internal fun normalizedStyle(value: String?): String = value?.takeIf { it in paletteStyles } ?: "TONAL_SPOT"

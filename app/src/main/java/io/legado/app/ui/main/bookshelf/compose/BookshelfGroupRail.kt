@@ -26,7 +26,8 @@ internal data class ShelfGroupTab(val id: Long, val title: String)
  * UI structure adapted from GPL-3.0 Legado references:
  * Autsunset/legado-vox@5e560860d82d9aba3568922229cbb8e3280700e8,
  * app/src/main/java/io/legado/app/ui/widget/components/tabRow/AppTabRow.kt.
- * HapeLee/legado-with-MD3@b63553c9, BookshelfScreen.kt (AppTabRow and group pager).
+ * Rechecked against Vox 2fd9ffbe20c550c33954a64afc142d6b56ae06e8 and HapeLee/legado-with-MD3
+ * 4c55607b9514ee7681f4d2937f5e1e1abd0156af, BookshelfScreen.kt (AppTabRow and group pager).
  * The host's existing Miuix 0.8.8 supports TabRowWithContour (not Vox's RC glass).
  * Only stable group IDs leave this component; existing pager owns the route.
  */
@@ -46,8 +47,8 @@ internal fun BookshelfGroupRail(
     if (useMiuixChrome()) {
         key(groups.map { it.id }) {
             TabRowWithContour(tabs = groups.map { it.title }, selectedTabIndex = index, onTabSelected = select,
-                modifier = modifier.fillMaxWidth().padding(vertical = 4.dp),
-                height = maxOf(54f, 46f * fontScale).dp,
+                modifier = modifier.fillMaxWidth().padding(vertical = 2.dp),
+                height = maxOf(48f, 46f * fontScale).dp,
                 minWidth = maxOf(76f, 48f * fontScale).dp,
                 maxWidth = maxOf(180f, 100f * fontScale).dp,
                 colors = MiuixTabDefaults.tabRowColors(

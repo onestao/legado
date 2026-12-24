@@ -94,6 +94,7 @@ import io.legado.app.R
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.readaloud.speech.GlobalSpeechRateScale
 import io.legado.app.lib.theme.UiGlassPolicy
+import io.legado.app.ui.widget.compose.reducedChromeMotion
 import io.legado.app.lib.theme.rememberUiDesignSettings
 import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.lib.theme.ThemeStore
@@ -753,8 +754,12 @@ private fun CapsuleGlassShell(
     content: @Composable BoxScope.() -> Unit
 ) {
     val effectMode = AppConfig.bottomBarEffectMode
-    val glassEnabled = rememberUiDesignSettings().glass &&
+    val glassEnabled = rememberUiDesignSettings().glass && !reducedChromeMotion() &&
         canUseLiquidGlass(palette.eInk, isEpubMode, glassSampleSource, effectMode)
+    // The legacy sampler can fail to initialize; only draw translucent material
+    // after it has actually bound, otherwise use a native opaque shell.
+    var rendererReady by remember(glassEnabled, glassSampleSource) { mutableStateOf(false) }
+    val liveGlass = glassEnabled && rendererReady
     val shape = RoundedCornerShape(cornerRadius)
     val frostedMode = effectMode == "frosted"
     val rawLevel = if (frostedMode) AppConfig.frostedGlassLevel else AppConfig.liquidGlassLevel
@@ -762,7 +767,7 @@ private fun CapsuleGlassShell(
     // Avoid Android ambient shadow darkening the interior when rendering a translucent fallback without LiquidGlass.
     val effectiveShadow = when {
         palette.eInk -> 0.dp
-        glassEnabled -> shadowElevation
+        liveGlass -> shadowElevation
         else -> 3.dp
     }
     val shadowColor = if (palette.isLight) {
@@ -797,12 +802,15 @@ private fun CapsuleGlassShell(
                         setDraggableEnabled(false)
                         setElasticEnabled(false)
                         setTouchEffectEnabled(false)
+                        onGlassReadyChanged = { rendererReady = it }
                         bind(glassSampleSource)
                     }
                 },
                 update = { view ->
                     positionKey
+                    view.onGlassReadyChanged = { rendererReady = it }
                     view.bind(glassSampleSource)
+                    rendererReady = view.glassReady
                     val radiusPx = cornerRadius.value.dpToPx()
                     // Keep blur light enough for a 44-50dp floating pill over text so refracted
                     // characters and edge lens bending remain clearly visible.
@@ -844,6 +852,7 @@ private fun CapsuleGlassShell(
                     view.invalidate()
                 },
                 onRelease = { view ->
+                    view.onGlassReadyChanged = null
                     view.bind(null)
                 }
             )
@@ -852,8 +861,8 @@ private fun CapsuleGlassShell(
             modifier = Modifier
                 .matchParentSize()
                 .background(
-                    if (palette.eInk) {
-                        Brush.verticalGradient(listOf(palette.surfaceSolid, palette.surfaceSolid))
+                    if (palette.eInk || !liveGlass) {
+                        Brush.verticalGradient(listOf(palette.surfaceSolid.copy(alpha = 1f), palette.surfaceSolid.copy(alpha = 1f)))
                     } else {
                         Brush.verticalGradient(
                             0f to palette.glassTop,
@@ -863,7 +872,7 @@ private fun CapsuleGlassShell(
                     }
                 )
                 .then(
-                    if (!palette.eInk) {
+                    if (!palette.eInk && liveGlass) {
                         Modifier.background(
                             Brush.verticalGradient(
                                 0f to palette.topHighlight,
@@ -1609,7 +1618,7 @@ internal fun ReadAloudInReaderCapsuleOverlay(
     bottomMarginDp: Dp = 26.dp
 ) {
     val effectMode = AppConfig.bottomBarEffectMode
-    val glassActive = rememberUiDesignSettings().glass &&
+    val glassActive = rememberUiDesignSettings().glass && !reducedChromeMotion() &&
         canUseLiquidGlass(AppConfig.isEInkMode, isEpubMode, glassSampleSource, effectMode)
     val palette = rememberCapsulePalette(
         readerBgArgb = readerBgArgb,

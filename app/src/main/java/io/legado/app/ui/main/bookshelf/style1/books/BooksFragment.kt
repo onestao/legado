@@ -310,11 +310,7 @@ class BooksFragment() : BaseFragment(R.layout.fragment_books) {
         } else {
             Modifier.fillMaxSize()
         }
-        val contentTopPadding = if (topOverlayEnabled) {
-            marginDp
-        } else {
-            topExtraDp + marginDp
-        }
+        val contentTopPadding = marginDp
         val bottomBarPadding = with(LocalDensity.current) {
             resources.getDimensionPixelSize(R.dimen.main_content_bottom_bar_padding).toDp()
         }
@@ -403,11 +399,7 @@ class BooksFragment() : BaseFragment(R.layout.fragment_books) {
         } else {
             Modifier.fillMaxSize()
         }
-        val contentTopPadding = if (topOverlayEnabled) {
-            marginDp
-        } else {
-            topExtraDp + marginDp
-        }
+        val contentTopPadding = marginDp
         val bottomBarPadding = with(LocalDensity.current) {
             resources.getDimensionPixelSize(R.dimen.main_content_bottom_bar_padding).toDp()
         }

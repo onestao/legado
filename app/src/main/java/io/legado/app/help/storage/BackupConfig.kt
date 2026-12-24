@@ -95,6 +95,7 @@ object BackupConfig {
         UiDesignPreferences.SEED_ARGB,
         UiDesignPreferences.PALETTE_STYLE,
         UiDesignPreferences.GLASS,
+        UiDesignPreferences.FONT_SCALE,
         PreferKey.cPrimary,
         PreferKey.cAccent,
         PreferKey.cBackground,

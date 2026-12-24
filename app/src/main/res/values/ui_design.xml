@@ -24,9 +24,9 @@
     <string name="ui_design_palette_vibrant">Vibrant</string>
     <string name="ui_design_palette_expressive">Expressive</string>
     <string name="ui_design_glass">Liquid glass and light material</string>
-    <string name="ui_design_glass_summary">Uses static tinted material on settings and supported blur where individual components enable it. Turning this off keeps their settings saved.</string>
+    <string name="ui_design_glass_summary">Uses glass on supported floating navigation and overlay controls. Ordinary settings lists keep their native surfaces. Adjust transparency in navigation bar settings. Turning off retains component settings.</string>
     <string name="ui_design_glass_unavailable">E Ink uses solid surfaces; saved choices are retained.</string>
-    <string name="ui_design_glass_static">This device uses light static material, not blur.</string>
+    <string name="ui_design_glass_static">This device uses the normal native surface fallback; blur is unavailable.</string>
     <string name="ui_design_color_eink">E Ink mode temporarily uses existing theme colors; your choices are kept.</string>
     <string name="ui_design_engine_eink">E Ink mode temporarily uses Miuix; your selected interface style is retained for when you exit E Ink mode.</string>
 </resources>

@@ -11,33 +11,30 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.ListItem
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ripple
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalContext
+import io.legado.app.ui.book.read.readerMotionEnabled
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import io.legado.app.help.config.AppConfig
 import io.legado.app.lib.theme.UiDesignEngine
 import io.legado.app.lib.theme.rememberUiDesignSettings
-import io.legado.app.ui.config.compose.fullPageSettingSurface
 import io.legado.app.ui.config.compose.readableSettingColor
 import io.legado.app.ui.config.compose.rememberReadableFullPageSettingPalette
 import top.yukonga.miuix.kmp.basic.BasicComponentDefaults
 import top.yukonga.miuix.kmp.extra.SuperArrow
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.LocalTextStyle
@@ -53,7 +50,9 @@ import androidx.compose.ui.res.dimensionResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.legado.app.R
+import io.legado.app.ui.widget.compose.AppNativeSectionSurface
 import io.legado.app.ui.widget.compose.AppSettingPalette
+import io.legado.app.ui.widget.compose.AppSettingDensity
 import io.legado.app.ui.widget.compose.LegadoMiuixPalette
 import io.legado.app.ui.widget.compose.LegadoMiuixSwitch
 
@@ -130,6 +129,7 @@ internal fun MySettingsScreen(
     val visibleSections = buildVisibleSections(sections, subSearchItems, searchQuery, webServiceState, autoTaskServiceState, themeModeLabel)
     val useMiuix = AppConfig.isEInkMode || rememberUiDesignSettings().engine == UiDesignEngine.MIUIX
     val listState = rememberLazyListState()
+    val motionEnabled = readerMotionEnabled(LocalContext.current, true)
     var previousQuery by rememberSaveable { mutableStateOf(searchQuery) }
     LaunchedEffect(searchQuery) {
         if (searchQuery != previousQuery) { previousQuery = searchQuery; listState.scrollToItem(0) }
@@ -143,15 +143,17 @@ internal fun MySettingsScreen(
                     item("section:$sectionIndex:${section.title}") {
                         // Layout strategy adapted from HapeLee/legado-with-MD3 b63553c9 SplicedColumnGroup (GPLv3).
                         Text(section.title, color = readableSettingColor(colors.secondaryText, colors.page.copy(alpha = 1f)),
-                            fontSize = 14.sp, fontWeight = FontWeight.SemiBold, fontFamily = colors.titleFontFamily,
+                            fontSize = AppSettingDensity.SectionTitleSize, fontWeight = FontWeight.SemiBold, fontFamily = colors.titleFontFamily,
                             modifier = Modifier.fillMaxWidth().semantics { heading() }.padding(start = 16.dp, end = 12.dp,
-                                top = if (sectionIndex == 0) 10.dp else 26.dp, bottom = 8.dp))
-                        val radius = with(LocalDensity.current) { colors.panelRadiusPx.toDp() }
-                        Column(Modifier.fillMaxWidth().testTag("my-section:$sectionIndex").clip(RoundedCornerShape(radius))
-                            .then(fullPageSettingSurface(colors, true, groupMaterial = true))
-                            .then(if (AppConfig.isEInkMode) Modifier else Modifier.animateContentSize())) {
+                                top = if (sectionIndex == 0) AppSettingDensity.FirstSectionTop else AppSettingDensity.SectionTop, bottom = AppSettingDensity.SectionBottom))
+                        AppNativeSectionSurface(colors,
+                            modifier = Modifier.fillMaxWidth().testTag("my-section:$sectionIndex")
+                                .then(if (motionEnabled) Modifier.animateContentSize() else Modifier)) {
                             section.rows.forEachIndexed { index, item ->
-                                if (index > 0) HorizontalDivider(Modifier.padding(start = 60.dp, end = 16.dp), color = colors.divider)
+                                if (index > 0) {
+                                    if (useMiuix) HorizontalDivider(Modifier.padding(start = 60.dp, end = 16.dp), color = colors.divider)
+                                    else HorizontalDivider(thickness = 2.dp, color = colors.page)
+                                }
                                 val service = when (item.row.kind) {
                                     MySettingsRowKind.WebService -> webServiceState
                                     MySettingsRowKind.AutoTaskService -> autoTaskServiceState
@@ -168,8 +170,8 @@ internal fun MySettingsScreen(
                                     MySettingsRowKind.AutoTaskService -> onAutoTaskServiceCheckedChange
                                     else -> null
                                 }
-                                MySplicedRow(item, service, colors, useMiuix,
-                                    if (item.row.kind == MySettingsRowKind.ThemeMode) themeModeLabel else item.summary,
+                                MySplicedRow(item, service, colors, useMiuix, index, section.rows.size,
+                                    if (item.row.kind == MySettingsRowKind.ThemeMode) themeModeLabel else item.displaySummary(searchQuery),
                                     action, switchAction)
                             }
                         }
@@ -184,39 +186,53 @@ internal fun MySettingsScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun MySplicedRow(item: VisibleRow, service: MyWebServiceUiState?, colors: AppSettingPalette,
-    useMiuix: Boolean, summary: String, onClick: () -> Unit, onCheckedChange: ((Boolean) -> Unit)?) {
+    useMiuix: Boolean, index: Int, count: Int,
+    summary: String, onClick: () -> Unit, onCheckedChange: ((Boolean) -> Unit)?) {
     val titleColor = if (item.row.danger) colors.danger else colors.primaryText
     val actualSummary = service?.summary ?: summary
     val rowIcon: @Composable () -> Unit = {
         Icon(painterResource(myRowIcon(item.row.key)), contentDescription = null,
-            tint = if (item.row.danger) colors.danger else colors.accent, modifier = Modifier.size(24.dp))
+            tint = if (item.row.danger) colors.danger else colors.secondaryText, modifier = Modifier.size(22.dp))
     }
     val nativeSwitch: @Composable () -> Unit = {
         if (service != null && onCheckedChange != null) LegadoMiuixSwitch(service.checked, onCheckedChange,
             colors.toMiuixPalette(), Modifier.testTag("my-switch:${item.row.key}"))
     }
-    val modifier = Modifier.fillMaxWidth().testTag("my-row:${item.row.key}")
+    val modifier = Modifier.fillMaxWidth().heightIn(min = AppSettingDensity.MinTouch).testTag("my-row:${item.row.key}")
     if (useMiuix) {
         SuperArrow(title = item.row.title, summary = actualSummary.takeIf { it.isNotBlank() },
             modifier = modifier, startAction = rowIcon,
             titleColor = BasicComponentDefaults.titleColor(color = titleColor, disabledColor = colors.disabledText),
             summaryColor = BasicComponentDefaults.summaryColor(color = colors.secondaryText, disabledColor = colors.disabledText),
-            insideMargin = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+            insideMargin = PaddingValues(horizontal = AppSettingDensity.RowHorizontal, vertical = AppSettingDensity.NativeRowVertical),
             endActions = { nativeSwitch() }, onClick = onClick)
     } else {
         val supporting: (@Composable () -> Unit)? = if (actualSummary.isBlank()) null else {
-            { Text(actualSummary, color = colors.secondaryText, style = MaterialTheme.typography.bodyMedium) }
+            { Text(actualSummary, color = colors.secondaryText, style = MaterialTheme.typography.bodySmall) }
         }
-        ListItem(modifier = modifier.clickable(indication = ripple(), interactionSource = remember { MutableInteractionSource() }, onClick = onClick),
+        SegmentedListItem(onClick = onClick, modifier = modifier,
+            shapes = ListItemDefaults.segmentedShapes(index = index, count = count),
             leadingContent = rowIcon,
-            headlineContent = { Text(item.row.title, color = titleColor, style = MaterialTheme.typography.bodyLarge) },
             supportingContent = supporting,
             trailingContent = { if (service != null) nativeSwitch() else Icon(painterResource(R.drawable.ic_arrow_right), null, tint = colors.secondaryText, modifier = Modifier.size(20.dp)) },
-            colors = ListItemDefaults.colors(containerColor = Color.Transparent))
+            contentPadding = PaddingValues(horizontal = AppSettingDensity.RowHorizontal, vertical = AppSettingDensity.MaterialRowVertical),
+            colors = ListItemDefaults.colors(containerColor = Color.Transparent)) {
+            Text(item.row.title, color = titleColor, style = MaterialTheme.typography.titleMedium)
+        }
     }
 }
+
+/** Reference MD3 uses single lines for self-explanatory destinations; the original
+ * descriptions remain indexed and are displayed for search results. Dynamic status
+ * and broad destinations (Appearance / AI / audio resources) keep their summaries. */
+internal fun VisibleRow.displaySummary(query: String): String =
+    if (query.isBlank() && row.key in setOf(
+            "rssSourceManage", "txtTocRuleManage", "replaceManage", "dictRuleManage",
+            "bookmark", "readRecord", "fileManage", "theme_setting", "ai_setting"
+        ) && row.kind == MySettingsRowKind.Action) "" else summary
 
 private fun myRowIcon(key: String): Int = when (key) {
     "bookSourceManage" -> R.drawable.ic_cfg_source

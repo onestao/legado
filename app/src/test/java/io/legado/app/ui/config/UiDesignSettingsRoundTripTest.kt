@@ -1,6 +1,8 @@
 package io.legado.app.ui.config
 
 import android.app.Application
+import io.legado.app.base.AppContextWrapper
+import io.legado.app.utils.spToPx
 import io.legado.app.constant.PreferKey
 import io.legado.app.lib.theme.UiDesignColorMode
 import io.legado.app.lib.theme.UiDesignEngine
@@ -47,7 +49,7 @@ class UiDesignSettingsRoundTripTest {
     @Test
     fun typedPreferenceRoundTripMatchesExistingBackupRestoreFormat() {
         val selected = UiDesignSettings(UiDesignEngine.MATERIAL_EXPRESSIVE, UiDesignColorMode.SYSTEM,
-            0xff336699.toInt(), "NEUTRAL", false)
+            0xff336699.toInt(), "NEUTRAL", false, uiFontScale = 9)
         UiDesignPreferences.write(context, selected)
         val exported = prefs.all.filterKeys { it in UiDesignPreferences.keys }
         assertEquals(UiDesignPreferences.keys, exported.keys)
@@ -56,6 +58,7 @@ class UiDesignSettingsRoundTripTest {
         assertTrue(exported[UiDesignPreferences.SEED_ARGB] is Int)
         assertTrue(exported[UiDesignPreferences.PALETTE_STYLE] is String)
         assertTrue(exported[UiDesignPreferences.GLASS] is Boolean)
+        assertTrue(exported[UiDesignPreferences.FONT_SCALE] is Int)
         // A new installation (or a backup predating the feature) has safe defaults.
         prefs.edit().also { editor -> UiDesignPreferences.keys.forEach { editor.remove(it) } }.commit()
         assertEquals(UiDesignSettings(), UiDesignPreferences.read(context))
@@ -69,5 +72,29 @@ class UiDesignSettingsRoundTripTest {
             }
         } }.commit()
         assertEquals(selected, UiDesignPreferences.read(context))
+    }
+
+    @Test fun globalUiSizePreservesThemeDefaultsAndIndependentReaderPixels() {
+        prefs.edit().putString(PreferKey.themeMode, "1").putInt(PreferKey.fontScale, 12)
+            .putInt(PreferKey.fontScaleN, 14).remove(UiDesignPreferences.FONT_SCALE).commit()
+        val beforeReaderPixels = 18f.spToPx()
+        // Migration: old theme packages keep their previous size until user overrides.
+        assertEquals(0, UiDesignPreferences.read(context).uiFontScale)
+        assertEquals(1.2f, AppContextWrapper.getFontScale(context), .001f)
+        UiDesignPreferences.write(context, UiDesignPreferences.read(context).copy(uiFontScale = 9))
+        assertEquals(.9f, AppContextWrapper.getFontScale(context), .001f)
+        prefs.edit().putString(PreferKey.themeMode, "2").commit()
+        assertEquals(.9f, AppContextWrapper.getFontScale(context), .001f)
+        assertEquals(12, prefs.getInt(PreferKey.fontScale, 0))
+        assertEquals(14, prefs.getInt(PreferKey.fontScaleN, 0))
+        assertEquals(1.4f, AppContextWrapper.resolveUiFontScale(0, 14, 1.25f), .001f)
+        assertEquals(1.25f, AppContextWrapper.resolveUiFontScale(-1, 14, 1.25f), .001f)
+        assertEquals(1.25f, AppContextWrapper.resolveUiFontScale(0, 0, 1.25f), .001f)
+        val wrapped = AppContextWrapper.wrap(context)
+        assertEquals(.9f, wrapped.resources.configuration.fontScale, .001f)
+        assertEquals(beforeReaderPixels, 18f.spToPx(), .001f)
+        UiDesignPreferences.write(context, UiDesignPreferences.read(context).copy(uiFontScale = 0))
+        assertEquals(1.4f, AppContextWrapper.getFontScale(context), .001f)
+        assertEquals(0, UiDesignPreferences.normalizedFontScale(100))
     }
 }
