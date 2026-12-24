@@ -8,6 +8,7 @@ on:
       - 'fix/**'
       - 'dev/**'
       - 'test/tts-ui-p5'
+      - compose
     paths-ignore:
       - 'docs/**'
       - '**/*.md'
@@ -49,16 +50,16 @@ permissions:
   contents: read
 
 concurrency:
-  group: cloud-ci-${{ github.ref }}-${{ github.event_name }}${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[knowledge-ui-smoke]') && '-device-smoke' || '' }}${{ github.event_name == 'push' && github.ref_name == 'test/tts-ui-p5' && contains(github.event.head_commit.message, '[visual-smoke-only]') && '-visual-smoke-only' || '' }}
+  group: cloud-ci-${{ github.ref }}-${{ github.event_name }}${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[knowledge-ui-smoke]') && '-device-smoke' || '' }}${{ github.event_name == 'push' && (github.ref_name == 'test/tts-ui-p5' || github.ref_name == 'compose') && contains(github.event.head_commit.message, '[visual-smoke-only]') && '-visual-smoke-only' || '' }}
   cancel-in-progress: ${{ github.event_name == 'push' }}
 
 jobs:
   check-and-build:
     # Smoke-only commits use the retained ARM64 artifact instead of rebuilding.
-    if: ${{ !(github.event_name == 'push' && github.ref_name == 'test/tts-ui-p5' && contains(github.event.head_commit.message, '[visual-smoke-only]')) }}
+    if: ${{ !(github.event_name == 'push' && (github.ref_name == 'test/tts-ui-p5' || github.ref_name == 'compose') && contains(github.event.head_commit.message, '[visual-smoke-only]')) && (github.ref_name != 'compose' || github.event_name == 'push') }}
     runs-on: ubuntu-latest
     env:
-      R2_TEST_PUSH: ${{ github.event_name == 'push' && github.ref_name == 'test/tts-ui-p5' }}
+      R2_TEST_PUSH: ${{ github.event_name == 'push' && (github.ref_name == 'test/tts-ui-p5' || github.ref_name == 'compose') }}
 
     steps:
       - name: Checkout
@@ -116,8 +117,10 @@ jobs:
         run: |
           VERSION_NAME="3.$(TZ=Asia/Shanghai date +%y.%m%d%H%M)"
           VERSION_CODE=$(($(date -u +%s) / 60))
-          # Must upgrade the previously verified R2 test APK.
-          if ! [[ "$VERSION_CODE" =~ ^[0-9]+$ ]] || [ "$VERSION_CODE" -le 29968417 ]; then
+          # Compose milestones must upgrade the latest accepted visual APK. Other branches retain their prior gate.
+          MIN_VERSION_CODE=29968417
+          if [ "$GITHUB_REF_NAME" = compose ]; then MIN_VERSION_CODE=29968910; fi
+          if ! [[ "$VERSION_CODE" =~ ^[0-9]+$ ]] || [ "$VERSION_CODE" -le "$MIN_VERSION_CODE" ]; then
             echo "Unexpected test VERSION_CODE: $VERSION_CODE" >&2
             exit 1
           fi
@@ -208,7 +211,7 @@ jobs:
           retention-days: 14
 
       - name: Run targeted unit tests
-        if: ${{ (github.event_name == 'workflow_dispatch' && inputs.test_filter != '') || (github.event_name == 'push' && (github.ref_name == 'fix/legado-tts' || github.ref_name == 'test/tts-ui-p5')) }}
+        if: ${{ (github.event_name == 'workflow_dispatch' && inputs.test_filter != '') || (github.event_name == 'push' && (github.ref_name == 'fix/legado-tts' || (github.ref_name == 'test/tts-ui-p5' || github.ref_name == 'compose'))) }}
         env:
           TEST_FILTER: ${{ inputs.test_filter }}
           # Official Google Cloud Maven Central mirror; avoids runner-side central 429.
@@ -279,7 +282,7 @@ jobs:
 
       - name: Build APK
         id: build_apk
-        if: ${{ (github.event_name == 'workflow_dispatch' && inputs.mode != 'check-only') || (github.event_name == 'push' && (github.ref_name == 'fix/legado-tts' || github.ref_name == 'test/tts-ui-p5')) }}
+        if: ${{ (github.event_name == 'workflow_dispatch' && inputs.mode != 'check-only') || (github.event_name == 'push' && (github.ref_name == 'fix/legado-tts' || (github.ref_name == 'test/tts-ui-p5' || github.ref_name == 'compose'))) }}
         shell: bash
         env:
           BUILD_MODE: ${{ inputs.mode || 'debug-apk' }}
@@ -400,7 +403,7 @@ jobs:
           key: legado-inc-${{ runner.os }}-${{ github.ref_name }}-${{ github.run_id }}
 
       - name: Upload APK artifact
-        if: ${{ (github.event_name == 'workflow_dispatch' && inputs.mode != 'check-only') || (github.event_name == 'push' && (github.ref_name == 'fix/legado-tts' || github.ref_name == 'test/tts-ui-p5')) }}
+        if: ${{ (github.event_name == 'workflow_dispatch' && inputs.mode != 'check-only') || (github.event_name == 'push' && (github.ref_name == 'fix/legado-tts' || (github.ref_name == 'test/tts-ui-p5' || github.ref_name == 'compose'))) }}
         uses: actions/upload-artifact@v4
         with:
           name: legado-${{ inputs.mode || 'debug-apk' }}-${{ inputs.abi || 'arm64-v8a' }}

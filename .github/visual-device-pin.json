@@ -1,0 +1,13 @@
+{
+  "build_branch": "test/tts-ui-p5",
+  "build_run": 51637924969,
+  "build_head": "1380b445bd5fe159da6c1f74f7f5c3cdd0e9461f",
+  "artifact_id": 17790680310,
+  "artifact_name": "legado-debug-apk-arm64-v8a",
+  "artifact_bytes": 55582742,
+  "artifact_digest": "sha256:80ca4c982d7363e598e6632bae67d109f9e2a4fc45ea98716d0aa5ede1d22a0e",
+  "apk_sha256": "9806fb12bd42b85924ac4a6cc5635c0514e218a545f65bdd95f14e66214a167d",
+  "apk_bytes": 61658560,
+  "version_code": 29968910,
+  "version_name": "3.26.12250150debug"
+}

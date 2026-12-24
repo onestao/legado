@@ -3,7 +3,7 @@ name: Visual device smoke (existing test APK)
 on:
   push:
     branches:
-      - 'test/tts-ui-p5'
+      - compose
 
 permissions:
   actions: read
@@ -11,25 +11,62 @@ permissions:
 
 jobs:
   visual-device-smoke:
-    if: ${{ github.repository == 'onestao/legado' && github.event_name == 'push' && github.ref_name == 'test/tts-ui-p5' && contains(github.event.head_commit.message, '[visual-smoke-only]') }}
+    if: ${{ github.repository == 'onestao/legado' && github.event_name == 'push' && github.ref_name == 'compose' && contains(github.event.head_commit.message, '[visual-smoke-only]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
-      BUILD_RUN: '51637924969'
-      BUILD_HEAD: 1380b445bd5fe159da6c1f74f7f5c3cdd0e9461f
-      BUILD_ARTIFACT: legado-debug-apk-arm64-v8a
-      # Exact artifact and APK already independently verified after the successful original run.
-      BUILD_ARTIFACT_ID: '17790680310'
-      EXPECTED_APK_SHA256: 9806fb12bd42b85924ac4a6cc5635c0514e218a545f65bdd95f14e66214a167d
-      EXPECTED_APK_BYTES: '61658560'
-      EXPECTED_VERSION_CODE: '29968910'
-      EXPECTED_VERSION_NAME: 3.26.12250150debug
       PKG: io.legado.app.tts.test
       AVD_NAME: legado_visual_api36
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 3
+      - name: Read and validate explicit device artifact pin
+        id: pin
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p visual-device-results
+          python3 - <<'PY'
+          import json, os, pathlib, re, subprocess
+          env=os.environ
+          pin=json.loads(pathlib.Path('.github/visual-device-pin.json').read_text())
+          required={'build_branch','build_run','build_head','artifact_id','artifact_name','artifact_bytes',
+                    'artifact_digest','apk_sha256','apk_bytes','version_code','version_name'}
+          assert set(pin)==required
+          assert pin['build_branch'] in ('compose','test/tts-ui-p5')
+          for key in ('build_run','artifact_id','artifact_bytes','apk_bytes','version_code'):
+              assert type(pin[key]) is int and pin[key]>0, key
+          assert pin['version_code']>=29968910
+          assert re.fullmatch(r'[0-9a-f]{40}',pin['build_head'])
+          assert re.fullmatch(r'[0-9a-f]{64}',pin['apk_sha256'])
+          assert re.fullmatch(r'sha256:[0-9a-f]{64}',pin['artifact_digest'])
+          assert re.fullmatch(r'3\.\d{2}\.\d+debug',pin['version_name'])
+          assert pin['artifact_name']=='legado-debug-apk-arm64-v8a'
+          previous=json.loads(pathlib.Path(env['GITHUB_EVENT_PATH']).read_text())['before']
+          if pin['build_branch']=='compose':
+              assert previous==pin['build_head'], 'Device-only commit must directly follow exact built Compose source'
+          else:
+              # Single bootstrap exception: previously verified identical application source from the test branch.
+              assert pin['build_run']==51637924969 and pin['build_head']=='1380b445bd5fe159da6c1f74f7f5c3cdd0e9461f'
+              assert pin['artifact_id']==17790680310 and pin['apk_sha256']=='9806fb12bd42b85924ac4a6cc5635c0514e218a545f65bdd95f14e66214a167d'
+          subprocess.run(['git','merge-base','--is-ancestor',pin['build_head'],'HEAD'],check=True)
+          changed=set(subprocess.check_output(['git','diff','--name-only',pin['build_head'],'HEAD'],text=True).splitlines())
+          allowed={'.github/visual-device-pin.json','.github/workflows/cloud-ci.yml',
+                   '.github/workflows/visual-device-smoke.yml','.github/scripts/visual-device-smoke.py'}
+          assert changed and changed<=allowed, f'Refusing an APK built from different application source: {changed-allowed}'
+          mapping={'BUILD_BRANCH':'build_branch','BUILD_RUN':'build_run','BUILD_HEAD':'build_head',
+                   'BUILD_ARTIFACT':'artifact_name','BUILD_ARTIFACT_ID':'artifact_id',
+                   'EXPECTED_ARTIFACT_BYTES':'artifact_bytes','EXPECTED_ARTIFACT_DIGEST':'artifact_digest',
+                   'EXPECTED_APK_SHA256':'apk_sha256','EXPECTED_APK_BYTES':'apk_bytes',
+                   'EXPECTED_VERSION_CODE':'version_code','EXPECTED_VERSION_NAME':'version_name'}
+          with pathlib.Path(env['GITHUB_ENV']).open('a') as fp:
+              for k,v in mapping.items(): fp.write(f'{k}={pin[v]}\n')
+          with pathlib.Path(env['GITHUB_OUTPUT']).open('a') as fp:
+              fp.write(f"run_id={pin['build_run']}\n")
+          pathlib.Path('visual-device-results/device-pin.json').write_text(json.dumps(pin,indent=2)+'\n')
+          PY
       - name: Verify exact original build and retained artifact
         env:
           GH_TOKEN: ${{ github.token }}
@@ -44,15 +81,15 @@ jobs:
           env = os.environ
           run = json.loads(pathlib.Path(env['RUNNER_TEMP'], 'build-run.json').read_text())
           assert str(run['id']) == env['BUILD_RUN'] and run['head_sha'] == env['BUILD_HEAD']
-          assert run['head_branch'] == 'test/tts-ui-p5' and run['event'] == 'push'
+          assert run['head_branch'] == env['BUILD_BRANCH'] and run['event'] == 'push'
           assert run['status'] == 'completed' and run['conclusion'] == 'success'
           rows = json.loads(pathlib.Path(env['RUNNER_TEMP'], 'build-artifacts.json').read_text())['artifacts']
           matches = [a for a in rows if a['name'] == env['BUILD_ARTIFACT'] and not a['expired']]
           assert len(matches) == 1 and matches[0]['size_in_bytes'] > 0, 'Expected exactly one retained original test artifact'
           a = matches[0]
           assert str(a['id']) == env['BUILD_ARTIFACT_ID'], 'Unexpected artifact identity'
-          assert a['size_in_bytes'] == 55582742, 'Unexpected original artifact size'
-          assert not a.get('digest') or a['digest'] == 'sha256:80ca4c982d7363e598e6632bae67d109f9e2a4fc45ea98716d0aa5ede1d22a0e', 'Unexpected original artifact digest'
+          assert a['size_in_bytes'] == int(env['EXPECTED_ARTIFACT_BYTES']), 'Unexpected original artifact size'
+          assert not a.get('digest') or a['digest'] == env['EXPECTED_ARTIFACT_DIGEST'], 'Unexpected original artifact digest'
           record = {k: run[k] for k in ('id','head_sha','head_branch','conclusion','html_url')}
           record['artifact'] = {k:a.get(k) for k in ('id','name','size_in_bytes','digest','expires_at')}
           pathlib.Path('visual-device-results/build-provenance.json').write_text(json.dumps(record, indent=2) + '\n')
@@ -64,7 +101,7 @@ jobs:
           name: legado-debug-apk-arm64-v8a
           path: visual-device-apk
           repository: onestao/legado
-          run-id: '51637924969'
+          run-id: ${{ steps.pin.outputs.run_id }}
           github-token: ${{ github.token }}
       - name: Verify APK identity
         shell: bash
@@ -116,6 +153,25 @@ jobs:
           timeout 600 "$SDK_MANAGER" --sdk_root="$SDK_ROOT" emulator platform-tools 'system-images;android-36;google_apis;x86_64'
           export PATH="$SDK_ROOT/platform-tools:$PATH"
           echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+          # Actual previous ubuntu-26.04 run failed in QEMU before boot with missing libpulse.so.0.
+          # Use only signed distribution packages, based on the live loader diagnostics.
+          cat /etc/os-release > visual-device-results/runner-os.txt
+          QEMU="$SDK_ROOT/emulator/qemu/linux-x86_64/qemu-system-x86_64"
+          test -x "$QEMU"
+          ldd "$SDK_ROOT/emulator/emulator" > visual-device-results/emulator-ldd-before.txt 2>&1 || true
+          ldd "$QEMU" > visual-device-results/qemu-ldd-before.txt 2>&1 || true
+          if grep -Eq 'libpulse\.so\.0[[:space:]]+=>[[:space:]]+not found' visual-device-results/*-ldd-before.txt; then
+            timeout 180 sudo apt-get update
+            apt-cache policy libpulse0 | tee visual-device-results/libpulse-package.txt
+            timeout 180 sudo apt-get install -y --no-install-recommends libpulse0
+            dpkg-query -W libpulse0 | tee -a visual-device-results/libpulse-package.txt
+          fi
+          ldd "$SDK_ROOT/emulator/emulator" | tee visual-device-results/emulator-ldd-after.txt
+          ldd "$QEMU" | tee visual-device-results/qemu-ldd-after.txt
+          if grep -F 'not found' visual-device-results/*-ldd-after.txt; then
+            echo 'UNSUPPORTED_EMULATOR_DEPENDENCIES: unresolved native shared libraries' | tee visual-device-results/device-status.txt
+            exit 1
+          fi
           "$SDK_ROOT/emulator/emulator" -version | tee visual-device-results/emulator-version.txt
           "$SDK_ROOT/emulator/emulator" -accel-check | tee visual-device-results/accel.txt
           "$AVD_MANAGER" create avd -n "$AVD_NAME" -k 'system-images;android-36;google_apis;x86_64' --device 'pixel_2' <<< no
