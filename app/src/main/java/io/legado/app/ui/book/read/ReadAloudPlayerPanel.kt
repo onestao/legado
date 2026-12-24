@@ -184,7 +184,6 @@ import io.legado.app.service.BaseReadAloudService
 import io.legado.app.lib.theme.composeActionRadius
 import io.legado.app.lib.theme.composeActionShape
 import io.legado.app.lib.theme.composePanelShape
-import io.legado.app.ui.book.read.config.ReadAloudConfigDialog
 import io.legado.app.ui.book.read.config.ReaderSheetStyle
 import io.legado.app.ui.book.read.config.SpeakEngineDialog
 import io.legado.app.ui.book.read.config.SpeechVoiceRoutePickerDialog
@@ -543,8 +542,10 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        if (visibility == VISIBLE && panelPhase != PanelPhase.Hidden) post {
-            if (isAttachedToWindow && visibility == VISIBLE && panelPhase != PanelPhase.Hidden) panelComposition.mount()
+        if (foregroundActive && visibility == VISIBLE && panelPhase != PanelPhase.Hidden) post {
+            if (isAttachedToWindow && foregroundActive && visibility == VISIBLE &&
+                panelPhase != PanelPhase.Hidden
+            ) panelComposition.mount()
         }
     }
 
@@ -1210,6 +1211,16 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
         foregroundActive = active
         if (active) {
             refreshCapsulePreferences()
+            if (isAttachedToWindow && visibility == VISIBLE && panelPhase != PanelPhase.Hidden) {
+                val view = panelComposition.mount()
+                ViewCompat.requestApplyInsets(view)
+            }
+        } else {
+            // Playback/data are not owned by the Compose tree. Retire the transient UI
+            // before the reader stops so AndroidX cannot retain its store and resume a
+            // stale frame-end callback on a different composition.
+            dismissQuickPopover()
+            panelComposition.unmount()
         }
         syncPlaybackUiState()
     }
@@ -1320,8 +1331,10 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
             val wasExpanded = expanded
             val wasFullPanelActive = isFullPanelActive()
             refreshCapsulePreferences()
-            val composeView = panelComposition.mount()
-            if (expand && readerMotionEnabled(context, animateFromBottom)) {
+            // Service callbacks may arrive after onPause. Update the logical phase but
+            // do not remount until the foreground lifecycle explicitly permits it.
+            val composeView = if (foregroundActive) panelComposition.mount() else null
+            if (foregroundActive && expand && readerMotionEnabled(context, animateFromBottom)) {
                 expanded = false
                 opening = true
                 panelPhase = PanelPhase.Opening
@@ -1338,7 +1351,7 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
                 visibility = VISIBLE
                 bringToFront()
                 ViewCompat.requestApplyInsets(this)
-                ViewCompat.requestApplyInsets(composeView)
+                composeView?.let(ViewCompat::requestApplyInsets)
                 postOnAnimation {
                     if (!panelRequestEpoch.isCurrent(request) || !isAttachedToWindow || panelPhase != PanelPhase.Opening) return@postOnAnimation
                     expanded = true
@@ -1369,7 +1382,7 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
             visibility = VISIBLE
             bringToFront()
             ViewCompat.requestApplyInsets(this)
-            ViewCompat.requestApplyInsets(composeView)
+            composeView?.let(ViewCompat::requestApplyInsets)
             uiState = buildState(uiState.mode).copy(
                 foregroundActive = foregroundActive,
                 expanded = expanded,
@@ -1531,7 +1544,7 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
     }
 
     private fun openReadAloudSetting() {
-        (context as? AppCompatActivity)?.showDialogFragment(ReadAloudConfigDialog())
+        AudioResourceManagementActivity.start(context, AudioResourceManagementActivity.Section.HOME)
     }
 
     private fun setTimer(minute: Int) {

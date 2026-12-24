@@ -4,26 +4,22 @@ import android.app.ActivityManager
 import android.content.Context
 import android.os.Build
 import android.os.Bundle
-import android.view.Menu
-import android.view.MenuInflater
-import android.view.MenuItem
 import android.view.View
-import androidx.core.view.MenuProvider
 import com.jaredrummler.android.colorpicker.ColorPickerDialog
 import com.jaredrummler.android.colorpicker.ColorPickerDialogListener
 import io.legado.app.R
+import io.legado.app.base.BaseActivity
 import io.legado.app.constant.EventBus
 import io.legado.app.constant.PreferKey
 import io.legado.app.help.LauncherIconHelp
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.EpubLoadingTemplateStore
-import io.legado.app.help.config.ThemeConfig
 import io.legado.app.lib.prefs.ColorPreference
 import io.legado.app.lib.theme.UiDesignColorMode
 import io.legado.app.lib.theme.UiDesignEngine
 import io.legado.app.lib.theme.UiDesignPreferences
 import io.legado.app.lib.theme.UiDesignSettings
-import io.legado.app.ui.book.read.ReadAloudCapsuleStyle
+import io.legado.app.lib.theme.ThemeRuntimeKeys
 import io.legado.app.ui.config.compose.ComposeSettingFragment
 import io.legado.app.ui.config.compose.SettingActionSpec
 import io.legado.app.ui.config.compose.SettingChoiceOption
@@ -31,13 +27,12 @@ import io.legado.app.ui.config.compose.SettingChoiceSpec
 import io.legado.app.ui.config.compose.SettingPageSpec
 import io.legado.app.ui.config.compose.SettingSectionSpec
 import io.legado.app.ui.config.compose.SettingSwitchSpec
-import io.legado.app.utils.applyTint
 import io.legado.app.utils.postEvent
 import io.legado.app.utils.startActivity
 
-class ThemeConfigFragment : ComposeSettingFragment(), MenuProvider, ColorPickerDialogListener {
+class ThemeConfigFragment : ComposeSettingFragment(), ColorPickerDialogListener {
 
-    override val titleRes: Int = R.string.theme_setting
+    override val titleRes: Int = R.string.appearance_settings
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -46,7 +41,6 @@ class ThemeConfigFragment : ComposeSettingFragment(), MenuProvider, ColorPickerD
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
-        activity?.addMenuProvider(this, viewLifecycleOwner)
         reattachColorPicker()
     }
 
@@ -56,133 +50,182 @@ class ThemeConfigFragment : ComposeSettingFragment(), MenuProvider, ColorPickerD
             ?.setColorPickerDialogListener(this)
     }
 
-    override fun buildPageSpec(): SettingPageSpec {
-        return SettingPageSpec(
-            titleRes = titleRes,
-            sections = listOf(
-                designSection(),
-                SettingSectionSpec(
-                    items = listOf(
-                        SettingChoiceSpec(
-                            key = PreferKey.launcherIcon,
-                            title = getString(R.string.change_icon),
-                            summary = getString(R.string.change_icon_summary),
-                            options = iconOptions(),
-                            selectedValue = stringSetting(PreferKey.launcherIcon, DEFAULT_LAUNCHER_ICON),
-                            visible = Build.VERSION.SDK_INT >= 26,
-                            onSelected = { updateStringSetting(PreferKey.launcherIcon, it) }
-                        ),
-                        SettingSwitchSpec(
-                            key = PreferKey.mainTransparentStatusBar,
-                            title = getString(R.string.main_immersion_status_bar),
-                            summary = getString(R.string.main_status_bar_immersion),
-                            checked = booleanSetting(PreferKey.mainTransparentStatusBar, false),
-                            onCheckedChange = {
-                                updateBooleanSetting(PreferKey.mainTransparentStatusBar, it)
-                            }
-                        ),
-                        SettingSwitchSpec(
-                            key = PreferKey.immersiveManageBar,
-                            title = getString(R.string.manage_bar_immersion),
-                            summary = getString(R.string.manage_bar_immersion_summary),
-                            checked = booleanSetting(PreferKey.immersiveManageBar, true),
-                            onCheckedChange = {
-                                updateBooleanSetting(PreferKey.immersiveManageBar, it)
-                            }
-                        ),
-                        SettingActionSpec(
-                            key = KEY_THEME_MANAGE,
-                            title = getString(R.string.theme_list),
-                            summary = getString(R.string.theme_list_summary),
-                            onClick = { startActivity<ThemeManageActivity>() }
-                        ),
-                        SettingActionSpec(
-                            key = KEY_NAVIGATION_BAR_MANAGE,
-                            title = getString(R.string.navigation_bar_manage),
-                            summary = getString(R.string.navigation_bar_manage_summary),
-                            onClick = { startActivity<NavigationBarManageActivity>() }
-                        ),
-                        SettingActionSpec(
-                            key = KEY_DISCOVERY_SUBSCRIPTION_SETTINGS,
-                            title = getString(R.string.discovery_subscription_settings_title),
-                            summary = getString(R.string.discovery_subscription_settings_summary),
-                            onClick = {
-                                startActivity<ConfigActivity> {
-                                    putExtra("configTag", ConfigTag.DISCOVERY_SUBSCRIPTION_CONFIG)
-                                }
-                            }
-                        ),
-                        SettingActionSpec(
-                            key = KEY_TOP_BAR_MANAGE,
-                            title = getString(R.string.top_bar_manage),
-                            summary = getString(R.string.top_bar_manage_summary),
-                            onClick = { startActivity<TopBarManageActivity>() }
-                        ),
-                        SettingActionSpec(
-                            key = KEY_BOOK_INFO_MANAGE,
-                            title = getString(R.string.book_info_manage),
-                            summary = getString(R.string.book_info_manage_summary),
-                            onClick = { startActivity<BookInfoManageActivity>() }
-                        ),
-                        SettingActionSpec(
-                            key = KEY_BUBBLE_MANAGE,
-                            title = getString(R.string.bubble_manage),
-                            summary = getString(R.string.bubble_manage_summary),
-                            onClick = { startActivity<BubbleManageActivity>() }
-                        ),
-                        SettingActionSpec(
-                            key = KEY_READ_ALOUD_CAPSULE_MANAGE,
-                            title = getString(R.string.read_aloud_capsule_manage),
-                            summary = getString(
-                                R.string.read_aloud_capsule_current_summary,
-                                when (ReadAloudCapsuleStyle.fromPref(AppConfig.readAloudCapsuleStyle)) {
-                                    ReadAloudCapsuleStyle.A_MINIMAL_3 ->
-                                        getString(R.string.read_aloud_capsule_style_minimal)
-                                    ReadAloudCapsuleStyle.B1_COMPACT_4 ->
-                                        getString(R.string.read_aloud_capsule_style_quick)
-                                }
-                            ),
-                            searchKeys = listOf("朗读", "悬浮窗", "悬浮小窗", "胶囊", "播控", "极简按钮", "快捷操作"),
-                            onClick = { startActivity<ReadAloudCapsuleStyleActivity>() }
-                        ),
-                        SettingActionSpec(
-                            key = KEY_EPUB_LOADING_TEMPLATES,
-                            title = getString(R.string.epub_loading_templates),
-                            summary = getString(R.string.epub_loading_selected,
-                                EpubLoadingTemplateStore.selected(requireContext()).name),
-                            searchKeys = listOf("EPUB", "正文加载", "加载模板", "加载画面"),
-                            onClick = { startActivity<EpubLoadingTemplateManageActivity>() }
-                        ),
-                        SettingActionSpec(
-                            key = KEY_SHARE_NOTE_TEMPLATE_MANAGE,
-                            title = "摘录分享模板",
-                            summary = "管理正文长按分享图片使用的 HTML 模板",
-                            searchKeys = listOf("分享模板", "摘录模板", "笔记模板", "正文分享"),
-                            onClick = { startActivity<ShareNoteTemplateManageActivity>() }
-                        ),
-                        SettingActionSpec(
-                            key = ConfigTag.COVER_CONFIG,
-                            title = getString(R.string.cover_config),
-                            summary = getString(R.string.cover_config_summary),
-                            onClick = {
-                                startActivity<ConfigActivity> {
-                                    putExtra("configTag", ConfigTag.COVER_CONFIG)
-                                }
-                            }
-                        )
+    override fun buildPageSpec(): SettingPageSpec = appearancePageSpec()
+
+    /** One appearance page: actual preference-backed controls and existing specialist editors.
+     * Grouped by the same user-facing domains as legado-vox/legado-with-MD3, not by storage modules.
+     */
+    internal fun appearancePageSpec(): SettingPageSpec = SettingPageSpec(
+        titleRes = titleRes,
+        sections = listOf(
+            designSection(),
+            SettingSectionSpec(
+                title = getString(R.string.appearance_fonts_background),
+                items = listOf(
+                    SettingActionSpec(
+                        key = AppearanceSettingsRoutes.FONT_EDITOR,
+                        title = getString(R.string.appearance_font_settings),
+                        summary = getString(R.string.appearance_font_settings_summary,
+                            intSetting(ThemeRuntimeKeys.fontScale(), 0).let {
+                                if (it == 0) getString(R.string.appearance_system_font_scale)
+                                else String.format(java.util.Locale.ROOT, "%.1f", it / 10f)
+                            }),
+                        searchKeys = listOf(PreferKey.fontScale, PreferKey.fontScaleN, PreferKey.uiFontPath,
+                            PreferKey.uiFontPathN, PreferKey.titleFontPath, PreferKey.titleFontPathN),
+                        onClick = { openCurrentThemeEditor(AppearanceThemeEditorGroup.FONT) }
+                    ),
+                    SettingActionSpec(
+                        key = AppearanceSettingsRoutes.BACKGROUND_EDITOR,
+                        title = getString(R.string.appearance_background_settings),
+                        summary = getString(R.string.appearance_background_settings_summary),
+                        searchKeys = listOf(PreferKey.bgImage, PreferKey.bgImageN, PreferKey.bookInfoBgImage,
+                            PreferKey.bookInfoBgImageN, PreferKey.panelBgImage, PreferKey.panelBgImageN),
+                        onClick = { openCurrentThemeEditor(AppearanceThemeEditorGroup.IMAGE) }
+                    )
+                )
+            ),
+            SettingSectionSpec(
+                title = getString(R.string.appearance_home_navigation),
+                items = listOf(
+                    SettingChoiceSpec(
+                        key = PreferKey.defaultHomePage,
+                        title = getString(R.string.default_home_page),
+                        options = arrayOptions(R.array.default_home_page, R.array.default_home_page_value),
+                        selectedValue = stringSetting(PreferKey.defaultHomePage, "bookshelf"),
+                        onSelected = { updateStringSetting(PreferKey.defaultHomePage, it) }
+                    ),
+                    SettingActionSpec(
+                        key = KEY_NAVIGATION_BAR_MANAGE,
+                        title = getString(R.string.navigation_bar_manage),
+                        summary = getString(R.string.navigation_bar_manage_summary),
+                        searchKeys = listOf(PreferKey.bottomBarLayoutMode, PreferKey.bottomBarEffectMode,
+                            PreferKey.mainLayoutPreset),
+                        onClick = { startActivity<NavigationBarManageActivity>() }
+                    ),
+                    SettingActionSpec(
+                        key = KEY_TOP_BAR_MANAGE,
+                        title = getString(R.string.top_bar_manage),
+                        summary = getString(R.string.top_bar_manage_summary),
+                        onClick = { startActivity<TopBarManageActivity>() }
+                    ),
+                    SettingActionSpec(
+                        key = KEY_DISCOVERY_SUBSCRIPTION_SETTINGS,
+                        title = getString(R.string.discovery_subscription_settings_title),
+                        summary = getString(R.string.discovery_subscription_settings_summary),
+                        onClick = { openConfig(ConfigTag.DISCOVERY_SUBSCRIPTION_CONFIG) }
+                    )
+                )
+            ),
+            SettingSectionSpec(
+                title = getString(R.string.appearance_layout_motion),
+                items = listOf(
+                    SettingSwitchSpec(
+                        key = PreferKey.mainTransparentStatusBar,
+                        title = getString(R.string.main_immersion_status_bar),
+                        summary = getString(R.string.main_status_bar_immersion),
+                        checked = booleanSetting(PreferKey.mainTransparentStatusBar, false),
+                        onCheckedChange = { updateBooleanSetting(PreferKey.mainTransparentStatusBar, it) }
+                    ),
+                    SettingSwitchSpec(
+                        key = PreferKey.immersiveManageBar,
+                        title = getString(R.string.manage_bar_immersion),
+                        summary = getString(R.string.manage_bar_immersion_summary),
+                        checked = booleanSetting(PreferKey.immersiveManageBar, true),
+                        onCheckedChange = { updateBooleanSetting(PreferKey.immersiveManageBar, it) }
+                    ),
+                    SettingSwitchSpec(
+                        key = PreferKey.highBrush,
+                        title = getString(R.string.high_brush_title),
+                        summary = getString(R.string.high_brush_summary),
+                        checked = booleanSetting(PreferKey.highBrush, true),
+                        onCheckedChange = { updateBooleanSetting(PreferKey.highBrush, it) }
+                    ),
+                    SettingSwitchSpec(
+                        key = PreferKey.antiAlias,
+                        title = getString(R.string.anti_alias),
+                        summary = getString(R.string.pref_anti_alias_summary),
+                        checked = booleanSetting(PreferKey.antiAlias, false),
+                        onCheckedChange = { updateBooleanSetting(PreferKey.antiAlias, it) }
+                    )
+                )
+            ),
+            SettingSectionSpec(
+                title = getString(R.string.appearance_cards_lists),
+                items = listOf(
+                    SettingActionSpec(
+                        key = AppearanceSettingsRoutes.SURFACE_EDITOR,
+                        title = getString(R.string.appearance_surface_settings),
+                        summary = getString(R.string.appearance_surface_settings_summary),
+                        searchKeys = listOf(PreferKey.uiCornerEffectLevel),
+                        onClick = { openCurrentThemeEditor(AppearanceThemeEditorGroup.INTERFACE) }
+                    ),
+                    SettingActionSpec(
+                        key = KEY_BOOK_INFO_MANAGE,
+                        title = getString(R.string.book_info_manage),
+                        summary = getString(R.string.book_info_manage_summary),
+                        onClick = { startActivity<BookInfoManageActivity>() }
+                    ),
+                    SettingActionSpec(
+                        key = ConfigTag.COVER_CONFIG,
+                        title = getString(R.string.cover_config),
+                        summary = getString(R.string.cover_config_summary),
+                        onClick = { openConfig(ConfigTag.COVER_CONFIG) }
+                    )
+                )
+            ),
+            SettingSectionSpec(
+                title = getString(R.string.appearance_reader_launch),
+                items = listOf(
+                    SettingActionSpec(
+                        key = KEY_BUBBLE_MANAGE,
+                        title = getString(R.string.bubble_manage),
+                        summary = getString(R.string.bubble_manage_summary),
+                        onClick = { startActivity<BubbleManageActivity>() }
+                    ),
+                    SettingActionSpec(
+                        key = KEY_EPUB_LOADING_TEMPLATES,
+                        title = getString(R.string.epub_loading_templates),
+                        summary = getString(R.string.epub_loading_selected,
+                            EpubLoadingTemplateStore.selected(requireContext()).name),
+                        searchKeys = listOf("EPUB", "正文加载", "加载模板", "加载画面"),
+                        onClick = { startActivity<EpubLoadingTemplateManageActivity>() }
+                    ),
+                    SettingActionSpec(
+                        key = KEY_SHARE_NOTE_TEMPLATE_MANAGE,
+                        title = getString(R.string.appearance_share_templates),
+                        summary = getString(R.string.appearance_share_templates_summary),
+                        searchKeys = listOf("分享模板", "摘录模板", "笔记模板", "正文分享"),
+                        onClick = { startActivity<ShareNoteTemplateManageActivity>() }
+                    ),
+                    SettingActionSpec(
+                        key = ConfigTag.WELCOME_CONFIG,
+                        title = getString(R.string.welcome_style),
+                        summary = getString(R.string.welcome_style_summary),
+                        onClick = { openConfig(ConfigTag.WELCOME_CONFIG) }
                     )
                 )
             )
         )
+    )
+
+    private fun openConfig(configTag: String) = startActivity<ConfigActivity> {
+        putExtra("configTag", configTag)
+    }
+
+    private fun openCurrentThemeEditor(group: AppearanceThemeEditorGroup) = startActivity<ThemeManageActivity> {
+        putExtra(AppearanceSettingsRoutes.EDITOR_GROUP_EXTRA, group.name)
+    }
+
+    private fun arrayOptions(entries: Int, values: Int): List<SettingChoiceOption> {
+        val labels = resources.getStringArray(entries)
+        return resources.getStringArray(values).mapIndexed { index, value ->
+            SettingChoiceOption(value, labels.getOrElse(index) { value })
+        }
     }
 
     private fun designSection(): SettingSectionSpec {
         val settings = UiDesignPreferences.read(requireContext())
         val systemAvailable = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-        val glassUnavailable = AppConfig.isEInkMode
-        val staticOnly = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-            ((requireContext().getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)
-                ?.isLowRamDevice ?: true)
         val colorOptions = buildList {
             add(SettingChoiceOption(UiDesignColorMode.EXISTING.name,
                 getString(R.string.ui_design_color_existing),
@@ -198,7 +241,7 @@ class ThemeConfigFragment : ComposeSettingFragment(), MenuProvider, ColorPickerD
         }
         val seedSelected = settings.colorMode == UiDesignColorMode.SEED
         return SettingSectionSpec(
-            title = getString(R.string.ui_design_section_title),
+            title = getString(R.string.appearance_theme_colors),
             items = listOf(
                 SettingChoiceSpec(
                     key = UiDesignPreferences.ENGINE,
@@ -212,6 +255,14 @@ class ThemeConfigFragment : ComposeSettingFragment(), MenuProvider, ColorPickerD
                     selectedValue = settings.engine.name,
                     summary = getString(if (AppConfig.isEInkMode) R.string.ui_design_engine_eink else R.string.ui_design_engine_summary),
                     onSelected = { value -> updateDesign { it.copy(engine = UiDesignEngine.valueOf(value)) } }
+                ),
+                SettingChoiceSpec(
+                    key = PreferKey.themeMode,
+                    title = getString(R.string.theme_mode),
+                    summary = getString(R.string.theme_mode_desc),
+                    options = arrayOptions(R.array.theme_mode, R.array.theme_mode_v),
+                    selectedValue = stringSetting(PreferKey.themeMode, "0"),
+                    onSelected = { updateStringSetting(PreferKey.themeMode, it) }
                 ),
                 SettingChoiceSpec(
                     key = UiDesignPreferences.COLOR_MODE,
@@ -250,19 +301,49 @@ class ThemeConfigFragment : ComposeSettingFragment(), MenuProvider, ColorPickerD
                     enabled = seedSelected,
                     onSelected = { value -> updateDesign { it.copy(paletteStyle = value) } }
                 ),
-                SettingSwitchSpec(
-                    key = UiDesignPreferences.GLASS,
-                    title = getString(R.string.ui_design_glass),
-                    summary = getString(when {
-                        glassUnavailable -> R.string.ui_design_glass_unavailable
-                        staticOnly -> R.string.ui_design_glass_static
-                        else -> R.string.ui_design_glass_summary
-                    }),
-                    checked = settings.glass,
-                    enabled = !glassUnavailable,
-                    onCheckedChange = { value -> updateDesign { it.copy(glass = value) } }
+                glassSetting(),
+                SettingActionSpec(
+                    key = AppearanceSettingsRoutes.KIT_MANAGE,
+                    title = getString(R.string.appearance_kit_manage),
+                    summary = getString(R.string.appearance_kit_summary),
+                    onClick = { startActivity<AppearanceKitActivity>() }
+                ),
+                SettingActionSpec(
+                    key = KEY_THEME_MANAGE,
+                    title = getString(R.string.appearance_theme_packages),
+                    summary = getString(R.string.theme_list_summary),
+                    onClick = { startActivity<ThemeManageActivity>() }
+                ),
+                SettingChoiceSpec(
+                    key = PreferKey.launcherIcon,
+                    title = getString(R.string.change_icon),
+                    summary = getString(R.string.change_icon_summary),
+                    options = iconOptions(),
+                    selectedValue = stringSetting(PreferKey.launcherIcon, DEFAULT_LAUNCHER_ICON),
+                    visible = Build.VERSION.SDK_INT >= 26,
+                    onSelected = { updateStringSetting(PreferKey.launcherIcon, it) }
                 )
             )
+        )
+    }
+
+    private fun glassSetting(): SettingSwitchSpec {
+        val settings = UiDesignPreferences.read(requireContext())
+        val glassUnavailable = AppConfig.isEInkMode
+        val staticOnly = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ((requireContext().getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)
+                ?.isLowRamDevice ?: true)
+        return SettingSwitchSpec(
+            key = UiDesignPreferences.GLASS,
+            title = getString(R.string.ui_design_glass),
+            summary = getString(when {
+                glassUnavailable -> R.string.ui_design_glass_unavailable
+                staticOnly -> R.string.ui_design_glass_static
+                else -> R.string.ui_design_glass_summary
+            }),
+            checked = settings.glass,
+            enabled = !glassUnavailable,
+            onCheckedChange = { value -> updateDesign { it.copy(glass = value) } }
         )
     }
 
@@ -305,46 +386,18 @@ class ThemeConfigFragment : ComposeSettingFragment(), MenuProvider, ColorPickerD
 
     override fun onDialogDismissed(dialogId: Int) = Unit
 
-    override fun onCreateMenu(menu: Menu, menuInflater: MenuInflater) {
-        menuInflater.inflate(R.menu.theme_config, menu)
-        updateThemeModeMenu(menu)
-        menu.applyTint(requireContext())
-    }
-
-    override fun onMenuItemSelected(menuItem: MenuItem): Boolean {
-        when (menuItem.itemId) {
-            R.id.menu_theme_mode -> {
-                AppConfig.isNightTheme = !AppConfig.isNightTheme
-                menuItem.setIcon(themeModeIconRes())
-                ThemeConfig.applyDayNight(requireContext())
-                return true
-            }
-        }
-        return false
-    }
-
     override fun onSettingPreferenceChanged(key: String) {
         when (key) {
             PreferKey.launcherIcon -> LauncherIconHelp.changeIcon(
                 stringSetting(PreferKey.launcherIcon, DEFAULT_LAUNCHER_ICON)
             )
 
+            PreferKey.highBrush -> (activity as? BaseActivity<*>)?.applyPreferredRefreshRate()
+
             PreferKey.mainTransparentStatusBar,
             PreferKey.transparentStatusBar,
             PreferKey.immersiveManageBar,
             PreferKey.immNavigationBar -> recreateActivities()
-        }
-    }
-
-    private fun updateThemeModeMenu(menu: Menu) {
-        menu.findItem(R.id.menu_theme_mode)?.setIcon(themeModeIconRes())
-    }
-
-    private fun themeModeIconRes(): Int {
-        return if (AppConfig.isNightTheme) {
-            R.drawable.ic_daytime
-        } else {
-            R.drawable.ic_brightness
         }
     }
 
@@ -374,7 +427,6 @@ class ThemeConfigFragment : ComposeSettingFragment(), MenuProvider, ColorPickerD
         private const val KEY_TOP_BAR_MANAGE = "top_bar_manage"
         private const val KEY_BOOK_INFO_MANAGE = "book_info_manage"
         private const val KEY_BUBBLE_MANAGE = "bubble_manage"
-        private const val KEY_READ_ALOUD_CAPSULE_MANAGE = "read_aloud_capsule_manage"
         private const val KEY_SHARE_NOTE_TEMPLATE_MANAGE = "share_note_template_manage"
         private const val KEY_EPUB_LOADING_TEMPLATES = "epub_loading_templates"
     }

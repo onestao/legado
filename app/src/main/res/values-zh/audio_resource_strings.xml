@@ -1,15 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="audio_resource_management">朗读与声音</string>
-    <string name="audio_resource_management_summary">管理音源、插件、发言人、配乐与音效和朗读偏好</string>
-    <string name="audio_resource_engines">音源与引擎</string>
+    <string name="audio_resource_management">朗读设置</string>
+    <string name="audio_resource_management_summary">声音资源、播放行为与多角色识别</string>
+    <string name="audio_resource_engines">朗读引擎与默认音色</string>
     <string name="audio_resource_engines_summary">系统与 HTTP · 默认音色 · 归档</string>
     <string name="audio_resource_plugins">插件与扩展</string>
     <string name="audio_resource_plugins_summary">插件 · ZIP 语音包 · 实例</string>
-    <string name="audio_resource_voices">音色与配音分组</string>
-    <string name="audio_resource_voices_summary">试听 · 调音 · 分组与测评</string>
-    <string name="audio_resource_bgm">配乐与音效</string>
+    <string name="audio_resource_voices">角色声音池与音色</string>
+    <string name="audio_resource_voices_summary">管理声音池、试听与调音、音色测评</string>
+    <string name="audio_resource_bgm">背景音乐与音效池</string>
     <string name="audio_resource_bgm_summary">背景音乐 · 音效资源</string>
-    <string name="audio_resource_preferences">朗读偏好</string>
-    <string name="audio_resource_preferences_summary">播放 · 角色 · 音频偏好</string>
+    <string name="audio_resource_preferences">播放与语速</string>
+    <string name="audio_resource_preferences_summary">语速、朗读方式、后台播放及媒体按键</string>
+    <string name="audio_resource_group_resources">声音资源</string>
+    <string name="audio_resource_group_playback">朗读行为</string>
+    <string name="audio_resource_role">多角色识别</string>
+    <string name="audio_resource_role_summary">模型、角色自动建卡、正文预处理与识别规则</string>
+    <string name="audio_resource_mix">配乐识别与音量</string>
+    <string name="audio_resource_mix_summary">智能配乐、音效、提示词及发言人响度均衡</string>
+    <string name="audio_resource_capsule">朗读胶囊设置</string>
 </resources>

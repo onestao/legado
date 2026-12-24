@@ -50,19 +50,11 @@
         app:iconSpaceReserved="false"
         app:layout="@layout/view_preference_category">
 
-        <io.legado.app.lib.prefs.NameListPreference
-            android:defaultValue="0"
-            android:entries="@array/theme_mode"
-            android:entryValues="@array/theme_mode_v"
-            android:key="themeMode"
-            android:summary="@string/theme_mode_desc"
-            android:title="@string/theme_mode"
-            app:iconSpaceReserved="false" />
 
         <io.legado.app.lib.prefs.Preference
             android:key="theme_setting"
-            android:summary="@string/theme_setting_s"
-            android:title="@string/theme_setting"
+            android:summary="@string/appearance_settings_summary"
+            android:title="@string/appearance_settings"
             app:iconSpaceReserved="false" />
 
         <io.legado.app.lib.prefs.Preference

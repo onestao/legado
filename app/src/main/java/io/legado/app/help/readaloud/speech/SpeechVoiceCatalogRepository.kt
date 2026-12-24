@@ -104,7 +104,8 @@ object SpeechVoiceCatalogRepository {
         speakers: List<TtsVoicePackSpeaker> = TtsVoicePackRepository.safeAllSpeakers(),
         providers: List<TtsEngineProvider> = TtsPluginManager.safeAllProviders(includeDisabled = true),
         includeDisabled: Boolean = false,
-        disabledCheck: (String) -> Boolean = TtsPluginManager::isEngineManuallyDisabled
+        disabledCheck: (String) -> Boolean = TtsPluginManager::isEngineManuallyDisabled,
+        includeSuppressedSpeakers: Boolean = false
     ): List<SpeechVoiceEngineGroup> {
         val providerByCode = LinkedHashMap<String, TtsEngineProvider>()
         providers.forEach { provider ->
@@ -140,7 +141,7 @@ object SpeechVoiceCatalogRepository {
                 emptyList()
             }
 
-            val options = if (packSpeakers.isNotEmpty()) {
+            val rawOptions = if (packSpeakers.isNotEmpty()) {
                 packSpeakers.map { sp ->
                     val speakerStyles = TtsPluginManager.parseStylesJson(sp.stylesJson)
                         .map { SpeechEmotion(it.name, it.code) }
@@ -214,6 +215,14 @@ object SpeechVoiceCatalogRepository {
                 emptyList()
             }
 
+            val options = if (includeSuppressedSpeakers) rawOptions else {
+                val suppressed = TtsEngineMetadataStore.pluginSpeakerStatuses(engineCode)
+                rawOptions.filter { voice ->
+                    if (voice.toneID.isBlank()) suppressed.isEmpty() else voice.toneID !in suppressed
+                }
+            }
+            // Filter after choosing the actual catalog; suppressing the last pack row
+            // must not expose built-in/default fallback as a new selectable voice.
             if (options.isEmpty() && engine == null) return@mapNotNull null
 
             val emotionMap = LinkedHashMap<String, SpeechEmotion>()

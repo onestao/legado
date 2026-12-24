@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="official_update_source_label">Official updates · GitHub (onestao/legado)</string>
+    <string name="official_update_proxy_enabled"> · GitHub proxy enabled</string>
+    <string name="official_update_not_production">The installed test or other package has no public release update path. Check the configured internal beta or the repository downloads.</string>
+    <string name="official_update_no_compatible">No compatible production APK was found in the repository releases. Plugin API artifacts are not application updates.</string>
+    <string name="official_update_recheck">This update no longer has a verified source. Check for updates again.</string>
+    <string name="official_update_verification_failed">The official APK failed package, signature, version, ABI or file verification. Installation was not opened.</string>
+</resources>

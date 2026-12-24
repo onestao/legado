@@ -5,10 +5,8 @@ import android.os.Build
 import io.legado.app.BuildConfig
 import io.legado.app.constant.AppConst
 import io.legado.app.constant.AppLog
-import io.legado.app.constant.EventBus
 import io.legado.app.constant.PreferKey
 import io.legado.app.data.appDb
-import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.lib.theme.ThemeRuntimeKeys
 import io.legado.app.utils.GSON
 import io.legado.app.utils.canvasrecorder.CanvasRecorderFactory
@@ -23,7 +21,6 @@ import io.legado.app.utils.getPrefString
 import io.legado.app.utils.getPrefStringSet
 import io.legado.app.utils.isNightMode
 import io.legado.app.utils.parseIpsFromString
-import io.legado.app.utils.postEvent
 import io.legado.app.utils.putPrefBoolean
 import io.legado.app.utils.putPrefInt
 import io.legado.app.utils.putPrefLong
@@ -108,20 +105,12 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
             PreferKey.adaptSpecialStyle -> adaptSpecialStyle = appCtx.getPrefBoolean(PreferKey.adaptSpecialStyle, true)
 
             PreferKey.themeMode -> {
+                val previous = themeMode
                 themeMode = appCtx.getPrefString(PreferKey.themeMode, "0")
                 isEInkMode = themeMode == "3"
-                val expectedNight = isNightTheme
-                Coroutine.async {
-                    runCatching {
-                        // 调用方在写入 themeMode 后会立刻同步 applyDayNight 重建界面，
-                        // 套件投影异步完成时界面可能已用旧偏好重建，需补发刷新事件。
-                        if (AppearanceKitManager.applyCurrentModeTheme(appCtx, expectedNight)) {
-                            postEvent(EventBus.MAIN_THEME_BACKGROUND_CHANGED, expectedNight)
-                            postEvent(EventBus.RECREATE, "")
-                        }
-                    }.onFailure {
-                        AppLog.put("apply current appearance kit theme failed\n${it.localizedMessage}", it)
-                    }
+                // All callers writing this preference share a single asynchronous projection.
+                if (previous != themeMode) {
+                    ThemeConfig.requestModeTransition(themeMode, isNightTheme)
                 }
             }
 

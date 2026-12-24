@@ -243,7 +243,9 @@ object Backup {
         currentCoroutineContext().ensureActive()
         appCtx.getSharedPreferences(backupPath, "config")?.let { sp ->
             val edit = sp.edit()
-            appCtx.defaultSharedPreferences.all.forEach { (key, value) ->
+            val preferences = io.legado.app.help.readaloud.speech.TtsEngineMetadataStore
+                .withPluginSpeakerPolicyBackupDefault(appCtx.defaultSharedPreferences.all)
+            preferences.forEach { (key, value) ->
                 if (BackupConfig.keyIsNotIgnore(key)) {
                     when (key) {
                         PreferKey.webDavPassword, PreferKey.s3SecretKey, PreferKey.s3SessionToken -> {

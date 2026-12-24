@@ -22,8 +22,15 @@ import io.legado.app.base.adapter.RecyclerAdapter
 import io.legado.app.data.entities.RssArticle
 
 
+/** Partial visual payload shared by classic RSS lists and all article styles. */
+internal object RssThemeChromePayload
+
 abstract class BaseRssArticlesAdapter<VB : ViewBinding>(context: Context, val callBack: CallBack) :
     RecyclerAdapter<RssArticle, VB>(context) {
+    internal fun refreshThemeChrome() {
+        if (getActualItemCount() > 0) notifyItemRangeChanged(getHeaderCount(), getActualItemCount(), RssThemeChromePayload)
+    }
+
     protected fun currentArticle(holder:ItemViewHolder):RssArticle? {
         val pos=holder.bindingAdapterPosition
         return if(pos==RecyclerView.NO_POSITION)null else getItemByLayoutPosition(pos)

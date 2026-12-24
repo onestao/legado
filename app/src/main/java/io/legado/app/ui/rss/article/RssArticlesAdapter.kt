@@ -39,11 +39,14 @@ class RssArticlesAdapter(context: Context, callBack: CallBack) :
         if (payloads.isNotEmpty()) {
             payloads.forEach { payload ->
                 when (payload) {
-                    "read" -> {
+                    "read", RssThemeChromePayload -> {
                         if (item.read) {
                             binding.tvTitle.setTextColor(context.secondaryTextColor)
                         } else {
                             binding.tvTitle.setTextColor(context.primaryTextColor)
+                        }
+                        if (payload === RssThemeChromePayload) {
+                            binding.tvPubDate.setTextColor(context.secondaryTextColor)
                         }
                     }
                     "title" -> {

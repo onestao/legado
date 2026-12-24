@@ -43,7 +43,8 @@ object SpeechVoiceGroupRepository {
                 .mapNotNull itemLoop@ { item ->
                     if (itemKey(item) in blockedKeys) return@itemLoop null
                     if (item.engineType == SpeechRoute.ENGINE_PLUGIN) {
-                        if (io.legado.app.help.readaloud.plugin.TtsPluginManager.isEngineManuallyDisabled(item.engineValue)) {
+                        if (io.legado.app.help.readaloud.plugin.TtsPluginManager.isEngineManuallyDisabled(item.engineValue) ||
+                            TtsEngineMetadataStore.pluginSpeakerPlaybackSuppression(item.engineValue, item.toneID) != null) {
                             return@itemLoop null
                         }
                         val resolvedCanonical = io.legado.app.help.readaloud.plugin.TtsPluginManager
@@ -170,6 +171,11 @@ object SpeechVoiceGroupRepository {
                 }
             }
             SpeechRoute.ENGINE_PLUGIN -> {
+                // Expose suppressed voices as unavailable to AI/group management.
+                // Stored plugin items are never erased by this validity result.
+                if (TtsEngineMetadataStore.pluginSpeakerPlaybackSuppression(item.engineValue, item.toneID) != null) {
+                    return false
+                }
                 val pluginGroup = SpeechVoiceCatalogRepository.pluginGroups(includeDisabled = true)
                     .firstOrNull { it.engineValue.equals(item.engineValue, ignoreCase = true) }
                     ?: return false

@@ -2,7 +2,64 @@
 <androidx.preference.PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto">
 
-    <!-- Search index for the real Compose appearance settings. -->
+    <!-- Search index for the one real Compose appearance settings page. -->
+    <io.legado.app.lib.prefs.NameListPreference
+        android:defaultValue="0"
+        android:entries="@array/theme_mode"
+        android:entryValues="@array/theme_mode_v"
+        android:key="themeMode"
+        android:summary="@string/theme_mode_desc"
+        android:title="@string/theme_mode"
+        app:iconSpaceReserved="false" />
+
+    <io.legado.app.lib.prefs.Preference
+        android:key="appearanceKit"
+        android:summary="@string/appearance_kit_summary"
+        android:title="@string/appearance_kit_manage" />
+
+    <io.legado.app.lib.prefs.Preference
+        android:key="appearance_font_editor"
+        android:summary="@string/appearance_font_settings_summary"
+        android:title="@string/appearance_font_settings" />
+
+    <io.legado.app.lib.prefs.Preference
+        android:key="appearance_background_editor"
+        android:summary="@string/appearance_background_settings_summary"
+        android:title="@string/appearance_background_settings" />
+
+    <io.legado.app.lib.prefs.Preference
+        android:key="appearance_surface_editor"
+        android:summary="@string/appearance_surface_settings_summary"
+        android:title="@string/appearance_surface_settings" />
+
+    <io.legado.app.lib.prefs.NameListPreference
+        android:defaultValue="bookshelf"
+        android:key="defaultHomePage"
+        android:title="@string/default_home_page"
+        app:entries="@array/default_home_page"
+        app:entryValues="@array/default_home_page_value" />
+
+    <io.legado.app.lib.prefs.SwitchPreference
+        android:defaultValue="false"
+        android:key="antiAlias"
+        android:summary="@string/pref_anti_alias_summary"
+        android:title="@string/anti_alias" />
+
+    <io.legado.app.lib.prefs.SwitchPreference
+        android:defaultValue="true"
+        android:key="highBrush"
+        android:summary="@string/high_brush_summary"
+        android:title="@string/high_brush_title" />
+
+    <io.legado.app.lib.prefs.Preference
+        android:key="welcomeConfig"
+        android:summary="@string/welcome_style_summary"
+        android:title="@string/welcome_style" />
+
+    <io.legado.app.lib.prefs.Preference
+        android:key="share_note_template_manage"
+        android:summary="@string/appearance_share_templates_summary"
+        android:title="@string/appearance_share_templates" />
     <io.legado.app.lib.prefs.Preference
         android:key="uiDesignEngine"
         android:summary="@string/ui_design_engine_summary"
@@ -60,7 +117,7 @@
     <io.legado.app.lib.prefs.Preference
         android:key="theme_manage"
         android:summary="@string/theme_list_summary"
-        android:title="@string/theme_list"
+        android:title="@string/appearance_theme_packages"
         app:iconSpaceReserved="false" />
 
     <io.legado.app.lib.prefs.Preference
@@ -93,11 +150,6 @@
         android:title="@string/bubble_manage"
         app:iconSpaceReserved="false" />
 
-    <io.legado.app.lib.prefs.Preference
-        android:key="read_aloud_capsule_manage"
-        android:summary="@string/read_aloud_capsule_manage_summary"
-        android:title="@string/read_aloud_capsule_manage"
-        app:iconSpaceReserved="false" />
 
     <io.legado.app.lib.prefs.Preference
         android:key="epub_loading_templates"

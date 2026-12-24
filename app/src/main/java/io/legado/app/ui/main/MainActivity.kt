@@ -74,6 +74,7 @@ import io.legado.app.help.storage.Backup
 import io.legado.app.lib.dialogs.alert
 import io.legado.app.lib.theme.ThemeStore
 import io.legado.app.lib.theme.UiGlassPolicy
+import io.legado.app.help.config.ThemeModeTransitionGate
 import io.legado.app.lib.theme.UiDesignPreferences
 import io.legado.app.lib.theme.UiDesignEngine
 import io.legado.app.lib.theme.UiCorner
@@ -189,6 +190,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     private var bottomNavigationInset = 0
     private var mainChromeSnapshot by mutableStateOf(MainChromeSnapshot())
     private var mainChromeBadgeCount = 0
+    private val renderedEInkMode = AppConfig.isEInkMode
     private var mainPagerScrollActive = false
     private val mainChromeLowRam by lazy {
         getSystemService(android.app.ActivityManager::class.java)?.isLowRamDevice == true
@@ -458,7 +460,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         refreshMainThemeBackground()
         refreshBottomNavigationConfig()
         binding.root.post {
-            scheduleLiquidGlassWarmup()
+            if (!liquidGlassReady) scheduleLiquidGlassWarmup() else scheduleLiquidGlassSetup()
         }
         if (isSidebarMode()) {
             updateSideGoalHeader()
@@ -528,7 +530,9 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     }
 
     override fun upBackgroundImage() {
-        refreshMainThemeBackground(force = true)
+        // The signature includes file identity, mode, crop/blur and fallback color.
+        // Repeated configuration/background callbacks no longer decode the same image.
+        refreshMainThemeBackground()
     }
 
     override fun onNavigationItemSelected(item: MenuItem): Boolean {
@@ -768,12 +772,12 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         syncLiquidGlassSampleBackground()
         if (scheduleWarmup) {
             binding.root.post {
-                scheduleLiquidGlassWarmup()
+                if (!liquidGlassReady) scheduleLiquidGlassWarmup() else scheduleLiquidGlassSetup()
             }
         }
     }
 
-    private fun refreshBottomNavigationConfig() {
+    private fun refreshBottomNavigationConfig(scheduleWarmup: Boolean = true) {
         val signature = NavigationBarIconConfig.currentSignature(AppConfig.isNightTheme)
         if (bottomNavigationConfigSignature == signature) {
             return
@@ -782,7 +786,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         NavigationBarIconConfig.applyCurrentBottomConfig(AppConfig.isNightTheme)
         applyBottomNavigationIcons()
         applyBottomLayoutMode()
-        scheduleLiquidGlassWarmup()
+        if (scheduleWarmup) scheduleLiquidGlassWarmup()
         binding.bottomNavigationView.doOnLayout {
             updateBottomNavigationIndicator(animate = false)
         }
@@ -2417,10 +2421,16 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
      * 如果重启太快fragment不会重建,这里更新一下书架的排序
      */
     override fun recreate() {
-        (fragmentMap[getFragmentId(bookshelfPosition())] as? BaseBookshelfFragment)?.run {
-            upSort()
+        if (!beginThemeSafeRecreate()) return
+        try {
+            (fragmentMap[getFragmentId(bookshelfPosition())] as? BaseBookshelfFragment)?.run {
+                upSort()
+            }
+            super.recreate()
+        } catch (failure: RuntimeException) {
+            themeSafeRecreateFailed()
+            throw failure
         }
-        super.recreate()
     }
 
     override fun observeLiveBus() {
@@ -2434,9 +2444,34 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
             }
             publishMainChromeSnapshot()
         }
-        observeEvent<String>(EventBus.RECREATE) {
-            refreshMainThemeBackground(force = true, scheduleWarmup = false)
-            recreate()
+        observeEvent<String>(EventBus.RECREATE) { event ->
+            if (!shouldHandleThemeRecreateEvent(event)) return@observeEvent
+            if (!ThemeModeTransitionGate.canHotApply(event, renderedEInkMode, AppConfig.isEInkMode)) {
+                // E-ink switches the legacy/native shell. Package/restore events may
+                // change layout structure and still legitimately require a rebuild.
+                recreate()
+            } else {
+                applyCommittedModeTheme()
+                refreshBottomNavigationConfig(scheduleWarmup = false)
+                refreshMainThemeBackground(scheduleWarmup = false)
+                refreshMainTopBars(binding.root)
+                // Offscreen tabs are retained by the pager. Refresh their legacy
+                // chrome, not the Fragment/adapter, so tab/scroll/content stay put.
+                fragmentMap.values.toList().forEach { fragment ->
+                    when (fragment) {
+                        is RssFragment -> fragment.refreshThemeChrome()
+                        is ReadRecordFragment -> fragment.refreshThemeChrome()
+                        else -> Unit
+                    }
+                }
+                applyBottomNavigationIcons()
+                syncNativeMainChromeVisibility()
+                publishMainChromeSnapshot()
+                updateAiFloatingBall()
+                // Warm-up is a first-layout recovery path, not a four-pass theme animation.
+                clearLiquidGlassCallbacks()
+                scheduleLiquidGlassSetup()
+            }
         }
         observeEvent<Boolean>(EventBus.NAVIGATION_BAR_CHANGED) {
             if (it == AppConfig.isNightTheme) {

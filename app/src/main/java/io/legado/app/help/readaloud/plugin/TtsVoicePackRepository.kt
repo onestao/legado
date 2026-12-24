@@ -12,6 +12,9 @@ import io.legado.app.constant.AppLog
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.readaloud.speech.SpeechRoute
 import io.legado.app.help.readaloud.speech.SpeechVoiceGroupRepository
+import io.legado.app.help.readaloud.speech.PluginSpeakerStatus
+import io.legado.app.help.readaloud.speech.TtsEngineMetadataStore
+import io.legado.app.constant.EventBus
 import io.legado.app.model.ReadBook
 import io.legado.app.service.BaseReadAloudService
 import io.legado.app.model.ReadAloud
@@ -240,7 +243,78 @@ object TtsVoicePackRepository {
         return updateSpeakerTuning(engineCode, speakerCode, speed = 1.0f, pitch = 1.0f, volume = 1.0f)
     }
 
-    fun pluginEngineReferences(engineCode: String): PluginEngineReferences {
+    // Local visibility/use management; keep every source row, pack asset and
+    // saved binding intact. Removing a voice is a reversible local exclusion.
+    fun setPluginSpeakerEnabled(engineCode: String, speakerCode: String, enabled: Boolean): Boolean =
+        changePluginSpeakerStatus(
+            engineCode, speakerCode,
+            if (enabled) PluginSpeakerStatus.ENABLED else PluginSpeakerStatus.DISABLED
+        )
+
+    fun restorePluginSpeaker(engineCode: String, speakerCode: String): Boolean =
+        setPluginSpeakerEnabled(engineCode, speakerCode, enabled = true)
+
+    fun removePluginSpeakerFromCatalog(engineCode: String, speakerCode: String): Boolean =
+        changePluginSpeakerStatus(engineCode, speakerCode, PluginSpeakerStatus.REMOVED)
+
+    private fun changePluginSpeakerStatus(
+        engineCode: String,
+        speakerCode: String,
+        target: PluginSpeakerStatus
+    ): Boolean {
+        val exactEngineCode = engineCode.trim()
+        require(exactEngineCode.isNotBlank() && speakerCode.isNotBlank()) { "发音人标识无效" }
+        val dao = appDb.ttsPluginDao
+
+        // Built-in descriptors may be supplied by plugin code. Query outside Room,
+        // never fetch a network catalog just to change a local setting.
+        val builtinGeneration = TtsPluginManager.catalogVersion.value
+        val builtinExists = if (target != PluginSpeakerStatus.ENABLED &&
+            TtsEngineMetadataStore.pluginSpeakerStatus(exactEngineCode, speakerCode) == PluginSpeakerStatus.ENABLED &&
+            dao.speakersByEngine(exactEngineCode).isEmpty()
+        ) {
+            runCatching {
+                TtsPluginManager.findProvider(exactEngineCode, includeDisabled = true)
+                    ?.builtInSpeakers()?.any { it.code == speakerCode } == true
+            }.getOrDefault(false)
+        } else false
+
+        val changed = appDb.runInTransaction(Callable {
+            val packed = dao.speakersByEngine(exactEngineCode)
+            TtsPluginManager.withSpeakerPolicyCommit {
+                val current = TtsEngineMetadataStore.pluginSpeakerStatus(exactEngineCode, speakerCode)
+                if (current == target) return@withSpeakerPolicyCommit false
+                if (current == PluginSpeakerStatus.REMOVED && target == PluginSpeakerStatus.DISABLED) {
+                    throw TtsPluginException("发音人已移除，请先恢复")
+                }
+                // A stale catalog cannot create a suppression for an unknown ID.
+                // Restoration of previously suppressed IDs remains possible.
+                if (current == PluginSpeakerStatus.ENABLED) {
+                    val exists = if (packed.isNotEmpty()) packed.any { it.code == speakerCode }
+                        else builtinExists && TtsPluginManager.catalogVersion.value == builtinGeneration
+                    if (!exists) throw TtsPluginException("发音人目录已变更，请刷新后重试")
+                }
+                if (target == PluginSpeakerStatus.REMOVED) {
+                    // Same Room write gate as new character/book/group references;
+                    // admission lock also excludes new synthesis registrations.
+                    val refs = pluginEngineReferences(exactEngineCode, speakerCode)
+                    if (refs.hasReferences) {
+                        throw TtsPluginException("发音人仍被${refs.blockers()}使用，未从本机移除。可停用并保留原设置。")
+                    }
+                }
+                TtsEngineMetadataStore.setPluginSpeakerStatus(exactEngineCode, speakerCode, target)
+            }
+        })
+        if (changed) {
+            TtsPluginManager.bumpCatalogVersion()
+            // Refresh management and player labels. Normal playback checks the
+            // policy for new synthesis; don't cancel a currently streaming cue.
+            ReadAloudConfigChangeNotifier.notify(EventBus.READ_ALOUD_CONFIG_SCOPE_SPEAKER_CATALOG)
+        }
+        return changed
+    }
+
+    fun pluginEngineReferences(engineCode: String, speakerCode: String? = null): PluginEngineReferences {
         val groupDao = appDb.readAloudSpeakerGroupDao
         val historical = groupDao.groups()
             .filter(SpeechVoiceGroupRepository::isInvalidGroup)
@@ -253,20 +327,24 @@ object TtsVoicePackRepository {
             (BaseReadAloudService.activeSpeechRoutesSnapshot() +
                 SpeechRoute.fromTtsEngineValue(activeBook?.getTtsEngine() ?: AppConfig.ttsEngine))
                 .firstOrNull { it.engineType == SpeechRoute.ENGINE_PLUGIN &&
-                    it.engineValue.equals(engineCode, ignoreCase = true) }
+                    it.engineValue.equals(engineCode, ignoreCase = true) &&
+                    (speakerCode == null || it.toneID.isBlank() || it.toneID == speakerCode) }
         } else null
-        val synthesisRoute = if (TtsPluginManager.hasActiveReadAloudSynthesis(engineCode))
-            SpeechRoute(engineType = SpeechRoute.ENGINE_PLUGIN, engineValue = engineCode) else null
+        val activeSynthesis = if (speakerCode == null) TtsPluginManager.hasActiveReadAloudSynthesis(engineCode)
+            else TtsPluginManager.hasActivePluginSpeakerSynthesis(engineCode, speakerCode)
+        val synthesisRoute = if (activeSynthesis)
+            SpeechRoute(engineType = SpeechRoute.ENGINE_PLUGIN, engineValue = engineCode, toneID = speakerCode.orEmpty()) else null
         return PluginEngineReferencePolicy.inspect(
             code = engineCode,
             characters = appDb.bookCharacterDao.allCharacters().asSequence().map { SpeechRoute.fromJson(it.speechRouteJson) },
             books = appDb.bookDao.all.asSequence().map { SpeechRoute.fromTtsEngineValue(it.getTtsEngine()) },
             groups = groupDao.items().asSequence().map {
-                PluginEngineReferencePolicy.GroupMember(it.engineType, it.engineValue, it.groupId in historical)
+                PluginEngineReferencePolicy.GroupMember(it.engineType, it.engineValue, it.groupId in historical, it.toneID)
             },
             globalDefault = SpeechRoute.fromTtsEngineValue(AppConfig.ttsEngine),
             currentBook = SpeechRoute.fromTtsEngineValue(ReadBook.book?.getTtsEngine()),
-            activePlayback = activeRoute ?: synthesisRoute
+            activePlayback = activeRoute ?: synthesisRoute,
+            speakerCode = speakerCode
         )
     }
 

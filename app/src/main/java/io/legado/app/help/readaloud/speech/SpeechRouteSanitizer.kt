@@ -169,14 +169,27 @@ object SpeechRouteSanitizer {
         return route.engineType == SpeechRoute.ENGINE_HTTP && route.engineValue == httpTtsId
     }
 
+    internal fun isStructurallyValidPluginRoute(
+        route: SpeechRoute,
+        groups: () -> List<SpeechVoiceEngineGroup>
+    ): Boolean {
+        // A suppressed voice can disappear from a dynamic catalog refresh. Keep
+        // the stored binding as intentionally unavailable, never rewrite it.
+        if (route.toneID.isNotBlank() &&
+            TtsEngineMetadataStore.pluginSpeakerStatus(route.engineValue, route.toneID) != PluginSpeakerStatus.ENABLED) {
+            return true
+        }
+        val group = groups().firstOrNull { it.engineValue.equals(route.engineValue, ignoreCase = true) } ?: return true
+        if (route.toneID.isBlank()) return true
+        return group.options.isEmpty() || group.options.any { it.toneID == route.toneID }
+    }
+
     private fun isValid(route: SpeechRoute, httpTtsList: List<HttpTTS>): Boolean {
         if (!route.isConfigured) return true
         if (route.engineType == SpeechRoute.ENGINE_PLUGIN) {
-            // Preserve saved plugin routes while companion plugin or sub-engine is disabled or temporarily absent.
-            val pluginGroups = SpeechVoiceCatalogRepository.pluginGroups(includeDisabled = true)
-            val group = pluginGroups.firstOrNull { it.engineValue.equals(route.engineValue, ignoreCase = true) } ?: return true
-            if (route.toneID.isBlank()) return true
-            return group.options.isEmpty() || group.options.any { it.toneID == route.toneID }
+            return isStructurallyValidPluginRoute(route) {
+                SpeechVoiceCatalogRepository.pluginGroups(includeDisabled = true, includeSuppressedSpeakers = true)
+            }
         }
         if (route.engineType != SpeechRoute.ENGINE_HTTP) return true
         val id = route.engineValue.toLongOrNull() ?: return false

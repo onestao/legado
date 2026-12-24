@@ -240,6 +240,7 @@
         <!-- 配置界面 -->
         <activity
             android:name=".ui.config.ConfigActivity"
+            android:configChanges="uiMode"
             android:launchMode="standard" />
         <activity
             android:name=".ui.autoTask.AutoTaskActivity"

@@ -8,6 +8,21 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
+import androidx.fragment.app.FragmentActivity
+import io.legado.app.R
+import io.legado.app.ui.config.AppearanceSettingsRoutes
+import io.legado.app.ui.config.AppearanceThemeEditorGroup
+import io.legado.app.ui.config.AppearanceKitActivity
+import io.legado.app.ui.config.ThemeConfigFragment
+import io.legado.app.ui.config.ThemeManageActivity
+import io.legado.app.ui.config.ConfigTag
+import io.legado.app.ui.config.compose.SettingChoiceSpec
+import io.legado.app.ui.config.compose.SettingActionSpec
+import io.legado.app.ui.config.compose.SettingSwitchSpec
+import io.legado.app.ui.config.compose.compactSettingEntries
+import io.legado.app.ui.config.compose.findSettingTargetIndex
+import io.legado.app.ui.config.compose.dispatchSettingSearchTarget
+import org.xmlpull.v1.XmlPullParser
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.platform.ComposeView
@@ -125,6 +140,133 @@ class NativeMyExploreInteractionTest {
             }.commit()
         }
     }
+    @Test fun materialUnifiedAppearancePageAndRoutes() = verifyUnifiedAppearance(UiDesignEngine.MATERIAL_EXPRESSIVE)
+    @Test fun miuixUnifiedAppearancePageAndRoutes() = verifyUnifiedAppearance(UiDesignEngine.MIUIX)
+
+    private fun verifyUnifiedAppearance(engine: UiDesignEngine) {
+        val owner = Robolectric.buildActivity(FragmentActivity::class.java).setup()
+        val activity = owner.get()
+        val oldInk = AppConfig.isEInkMode
+        val prefs = activity.defaultSharedPreferences
+        val settingsKeys = UiDesignPreferences.keys + PreferKey.themeMode +
+            AppearanceSettingsRoutes.movedFromOther
+        val saved = prefs.all.filterKeys { it in settingsKeys }
+        val root = FrameLayout(activity).apply { id = View.generateViewId() }
+        activity.setContentView(root)
+        val fragment = ThemeConfigFragment()
+        try {
+            AppConfig.isEInkMode = false
+            prefs.edit().putString(PreferKey.themeMode, "1").commit()
+            UiDesignPreferences.write(activity, UiDesignPreferences.read(activity).copy(engine = engine,
+                colorMode = UiDesignColorMode.SEED, glass = false))
+            activity.supportFragmentManager.beginTransaction().add(root.id, fragment).commitNow()
+            val page = fragment.appearancePageSpec()
+            val items = page.sections.flatMap { it.items }
+            val keys = items.map { it.key }
+            assertEquals(R.string.appearance_settings, page.titleRes)
+            assertEquals("six user-facing domains", 6, page.sections.size)
+            assertEquals("no duplicated controls", keys.toSet().size, keys.size)
+            assertTrue(keys.containsAll(UiDesignPreferences.keys + PreferKey.themeMode +
+                AppearanceSettingsRoutes.movedFromOther +
+                setOf("theme_manage", AppearanceSettingsRoutes.KIT_MANAGE,
+                    "navigation_bar_manage", "top_bar_manage", "book_info_manage",
+                    "bubble_manage", "epub_loading_templates",
+                    "discoverySubscriptionSettings", "share_note_template_manage", ConfigTag.COVER_CONFIG,
+                    ConfigTag.WELCOME_CONFIG, PreferKey.launcherIcon, PreferKey.mainTransparentStatusBar,
+                    PreferKey.immersiveManageBar)))
+            assertFalse("capsule belongs to read-aloud settings", keys.contains(AppearanceSettingsRoutes.LEGACY_CAPSULE_KEY))
+            assertTrue(audioManagementMyRow(activity).searchAliases.contains("胶囊"))
+            val section = appearanceMySection(activity)
+            assertEquals(listOf(AppearanceSettingsRoutes.OVERVIEW_KEY, "ai_setting"), section.rows.map { it.key })
+            fun xmlRows(resId: Int): List<MySettingsSubSearchItem> {
+                val result = mutableListOf<MySettingsSubSearchItem>()
+                val parser = activity.resources.getXml(resId)
+                try {
+                    while (parser.eventType != XmlPullParser.END_DOCUMENT) {
+                        if (parser.eventType == XmlPullParser.START_TAG) {
+                            val ns = "http://schemas.android.com/apk/res/android"
+                            val key = parser.getAttributeValue(ns, "key")
+                            val titleRes = parser.getAttributeResourceValue(ns, "title", 0)
+                            if (!key.isNullOrBlank() && titleRes != 0) {
+                                result += MySettingsSubSearchItem(AppearanceSettingsRoutes.OVERVIEW_KEY,
+                                    activity.getString(titleRes), "", key, ConfigTag.THEME_CONFIG)
+                            }
+                        }
+                        parser.next()
+                    }
+                } finally { parser.close() }
+                return result
+            }
+            val search = xmlRows(R.xml.pref_config_theme)
+            val entries = compactSettingEntries(page)
+            assertEquals(search.map { it.key }.toSet().size, search.size)
+            search.forEach { assertTrue("missing search target ${it.key}", findSettingTargetIndex(entries, it.key) >= 0) }
+            assertTrue(xmlRows(R.xml.pref_config_other).none { it.key in AppearanceSettingsRoutes.movedFromOther })
+            assertEquals(1, xmlRows(R.xml.pref_main).count { it.key == AppearanceSettingsRoutes.OVERVIEW_KEY })
+            assertTrue(xmlRows(R.xml.pref_main).none { it.key in listOf(PreferKey.themeMode, AppearanceSettingsRoutes.KIT_MANAGE) })
+            val searchResults = buildVisibleSections(listOf(section), search, "themeMode",
+                MyWebServiceUiState(false, ""), MyWebServiceUiState(false, ""), "")
+            assertEquals(PreferKey.themeMode, searchResults.single().rows.single().searchTarget?.key)
+            val mode = items.single { it.key == PreferKey.themeMode } as SettingChoiceSpec
+            assertEquals(listOf("0", "1", "2", "3"), mode.options.map { it.value })
+            val home = items.single { it.key == PreferKey.defaultHomePage } as SettingChoiceSpec
+            val alternateHome = home.options.first { it.value != home.selectedValue }.value
+            home.onSelected(alternateHome)
+            assertEquals(alternateHome, prefs.getString(PreferKey.defaultHomePage, null))
+            val highRefresh = items.single { it.key == PreferKey.highBrush } as SettingSwitchSpec
+            assertFalse(dispatchSettingSearchTarget(highRefresh, true) { fail("Search must not toggle a setting") })
+            val oldTarget = findSettingTargetIndex(entries, PreferKey.fontScale)
+            assertEquals(AppearanceSettingsRoutes.FONT_EDITOR, entries[oldTarget].setting?.key)
+            fun launch(key: String) = (items.single { it.key == key } as SettingActionSpec).let { item ->
+                assertTrue(dispatchSettingSearchTarget(item, true) { (it as SettingActionSpec).onClick() })
+                checkNotNull(shadowOf(activity).nextStartedActivity)
+            }
+            launch(AppearanceSettingsRoutes.KIT_MANAGE).let {
+                assertEquals(AppearanceKitActivity::class.java.name, it.component?.className)
+            }
+            mapOf(
+                AppearanceSettingsRoutes.FONT_EDITOR to AppearanceThemeEditorGroup.FONT,
+                AppearanceSettingsRoutes.BACKGROUND_EDITOR to AppearanceThemeEditorGroup.IMAGE,
+                AppearanceSettingsRoutes.SURFACE_EDITOR to AppearanceThemeEditorGroup.INTERFACE
+            ).forEach { (key, group) ->
+                launch(key).let {
+                    assertEquals(ThemeManageActivity::class.java.name, it.component?.className)
+                    assertEquals(group.name, it.getStringExtra(AppearanceSettingsRoutes.EDITOR_GROUP_EXTRA))
+                }
+            }
+            // Render the actual attached ThemeConfigFragment via its real Compose host,
+            // not a generated model screenshot. Test only the JVM/native renderer, not Android 16.
+            repeat(14) {
+                Snapshot.sendApplyNotifications()
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
+                root.measure(View.MeasureSpec.makeMeasureSpec(420, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(820, View.MeasureSpec.EXACTLY))
+                root.layout(0, 0, 420, 820)
+            }
+            val texts = checkNotNull(findRoot(fragment.requireView())).semanticsOwner.getAllSemanticsNodes(true)
+                .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty() }
+                .map { it.text }
+            assertTrue("theme style control must be rendered", texts.contains(activity.getString(R.string.ui_design_engine)))
+            assertTrue("theme mode control must be rendered", texts.contains(activity.getString(R.string.theme_mode)))
+            frame(root, "appearance-${engine.name}-top")
+        } finally {
+            (fragment.view as? ComposeView)?.disposeComposition()
+            owner.pause().stop().destroy()
+            AppConfig.isEInkMode = oldInk
+            prefs.edit().also { edit ->
+                settingsKeys.forEach { edit.remove(it) }
+                saved.forEach { (key, value) ->
+                    when (value) {
+                        is String -> edit.putString(key, value)
+                        is Int -> edit.putInt(key, value)
+                        is Boolean -> edit.putBoolean(key, value)
+                        else -> Unit
+                    }
+                }
+            }.commit()
+        }
+    }
+
     @Test fun realClassicSourceBindingResetsRecycledArrow() {
         val owner=Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val activity=owner.get(); val oldInk=AppConfig.isEInkMode

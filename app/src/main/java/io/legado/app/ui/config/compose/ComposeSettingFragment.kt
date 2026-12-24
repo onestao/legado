@@ -26,6 +26,11 @@ import io.legado.app.utils.putPrefInt
 internal const val SETTINGS_SEARCH_ORIGIN_EXTRA = "settingsSearchOrigin"
 
 private val safeSearchActionKeys = setOf(
+    io.legado.app.ui.config.AppearanceSettingsRoutes.KIT_MANAGE,
+    io.legado.app.ui.config.AppearanceSettingsRoutes.FONT_EDITOR,
+    io.legado.app.ui.config.AppearanceSettingsRoutes.BACKGROUND_EDITOR,
+    io.legado.app.ui.config.AppearanceSettingsRoutes.SURFACE_EDITOR,
+    io.legado.app.ui.config.ConfigTag.WELCOME_CONFIG,
     "theme_manage", "navigation_bar_manage", "discoverySubscriptionSettings", "top_bar_manage", "book_info_manage", "bubble_manage",
     "read_aloud_capsule_manage", "share_note_template_manage", "epub_loading_templates", "coverRule", "coverCollectionManage",
     "networkDns", "webDavAccountManage", "s3ContainerManage", "libraryContainerManage",

@@ -101,7 +101,7 @@
         \u3000\u3000 This is an open source reading software newly developed by Kotlin, welcome to join us.
     </string>
     <string name="app_share_description">
-        阅读Archive download link：\n https://github.com/Rimchars/legado/releases
+        阅读Archive download link：\n https://github.com/onestao/legado/releases
     </string>
     <string name="version_name">Version %s</string>
     <string name="pt_background_verification">Background-verification</string>

@@ -18,9 +18,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.platform.ComposeView
-import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.Observer
 import com.jeremyliao.liveeventbus.LiveEventBus
 import io.legado.app.constant.EventBus
@@ -32,10 +31,9 @@ import io.legado.app.lib.theme.backgroundColor
 import io.legado.app.model.ReadAloud
 import io.legado.app.model.ReadBook
 import io.legado.app.service.BaseReadAloudService
-import io.legado.app.ui.book.read.config.ReadAloudConfigDialog
+import io.legado.app.ui.book.read.config.AudioResourceManagementActivity
 import io.legado.app.ui.main.MainActivity
 import io.legado.app.utils.LogUtils
-import io.legado.app.utils.showDialogFragment
 import io.legado.app.utils.startActivityForBook
 import java.lang.ref.WeakReference
 
@@ -123,12 +121,21 @@ object ReadAloudAppWideCapsuleController : Application.ActivityLifecycleCallback
         ensureObservers()
         val compat = activity as? AppCompatActivity
         resumedActivityRef = compat?.let(::WeakReference)
-        syncCurrentActivity()
+        // Activity callbacks can precede ViewTreeLifecycleOwner.ON_RESUME. Wait for that
+        // dispatch; an intervening pause clears the reference and invalidates this attach.
+        mainHandler.post {
+            if (resumedActivityRef?.get() === compat) syncCurrentActivity()
+        }
     }
 
     override fun onActivityPaused(activity: Activity) {
+        if (resumedActivityRef?.get() === activity) {
+            resumedActivityRef = null
+        }
+        // Playback/config callbacks are observeForever listeners. Never mount into a paused
+        // Activity, nor retain this transient composition through its ON_STOP/ON_RESUME cycle.
         if (activeActivityRef?.get() === activity) {
-            activeOverlay?.onHostPaused()
+            detachOverlay()
         }
     }
 
@@ -154,7 +161,10 @@ object ReadAloudAppWideCapsuleController : Application.ActivityLifecycleCallback
 
     private fun syncCurrentActivity() {
         val activity = resumedActivityRef?.get()
-            ?.takeIf { !it.isFinishing && !it.isDestroyed }
+            ?.takeIf {
+                !it.isFinishing && !it.isDestroyed &&
+                    it.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+            }
         val shouldShow = activity != null && ReadAloudCapsuleLogic.shouldAttachAppWideCapsule(
             activitySimpleName = activity::class.java.simpleName,
             globalInAppEnabled = AppConfig.readAloudCapsuleGlobalInApp,
@@ -221,7 +231,8 @@ private class ReadAloudAppWideOverlayView(
     private val onStopped: () -> Unit
 ) : FrameLayout(activity) {
 
-    private val composeView = ComposeView(activity)
+    private val composition = ReaderTransientComposition(activity, sampleSource)
+    private val composeView = composition.view
     private val capsuleBounds = RectF()
     private val quickPopoverBounds = RectF()
     private var swallowingDismissGesture = false
@@ -245,7 +256,6 @@ private class ReadAloudAppWideOverlayView(
     init {
         setBackgroundColor(AndroidColor.TRANSPARENT)
         activity.onBackPressedDispatcher.addCallback(activity, popoverBack)
-        composeView.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
         addView(
             composeView,
             LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
@@ -299,16 +309,11 @@ private class ReadAloudAppWideOverlayView(
         uiState = buildUiState(playbackState, foreground = true)
     }
 
-    fun onHostPaused() {
-        dismissQuickPopover()
-        uiState = uiState.copy(foregroundActive = false)
-    }
-
     fun dispose() {
         dismissQuickPopover()
         popoverBack.remove()
         capsuleBounds.setEmpty()
-        composeView.disposeComposition()
+        composition.dispose()
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
@@ -455,7 +460,7 @@ private class ReadAloudAppWideOverlayView(
     private fun openSettings() {
         dismissQuickPopover()
         runCatching {
-            activity.showDialogFragment(ReadAloudConfigDialog())
+            AudioResourceManagementActivity.start(activity, AudioResourceManagementActivity.Section.HOME)
         }
     }
 

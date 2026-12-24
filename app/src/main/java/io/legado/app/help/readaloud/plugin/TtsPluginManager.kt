@@ -96,6 +96,37 @@ object TtsPluginManager {
     private val providerOwnerMap = LinkedHashMap<String, String>()
     private val providerOwnerPackageMap = LinkedHashMap<String, String>()
     private val activeSyntheses = ConcurrentHashMap<String, ActiveSynthesis>()
+    // Serialize admission of new exact speaker synthesis with local removal's
+    // final reference check. No provider calls or synthesis preparation under
+    // this lock; removal reads local references inside its existing Room gate.
+    private val speakerPolicyCommitLock = Any()
+
+    internal fun <T> withSpeakerPolicyCommit(block: () -> T): T =
+        synchronized(speakerPolicyCommitLock, block)
+
+    private fun ensureSpeakerPolicyAllows(route: SpeechRoute, scope: String) {
+        if (TtsEngineMetadataStore.pluginSpeakerPlaybackSuppression(
+                route.engineValue, route.toneID, explicitSample = scope == SCOPE_SAMPLE
+            ) != null
+        ) {
+            throw NoStackTraceException(
+                if (route.toneID.isBlank()) "默认音色不明确，请选择具体可用发音人"
+                else "该发音人已停用或从本机目录移除"
+            )
+        }
+    }
+
+    private fun admitSpeakerSynthesis(
+        requestId: String,
+        route: SpeechRoute,
+        scope: String,
+        provider: TtsEngineProvider,
+        signal: TtsCancellationSignal,
+        preparedSpeakerCode: String
+    ) = withSpeakerPolicyCommit {
+        ensureSpeakerPolicyAllows(route, scope)
+        activeSyntheses[requestId] = ActiveSynthesis(scope, route.engineValue.lowercase(), provider, signal, preparedSpeakerCode)
+    }
 
     private val _pluginsFlow = MutableStateFlow<List<InstalledTtsPluginInfo>>(emptyList())
     val pluginsFlow: StateFlow<List<InstalledTtsPluginInfo>> = _pluginsFlow.asStateFlow()
@@ -892,12 +923,12 @@ object TtsPluginManager {
         volumeOverride: Float? = null,
         resolvedSpeed: Float? = null
     ): ByteArray {
-        val prepared = prepareSynthesis(route, text, speechRate, speedOverride, pitchOverride, volumeOverride, resolvedSpeed)
+        val prepared = prepareSynthesis(route, text, speechRate, speedOverride, pitchOverride, volumeOverride, resolvedSpeed, scope)
         val signal = externalCancellation ?: TtsCancellationSignal()
         val requestId = prepared.request.requestId
         val provider = prepared.provider
         signal.setOnCancelListener { runCatching { provider.cancel(requestId) } }
-        activeSyntheses[requestId] = ActiveSynthesis(scope, route.engineValue.lowercase(), provider, signal)
+        admitSpeakerSynthesis(requestId, route, scope, provider, signal, prepared.request.speakerCode)
         return try {
             val audio = executeWithRetry(provider, prepared.request, signal)
             when (audio) {
@@ -958,7 +989,7 @@ object TtsPluginManager {
         scope: String = SCOPE_READ_ALOUD,
         resolvedSpeed: Float? = null
     ): InputStream {
-        val prepared = prepareSynthesis(route, text, speechRate, null, null, null, resolvedSpeed)
+        val prepared = prepareSynthesis(route, text, speechRate, null, null, null, resolvedSpeed, scope)
         val provider = prepared.provider
         if (provider !is TtsStreamingEngineProvider) {
             val bytes = synthesizeToBytes(route, text, speechRate, externalCancellation, scope, resolvedSpeed = resolvedSpeed)
@@ -968,7 +999,7 @@ object TtsPluginManager {
         val requestId = prepared.request.requestId
         signal.setOnCancelListener { runCatching { provider.cancel(requestId) } }
         val stream = StreamingAudioInputStream(signal)
-        activeSyntheses[requestId] = ActiveSynthesis(scope, route.engineValue.lowercase(), provider, signal)
+        admitSpeakerSynthesis(requestId, route, scope, provider, signal, prepared.request.speakerCode)
         pluginIoScope.launch {
             val isRawPcm = AtomicBoolean(false)
             val pcmRate = intArrayOf(prepared.request.sampleRate.coerceAtLeast(8000))
@@ -1083,6 +1114,12 @@ object TtsPluginManager {
     internal fun hasActiveReadAloudSynthesis(engineCode: String): Boolean =
         activeSyntheses.values.any { it.scope == SCOPE_READ_ALOUD && it.engineCodeLower == engineCode.lowercase() }
 
+    internal fun hasActivePluginSpeakerSynthesis(engineCode: String, speakerCode: String): Boolean =
+        activeSyntheses.values.any {
+            it.engineCodeLower == engineCode.lowercase() &&
+                (it.speakerCode.isBlank() || it.speakerCode == speakerCode)
+        }
+
     internal fun cancelExactEngine(engineCode: String) {
         cancelMatching { it.engineCodeLower == engineCode.lowercase() }
     }
@@ -1171,9 +1208,14 @@ object TtsPluginManager {
         speedOverride: Float?,
         pitchOverride: Float?,
         volumeOverride: Float?,
-        resolvedSpeed: Float?
+        resolvedSpeed: Float?,
+        scope: String
     ): PreparedSynthesis {
         val engineCode = route.engineValue
+        // Explicit user audition may test a disabled voice; normal playback, AI
+        // and other synthesis must respect the local policy. Removed voices first
+        // need restoration. Already-started streams/cues are not cancelled.
+        ensureSpeakerPolicyAllows(route, scope)
         val resolved = resolveLoadedEngine(engineCode)
             ?: throw NoStackTraceException("未找到可用的 TTS 插件引擎：$engineCode（请检查插件是否已安装并启用）")
         if (TtsEngineMetadataStore.isPluginEngineDisabled(
@@ -1546,7 +1588,8 @@ object TtsPluginManager {
         val scope: String,
         val engineCodeLower: String,
         val provider: TtsEngineProvider,
-        val signal: TtsCancellationSignal
+        val signal: TtsCancellationSignal,
+        val speakerCode: String = ""
     )
 
     private class TtsPluginHostImpl(

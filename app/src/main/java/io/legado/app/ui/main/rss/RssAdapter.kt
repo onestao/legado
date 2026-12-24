@@ -19,6 +19,7 @@ import io.legado.app.help.glide.OkHttpModelLoader
 import io.legado.app.lib.theme.applyUiBodyTypefaceDeep
 import io.legado.app.lib.theme.uiTypeface
 import io.legado.app.ui.widget.ModernActionPopup
+import io.legado.app.ui.rss.article.RssThemeChromePayload
 import splitties.views.onLongClick
 
 class RssAdapter(
@@ -43,12 +44,14 @@ class RssAdapter(
         payloads: MutableList<Any>
     ) {
         binding.apply {
-            tvName.text = item.sourceName
             tvName.setTextColor(context.primaryTextColor)
-            tvGroup.text = item.sourceGroup.orEmpty()
             tvGroup.setTextColor(context.secondaryTextColor)
-            tvGroup.visibility = if (item.sourceGroup.isNullOrBlank()) View.GONE else View.VISIBLE
             ivMore.setColorFilter(context.secondaryTextColor)
+            // Theme-only payload does not restart the icon request.
+            if (payloads.isNotEmpty() && payloads.all { it === RssThemeChromePayload }) return
+            tvName.text = item.sourceName
+            tvGroup.text = item.sourceGroup.orEmpty()
+            tvGroup.visibility = if (item.sourceGroup.isNullOrBlank()) View.GONE else View.VISIBLE
             val options = RequestOptions()
                 .set(OkHttpModelLoader.sourceOriginOption, item.sourceUrl)
             ImageLoader.load(fragment, lifecycle, item.sourceIcon)
@@ -58,6 +61,10 @@ class RssAdapter(
                 .error(R.drawable.image_rss)
                 .into(ivIcon)
         }
+    }
+
+    internal fun refreshThemeChrome() {
+        if (getActualItemCount() > 0) notifyItemRangeChanged(getHeaderCount(), getActualItemCount(), RssThemeChromePayload)
     }
 
     override fun registerListener(holder: ItemViewHolder, binding: ItemRssBinding) {

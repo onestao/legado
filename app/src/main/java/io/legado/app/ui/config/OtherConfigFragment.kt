@@ -7,7 +7,6 @@ import androidx.fragment.app.activityViewModels
 import com.jeremyliao.liveeventbus.LiveEventBus
 import io.legado.app.BuildConfig
 import io.legado.app.R
-import io.legado.app.base.BaseActivity
 import io.legado.app.constant.EventBus
 import io.legado.app.constant.PreferKey
 import io.legado.app.help.AppFreezeMonitor
@@ -105,13 +104,6 @@ class OtherConfigFragment : ComposeSettingFragment() {
                             title = getString(R.string.pt_default_read),
                             summary = getString(R.string.ps_default_read),
                             defaultValue = false
-                        ),
-                        choice(
-                            key = PreferKey.defaultHomePage,
-                            title = getString(R.string.default_home_page),
-                            entriesRes = R.array.default_home_page,
-                            valuesRes = R.array.default_home_page_value,
-                            defaultValue = "bookshelf"
                         )
                     )
                 ),
@@ -157,9 +149,6 @@ class OtherConfigFragment : ComposeSettingFragment() {
                 appCtx.restart()
             }
 
-            PreferKey.highBrush -> {
-                (activity as? BaseActivity<*>)?.applyPreferredRefreshRate()
-            }
         }
     }
 
@@ -259,18 +248,6 @@ class OtherConfigFragment : ComposeSettingFragment() {
                 title = getString(R.string.direct_link_upload_rule),
                 summary = getString(R.string.direct_link_upload_rule_summary),
                 onClick = { showDialogFragment<ComposeDirectLinkUploadDialog>() }
-            ),
-            switch(
-                key = PreferKey.antiAlias,
-                title = getString(R.string.anti_alias),
-                summary = getString(R.string.pref_anti_alias_summary),
-                defaultValue = false
-            ),
-            switch(
-                key = PreferKey.highBrush,
-                title = getString(R.string.high_brush_title),
-                summary = getString(R.string.high_brush_summary),
-                defaultValue = true
             ),
             numberAction(
                 key = PreferKey.bitmapCacheSize,

@@ -19,6 +19,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import io.legado.app.help.config.AppConfig
 import io.legado.app.lib.theme.LocalUiDesignSettings
+import io.legado.app.lib.theme.LocalThemeUiPalette
 import io.legado.app.lib.theme.ThemeStore
 import io.legado.app.lib.theme.UiDesignEngine
 import io.legado.app.lib.theme.primaryTextColor
@@ -105,7 +106,7 @@ fun LegadoComposeTheme(content: @Composable () -> Unit) {
     // can enqueue additional movable-content insertions in nested ComposeView hosts.
     // A real engine switch rebuilds this provider subtree; external state remains owned
     // by the caller.
-    CompositionLocalProvider(LocalUiDesignSettings provides settings) {
+    CompositionLocalProvider(LocalUiDesignSettings provides settings, LocalThemeUiPalette provides palette) {
         MiuixTheme(colors = miuixColors, textStyles = miuixFonts, smoothRounding = !eInk) {
             if (settings.engine == UiDesignEngine.MATERIAL_EXPRESSIVE && !eInk) {
                 MaterialExpressiveTheme(colorScheme = scheme, typography = typography) {

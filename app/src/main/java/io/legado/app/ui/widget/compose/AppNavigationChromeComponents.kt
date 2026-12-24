@@ -6,7 +6,7 @@ import android.provider.Settings
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.snap
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -38,6 +38,9 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -50,7 +53,6 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -64,12 +66,9 @@ import io.legado.app.lib.theme.UiDesignEngine
 import io.legado.app.lib.theme.rememberUiDesignSettings
 import top.yukonga.miuix.kmp.anim.folmeSpring
 import top.yukonga.miuix.kmp.basic.IconButton as MiuixIconButton
-import top.yukonga.miuix.kmp.basic.ListPopupColumn
-import top.yukonga.miuix.kmp.basic.HorizontalDivider as MiuixHorizontalDivider
 import top.yukonga.miuix.kmp.basic.NavigationBar as MiuixNavigationBar
 import top.yukonga.miuix.kmp.basic.SmallTopAppBar as MiuixSmallTopAppBar
 import top.yukonga.miuix.kmp.basic.TextField as MiuixTextField
-import top.yukonga.miuix.kmp.extra.WindowListPopup
 
 @Composable
 internal fun useMiuixChrome(): Boolean =
@@ -291,6 +290,8 @@ internal fun AppChromeSearch(
     }
 }
 
+private data class PendingChromeMenuAction(val generation: Int, val action: () -> Unit)
+
 @Composable
 internal fun AppChromeOverflow(
     actionsProvider: () -> List<AppManagementMenuAction>,
@@ -303,13 +304,18 @@ internal fun AppChromeOverflow(
 ) {
     var show by remember { mutableStateOf(false) }
     var snapshot by remember { mutableStateOf<List<AppManagementMenuAction>>(emptyList()) }
-    var pending by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var generation by remember { mutableIntStateOf(0) }
+    var pending by remember { mutableStateOf<PendingChromeMenuAction?>(null) }
     val currentEnabled by rememberUpdatedState(enabled)
     val colors = palette.settings
     val miuix = useMiuixChrome()
-    // E-ink uses the existing theme-aware, snap-opening anchored popup. Do not layer native
-    // animated window popups over it. Ordinary Miuix and M3 use their own native menus.
+    // E-ink and explicitly reduced motion retain the existing snap-opening anchored
+    // popup, instead of switching accessibility mode to an animated menu.
     if (miuix && reducedChromeMotion()) {
+        LaunchedEffect(Unit) {
+            pending = null
+            show = false
+        }
         if (enabled) {
             AppManagementMoreActionButton(actionsProvider = actionsProvider, palette = palette,
                 modifier = modifier.size(AppChromeSpacing.TouchTarget), iconRes = iconRes, contentDescription = label, tint = tint)
@@ -324,75 +330,89 @@ internal fun AppChromeOverflow(
             show = false
         }
     }
-    // Evaluate provider exactly once per open, preserving dynamic enabled/checked actions.
+    LaunchedEffect(pending) {
+        val selected = pending ?: return@LaunchedEffect
+        // Selection removes the anchored popup in this composition; dispatch only
+        // after that disposal/frame and before admitting another open.
+        withFrameNanos { }
+        if (pending === selected) {
+            pending = null
+            if (currentEnabled && generation == selected.generation) selected.action()
+        }
+    }
+    val menuSurface = opaqueChromeSurface(Color(colors.row), colors.page, AppConfig.isNightTheme)
+    val menuForeground = readableChromeColor(colors.primaryText, menuSurface)
+    val menuDanger = readableChromeColor(colors.danger, menuSurface)
+    val menuAccent = readableChromeColor(colors.accent, menuSurface)
     Box(modifier) {
         AppChromeIconAction(
             iconRes, label, tint, enabled = enabled && pending == null,
             onClick = {
-                val items = actionsProvider().filter { it.text.isNotBlank() }
-                if (items.isNotEmpty()) {
-                    snapshot = items.filterNot { it.danger } + items.filter { it.danger }
-                    show = true
-                }
-            }
-        )
-        if (miuix) {
-            WindowListPopup(
-                show = show && enabled,
-                enableWindowDim = false,
-                onDismissRequest = { show = false; pending = null },
-                onDismissFinished = {
-                    val action = pending
-                    pending = null
-                    if (currentEnabled) action?.invoke()
-                }
-            ) {
-                ListPopupColumn {
-                    snapshot.forEachIndexed { index, action ->
-                        if (action.danger && index > 0 && !snapshot[index - 1].danger) MiuixHorizontalDivider()
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = AppChromeSpacing.TouchTarget)
-                                .clickable(enabled = show && enabled && action.enabled, role = Role.Button) {
-                                    if (show && currentEnabled && action.enabled) {
-                                        pending = action.onClick
-                                        show = false
-                                    }
-                                }
-                                .semantics { selected = action.checked }
-                                .padding(horizontal = AppChromeSpacing.Horizontal, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                action.text.toString(),
-                                color = if (!action.enabled) colors.disabledText else if (action.danger) colors.danger else colors.primaryText,
-                                fontFamily = colors.bodyFontFamily,
-                                modifier = Modifier.weight(1f)
-                            )
-                            if (action.checked) Icon(painterResource(R.drawable.ic_check), contentDescription = null, tint = colors.accent)
-                        }
+                if (currentEnabled && pending == null && !show) {
+                    // Evaluate exactly once per open, preserving dynamic checks/availability.
+                    val items = actionsProvider().filter { it.text.isNotBlank() }
+                    if (items.isNotEmpty()) {
+                        snapshot = items.filterNot { it.danger } + items.filter { it.danger }
+                        generation++
+                        show = true
                     }
                 }
             }
-        } else {
-            DropdownMenu(expanded = show && enabled, onDismissRequest = { show = false }) {
-                snapshot.forEachIndexed { index, action ->
-                    if (action.danger && index > 0 && !snapshot[index - 1].danger) HorizontalDivider()
-                    DropdownMenuItem(
-                        text = { Text(action.text.toString(), color = if (!action.enabled) colors.disabledText
-                            else if (action.danger) colors.danger else colors.primaryText, fontFamily = colors.bodyFontFamily) },
-                        trailingIcon = if (action.checked) ({ Icon(painterResource(R.drawable.ic_check), null, tint = colors.accent) }) else null,
-                        enabled = enabled && action.enabled,
-                        modifier = Modifier.semantics { selected = action.checked },
-                        onClick = {
-                            if (show && currentEnabled && action.enabled) {
-                                show = false
-                                action.onClick()
-                            }
+        )
+        /*
+         * Miuix 0.8.8 WindowListPopup creates an AndroidDialog containing
+         * NavigationBackHandler. The pinned Activity 1.11 ComponentDialog and
+         * ComponentActivity only publish OnBackPressedDispatcherOwner; they do
+         * not provide NavigationEventDispatcherOwner required by that handler.
+         * A parent owner would route Back to a different window. Use the
+         * existing anchored Compose Popup/DropdownMenu in BOTH engines instead:
+         * its focusable popup owns Back/outside dismissal, including legacy and
+         * nested reader hosts, while Miuix keeps its actual icon, palette and
+         * rounded menu styling. Do not fabricate an owner or swallow failures.
+         */
+        if (pending == null) {
+            val displayedGeneration = generation
+            key(displayedGeneration) {
+                DropdownMenu(
+                    expanded = show && enabled,
+                    onDismissRequest = {
+                        if (displayedGeneration == generation) show = false
+                    },
+                    shape = RoundedCornerShape(if (miuix) palette.miuix.panelRadius ?: 16.dp else 12.dp),
+                    containerColor = menuSurface,
+                    tonalElevation = 0.dp,
+                    shadowElevation = if (miuix) 8.dp else 6.dp,
+                    border = if (miuix) BorderStroke(0.5.dp, colors.divider) else null
+                ) {
+                    snapshot.forEachIndexed { index, action ->
+                        if (action.danger && index > 0 && !snapshot[index - 1].danger) {
+                            HorizontalDivider(color = colors.divider)
                         }
-                    )
+                        DropdownMenuItem(
+                            text = {
+                                Text(action.text.toString(), fontSize = if (miuix) 15.sp else 14.sp,
+                                    color = if (!action.enabled) colors.disabledText
+                                    else if (action.danger) menuDanger else menuForeground,
+                                    fontFamily = colors.bodyFontFamily)
+                            },
+                            trailingIcon = if (action.checked) ({
+                                Icon(painterResource(R.drawable.ic_check), null, tint = menuAccent)
+                            }) else null,
+                            enabled = show && enabled && action.enabled,
+                            modifier = Modifier.heightIn(min = AppChromeSpacing.TouchTarget)
+                                .semantics { selected = action.checked },
+                            onClick = {
+                                // Old semantic actions retained during an exit animation
+                                // cannot select a new menu generation or dispatch twice.
+                                if (show && currentEnabled && action.enabled && pending == null &&
+                                    displayedGeneration == generation
+                                ) {
+                                    show = false
+                                    pending = PendingChromeMenuAction(displayedGeneration, action.onClick)
+                                }
+                            }
+                        )
+                    }
                 }
             }
         }

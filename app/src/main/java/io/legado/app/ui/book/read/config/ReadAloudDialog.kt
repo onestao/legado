@@ -96,7 +96,7 @@ class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud), VoiceSpe
             dismissAllowingStateLoss()
         }
         llSetting.setOnClickListener {
-            ReadAloudConfigDialog().show(childFragmentManager, "readAloudConfigDialog")
+            AudioResourceManagementActivity.start(requireContext(), AudioResourceManagementActivity.Section.HOME)
         }
         tvPre.setOnClickListener {
             ReadBook.moveToPrevChapter(

@@ -33,6 +33,10 @@ if (rawVersionCode) {
     // Align default versionCode with CI's UTC epoch-minute formula so builds without -PVERSION_CODE never downgrade CI APKs.
     buildVersionCode = Math.floorDiv(System.currentTimeMillis(), 60000L) as int
 }
+def releaseAppIdSuffix = providers.gradleProperty("RELEASE_APP_ID_SUFFIX").getOrElse(".tts").trim()
+if (releaseAppIdSuffix != ".tts" && releaseAppIdSuffix != ".release") {
+    throw new GradleException("Unsupported RELEASE_APP_ID_SUFFIX: '${releaseAppIdSuffix}' (expected '.tts' or '.release')")
+}
 
 android {
     compileSdk = compile_sdk_version
@@ -95,7 +99,7 @@ android {
             if (project.hasProperty("RELEASE_STORE_FILE")) {
                 signingConfig signingConfigs.myConfig
             }
-            applicationIdSuffix '.tts'
+            applicationIdSuffix releaseAppIdSuffix
             manifestPlaceholders.put("app_name", "@string/app_launcher_name")
 
             minifyEnabled false
@@ -191,6 +195,10 @@ android {
                 exclude '**/NativeMainPagerMotionTest.class'
                 exclude '**/NativeBookshelfGroupRailTest.class'
                 exclude '**/NativeMyExploreInteractionTest.class'
+                exclude '**/NativeThemeModeTransitionTest.class'
+                exclude '**/NativePluginSettingsCardTest.class'
+                exclude '**/NativePluginSpeakerManagementTest.class'
+                exclude '**/ThemeModeFixtureActivity*.class'
                 exclude '**/NativeAudioResourceHomeTest.class'
                 exclude '**/NativeAudioCompactManagementTest.class'
                 exclude '**/NativeAudioResourceHostRoutingTest.class'

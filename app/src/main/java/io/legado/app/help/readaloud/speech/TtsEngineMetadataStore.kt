@@ -8,6 +8,7 @@ import io.legado.app.utils.defaultSharedPreferences
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
 import splitties.init.appCtx
@@ -29,6 +30,11 @@ data class HttpTtsCustomGroup(
     val createdAt: Long = 0L,
     val updatedAt: Long = 0L
 )
+
+/** Local visibility/use policy; REMOVED never deletes provider or voice-pack resources. */
+enum class PluginSpeakerStatus {
+    ENABLED, DISABLED, REMOVED
+}
 
 enum class HttpTtsProbeStatus {
     UNCHECKED,
@@ -137,6 +143,10 @@ object TtsEngineMetadataStore {
     private const val SPEED_STEP = 0.05f
 
     private val lock = Any()
+    // HTTP group operations use the metadata lock while checking local DAO rows.
+    // Speaker admission/Room reference checks use a separate short preference
+    // lock, avoiding a room → general-metadata → room lock-order cycle.
+    private val speakerPolicyLock = Any()
 
     @Volatile
     private var storage: Storage = SharedPrefsStorage()
@@ -149,7 +159,7 @@ object TtsEngineMetadataStore {
         synchronized(lock) {
             storage = customStorage
             httpGroupingUndo = null
-            _version.value = _version.value + 1L
+            bumpVersionLocked()
         }
     }
 
@@ -158,17 +168,101 @@ object TtsEngineMetadataStore {
         synchronized(lock) {
             storage = customStorage
             httpGroupingUndo = null
-            _version.value = _version.value + 1L
+            bumpVersionLocked()
         }
     }
 
     private fun bumpVersionLocked() {
-        _version.value = _version.value + 1L
+        // Two independent preference locks publish one monotonic UI generation.
+        _version.update { it + 1L }
     }
 
     // -------------------------------------------------------------------------
     // 1. Plugin sub-engines (Req 2)
     // -------------------------------------------------------------------------
+
+    // Per exact engine instance (case-insensitive engine identity; case-sensitive
+    // speaker code). No provider aliases, credentials, descriptions or URLs stored.
+    fun pluginSpeakerStatuses(engineCode: String): Map<String, PluginSpeakerStatus> = synchronized(speakerPolicyLock) {
+        readPluginSpeakerPoliciesLocked()[engineCode.trim().lowercase()].orEmpty().toMap()
+    }
+
+    fun pluginSpeakerStatus(engineCode: String, speakerCode: String): PluginSpeakerStatus = synchronized(speakerPolicyLock) {
+        readPluginSpeakerPoliciesLocked()[engineCode.trim().lowercase()]?.get(speakerCode)
+            ?: PluginSpeakerStatus.ENABLED
+    }
+
+    /** An unresolved engine default could ask the provider for a suppressed voice. */
+    fun pluginSpeakerPlaybackSuppression(
+        engineCode: String,
+        speakerCode: String,
+        explicitSample: Boolean = false
+    ): PluginSpeakerStatus? = synchronized(speakerPolicyLock) {
+        val policies = readPluginSpeakerPoliciesLocked()[engineCode.trim().lowercase()].orEmpty()
+        if (speakerCode.isBlank()) return if (policies.isEmpty()) null else PluginSpeakerStatus.DISABLED
+        when (val status = policies[speakerCode]) {
+            PluginSpeakerStatus.DISABLED -> if (explicitSample) null else status
+            PluginSpeakerStatus.REMOVED -> status
+            else -> null
+        }
+    }
+
+    /** New backups distinguish an explicitly empty policy from legacy backups
+     * that predate this preference. Restore's existing merge preserves legacy
+     * missing keys but replaces a present map, including an empty one. */
+    internal fun withPluginSpeakerPolicyBackupDefault(preferences: Map<String, *>): Map<String, *> =
+        if (PreferKey.ttsPluginSpeakerPolicy in preferences) preferences
+        else preferences + (PreferKey.ttsPluginSpeakerPolicy to "{}")
+
+    /** Management entry points validate catalog and references before mutation. */
+    internal fun setPluginSpeakerStatus(
+        engineCode: String,
+        speakerCode: String,
+        status: PluginSpeakerStatus
+    ): Boolean = synchronized(speakerPolicyLock) {
+        val engine = engineCode.trim().lowercase()
+        require(engine.isNotBlank() && speakerCode.isNotBlank()) { "发音人标识无效" }
+        val policies = readPluginSpeakerPoliciesLocked().toMutableMap()
+        val voices = policies[engine].orEmpty().toMutableMap()
+        if ((voices[speakerCode] ?: PluginSpeakerStatus.ENABLED) == status) return false
+        if (status == PluginSpeakerStatus.ENABLED) voices.remove(speakerCode) else voices[speakerCode] = status
+        if (voices.isEmpty()) policies.remove(engine) else policies[engine] = voices
+        val root = JSONObject()
+        policies.forEach { (key, entries) ->
+            val obj = JSONObject()
+            entries.forEach { (code, value) -> obj.put(code, value.name) }
+            root.put(key, obj)
+        }
+        storage.putString(PreferKey.ttsPluginSpeakerPolicy, root.toString())
+        check(readPluginSpeakerPoliciesLocked() == policies) { "发音人设置未保存，请刷新后重试" }
+        bumpVersionLocked()
+        true
+    }
+
+    private fun readPluginSpeakerPoliciesLocked(): Map<String, Map<String, PluginSpeakerStatus>> {
+        val raw = storage.getString(PreferKey.ttsPluginSpeakerPolicy).orEmpty()
+        if (raw.isBlank()) return emptyMap()
+        // Corrupt/unknown preference values must not invent disabled or removed IDs.
+        return runCatching {
+            val root = JSONObject(raw)
+            buildMap {
+                root.keys().forEach { engine ->
+                    val obj = root.optJSONObject(engine) ?: return@forEach
+                    val entries = buildMap {
+                        obj.keys().forEach { code ->
+                            if (code.isNotBlank()) {
+                                when (obj.optString(code)) {
+                                    PluginSpeakerStatus.DISABLED.name -> put(code, PluginSpeakerStatus.DISABLED)
+                                    PluginSpeakerStatus.REMOVED.name -> put(code, PluginSpeakerStatus.REMOVED)
+                                }
+                            }
+                        }
+                    }
+                    if (engine.isNotBlank() && entries.isNotEmpty()) put(engine.trim().lowercase(), entries)
+                }
+            }
+        }.getOrDefault(emptyMap())
+    }
 
     fun pluginSubEngineKey(ownerPackage: String, canonicalEngineCode: String): String {
         return "${ownerPackage.trim().lowercase()}|${canonicalEngineCode.trim().lowercase()}"

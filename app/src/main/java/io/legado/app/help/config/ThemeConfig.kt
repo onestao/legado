@@ -54,7 +54,14 @@ import io.legado.app.utils.MD5Utils
 import io.legado.app.utils.getPrefBoolean
 import io.legado.app.utils.putPrefBoolean
 import io.legado.app.utils.toastOnUi
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import java.util.Locale
@@ -69,6 +76,11 @@ object ThemeConfig {
     private const val MAX_NINE_PATCH_DIMENSION = 4096
     private const val VALIDATION_DECODE_PIXELS = 1_000_000L
     private val backgroundDownloadLocks = ConcurrentHashMap<String, Mutex>()
+    private val modeTransitionGate = ThemeModeTransitionGate()
+    private val modeTransitionMutex = Mutex()
+    private data class VisualMode(val night: Boolean, val eInk: Boolean)
+    private var appliedVisualMode: VisualMode? = null
+    private val modeTransitionScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var usableBgImageCacheKey: String? = null
     private var usableBgImageCacheValue: Boolean = false
     const val configFileName = "themeConfig.json"
@@ -104,7 +116,65 @@ object ThemeConfig {
         return getTheme() == Theme.Dark
     }
 
+    /**
+     * One mode transition for a preference change or an actual system light/dark
+     * change. Project the selected appearance kit before publishing resources and
+     * recreating hosts. Serializing requests prevents an older coroutine from
+     * entering the kit manager after and invalidating the latest request.
+     */
+    internal fun requestModeTransition(mode: String?, isNightTheme: Boolean) {
+        val request = modeTransitionGate.request(mode, isNightTheme) ?: return
+        modeTransitionScope.launch {
+            modeTransitionMutex.withLock {
+                try {
+                    if (!modeTransitionGate.isCurrent(request) || AppConfig.themeMode != mode) return@withLock
+                    val visualMode = VisualMode(isNightTheme, mode == "3")
+                    val visualChanged = appliedVisualMode != visualMode
+                    if (visualChanged) {
+                        try {
+                            withContext(Dispatchers.IO) {
+                                AppearanceKitManager.applyCurrentModeTheme(
+                                    appCtx, isNightTheme, applyRuntimeTheme = false
+                                ) { modeTransitionGate.isCurrent(request) && AppConfig.themeMode == mode }
+                            }
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (failure: Exception) {
+                            AppLog.put("apply current appearance kit theme failed\n${failure.localizedMessage}", failure)
+                        }
+                    }
+                    if (!modeTransitionGate.isCurrent(request) || AppConfig.themeMode != mode) return@withLock
+                    // Same effective light/dark mode (e.g. Light -> Follow System in
+                    // daytime) does not require another kit projection, color write,
+                    // cover decode or glass warmup.
+                    if (visualChanged) {
+                        applyTheme(appCtx, isNightTheme)
+                        clearUsableBgImageCache()
+                        appliedVisualMode = visualMode
+                    }
+                    val event = modeTransitionGate.complete(request, AppConfig.themeMode) ?: return@withLock
+                    initNightMode(isNightTheme)
+                    if (visualChanged) {
+                        BookCover.upDefaultCover()
+                        postEvent(EventBus.MAIN_THEME_BACKGROUND_CHANGED, isNightTheme)
+                    }
+                    // Tagged event remains a compatibility notification for service
+                    // / legacy observers; Compose hosts hot-apply instead of recreate.
+                    postEvent(EventBus.RECREATE, event)
+                } finally {
+                    modeTransitionGate.abandonIfPending(request)
+                }
+            }
+        }
+    }
+
+    internal fun committedModeTransitionGeneration(): Long = modeTransitionGate.committedGeneration()
+
+    /** Explicit same-mode refreshes (theme package, restore, etc.) still work. */
     fun applyDayNight(context: Context, isNightTheme: Boolean = AppConfig.isNightTheme) {
+        // If a preference mode change is already being projected, it publishes
+        // the refresh once. Avoid rebuilding the old theme while that work runs.
+        if (modeTransitionGate.hasPending(AppConfig.themeMode)) return
         clearUsableBgImageCache()
         applyTheme(context, isNightTheme)
         initNightMode(isNightTheme)
@@ -116,16 +186,15 @@ object ThemeConfig {
     fun applyDayNightInit(context: Context) {
         val isNightTheme = AppConfig.isNightTheme
         applyTheme(context, isNightTheme)
+        appliedVisualMode = VisualMode(isNightTheme, AppConfig.isEInkMode)
         initNightMode(isNightTheme)
     }
 
     private fun initNightMode(isNightTheme: Boolean = AppConfig.isNightTheme) {
-        val targetMode =
-            if (isNightTheme) {
-                AppCompatDelegate.MODE_NIGHT_YES
-            } else {
-                AppCompatDelegate.MODE_NIGHT_NO
-            }
+        val targetMode = when (AppConfig.themeMode) {
+            "0", null -> AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM
+            else -> if (isNightTheme) AppCompatDelegate.MODE_NIGHT_YES else AppCompatDelegate.MODE_NIGHT_NO
+        }
         AppCompatDelegate.setDefaultNightMode(targetMode)
     }
 
@@ -497,6 +566,7 @@ object ThemeConfig {
                 context.putPrefString(PreferKey.panelBorderColor, panelBorderColor.orEmpty())
                 context.putPrefInt(PreferKey.panelBorderAlpha, panelBorderAlpha)
             }
+            val modeChanged = switchNightMode && AppConfig.isNightTheme != isNightTheme
             if (switchNightMode) {
                 AppConfig.isNightTheme = isNightTheme
             }
@@ -504,7 +574,8 @@ object ThemeConfig {
                 return
             }
             if (switchNightMode) {
-                applyDayNight(context)
+                // A changed preference is handled by the single mode owner.
+                if (!modeChanged) applyDayNight(context)
             } else {
                 applyTheme(context)
                 BookCover.upDefaultCover()

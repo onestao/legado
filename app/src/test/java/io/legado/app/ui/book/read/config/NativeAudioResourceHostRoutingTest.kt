@@ -8,6 +8,10 @@ import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.fragment.app.DialogFragment
 import io.legado.app.R
+import io.legado.app.constant.PreferKey
+import io.legado.app.ui.config.compose.SettingPageSpec
+import io.legado.app.ui.config.compose.SettingActionSpec
+import java.time.Duration
 import io.legado.app.help.config.AppConfig
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
@@ -106,28 +110,73 @@ class NativeAudioResourceHostRoutingTest {
         } finally { reader.pause().stop().destroy() }
     }
 
-    @Test fun nativePreferencePeerReturnRestoresTabWithoutDuplicate() {
+    @Test fun nativePreferenceSectionsAreEmbeddedAndBackReturnsFromSubpage() {
+        val owner = Robolectric.buildActivity(AudioResourceManagementActivity::class.java).setup()
+        val activity = owner.get()
+        val oldDefault = AppConfig.ttsEngine
+        try {
+            fun page(fragment: ReadAloudConfigDialog.ReadAloudPreferenceFragment): SettingPageSpec =
+                fragment.javaClass.getDeclaredMethod("buildPageSpec").apply { isAccessible = true }
+                    .invoke(fragment) as SettingPageSpec
+            for (section in listOf(AudioResourceManagementActivity.Section.PREFERENCES,
+                AudioResourceManagementActivity.Section.ROLE, AudioResourceManagementActivity.Section.MIX)) {
+                AudioResourceManagementActivity.start(activity, section)
+                verify(activity, ReadAloudConfigDialog.ReadAloudPreferenceFragment::class.java)
+                val first = content(activity) as ReadAloudConfigDialog.ReadAloudPreferenceFragment
+                assertFalse(activity.supportFragmentManager.fragments.any { it is ReadAloudConfigDialog })
+                val items = page(first).sections.flatMap { it.items }
+                val keys = items.map { it.key }.toSet()
+                assertEquals(items.size, keys.size)
+                assertFalse(keys.any { it in setOf("readAloudSpeakerManage", "aiReadAloudBgmManage",
+                    "ttsPluginManage", PreferKey.ttsEngine) })
+                when (section) {
+                    AudioResourceManagementActivity.Section.PREFERENCES -> {
+                        assertTrue(PreferKey.ttsFollowSys in keys)
+                        assertTrue(PreferKey.ignoreAudioFocus in keys)
+                        assertTrue("sysTtsConfig" in keys)
+                    }
+                    AudioResourceManagementActivity.Section.ROLE -> {
+                        assertTrue(PreferKey.aiReadAloudRoleEnabled in keys)
+                        assertTrue("aiReadAloudModelRouting" in keys)
+                        assertFalse(PreferKey.aiReadAloudBgmEnabled in keys)
+                        (items.single { it.key == "aiReadAloudModelRouting" } as SettingActionSpec).onClick()
+                        assertEquals(ReadAloudSettingsSubpage.ModelRouting, first.subpage)
+                        activity.returnFromSection(first)
+                        assertSame(first, content(activity))
+                        assertNull(first.subpage)
+                    }
+                    AudioResourceManagementActivity.Section.MIX -> {
+                        assertTrue(PreferKey.aiReadAloudBgmEnabled in keys)
+                        assertTrue(PreferKey.aiReadAloudBgmVolume in keys)
+                        assertTrue(PreferKey.readAloudSpeakerLoudnessEnabled in keys)
+                        assertFalse(PreferKey.aiReadAloudRoleEnabled in keys)
+                    }
+                    else -> error("Unexpected section")
+                }
+                activity.returnFromSection(first)
+                verify(activity, AudioResourceHomeFragment::class.java)
+                assertFalse(activity.isFinishing)
+                assertEquals(oldDefault, AppConfig.ttsEngine)
+            }
+        } finally { owner.pause().stop().destroy() }
+    }
+
+    @Test fun legacyPreferenceEntryForwardsWithoutCreatingSecondWindow() {
         val owner = Robolectric.buildActivity(AudioResourceManagementActivity::class.java).setup()
         val activity = owner.get()
         try {
             val mgr = activity.supportFragmentManager
             val tag = ReadAloudConfigDialog::class.simpleName
-            // The actual preference dialog, with a non-default saved group.
-            val group = ReadAloudConfigGroup.entries.last().name
-            ReadAloudConfigDialog.forAudioPreferenceGroup(group).showNow(mgr, tag)
-            val original = mgr.findFragmentByTag(tag) as ReadAloudConfigDialog
-            assertEquals(group,original.currentAudioPreferenceGroup())
-            AudioResourceManagementActivity.start(activity, AudioResourceManagementActivity.Section.VOICES)
-            verify(activity, AudioVoiceDirectoryFragment::class.java)
+            val old = ReadAloudConfigDialog.forAudioPreferenceGroup(ReadAloudConfigGroup.AiRole.name)
+            old.showNow(mgr, tag)
+            assertFalse(old.showsDialog)
+            assertNull(old.dialog)
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50))
+            mgr.executePendingTransactions()
+            verify(activity, ReadAloudConfigDialog.ReadAloudPreferenceFragment::class.java)
             assertNull(mgr.findFragmentByTag(tag))
             activity.returnFromSection(content(activity))
             verify(activity, AudioResourceHomeFragment::class.java)
-            val restored = mgr.findFragmentByTag(tag) as ReadAloudConfigDialog
-            assertNotSame(original,restored)
-            assertEquals(group,restored.currentAudioPreferenceGroup())
-            assertEquals(1,mgr.fragments.count { it is ReadAloudConfigDialog })
-            restored.dismissNow()
-            assertFalse(activity.isFinishing)
         } finally { owner.pause().stop().destroy() }
     }
 }

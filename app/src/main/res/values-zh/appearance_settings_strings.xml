@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="appearance_settings">外观</string>
+    <string name="appearance_settings_summary">主题、配色、字体、背景、导航与显示</string>
+    <string name="appearance_theme_colors">主题与配色</string>
+    <string name="appearance_fonts_background">字体与背景</string>
+    <string name="appearance_home_navigation">首页与导航</string>
+    <string name="appearance_layout_motion">布局与动效</string>
+    <string name="appearance_cards_lists">卡片与列表</string>
+    <string name="appearance_reader_launch">阅读与启动</string>
+    <string name="appearance_font_settings">字体设置</string>
+    <string name="appearance_font_settings_summary">调整当前主题的界面、标题字体、颜色与字号 · %1$s</string>
+    <string name="appearance_system_font_scale">系统字号</string>
+    <string name="appearance_background_settings">背景图片</string>
+    <string name="appearance_background_settings_summary">设置当前主题的主页、书籍详情和面板背景</string>
+    <string name="appearance_surface_settings">卡片与面板样式</string>
+    <string name="appearance_surface_settings_summary">调整当前主题圆角、卡片阴影、透明度与边框</string>
+    <string name="appearance_theme_packages">主题包管理</string>
+    <string name="appearance_share_templates">摘录分享模板</string>
+    <string name="appearance_share_templates_summary">管理正文长按分享图片使用的 HTML 模板</string>
+    <string name="appearance_custom_theme_name">%1$s（自定义）</string>
+    <string name="appearance_edit_current_theme">自定义当前主题</string>
+    <string name="appearance_save_apply">保存并应用</string>
+</resources>

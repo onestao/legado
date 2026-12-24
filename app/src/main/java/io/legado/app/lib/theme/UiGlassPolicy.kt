@@ -11,10 +11,17 @@ object UiGlassPolicy {
      * RenderEffect, sampling, animation or hardware requirement. E-ink retains its solid design. */
     fun materialAllowed(eInk: Boolean, enabled: Boolean): Boolean = enabled && !eInk
 
-    data class Material(val surface: Int, val highlight: Int, val edge: Int) {
-        fun contrast(foreground: Int): Double = minOf(
-            contrastRatio(foreground, surface), contrastRatio(foreground, highlight)
-        )
+    data class Material(
+        val surface: Int,
+        val highlight: Int,
+        val edge: Int,
+        // Rendered tint may be translucent; derive foreground contrast against its
+        // *visible* composites, not the uncomposited RGB values.
+        private val visibleSurfaces: List<Int> = listOf(surface, highlight)
+    ) {
+        fun contrast(foreground: Int): Double = visibleSurfaces.minOf {
+            contrastRatio(foreground, it)
+        }
         fun readableForeground(preferred: Int): Int {
             if (contrast(preferred) >= 4.5) return preferred
             val opaque = preferred or 0xff000000.toInt()
@@ -38,6 +45,34 @@ object UiGlassPolicy {
             minOf(contrastRatio(white, surface), contrastRatio(white, lit)) >= 4.5) lit else surface
         val edge = blendOpaque(surface, neutral, 0.19)
         return Material(surface, highlight, edge)
+    }
+
+    /**
+     * Real translucent color layer (not a backdrop blur). Respect the existing per-mode
+     * layout alpha instead of always flattening it to FF. For unpredictable wallpaper,
+     * test both luminance extremes and increase only as far as necessary for AA text.
+     * A solid backing is known and can retain the requested lower opacity.
+     */
+    fun translucentMaterial(base: Int, page: Int, accent: Int, variableBackdrop: Boolean): Material {
+        val requestedAlpha = base ushr 24
+        if (requestedAlpha == 255) return staticMaterial(base, page, accent)
+        val tint = staticMaterial(base or 0xff000000.toInt(), page, accent)
+        val backdrops = if (variableBackdrop) listOf(0xff000000.toInt(), 0xffffffff.toInt()) else listOf(page)
+        fun candidate(alpha: Int): Material {
+            val surface = tint.surface and 0x00ffffff or (alpha shl 24)
+            val lit = tint.highlight and 0x00ffffff or (alpha shl 24)
+            val visible = listOf(surface, lit).flatMap { layer ->
+                backdrops.map { backdrop -> blendOpaque(backdrop, layer, alpha / 255.0) }
+            }
+            return Material(surface, lit, tint.edge, visible)
+        }
+        val black = 0xff000000.toInt()
+        val white = 0xffffffff.toInt()
+        for (alpha in requestedAlpha..255) {
+            val result = candidate(alpha)
+            if (maxOf(result.contrast(black), result.contrast(white)) >= 4.5) return result
+        }
+        return tint
     }
 
     private fun blendOpaque(from: Int, to: Int, ratio: Double): Int {

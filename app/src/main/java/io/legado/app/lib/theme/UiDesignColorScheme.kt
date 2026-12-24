@@ -18,6 +18,16 @@ import io.legado.app.help.config.AppConfig
 /** Both component engines consume the same Material color roles. No theme data is rewritten. */
 object UiDesignColorSchemes {
     private data class SeedKey(val argb: Int, val night: Boolean, val style: String)
+    private data class SystemKey(val fingerprint: Long, val night: Boolean)
+    private val systemCache = object : LinkedHashMap<SystemKey, ColorScheme>(4, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<SystemKey, ColorScheme>?): Boolean = size > 4
+    }
+
+    @Synchronized
+    fun system(context: Context, night: Boolean, fingerprint: Long): ColorScheme =
+        systemCache.getOrPut(SystemKey(fingerprint, night)) {
+            if (night) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+        }
     private val seedCache = object : LinkedHashMap<SeedKey, ColorScheme>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<SeedKey, ColorScheme>?): Boolean = size > 16
     }
@@ -77,7 +87,7 @@ fun Context.uiDesignColorSchemeOrNull(
     if (settings.colorMode == UiDesignColorMode.SYSTEM) {
         // Devices without system dynamic colors retain the existing theme.
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
-        return if (night) dynamicDarkColorScheme(this) else dynamicLightColorScheme(this)
+        return UiDesignColorSchemes.system(this, night, uiDesignSystemPaletteFingerprint(settings))
     }
     return UiDesignColorSchemes.seed(settings.seedArgb, night, settings.paletteStyle)
 }

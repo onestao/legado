@@ -30,7 +30,7 @@ class PluginEngineInUseException(val references: PluginEngineReferences) : TtsPl
 )
 
 internal object PluginEngineReferencePolicy {
-    data class GroupMember(val type: String, val engine: String, val history: Boolean)
+    data class GroupMember(val type: String, val engine: String, val history: Boolean, val speakerCode: String = "")
 
     fun inspect(
         code: String,
@@ -39,15 +39,19 @@ internal object PluginEngineReferencePolicy {
         groups: Sequence<GroupMember>,
         globalDefault: SpeechRoute,
         currentBook: SpeechRoute,
-        activePlayback: SpeechRoute?
+        activePlayback: SpeechRoute?,
+        // null checks the whole engine. A blank bound tone is an unresolved default
+        // and conservatively protects every speaker in that engine.
+        speakerCode: String? = null
     ): PluginEngineReferences {
-        fun matches(type: String, engine: String) =
-            code.isNotBlank() && type == SpeechRoute.ENGINE_PLUGIN && engine.equals(code, ignoreCase = true)
-        fun matchesRoute(route: SpeechRoute) = matches(route.engineType, route.engineValue)
+        fun matches(type: String, engine: String, speaker: String) =
+            code.isNotBlank() && type == SpeechRoute.ENGINE_PLUGIN && engine.equals(code, ignoreCase = true) &&
+                (speakerCode == null || speaker.isBlank() || speaker == speakerCode)
+        fun matchesRoute(route: SpeechRoute) = matches(route.engineType, route.engineValue, route.toneID)
         return PluginEngineReferences(
             characters = characters.count(::matchesRoute),
             books = books.count(::matchesRoute),
-            groupMembers = groups.count { !it.history && matches(it.type, it.engine) },
+            groupMembers = groups.count { !it.history && matches(it.type, it.engine, it.speakerCode) },
             globalDefault = matchesRoute(globalDefault),
             currentBook = matchesRoute(currentBook),
             activePlayback = activePlayback?.let(::matchesRoute) == true

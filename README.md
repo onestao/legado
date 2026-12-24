@@ -71,7 +71,7 @@
 
 ## 下载、构建与插件 API
 
-- **本仓库 Releases**：[github.com/onestao/legado/releases](https://github.com/onestao/legado/releases)
+- **本仓库 Releases**：[github.com/onestao/legado/releases](https://github.com/onestao/legado/releases)（正式版更新仅使用此仓库；插件 API 文件不是安装包，测试包不自动安装正式 APK）
 - **测试 APK（GitHub Actions）**：[github.com/onestao/legado/actions](https://github.com/onestao/legado/actions)（`fix/legado-tts` 分支推送后自动编译并产出 `legado-debug-apk-arm64-v8a`，包名 `io.legado.app.tts.test`）
 - **TTS 插件 API v1.1.0（供插件工程 `compileOnly` 依赖）**：[tts-plugin-api-v1.1.0](https://github.com/onestao/legado/releases/tag/tts-plugin-api-v1.1.0)（包含 `tts-plugin-api-1.1.0.jar`、`.aar`、`-sources.jar`、`.pom` 与 `SHA256SUMS.txt`）
 

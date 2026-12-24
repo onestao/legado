@@ -1,6 +1,7 @@
 package io.legado.app.help.update
 
 import android.content.Context
+import io.legado.app.R
 import io.legado.app.constant.PreferKey
 import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonArray
@@ -15,29 +16,19 @@ import splitties.init.appCtx
 
 object AppUpdateConfig {
 
-    const val STRATEGY_GITEE_THEN_GITHUB = "gitee_then_github"
-    const val STRATEGY_GITEE_ONLY = "gitee_only"
-    const val STRATEGY_GITHUB_ONLY = "github_only"
+    const val STRATEGY_GITHUB_ONLY = OfficialUpdatePolicy.STRATEGY
     const val INTERNAL_BETA_KEY_HEADER = "X-Download-Key"
 
     private const val URL_PLACEHOLDER = "\${url}"
 
-    var strategy: String
-        get() = when (appCtx.getPrefString(PreferKey.updateSourceStrategy, STRATEGY_GITEE_THEN_GITHUB)) {
-            STRATEGY_GITEE_ONLY -> STRATEGY_GITEE_ONLY
-            STRATEGY_GITHUB_ONLY -> STRATEGY_GITHUB_ONLY
-            else -> STRATEGY_GITEE_THEN_GITHUB
+    /** Keep the existing backup preference key; all old, missing and unknown values are canonicalized. */
+    fun normalizeOfficialSource() {
+        val saved = appCtx.getPrefString(PreferKey.updateSourceStrategy)
+        val canonical = OfficialUpdatePolicy.normalizeSourceStrategy(saved)
+        if (saved != null && saved != canonical) {
+            appCtx.putPrefString(PreferKey.updateSourceStrategy, canonical)
         }
-        set(value) {
-            appCtx.putPrefString(
-                PreferKey.updateSourceStrategy,
-                when (value) {
-                    STRATEGY_GITEE_ONLY -> STRATEGY_GITEE_ONLY
-                    STRATEGY_GITHUB_ONLY -> STRATEGY_GITHUB_ONLY
-                    else -> STRATEGY_GITEE_THEN_GITHUB
-                }
-            )
-        }
+    }
 
     var githubProxyTemplates: List<String>
         get() {
@@ -114,17 +105,14 @@ object AppUpdateConfig {
     }
 
     fun strategyLabel(context: Context): String {
-        return when (strategy) {
-            STRATEGY_GITEE_ONLY -> "只使用 Gitee"
-            STRATEGY_GITHUB_ONLY -> "只使用 GitHub"
-            else -> "Gitee 优先，失败后 GitHub"
-        }
+        normalizeOfficialSource()
+        return context.getString(R.string.official_update_source_label)
     }
 
     fun summary(context: Context): String {
         val proxy = selectedGithubProxyTemplate
             ?.takeIf { it.isNotBlank() }
-            ?.let { "，GitHub 代理已启用" }
+            ?.let { context.getString(R.string.official_update_proxy_enabled) }
             .orEmpty()
         return strategyLabel(context) + proxy
     }

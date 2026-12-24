@@ -18,6 +18,7 @@ import okhttp3.CookieJar
 import okhttp3.Credentials
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
+import okhttp3.Request
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.util.concurrent.ConcurrentHashMap
@@ -65,6 +66,29 @@ val cookieJar by lazy {
     }
 }
 
+/** The HTTP/1.1 upgrade must stay on OkHttp's native WebSocket path. */
+internal fun Request.isWebSocketUpgradeRequest(): Boolean =
+    headers("Upgrade").any { value ->
+        value.split(',').any { it.trim().equals("websocket", ignoreCase = true) }
+    } || header("Sec-WebSocket-Key") != null
+
+internal fun withDefaultHttpHeaders(request: Request, userAgent: () -> String): Request {
+    val builder = request.newBuilder()
+    if (request.header(AppConst.UA_NAME) == null) {
+        builder.addHeader(AppConst.UA_NAME, userAgent())
+    } else if (request.header(AppConst.UA_NAME) == "null") {
+        builder.removeHeader(AppConst.UA_NAME)
+    }
+    // OkHttp 5.3.2 checks the last Connection value for "upgrade"; appending
+    // Keep-Alive to an upgraded request makes response.socket null even on 101.
+    if (!request.isWebSocketUpgradeRequest()) {
+        builder.addHeader("Keep-Alive", "300")
+        builder.addHeader("Connection", "Keep-Alive")
+    }
+    builder.addHeader("Cache-Control", "no-cache")
+    return builder.build()
+}
+
 private val baseHttpClient: OkHttpClient by lazy {
     val specs = arrayListOf(
         ConnectionSpec.MODERN_TLS,
@@ -86,17 +110,7 @@ private val baseHttpClient: OkHttpClient by lazy {
         .followSslRedirects(true)
         .addInterceptor(OkHttpExceptionInterceptor)
         .addInterceptor { chain ->
-            val request = chain.request()
-            val builder = request.newBuilder()
-            if (request.header(AppConst.UA_NAME) == null) {
-                builder.addHeader(AppConst.UA_NAME, AppConfig.userAgent)
-            } else if (request.header(AppConst.UA_NAME) == "null") {
-                builder.removeHeader(AppConst.UA_NAME)
-            }
-            builder.addHeader("Keep-Alive", "300")
-            builder.addHeader("Connection", "Keep-Alive")
-            builder.addHeader("Cache-Control", "no-cache")
-            chain.proceed(builder.build())
+            chain.proceed(withDefaultHttpHeaders(chain.request()) { AppConfig.userAgent })
         }
         .addNetworkInterceptor { chain ->
             var request = chain.request()

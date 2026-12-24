@@ -7,6 +7,8 @@ import io.legado.app.help.readaloud.plugin.TtsPluginManager
 enum class RouteAvailabilityStatus {
     AVAILABLE,
     PLUGIN_ENGINE_DISABLED,
+    PLUGIN_SPEAKER_DISABLED,
+    PLUGIN_SPEAKER_REMOVED,
     PLUGIN_UNAVAILABLE,
     HTTP_ARCHIVED,
     HTTP_MISSING,
@@ -25,7 +27,9 @@ data class RouteAvailability(
     /** True when the user explicitly disabled or archived this engine (must not markInvalidRoute). */
     val isUserSuppressed: Boolean
         get() = status == RouteAvailabilityStatus.PLUGIN_ENGINE_DISABLED ||
-            status == RouteAvailabilityStatus.HTTP_ARCHIVED
+            status == RouteAvailabilityStatus.HTTP_ARCHIVED ||
+            status == RouteAvailabilityStatus.PLUGIN_SPEAKER_DISABLED ||
+            status == RouteAvailabilityStatus.PLUGIN_SPEAKER_REMOVED
 }
 
 /**
@@ -75,7 +79,19 @@ object SpeechRouteAvailability {
                     runCatching { TtsPluginManager.playbackResourceFailure(code) }
                         .getOrElse { "无法读取本机插件引擎配置或语音包" }
                 }
+                val speakerSuppression = TtsEngineMetadataStore.pluginSpeakerPlaybackSuppression(code, route.toneID)
                 when {
+                    speakerSuppression == PluginSpeakerStatus.REMOVED -> RouteAvailability(
+                        status = RouteAvailabilityStatus.PLUGIN_SPEAKER_REMOVED,
+                        badgeLabel = "已从本机移除",
+                        detail = "该发音人已从本机目录移除，可在发音人管理恢复"
+                    )
+                    speakerSuppression == PluginSpeakerStatus.DISABLED -> RouteAvailability(
+                        status = RouteAvailabilityStatus.PLUGIN_SPEAKER_DISABLED,
+                        badgeLabel = if (route.toneID.isBlank()) "默认音色不明确" else "已停用",
+                        detail = if (route.toneID.isBlank()) "存在停用或已移除发音人，默认音色不明确，请选择具体可用发音人"
+                            else "该发音人已停用，可在发音人管理恢复"
+                    )
                     TtsPluginManager.isEngineManuallyDisabled(code) -> RouteAvailability(
                         status = RouteAvailabilityStatus.PLUGIN_ENGINE_DISABLED,
                         badgeLabel = "已停用",

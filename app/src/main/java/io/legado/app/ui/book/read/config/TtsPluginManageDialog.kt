@@ -20,10 +20,12 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.OnBackPressedDispatcherOwner
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -50,6 +52,10 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRowDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.ui.graphics.graphicsLayer
@@ -84,11 +90,22 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -111,6 +128,7 @@ import io.legado.app.help.readaloud.plugin.TtsPluginManager
 import io.legado.app.help.readaloud.plugin.TtsPluginStatus
 import io.legado.app.help.readaloud.plugin.TtsVoicePackRepository
 import io.legado.app.help.readaloud.plugin.PluginEngineInUseException
+import io.legado.app.help.readaloud.speech.PluginSpeakerStatus
 import io.legado.app.help.readaloud.speech.KnownPluginEngine
 import io.legado.app.help.readaloud.speech.SpeechRoute
 import io.legado.app.help.readaloud.speech.TtsEngineMetadataStore
@@ -126,9 +144,9 @@ import io.legado.app.ui.widget.compose.AppChromeTopBar
 import io.legado.app.ui.widget.compose.AppManagementCard
 import io.legado.app.ui.widget.compose.rememberAppManagementPalette
 import io.legado.app.ui.config.compose.rememberReadableFullPageSettingPalette
+import io.legado.app.ui.config.compose.readableSettingColor
 import io.legado.app.ui.widget.compose.LegadoMiuixSwitch
 import io.legado.app.ui.widget.compose.LegadoMiuixSlider
-import io.legado.app.ui.widget.compose.LegadoMiuixCard
 import io.legado.app.ui.widget.compose.LegadoMiuixActionButton
 import io.legado.app.ui.widget.compose.LegadoMiuixPalette
 import io.legado.app.ui.widget.compose.LegadoComposeTheme
@@ -143,6 +161,7 @@ import io.legado.tts.plugin.api.TtsEngineMode
 import io.legado.tts.plugin.api.TtsPluginContract
 import io.legado.tts.plugin.api.TtsRichConfigField
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.catch
@@ -427,7 +446,7 @@ internal fun TtsPluginManageDialog(
                 Column(modifier = Modifier.fillMaxSize().then(pageMotion).padding(horizontal = 4.dp)) {
                     AppChromeTopBar(
                         title = when {
-                            pluginDetail != null -> plugins.firstOrNull { it.packageName == pluginDetail }?.displayName ?: "插件详情"
+                            pluginDetail != null -> plugins.firstOrNull { it.packageName == pluginDetail }?.displayName ?: "插件与引擎设置"
                             packDetail != null -> packEngines.firstOrNull { it.engineCode == packDetail }?.let { it.name.ifBlank { it.engineCode } } ?: "语音包详情"
                             else -> "插件与扩展"
                         },
@@ -527,10 +546,6 @@ internal fun TtsPluginManageDialog(
                                         busy = effectiveBusy,
                                         diagResults = diagResults,
                                         diagBusy = diagBusy,
-                                        onCopyFingerprint = {
-                                            context.sendToClip(plugin.certSha256)
-                                            context.toastOnUi("已复制签名 SHA-256")
-                                        },
                                         onToggle = { checked ->
                                             if (checked) {
                                                 pendingTrust = plugin
@@ -1356,6 +1371,28 @@ private fun TtsCreateEngineInstanceDialog(
     }
 }
 
+/** Management-only entries include suppressed codes which a later provider refresh no longer returns. */
+internal data class PluginSpeakerManagementItem(
+    val code: String,
+    val speaker: TtsVoicePackSpeaker?,
+    val status: PluginSpeakerStatus
+) {
+    val name: String get() = speaker?.name?.ifBlank { code } ?: code
+}
+
+internal fun pluginSpeakerManagementItems(
+    speakers: List<TtsVoicePackSpeaker>,
+    suppressed: Map<String, PluginSpeakerStatus>
+): List<PluginSpeakerManagementItem> = buildList {
+    speakers.distinctBy { it.code }.forEach { speaker ->
+        add(PluginSpeakerManagementItem(speaker.code, speaker, suppressed[speaker.code] ?: PluginSpeakerStatus.ENABLED))
+    }
+    val known = speakers.mapTo(hashSetOf()) { it.code }
+    suppressed.filter { (code, status) -> code !in known && status != PluginSpeakerStatus.ENABLED }
+        .forEach { (code, status) -> add(PluginSpeakerManagementItem(code, null, status)) }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun TtsVoicePackSpeakersDialog(
     engine: TtsVoicePackEngine,
@@ -1365,134 +1402,392 @@ internal fun TtsVoicePackSpeakersDialog(
     pageMotion: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val colors = rememberTtsPluginColors()
+    val metadataVersion by TtsEngineMetadataStore.version.collectAsState()
+    val catalogVersion by TtsPluginManager.catalogVersion.collectAsState()
+    val previewUnavailable = remember(engine.engineCode, catalogVersion, metadataVersion) {
+        pluginSpeakerPreviewUnavailable(engine.engineCode)
+    }
+    val management = remember(engine.engineCode, speakers, metadataVersion) {
+        pluginSpeakerManagementItems(speakers, TtsEngineMetadataStore.pluginSpeakerStatuses(engine.engineCode))
+    }
     var query by rememberSaveable(engine.engineCode) { mutableStateOf("") }
+    var statusFilter by rememberSaveable(engine.engineCode) { mutableStateOf(PluginSpeakerStatus.ENABLED.name) }
     var tuningTarget by remember { mutableStateOf<TtsVoicePackSpeaker?>(null) }
+    var removeTarget by remember { mutableStateOf<PluginSpeakerManagementItem?>(null) }
+    var operationBusy by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf("") }
+    var previewJob by remember(engine.engineCode) { mutableStateOf<Job?>(null) }
+    var previewCode by remember(engine.engineCode) { mutableStateOf<String?>(null) }
+    var previewGeneration by remember(engine.engineCode) { mutableStateOf(0L) }
+    val stopPreview: () -> Unit = {
+        val wasPlaying = previewCode != null
+        previewGeneration++
+        previewCode = null
+        previewJob?.cancel()
+        previewJob = null
+        if (wasPlaying) VoiceSamplePlayer.stopCurrent()
+    }
+    DisposableEffect(engine.engineCode) { onDispose { stopPreview() } }
+    LaunchedEffect(management, previewCode, previewUnavailable) {
+        if (previewCode != null && (previewUnavailable != null || management.none {
+                it.code == previewCode && it.speaker != null && it.status != PluginSpeakerStatus.REMOVED
+            })) stopPreview()
+    }
+    LaunchedEffect(management, tuningTarget) {
+        val target = tuningTarget
+        if (target != null && management.none {
+                it.code == target.code && it.speaker != null && it.status == PluginSpeakerStatus.ENABLED
+            }) tuningTarget = null
+    }
+    val closePage: () -> Unit = { if (!operationBusy) { stopPreview(); onDismiss() } }
     val speakerListState = rememberLazyListState()
     val tuningMotion = rememberAudioManagementMotion(if (tuningTarget == null) 2 else 3)
-    PluginBackHandler(enabled = fullPage && tuningTarget == null, onBack = onDismiss)
-    val tagsBySpeakerId = remember(speakers) {
-        speakers.associate { it.id to parseSpeakerTags(it.tagsJson) }
+    PluginBackHandler(enabled = fullPage && tuningTarget == null, onBack = closePage)
+    val tagsByCode = remember(speakers) {
+        speakers.associate { it.code to parseSpeakerTags(it.tagsJson) }
     }
-    val filtered = remember(speakers, query, tagsBySpeakerId) {
+    val filtered = remember(management, query, statusFilter, tagsByCode) {
         val term = query.trim()
-        if (term.isEmpty()) {
-            speakers
-        } else {
-            speakers.filter {
-                it.name.contains(term, ignoreCase = true) ||
-                    it.code.contains(term, ignoreCase = true) ||
-                    it.desc.contains(term, ignoreCase = true) ||
-                    it.groupName.contains(term, ignoreCase = true) ||
-                    tagsBySpeakerId[it.id].orEmpty().any { tag -> tag.contains(term, ignoreCase = true) }
+        management.filter { item ->
+            item.status.name == statusFilter && (term.isEmpty() ||
+                item.name.contains(term, ignoreCase = true) || item.code.contains(term, ignoreCase = true) ||
+                item.speaker?.let { it.desc.contains(term, ignoreCase = true) || it.groupName.contains(term, ignoreCase = true) } == true ||
+                tagsByCode[item.code].orEmpty().any { it.contains(term, ignoreCase = true) })
+        }
+    }
+    LaunchedEffect(statusFilter, query) { speakerListState.scrollToItem(0) }
+
+    fun mutate(item: PluginSpeakerManagementItem, remove: Boolean = false) {
+        if (operationBusy) return
+        if (previewCode == item.code) stopPreview()
+        operationBusy = true
+        message = ""
+        scope.launch {
+            try {
+                val changed = withContext(Dispatchers.IO) {
+                    when {
+                        remove -> TtsVoicePackRepository.removePluginSpeakerFromCatalog(engine.engineCode, item.code)
+                        item.status == PluginSpeakerStatus.ENABLED -> TtsVoicePackRepository.setPluginSpeakerEnabled(engine.engineCode, item.code, false)
+                        else -> TtsVoicePackRepository.restorePluginSpeaker(engine.engineCode, item.code)
+                    }
+                }
+                if (changed) message = when {
+                    remove -> "已从本地目录移除，可在已移除中恢复"
+                    item.status == PluginSpeakerStatus.ENABLED -> "已停用"
+                    else -> "已恢复"
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                message = error.message?.take(160) ?: "操作未完成，请重试"
+            } finally {
+                operationBusy = false
+                removeTarget = null
+            }
+        }
+    }
+
+    fun preview(item: PluginSpeakerManagementItem) {
+        val sp = item.speaker ?: return
+        if (operationBusy || item.status == PluginSpeakerStatus.REMOVED) return
+        if (previewCode == item.code) { stopPreview(); return }
+        pluginSpeakerPreviewUnavailable(engine.engineCode)?.let { message = it; return }
+        // VoiceSamplePlayer itself transfers/cancels the single preview session; do not
+        // resume formal playback between two immediate previews.
+        val generation = ++previewGeneration
+        previewCode = item.code
+        message = ""
+        // Enter the player's generation/held-pause-token handoff synchronously on the UI
+        // dispatcher, before another tap can queue a stale preview or let formal reading resume.
+        previewJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            if (previewGeneration != generation) return@launch
+            try {
+                VoiceSamplePlayer.play(
+                    context = context,
+                    route = SpeechRoute(
+                        engineType = SpeechRoute.ENGINE_PLUGIN, engineValue = sp.engineCode,
+                        speakerName = sp.name.ifBlank { sp.code }, toneID = sp.code,
+                        source = SpeechRoute.SOURCE_MANUAL
+                    ),
+                    speedOverride = sp.speed, pitchOverride = sp.pitch, volumeOverride = sp.volume
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (previewGeneration == generation) message = "试听失败：${error.message?.take(100) ?: error.javaClass.simpleName}"
+            } finally {
+                if (previewGeneration == generation) { previewCode = null; previewJob = null }
             }
         }
     }
 
     if (!fullPage || tuningTarget == null) {
-        PluginPageHost(fullPage, onDismiss, colors, 520) {
-                Column(modifier = (if (fullPage) Modifier.fillMaxSize().then(pageMotion).then(tuningMotion) else Modifier).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = "发音人调音 · ${engine.name.ifBlank { engine.engineCode }}",
-                            color = colors.text,
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.weight(1f),
-                            maxLines = if (fullPage) 3 else 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        TextButton(onClick = onDismiss) {
-                            Text(if (fullPage) "返回" else "关闭", color = colors.subText)
-                        }
+        PluginPageHost(fullPage, closePage, colors, 520) {
+            Column(
+                modifier = (if (fullPage) Modifier.fillMaxSize().then(pageMotion).then(tuningMotion) else Modifier).padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("发言人管理", color = colors.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                        Text(engine.name.ifBlank { engine.engineCode }, color = colors.subText, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        placeholder = { Text("搜索发音人名称 / ID / 标签 / 描述") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .then(if (fullPage) Modifier.weight(1f) else Modifier.heightIn(min = 120.dp, max = 420.dp)),
-                        state = speakerListState,
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        if (filtered.isEmpty()) {
-                            item {
-                                Text("没有匹配的发音人", color = colors.subText, fontSize = 12.sp, modifier = Modifier.padding(12.dp))
-                            }
-                        } else {
-                            items(filtered, key = { it.id }) { sp ->
-                                val customized = !sp.speed.isDefaultTuning() ||
-                                    !sp.pitch.isDefaultTuning() ||
-                                    !sp.volume.isDefaultTuning()
-                                LegadoMiuixCard(
-                                    color = colors.card,
-                                    contentColor = colors.text,
-                                    cornerRadius = context.composePanelRadius(),
-                                    modifier = Modifier.fillMaxWidth().clickable { tuningTarget = sp }
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        PluginAvatarThumbnail(avatarPath = sp.avatarPath, size = 34.dp)
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(sp.name.ifBlank { sp.code }, color = colors.text, fontSize = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                            Text(
-                                                listOf(sp.groupName, sp.code, sp.desc).filter { it.isNotBlank() }.joinToString(" · "),
-                                                color = colors.subText,
-                                                fontSize = 13.sp,
-                                                maxLines = if (fullPage) 3 else 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            val tags = tagsBySpeakerId[sp.id].orEmpty()
-                                            if (tags.isNotEmpty()) {
-                                                Text(
-                                                    tags.take(6).joinToString(" · "),
-                                                    color = colors.accent.copy(alpha = 0.85f),
-                                                    fontSize = 10.sp,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
-                                            if (customized) {
-                                                Text(
-                                                    "语速 ${formatFactor(sp.speed)} · 音高 ${formatFactor(sp.pitch)} · 音量 ${formatFactor(sp.volume)}",
-                                                    color = colors.accent,
-                                                    fontSize = 10.sp
-                                                )
-                                            }
-                                        }
-                                        Text("调音", color = colors.accent, fontSize = 12.sp)
-                                    }
-                                }
-                            }
+                    PluginControlButton(if (fullPage) "返回" else "关闭", colors, enabled = !operationBusy, onClick = closePage)
+                }
+                OutlinedTextField(
+                    value = query, onValueChange = { if (query != it) stopPreview(); query = it },
+                    placeholder = { Text("搜索名称 / ID / 标签 / 描述") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth()
+                )
+                AudioCompactActions {
+                    listOf(
+                        PluginSpeakerStatus.ENABLED to "可用",
+                        PluginSpeakerStatus.DISABLED to "已停用",
+                        PluginSpeakerStatus.REMOVED to "已移除"
+                    ).forEach { (status, label) ->
+                        val count = management.count { it.status == status }
+                        PluginControlButton("$label ($count)", colors, primary = statusFilter == status.name,
+                            enabled = !operationBusy, selectedState = statusFilter == status.name,
+                            onClick = { if (statusFilter != status.name) stopPreview(); statusFilter = status.name })
+                    }
+                }
+                if (previewUnavailable != null) {
+                    Text(previewUnavailable, color = colors.subText, fontSize = 12.sp)
+                }
+                if (message.isNotBlank()) Text(message, color = colors.subText, fontSize = 12.sp)
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth()
+                        .then(if (fullPage) Modifier.weight(1f) else Modifier.heightIn(min = 120.dp, max = 420.dp)),
+                    state = speakerListState,
+                    verticalArrangement = Arrangement.spacedBy(0.dp)
+                ) {
+                    if (filtered.isEmpty()) {
+                        item { Text("没有匹配的发言人", color = colors.subText, fontSize = 12.sp, modifier = Modifier.padding(12.dp)) }
+                    } else {
+                        items(filtered, key = { it.code }) { item ->
+                            PluginSpeakerManagementRow(
+                                item = item, tags = tagsByCode[item.code].orEmpty(), colors = colors,
+                                busy = operationBusy, previewing = previewCode == item.code,
+                                previewUnavailable = previewUnavailable,
+                                onPreview = { preview(item) },
+                                onTune = { stopPreview(); tuningTarget = item.speaker },
+                                onToggle = { mutate(item) },
+                                onRemove = { removeTarget = item }
+                            )
                         }
                     }
                 }
+            }
         }
+    }
+
+    removeTarget?.let { item ->
+        AlertDialog(
+            onDismissRequest = { if (!operationBusy) removeTarget = null },
+            title = { Text("从本地目录移除发言人？") },
+            text = {
+                Text("「${item.name}」将不再出现在可用音色中。此操作不会删除服务端音色，仍有引用的发言人无法移除。可在「已移除」中恢复。")
+            },
+            confirmButton = { TextButton(enabled = !operationBusy, onClick = { mutate(item, remove = true) }) { Text("移除", color = colors.danger) } },
+            dismissButton = { TextButton(enabled = !operationBusy, onClick = { removeTarget = null }) { Text("取消") } }
+        )
     }
 
     tuningTarget?.let { sp ->
         TtsSpeakerTuningDialog(
-            engineCode = sp.engineCode,
-            speakerCode = sp.code,
-            speakerName = sp.name.ifBlank { sp.code },
-            sampleRate = sp.sampleRate,
-            description = sp.desc,
-            initialSpeed = sp.speed,
-            initialPitch = sp.pitch,
-            initialVolume = sp.volume,
-            onDismiss = { tuningTarget = null },
-            onSaved = { tuningTarget = null },
-            fullPage = fullPage,
-            pageMotion = tuningMotion
+            engineCode = sp.engineCode, speakerCode = sp.code, speakerName = sp.name.ifBlank { sp.code },
+            sampleRate = sp.sampleRate, description = sp.desc,
+            initialSpeed = sp.speed, initialPitch = sp.pitch, initialVolume = sp.volume,
+            onDismiss = { tuningTarget = null }, onSaved = { tuningTarget = null },
+            fullPage = fullPage, pageMotion = tuningMotion
         )
+    }
+}
+
+internal fun pluginSpeakerPreviewUnavailable(engineCode: String): String? = when {
+    TtsPluginManager.findProvider(engineCode, includeDisabled = true) == null -> "对应插件未加载，无法试听"
+    TtsPluginManager.isEngineManuallyDisabled(engineCode) -> "引擎已停用，启用后可试听"
+    else -> null
+}
+
+/** The actual target remains 48dp; its visible icon/low-emphasis shell is only 32dp.
+ * A narrow row wraps once only when keeping the targets would starve the speaker name.
+ */
+internal fun pluginSpeakerUsesStackedActions(
+    availableWidthDp: Float,
+    fontScale: Float,
+    actionCount: Int,
+    hasAvatar: Boolean
+): Boolean {
+    val minTextWidth = 96f * fontScale.coerceAtLeast(1f) + if (hasAvatar) 34f else 0f
+    return availableWidthDp < actionCount * 48f + minTextWidth + 4f
+}
+
+@Composable
+private fun CompactSpeakerAction(
+    label: String,
+    enabled: Boolean,
+    foreground: Color,
+    backing: Color = Color.Transparent,
+    onClick: () -> Unit,
+    icon: @Composable (Color) -> Unit
+) {
+    // Explicit 48dp layout prevents adjacent hit slop from intersecting; the
+    // 32dp inner shell defines the visible control, not its touch geometry.
+    Box(
+        Modifier.size(48.dp).clip(CircleShape)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = label },
+        contentAlignment = Alignment.Center
+    ) {
+        Box(Modifier.size(32.dp).background(backing, CircleShape), contentAlignment = Alignment.Center) {
+            icon(foreground)
+        }
+    }
+}
+
+@Composable
+private fun SpeakerTuningIcon(color: Color) {
+    Canvas(Modifier.size(20.dp)) {
+        val stroke = 1.65.dp.toPx()
+        val start = size.width * 0.10f
+        val end = size.width * 0.90f
+        listOf(0.20f to 0.36f, 0.50f to 0.70f, 0.80f to 0.46f).forEach { (y, knob) ->
+            val cy = size.height * y
+            val center = size.width * knob
+            val gap = 3.dp.toPx()
+            drawLine(color, Offset(start, cy), Offset(center - gap, cy), stroke, cap = StrokeCap.Round)
+            drawLine(color, Offset(center + gap, cy), Offset(end, cy), stroke, cap = StrokeCap.Round)
+            drawCircle(color, radius = 2.15.dp.toPx(), center = Offset(center, cy))
+        }
+    }
+}
+
+@Composable
+internal fun PluginSpeakerManagementRow(
+    item: PluginSpeakerManagementItem,
+    tags: List<String>,
+    colors: TtsPluginColors,
+    busy: Boolean,
+    previewing: Boolean,
+    previewUnavailable: String? = null,
+    onPreview: () -> Unit,
+    onTune: () -> Unit,
+    onToggle: () -> Unit,
+    onRemove: () -> Unit
+) {
+    val sp = item.speaker
+    var menuOpen by remember(item.code, item.status) { mutableStateOf(false) }
+    val hasPreview = sp != null && item.status != PluginSpeakerStatus.REMOVED
+    val canPreview = hasPreview && previewUnavailable == null
+    val canTune = sp != null && item.status == PluginSpeakerStatus.ENABLED
+    val canRestore = item.status != PluginSpeakerStatus.ENABLED
+    val hasMenu = sp != null && item.status != PluginSpeakerStatus.REMOVED
+    val hasAvatar = !sp?.avatarPath.isNullOrBlank()
+    val actionCount = listOf(hasPreview, canTune, canRestore, hasMenu).count { it }
+    // List rows share the page surface instead of each drawing a large, filled
+    // accent card. Recheck contrast against that actual background.
+    val rowColors = remember(colors) {
+        colors.copy(
+            text = readableSettingColor(colors.text, colors.page),
+            subText = readableSettingColor(colors.subText, colors.page),
+            accent = readableSettingColor(colors.accent, colors.page)
+        )
+    }
+    val meta = remember(sp, item.name, item.code, tags, item.status) {
+        buildList {
+            if (sp == null) add("不在当前音色目录中")
+            if (item.status == PluginSpeakerStatus.DISABLED) add("已停用")
+            if (item.status == PluginSpeakerStatus.REMOVED) add("已移除")
+            sp?.groupName?.takeIf { it.isNotBlank() }?.let { add(it) }
+            if (item.code.isNotBlank() && item.code != item.name.substringBefore(" · ").trim()) add(item.code)
+            tags.asSequence().filter { it.isNotBlank() && !item.name.contains(it) }.take(3).forEach { add(it) }
+        }.distinct().joinToString(" · ")
+    }
+    val tuned = sp != null && (!sp.speed.isDefaultTuning() || !sp.pitch.isDefaultTuning() || !sp.volume.isDefaultTuning())
+    val info: @Composable () -> Unit = {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (sp != null && hasAvatar) PluginAvatarThumbnail(avatarPath = sp.avatarPath, size = 28.dp)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(item.name, color = rowColors.text, fontSize = 15.sp, lineHeight = 19.sp,
+                    fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (meta.isNotEmpty()) Text(meta, color = rowColors.subText, fontSize = 12.sp,
+                    lineHeight = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (tuned && sp != null) Text(
+                    "语速 ${formatFactor(sp.speed)} · 音高 ${formatFactor(sp.pitch)} · 音量 ${formatFactor(sp.volume)}",
+                    color = rowColors.subText, fontSize = 11.sp, lineHeight = 15.sp,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+    val actions: @Composable () -> Unit = {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            val disabledTint = rowColors.subText.copy(alpha = 0.55f)
+            if (hasPreview) {
+                val backing = rowColors.accent.copy(alpha = if (canPreview && !busy) 0.10f else 0.025f)
+                val tint = if (canPreview && !busy)
+                    readableSettingColor(rowColors.accent, backing.compositeOver(colors.page)) else disabledTint
+                CompactSpeakerAction(
+                    label = (if (previewing) "停止试听 " else "试听 ") + item.name +
+                        (previewUnavailable?.let { " · $it" } ?: ""),
+                    enabled = !busy && canPreview, foreground = tint, backing = backing, onClick = onPreview
+                ) { color ->
+                    Icon(
+                        painterResource(if (previewing) R.drawable.ic_stop_black_24dp else R.drawable.ic_play_24dp),
+                        contentDescription = null, tint = color, modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+            if (canTune) CompactSpeakerAction(
+                label = "调音 ${item.name}", enabled = !busy,
+                foreground = if (busy) disabledTint else rowColors.text, onClick = onTune
+            ) { color -> SpeakerTuningIcon(color) }
+            if (canRestore) CompactSpeakerAction(
+                label = "恢复 ${item.name}", enabled = !busy,
+                foreground = if (busy) disabledTint else rowColors.accent, onClick = onToggle
+            ) { color ->
+                Icon(painterResource(R.drawable.ic_restore), contentDescription = null,
+                    tint = color, modifier = Modifier.size(20.dp))
+            }
+            if (hasMenu) Box {
+                CompactSpeakerAction(
+                    label = "管理 ${item.name}", enabled = !busy,
+                    foreground = if (busy) disabledTint else rowColors.subText, onClick = { menuOpen = true }
+                ) { color ->
+                    Icon(painterResource(R.drawable.ic_more_vert), contentDescription = null,
+                        tint = color, modifier = Modifier.size(20.dp))
+                }
+                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    if (item.status == PluginSpeakerStatus.ENABLED) DropdownMenuItem(
+                        text = { Text("停用") }, enabled = !busy,
+                        onClick = { menuOpen = false; onToggle() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("从本地目录移除", color = colors.danger) },
+                        enabled = !busy, onClick = { menuOpen = false; onRemove() }
+                    )
+                }
+            }
+        }
+    }
+    Column(Modifier.fillMaxWidth()) {
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(start = 8.dp, end = 2.dp, top = 4.dp, bottom = 4.dp)) {
+            if (pluginSpeakerUsesStackedActions(maxWidth.value, LocalDensity.current.fontScale, actionCount, hasAvatar)) {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    info()
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) { actions() }
+                }
+            } else {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) { info() }
+                    actions()
+                }
+            }
+        }
+        HorizontalDivider(Modifier.padding(horizontal = 8.dp), thickness = 0.5.dp, color = rowColors.stroke.copy(alpha = 0.55f))
     }
 }
 
@@ -1745,7 +2040,7 @@ private fun decodeSampledBitmap(path: String, reqWidth: Int, reqHeight: Int): Bi
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PluginCard(
+internal fun PluginCard(
     plugin: InstalledTtsPluginInfo,
     showDetails: Boolean,
     onOpenDetails: () -> Unit,
@@ -1755,7 +2050,6 @@ private fun PluginCard(
     busy: Boolean,
     diagResults: Map<String, TtsEngineHealth>,
     diagBusy: Map<String, Boolean>,
-    onCopyFingerprint: () -> Unit,
     onToggle: (Boolean) -> Unit,
     onToggleSubEngine: (String, String, Boolean) -> Unit,
     onRetrust: () -> Unit,
@@ -1789,7 +2083,7 @@ private fun PluginCard(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${plugin.packageName} · v${plugin.versionName}",
+                        text = "v${plugin.versionName} · API v${plugin.apiVersion}",
                         color = colors.subText,
                         fontSize = 13.sp,
                         maxLines = if (showDetails) Int.MAX_VALUE else 2,
@@ -1803,30 +2097,10 @@ private fun PluginCard(
                     palette = colors.toAudioPalette()
                 )
             }
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.Center
-            ) {
-                Text(statusText, color = statusColor, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                Text("API v${plugin.apiVersion}", color = colors.subText, fontSize = 13.sp)
-                if (plugin.certSha256.isNotBlank()) {
-                    Text(
-                        "SHA256:${plugin.certSha256.take(12)}…",
-                        color = colors.subText,
-                        fontSize = 13.sp,
-                        fontFamily = FontFamily.Monospace
-                    )
-                    AudioCompactAction("复制指纹", colors.toAudioPalette(), onClick = onCopyFingerprint)
-                }
-            }
+            Text(statusText, color = statusColor, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             if (!showDetails) {
-                AudioCompactActions {
-                    PluginActionPill("查看插件与引擎", colors, enabled = !busy, onClick = onOpenDetails)
-                }
+                PluginSettingsEntry(colors, enabled = !busy, onClick = onOpenDetails)
             } else {
-            if (plugin.description.isNotBlank()) {
-                Text(plugin.description, color = colors.subText, fontSize = 13.sp)
-            }
             if (plugin.errorMessage.isNotBlank()) {
                 Text(plugin.errorMessage, color = colors.danger, fontSize = 13.sp)
             }
@@ -1860,14 +2134,21 @@ private fun PluginCard(
                     TtsEngineMetadataStore.knownPluginEngines(plugin.packageName)
                 }
             }
-            if (displayedEngines.isNotEmpty()) {
+            HorizontalDivider(Modifier.padding(top = 8.dp), color = colors.stroke)
+            Text(
+                text = "引擎设置 (${displayedEngines.size})",
+                color = colors.text,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+            if (displayedEngines.isEmpty()) {
                 Text(
-                    text = "已加载引擎 (${displayedEngines.size})",
+                    if (masterLoaded) "暂无可配置引擎" else "启用插件后可管理引擎",
                     color = colors.subText,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.padding(top = 4.dp)
+                    fontSize = 13.sp
                 )
+            } else {
                 displayedEngines.forEach { known ->
                     val code = known.engineCode
                     val provider = remember(code, catalogVersion, masterLoaded) {
@@ -1911,9 +2192,9 @@ private fun PluginCard(
                                     Text(
                                         engineTitle,
                                         color = if (masterLoaded && subEnabled) colors.text else colors.subText,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
@@ -1992,14 +2273,115 @@ private fun PluginCard(
                     }
                 }
             }
+            HorizontalDivider(Modifier.padding(top = 8.dp), color = colors.stroke)
+            Text(
+                "插件信息",
+                color = colors.subText,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+            if (plugin.description.isNotBlank()) {
+                Text(plugin.description, color = colors.subText, fontSize = 13.sp)
             }
+            Text("包名：${plugin.packageName}", color = colors.subText, fontSize = 12.sp)
+            Text("版本：${plugin.versionName} (${plugin.versionCode}) · API v${plugin.apiVersion}",
+                color = colors.subText, fontSize = 12.sp)
+            Text("签名 SHA-256", color = colors.subText, fontSize = 12.sp)
+            PluginSignatureInfo(plugin.certSha256, colors)
+            }
+        }
+    }
+}
+
+/** Passive metadata: only a long press reveals the contextual full-signature copy action. */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun PluginSignatureInfo(signature: String, colors: TtsPluginColors) {
+    if (signature.isBlank()) {
+        Text("无法读取签名", color = colors.subText, fontSize = 12.sp)
+        return
+    }
+    val context = LocalContext.current
+    var copyMenu by remember(signature) { mutableStateOf(false) }
+    Box {
+        Text(
+            signature, color = colors.subText, fontSize = 12.sp,
+            fontFamily = FontFamily.Monospace,
+            modifier = Modifier.fillMaxWidth().combinedClickable(
+                onClick = {},
+                onLongClickLabel = "复制签名 SHA-256",
+                onLongClick = { copyMenu = true }
+            )
+        )
+        DropdownMenu(expanded = copyMenu, onDismissRequest = { copyMenu = false }) {
+            DropdownMenuItem(text = { Text("复制") }, onClick = {
+                copyMenu = false
+                context.sendToClip(signature)
+                context.toastOnUi("已复制签名 SHA-256")
+            })
+        }
+    }
+}
+
+/** One prominent navigation target, distinct from the master enable switch. */
+@Composable
+private fun PluginSettingsEntry(colors: TtsPluginColors, enabled: Boolean, label: String = "插件与引擎设置", onClick: () -> Unit) {
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val tint = if (enabled) colors.accent else colors.subText.copy(alpha = 0.65f)
+    Row(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(LocalContext.current.composeActionRadius()))
+            .background(colors.accent.copy(alpha = if (enabled) 0.10f else 0.04f))
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(label, modifier = Modifier.weight(1f), color = tint,
+            fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+        Icon(painterResource(R.drawable.ic_arrow_right), contentDescription = null, tint = tint,
+            modifier = Modifier.size(20.dp).graphicsLayer { scaleX = if (rtl) -1f else 1f })
+    }
+}
+
+/** Visibly interactive compact controls shared by engine and speaker management. */
+@Composable
+internal fun PluginControlButton(
+    label: String,
+    colors: TtsPluginColors,
+    enabled: Boolean = true,
+    primary: Boolean = false,
+    danger: Boolean = false,
+    selectedState: Boolean? = null,
+    onClick: () -> Unit
+) {
+    val tint = when {
+        !enabled -> colors.subText.copy(alpha = 0.65f)
+        danger -> colors.danger
+        primary -> colors.accent
+        else -> colors.text
+    }
+    val shape = RoundedCornerShape(LocalContext.current.composeActionRadius())
+    Surface(
+        onClick = onClick, enabled = enabled,
+        modifier = Modifier.heightIn(min = 48.dp).widthIn(min = 48.dp).then(
+            if (selectedState != null) Modifier.semantics { selected = selectedState } else Modifier
+        ),
+        shape = shape,
+        color = if (primary && enabled) colors.accent.copy(alpha = 0.12f) else Color.Transparent,
+        contentColor = tint,
+        border = BorderStroke(1.dp, if (primary || danger) tint.copy(alpha = 0.65f) else colors.stroke)
+    ) {
+        Box(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
+            Text(label, fontSize = 14.sp, lineHeight = 20.sp, fontWeight = if (primary || danger) FontWeight.SemiBold else FontWeight.Medium)
         }
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun VoicePackCard(
+internal fun VoicePackCard(
     engine: TtsVoicePackEngine,
     showDetails: Boolean,
     onOpenDetails: () -> Unit,
@@ -2050,25 +2432,14 @@ private fun VoicePackCard(
         insidePadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = title,
-                        color = colors.text,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = if (showDetails) Int.MAX_VALUE else 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "${resourceKind.label} · ${engine.engineCode} · ${if (engine.isOffline) "离线" else "在线"} · ${speakerCount} 个发言人 · ${formatBytes(sizeBytes)}",
-                        color = colors.subText,
-                        fontSize = 13.sp,
-                        maxLines = if (showDetails) Int.MAX_VALUE else 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
+            if (!showDetails) Text(
+                title, color = colors.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
+                maxLines = 2, overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                "${resourceKind.label} · ${if (engine.isOffline) "离线" else "在线"} · $speakerCount 个发言人 · ${formatBytes(sizeBytes)}",
+                color = colors.subText, fontSize = 12.sp, maxLines = 3, overflow = TextOverflow.Ellipsis
+            )
             Text(bindingLabel.first, color = bindingLabel.second, fontSize = 13.sp, fontWeight = FontWeight.Medium)
             diagResult?.let { h ->
                 val msg = buildString {
@@ -2079,52 +2450,43 @@ private fun VoicePackCard(
                 Text(msg, color = if (h.ok) colors.accent else colors.danger, fontSize = 13.sp)
             }
             if (!showDetails) {
-                AudioCompactActions {
-                    PluginActionPill("查看详情", colors, enabled = !busy, onClick = onOpenDetails)
-                }
+                PluginSettingsEntry(colors, enabled = !busy, label = "引擎设置", onClick = onOpenDetails)
             } else {
-            Text("发言人", color = colors.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-            AudioCompactActions {
-                PluginActionPill("调音 / 发言人", colors, enabled = !busy && speakerCount > 0, primary = true, onClick = onOpenSpeakers)
-            }
-            HorizontalDivider(color = colors.stroke)
-            Text("引擎配置与维护", color = colors.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-            AudioCompactActions {
-            if (provider != null && fields.isNotEmpty()) {
-                PluginActionPill("配置", colors, enabled = !busy) { onOpenConfig(engine.engineCode, title, fields) }
-            }
-            val customConfig = remember(engine.engineCode, catalogVersion) {
-                if (provider != null) TtsPluginManager.resolveCustomConfigActivity(engine.engineCode) else null
-            }
-            if (customConfig != null) {
-                PluginActionPill(customConfig.actionLabel, colors, enabled = !busy) {
-                    onLaunchCustomConfig(engine.engineCode, title)
+                val suppressed = remember(engine.engineCode, metadataVersion) {
+                    TtsEngineMetadataStore.pluginSpeakerStatuses(engine.engineCode).isNotEmpty()
                 }
-            }
-            TextButton(enabled = !busy, onClick = onRename) {
-                Text("重命名", color = colors.accent, fontSize = 14.sp)
-            }
-            if (provider is TtsDynamicSpeakerProvider) {
-                TextButton(
-                    enabled = !busy && !isDiagnosing,
-                    onClick = { onRefreshSpeakers(engine.engineCode, title) }
-                ) {
-                    Text("刷新音色", color = colors.accent, fontSize = 14.sp)
+                PluginSettingsEntry(colors, enabled = !busy && (speakerCount > 0 || suppressed), label = "调音 / 发言人", onClick = onOpenSpeakers)
+                val customConfig = remember(engine.engineCode, catalogVersion) {
+                    if (provider != null) TtsPluginManager.resolveCustomConfigActivity(engine.engineCode) else null
                 }
-            }
-            if (provider != null) {
-                TextButton(enabled = !busy && !isDiagnosing, onClick = { onDiagnose(engine.engineCode) }) {
-                    Text(if (isDiagnosing) "诊断中…" else "诊断", color = colors.accent, fontSize = 14.sp)
+                if ((provider != null && fields.isNotEmpty()) || customConfig != null) {
+                    Text("配置", color = colors.subText, fontSize = 13.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(top = 4.dp))
+                    AudioCompactActions {
+                        if (provider != null && fields.isNotEmpty()) {
+                            PluginControlButton("引擎配置", colors, enabled = !busy, primary = true) { onOpenConfig(engine.engineCode, title, fields) }
+                        }
+                        if (customConfig != null) {
+                            PluginControlButton(customConfig.actionLabel, colors, enabled = !busy, primary = true) {
+                                onLaunchCustomConfig(engine.engineCode, title)
+                            }
+                        }
+                    }
                 }
-            }
-            TextButton(enabled = !busy, onClick = { onClearCache(engine.engineCode, title) }) {
-                Text("清缓存", color = colors.subText, fontSize = 14.sp)
-            }
-            }
-            HorizontalDivider(color = colors.stroke)
-            TextButton(enabled = !busy, onClick = onDelete) {
-                Text("删除${resourceKind.label}", color = colors.danger, fontSize = 14.sp)
-            }
+                HorizontalDivider(Modifier.padding(top = 4.dp), color = colors.stroke)
+                Text("维护", color = colors.subText, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                AudioCompactActions {
+                    PluginControlButton("重命名", colors, enabled = !busy, onClick = onRename)
+                    if (provider is TtsDynamicSpeakerProvider) {
+                        PluginControlButton("刷新音色", colors, enabled = !busy && !isDiagnosing) { onRefreshSpeakers(engine.engineCode, title) }
+                    }
+                    if (provider != null) {
+                        PluginControlButton(if (isDiagnosing) "诊断中…" else "诊断", colors, enabled = !busy && !isDiagnosing) { onDiagnose(engine.engineCode) }
+                    }
+                    PluginControlButton("清缓存", colors, enabled = !busy) { onClearCache(engine.engineCode, title) }
+                }
+                Text("引擎 ID：${engine.engineCode}", color = colors.subText, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+                HorizontalDivider(Modifier.padding(top = 4.dp), color = colors.stroke)
+                PluginControlButton("删除${resourceKind.label}", colors, enabled = !busy, danger = true, onClick = onDelete)
             }
         }
     }
@@ -2223,7 +2585,7 @@ private fun TtsPluginColors.toAudioPalette() = LegadoMiuixPalette(
     onAccent = if (ColorUtils.prefersDarkForeground(accent.toArgb())) Color.Black else Color.White
 )
 
-private data class TtsPluginColors(
+internal data class TtsPluginColors(
     val page: Color,
     val card: Color,
     val text: Color,
@@ -2234,7 +2596,7 @@ private data class TtsPluginColors(
 )
 
 @Composable
-private fun rememberTtsPluginColors(): TtsPluginColors {
+internal fun rememberTtsPluginColors(): TtsPluginColors {
     val colors = rememberReadableFullPageSettingPalette()
     return TtsPluginColors(
         page = colors.page, card = Color(colors.row),

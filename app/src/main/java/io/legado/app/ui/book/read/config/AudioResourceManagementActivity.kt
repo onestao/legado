@@ -75,7 +75,6 @@ import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.Fragment
-import androidx.fragment.app.FragmentManager
 import androidx.fragment.app.commitNow
 import androidx.core.view.WindowCompat
 import io.legado.app.R
@@ -93,38 +92,23 @@ import io.legado.app.utils.viewbindingdelegate.viewBinding
 /** Management origin only: no player engine selections or service restart on navigation. */
 class AudioResourceManagementActivity : BaseActivity<ActivityAudioResourceManagementBinding>(imageBg = false) {
     override val binding by viewBinding(ActivityAudioResourceManagementBinding::inflate)
-    enum class Section { HOME, ENGINES, PLUGINS, VOICES, BGM, PREFERENCES }
+    enum class Section { HOME, ENGINES, PLUGINS, VOICES, BGM, PREFERENCES, ROLE, MIX, CAPSULE }
     private var current = Section.HOME
     private var initialDeepLink = false
-    private var leavingPreferencesForSection = false
-    private var returnPreferenceGroup: String? = null
-    private val preferenceLifecycle = object : FragmentManager.FragmentLifecycleCallbacks() {
-        override fun onFragmentDetached(fm: FragmentManager, fragment: Fragment) {
-            // ReadAloudConfigDialog is a plain AndroidX DialogFragment, not BaseDialogFragment.
-            // Observe its real removal; never set a nonexistent or non-restorable dismiss listener.
-            if (fragment is ReadAloudConfigDialog && initialDeepLink && !leavingPreferencesForSection &&
-                current == Section.HOME && !isChangingConfigurations && !isFinishing &&
-                !isDestroyed && !supportFragmentManager.isDestroyed) finish()
-        }
-    }
-
     override fun setupSystemBar() {
         super.setupSystemBar()
-        // All three native Compose sections use safeDrawing insets themselves.
+        // The native Compose sections consume safeDrawing insets themselves.
         WindowCompat.setDecorFitsSystemWindows(window, false)
     }
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
         current = savedInstanceState?.getString("section")?.let(::sectionFromName) ?: Section.HOME
         initialDeepLink = savedInstanceState?.getBoolean("deepLink") ?: (requestedSection(intent) != Section.HOME)
-        leavingPreferencesForSection = savedInstanceState?.getBoolean("leavingPreferences") ?: false
-        returnPreferenceGroup = savedInstanceState?.getString("returnPreferenceGroup")
-        supportFragmentManager.registerFragmentLifecycleCallbacks(preferenceLifecycle, false)
         // Installed before child Compose callbacks: detail/form back handlers remain topmost.
         onBackPressedDispatcher.addCallback(this) { returnFromSection() }
         if (savedInstanceState == null) {
             val target = requestedSection(intent)
-            if (target in setOf(Section.ENGINES, Section.PLUGINS, Section.VOICES)) {
+            if (target !in setOf(Section.BGM, Section.CAPSULE)) {
                 showSection(target)
             } else {
                 showSection(Section.HOME)
@@ -142,58 +126,32 @@ class AudioResourceManagementActivity : BaseActivity<ActivityAudioResourceManage
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putString("section", current.name)
         outState.putBoolean("deepLink", initialDeepLink)
-        outState.putBoolean("leavingPreferences", leavingPreferencesForSection)
-        outState.putString("returnPreferenceGroup", returnPreferenceGroup)
         super.onSaveInstanceState(outState)
     }
 
-    override fun onDestroy() {
-        supportFragmentManager.unregisterFragmentLifecycleCallbacks(preferenceLifecycle)
-        super.onDestroy()
-    }
-
     internal fun returnFromSection(origin: Fragment? = null) {
-        // Ignore stale callbacks posted by the section that has already been replaced.
-        if (origin != null && supportFragmentManager.findFragmentById(R.id.audioResourceContent) !== origin) return
+        val active = supportFragmentManager.findFragmentById(R.id.audioResourceContent)
+        // Ignore stale callbacks posted by a section that has already been replaced.
+        if (origin != null && active !== origin) return
+        if ((active as? ReadAloudConfigDialog.ReadAloudPreferenceFragment)?.navigateUp() == true) return
         VoiceSamplePlayer.stopCurrent()
-        val preferenceGroup = returnPreferenceGroup
-        if (preferenceGroup != null) {
-            returnPreferenceGroup = null
-            showSection(Section.HOME)
-            openPreferences(preferenceGroup)
-        } else if (current == Section.HOME || initialDeepLink) finish()
+        if (current == Section.HOME || initialDeepLink) finish()
         else showSection(Section.HOME)
-    }
-
-    private fun openPreferences(group: String? = null) {
-        leavingPreferencesForSection = false
-        if (supportFragmentManager.findFragmentByTag(ReadAloudConfigDialog::class.simpleName) == null) {
-            ReadAloudConfigDialog.forAudioPreferenceGroup(group)
-                .showNow(supportFragmentManager, ReadAloudConfigDialog::class.simpleName)
-        }
     }
 
     private fun navigate(section: Section) {
         if (isFinishing || supportFragmentManager.isStateSaved) return
-        val preferences = supportFragmentManager.findFragmentByTag(ReadAloudConfigDialog::class.simpleName) as? ReadAloudConfigDialog
         VoiceSamplePlayer.stopCurrent()
         when (section) {
-            Section.BGM -> {
-                // Existing native BGM activity sits above its actual origin, including preferences.
-                // A direct reader -> BGM shortcut does not leave an empty hub on Back.
-                startActivity(Intent(this, ReadAloudBgmManageActivity::class.java))
-                if (initialDeepLink && current == Section.HOME && preferences == null) finish()
+            Section.BGM, Section.CAPSULE -> {
+                // Real existing activities already own their own content and Back handling.
+                val target = if (section == Section.BGM) ReadAloudBgmManageActivity::class.java
+                    else io.legado.app.ui.config.ReadAloudCapsuleStyleActivity::class.java
+                startActivity(Intent(this, target))
+                // A player shortcut directly to a resource returns to the initiating screen.
+                if (initialDeepLink && current == Section.HOME) finish()
             }
-            Section.PREFERENCES -> openPreferences()
-            else -> {
-                if (preferences != null) {
-                    if (section != Section.HOME) returnPreferenceGroup = preferences.currentAudioPreferenceGroup()
-                    else returnPreferenceGroup = null
-                    leavingPreferencesForSection = true
-                    preferences.dismissNow()
-                }
-                showSection(section)
-            }
+            else -> showSection(section)
         }
     }
 
@@ -206,6 +164,8 @@ class AudioResourceManagementActivity : BaseActivity<ActivityAudioResourceManage
             Section.ENGINES -> SpeakEngineDialog.newInstance(SpeakEngineDialog.ENTRY_MY_GLOBAL).apply { showsDialog = false }
             Section.PLUGINS -> TtsPluginManageDialogFragment().apply { showsDialog = false }
             Section.VOICES -> AudioVoiceDirectoryFragment()
+            Section.PREFERENCES, Section.ROLE, Section.MIX ->
+                ReadAloudConfigDialog.ReadAloudPreferenceFragment.forSection(section)
             else -> return
         }
         // A real single-container fragment transaction, no new full-screen manager windows.
@@ -242,6 +202,7 @@ class AudioResourceManagementActivity : BaseActivity<ActivityAudioResourceManage
 class AudioResourceHomeFragment : Fragment() {
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View =
         ComposeView(requireContext()).apply {
+            id = R.id.settings_fullpage_content_compose
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
                 LegadoComposeTheme {
@@ -254,19 +215,26 @@ class AudioResourceHomeFragment : Fragment() {
         }
 }
 
-private data class AudioResourceDestination(
+internal data class AudioResourceDestination(
     val section: AudioResourceManagementActivity.Section,
     val title: Int,
     val summary: Int,
     val icon: Int
 )
 
-private val audioResourceDestinations = listOf(
-    AudioResourceDestination(AudioResourceManagementActivity.Section.ENGINES, R.string.audio_resource_engines, R.string.audio_resource_engines_summary, R.drawable.ic_read_aloud),
-    AudioResourceDestination(AudioResourceManagementActivity.Section.PLUGINS, R.string.audio_resource_plugins, R.string.audio_resource_plugins_summary, R.drawable.ic_code),
-    AudioResourceDestination(AudioResourceManagementActivity.Section.VOICES, R.string.audio_resource_voices, R.string.audio_resource_voices_summary, R.drawable.ic_bottom_person_e),
-    AudioResourceDestination(AudioResourceManagementActivity.Section.BGM, R.string.audio_resource_bgm, R.string.audio_resource_bgm_summary, R.drawable.ic_volume_up),
-    AudioResourceDestination(AudioResourceManagementActivity.Section.PREFERENCES, R.string.audio_resource_preferences, R.string.audio_resource_preferences_summary, R.drawable.ic_settings)
+internal val audioResourceDestinationGroups = listOf(
+    R.string.audio_resource_group_resources to listOf(
+        AudioResourceDestination(AudioResourceManagementActivity.Section.ENGINES, R.string.audio_resource_engines, R.string.audio_resource_engines_summary, R.drawable.ic_read_aloud),
+        AudioResourceDestination(AudioResourceManagementActivity.Section.PLUGINS, R.string.audio_resource_plugins, R.string.audio_resource_plugins_summary, R.drawable.ic_code),
+        AudioResourceDestination(AudioResourceManagementActivity.Section.VOICES, R.string.audio_resource_voices, R.string.audio_resource_voices_summary, R.drawable.ic_bottom_person_e),
+        AudioResourceDestination(AudioResourceManagementActivity.Section.BGM, R.string.audio_resource_bgm, R.string.audio_resource_bgm_summary, R.drawable.ic_volume_up)
+    ),
+    R.string.audio_resource_group_playback to listOf(
+        AudioResourceDestination(AudioResourceManagementActivity.Section.PREFERENCES, R.string.audio_resource_preferences, R.string.audio_resource_preferences_summary, R.drawable.ic_settings),
+        AudioResourceDestination(AudioResourceManagementActivity.Section.ROLE, R.string.audio_resource_role, R.string.audio_resource_role_summary, R.drawable.ic_bottom_person_e),
+        AudioResourceDestination(AudioResourceManagementActivity.Section.MIX, R.string.audio_resource_mix, R.string.audio_resource_mix_summary, R.drawable.ic_volume_up),
+        AudioResourceDestination(AudioResourceManagementActivity.Section.CAPSULE, R.string.audio_resource_capsule, R.string.read_aloud_capsule_manage_summary, R.drawable.ic_read_aloud)
+    )
 )
 
 /**
@@ -287,14 +255,17 @@ internal fun AudioResourceHome(onBack: () -> Unit, onSection: (AudioResourceMana
             CompositionLocalProvider(LocalTextStyle provides LocalTextStyle.current.copy(fontFamily = colors.bodyFontFamily)) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                     LazyColumn(
-                        modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth().fillMaxSize(),
+                        modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth().fillMaxSize().testTag("audio-settings-list"),
                         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 24.dp),
                         verticalArrangement = Arrangement.spacedBy(18.dp)
                     ) {
                         // Retain each logical destination key and original row testTag/callback.
-                        listOf(audioResourceDestinations.dropLast(1), audioResourceDestinations.takeLast(1))
-                            .forEach { group ->
-                                item(key = "audio-group:" + group.first().section.name) {
+                        audioResourceDestinationGroups.forEach { (title, group) ->
+                            item(key = "audio-group:" + group.first().section.name) {
+                                Column {
+                                    Text(stringResource(title), color = colors.secondaryText,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        modifier = Modifier.padding(start = 12.dp, bottom = 8.dp))
                                     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(radius))
                                         .then(fullPageSettingSurface(colors, drawPanelImage = false, groupMaterial = true))) {
                                         group.forEachIndexed { index, destination ->
@@ -307,6 +278,7 @@ internal fun AudioResourceHome(onBack: () -> Unit, onSection: (AudioResourceMana
                                     }
                                 }
                             }
+                        }
                     }
                 }
             }

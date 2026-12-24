@@ -72,7 +72,6 @@ import io.legado.app.help.book.isEpub
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.LocalConfig
 import io.legado.app.help.config.ReadBookConfig
-import io.legado.app.help.config.ThemeConfig
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.source.getSourceType
 import io.legado.app.lib.dialogs.alert
@@ -695,7 +694,6 @@ class ReadMenu @JvmOverloads constructor(
             ReadMenuButtonConfig.Builtin.REPLACE_RULE -> callBack.openReplaceRule()
             ReadMenuButtonConfig.Builtin.NIGHT_THEME -> {
                 AppConfig.isNightTheme = !AppConfig.isNightTheme
-                ThemeConfig.applyDayNight(context)
                 callBack.onNightThemeChanged()
             }
             ReadMenuButtonConfig.Builtin.CATALOG -> runMenuOut {

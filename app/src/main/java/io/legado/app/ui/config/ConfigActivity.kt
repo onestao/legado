@@ -34,6 +34,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.background
 import io.legado.app.help.config.AppConfig
+import io.legado.app.help.config.ThemeModeTransitionGate
 import io.legado.app.lib.theme.UiDesignEngine
 import io.legado.app.lib.theme.rememberUiDesignSettings
 import io.legado.app.ui.widget.compose.LegadoComposeTheme
@@ -49,13 +50,14 @@ import io.legado.app.base.VMBaseActivity
 import io.legado.app.constant.EventBus
 import io.legado.app.ui.widget.compose.rememberAppSettingPalette
 import io.legado.app.utils.dpToPx
+import io.legado.app.utils.applyTint
 import io.legado.app.utils.observeEvent
+import io.legado.app.utils.startActivity
 import io.legado.app.utils.setOnApplyWindowInsetsListenerCompat
 import androidx.viewbinding.ViewBinding
 
 internal fun configMenuHostWidthDp(tag: String?): Int = when (tag) {
     ConfigTag.BACKUP_CONFIG -> 128
-    ConfigTag.THEME_CONFIG -> 64
     else -> 0
 }
 
@@ -65,6 +67,7 @@ class ConfigActivity : VMBaseActivity<ViewBinding, ConfigViewModel>() {
     private lateinit var menuToolbar: Toolbar
     private var titleText by mutableStateOf("")
     private var menuWidthDp by mutableStateOf(0)
+    private val renderedEInkMode = AppConfig.isEInkMode
 
     override val binding: ViewBinding by lazy {
         titleText = getString(R.string.setting)
@@ -137,6 +140,14 @@ class ConfigActivity : VMBaseActivity<ViewBinding, ConfigViewModel>() {
     override val viewModel by viewModels<ConfigViewModel>()
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
+        // Old appearance deep links for the floating read-aloud controller remain valid.
+        // The canonical visible entry now resides in Read-aloud Settings.
+        if (AppearanceSettingsRoutes.isLegacyCapsuleTarget(
+                intent.getStringExtra("configTag"), intent.getStringExtra("targetKey"))) {
+            startActivity<ReadAloudCapsuleStyleActivity>()
+            finish()
+            return
+        }
         setSupportActionBar(menuToolbar)
         supportActionBar?.setDisplayShowTitleEnabled(false)
         supportActionBar?.setDisplayHomeAsUpEnabled(false)
@@ -148,7 +159,13 @@ class ConfigActivity : VMBaseActivity<ViewBinding, ConfigViewModel>() {
                 ConfigTopBar(title = titleText, menuWidthDp = menuWidthDp, onBack = ::supportFinishAfterTransition)
             }
         }
-        when (val configTag = intent.getStringExtra("configTag")) {
+        val configTag = AppearanceSettingsRoutes.resolveConfigTag(
+            intent.getStringExtra("configTag"), intent.getStringExtra("targetKey")
+        )
+        // Resolve moved preferences before installing a Fragment/Compose owner.
+        // Keep the exact old targetKey and search-origin flag for normal one-time scrolling.
+        if (configTag != intent.getStringExtra("configTag")) intent.putExtra("configTag", configTag)
+        when (configTag) {
             ConfigTag.OTHER_CONFIG -> replaceFragment(configTag, OtherConfigFragment::class.java)
             ConfigTag.NETWORK_DNS_CONFIG -> replaceFragment(configTag, NetworkDnsConfigFragment::class.java)
             ConfigTag.THEME_CONFIG -> replaceFragment(configTag, ThemeConfigFragment::class.java)
@@ -186,10 +203,27 @@ class ConfigActivity : VMBaseActivity<ViewBinding, ConfigViewModel>() {
             .commit()
     }
 
+    override fun recreate() {
+        if (!beginThemeSafeRecreate()) return
+        try {
+            super.recreate()
+        } catch (failure: RuntimeException) {
+            themeSafeRecreateFailed()
+            throw failure
+        }
+    }
+
     override fun observeLiveBus() {
         super.observeLiveBus()
-        observeEvent<String>(EventBus.RECREATE) {
-            recreate()
+        observeEvent<String>(EventBus.RECREATE) { event ->
+            if (!shouldHandleThemeRecreateEvent(event)) return@observeEvent
+            if (ThemeModeTransitionGate.canHotApply(event, renderedEInkMode, AppConfig.isEInkMode)) {
+                applyCommittedModeTheme()
+                menuToolbar.menu.applyTint(this)
+            } else {
+                // Same-mode package/restore or explicit legacy UI change.
+                recreate()
+            }
         }
     }
 

@@ -2028,7 +2028,8 @@ private fun rememberAllCatalogGroups(
             engines = pluginEngines,
             speakers = pluginSpeakers,
             providers = TtsPluginManager.safeAllProviders(includeDisabled = true),
-            includeDisabled = true
+            includeDisabled = true,
+            includeSuppressedSpeakers = true
         )
     }
     return remember(system, httpTtsList, plugin, metadataVersion) {

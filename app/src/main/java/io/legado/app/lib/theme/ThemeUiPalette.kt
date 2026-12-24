@@ -3,9 +3,12 @@ package io.legado.app.lib.theme
 import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.Color
+import android.os.Handler
+import android.os.Looper
 import androidx.annotation.ColorInt
 import androidx.annotation.ColorRes
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -117,8 +120,14 @@ fun Context.themeUiPalette(): ThemeUiPalette {
     )
 }
 
+/** Descendants reuse the root palette instead of each registering preference listeners. */
+val LocalThemeUiPalette = staticCompositionLocalOf<ThemeUiPalette?> { null }
+
 @Composable
-fun rememberThemeUiPalette(): ThemeUiPalette {
+fun rememberThemeUiPalette(): ThemeUiPalette = LocalThemeUiPalette.current ?: observeThemeUiPalette()
+
+@Composable
+private fun observeThemeUiPalette(): ThemeUiPalette {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
     var signature by remember(context) {
@@ -127,19 +136,22 @@ fun rememberThemeUiPalette(): ThemeUiPalette {
     DisposableEffect(context) {
         val defaultPrefs = context.defaultSharedPreferences
         val themeStorePrefs = ThemeStore.prefs(context)
+        val handler = Handler(Looper.getMainLooper())
+        val update = Runnable { signature = context.themeUiSignature() }
+        fun scheduleUpdate() {
+            handler.removeCallbacks(update)
+            handler.post(update)
+        }
         val defaultListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            if (key == null || key in themeUiDependencyKeySet) {
-                signature = context.themeUiSignature()
-            }
+            if (key == null || key in themeUiDependencyKeySet) scheduleUpdate()
         }
         val themeStoreListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            if (key == ThemeStorePrefKeys.VALUES_CHANGED) {
-                signature = context.themeUiSignature()
-            }
+            if (key == ThemeStorePrefKeys.VALUES_CHANGED) scheduleUpdate()
         }
         defaultPrefs.registerOnSharedPreferenceChangeListener(defaultListener)
         themeStorePrefs.registerOnSharedPreferenceChangeListener(themeStoreListener)
         onDispose {
+            handler.removeCallbacks(update)
             defaultPrefs.unregisterOnSharedPreferenceChangeListener(defaultListener)
             themeStorePrefs.unregisterOnSharedPreferenceChangeListener(themeStoreListener)
         }

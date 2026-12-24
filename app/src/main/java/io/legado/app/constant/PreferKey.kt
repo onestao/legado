@@ -60,6 +60,7 @@ object PreferKey {
     const val ttsSpeechRate = "ttsSpeechRate"
     const val ttsSpeechRatePercent = "ttsSpeechRatePercent"
     const val ttsDisabledPluginEngines = "ttsDisabledPluginEnginesV1"
+    const val ttsPluginSpeakerPolicy = "ttsPluginSpeakerPolicyV1"
     const val ttsKnownPluginEngines = "ttsKnownPluginEnginesV1"
     const val ttsHttpCustomGroups = "ttsHttpCustomGroupsV1"
     const val ttsHttpGroupMembership = "ttsHttpGroupMembershipV1"

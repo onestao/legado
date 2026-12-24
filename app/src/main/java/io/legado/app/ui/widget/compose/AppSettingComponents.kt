@@ -2,6 +2,7 @@ package io.legado.app.ui.widget.compose
 
 import io.legado.app.lib.theme.rememberUiDesignSettings
 import io.legado.app.lib.theme.UiGlassPolicy
+import io.legado.app.help.config.ThemeConfig
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
@@ -139,9 +140,17 @@ fun rememberAppSettingPalette(): AppSettingPalette {
     }
     val page = Color(context.backgroundColor)
     val initialRow = UiCorner.surfaceColor(rowBaseColor)
-    val material = if (UiGlassPolicy.materialAllowed(AppConfig.isEInkMode, rememberUiDesignSettings().glass)) {
-        UiGlassPolicy.staticMaterial(initialRow, context.backgroundColor, context.accentColor)
-    } else null
+    val glassEnabled = UiGlassPolicy.materialAllowed(AppConfig.isEInkMode, rememberUiDesignSettings().glass)
+    val material = remember(context, themeUiPalette.signature, initialRow, glassEnabled) {
+        if (glassEnabled) {
+            UiGlassPolicy.translucentMaterial(
+                initialRow,
+                context.backgroundColor,
+                context.accentColor,
+                variableBackdrop = ThemeConfig.hasUsableBgImage(context)
+            )
+        } else null
+    }
     val secondaryText = Color(material?.readableForeground(rawSecondaryText)
         ?: ColorUtils.readableForeground(rawSecondaryText, rowBaseColor))
     val row = material?.surface ?: initialRow

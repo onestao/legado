@@ -2,6 +2,7 @@ package io.legado.app.ui.config.compose
 
 import io.legado.app.constant.PreferKey
 import io.legado.app.ui.config.ConfigTag
+import io.legado.app.ui.config.AppearanceSettingsRoutes
 import io.legado.app.ui.config.configMenuHostWidthDp
 import org.junit.Assert.*
 import org.junit.Test
@@ -49,9 +50,21 @@ class FullPageSettingsContractTest {
         }
         assertEquals(4, clicked)
     }
+    @Test fun movedLegacyDisplayTargetsResolveBeforeFragmentInstallation() {
+        AppearanceSettingsRoutes.movedFromOther.forEach { key ->
+            assertEquals(ConfigTag.THEME_CONFIG, AppearanceSettingsRoutes.resolveConfigTag(ConfigTag.OTHER_CONFIG, key))
+        }
+        assertEquals(ConfigTag.OTHER_CONFIG, AppearanceSettingsRoutes.resolveConfigTag(ConfigTag.OTHER_CONFIG, PreferKey.userAgent))
+        assertEquals(ConfigTag.OTHER_CONFIG, AppearanceSettingsRoutes.resolveConfigTag(ConfigTag.OTHER_CONFIG, null))
+        assertEquals(ConfigTag.THEME_CONFIG, AppearanceSettingsRoutes.resolveConfigTag(ConfigTag.THEME_CONFIG, PreferKey.themeMode))
+        assertEquals(ConfigTag.COVER_CONFIG, AppearanceSettingsRoutes.resolveConfigTag(ConfigTag.COVER_CONFIG, "cover_rule"))
+        assertEquals(ConfigTag.WELCOME_CONFIG, AppearanceSettingsRoutes.resolveConfigTag(ConfigTag.WELCOME_CONFIG, PreferKey.welcomeImage))
+        assertTrue(AppearanceSettingsRoutes.isLegacyCapsuleTarget(ConfigTag.THEME_CONFIG, "read_aloud_capsule_manage"))
+        assertFalse(AppearanceSettingsRoutes.isLegacyCapsuleTarget(ConfigTag.OTHER_CONFIG, "read_aloud_capsule_manage"))
+    }
     @Test fun reserveToolbarOnlyForActualMenuProviders() {
         assertTrue(configMenuHostWidthDp(ConfigTag.BACKUP_CONFIG) > configMenuHostWidthDp(ConfigTag.THEME_CONFIG))
-        assertTrue(configMenuHostWidthDp(ConfigTag.THEME_CONFIG) > 0)
+        assertEquals(0, configMenuHostWidthDp(ConfigTag.THEME_CONFIG))
         assertEquals(0, configMenuHostWidthDp(ConfigTag.OTHER_CONFIG))
         assertEquals(0, configMenuHostWidthDp(null))
     }

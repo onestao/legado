@@ -112,16 +112,27 @@ class NativeAudioResourceHomeTest {
                     }
                 }
             } finally { plain.recycle(); material.recycle() }
-            val sections = AudioResourceManagementActivity.Section.entries.filter { it != AudioResourceManagementActivity.Section.HOME }
-            for (section in sections) {
-                val node = checkNotNull(findRoot(host)).semanticsOwner.getAllSemanticsNodes(true).firstOrNull {
-                    it.config.getOrNull(SemanticsProperties.TestTag) == "audio-destination:" + section.name
-                } ?: error("Missing real row " + section)
-                val minTarget = 48f * activity.resources.displayMetrics.density
+            val sections = audioResourceDestinationGroups.flatMap { (_, destinations) -> destinations.map { it.section } }
+            assertEquals(AudioResourceManagementActivity.Section.entries.filter {
+                it != AudioResourceManagementActivity.Section.HOME
+            }.toSet(), sections.toSet())
+            assertEquals(sections.size, sections.distinct().size)
+            fun nodes() = checkNotNull(findRoot(host)).semanticsOwner.getAllSemanticsNodes(true)
+            for ((groupIndex, group) in audioResourceDestinationGroups.withIndex()) {
+                val scroll = nodes().first { it.config.getOrNull(SemanticsProperties.TestTag) == "audio-settings-list" }
+                assertTrue(checkNotNull(scroll.config.getOrNull(SemanticsActions.ScrollToIndex)?.action)(groupIndex))
+                settle()
+                for (destination in group.second) {
+                    val section = destination.section
+                    val node = nodes().firstOrNull {
+                        it.config.getOrNull(SemanticsProperties.TestTag) == "audio-destination:" + section.name
+                    } ?: error("Missing real row " + section)
+                    val minTarget = 48f * activity.resources.displayMetrics.density
                 assertTrue("Real navigation row must be at least 48dp: $section",
                     node.boundsInRoot.width >= minTarget && node.boundsInRoot.height >= minTarget)
                 assertTrue(checkNotNull(node.config.getOrNull(SemanticsActions.OnClick)?.action)())
-                settle()
+                    settle()
+                }
             }
             assertEquals(sections, calls)
             assertEquals(oldDefault, AppConfig.ttsEngine)

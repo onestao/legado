@@ -22,7 +22,7 @@ The app does not include books or book sources. Add your own sources or import l
 
 ## Downloads, Builds & Plugin API
 
-- **Releases**: [github.com/onestao/legado/releases](https://github.com/onestao/legado/releases)
+- **Releases**: [github.com/onestao/legado/releases](https://github.com/onestao/legado/releases) (the only official application update source; plugin API artifacts are not APKs, and test installs never auto-select production APKs)
 - **Debug Test APKs (GitHub Actions)**: [github.com/onestao/legado/actions](https://github.com/onestao/legado/actions) (pushes to `fix/legado-tts` build and verify `legado-debug-apk-arm64-v8a` with package name `io.legado.app.tts.test`)
 - **TTS Plugin API v1.1.0**: [tts-plugin-api-v1.1.0](https://github.com/onestao/legado/releases/tag/tts-plugin-api-v1.1.0) (`tts-plugin-api-1.1.0.jar`, `.aar`, `-sources.jar`, `.pom`, and `SHA256SUMS.txt`)
 

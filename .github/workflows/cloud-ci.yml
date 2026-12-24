@@ -7,6 +7,7 @@ on:
       - 'feat/**'
       - 'fix/**'
       - 'dev/**'
+      - 'test/tts-ui-p5'
     paths-ignore:
       - 'docs/**'
       - '**/*.md'
@@ -30,6 +31,14 @@ on:
           - arm64-v8a
           - armeabi-v7a
           - all
+      release_package:
+        description: "Release applicationId (used when mode=release-apk)"
+        required: false
+        type: choice
+        default: io.legado.app.tts
+        options:
+          - io.legado.app.tts
+          - io.legado.app.release
       test_filter:
         description: "Optional Gradle --tests filter (e.g. *ReadAloud*)"
         required: false
@@ -46,6 +55,8 @@ concurrency:
 jobs:
   check-and-build:
     runs-on: ubuntu-latest
+    env:
+      R2_TEST_PUSH: ${{ github.event_name == 'push' && github.ref_name == 'test/tts-ui-p5' }}
 
     steps:
       - name: Checkout
@@ -61,6 +72,7 @@ jobs:
           cache: gradle
 
       - name: Restore incremental build cache
+        if: env.R2_TEST_PUSH != 'true'
         uses: actions/cache/restore@v4
         with:
           path: |
@@ -84,11 +96,52 @@ jobs:
       - name: Grant gradlew permission
         run: chmod +x gradlew
 
+      - name: Ensure Android 37 SDK for isolated test build
+        if: env.R2_TEST_PUSH == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT=${ANDROID_SDK_ROOT:-$ANDROID_HOME}
+          if [ ! -f "$SDK_ROOT/platforms/android-37.0/android.jar" ] || [ ! -x "$SDK_ROOT/build-tools/37.0.0/aapt" ]; then
+            SDK_MANAGER=$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager | sort -V | tail -1)
+            test -x "$SDK_MANAGER"
+            "$SDK_MANAGER" --sdk_root="$SDK_ROOT" "platforms;android-37.0" "build-tools;37.0.0"
+          fi
+
+      - name: Pin isolated test build identity
+        if: env.R2_TEST_PUSH == 'true'
+        shell: bash
+        run: |
+          VERSION_NAME="3.$(TZ=Asia/Shanghai date +%y.%m%d%H%M)"
+          VERSION_CODE=$(($(date -u +%s) / 60))
+          # Must upgrade the previously verified R2 test APK.
+          if ! [[ "$VERSION_CODE" =~ ^[0-9]+$ ]] || [ "$VERSION_CODE" -le 29968417 ]; then
+            echo "Unexpected test VERSION_CODE: $VERSION_CODE" >&2
+            exit 1
+          fi
+          echo "R2_VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
+          echo "R2_VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
+
       - name: Compile check
         run: |
+          CACHE_ARGS=(--build-cache)
+          IDENTITY_ARGS=()
+          if [ "$R2_TEST_PUSH" = "true" ]; then
+            CACHE_ARGS=(--no-build-cache -Pkotlin.incremental=false)
+            IDENTITY_ARGS=(
+              -Pabi=arm64-v8a
+              "-PVERSION_NAME=$R2_VERSION_NAME"
+              "-PVERSION_CODE=$R2_VERSION_CODE"
+              -PRELEASE_STORE_FILE=ci-debug.keystore
+              -PRELEASE_STORE_PASSWORD=legado-ci-debug
+              -PRELEASE_KEY_ALIAS=legado-ci-debug
+              -PRELEASE_KEY_PASSWORD=legado-ci-debug
+            )
+          fi
           ./gradlew :modules:tts-plugin-api:testDebugUnitTest :app:compileAppDebugKotlin :app:compileAppDebugJavaWithJavac :app:compileAppDebugUnitTestKotlin \
             -Dorg.gradle.jvmargs="-XX:+UseParallelGC -Xmx4g -Xms256m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
-            --build-cache \
+            "${CACHE_ARGS[@]}" \
+            "${IDENTITY_ARGS[@]}" \
             --no-daemon \
             --max-workers=2 \
             --stacktrace
@@ -153,7 +206,7 @@ jobs:
           retention-days: 14
 
       - name: Run targeted unit tests
-        if: ${{ (github.event_name == 'workflow_dispatch' && inputs.test_filter != '') || (github.event_name == 'push' && github.ref_name == 'fix/legado-tts') }}
+        if: ${{ (github.event_name == 'workflow_dispatch' && inputs.test_filter != '') || (github.event_name == 'push' && (github.ref_name == 'fix/legado-tts' || github.ref_name == 'test/tts-ui-p5')) }}
         env:
           TEST_FILTER: ${{ inputs.test_filter }}
           # Official Google Cloud Maven Central mirror; avoids runner-side central 429.
@@ -161,12 +214,44 @@ jobs:
         run: |
           if [ -n "$TEST_FILTER" ]; then
             FILTERS=(--tests "$TEST_FILTER")
+          elif [ "$R2_TEST_PUSH" = "true" ]; then
+            FILTERS=(
+              --tests 'io.legado.app.help.config.ThemeModeTransitionGateTest'
+              --tests 'io.legado.app.help.readaloud.plugin.OkHttpTtsWebSocketBridgeTest'
+              --tests 'io.legado.app.help.readaloud.plugin.PluginSpeakerPolicyTest'
+              --tests 'io.legado.app.help.readaloud.plugin.TtsPluginCatalogAndRoutingTest'
+              --tests 'io.legado.app.help.readaloud.plugin.TtsPluginCustomConfigContractTest'
+              --tests 'io.legado.app.help.readaloud.speech.HttpTtsGroupingUndoTest'
+              --tests 'io.legado.app.help.readaloud.speech.HttpTtsServiceSuggestionsTest'
+              --tests 'io.legado.app.help.readaloud.speech.SpeechSelectionScopeTest'
+              --tests 'io.legado.app.help.readaloud.speech.SpeechVoiceCastingTest'
+              --tests 'io.legado.app.lib.theme.UiGlassPolicyTest'
+              --tests 'io.legado.app.ui.book.read.config.PluginSpeakerManagementItemsTest'
+              --tests 'io.legado.app.ui.book.read.config.ReadAloudConfigDialogLayoutTest'
+              --tests 'io.legado.app.ui.config.compose.FullPageSettingsContractTest'
+              --tests '*OfficialUpdatePolicyTest'
+            )
           else
             FILTERS=(--tests '*HttpTtsSafeImportTest' --tests '*HttpTtsGatewayConfigTest' --tests '*SpeechVoiceCastingTest' --tests '*CharacterCastingBatchTest' --tests '*NextEdgeVoiceCatalogTest' --tests '*SpeakEngineBatchManagementTest' --tests '*ReadAloudFloatingCapsuleTest' --tests '*ReadAloudFloatingWindowLayoutTest' --tests '*ReadBookReadAloudContractTest' --tests '*TextChapterLayoutCompletionTest' --tests '*ReadAloudResumePolicyTest' --tests '*SpeechSpeedCorrectionTest' --tests '*SpeakerPickerAndFoldStateTest' --tests '*VoiceSampleAndArchiveTest' --tests '*AiReadAloudReidentifyTest' --tests 'io.legado.app.help.readaloud.plugin.*' --tests '*Knowledge*Test' --tests '*AiFreeWebSearchTest' --tests '*UiDesign*Test' --tests '*UiGlassPolicyTest' --tests '*ReaderChromeContrastTest' --tests '*UiForegroundContrastTest' --tests '*ReaderSheetStyleContrastTest' --tests '*ReadAloudPanelLayoutTest' --tests '*ReadAloudConfigDialogLayoutTest' --tests '*PluginManagementNavigationTest')
           fi
+          CACHE_ARGS=(--build-cache)
+          IDENTITY_ARGS=()
+          if [ "$R2_TEST_PUSH" = "true" ]; then
+            CACHE_ARGS=(--no-build-cache -Pkotlin.incremental=false)
+            IDENTITY_ARGS=(
+              -Pabi=arm64-v8a
+              "-PVERSION_NAME=$R2_VERSION_NAME"
+              "-PVERSION_CODE=$R2_VERSION_CODE"
+              -PRELEASE_STORE_FILE=ci-debug.keystore
+              -PRELEASE_STORE_PASSWORD=legado-ci-debug
+              -PRELEASE_KEY_ALIAS=legado-ci-debug
+              -PRELEASE_KEY_PASSWORD=legado-ci-debug
+            )
+          fi
           ./gradlew :app:testAppDebugUnitTest "${FILTERS[@]}" \
             -Dorg.gradle.jvmargs="-XX:+UseParallelGC -Xmx4g -Xms256m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
-            --build-cache \
+            "${CACHE_ARGS[@]}" \
+            "${IDENTITY_ARGS[@]}" \
             --no-daemon \
             --max-workers=2 \
             --stacktrace
@@ -185,14 +270,20 @@ jobs:
 
       - name: Build APK
         id: build_apk
-        if: ${{ (github.event_name == 'workflow_dispatch' && inputs.mode != 'check-only') || (github.event_name == 'push' && github.ref_name == 'fix/legado-tts') }}
+        if: ${{ (github.event_name == 'workflow_dispatch' && inputs.mode != 'check-only') || (github.event_name == 'push' && (github.ref_name == 'fix/legado-tts' || github.ref_name == 'test/tts-ui-p5')) }}
         shell: bash
         env:
           BUILD_MODE: ${{ inputs.mode || 'debug-apk' }}
           TARGET_ABI: ${{ inputs.abi || 'arm64-v8a' }}
+          RELEASE_PACKAGE: ${{ inputs.release_package || 'io.legado.app.tts' }}
         run: |
-          VERSION_NAME="3.$(TZ=Asia/Shanghai date +%y.%m%d%H%M)"
-          VERSION_CODE=$(($(date -u +%s) / 60))
+          if [ "$R2_TEST_PUSH" = "true" ]; then
+            VERSION_NAME="$R2_VERSION_NAME"
+            VERSION_CODE="$R2_VERSION_CODE"
+          else
+            VERSION_NAME="3.$(TZ=Asia/Shanghai date +%y.%m%d%H%M)"
+            VERSION_CODE=$(($(date -u +%s) / 60))
+          fi
           if ! [[ "$VERSION_CODE" =~ ^[0-9]+$ ]] || [ "$VERSION_CODE" -lt 29960000 ]; then
             echo "Unexpected VERSION_CODE: $VERSION_CODE" >&2
             exit 1
@@ -211,6 +302,20 @@ jobs:
           if [ "$TARGET_ABI" != "all" ]; then
             EXTRA_ARGS+=("-Pabi=$TARGET_ABI")
           fi
+          if [ "$BUILD_MODE" = "release-apk" ]; then
+            if [ "$RELEASE_PACKAGE" = "io.legado.app.release" ]; then
+              EXTRA_ARGS+=("-PRELEASE_APP_ID_SUFFIX=.release")
+            else
+              EXTRA_ARGS+=("-PRELEASE_APP_ID_SUFFIX=.tts")
+            fi
+          fi
+
+          CACHE_ARGS=(--build-cache)
+          if [ "$R2_TEST_PUSH" = "true" ]; then
+            test "$BUILD_MODE" = "debug-apk"
+            test "$TARGET_ABI" = "arm64-v8a"
+            CACHE_ARGS=(--no-build-cache -Pkotlin.incremental=false)
+          fi
 
           rm -rf dist "$APK_OUT_DIR"
           mkdir -p dist
@@ -224,7 +329,7 @@ jobs:
             -PRELEASE_KEY_ALIAS=legado-ci-debug \
             -PRELEASE_KEY_PASSWORD=legado-ci-debug \
             -Dorg.gradle.jvmargs="-XX:+UseParallelGC -Xmx4g -Xms256m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
-            --build-cache \
+            "${CACHE_ARGS[@]}" \
             --no-daemon \
             --max-workers=2 \
             --stacktrace
@@ -237,10 +342,13 @@ jobs:
           for apk in dist/*.apk; do
             BADGING=$("$AAPT" dump badging "$apk")
             grep -F "versionCode='${VERSION_CODE}'" <<< "$BADGING"
+            if [ "$R2_TEST_PUSH" = "true" ]; then
+              grep -F "versionName='${VERSION_NAME}debug'" <<< "$BADGING"
+            fi
           done
 
       - name: Verify isolated TTS test package
-        if: ${{ github.ref_name == 'fix/legado-tts' && (github.event_name == 'push' || inputs.mode == 'debug-apk') }}
+        if: ${{ (github.ref_name == 'fix/legado-tts' && (github.event_name == 'push' || inputs.mode == 'debug-apk')) || env.R2_TEST_PUSH == 'true' }}
         shell: bash
         run: |
           AAPT=$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -type f -name aapt | sort -V | tail -n 1)
@@ -255,10 +363,20 @@ jobs:
           grep -F '"io.legado.app.tts.test.fileProvider"' <<< "$MANIFEST"
           APK_SIGNER="$(dirname "$AAPT")/apksigner"
           test -x "$APK_SIGNER"
-          "$APK_SIGNER" verify --print-certs "${APK[0]}"
+          CERT_OUT=$("$APK_SIGNER" verify --print-certs "${APK[0]}")
+          echo "$CERT_OUT"
+          if [ "$R2_TEST_PUSH" = "true" ]; then
+            grep -Fx "application-debuggable" <<< "$BADGING"
+            grep -Fx "native-code: 'arm64-v8a'" <<< "$BADGING"
+            grep -Fx "sdkVersion:'24'" <<< "$BADGING"
+            grep -Fx "targetSdkVersion:'36'" <<< "$BADGING"
+            grep -F "compileSdkVersion='37'" <<< "$BADGING"
+            CERT_DIGESTS=$(sed -n 's/^.*certificate SHA-256 digest: //p' <<< "$CERT_OUT" | tr '[:upper:]' '[:lower:]' | sort -u)
+            test "$CERT_DIGESTS" = "d6441f18d3413a81c0e82e51f550c558c5d79213e921b02dec30bd3473d4f2b6"
+          fi
 
       - name: Save incremental build cache
-        if: always()
+        if: always() && env.R2_TEST_PUSH != 'true'
         continue-on-error: true
         uses: actions/cache/save@v4
         with:
@@ -273,7 +391,7 @@ jobs:
           key: legado-inc-${{ runner.os }}-${{ github.ref_name }}-${{ github.run_id }}
 
       - name: Upload APK artifact
-        if: ${{ (github.event_name == 'workflow_dispatch' && inputs.mode != 'check-only') || (github.event_name == 'push' && github.ref_name == 'fix/legado-tts') }}
+        if: ${{ (github.event_name == 'workflow_dispatch' && inputs.mode != 'check-only') || (github.event_name == 'push' && (github.ref_name == 'fix/legado-tts' || github.ref_name == 'test/tts-ui-p5')) }}
         uses: actions/upload-artifact@v4
         with:
           name: legado-${{ inputs.mode || 'debug-apk' }}-${{ inputs.abi || 'arm64-v8a' }}
