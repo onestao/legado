@@ -79,6 +79,39 @@ class NativeAudioResourceHomeTest {
                 }
             }
             settle()
+            fun frame() = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888).also {
+                root.draw(Canvas(it))
+            }
+            val plain = frame()
+            UiDesignPreferences.write(activity, UiDesignPreferences.read(activity).copy(glass = true))
+            settle()
+            val material = frame()
+            try {
+                val tag = "audio-destination:" + AudioResourceManagementActivity.Section.ENGINES.name
+                val row = checkNotNull(findRoot(host)).semanticsOwner.getAllSemanticsNodes(true)
+                    .first { it.config.getOrNull(SemanticsProperties.TestTag) == tag }.boundsInRoot
+                // Compare multiple actual background samples near upper and lower interior edges, outside central glyphs.
+                fun delta(a: Int, b: Int): Int = listOf(0, 8, 16).maxOf {
+                    kotlin.math.abs(((a ushr it) and 255) - ((b ushr it) and 255))
+                }
+                var changed = 0
+                for (fraction in listOf(.35f, .55f, .75f)) {
+                    val x = (row.left + row.width * fraction).toInt()
+                    for (y in listOf((row.top + 6).toInt(), (row.top + 10).toInt(), (row.bottom - 6).toInt(), (row.bottom - 10).toInt())) {
+                        if (x in 0 until plain.width && y in 0 until plain.height &&
+                            delta(plain.getPixel(x,y), material.getPixel(x,y)) >= 8) changed++
+                    }
+                }
+                assertTrue("Actual glass material should visibly alter at least two background samples, changed=$changed", changed >= 2)
+                System.getProperty("native.qa.preview.dir")?.let { dir ->
+                    val out = File(dir).apply { mkdirs() }
+                    listOf("off" to plain, "on" to material).forEach { (label, bitmap) ->
+                        File(out, "audio-home-glass-" + engine.name + "-" + label + ".png").outputStream().use {
+                            assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG,100,it))
+                        }
+                    }
+                }
+            } finally { plain.recycle(); material.recycle() }
             val sections = AudioResourceManagementActivity.Section.entries.filter { it != AudioResourceManagementActivity.Section.HOME }
             for (section in sections) {
                 val node = checkNotNull(findRoot(host)).semanticsOwner.getAllSemanticsNodes(true).firstOrNull {

@@ -1,5 +1,7 @@
 package io.legado.app.ui.widget.compose
 
+import io.legado.app.lib.theme.rememberUiDesignSettings
+import io.legado.app.lib.theme.UiGlassPolicy
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
@@ -102,7 +104,8 @@ data class AppSettingPalette(
     val panelRadiusPx: Float,
     val bodyFontFamily: FontFamily,
     val titleFontFamily: FontFamily,
-    val themeSignature: String
+    val themeSignature: String,
+    val materialHighlight: Int? = null
 )
 
 @Immutable
@@ -134,22 +137,30 @@ fun rememberAppSettingPalette(): AppSettingPalette {
     } else {
         context.secondaryTextColor
     }
-    val secondaryText = Color(ColorUtils.readableForeground(rawSecondaryText, rowBaseColor))
     val page = Color(context.backgroundColor)
-    val row = UiCorner.surfaceColor(rowBaseColor)
-    val rowPressed = UiCorner.surfaceColor(rowBaseColor, pressed = true)
-    val divider = Color(themeUiPalette.dividerColor)
+    val initialRow = UiCorner.surfaceColor(rowBaseColor)
+    val material = if (UiGlassPolicy.materialAllowed(AppConfig.isEInkMode, rememberUiDesignSettings().glass)) {
+        UiGlassPolicy.staticMaterial(initialRow, context.backgroundColor, context.accentColor)
+    } else null
+    val secondaryText = Color(material?.readableForeground(rawSecondaryText)
+        ?: ColorUtils.readableForeground(rawSecondaryText, rowBaseColor))
+    val row = material?.surface ?: initialRow
+    val rowPressed = material?.highlight ?: UiCorner.surfaceColor(rowBaseColor, pressed = true)
+    val divider = Color(material?.edge ?: themeUiPalette.dividerColor)
     val bottomBarBase = if (themeUiPalette.hasCustomCardColor || themeUiPalette.hasCustomMutedColor) {
         themeUiPalette.mutedColor
     } else {
         context.bottomBackground
     }
     val bottomBarText = Color(ColorUtils.readableForeground(customUiText ?: context.primaryTextColor, bottomBarBase))
-    val border = UiCorner.panelBorderColor(context)
-    val primaryText = Color(ColorUtils.readableForeground(customTitleText ?: customUiText ?: context.titleTextColor, rowBaseColor))
-    val accentArgb = context.accentColor
+    val border = UiCorner.panelBorderColor(context) ?: material?.edge
+    val preferredTitle = customTitleText ?: customUiText ?: context.titleTextColor
+    val primaryText = Color(material?.readableForeground(preferredTitle)
+        ?: ColorUtils.readableForeground(preferredTitle, rowBaseColor))
+    val accentArgb = material?.readableForeground(context.accentColor) ?: context.accentColor
     val accent = Color(accentArgb)
     val onAccent = if (ColorUtils.prefersDarkForeground(accentArgb)) Color.Black else Color.White
+    val danger = material?.let { Color(it.readableForeground(dialogStyle.danger.toArgb())) } ?: dialogStyle.danger
     val panelRadiusPx = UiCorner.panelRadius(context)
     return remember(
         page,
@@ -163,7 +174,8 @@ fun rememberAppSettingPalette(): AppSettingPalette {
         secondaryText,
         accent,
         onAccent,
-        dialogStyle.danger,
+        danger,
+        material?.highlight,
         panelRadiusPx,
         dialogStyle.bodyFontFamily,
         dialogStyle.titleFontFamily,
@@ -180,13 +192,14 @@ fun rememberAppSettingPalette(): AppSettingPalette {
             primaryText = primaryText,
             secondaryText = secondaryText,
             accent = accent,
-            danger = dialogStyle.danger,
+            danger = danger,
             disabledText = secondaryText.copy(alpha = 0.48f),
             onAccent = onAccent,
             panelRadiusPx = panelRadiusPx,
             bodyFontFamily = dialogStyle.bodyFontFamily,
             titleFontFamily = dialogStyle.titleFontFamily,
-            themeSignature = themeUiPalette.signature
+            themeSignature = themeUiPalette.signature,
+            materialHighlight = material?.highlight
         )
     }
 }
@@ -305,7 +318,8 @@ fun AppManagementCard(
                 normalColor = if (pressed) palette.settings.rowPressed else palette.settings.row,
                 panelImage = panelImage.takeIf { drawPanelImage },
                 borderColor = palette.settings.border,
-                radiusPx = panelRadiusPx
+                radiusPx = panelRadiusPx,
+                materialHighlight = palette.settings.materialHighlight.takeIf { !pressed }
             )
             .then(clickableModifier)
             .padding(insidePadding),
@@ -653,7 +667,8 @@ fun Modifier.appSettingPanelBackground(
     normalColor: Int,
     panelImage: Drawable?,
     borderColor: Int?,
-    radiusPx: Float
+    radiusPx: Float,
+    materialHighlight: Int? = null
 ): Modifier {
     return drawWithCache {
         val path = Path()
@@ -664,6 +679,10 @@ fun Modifier.appSettingPanelBackground(
         val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
             color = normalColor
+            if (materialHighlight != null && size.height > 0f) {
+                shader = android.graphics.LinearGradient(0f, 0f, 0f, size.height,
+                    materialHighlight, normalColor, android.graphics.Shader.TileMode.CLAMP)
+            }
         }
         val strokePaint = borderColor?.let { color ->
             Paint(Paint.ANTI_ALIAS_FLAG).apply {

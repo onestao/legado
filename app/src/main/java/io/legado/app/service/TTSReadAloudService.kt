@@ -353,7 +353,8 @@ class TTSReadAloudService : BaseReadAloudService(), TextToSpeech.OnInitListener 
             val effectiveRate = SpeechSpeedManager.resolveDirectSystemTtsRate(
                 followSystem = false,
                 globalTtsSpeechRate = AppConfig.ttsSpeechRate,
-                route = currentSystemRoute()
+                route = currentSystemRoute(),
+                globalRatePercent = AppConfig.ttsSpeechRatePercent
             ) ?: return
             tts.setSpeechRate(effectiveRate)
             if (isPlay()) {
@@ -379,8 +380,9 @@ class TTSReadAloudService : BaseReadAloudService(), TextToSpeech.OnInitListener 
             val effectiveRate = SpeechSpeedManager.resolveDirectSystemTtsRate(
                 followSystem = false,
                 globalTtsSpeechRate = AppConfig.ttsSpeechRate,
-                route = currentSystemRoute()
-            ) ?: ((AppConfig.ttsSpeechRate + 5) / 10f)
+                route = currentSystemRoute(),
+                globalRatePercent = AppConfig.ttsSpeechRatePercent
+            ) ?: (AppConfig.ttsSpeechRatePercent / 100f)
             textToSpeech?.setSpeechRate(effectiveRate)
         }
     }

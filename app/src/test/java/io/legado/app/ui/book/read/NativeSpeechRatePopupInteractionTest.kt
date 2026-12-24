@@ -74,7 +74,7 @@ class NativeSpeechRatePopupInteractionTest {
         val oldMode = AppConfig.themeMode
         val oldInk = AppConfig.isEInkMode
         val oldConfig = android.content.res.Configuration(activity.resources.configuration)
-        val oldDefault = AppConfig.ttsSpeechRate
+        val oldDefault = AppConfig.ttsSpeechRatePercent
         val oldFollow = AppConfig.ttsFlowSys
         val route = SpeechRoute(engineType = SpeechRoute.ENGINE_HTTP,
             engineValue = "9223372036854775800", toneID = "fixture-voice")
@@ -85,7 +85,7 @@ class NativeSpeechRatePopupInteractionTest {
         root.addView(host, FrameLayout.LayoutParams(width,height))
         activity.setContentView(root)
         val popup = mutableStateOf(0)
-        val global = mutableStateOf(11)
+        val global = mutableStateOf(160)
         val correction = mutableStateOf(1.00f)
         val globalCalls = mutableListOf<Pair<Int,Boolean>>()
         var correctionCalls = 0
@@ -113,7 +113,7 @@ class NativeSpeechRatePopupInteractionTest {
                             colors, onOpenGlobalSpeed = { popup.value = 1 }, onOpenVoiceSpeed = { popup.value = 2 })
                         if (popup.value == 1) GlobalSpeechRateDialog(global.value, false,
                             onApply = { value, follow -> globalCalls += value to follow; global.value = value },
-                            onDismiss = { popup.value = 0 })
+                            onDismiss = { popup.value = 0 }, route = SpeechRoute(engineType = SpeechRoute.ENGINE_SYSTEM))
                         if (popup.value == 2) VoiceSpeedCorrectionDialog(
                             VoiceSpeedTarget(route, "Fixture engine", "Fixture voice"),
                             onDismiss = { popup.value = 0 }, onChanged = {
@@ -133,6 +133,8 @@ class NativeSpeechRatePopupInteractionTest {
                         val window = checkNotNull(dialog.window)
                         val decor = window.decorView
                         val actualWidth = window.attributes.width
+                        assertEquals(0, window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+                        assertEquals(.38f, window.attributes.dimAmount, .001f)
                         assertTrue("Popup native window must be bounded, actual width=$actualWidth", actualWidth in 1 until width)
                         decor.measure(View.MeasureSpec.makeMeasureSpec(actualWidth,View.MeasureSpec.EXACTLY),
                             View.MeasureSpec.makeMeasureSpec(height,View.MeasureSpec.AT_MOST))
@@ -238,9 +240,10 @@ class NativeSpeechRatePopupInteractionTest {
             settle()
             val globalDecor = open("player-speed-global",1)
             frame(globalDecor,"speed-global-" + engine.name + (if (large) "-small" else ""))
+            assertTrue("Opening a global popup must never migrate saved rate",globalCalls.isEmpty())
             revealPopupButton(globalDecor, "speed-global-plus")
             click(globalDecor,"speed-global-plus")
-            assertEquals(listOf(12 to false),globalCalls)
+            assertEquals(listOf(180 to false),globalCalls)
             assertEquals(0,correctionCalls)
             assertEquals(1.0f,SpeechSpeedManager.resolve(route).effectiveMultiplier,0.001f)
             close(globalDecor)
@@ -256,9 +259,23 @@ class NativeSpeechRatePopupInteractionTest {
             assertEquals(1,correctionCalls)
             assertEquals(1.05f,SpeechSpeedManager.resolve(route).effectiveMultiplier,0.001f)
             assertNull(SpeechSpeedManager.resolve(route).engineOverride)
-            assertEquals(listOf(12 to false),globalCalls)
+            assertEquals(listOf(180 to false),globalCalls)
             close(voiceDecor)
-            assertEquals(oldDefault,AppConfig.ttsSpeechRate)
+            if(!large && engine==UiDesignEngine.MATERIAL_EXPRESSIVE) {
+                val advancedDecor=open("player-speed-global",1)
+                revealPopupButton(advancedDecor,"speed-global-advanced")
+                click(advancedDecor,"speed-global-advanced")
+                revealPopupButton(advancedDecor,"speed-global-advanced-25")
+                click(advancedDecor,"speed-global-advanced-25")
+                assertEquals(25 to false,globalCalls.last())
+                assertEquals(25,global.value)
+                close(advancedDecor)
+                val retained=open("player-speed-global",1)
+                assertEquals(2,globalCalls.size)
+                assertEquals(25,global.value)
+                close(retained)
+            }
+            assertEquals(oldDefault,AppConfig.ttsSpeechRatePercent)
             assertEquals(oldFollow,AppConfig.ttsFlowSys)
         } finally {
             host.disposeComposition()

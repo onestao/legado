@@ -376,7 +376,7 @@ private class ReadAloudAppWideOverlayView(
             playbackBusy = isBusy,
             serviceRunning = BaseReadAloudService.isRun,
             timerMinute = BaseReadAloudService.timeMinute,
-            speechRate = AppConfig.ttsSpeechRate.coerceIn(0, 45),
+            speechRate = AppConfig.ttsSpeechRatePercent,
             followSystemSpeechRate = AppConfig.ttsFlowSys,
             foregroundActive = foreground,
             expanded = false,
@@ -461,12 +461,12 @@ private class ReadAloudAppWideOverlayView(
 
     private fun stepSpeechRate(delta: Int) {
         noteInteraction()
-        val baseRate = if (AppConfig.ttsFlowSys) AppConfig.defaultSpeechRate else AppConfig.ttsSpeechRate
+        val baseRate = if (AppConfig.ttsFlowSys) AppConfig.defaultSpeechRatePercent else AppConfig.ttsSpeechRatePercent
         if (AppConfig.ttsFlowSys) {
             AppConfig.ttsFlowSys = false
         }
         val nextRate = ReadAloudCapsuleLogic.stepSpeechRate(baseRate, delta)
-        AppConfig.ttsSpeechRate = nextRate
+        AppConfig.ttsSpeechRatePercent = nextRate
         ReadAloud.upTtsSpeechRate(activity)
         uiState = uiState.copy(
             speechRate = nextRate,

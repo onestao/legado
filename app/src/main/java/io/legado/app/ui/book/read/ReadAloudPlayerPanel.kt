@@ -123,6 +123,9 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -153,6 +156,7 @@ import io.legado.app.help.book.characterBookKey
 import io.legado.app.help.character.BookCharacterIdentityMigrator
 import io.legado.app.help.CoverDisplayResolver
 import io.legado.app.help.config.AppConfig
+import io.legado.app.help.readaloud.speech.GlobalSpeechRateScale
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.readaloud.ReadAloudConfigChangeNotifier
 import io.legado.app.help.readaloud.ReadAloudSpeakerLoudnessManager
@@ -370,7 +374,7 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
         val paragraphKey: String = "",
         val paragraphSequence: Int = 0,
         val focusText: FocusTextUi = FocusTextUi(),
-        val speechRate: Int = AppConfig.ttsSpeechRate.coerceIn(0, 45),
+        val speechRate: Int = AppConfig.ttsSpeechRatePercent,
         val followSystemSpeechRate: Boolean = AppConfig.ttsFlowSys,
         val mode: DisplayMode = DisplayMode.Immersive,
         val foregroundActive: Boolean = true,
@@ -1466,14 +1470,14 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
     }
 
     private fun stepSpeechRate(delta: Int) {
-        val baseRate = if (AppConfig.ttsFlowSys) AppConfig.defaultSpeechRate else AppConfig.ttsSpeechRate
+        val baseRate = if (AppConfig.ttsFlowSys) AppConfig.defaultSpeechRatePercent else AppConfig.ttsSpeechRatePercent
         setGlobalSpeechRate(ReadAloudCapsuleLogic.stepSpeechRate(baseRate, delta), false)
     }
 
     private fun setGlobalSpeechRate(rate: Int, followSystem: Boolean) {
-        val safeRate = rate.coerceIn(0, 45)
-        if (AppConfig.ttsSpeechRate == safeRate && AppConfig.ttsFlowSys == followSystem) return
-        AppConfig.ttsSpeechRate = safeRate
+        val safeRate = rate.coerceIn(25, 500)
+        if (AppConfig.ttsSpeechRatePercent == safeRate && AppConfig.ttsFlowSys == followSystem) return
+        AppConfig.ttsSpeechRatePercent = safeRate
         AppConfig.ttsFlowSys = followSystem
         ReadAloud.upTtsSpeechRate(context)
         refresh()
@@ -1945,7 +1949,7 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
             paragraphKey = paragraphKey,
             paragraphSequence = paragraphSequence,
             focusText = focusText,
-            speechRate = AppConfig.ttsSpeechRate.coerceIn(0, 45),
+            speechRate = AppConfig.ttsSpeechRatePercent,
             followSystemSpeechRate = AppConfig.ttsFlowSys,
             mode = effectiveMode,
             foregroundActive = foregroundActive && visibility == VISIBLE,
@@ -2722,7 +2726,7 @@ private fun ReadAloudPlayerContent(
         if (globalSpeedDialogVisible) {
             GlobalSpeechRateDialog(
                 rate = state.speechRate, followSystem = state.followSystemSpeechRate,
-                onApply = onSetSpeechRate, onDismiss = { globalSpeedDialogVisible = false }
+                onApply = onSetSpeechRate, onDismiss = { globalSpeedDialogVisible = false }, route = state.actualRoute
             )
         }
         voiceSpeedDialogTarget?.let { lockedTarget ->
@@ -3525,56 +3529,71 @@ internal fun QuickSpeedStrip(
     onOpenGlobalSpeed: () -> Unit,
     onOpenVoiceSpeed: () -> Unit
 ) {
-    val actionShape = LocalContext.current.composeActionShape()
-    val globalText = if (state.followSystemSpeechRate) {
-        "全局 跟随系统"
+    val globalText = if (state.followSystemSpeechRate) "全局 · 系统" else
+        "全局 ${GlobalSpeechRateScale.format(state.speechRate)}"
+    val scope = if (state.actualRoute.toneID.isNotBlank()) "音色校正" else "引擎校正"
+    val correctionText = if (state.voiceSpeedFollowSystemBlocked) {
+        "$scope · 系统"
     } else {
-        "全局 ${SpeechSpeedManager.formatMultiplier((state.speechRate + 5) / 10f)}"
-    }
-    val voiceChipText = when {
-        state.voiceSpeedFollowSystemBlocked -> "当前引擎 · 跟随系统"
-        state.actualRoute.toneID.isNotBlank() ->
-            "当前音色 · ${SpeechSpeedManager.formatMultiplier(state.voiceSpeedCorrection)}"
-        else ->
-            "当前引擎 · ${SpeechSpeedManager.formatMultiplier(state.voiceSpeedCorrection)}"
+        "$scope ${SpeechSpeedManager.formatMultiplier(state.voiceSpeedCorrection)}"
     }
     val highlighted = !state.voiceSpeedFollowSystemBlocked &&
         kotlin.math.abs(state.voiceSpeedCorrection - 1.0f) >= 0.005f
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        CompactSpeedChip(
+            text = globalText,
+            description = if (state.followSystemSpeechRate) "全局语速 跟随系统" else "全局语速 ${GlobalSpeechRateScale.format(state.speechRate)}",
+            tag = "player-speed-global",
+            highlighted = false,
+            colors = colors,
+            onClick = onOpenGlobalSpeed
+        )
+        CompactSpeedChip(
+            text = if (state.actualRouteFallback) "$correctionText · 回退" else correctionText,
+            description = buildString {
+                append(if (state.actualRoute.toneID.isNotBlank()) "当前音色校正" else "当前引擎校正")
+                append(if (state.voiceSpeedFollowSystemBlocked) " 跟随系统语速" else
+                    " ${SpeechSpeedManager.formatMultiplier(state.voiceSpeedCorrection)}")
+                if (state.actualRouteFallback) append(" 回退音源")
+            },
+            tag = "player-speed-correction",
+            highlighted = highlighted,
+            colors = colors,
+            onClick = onOpenVoiceSpeed
+        )
+    }
+}
+
+/** Compact inked chip inside a full independent touch target. */
+@Composable
+private fun CompactSpeedChip(
+    text: String, description: String, tag: String, highlighted: Boolean,
+    colors: PlayerColors, onClick: () -> Unit
+) {
+    val shape = RoundedCornerShape(12.dp)
+    Box(
+        modifier = Modifier.widthIn(min = 48.dp).heightIn(min = 48.dp)
+            .testTag(tag).clip(shape)
+            .semantics { contentDescription = description }
+            .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
         Surface(
-            onClick = onOpenGlobalSpeed,
-            modifier = Modifier.heightIn(min = 48.dp).testTag("player-speed-global"),
-            shape = actionShape,
-            color = colors.panel.copy(alpha = 0.72f),
-            border = BorderStroke(1.dp, colors.panelBorder)
-        ) {
-            Text(
-                text = globalText,
-                color = colors.primaryText,
-                fontSize = 12.sp,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp)
-            )
-        }
-        Surface(
-            onClick = onOpenVoiceSpeed,
-            modifier = Modifier.heightIn(min = 48.dp).testTag("player-speed-correction"),
-            shape = actionShape,
-            color = if (highlighted) colors.accent.copy(alpha = 0.22f) else colors.panel.copy(alpha = 0.85f),
+            modifier = Modifier.heightIn(min = 28.dp).testTag("$tag:visual"),
+            shape = shape,
+            color = if (highlighted) colors.accent.copy(alpha = 0.18f) else colors.panel.copy(alpha = 0.64f),
             border = BorderStroke(1.dp, if (highlighted) colors.accent else colors.panelBorder)
         ) {
-            Text(
-                text = if (state.actualRouteFallback) "$voiceChipText · 回退" else voiceChipText,
-                color = if (highlighted) colors.accent else colors.primaryText,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp)
-            )
+            Box(contentAlignment = Alignment.Center) {
+                Text(text = text,
+                    color = if (highlighted) colors.accent else colors.primaryText,
+                    fontSize = 12.sp, lineHeight = 15.sp, fontWeight = FontWeight.Medium,
+                    maxLines = 1, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+            }
         }
     }
 }
@@ -4295,7 +4314,6 @@ internal fun ModeSwitch(
     colors: PlayerColors,
     onModeChange: (ReadAloudPlayerPanel.DisplayMode) -> Unit
 ) {
-    val actionShape = LocalContext.current.composeActionShape()
     val modes = remember(multiRoleEnabled) {
         buildList {
             add(ReadAloudPlayerPanel.DisplayMode.Immersive to "沉浸")
@@ -4303,28 +4321,36 @@ internal fun ModeSwitch(
             add(ReadAloudPlayerPanel.DisplayMode.Text to "原文")
         }
     }
-    Row(
-        modifier = Modifier
-            .widthIn(max = if (multiRoleEnabled) 260.dp else 190.dp)
-            .fillMaxWidth()
-            .heightIn(min = 54.dp)
-            .clip(actionShape)
-            .background(colors.panel)
-            .padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(3.dp)
-    ) {
-        modes.forEach { (displayMode, text) ->
-            ModeChip(
-                text = text,
-                modeKey = displayMode.name,
-                selected = mode == displayMode,
-                fullscreenHint = mode == ReadAloudPlayerPanel.DisplayMode.Scene &&
-                        displayMode == ReadAloudPlayerPanel.DisplayMode.Scene,
-                colors = colors,
-                shape = actionShape,
-                modifier = Modifier.weight(1f)
-            ) {
-                onModeChange(displayMode)
+    val fontScale = LocalDensity.current.fontScale
+    val minCell = maxOf(48.dp, (28f * fontScale + 8f).dp)
+    val desiredCell = maxOf(66.dp, minCell)
+    val gap = 2.dp
+    val minRow = minCell * modes.size.toFloat() + gap * (modes.size - 1).toFloat()
+    val desiredRow = desiredCell * modes.size.toFloat() + gap * (modes.size - 1)
+    BoxWithConstraints(Modifier.widthIn(max = desiredRow).fillMaxWidth()) {
+        val scrolling = maxWidth < minRow
+        val cellWidth = if (scrolling) minCell else (maxWidth - gap * (modes.size - 1)) / modes.size.toFloat()
+        val visibleHeight = maxOf(30.dp, (16f * fontScale + 8f).dp)
+        Row(
+            modifier = if (scrolling) Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                else Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(gap),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            modes.forEach { (displayMode, text) ->
+                ModeChip(
+                    text = text,
+                    modeKey = displayMode.name,
+                    selected = mode == displayMode,
+                    fullscreenHint = mode == ReadAloudPlayerPanel.DisplayMode.Scene &&
+                            displayMode == ReadAloudPlayerPanel.DisplayMode.Scene,
+                    showHintIcon = cellWidth >= (28f * fontScale + 18f).dp,
+                    colors = colors,
+                    visualHeight = visibleHeight,
+                    modifier = Modifier.width(cellWidth)
+                ) {
+                    onModeChange(displayMode)
+                }
             }
         }
     }
@@ -4333,47 +4359,49 @@ internal fun ModeSwitch(
 @Composable
 private fun ModeChip(
     text: String,
-    modeKey:String,
+    modeKey: String,
     selected: Boolean,
     fullscreenHint: Boolean,
+    showHintIcon: Boolean,
     colors: PlayerColors,
-    shape: Shape,
+    visualHeight: Dp,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    val animate=readerMotionEnabled(LocalContext.current,true)
-    val background by animateColorAsState(if(selected)colors.accent else Color.Transparent,
-        animationSpec=if(animate)tween(180) else snap(),label="playerMode")
+    val shape = RoundedCornerShape(12.dp)
+    val animate = readerMotionEnabled(LocalContext.current,true)
+    val background by animateColorAsState(
+        if(selected) colors.accent else colors.panel.copy(alpha = 0.58f),
+        animationSpec = if(animate) tween(180) else snap(), label = "playerMode")
     Box(
-        modifier = modifier
-            .heightIn(min=48.dp)
+        modifier = modifier.heightIn(min = 48.dp)
             .testTag("player-mode:$modeKey")
             .clip(shape)
-            .background(background)
-            .semantics { this.selected = selected }
-            .clickable(onClick = onClick),
+            .semantics {
+                this.selected = selected
+                if (fullscreenHint) stateDescription = "已选中，再点进入全屏"
+            }
+            .clickable(role = Role.Tab, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
+        Row(
+            modifier = Modifier.fillMaxWidth().height(visualHeight)
+                .testTag("player-mode:$modeKey:visual")
+                .clip(shape).background(background)
+                .padding(horizontal = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterHorizontally)
         ) {
             Text(
                 text = text,
                 color = if (selected) colors.accentText else colors.secondaryText,
-                fontSize = 12.sp,
-                lineHeight = 14.sp,
+                fontSize = 12.sp, lineHeight = 15.sp,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                maxLines = 2
+                maxLines = 1
             )
-            if (fullscreenHint) {
-                Text(
-                    text = "全屏",
-                    color = colors.accentText,
-                    fontSize = 9.sp,
-                    lineHeight = 11.sp,
-                    maxLines = 2
-                )
+            if (fullscreenHint && showHintIcon) {
+                Icon(painterResource(R.drawable.ic_fullscreen), contentDescription = null,
+                    tint = colors.accentText, modifier = Modifier.size(12.dp))
             }
         }
     }
@@ -5033,7 +5061,7 @@ private fun SceneAvatar(
                 )
             } else {
                 Icon(
-                    painter = painterResource(R.drawable.ic_bottom_person),
+                    painter = painterResource(R.drawable.ic_bottom_person_e),
                     contentDescription = segment.characterName,
                     tint = colors.subtleText,
                     modifier = Modifier.size(if (compact) 19.dp else 21.dp)

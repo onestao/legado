@@ -18,6 +18,45 @@ import org.json.JSONObject
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], application = Application::class, manifest = Config.NONE)
 class CueRatePlanTest {
+    @Test fun exactPercentSeparateFromLegacyAndEngineLimits() {
+        assertEquals(100,GlobalSpeechRateScale.fromLegacy(5))
+        assertEquals(500,GlobalSpeechRateScale.fromLegacy(45))
+        assertEquals(0,GlobalSpeechRateScale.legacyRaw(25))
+        assertEquals(5,GlobalSpeechRateScale.legacyRaw(105)-1)
+        assertEquals(105,GlobalSpeechRateScale.step(100,1))
+        assertEquals(95,GlobalSpeechRateScale.step(100,-1))
+        assertEquals(50,GlobalSpeechRateScale.step(25,1))
+        assertEquals(250,GlobalSpeechRateScale.restoredPercent(250))
+        assertNull(GlobalSpeechRateScale.restoredPercent(501))
+        assertEquals(25,GlobalSpeechRateScale.readStoredPercent(0,25))
+        assertEquals(120,GlobalSpeechRateScale.readStoredPercent(7,25))
+        assertEquals(500,GlobalSpeechRateScale.readStoredPercent(45,null))
+        assertTrue(GlobalSpeechRateScale.clearPrecisionOnRestore(true,null))
+        assertTrue(GlobalSpeechRateScale.clearPrecisionOnRestore(true,501))
+        assertFalse(GlobalSpeechRateScale.clearPrecisionOnRestore(false,null))
+        assertFalse(GlobalSpeechRateScale.clearPrecisionOnRestore(true,25))
+        assertEquals(25,GlobalSpeechRateScale.restoredBackupPercent(0,25))
+        assertNull(GlobalSpeechRateScale.restoredBackupPercent(7,25))
+        assertEquals(105,GlobalSpeechRateScale.restoredBackupPercent(6,105))
+        assertFalse(GlobalSpeechRateScale.advancedAllowed(null,25))
+        assertFalse(GlobalSpeechRateScale.advancedAllowed(SpeechRoute(engineType="unknown"),25))
+        assertTrue(GlobalSpeechRateScale.advancedAllowed(SpeechRoute(engineType=SpeechRoute.ENGINE_SYSTEM),25))
+        assertTrue(GlobalSpeechRateScale.advancedAllowed(SpeechRoute(engineType=SpeechRoute.ENGINE_PLUGIN),35))
+        assertFalse(GlobalSpeechRateScale.advancedAllowed(SpeechRoute(engineType=SpeechRoute.ENGINE_PLUGIN),400))
+        val a=CueRatePlanner.pluginPlan(5,1f,1f,25)
+        val b=CueRatePlanner.httpPlan(5,1f,HttpRateSupport.NATIVE_MULTIPLIER,25)
+        assertEquals(.25f,a.pluginRate!!,.001f)
+        assertEquals(5,b.speechRate)
+        assertEquals(25,b.globalRatePercent)
+        assertEquals(a.cacheToken,CueRatePlanner.pluginPlan(5,1f,1f,b.globalRatePercent).cacheToken)
+        assertNotEquals(a.cacheToken,CueRatePlanner.pluginPlan(5,1f,1f,35).cacheToken)
+        assertEquals(.35f,CueRatePlanner.systemPlan(5,1f,false,35).systemRate!!,.001f)
+        assertNull(CueRatePlanner.systemPlan(10,1f,true,100).systemRate)
+        assertEquals(11,CueRatePlanner.httpPlan(11,1f,HttpRateSupport.NATIVE_RAW,105).speechRate)
+        assertEquals(20,CueRatePlanner.httpPlan(50,1f,HttpRateSupport.NATIVE_MULTIPLIER,500).speechRate)
+        assertEquals(50,CueRatePlanner.httpPlan(50,1f,HttpRateSupport.LEGACY_UNKNOWN,500).speechRate)
+        assertEquals(.55f,CueRatePlanner.httpPlan(6,1f,HttpRateSupport.NO_RATE,55).residual,.001f)
+    }
     @Test fun aBARepeatedNativeRateDoesNotUsePlaybackCorrection() {
         val a = CueRatePlanner.pluginPlan(12, 0.9f, 0.8f)
         val b = CueRatePlanner.pluginPlan(12, 1.2f, 1.25f)
@@ -64,6 +103,7 @@ class CueRatePlanTest {
         val b = SpeechRoute(engineType="http",engineValue=legacy.id.toString(),toneID="voice")
         SpeechSpeedManager.setVoiceCorrection(a, .8f)
         SpeechSpeedManager.setVoiceCorrection(b, 1.25f)
+        var requestedPercent = 120
         val requests = mutableListOf<Int>()
         val actualSpeeds = mutableListOf<Float>()
         VoiceSamplePlayer.configureForTest(
@@ -93,7 +133,7 @@ class CueRatePlanTest {
                 }
             },
             httpSourceLookup = { if (it == native.id) native else legacy },
-            speechRateProvider = { 12 }
+            speechRateProvider = { 12 }, speechRatePercentProvider = { requestedPercent }
         )
         try {
             val ctx = RuntimeEnvironment.getApplication()
@@ -102,6 +142,13 @@ class CueRatePlanTest {
             VoiceSamplePlayer.play(ctx,a)
             assertEquals(listOf(10,12,10), requests)
             assertEquals(listOf(1f,1.25f,1f), actualSpeeds)
+            requestedPercent = 105
+            VoiceSamplePlayer.play(ctx,a)
+            VoiceSamplePlayer.play(ctx,b)
+            requestedPercent = 120
+            VoiceSamplePlayer.play(ctx,a)
+            assertEquals(listOf(10,12,10,8,11,10),requests)
+            assertEquals(listOf(1f,1.25f,1f,1f,1.25f,1f),actualSpeeds)
         } finally {
             VoiceSamplePlayer.resetForTest()
             TtsEngineMetadataStore.resetForTest()

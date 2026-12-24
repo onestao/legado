@@ -150,7 +150,7 @@ class HttpReadAloudService : BaseReadAloudService(),
     private val loadErrorHandlingPolicy by lazy {
         CustomLoadErrorHandlingPolicy()
     }
-    private var speechRate: Int = AppConfig.speechRatePlay + 5
+    private var speechRatePercent: Int = AppConfig.speechRatePlayPercent
     private var downloadTask: Coroutine<*>? = null
     private var playIndexJob: Job? = null
     private var playErrorNo = 0
@@ -657,8 +657,8 @@ class HttpReadAloudService : BaseReadAloudService(),
     }
 
     private fun ratePlanFor(route: SpeechRoute?, source: HttpTTS?, basis: CueRatePlan? = null): CueRatePlan =
-        CueRatePlanner.resolve(route, source, basis?.globalRate ?: speechRate,
-            basis?.followingSystem ?: AppConfig.ttsFlowSys)
+        CueRatePlanner.resolve(route, source, basis?.globalRate ?: ((speechRatePercent + 5)/10).coerceIn(5,50),
+            basis?.followingSystem ?: AppConfig.ttsFlowSys, globalRatePercent = basis?.globalRatePercent ?: speechRatePercent)
 
     private suspend fun prepareAudioRequestsWithResults(
         requests: List<SpeakAudioRequest>,
@@ -1515,7 +1515,7 @@ class HttpReadAloudService : BaseReadAloudService(),
      * 更新朗读速度
      */
     override fun upSpeechRate(reset: Boolean) {
-        speechRate = AppConfig.speechRatePlay + 5
+        speechRatePercent = AppConfig.speechRatePlayPercent
         refreshFutureRateQueue()
     }
 

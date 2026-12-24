@@ -15,7 +15,8 @@ internal data class CueRatePlan(
     val residual: Float = 1f,
     val mode: String,
     val globalRate: Int = speechRate,
-    val followingSystem: Boolean = false
+    val followingSystem: Boolean = false,
+    val globalRatePercent: Int = globalRate * 10
 ) {
     // Include residual because a distinct cue can have the same quantized native value.
     val cacheToken: String get() = "rate3:$mode:$speechRate:$pluginRate:$systemRate:$residual"
@@ -71,47 +72,54 @@ internal object CueRatePlanner {
         return if (digest in nativeRules) HttpRateSupport.NATIVE_RAW else HttpRateSupport.LEGACY_UNKNOWN
     }
 
-    fun httpPlan(globalRate: Int, correction: Float, support: HttpRateSupport): CueRatePlan {
-        val global = globalRate.coerceIn(5, 50)
+    fun httpPlan(globalRate: Int, correction: Float, support: HttpRateSupport,
+                 globalRatePercent: Int = globalRate * 10): CueRatePlan {
+        val percent = GlobalSpeechRateScale.normalize(globalRatePercent)
+        val global = GlobalSpeechRateScale.httpTenths(percent)
+        val requestTenths = (percent / 10f).coerceIn(5f,50f)
         val c = SpeechSpeedManager.normalizeMultiplier(correction)
         return when (support) {
             HttpRateSupport.NATIVE_MULTIPLIER ->
-                CueRatePlan((global * c).roundToInt().coerceIn(5, 20), mode = "http-multiplier", globalRate = global)
+                CueRatePlan((requestTenths * c).roundToInt().coerceIn(5, 20), mode = "http-multiplier", globalRate = global)
             HttpRateSupport.NATIVE_RAW ->
-                CueRatePlan((global * c).roundToInt().coerceIn(5, 50), mode = "http-native", globalRate = global)
+                CueRatePlan((requestTenths * c).roundToInt().coerceIn(5, 50), mode = "http-native", globalRate = global)
             // Explicitly no rate is sent; the global and relative correction are playback-only.
             HttpRateSupport.NO_RATE -> CueRatePlan(global,
-                residual = (global / 10f * c).coerceIn(0.5f, 2f), mode = "http-no-rate")
+                residual = (percent / 100f * c).coerceIn(0.5f, 2f), mode = "http-no-rate")
             // Existing user scripts may already consume globalRate. Preserve their prior behavior;
             // only correction is media-side, and no unsupported request parameter is invented.
             HttpRateSupport.LEGACY_UNKNOWN -> CueRatePlan(global, residual = c, mode = "http-legacy")
-        }
+        }.copy(globalRatePercent = percent)
     }
 
-    fun pluginPlan(globalRate: Int, baseSpeed: Float, correction: Float): CueRatePlan {
-        val global = globalRate.coerceIn(5, 50)
+    fun pluginPlan(globalRate: Int, baseSpeed: Float, correction: Float,
+                   globalRatePercent: Int = globalRate * 10): CueRatePlan {
+        val percent = GlobalSpeechRateScale.normalize(globalRatePercent)
+        val global = GlobalSpeechRateScale.httpTenths(percent)
         val c = SpeechSpeedManager.normalizeMultiplier(correction)
         val base = baseSpeed.takeIf(Float::isFinite) ?: 1f
         // Preserve existing base rate clamp order in prepareSynthesis.
-        return CueRatePlan(global, pluginRate = ((global / 10f).coerceIn(0.25f, 3f) * base * c)
-            .coerceIn(0.25f, 3f), mode = "plugin-native")
+        return CueRatePlan(global, pluginRate = ((percent / 100f).coerceIn(0.25f, 3f) * base * c)
+            .coerceIn(0.25f, 3f), mode = "plugin-native", globalRatePercent = percent)
     }
 
-    fun systemPlan(globalRate: Int, correction: Float, followSystem: Boolean): CueRatePlan =
+    fun systemPlan(globalRate: Int, correction: Float, followSystem: Boolean,
+                   globalRatePercent: Int = globalRate * 10): CueRatePlan =
         if (followSystem) CueRatePlan(globalRate, residual = SpeechSpeedManager.normalizeMultiplier(correction),
-            mode = "system-follow-playback", followingSystem = true)
-        else CueRatePlan(globalRate, systemRate = (globalRate / 10f *
-            SpeechSpeedManager.normalizeMultiplier(correction)).coerceIn(0.25f, 4f), mode = "system-native")
+            mode = "system-follow-playback", followingSystem = true, globalRatePercent = globalRatePercent)
+        else CueRatePlan(globalRate, systemRate = (GlobalSpeechRateScale.normalize(globalRatePercent) / 100f *
+            SpeechSpeedManager.normalizeMultiplier(correction)).coerceIn(0.25f, 4f), mode = "system-native",
+            globalRatePercent = globalRatePercent)
 
     fun resolve(route: SpeechRoute?, source: HttpTTS?, globalRate: Int, followSystem: Boolean,
-                pluginBaseOverride: Float? = null): CueRatePlan {
+                pluginBaseOverride: Float? = null, globalRatePercent: Int = globalRate * 10): CueRatePlan {
         val correction = SpeechSpeedManager.resolve(route).effectiveMultiplier
         return when (route?.engineType) {
             SpeechRoute.ENGINE_PLUGIN -> pluginPlan(globalRate,
-                pluginBaseOverride ?: TtsPluginManager.synthesisBaseSpeed(route), correction)
-            SpeechRoute.ENGINE_HTTP -> source?.let { httpPlan(globalRate, correction, httpSupport(it)) }
-                ?: httpPlan(globalRate, correction, HttpRateSupport.LEGACY_UNKNOWN)
-            else -> systemPlan(globalRate, correction, followSystem)
+                pluginBaseOverride ?: TtsPluginManager.synthesisBaseSpeed(route), correction, globalRatePercent)
+            SpeechRoute.ENGINE_HTTP -> source?.let { httpPlan(globalRate, correction, httpSupport(it), globalRatePercent) }
+                ?: httpPlan(globalRate, correction, HttpRateSupport.LEGACY_UNKNOWN, globalRatePercent)
+            else -> systemPlan(globalRate, correction, followSystem, globalRatePercent)
         }.copy(followingSystem = followSystem)
     }
 }

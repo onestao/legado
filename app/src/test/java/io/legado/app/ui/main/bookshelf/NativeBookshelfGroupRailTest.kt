@@ -17,6 +17,9 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
+import io.legado.app.R
+import io.legado.app.ui.main.bookshelf.compose.BookshelfContentState
+import io.legado.app.ui.main.bookshelf.compose.DailyPageLayoutPolicy
 import io.legado.app.ui.main.bookshelf.compose.BookshelfGroupRail
 import io.legado.app.ui.main.bookshelf.compose.ShelfGroupTab
 import io.legado.app.ui.widget.compose.LegadoComposeTheme
@@ -45,6 +48,67 @@ import java.time.Duration
 class NativeBookshelfGroupRailTest {
     @Test fun materialGroupRailDispatchesStableIdAndSelectedFrame() = verifyRail(UiDesignEngine.MATERIAL_EXPRESSIVE)
     @Test fun miuixGroupRailDispatchesStableIdAndSelectedFrame() = verifyRail(UiDesignEngine.MIUIX)
+    @Test fun materialEmptyShelfRendersRealIcon() = verifyEmptyShelf(UiDesignEngine.MATERIAL_EXPRESSIVE)
+    @Test fun miuixEmptyShelfRendersRealIcon() = verifyEmptyShelf(UiDesignEngine.MIUIX)
+    private fun verifyEmptyShelf(engine: UiDesignEngine) {
+        assumeTrue(System.getProperty("native.qa.resources.enabled") == "true")
+        RuntimeEnvironment.getApplication().injectAsAppCtx()
+        val owner = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val activity = owner.get()
+        val oldDesign = UiDesignPreferences.read(activity)
+        val oldEInk = AppConfig.isEInkMode
+        val view = ComposeView(activity)
+        val root = FrameLayout(activity)
+        try {
+            AppConfig.isEInkMode = false
+            UiDesignPreferences.write(activity, oldDesign.copy(engine = engine, glass = false))
+            // Guard real resource type, not just source strings.
+            listOf(R.drawable.ic_bottom_books_e,R.drawable.ic_bottom_rss_feed_e,
+                R.drawable.ic_bottom_ai_e,R.drawable.ic_bottom_person_e).forEach { id ->
+                activity.resources.getXml(id).use { parser ->
+                    while (parser.eventType != org.xmlpull.v1.XmlPullParser.START_TAG &&
+                        parser.eventType != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) parser.next()
+                    assertEquals("vector",parser.name)
+                }
+            }
+            root.addView(view,FrameLayout.LayoutParams(420,720))
+            activity.setContentView(root)
+            view.setContent { LegadoComposeTheme {
+                BookshelfContentState(DailyPageLayoutPolicy.ContentState.EMPTY,false,{}, {})
+            } }
+            repeat(16) {
+                androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
+                root.measure(View.MeasureSpec.makeMeasureSpec(420,View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(720,View.MeasureSpec.EXACTLY))
+                root.layout(0,0,420,720)
+            }
+            fun find(v:View):ViewRootForTest? {
+                if(v is ViewRootForTest)return v
+                if(v is ViewGroup)for(i in 0 until v.childCount)find(v.getChildAt(i))?.let{return it}
+                return null
+            }
+            val nodes=checkNotNull(find(view)).semanticsOwner.getAllSemanticsNodes(true)
+            assertTrue(nodes.any { it.config.getOrNull(SemanticsProperties.Text)?.any { t ->
+                t.text == activity.getString(R.string.bookshelf_empty)
+            } == true && it.boundsInRoot.width > 0f })
+            val bitmap=Bitmap.createBitmap(420,720,Bitmap.Config.ARGB_8888)
+            try {
+                root.draw(Canvas(bitmap))
+                System.getProperty("native.qa.preview.dir")?.let(::File)?.let { dir ->
+                    dir.mkdirs()
+                    File(dir,"bookshelf-empty-${engine.name}.png").outputStream().use {
+                        assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG,100,it))
+                    }
+                }
+            } finally { bitmap.recycle() }
+        } finally {
+            view.disposeComposition()
+            UiDesignPreferences.write(activity,oldDesign)
+            AppConfig.isEInkMode=oldEInk
+            owner.pause().stop().destroy()
+        }
+    }
     private fun verifyRail(engine: UiDesignEngine) {
         assumeTrue(System.getProperty("native.qa.resources.enabled") == "true")
         RuntimeEnvironment.getApplication().injectAsAppCtx()

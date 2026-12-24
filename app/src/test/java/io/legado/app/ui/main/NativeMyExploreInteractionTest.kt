@@ -68,6 +68,7 @@ class NativeMyExploreInteractionTest {
         val sections=listOf(
             MySettingsSectionModel("Rules", listOf(MySettingsRowModel("bookSourceManage","Sources"),MySettingsRowModel("dictRuleManage","Dictionary"))),
             MySettingsSectionModel("Services",listOf(MySettingsRowModel("webService","Web","",MySettingsRowKind.WebService))),
+            MySettingsSectionModel("Additional", listOf(MySettingsRowModel("rssSourceManage","RSS source"), MySettingsRowModel("ai_setting","AI options"))),
         )
         val search=listOf(MySettingsSubSearchItem("bookSourceManage","Unique nested result","","target","owner"))
         try {
@@ -106,6 +107,12 @@ class NativeMyExploreInteractionTest {
             assertEquals("bookSourceManage:target",calls.last())
             query.value="";settle()
             assertNotNull(nodeTag("my-row:webService"))
+            query.value="RSS source"; settle()
+            assertTrue(checkNotNull(nodeTag("my-row:rssSourceManage")).boundsInRoot.width > 0f)
+            frame(root,"my-rss-${engine.name}")
+            query.value="AI options"; settle()
+            assertTrue(checkNotNull(nodeTag("my-row:ai_setting")).boundsInRoot.width > 0f)
+            frame(root,"my-ai-${engine.name}")
         } finally {
             host.disposeComposition();owner.pause().stop().destroy()
             AppConfig.themeMode=oldMode;AppConfig.isEInkMode=oldInk

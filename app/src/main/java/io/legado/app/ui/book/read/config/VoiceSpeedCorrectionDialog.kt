@@ -52,6 +52,7 @@ import android.app.Dialog
 import android.view.Window
 import androidx.compose.ui.platform.testTag
 import io.legado.app.help.config.AppConfig
+import io.legado.app.help.readaloud.speech.GlobalSpeechRateScale
 import io.legado.app.help.readaloud.ReadAloudConfigChangeNotifier
 import io.legado.app.help.readaloud.speech.SpeechRoute
 import io.legado.app.help.readaloud.speech.SpeechSpeedManager
@@ -66,6 +67,7 @@ import io.legado.app.lib.theme.uiTypeface
 import io.legado.app.model.ReadAloud
 import io.legado.app.utils.ColorUtils
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 data class VoiceSpeedTarget(
     val route: SpeechRoute,
@@ -223,7 +225,7 @@ private fun VoiceSpeedCorrectionContent(window: Window, target: VoiceSpeedTarget
     val globalLabel = if (followSystem) {
         "全局语速：跟随系统"
     } else {
-        "全局语速：${SpeechSpeedManager.formatMultiplier((AppConfig.ttsSpeechRate + 5) / 10f)}"
+        "全局语速：${GlobalSpeechRateScale.format(AppConfig.ttsSpeechRatePercent)}"
     }
     val speakerDisplay = lockedTarget.speakerName.ifBlank { lockedTarget.route.speakerName }
     val showFollowSystemWarning = followSystem && lockedTarget.isDirectSystemTts
@@ -318,18 +320,30 @@ private fun VoiceSpeedCorrectionContent(window: Window, target: VoiceSpeedTarget
 
                     Text("当前设定：${SpeechSpeedManager.formatMultiplier(draftMultiplier)}",
                         color = textColor, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-                    LegadoMiuixSlider(value = draftMultiplier,
-                        onValueChange = { draftMultiplier = SpeechSpeedManager.normalizeMultiplier(it) },
-                        onValueChangeFinished = { commit(draftMultiplier) },
-                        valueRange = SpeechSpeedManager.MIN_CORRECTION..SpeechSpeedManager.MAX_CORRECTION,
-                        steps = 29, palette = palette, modifier = Modifier.fillMaxWidth())
+                    // Correction is a multiplier, not the absolute global rate. Keep storage 0.05 grid.
+                    val correctionSteps = listOf(50,55,65,70,75,80,85,90,95,100,105,110,120,125,135,145,155,180,200)
+                    fun indexOfCorrection() = correctionSteps.indices.minByOrNull {
+                        abs(correctionSteps[it] - draftMultiplier * 100f)
+                    } ?: 9
+                    var correctionEdited by remember(editScope,currentScopeValue) { mutableStateOf(false) }
+                    fun adjacent(delta:Int): Float = if(delta<0)
+                        (correctionSteps.lastOrNull{it < (draftMultiplier*100f).roundToInt()} ?: correctionSteps.first()) / 100f
+                    else (correctionSteps.firstOrNull{it > (draftMultiplier*100f).roundToInt()} ?: correctionSteps.last()) / 100f
+                    LegadoMiuixSlider(value = indexOfCorrection().toFloat(),
+                        onValueChange = { value ->
+                            val index = value.roundToInt().coerceIn(0,correctionSteps.lastIndex)
+                            if(abs(correctionSteps[index]/100f-draftMultiplier)>0.001f) {draftMultiplier=correctionSteps[index]/100f; correctionEdited=true}
+                        },
+                        onValueChangeFinished = { if(correctionEdited){correctionEdited=false;commit(draftMultiplier)} },
+                        valueRange = 0f..correctionSteps.lastIndex.toFloat(),
+                        steps = correctionSteps.size-2, palette = palette, modifier = Modifier.fillMaxWidth())
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        TextButton(onClick = { commit(draftMultiplier - SpeechSpeedManager.STEP) },
+                        TextButton(onClick = { commit(adjacent(-1)) },
                             enabled = draftMultiplier > SpeechSpeedManager.MIN_CORRECTION + 0.001f,
-                            modifier = Modifier.heightIn(min = 48.dp).testTag("speed-correction-minus")) { Text("−0.05×") }
-                        TextButton(onClick = { commit(draftMultiplier + SpeechSpeedManager.STEP) },
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("speed-correction-minus")) { Text("− 一档") }
+                        TextButton(onClick = { commit(adjacent(1)) },
                             enabled = draftMultiplier < SpeechSpeedManager.MAX_CORRECTION - 0.001f,
-                            modifier = Modifier.heightIn(min = 48.dp).testTag("speed-correction-plus")) { Text("+0.05×") }
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("speed-correction-plus")) { Text("+ 一档") }
                         TextButton(enabled = hasScopeOverride, onClick = ::clearScope,
                             modifier = Modifier.heightIn(min = 48.dp).testTag("speed-correction-clear")) { Text("恢复继承") }
                     }

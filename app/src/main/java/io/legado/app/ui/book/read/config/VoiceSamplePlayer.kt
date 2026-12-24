@@ -210,7 +210,7 @@ internal object VoiceSamplePlayer {
     }
 
     @Volatile
-    private var speechRateProvider: () -> Int = { AppConfig.speechRatePlay + 5 }
+    private var speechRatePercentProvider: () -> Int = { AppConfig.speechRatePlayPercent }
 
     private val sessionLock = Any()
     private val activeGeneration = AtomicLong(0L)
@@ -228,14 +228,15 @@ internal object VoiceSamplePlayer {
         httpSourceLookup: (Long) -> HttpTTS? = { id -> appDb.httpTTSDao.get(id) },
         pauseReadAloud: () -> Long? = { null },
         resumeReadAloud: (Long?) -> Unit = {},
-        speechRateProvider: () -> Int = { 10 }
+        speechRateProvider: () -> Int = { 10 },
+        speechRatePercentProvider: (() -> Int)? = null
     ) {
         this.httpFetcher = httpFetcher
         this.playbackBackend = playbackBackend
         this.httpSourceLookup = httpSourceLookup
         this.pauseReadAloudHook = pauseReadAloud
         this.resumeReadAloudHook = resumeReadAloud
-        this.speechRateProvider = speechRateProvider
+        this.speechRatePercentProvider = speechRatePercentProvider ?: { speechRateProvider() * 10 }
     }
 
     @VisibleForTesting
@@ -246,7 +247,7 @@ internal object VoiceSamplePlayer {
         httpSourceLookup = { id -> appDb.httpTTSDao.get(id) }
         pauseReadAloudHook = { BaseReadAloudService.pauseForVoicePreview() }
         resumeReadAloudHook = { token -> BaseReadAloudService.resumeAfterVoicePreview(token) }
-        speechRateProvider = { AppConfig.speechRatePlay + 5 }
+        speechRatePercentProvider = { AppConfig.speechRatePlayPercent }
     }
 
     fun stopCurrent() {
@@ -293,14 +294,15 @@ internal object VoiceSamplePlayer {
         var file = File(context.cacheDir, "legado-voice-preview-${UUID.randomUUID()}.audio")
         var httpSource: HttpTTS? = null
         var recordedAvailable = false
-        val speakSpeed = runCatching { speechRateProvider() }.getOrDefault(10).coerceIn(1, 50)
-        var plan = CueRatePlan(speakSpeed, mode = "preview-pending")
+        val percent = runCatching { speechRatePercentProvider() }.getOrDefault(100).coerceIn(25,500)
+        val speakSpeed = ((percent + 5)/10).coerceIn(5,50)
+        var plan = CueRatePlan(speakSpeed, mode = "preview-pending", globalRatePercent = percent)
 
         try {
             if (isCurrentGeneration()) onPhase(PreviewPhase.SYNTHESIZING)
             withTimeout(SYNTH_TIMEOUT_MS) {
                 if (route.engineType == SpeechRoute.ENGINE_PLUGIN) {
-                    plan = CueRatePlanner.resolve(route, null, speakSpeed, false, speedOverride)
+                    plan = CueRatePlanner.resolve(route, null, speakSpeed, false, speedOverride, percent)
                     val signal = TtsCancellationSignal()
                     val handle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
                         if (cause != null) signal.cancel()
@@ -331,7 +333,7 @@ internal object VoiceSamplePlayer {
                         handle?.dispose()
                     }
                 } else if (httpSourceOverride != null) {
-                    plan = CueRatePlanner.resolve(route, httpSourceOverride, speakSpeed, false)
+                    plan = CueRatePlanner.resolve(route, httpSourceOverride, speakSpeed, false, globalRatePercent = percent)
                     withContext(Dispatchers.IO) {
                         httpFetcher.fetchToFile(
                             httpTts = httpSourceOverride,
@@ -360,7 +362,7 @@ internal object VoiceSamplePlayer {
                             "该音源已归档，请从失效归档中复测"
                         )
                     }
-                    plan = CueRatePlanner.resolve(route, source, speakSpeed, false)
+                    plan = CueRatePlanner.resolve(route, source, speakSpeed, false, globalRatePercent = percent)
                     withContext(Dispatchers.IO) {
                         httpFetcher.fetchToFile(
                             httpTts = source,

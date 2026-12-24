@@ -63,12 +63,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -95,6 +97,8 @@ import io.legado.app.help.readaloud.speech.HttpTtsArchiveRecord
 import io.legado.app.help.readaloud.speech.HttpTtsCustomGroup
 import io.legado.app.help.readaloud.speech.HttpTtsProbeRecord
 import io.legado.app.help.readaloud.speech.HttpTtsProbeStatus
+import io.legado.app.help.readaloud.speech.HttpTtsServiceSuggestion
+import io.legado.app.help.readaloud.speech.HttpTtsServiceSuggestions
 import io.legado.app.help.readaloud.speech.SpeechRoute
 import io.legado.app.help.readaloud.speech.SpeechSelection
 import io.legado.app.help.readaloud.speech.SpeechSelectionScope
@@ -120,6 +124,10 @@ import io.legado.app.ui.association.ImportHttpTtsDialog
 import io.legado.app.ui.association.showShibbolethDialog
 import io.legado.app.ui.file.HandleFileContract
 import io.legado.app.ui.login.SourceLoginActivity
+import io.legado.app.ui.widget.compose.AppChromeTopBar
+import io.legado.app.ui.widget.compose.AppManagementCard
+import io.legado.app.ui.widget.compose.rememberAppManagementPalette
+import io.legado.app.ui.config.compose.rememberReadableFullPageSettingPalette
 import io.legado.app.ui.widget.compose.LegadoMiuixActionButton
 import io.legado.app.ui.widget.compose.LegadoMiuixPalette
 import io.legado.app.ui.widget.compose.LegadoComposeTheme
@@ -503,6 +511,7 @@ internal class SpeakEngineDialog : BaseDialogFragment(0), SpeakEngineDialogActio
     override fun moveHttpTtsToNewGroup(
         engines: List<HttpTTS>,
         rawName: String,
+        requireUngrouped: Boolean,
         onDone: (Boolean) -> Unit
     ) {
         lifecycleScope.launch {
@@ -510,6 +519,7 @@ internal class SpeakEngineDialog : BaseDialogFragment(0), SpeakEngineDialogActio
                 TtsEngineMetadataStore.moveHttpSourcesToNewGroup(
                     expectedSources = engines,
                     rawName = rawName,
+                    requireUngrouped = requireUngrouped,
                     lookup = appDb.httpTTSDao::get
                 )
             }
@@ -517,7 +527,24 @@ internal class SpeakEngineDialog : BaseDialogFragment(0), SpeakEngineDialogActio
                 toastOnUi("已新建「${group.name}」并移入 ${engines.size} 个音源")
                 onDone(true)
             }.onFailure { err ->
-                toastOnUi(err.message ?: "新建分组失败")
+                toastOnUi(if (requireUngrouped) "归组条件已变更，未修改任何音源，请重新审核"
+                    else err.message ?: "新建分组失败")
+                onDone(false)
+            }
+        }
+    }
+
+    override fun undoHttpGrouping(onDone: (Boolean) -> Unit) {
+        lifecycleScope.launch {
+            val result = withContext(IO) {
+                TtsEngineMetadataStore.undoLastHttpGroupingChange(appDb.httpTTSDao::get)
+            }
+            result.onSuccess {
+                toastOnUi("已撤销上次音源归组操作")
+                onDone(true)
+            }.onFailure {
+                // Avoid surfacing source lookup details in service grouping UI.
+                toastOnUi("归组已发生变化，无法安全撤销，请刷新后重试")
                 onDone(false)
             }
         }
@@ -768,8 +795,10 @@ private interface SpeakEngineDialogActions {
     fun moveHttpTtsToNewGroup(
         engines: List<HttpTTS>,
         rawName: String,
+        requireUngrouped: Boolean = false,
         onDone: (Boolean) -> Unit
     )
+    fun undoHttpGrouping(onDone: (Boolean) -> Unit)
     fun archiveHttpTts(engines: List<HttpTTS>, onDone: (Boolean) -> Unit)
     fun restoreArchivedHttpTts(httpTTS: HttpTTS)
     fun login(group: SpeechVoiceEngineGroup)
@@ -856,6 +885,12 @@ private fun SpeakEngineScreen(
     var filterMenuExpanded by remember { mutableStateOf(false) }
     var showMoveGroupDialog by remember { mutableStateOf(false) }
     var showManageGroupsDialog by remember { mutableStateOf(false) }
+    var expandedServices by remember { mutableStateOf(emptySet<String>()) }
+    var showServiceSuggestions by remember { mutableStateOf(false) }
+    var suggestionReviews by remember { mutableStateOf<List<HttpServiceSuggestionReview>?>(null) }
+    var serviceSuggestionError by remember { mutableStateOf(false) }
+    var groupingBusy by remember { mutableStateOf(false) }
+    val canUndoGrouping = remember(metadataVersion) { TtsEngineMetadataStore.canUndoHttpGroupingChange() }
     var speedTarget by remember { mutableStateOf<VoiceSpeedTarget?>(null) }
 
     // Single active preview slot with generation counter to prevent stale callbacks.
@@ -902,7 +937,7 @@ private fun SpeakEngineScreen(
     val groupCounts = remember(activeHttpList, groupMembership) {
         activeHttpList.mapNotNull { groupMembership[it.id] }.groupingBy { it }.eachCount()
     }
-    val shownActiveGroups = remember(activeGroups, query, batchMode, httpGroupFilter, groupMembership, validCustomGroupIds) {
+    val shownActiveGroups = remember(activeGroups, query, batchMode, httpGroupFilter, groupMembership, validCustomGroupIds, groupById) {
         activeGroups.filter { group ->
             if (batchMode && group.engineType != SpeechRoute.ENGINE_HTTP) return@filter false
             if (httpGroupFilter != HTTP_FILTER_ALL) {
@@ -915,14 +950,50 @@ private fun SpeakEngineScreen(
                 }
                 if (!matchesFilter) return@filter false
             }
-            group.matchesEngineSearch(query)
+            group.matchesHttpServiceSearch(query, groupMembership, groupById)
         }
     }
     val shownArchivedGroups = remember(archivedGroups, query) { archivedGroups.filter { it.matchesEngineSearch(query) } }
+    val activeServiceEntries = remember(shownActiveGroups, activeGroups, customGroups, groupMembership,
+        expandedServices, query, batchMode, httpGroupFilter) {
+        buildHttpServiceEntries(
+            shown = shownActiveGroups, all = activeGroups, customGroups = customGroups,
+            membership = groupMembership, expandedServiceIds = expandedServices,
+            revealMatches = query.isNotBlank() || batchMode || httpGroupFilter in validCustomGroupIds
+        )
+    }
+    val activeDisplayEntries = remember(activeGroups, customGroups, groupMembership) {
+        buildHttpServiceEntries(activeGroups, activeGroups, customGroups, groupMembership).size
+    }
+    LaunchedEffect(showServiceSuggestions) {
+        if (!showServiceSuggestions) return@LaunchedEffect
+        suggestionReviews = null
+        serviceSuggestionError = false
+        // Snapshot only unarchived, ungrouped entries. The classifier never performs network or JS.
+        val sources = activeHttpList.map { it.copy() }
+        val membership = groupMembership.filterValues { it in validCustomGroupIds }
+        try {
+            suggestionReviews = withContext(IO) {
+                val byId = sources.associateBy { it.id }
+                HttpTtsServiceSuggestions.suggest(sources, membership).mapNotNull { suggestion ->
+                    val members = suggestion.sourceIds.distinct().mapNotNull(byId::get)
+                    if (members.size < 2 || members.size != suggestion.sourceIds.distinct().size) null
+                    else HttpServiceSuggestionReview(suggestion, members)
+                }
+            }
+        } catch (canceled: CancellationException) {
+            throw canceled
+        } catch (_: Exception) {
+            serviceSuggestionError = true
+            suggestionReviews = emptyList()
+        }
+    }
     val shownIds = remember(shownActiveGroups, httpById, archivedRecords, viewTab) {
         if (viewTab != 0) emptySet()
         else shownActiveGroups.mapNotNull { group ->
-            group.loginKey.toLongOrNull()?.takeIf { it in httpById && it !in archivedRecords }
+            if (group.engineType == SpeechRoute.ENGINE_HTTP)
+                group.loginKey.toLongOrNull()?.takeIf { it in httpById && it !in archivedRecords }
+            else null
         }.toSet()
     }
     val chosen = remember(selectedIds, activeHttpList) {
@@ -1040,19 +1111,12 @@ private fun SpeakEngineScreen(
         LocalTextStyle provides LocalTextStyle.current.copy(fontFamily = FontFamily(context.uiTypeface()))
     ) {
         Surface(modifier = Modifier.fillMaxSize(), color = colors.page) {
-            Column(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(16.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = actions::close) {
-                        Icon(painterResource(R.drawable.ic_arrow_back), contentDescription = stringResource(R.string.back), tint = colors.text)
-                    }
-                    Text(
-                        text = if (isGlobalEntry) "音源与引擎" else "选择朗读音色",
-                        color = colors.text,
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
+            Column(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 8.dp)) {
+                AppChromeTopBar(
+                    title = if (isGlobalEntry) "音源与引擎" else "选择朗读音色",
+                    color = colors.page, contentColor = colors.text,
+                    palette = rememberAppManagementPalette(), onBack = actions::close
+                ) {}
                 Text(
                     text = headerSummary,
                     color = colors.subText,
@@ -1081,7 +1145,7 @@ private fun SpeakEngineScreen(
                     }
                 }
                 AudioManagementTabs(
-                    labels = listOf("可用引擎 (${activeGroups.size})", "失效归档 (${archivedHttpList.size})"),
+                    labels = listOf("可用项 ($activeDisplayEntries)", "失效归档 (${archivedHttpList.size})"),
                     selected = viewTab,
                     palette = colors.toAudioPalette(),
                     onSelect = ::switchTab
@@ -1093,6 +1157,18 @@ private fun SpeakEngineScreen(
                         onAdd = actions::addHttpTts,
                         onImport = { importDialogVisible = true },
                         onBatch = { batchMode = true },
+                        onSuggest = {
+                            suggestionReviews = null
+                            serviceSuggestionError = false
+                            showServiceSuggestions = true
+                        },
+                        canUndoGrouping = canUndoGrouping,
+                        onUndoGrouping = {
+                            if (!groupingBusy) {
+                                groupingBusy = true
+                                actions.undoHttpGrouping { groupingBusy = false }
+                            }
+                        },
                         onExportAll = actions::exportAll,
                         onClearCache = actions::clearCache,
                         modifier = Modifier.padding(top = 10.dp)
@@ -1120,6 +1196,7 @@ private fun SpeakEngineScreen(
                         Box {
                             Surface(
                                 onClick = { filterMenuExpanded = true },
+                                modifier = Modifier.heightIn(min = 48.dp),
                                 color = if (httpGroupFilter != HTTP_FILTER_ALL) colors.accent.copy(alpha = 0.14f) else colors.card,
                                 shape = RoundedCornerShape(context.composeActionRadius()),
                                 border = BorderStroke(
@@ -1167,10 +1244,19 @@ private fun SpeakEngineScreen(
                                 }
                                 HorizontalDivider()
                                 DropdownMenuItem(
-                                    text = { Text("管理自定义分组…", color = colors.accent) },
+                                    text = { Text("管理 HTTP 服务分组…", color = colors.accent) },
                                     onClick = {
                                         filterMenuExpanded = false
                                         showManageGroupsDialog = true
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("撤销上次归组") },
+                                    enabled = canUndoGrouping && !groupingBusy,
+                                    onClick = {
+                                        filterMenuExpanded = false
+                                        groupingBusy = true
+                                        actions.undoHttpGrouping { groupingBusy = false }
                                     }
                                 )
                             }
@@ -1227,14 +1313,16 @@ private fun SpeakEngineScreen(
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                     userScrollEnabled = AudioManagementPresentationPolicy.canSwipe(batchSelection = batchMode)
                 ) { page ->
-                val shownGroups = if (page == 0) shownActiveGroups else shownArchivedGroups
+                val entries = if (page == 0) activeServiceEntries else shownArchivedGroups.map {
+                    HttpServiceListEntry.Source(it, nested = false)
+                }
                 val pageBatchMode = batchMode && page == 0
                 LazyColumn(
                     modifier = Modifier.fillMaxSize().padding(top = 10.dp),
                     state = if (page == 0) activeListState else archivedListState,
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (shownGroups.isEmpty()) item {
+                    if (entries.isEmpty()) item {
                         Text(
                             when {
                                 page == 1 && query.isBlank() -> "暂无失效归档音源"
@@ -1245,9 +1333,29 @@ private fun SpeakEngineScreen(
                             modifier = Modifier.padding(vertical = 12.dp)
                         )
                     }
-                    items(shownGroups, key = { it.key }) { group ->
-                        val httpTts = group.loginKey.toLongOrNull()?.let { httpById[it] }
-                        val isHttp = group.engineType == SpeechRoute.ENGINE_HTTP && httpTts != null
+                    items(entries, key = { it.key }) { entry ->
+                        if (entry is HttpServiceListEntry.Header) {
+                            val hasCurrent = entry.members.any { routeMatchesGroup(currentRoute, it) }
+                            HttpServiceHeader(
+                                name = entry.service.name,
+                                sourceCount = entry.totalSourceCount,
+                                voiceCount = entry.totalVoiceCount,
+                                matchCount = entry.members.size,
+                                expanded = entry.expanded,
+                                alwaysExpanded = entry.forcedExpanded,
+                                selected = hasCurrent,
+                                onToggle = {
+                                    val id = entry.service.id
+                                    expandedServices = if (id in expandedServices) expandedServices - id else expandedServices + id
+                                }
+                            )
+                        } else {
+                            entry as HttpServiceListEntry.Source
+                        val group = entry.group
+                        val httpTts = if (group.engineType == SpeechRoute.ENGINE_HTTP)
+                            group.loginKey.toLongOrNull()?.let { httpById[it] }
+                        else null
+                        val isHttp = httpTts != null
                         val isArchivedRow = page == 1 && httpTts != null
                         val probeRecord = remember(httpTts, metadataVersion) {
                             httpTts?.let(TtsEngineMetadataStore::probeRecordFor)
@@ -1280,7 +1388,8 @@ private fun SpeakEngineScreen(
                             group = group,
                             selected = !isArchivedRow && routeMatchesGroup(currentRoute, group),
                             colors = colors,
-                            customGroupName = if (!isArchivedRow) customGroupName else null,
+                            customGroupName = if (!isArchivedRow && !entry.nested) customGroupName else null,
+                            modifier = if (entry.nested) Modifier.padding(start = 14.dp) else Modifier,
                             probeRecord = probeRecord,
                             archiveRecord = archiveRecord,
                             isPreviewing = isPreviewingThis,
@@ -1341,6 +1450,7 @@ private fun SpeakEngineScreen(
                                 { actions.deleteHttpTts(httpTts) }
                             } else null
                         )
+                        }
                     }
                 }
                 }
@@ -1399,6 +1509,44 @@ private fun SpeakEngineScreen(
                 )
             }
 
+            if (showServiceSuggestions) {
+                val review = suggestionReviews?.firstOrNull()
+                HttpServiceSuggestionDialog(
+                    review = review,
+                    remaining = suggestionReviews?.size ?: 0,
+                    loading = suggestionReviews == null,
+                    error = serviceSuggestionError,
+                    busy = groupingBusy,
+                    colors = colors,
+                    onDismiss = { if (!groupingBusy) showServiceSuggestions = false },
+                    onReject = {
+                        if (!groupingBusy) suggestionReviews = suggestionReviews?.drop(1)
+                    },
+                    onAccept = { name ->
+                        if (!groupingBusy && review != null) {
+                            // Require the reviewed configs and grouping state to remain valid.
+                            val stillValid = review.sources.all { source ->
+                                source == httpById[source.id] && source.id !in archivedRecords &&
+                                    groupMembership[source.id] !in validCustomGroupIds
+                            }
+                            if (!stillValid) {
+                                context.toastOnUi("音源或服务分组已变更，请关闭并重新生成建议")
+                            } else {
+                                groupingBusy = true
+                                actions.moveHttpTtsToNewGroup(review.sources, name, requireUngrouped = true) { ok ->
+                                    groupingBusy = false
+                                    if (ok) {
+                                        suggestionReviews = suggestionReviews?.drop(1)
+                                        httpGroupFilter = HTTP_FILTER_ALL
+                                        query = ""
+                                    }
+                                }
+                            }
+                        }
+                    }
+                )
+            }
+
             if (showManageGroupsDialog) {
                 HttpCustomGroupManageDialog(
                     customGroups = customGroups,
@@ -1415,6 +1563,205 @@ private fun SpeakEngineScreen(
                 )
             }
 
+        }
+    }
+}
+
+/** UI-only grouping: the original catalog groups and routes are never reconstructed. */
+internal sealed interface HttpServiceListEntry {
+    val key: String
+
+    data class Header(
+        val service: HttpTtsCustomGroup,
+        val members: List<SpeechVoiceEngineGroup>,
+        val totalSourceCount: Int,
+        val totalVoiceCount: Int,
+        val expanded: Boolean,
+        val forcedExpanded: Boolean
+    ) : HttpServiceListEntry {
+        override val key = "service:${service.id}"
+    }
+
+    data class Source(val group: SpeechVoiceEngineGroup, val nested: Boolean) : HttpServiceListEntry {
+        override val key = "source:${group.key}"
+    }
+}
+
+/** A flattened LazyColumn keeps each original source lazily composed, even in huge services. */
+internal fun buildHttpServiceEntries(
+    shown: List<SpeechVoiceEngineGroup>,
+    all: List<SpeechVoiceEngineGroup>,
+    customGroups: List<HttpTtsCustomGroup>,
+    membership: Map<Long, String>,
+    expandedServiceIds: Set<String> = emptySet(),
+    revealMatches: Boolean = false
+): List<HttpServiceListEntry> {
+    val services = customGroups.associateBy { it.id }
+    fun serviceOf(group: SpeechVoiceEngineGroup): String? =
+        if (group.engineType == SpeechRoute.ENGINE_HTTP)
+            group.loginKey.toLongOrNull()?.let(membership::get)?.takeIf { it in services }
+        else null
+    val byService = shown.mapNotNull { source -> serviceOf(source)?.let { it to source } }
+        .groupBy({ it.first }, { it.second })
+    val totals = all.mapNotNull { source -> serviceOf(source)?.let { it to source } }
+        .groupBy({ it.first }, { it.second })
+    val emitted = mutableSetOf<String>()
+    return buildList {
+        shown.forEach { source ->
+            val id = serviceOf(source)
+            if (id == null) {
+                add(HttpServiceListEntry.Source(source, false))
+            } else if (emitted.add(id)) {
+                val members = byService.getValue(id)
+                val full = totals[id].orEmpty()
+                val expanded = revealMatches || id in expandedServiceIds
+                add(HttpServiceListEntry.Header(
+                    service = services.getValue(id),
+                    members = members,
+                    totalSourceCount = full.size,
+                    totalVoiceCount = full.sumOf { it.options.size },
+                    expanded = expanded,
+                    forcedExpanded = revealMatches
+                ))
+                if (expanded) members.forEach { add(HttpServiceListEntry.Source(it, true)) }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun HttpServiceHeader(
+    name: String,
+    sourceCount: Int,
+    voiceCount: Int,
+    matchCount: Int,
+    expanded: Boolean,
+    alwaysExpanded: Boolean,
+    selected: Boolean,
+    onToggle: () -> Unit
+) {
+    val colors = rememberSpeakEngineColors()
+    AppManagementCard(
+        palette = rememberAppManagementPalette(),
+        modifier = Modifier.fillMaxWidth()
+            .semantics {
+                stateDescription = if (expanded) "已展开" else "已折叠"
+                if (!alwaysExpanded) contentDescription = "${if (expanded) "收起" else "展开"} HTTP 服务 $name"
+            },
+        drawPanelImage = false,
+        insidePadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+        onClick = if (alwaysExpanded) null else onToggle
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(name, color = colors.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(
+                    "HTTP 服务 · $sourceCount 个音源 · $voiceCount 个音色配置" +
+                        if (matchCount < sourceCount) " · 匹配 $matchCount 个" else "",
+                    color = colors.subText, fontSize = 12.sp
+                )
+                if (selected) Text("含当前音色", color = colors.accent, fontSize = 11.sp)
+            }
+            Text(if (alwaysExpanded) "已展开" else if (expanded) "收起 ▴" else "展开 ▾",
+                color = colors.accent, fontSize = 12.sp)
+        }
+    }
+}
+
+private data class HttpServiceSuggestionReview(
+    val suggestion: HttpTtsServiceSuggestion,
+    val sources: List<HttpTTS>
+)
+
+/** Only user labels are displayed; suspicious request-like labels fall back to the stable ID. */
+internal fun httpServiceReviewLabel(source: HttpTTS): String {
+    val name = source.name.trim()
+    val looksLikeRequest = Regex(
+        "(?i)(https?:|://|[?&][^= ]+=|authorization|bearer\\s|^sk[-_]|(?:token|secret|api[-_ ]?key|cookie|password)\\s*[:=])"
+    ).containsMatchIn(name)
+    // Avoid echoing a credential accidentally pasted into the name input.
+    val looksLikeOpaqueSecret = name.length >= 16 && name.none(Char::isWhitespace) &&
+        name.any(Char::isDigit) && name.all { (it.isLetterOrDigit() && it.code < 128) || it in "-_." }
+    val label = name.takeIf { it.isNotBlank() && !looksLikeRequest && !looksLikeOpaqueSecret }
+    return if (label == null) "音源 #${source.id}" else label.take(80) + " · #${source.id}"
+}
+
+@Composable
+private fun HttpServiceSuggestionDialog(
+    review: HttpServiceSuggestionReview?,
+    remaining: Int,
+    loading: Boolean,
+    error: Boolean,
+    busy: Boolean,
+    colors: SpeakEngineColors,
+    onDismiss: () -> Unit,
+    onReject: () -> Unit,
+    onAccept: (String) -> Unit
+) {
+    var name by remember(review) { mutableStateOf(review?.suggestion?.suggestedName.orEmpty()) }
+    var errorText by remember(review) { mutableStateOf("") }
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            modifier = Modifier.fillMaxWidth().widthIn(max = 420.dp),
+            color = colors.page,
+            shape = RoundedCornerShape(LocalContext.current.composePanelRadius()),
+            border = BorderStroke(1.dp, colors.stroke)
+        ) {
+            Column(modifier = Modifier.padding(16.dp).fillMaxWidth()) {
+                LazyColumn(
+                    modifier = Modifier.weight(1f, fill = false),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                item {
+                    Text("智能归组", color = colors.text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                    Text("仅建议已导入的 HTTP 音源归组。不会请求服务、合并参数或改变任何朗读与角色配置。",
+                        color = colors.subText, fontSize = 12.sp)
+                }
+                if (review == null) {
+                    item {
+                        Text(when {
+                            loading -> "正在分析已导入的音源…"
+                            error -> "分析未完成，仍可使用批量管理手动归组。"
+                            else -> "没有更多可靠的同服务建议。仍可使用批量管理手动归组。"
+                        }, color = colors.subText, fontSize = 13.sp)
+                    }
+                } else {
+                    item {
+                        Text("待审核 $remaining 组 · 本组 ${review.sources.size} 个音源",
+                            color = colors.accent, fontSize = 13.sp)
+                        // Matcher returns a generic reason, without URLs or query values.
+                        Text(review.suggestion.reason, color = colors.subText, fontSize = 12.sp)
+                        OutlinedTextField(
+                            value = name, onValueChange = { name = it; errorText = "" },
+                            modifier = Modifier.fillMaxWidth(), label = { Text("服务名称") },
+                            singleLine = true, enabled = !busy
+                        )
+                        if (errorText.isNotBlank()) Text(errorText, color = colors.danger, fontSize = 12.sp)
+                    }
+                    items(review.sources, key = { it.id }) { source ->
+                        Text(httpServiceReviewLabel(source), modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                            color = colors.text, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                }
+                AudioCompactActions(modifier = Modifier.padding(top = 8.dp)) {
+                        AudioCompactAction(if (review == null) "关闭" else "退出", colors.toAudioPalette(),
+                            enabled = !busy, onClick = onDismiss)
+                        if (review != null) {
+                            AudioCompactAction("跳过此组", colors.toAudioPalette(), enabled = !busy, onClick = onReject)
+                            AudioCompactAction("确认归组", colors.toAudioPalette(), enabled = !busy, emphasized = true) {
+                                TtsEngineMetadataStore.validateCustomGroupName(name).onSuccess(onAccept).onFailure {
+                                    errorText = "请输入不重复的有效服务名称"
+                                }
+                            }
+                        }
+                    }
+            }
         }
     }
 }
@@ -1527,7 +1874,7 @@ private fun HttpCustomGroupManageDialog(
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        "管理 HTTP 自定义分组",
+                        "管理 HTTP 服务分组",
                         color = colors.text,
                         fontSize = 17.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -1701,6 +2048,16 @@ internal fun SpeechVoiceEngineGroup.matchesEngineSearch(query: String): Boolean 
         }
 }
 
+/** Search member voice labels/IDs and the UI-only service name, never request fields. */
+internal fun SpeechVoiceEngineGroup.matchesHttpServiceSearch(
+    query: String,
+    membership: Map<Long, String>,
+    services: Map<String, HttpTtsCustomGroup>
+): Boolean = matchesEngineSearch(query) ||
+    (query.isNotBlank() && engineType == SpeechRoute.ENGINE_HTTP &&
+        loginKey.toLongOrNull()?.let(membership::get)?.let(services::get)
+            ?.name?.contains(query.trim(), ignoreCase = true) == true)
+
 internal fun requireUnreferencedHttpTtsBatch(
     expected: List<HttpTTS>,
     protectedIds: Set<Long>,
@@ -1720,25 +2077,25 @@ private fun EngineTopActions(
     onAdd: () -> Unit,
     onImport: () -> Unit,
     onBatch: () -> Unit,
+    onSuggest: () -> Unit,
+    canUndoGrouping: Boolean,
+    onUndoGrouping: () -> Unit,
     onExportAll: () -> Unit,
     onClearCache: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var showManagement by remember { mutableStateOf(false) }
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        LegadoMiuixActionButton("新增音源", colors.toAudioPalette(), onAdd, Modifier.weight(1f), primary = true,
-            minWidth = 0.dp, minHeight = 44.dp, insidePadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp))
-        LegadoMiuixActionButton("导入", colors.toAudioPalette(), onImport, Modifier.weight(1f),
-            minWidth = 0.dp, minHeight = 44.dp, insidePadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp))
+    AudioCompactActions(modifier) {
+        AudioCompactAction("新增音源", colors.toAudioPalette(), emphasized = true, onClick = onAdd)
+        AudioCompactAction("导入", colors.toAudioPalette(), onClick = onImport)
+        AudioCompactAction("智能归组", colors.toAudioPalette(), onClick = onSuggest)
         Box {
             TextButton(onClick = { showManagement = true }) { Text("管理", color = colors.accent) }
             DropdownMenu(expanded = showManagement, onDismissRequest = { showManagement = false }) {
                 Text("资源管理", color = colors.subText, fontSize = 12.sp, modifier = Modifier.padding(12.dp))
                 DropdownMenuItem(text = { Text("批量管理") }, onClick = { showManagement = false; onBatch() })
+                DropdownMenuItem(text = { Text("撤销上次归组") }, enabled = canUndoGrouping,
+                    onClick = { showManagement = false; onUndoGrouping() })
                 HorizontalDivider()
                 DropdownMenuItem(text = { Text("导出全部") }, onClick = { showManagement = false; onExportAll() })
                 DropdownMenuItem(text = { Text("清缓存") }, onClick = { showManagement = false; onClearCache() })
@@ -1809,6 +2166,7 @@ private fun EngineGroupRow(
     selected: Boolean,
     colors: SpeakEngineColors,
     customGroupName: String? = null,
+    modifier: Modifier = Modifier,
     probeRecord: HttpTtsProbeRecord? = null,
     archiveRecord: HttpTtsArchiveRecord? = null,
     isPreviewing: Boolean = false,
@@ -1835,15 +2193,18 @@ private fun EngineGroupRow(
     onExport: (() -> Unit)?,
     onDelete: (() -> Unit)?
 ) {
-    LegadoMiuixCard(
-        modifier = Modifier.fillMaxWidth().then(
-            onClick?.let { Modifier.clickable(onClick = it) } ?: Modifier
-        ),
-        color = if (selected) colors.accent.copy(alpha = 0.15f) else colors.card,
-        contentColor = colors.text,
-        cornerRadius = LocalContext.current.composePanelRadius()
+    AppManagementCard(
+        palette = rememberAppManagementPalette().let { palette ->
+            if (!selected) palette else palette.copy(settings = palette.settings.copy(
+                row = colors.accent.copy(alpha = 0.12f).compositeOver(colors.card).toArgb()
+            ))
+        },
+        modifier = modifier,
+        onClick = onClick,
+        drawPanelImage = false,
+        insidePadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
     ) {
-        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+        Column {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (batchChecked != null && onBatchToggle != null) {
                     Checkbox(
@@ -1960,14 +2321,10 @@ private fun EngineGroupRow(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     mainAction?.let {
-                        LegadoMiuixActionButton(mainLabel, colors.toAudioPalette(), it, primary = selected || retestPassed,
-                            minHeight = 44.dp, minWidth = 0.dp,
-                            insidePadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp))
+                        AudioCompactAction(mainLabel, colors.toAudioPalette(), emphasized = selected || retestPassed, onClick = it)
                     }
                     onPreview?.let {
-                        LegadoMiuixActionButton(previewActionLabel, colors.toAudioPalette(), it, primary = isPreviewing,
-                            minHeight = 44.dp, minWidth = 0.dp,
-                            insidePadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp))
+                        AudioCompactAction(previewActionLabel, colors.toAudioPalette(), emphasized = isPreviewing, onClick = it)
                     }
                     if (otherActions.isNotEmpty() || onArchive != null || onDelete != null) {
                         Box {
@@ -2029,24 +2386,10 @@ private data class SpeakEngineColors(
 
 @Composable
 private fun rememberSpeakEngineColors(): SpeakEngineColors {
-    val context = LocalContext.current
-    val night = AppConfig.isNightTheme
-    val scheme = context.uiDesignColorSchemeOrNull(rememberUiDesignSettings())
-    val accent = context.accentColor
-    val page = scheme?.background ?: Color(if (night) 0xff15171b.toInt() else 0xffffffff.toInt())
-    val card = scheme?.surfaceContainerLow ?: Color(if (night) 0xff20242a.toInt() else 0xfff6f7fa.toInt())
-    val backgrounds = intArrayOf(page.toArgb(), card.toArgb())
-    fun readable(color: Int) = Color(ReaderSheetStyle.readableColor(color, backgrounds))
-    val text = readable(context.primaryTextColor)
-    val subText = readable(context.secondaryTextColor)
-    val stroke = scheme?.outlineVariant ?: Color(if (night) 0x26ffffff else 0x18000000)
+    val colors = rememberReadableFullPageSettingPalette()
     return SpeakEngineColors(
-        page = page,
-        card = card,
-        text = text,
-        subText = subText,
-        stroke = stroke,
-        accent = readable(scheme?.primary?.toArgb() ?: accent),
-        danger = readable(scheme?.error?.toArgb() ?: ColorUtils.blendColors(0xffff4444.toInt(), accent, 0.08f))
+        page = colors.page, card = Color(colors.row),
+        text = colors.primaryText, subText = colors.secondaryText,
+        stroke = colors.divider, accent = colors.accent, danger = colors.danger
     )
 }

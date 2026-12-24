@@ -74,6 +74,9 @@ object TtsEngineMetadataStore {
     interface Storage {
         fun getString(key: String): String?
         fun putString(key: String, value: String)
+        fun putStrings(values: Map<String, String>) {
+            values.forEach { (key, value) -> putString(key, value) }
+        }
     }
 
     class InMemoryStorage : Storage {
@@ -95,14 +98,23 @@ object TtsEngineMetadataStore {
         }
 
         override fun putString(key: String, value: String) {
+            putStrings(mapOf(key to value))
+        }
+
+        // A group and its membership must become visible together to Backup and readers.
+        override fun putStrings(values: Map<String, String>) {
             val sp = prefs()
             if (sp == null) {
-                fallback.putString(key, value)
+                fallback.putStrings(values)
                 return
             }
-            val saved = runCatching { sp.edit().putString(key, value).apply() }.isSuccess
+            val saved = runCatching {
+                val editor = sp.edit()
+                values.forEach { (key, value) -> editor.putString(key, value) }
+                editor.apply()
+            }.isSuccess
             if (!saved) {
-                fallback.putString(key, value)
+                fallback.putStrings(values)
             }
         }
     }
@@ -136,6 +148,7 @@ object TtsEngineMetadataStore {
     fun resetForTest(customStorage: Storage = InMemoryStorage()) {
         synchronized(lock) {
             storage = customStorage
+            httpGroupingUndo = null
             _version.value = _version.value + 1L
         }
     }
@@ -144,6 +157,7 @@ object TtsEngineMetadataStore {
     fun useStorageForTest(customStorage: Storage) {
         synchronized(lock) {
             storage = customStorage
+            httpGroupingUndo = null
             _version.value = _version.value + 1L
         }
     }
@@ -340,8 +354,94 @@ object TtsEngineMetadataStore {
         groupId.takeIf { id -> readHttpGroupsLocked().any { it.id == id } }
     }
 
+    // Only presentation metadata is retained; undo is session-local and never part
+    // of a backup. It cannot roll back source configuration, identity or login state.
+    private data class HttpGroupingState(
+        val groups: List<HttpTtsCustomGroup>,
+        val membership: Map<Long, String>
+    )
+
+    private data class HttpGroupingUndo(
+        val before: HttpGroupingState,
+        val after: HttpGroupingState
+    )
+
+    private var httpGroupingUndo: HttpGroupingUndo? = null
+
+    private fun readHttpGroupingLocked() = HttpGroupingState(
+        readHttpGroupsLocked(), readHttpMembershipLocked()
+    )
+
+    private fun writeHttpGroupingLocked(state: HttpGroupingState) {
+        storage.putStrings(
+            mapOf(
+                PreferKey.ttsHttpCustomGroups to encodeHttpGroups(state.groups),
+                PreferKey.ttsHttpGroupMembership to encodeHttpMembership(state.membership)
+            )
+        )
+    }
+
+    private fun commitHttpGroupingLocked(
+        before: HttpGroupingState,
+        after: HttpGroupingState
+    ): Boolean {
+        if (before == after) return true
+        writeHttpGroupingLocked(after)
+        val saved = readHttpGroupingLocked() == after
+        httpGroupingUndo = if (saved) HttpGroupingUndo(before, after) else null
+        bumpVersionLocked()
+        return saved
+    }
+
+    private fun invalidateHttpGroupingUndoLocked(): Boolean {
+        val changed = httpGroupingUndo != null
+        httpGroupingUndo = null
+        return changed
+    }
+
+    fun canUndoHttpGroupingChange(): Boolean = synchronized(lock) {
+        val undo = httpGroupingUndo ?: return false
+        if (readHttpGroupingLocked() != undo.after) {
+            invalidateHttpGroupingUndoLocked()
+            return false
+        }
+        true
+    }
+
+    /** Call on a background thread with a current DAO lookup, like a group move. */
+    fun undoLastHttpGroupingChange(lookup: (Long) -> HttpTTS?): Result<Unit> = synchronized(lock) {
+        val undo = httpGroupingUndo
+            ?: return Result.failure(IllegalStateException("没有可撤销的服务分组操作"))
+        // Check the exact post-edit state: a newer preference restore or edit may have
+        // changed it outside this store. No partial undo or reassignment of stale IDs.
+        val affectedIds = (undo.before.membership.keys + undo.after.membership.keys).filter {
+            undo.before.membership[it] != undo.after.membership[it]
+        }
+        val stale = readHttpGroupingLocked() != undo.after ||
+            affectedIds.any { runCatching { lookup(it) == null }.getOrDefault(true) }
+        if (stale) {
+            invalidateHttpGroupingUndoLocked()
+            bumpVersionLocked()
+            return Result.failure(IllegalStateException("分组或音源已变更，无法安全撤销，请刷新后重试"))
+        }
+        writeHttpGroupingLocked(undo.before)
+        val saved = readHttpGroupingLocked() == undo.before
+        invalidateHttpGroupingUndoLocked()
+        bumpVersionLocked()
+        if (saved) Result.success(Unit)
+        else Result.failure(IllegalStateException("分组撤销未保存，请刷新后重试"))
+    }
+
+    /** Restore writes the existing preference keys outside this store. Never undo
+     * a pre-restore edit against restored source IDs; refresh active catalog UIs. */
+    fun onHttpGroupingPreferencesRestored() = synchronized(lock) {
+        invalidateHttpGroupingUndoLocked()
+        bumpVersionLocked()
+    }
+
     fun createHttpGroup(rawName: String): Result<HttpTtsCustomGroup> = synchronized(lock) {
-        val groups = readHttpGroupsLocked().toMutableList()
+        val before = readHttpGroupingLocked()
+        val groups = before.groups.toMutableList()
         val name = validateCustomGroupNameLocked(rawName, groups).getOrElse {
             return Result.failure(it)
         }
@@ -355,13 +455,15 @@ object TtsEngineMetadataStore {
             updatedAt = now
         )
         groups.add(created)
-        writeHttpGroupsLocked(groups)
-        bumpVersionLocked()
+        if (!commitHttpGroupingLocked(before, before.copy(groups = groups))) {
+            return Result.failure(IllegalStateException("服务分组未保存，请刷新后重试"))
+        }
         Result.success(created)
     }
 
     fun renameHttpGroup(groupId: String, rawName: String): Result<HttpTtsCustomGroup> = synchronized(lock) {
-        val groups = readHttpGroupsLocked().toMutableList()
+        val before = readHttpGroupingLocked()
+        val groups = before.groups.toMutableList()
         val index = groups.indexOfFirst { it.id == groupId }
         if (index < 0) {
             return Result.failure(IllegalStateException("分组不存在或已被删除"))
@@ -369,25 +471,21 @@ object TtsEngineMetadataStore {
         val name = validateCustomGroupNameLocked(rawName, groups, excludeGroupId = groupId).getOrElse {
             return Result.failure(it)
         }
+        if (name == groups[index].name) return Result.success(groups[index])
         val updated = groups[index].copy(name = name, updatedAt = System.currentTimeMillis())
         groups[index] = updated
-        writeHttpGroupsLocked(groups)
-        bumpVersionLocked()
+        if (!commitHttpGroupingLocked(before, before.copy(groups = groups))) {
+            return Result.failure(IllegalStateException("服务分组未保存，请刷新后重试"))
+        }
         Result.success(updated)
     }
 
     fun deleteHttpGroup(groupId: String): Boolean = synchronized(lock) {
-        val groups = readHttpGroupsLocked().toMutableList()
-        val removed = groups.removeAll { it.id == groupId }
-        if (!removed) return false
-        writeHttpGroupsLocked(groups)
-        val membership = readHttpMembershipLocked().toMutableMap()
-        val memberChanged = membership.entries.removeAll { it.value == groupId }
-        if (memberChanged) {
-            writeHttpMembershipLocked(membership)
-        }
-        bumpVersionLocked()
-        true
+        val before = readHttpGroupingLocked()
+        val groups = before.groups.filterNot { it.id == groupId }
+        if (before.groups.size == groups.size) return false
+        val membership = before.membership.filterValues { it != groupId }
+        commitHttpGroupingLocked(before, HttpGroupingState(groups, membership))
     }
 
     fun moveHttpSourcesToGroup(
@@ -399,15 +497,18 @@ object TtsEngineMetadataStore {
             return Result.failure(IllegalStateException("请先选择 HTTP 音源"))
         }
         val distinctSources = expectedSources.distinctBy { it.id }
-        val groups = readHttpGroupsLocked()
+        val before = readHttpGroupingLocked()
+        val groups = before.groups
         if (targetGroupId != null && groups.none { it.id == targetGroupId }) {
             return Result.failure(IllegalStateException("目标分组已变更或被删除，未修改任何分组，请刷新后重试"))
         }
-        val stale = distinctSources.any { lookup(it.id) == null }
+        val stale = distinctSources.any { source ->
+            runCatching { lookup(source.id) != source }.getOrDefault(true)
+        }
         if (stale) {
             return Result.failure(IllegalStateException("选中的音源在提交前已变更或被删除，未修改任何分组，请刷新后重试"))
         }
-        val membership = readHttpMembershipLocked().toMutableMap()
+        val membership = before.membership.toMutableMap()
         distinctSources.forEach { src ->
             if (targetGroupId == null) {
                 membership.remove(src.id)
@@ -415,8 +516,9 @@ object TtsEngineMetadataStore {
                 membership[src.id] = targetGroupId
             }
         }
-        writeHttpMembershipLocked(membership)
-        bumpVersionLocked()
+        if (!commitHttpGroupingLocked(before, before.copy(membership = membership))) {
+            return Result.failure(IllegalStateException("服务分组未保存，请刷新后重试"))
+        }
         Result.success(distinctSources.size)
     }
 
@@ -424,18 +526,38 @@ object TtsEngineMetadataStore {
         expectedSources: List<HttpTTS>,
         rawName: String,
         lookup: (Long) -> HttpTTS?
+    ): Result<HttpTtsCustomGroup> =
+        moveHttpSourcesToNewGroup(expectedSources, rawName, requireUngrouped = false, lookup = lookup)
+
+    /** Accepting a recommendation must not take a source out of another service,
+     * or pull an archived source back into the active source list. */
+    fun moveHttpSourcesToNewGroup(
+        expectedSources: List<HttpTTS>,
+        rawName: String,
+        requireUngrouped: Boolean,
+        lookup: (Long) -> HttpTTS?
     ): Result<HttpTtsCustomGroup> = synchronized(lock) {
         if (expectedSources.isEmpty()) {
             return Result.failure(IllegalStateException("请先选择 HTTP 音源"))
         }
         val distinctSources = expectedSources.distinctBy { it.id }
-        val groups = readHttpGroupsLocked().toMutableList()
+        val before = readHttpGroupingLocked()
+        val groups = before.groups.toMutableList()
         val name = validateCustomGroupNameLocked(rawName, groups).getOrElse {
             return Result.failure(it)
         }
-        val stale = distinctSources.any { lookup(it.id) == null }
+        val stale = distinctSources.any { source ->
+            runCatching { lookup(source.id) != source }.getOrDefault(true)
+        }
         if (stale) {
             return Result.failure(IllegalStateException("选中的音源在提交前已变更或被删除，未新建分组也未修改任何音源，请刷新后重试"))
+        }
+        if (requireUngrouped) {
+            val validGroupIds = groups.mapTo(HashSet()) { it.id }
+            val archivedIds = readArchiveRecordsLocked().keys
+            if (distinctSources.any { it.id in archivedIds || before.membership[it.id] in validGroupIds }) {
+                return Result.failure(IllegalStateException("推荐音源已分组或归档，请刷新推荐后重试"))
+            }
         }
         val now = System.currentTimeMillis()
         val nextOrder = (groups.maxOfOrNull { it.sortOrder } ?: -1) + 1
@@ -447,11 +569,11 @@ object TtsEngineMetadataStore {
             updatedAt = now
         )
         groups.add(created)
-        writeHttpGroupsLocked(groups)
-        val membership = readHttpMembershipLocked().toMutableMap()
+        val membership = before.membership.toMutableMap()
         distinctSources.forEach { src -> membership[src.id] = created.id }
-        writeHttpMembershipLocked(membership)
-        bumpVersionLocked()
+        if (!commitHttpGroupingLocked(before, HttpGroupingState(groups, membership))) {
+            return Result.failure(IllegalStateException("服务分组未保存，请刷新后重试"))
+        }
         Result.success(created)
     }
 
@@ -480,7 +602,7 @@ object TtsEngineMetadataStore {
         }.getOrDefault(emptyList())
     }
 
-    private fun writeHttpGroupsLocked(groups: List<HttpTtsCustomGroup>) {
+    private fun encodeHttpGroups(groups: List<HttpTtsCustomGroup>): String {
         val arr = JSONArray()
         groups.forEach { g ->
             arr.put(
@@ -493,7 +615,7 @@ object TtsEngineMetadataStore {
                 }
             )
         }
-        storage.putString(PreferKey.ttsHttpCustomGroups, arr.toString())
+        return arr.toString()
     }
 
     private fun readHttpMembershipLocked(): Map<Long, String> {
@@ -511,10 +633,14 @@ object TtsEngineMetadataStore {
         }.getOrDefault(emptyMap())
     }
 
-    private fun writeHttpMembershipLocked(map: Map<Long, String>) {
+    private fun encodeHttpMembership(map: Map<Long, String>): String {
         val root = JSONObject()
         map.forEach { (id, groupId) -> root.put(id.toString(), groupId) }
-        storage.putString(PreferKey.ttsHttpGroupMembership, root.toString())
+        return root.toString()
+    }
+
+    private fun writeHttpMembershipLocked(map: Map<Long, String>) {
+        storage.putString(PreferKey.ttsHttpGroupMembership, encodeHttpMembership(map))
     }
 
     // -------------------------------------------------------------------------
@@ -646,6 +772,7 @@ object TtsEngineMetadataStore {
             )
         }
         writeArchiveRecordsLocked(archive)
+        invalidateHttpGroupingUndoLocked()
         bumpVersionLocked()
         Result.success(distinctSources.size)
     }
@@ -664,6 +791,7 @@ object TtsEngineMetadataStore {
             membership.remove(httpTtsId)
         }
         writeHttpMembershipLocked(membership)
+        invalidateHttpGroupingUndoLocked()
         bumpVersionLocked()
         Result.success(
             RestoreHttpArchiveResult(
@@ -951,7 +1079,7 @@ object TtsEngineMetadataStore {
     private fun clearHttpTtsMetadataLocked(ids: Collection<Long>) {
         val idSet = ids.toSet()
         synchronized(lock) {
-            var changed = false
+            var changed = invalidateHttpGroupingUndoLocked()
             val membership = readHttpMembershipLocked().toMutableMap()
             if (membership.keys.removeAll(idSet)) {
                 writeHttpMembershipLocked(membership)

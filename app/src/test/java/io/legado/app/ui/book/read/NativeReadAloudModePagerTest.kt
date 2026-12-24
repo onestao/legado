@@ -11,11 +11,14 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Text
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
@@ -59,6 +62,84 @@ class NativeReadAloudModePagerTest {
     @Test fun materialModesSwipeAndRepeatScene()=verify(UiDesignEngine.MATERIAL_EXPRESSIVE,false,false)
     @Test fun miuixModesSwipeAndRepeatSceneDark()=verify(UiDesignEngine.MIUIX,true,false)
     @Test fun einkNoSwipeAndUnavailableScene()=verify(UiDesignEngine.MIUIX,false,true)
+    @Test
+    @Config(sdk=[28],qualifiers="w320dp-h540dp-mdpi",application=Application::class,manifest=Config.NONE)
+    fun compactChromeNarrowMaterialLargeFont() = verifyCompactChrome(UiDesignEngine.MATERIAL_EXPRESSIVE,320,540,1.35f,false)
+
+    @Test
+    @Config(sdk=[28],qualifiers="w640dp-h320dp-mdpi",application=Application::class,manifest=Config.NONE)
+    fun compactChromeLandscapeMiuix() = verifyCompactChrome(UiDesignEngine.MIUIX,640,320,1f,true)
+
+    private fun verifyCompactChrome(engine: UiDesignEngine,width: Int,height: Int, fontScale: Float,night: Boolean) {
+        val owner=Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val activity=owner.get();val prefs=activity.defaultSharedPreferences
+        val keys=UiDesignPreferences.keys+PreferKey.themeMode
+        val saved=prefs.all.filterKeys{it in keys}
+        val oldMode=AppConfig.themeMode;val oldInk=AppConfig.isEInkMode
+        val oldConfig=android.content.res.Configuration(activity.resources.configuration)
+        val host=ComposeView(activity);val root=FrameLayout(activity)
+        val selected=mutableStateOf(ReadAloudPlayerPanel.DisplayMode.Scene)
+        var sceneClicks=0;var globalClicks=0;var correctionClicks=0
+        try {
+            @Suppress("DEPRECATION")
+            activity.resources.updateConfiguration(android.content.res.Configuration(oldConfig).apply { this.fontScale=fontScale },activity.resources.displayMetrics)
+            val mode=if(night)"2" else "1"
+            prefs.edit().putString(PreferKey.themeMode,mode).commit()
+            AppConfig.themeMode=mode;AppConfig.isEInkMode=false
+            UiDesignPreferences.write(activity,UiDesignPreferences.read(activity).copy(engine=engine,colorMode=UiDesignColorMode.SEED,glass=false))
+            root.addView(host,FrameLayout.LayoutParams(width,height));activity.setContentView(root)
+            host.setContent { LegadoComposeTheme {
+                val colors=rememberPlayerColors(ReaderSheetStyle.resolve(activity))
+                Column {
+                    // Actual portrait header central width after both side controls and page padding.
+                    Box(Modifier.width((width-124).dp)) {
+                        ModeSwitch(selected.value,true,colors) { if(it==ReadAloudPlayerPanel.DisplayMode.Scene)sceneClicks++;selected.value=it }
+                    }
+                    QuickSpeedStrip(ReadAloudPlayerPanel.PlayerUiState(speechRate=160,followSystemSpeechRate=false,
+                        voiceSpeedCorrection=1.05f),colors,
+                        onOpenGlobalSpeed={globalClicks++},onOpenVoiceSpeed={correctionClicks++})
+                }
+            } }
+            fun settle(){repeat(20) {
+                Snapshot.sendApplyNotifications();shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
+                root.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(height,View.MeasureSpec.EXACTLY));root.layout(0,0,width,height)
+            }}
+            fun tag(name:String)=checkNotNull(checkNotNull(findRoot(host)).semanticsOwner.getAllSemanticsNodes(true)
+                .firstOrNull { it.config.getOrNull(SemanticsProperties.TestTag)==name }) { "Missing real node $name" }
+            settle()
+            val density=activity.resources.displayMetrics.density
+            val modeNames=listOf("Immersive","Scene","Text").map{"player-mode:$it"}
+            val speedNames=listOf("player-speed-global","player-speed-correction")
+            (modeNames+speedNames).forEach { key ->
+                val hit=tag(key).boundsInRoot;val visual=tag("$key:visual").boundsInRoot
+                assertTrue("$key touch height ${hit.height}",hit.height>=48*density-1f)
+                assertTrue("$key touch width ${hit.width}",hit.width>=48*density-1f)
+                assertTrue("$key visual is compact ${visual.height} vs ${hit.height}",visual.height<hit.height-3*density)
+                assertTrue("$key compact visual upper bound ${visual.height}",visual.height <= maxOf(36f,18f*fontScale+12f)*density+1f)
+                assertTrue("$key click available",tag(key).config.getOrNull(SemanticsActions.OnClick)?.action!=null)
+            }
+            assertEquals(1,modeNames.map{tag("$it:visual").boundsInRoot.height}.distinct().size)
+            assertEquals(true,tag("player-mode:Scene").config.getOrNull(SemanticsProperties.Selected))
+            assertTrue(checkNotNull(tag("player-mode:Scene").config.getOrNull(SemanticsActions.OnClick)?.action)())
+            assertEquals(1,sceneClicks)
+            assertTrue(checkNotNull(tag("player-speed-global").config.getOrNull(SemanticsActions.OnClick)?.action)())
+            assertTrue(checkNotNull(tag("player-speed-correction").config.getOrNull(SemanticsActions.OnClick)?.action)())
+            assertEquals(1,globalClicks);assertEquals(1,correctionClicks)
+            System.getProperty("native.qa.preview.dir")?.let { dir ->
+                val out=File(dir);out.mkdirs();val bmp=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888)
+                try { root.draw(Canvas(bmp));File(out,"compact-chrome-${engine.name}-${width}x${height}.png").outputStream().use { assertTrue(bmp.compress(Bitmap.CompressFormat.PNG,100,it)) } }
+                finally { bmp.recycle() }
+            }
+        } finally {
+            host.disposeComposition();owner.pause().stop().destroy()
+            @Suppress("DEPRECATION") activity.resources.updateConfiguration(oldConfig,activity.resources.displayMetrics)
+            AppConfig.themeMode=oldMode;AppConfig.isEInkMode=oldInk
+            prefs.edit().also{e->keys.forEach{e.remove(it)};saved.forEach{(k,v)->when(v){
+                is String->e.putString(k,v);is Int->e.putInt(k,v);is Boolean->e.putBoolean(k,v);is Long->e.putLong(k,v);is Float->e.putFloat(k,v);is Set<*>->e.putStringSet(k,v.filterIsInstance<String>().toSet());else->Unit
+            }}}.commit()
+        }
+    }
+
     private fun verify(engine:UiDesignEngine,night:Boolean,eink:Boolean){
         val owner=Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val activity=owner.get();val prefs=activity.defaultSharedPreferences

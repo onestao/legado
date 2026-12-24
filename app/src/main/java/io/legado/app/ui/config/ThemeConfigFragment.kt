@@ -179,8 +179,8 @@ class ThemeConfigFragment : ComposeSettingFragment(), MenuProvider, ColorPickerD
     private fun designSection(): SettingSectionSpec {
         val settings = UiDesignPreferences.read(requireContext())
         val systemAvailable = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-        val glassUnavailable = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-            AppConfig.isEInkMode ||
+        val glassUnavailable = AppConfig.isEInkMode
+        val staticOnly = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             ((requireContext().getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)
                 ?.isLowRamDevice ?: true)
         val colorOptions = buildList {
@@ -253,8 +253,11 @@ class ThemeConfigFragment : ComposeSettingFragment(), MenuProvider, ColorPickerD
                 SettingSwitchSpec(
                     key = UiDesignPreferences.GLASS,
                     title = getString(R.string.ui_design_glass),
-                    summary = getString(if (glassUnavailable) R.string.ui_design_glass_unavailable
-                        else R.string.ui_design_glass_summary),
+                    summary = getString(when {
+                        glassUnavailable -> R.string.ui_design_glass_unavailable
+                        staticOnly -> R.string.ui_design_glass_static
+                        else -> R.string.ui_design_glass_summary
+                    }),
                     checked = settings.glass,
                     enabled = !glassUnavailable,
                     onCheckedChange = { value -> updateDesign { it.copy(glass = value) } }

@@ -1,5 +1,7 @@
 package io.legado.app.ui.book.read.config
 
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.foundation.background
 import android.animation.ValueAnimator
 import android.app.ActivityManager
 import android.graphics.drawable.GradientDrawable
@@ -48,7 +50,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.legado.app.R
 import io.legado.app.help.config.AppConfig
+import io.legado.app.help.readaloud.speech.GlobalSpeechRateScale
 import io.legado.app.help.readaloud.speech.SpeechSpeedManager
+import io.legado.app.help.readaloud.speech.SpeechRoute
+import io.legado.app.model.ReadAloud
 import io.legado.app.lib.theme.UiGlassPolicy
 import io.legado.app.lib.theme.rememberUiDesignSettings
 import io.legado.app.ui.widget.compose.AppDialogStyle
@@ -179,12 +184,23 @@ internal fun SpeechRatePopupFrame(window: Window, title: String, onDismiss: () -
     val style = rememberAppDialogStyle()
     val config = LocalConfiguration.current
     val glassActive = SpeedPopupWindowBackground(window, style)
+    // This is opaque tint, not window blur. Keep existing window eligibility and text roles.
+    val material = if (!glassActive && UiGlassPolicy.materialAllowed(AppConfig.isEInkMode,
+            rememberUiDesignSettings().glass)) UiGlassPolicy.staticMaterial(
+                style.surface.copy(alpha = 1f).toArgb(), style.surface.copy(alpha = 1f).toArgb(), style.accent.toArgb()
+            ) else null
+    val safeMaterial = material?.takeIf { m -> listOf(style.primaryText, style.secondaryText, style.accent, style.danger)
+        .all { m.contrast(it.toArgb()) >= 4.5 } }
+    val fallbackSurface = safeMaterial?.let { Color(it.surface) } ?: style.surface.copy(alpha = 1f)
     CompositionLocalProvider(LocalTextStyle provides LocalTextStyle.current.copy(fontFamily = style.bodyFontFamily)) {
         Surface(modifier = Modifier.width(speedPopupWidthDp(config.screenWidthDp).dp)
             .heightIn(max = speedPopupHeightDp(config.screenHeightDp).dp).testTag("speed-popup-frame"),
-            color = if (glassActive) Color.Transparent else style.surface.copy(alpha = 1f),
-            shape = RoundedCornerShape(style.panelRadius), border = BorderStroke(1.dp, style.stroke)) {
-            Column(Modifier.fillMaxWidth().imePadding().padding(horizontal = 20.dp, vertical = 14.dp),
+            color = if (glassActive) Color.Transparent else fallbackSurface,
+            shape = RoundedCornerShape(style.panelRadius),
+            border = BorderStroke(1.dp, material?.let { Color(it.edge) } ?: style.stroke)) {
+            val background = safeMaterial?.let { m -> Modifier.background(Brush.verticalGradient(
+                listOf(Color(m.highlight), Color(m.surface)))) } ?: Modifier
+            Column(Modifier.fillMaxWidth().then(background).imePadding().padding(horizontal = 20.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(title, color = style.primaryText, fontSize = 21.sp, fontWeight = FontWeight.SemiBold,
                     fontFamily = style.titleFontFamily)
@@ -200,12 +216,16 @@ internal fun SpeechRatePopupFrame(window: Window, title: String, onDismiss: () -
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun GlobalSpeechRateDialog(rate: Int, followSystem: Boolean, onApply: (Int, Boolean) -> Unit, onDismiss: () -> Unit) {
+internal fun GlobalSpeechRateDialog(rate: Int, followSystem: Boolean, onApply: (Int, Boolean) -> Unit, onDismiss: () -> Unit,
+    route: SpeechRoute? = ReadAloud.speechRoute) {
     // Scope is global (not the selected role or engine correction); slider commits only on release.
-    var draft by remember { mutableStateOf(rate.coerceIn(0, 45)) }
+    var draft by remember { mutableStateOf(rate.coerceIn(25, 500)) }
+    var sliderEdited by remember { mutableStateOf(false) }
+    var advanced by remember { mutableStateOf(false) }
     var follow by remember { mutableStateOf(followSystem) }
     fun apply(value: Int, system: Boolean) {
-        draft = value.coerceIn(0, 45)
+        draft = value.coerceIn(25, 500)
+        sliderEdited = false
         follow = system
         onApply(draft, follow)
     }
@@ -213,7 +233,7 @@ internal fun GlobalSpeechRateDialog(rate: Int, followSystem: Boolean, onApply: (
         val style = rememberAppDialogStyle()
         SpeechRatePopupFrame(window, "全局语速", onDismiss) {
             Text("作用于全局默认朗读速度。音色与引擎校正仍单独保留。", color = style.secondaryText, fontSize = 13.sp)
-            Text(if (follow) "跟随系统" else SpeechSpeedManager.formatMultiplier((draft + 5) / 10f),
+            Text(if (follow) "跟随系统" else GlobalSpeechRateScale.format(draft),
                 color = style.primaryText, fontSize = 28.sp, fontWeight = FontWeight.SemiBold)
             Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -222,18 +242,52 @@ internal fun GlobalSpeechRateDialog(rate: Int, followSystem: Boolean, onApply: (
                     Modifier.testTag("speed-global-follow"))
             }
             if (follow) Text("系统直读使用系统语速；其他音源使用默认 1.00×。", color = style.secondaryText, fontSize = 12.sp)
-            LegadoMiuixSlider(value = draft.toFloat(), onValueChange = { draft = it.roundToInt().coerceIn(0,45) },
-                onValueChangeFinished = { apply(draft,false) }, valueRange = 0f..45f, steps = 44,
+            val main = GlobalSpeechRateScale.main
+            LegadoMiuixSlider(value = GlobalSpeechRateScale.nearestMainIndex(draft).toFloat(),
+                onValueChange = { raw ->
+                    val index = raw.roundToInt().coerceIn(0, main.lastIndex)
+                    if(main[index] != draft) {
+                        draft = main[index]; sliderEdited = true
+                    }
+                },
+                onValueChangeFinished = { if(sliderEdited && !follow) apply(draft,false) },
+                valueRange = 0f..main.lastIndex.toFloat(), steps = main.size-2,
                 enabled = !follow, palette = style.toMiuixPalette(),
                 modifier = Modifier.fillMaxWidth().testTag("speed-global-slider"))
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
+                Text("0.50×",color=style.secondaryText,fontSize=11.sp)
+                Text("1.00×",color=style.secondaryText,fontSize=11.sp)
+                Text("2.00×",color=style.secondaryText,fontSize=11.sp)
+            }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(onClick = { apply(draft - 1,false) }, enabled = !follow && draft > 0,
-                    modifier = Modifier.heightIn(min = 48.dp).testTag("speed-global-minus")) { Text("−0.10×") }
-                TextButton(onClick = { apply(draft + 1,false) }, enabled = !follow && draft < 45,
-                    modifier = Modifier.heightIn(min = 48.dp).testTag("speed-global-plus")) { Text("+0.10×") }
-                TextButton(onClick = { apply(AppConfig.defaultSpeechRate,false) },
+                TextButton(onClick = { apply(GlobalSpeechRateScale.step(draft,-1),false) },
+                    enabled = !follow && GlobalSpeechRateScale.step(draft,-1)!=draft,
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("speed-global-minus")) { Text("− 一档") }
+                TextButton(onClick = { apply(GlobalSpeechRateScale.step(draft,1),false) },
+                    enabled = !follow && GlobalSpeechRateScale.step(draft,1)!=draft,
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("speed-global-plus")) { Text("+ 一档") }
+                TextButton(onClick = { apply(AppConfig.defaultSpeechRatePercent,false) },
                     modifier = Modifier.heightIn(min = 48.dp).testTag("speed-global-reset")) { Text("恢复 1.00×") }
             }
+            TextButton(onClick={advanced=!advanced},enabled=!follow,
+                modifier=Modifier.heightIn(min=48.dp).testTag("speed-global-advanced")) {
+                Text(if(advanced) "收起高级档位" else "高级档位")
+            }
+            if(advanced && !follow) {
+                val choices=(GlobalSpeechRateScale.advancedLow+GlobalSpeechRateScale.advancedHigh)
+                    .filter { GlobalSpeechRateScale.advancedAllowed(route,it) }
+                if(choices.isEmpty()) Text("当前音源无可确认高级档位",color=style.secondaryText,fontSize=11.sp)
+                FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                    choices.forEach { percent ->
+                        TextButton(onClick={apply(percent,false)},
+                            modifier=Modifier.heightIn(min=48.dp).testTag("speed-global-advanced-$percent")) {
+                            Text(GlobalSpeechRateScale.format(percent))
+                        }
+                    }
+                }
+            }
+            Text("全局为请求倍率。HTTP 音源按支持档位量化，实际合成和播放倍率取决于音源能力及校正；混合角色逐音源执行。",
+                color=style.secondaryText,fontSize=11.sp)
         }
     }
 }

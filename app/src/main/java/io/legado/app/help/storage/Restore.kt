@@ -137,6 +137,9 @@ object Restore {
     suspend fun restoreLocked(path: String) {
         mutex.withLock {
             val journalGeneration = RestoreJournal.begin(RestoreJournal.buildSnapshotTargets(path))
+            // Restores may replace HTTP source IDs or grouping preferences. Retire
+            // session-local undo before writes, then refresh even on rollback.
+            io.legado.app.help.readaloud.speech.TtsEngineMetadataStore.onHttpGroupingPreferencesRestored()
             try {
                 restore(path)
                 RestoreJournal.markPendingValidation(journalGeneration)
@@ -146,6 +149,8 @@ object Restore {
                     journalGeneration
                 )
                 throw e
+            } finally {
+                io.legado.app.help.readaloud.speech.TtsEngineMetadataStore.onHttpGroupingPreferencesRestored()
             }
         }
     }
@@ -287,6 +292,7 @@ object Restore {
 
             map.forEach { (key, value) ->
                 if (BackupConfig.keyIsNotIgnore(key) &&
+                    key != PreferKey.ttsSpeechRatePercent &&
                     key != PreferKey.advancedTitleLottieJson &&
                     key != PreferKey.advancedTitleLottiePath
                 ) {
@@ -316,6 +322,16 @@ object Restore {
                         }
                     }
                 }
+            }
+            // Old backups must clear a newer exact-rate override in the same transaction.
+            val exact = io.legado.app.help.readaloud.speech.GlobalSpeechRateScale
+                .restoredBackupPercent(map[PreferKey.ttsSpeechRate], map[PreferKey.ttsSpeechRatePercent])
+            if (exact != null) {
+                edit.putInt(PreferKey.ttsSpeechRatePercent, exact)
+                edit.putInt(PreferKey.ttsSpeechRate,
+                    io.legado.app.help.readaloud.speech.GlobalSpeechRateScale.legacyRaw(exact))
+            } else if (map.containsKey(PreferKey.ttsSpeechRate)) {
+                edit.remove(PreferKey.ttsSpeechRatePercent)
             }
             edit.commit()
         }

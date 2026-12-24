@@ -1824,11 +1824,26 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         val config = NavigationBarIconConfig.currentEntry(AppConfig.isNightTheme).config
         val baseColor = bottomBackground
         val alpha = standardBottomBarOpacityLevel(config.opacity)
+        // Never touch the user's explicit solid mode, bar opacity, wallpaper, or e-ink.
+        // Static material only: no backdrop renderer, new bitmap, sampling, or animation.
+        val tints = binding.bottomNavigationView.itemIconTintList
+        val material = if (alpha == 1f && AppConfig.bottomBarEffectMode != "solid" &&
+            UiGlassPolicy.materialAllowed(AppConfig.isEInkMode, UiDesignPreferences.read(this).glass) &&
+            NavigationBarIconConfig.currentBottomWallpaperPath(AppConfig.isNightTheme).isNullOrBlank() &&
+            tints != null) {
+            UiGlassPolicy.staticMaterial(baseColor or 0xff000000.toInt(), baseColor, primaryColor)
+                .takeIf { m -> listOf(primaryTextColor, secondaryTextColor, tints.defaultColor,
+                    tints.getColorForState(intArrayOf(android.R.attr.state_checked), tints.defaultColor))
+                    .all { m.contrast(it) >= 4.5 } }
+        } else null
         return GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = 0f
-            setColor(AppColorUtils.withAlpha(baseColor, alpha))
-            bottomBarBorderColor(config)?.let { setStroke(1.dpToPx(), it) }
+            if (material != null) {
+                orientation = GradientDrawable.Orientation.TOP_BOTTOM
+                colors = intArrayOf(material.highlight, material.surface)
+            } else setColor(AppColorUtils.withAlpha(baseColor, alpha))
+            (bottomBarBorderColor(config) ?: material?.edge)?.let { setStroke(1.dpToPx(), it) }
         }
     }
 

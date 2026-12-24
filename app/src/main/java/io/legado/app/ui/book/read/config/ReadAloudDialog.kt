@@ -10,6 +10,7 @@ import io.legado.app.base.BaseDialogFragment
 import io.legado.app.constant.EventBus
 import io.legado.app.databinding.DialogReadAloudBinding
 import io.legado.app.help.config.AppConfig
+import io.legado.app.help.readaloud.speech.GlobalSpeechRateScale
 import io.legado.app.help.readaloud.speech.SpeechRoute
 import io.legado.app.help.readaloud.speech.SpeechSpeedManager
 import io.legado.app.lib.theme.applyUiBodyTypefaceDeep
@@ -144,15 +145,18 @@ class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud), VoiceSpe
                 )
             ).show(childFragmentManager, "voiceSpeedCorrection")
         }
-        ivTtsSpeechReduce.setOnClickListener {
-            seekTtsSpeechRate.progress = AppConfig.ttsSpeechRate - 1
-            AppConfig.ttsSpeechRate -= 1
-            upTtsSpeechRate()
-        }
-        ivTtsSpeechAdd.setOnClickListener {
-            seekTtsSpeechRate.progress = AppConfig.ttsSpeechRate + 1
-            AppConfig.ttsSpeechRate += 1
-            upTtsSpeechRate()
+        ivTtsSpeechReduce.setOnClickListener { commitGlobalRate(GlobalSpeechRateScale.step(AppConfig.ttsSpeechRatePercent,-1)) }
+        ivTtsSpeechAdd.setOnClickListener { commitGlobalRate(GlobalSpeechRateScale.step(AppConfig.ttsSpeechRatePercent,1)) }
+        tvTtsSpeedValue.contentDescription = "当前语速；点击选择高级档位"
+        tvTtsSpeedValue.setOnClickListener {
+            if(!AppConfig.ttsFlowSys) {
+                val choices=(GlobalSpeechRateScale.advancedLow+GlobalSpeechRateScale.advancedHigh)
+                    .filter { GlobalSpeechRateScale.advancedAllowed(ReadAloud.speechRoute,it) }
+                if(choices.isNotEmpty()) showComposeChoiceListDialog("高级语速档位",choices.map { GlobalSpeechRateScale.format(it) },
+                    selectedIndex=choices.indexOf(AppConfig.ttsSpeechRatePercent)) { index ->
+                    commitGlobalRate(choices[index])
+                }
+            }
         }
         ivTimer.setOnClickListener {
             AppConfig.ttsTimer = seekTimer.progress
@@ -168,17 +172,16 @@ class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud), VoiceSpe
             }
         }
         //设置保存的默认值
-        seekTtsSpeechRate.progress = AppConfig.ttsSpeechRate
+        seekTtsSpeechRate.max = GlobalSpeechRateScale.main.lastIndex
+        seekTtsSpeechRate.progress = GlobalSpeechRateScale.nearestMainIndex(AppConfig.ttsSpeechRatePercent)
         seekTtsSpeechRate.setOnSeekBarChangeListener(object : SeekBarChangeListener {
-
+            private var edited = false
             override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
                 super.onProgressChanged(seekBar, progress, fromUser)
-                upTtsSpeechRateText(progress)
+                if(fromUser) {edited=true;upTtsSpeechRateText(GlobalSpeechRateScale.main[progress])}
             }
-
             override fun onStopTrackingTouch(seekBar: SeekBar) {
-                AppConfig.ttsSpeechRate = seekBar.progress
-                upTtsSpeechRate()
+                if(edited) { edited=false;commitGlobalRate(GlobalSpeechRateScale.main[seekBar.progress]) }
             }
         })
         seekTimer.setOnSeekBarChangeListener(object : SeekBarChangeListener {
@@ -201,7 +204,7 @@ class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud), VoiceSpe
 
     private fun upTtsSpeechRateEnabled(enabled: Boolean) {
         binding.run {
-            upTtsSpeechRateText(AppConfig.ttsSpeechRate)
+            upTtsSpeechRateText(AppConfig.ttsSpeechRatePercent)
             tvTtsSpeedValue.visible(enabled)
             seekTtsSpeechRate.isEnabled = enabled
             ivTtsSpeechReduce.isEnabled = enabled
@@ -240,15 +243,19 @@ class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud), VoiceSpe
 
     @SuppressLint("SetTextI18n")
     private fun upTtsSpeechRateText(value: Int) {
-        binding.tvTtsSpeedValue.text = ((value + 5) / 10f).toString()
+        binding.tvTtsSpeedValue.text = GlobalSpeechRateScale.format(value)
+    }
+
+    private fun commitGlobalRate(percent: Int) {
+        if(percent==AppConfig.ttsSpeechRatePercent) return
+        AppConfig.ttsSpeechRatePercent = percent
+        binding.seekTtsSpeechRate.progress = GlobalSpeechRateScale.nearestMainIndex(percent)
+        upTtsSpeechRateText(percent)
+        upTtsSpeechRate()
     }
 
     private fun upTtsSpeechRate() {
         ReadAloud.upTtsSpeechRate(requireContext())
-        if (!BaseReadAloudService.pause) {
-            ReadAloud.pause(requireContext())
-            ReadAloud.resume(requireContext())
-        }
     }
 
     @SuppressLint("SetTextI18n")

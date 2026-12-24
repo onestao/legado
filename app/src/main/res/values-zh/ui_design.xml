@@ -23,9 +23,10 @@
     <string name="ui_design_palette_neutral">低饱和中性</string>
     <string name="ui_design_palette_vibrant">鲜明活力</string>
     <string name="ui_design_palette_expressive">丰富对比</string>
-    <string name="ui_design_glass">允许液态玻璃效果</string>
-    <string name="ui_design_glass_summary">允许各组件已开启的玻璃效果。关闭本项不会清除组件原有配置。</string>
-    <string name="ui_design_glass_unavailable">液态玻璃需要 Android 13 或更新版本；墨水屏模式及低内存设备暂不启用，已保存的选择不变。</string>
+    <string name="ui_design_glass">液态玻璃与轻量材质</string>
+    <string name="ui_design_glass_summary">设置页使用静态玻璃材质；组件支持模糊时使用已开启的模糊效果。关闭本项不会清除组件原有配置。</string>
+    <string name="ui_design_glass_unavailable">墨水屏使用实底，已保存的选择不变。</string>
+    <string name="ui_design_glass_static">此设备使用轻量静态玻璃材质，不执行模糊。</string>
     <string name="ui_design_color_eink">墨水屏模式暂时沿用现有主题配色，已保存的选择不变。</string>
     <string name="ui_design_engine_eink">墨水屏模式暂用 Miuix，已保存的界面风格将在退出墨水屏模式后恢复。</string>
 </resources>

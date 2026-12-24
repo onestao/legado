@@ -203,7 +203,7 @@ private fun ReadAloudCapsuleStyleScreen(
     var minimalPlaying by remember { mutableStateOf(true) }
     var quickPlaying by remember { mutableStateOf(true) }
     var quickPopoverOpen by remember { mutableStateOf(true) }
-    var previewRate by remember { mutableIntStateOf(AppConfig.ttsSpeechRate.coerceIn(0, 45)) }
+    var previewRate by remember { mutableIntStateOf(AppConfig.ttsSpeechRatePercent) }
     var previewTimer by remember { mutableIntStateOf(15) }
 
     Column(

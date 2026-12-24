@@ -2,6 +2,7 @@ package io.legado.app.ui.book.read.config
 
 import android.app.Application
 import io.legado.app.data.entities.HttpTTS
+import io.legado.app.help.readaloud.speech.HttpTtsCustomGroup
 import io.legado.app.help.readaloud.speech.HttpTtsProbeStatus
 import io.legado.app.help.readaloud.speech.SpeechRoute
 import io.legado.app.help.readaloud.speech.SpeechSpeedManager
@@ -52,6 +53,62 @@ class SpeakEngineBatchManagementTest {
         assertTrue(group.matchesEngineSearch("中文"))
         assertTrue(group.matchesEngineSearch("CMN-XIAO"))
         assertFalse(group.matchesEngineSearch("sensitive"))
+    }
+
+    @Test
+    fun serviceProjectionFoldsOnlyHttpMembersAndRetainsExactCatalogRouteObjects() {
+        fun group(type: String, id: String, title: String, voice: String) = SpeechVoiceEngineGroup(
+            key = "$type:$id", title = title, subtitle = "", engineType = type, engineValue = id,
+            options = listOf(SpeechVoiceOption("voice:$type:$id", type, id, title, voice, "tone:$voice")),
+            loginKey = id
+        )
+        val first = group(SpeechRoute.ENGINE_HTTP, "101", "自定义一", "冰糖")
+        val second = group(SpeechRoute.ENGINE_HTTP, "102", "另一个名称", "白桦")
+        // A plugin may coincidentally have the same string login key as an HTTP database ID.
+        val plugin = group(SpeechRoute.ENGINE_PLUGIN, "101", "离线音色", "甲")
+        val standalone = group(SpeechRoute.ENGINE_HTTP, "103", "单独服务", "乙")
+        val stale = group(SpeechRoute.ENGINE_HTTP, "104", "旧分组孤立音源", "丙")
+        val service = HttpTtsCustomGroup("custom", "共享服务")
+        val members = mapOf(101L to "custom", 102L to "custom", 104L to "deleted")
+        val catalog = listOf(first, standalone, second, plugin, stale)
+
+        val collapsed = buildHttpServiceEntries(catalog, catalog, listOf(service), members)
+        val header = collapsed.first() as HttpServiceListEntry.Header
+        assertEquals(2, header.totalSourceCount)
+        assertEquals(2, header.totalVoiceCount)
+        assertFalse(header.expanded)
+        assertEquals(listOf(standalone, plugin, stale), collapsed.filterIsInstance<HttpServiceListEntry.Source>().map { it.group })
+
+        val expanded = buildHttpServiceEntries(catalog, catalog, listOf(service), members, setOf(service.id))
+        val children = expanded.filterIsInstance<HttpServiceListEntry.Source>().filter { it.nested }
+        assertEquals(listOf(first, second), children.map { it.group })
+        assertTrue(first === children[0].group)
+        assertTrue(second === children[1].group)
+        assertEquals(listOf("101", "102"), children.map { it.group.options.single().toRoute().engineValue })
+        assertEquals(listOf("tone:冰糖", "tone:白桦"), children.map { it.group.options.single().toRoute().toneID })
+        assertEquals(expanded.size, expanded.map { it.key }.distinct().size)
+
+        val matching = catalog.filter { it.matchesHttpServiceSearch("白桦", members, mapOf(service.id to service)) }
+        val searched = buildHttpServiceEntries(matching, catalog, listOf(service), members, revealMatches = true)
+        val searchHeader = searched.first() as HttpServiceListEntry.Header
+        assertTrue(searchHeader.expanded)
+        assertTrue(searchHeader.forcedExpanded)
+        assertEquals(2, searchHeader.totalSourceCount)
+        assertEquals(listOf(second), searchHeader.members)
+        assertEquals(second, searched.filterIsInstance<HttpServiceListEntry.Source>().single().group)
+        assertEquals(listOf(first, second), catalog.filter {
+            it.matchesHttpServiceSearch("共享服务", members, mapOf(service.id to service))
+        })
+    }
+
+    @Test
+    fun serviceSuggestionReviewShowsOnlyDisplayNamesOrStableIds() {
+        val source = HttpTTS(id = 501, name = "☁️ 任意音色 zh-CN-XiaoxiaoNeural",
+            url = "https://test.invalid/synth?token=private-query", header = "Authorization: private-header")
+        assertEquals("☁️ 任意音色 zh-CN-XiaoxiaoNeural · #501", httpServiceReviewLabel(source))
+        assertEquals("音源 #501", httpServiceReviewLabel(source.copy(name = "https://test.invalid?token=private-query")))
+        assertEquals("音源 #501", httpServiceReviewLabel(source.copy(name = "Bearer private-header")))
+        assertEquals("音源 #501", httpServiceReviewLabel(source.copy(name = "sk-example-private-token")))
     }
 
     @Test

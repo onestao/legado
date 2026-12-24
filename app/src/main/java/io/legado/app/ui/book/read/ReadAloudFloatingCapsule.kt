@@ -92,6 +92,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import io.legado.app.R
 import io.legado.app.help.config.AppConfig
+import io.legado.app.help.readaloud.speech.GlobalSpeechRateScale
 import io.legado.app.lib.theme.UiGlassPolicy
 import io.legado.app.lib.theme.rememberUiDesignSettings
 import io.legado.app.help.config.ReadBookConfig
@@ -210,8 +211,8 @@ internal object ReadAloudCapsuleLogic {
     const val POPOVER_ESTIMATED_HEIGHT_DP = 90
     const val POPOVER_RADIUS_DP = 20
     const val POPOVER_GAP_DP = 8
-    const val SPEECH_RATE_MIN = 0
-    const val SPEECH_RATE_MAX = 45
+    const val SPEECH_RATE_MIN = 50
+    const val SPEECH_RATE_MAX = 200
     const val DEFAULT_SIDE = 1
     const val DEFAULT_Y_PERCENT = 92
     val TIMER_CYCLE = intArrayOf(0, 15, 30, 60)
@@ -333,12 +334,11 @@ internal object ReadAloudCapsuleLogic {
     }
 
     fun stepSpeechRate(current: Int, delta: Int): Int {
-        return (current + delta).coerceIn(SPEECH_RATE_MIN, SPEECH_RATE_MAX)
+        return GlobalSpeechRateScale.step(current,delta)
     }
 
     fun formatSpeechRate(rate: Int): String {
-        val multiplier = (rate.coerceIn(SPEECH_RATE_MIN, SPEECH_RATE_MAX) + 5) / 10f
-        return String.format(Locale.US, "%.1fx", multiplier)
+        return GlobalSpeechRateScale.format(rate)
     }
 
     fun resolveAnchoredPosition(
@@ -1273,7 +1273,7 @@ internal fun ReadAloudQuickControlPopover(
     onCycleTimer: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val effectiveRate = if (followSystemSpeechRate) AppConfig.defaultSpeechRate else speechRate
+    val effectiveRate = if (followSystemSpeechRate) AppConfig.defaultSpeechRatePercent else speechRate
     val chipShape = RoundedCornerShape(14.dp)
     val chipBorder = if (palette.eInk) BorderStroke(1.dp, Color.Black.copy(alpha = 0.75f)) else null
     val timerActive = timerMinute > 0

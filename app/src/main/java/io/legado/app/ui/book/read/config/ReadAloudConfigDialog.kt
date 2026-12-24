@@ -82,6 +82,7 @@ import io.legado.app.constant.PreferKey
 import io.legado.app.data.appDb
 import io.legado.app.help.IntentHelp
 import io.legado.app.help.config.AppConfig
+import io.legado.app.help.readaloud.speech.GlobalSpeechRateScale
 import io.legado.app.help.readaloud.ReadAloudConfigChangeNotifier
 import io.legado.app.help.readaloud.ReadAloudSpeakerLoudnessManager
 import io.legado.app.help.readaloud.role.ReadAloudPreprocessRuleConfig
@@ -684,7 +685,8 @@ class ReadAloudConfigDialog : DialogFragment() {
                 }
 
                 PreferKey.ttsFollowSys,
-                PreferKey.ttsSpeechRate -> {
+                PreferKey.ttsSpeechRate,
+                PreferKey.ttsSpeechRatePercent -> {
                     applySpeechRate()
                 }
 
@@ -740,12 +742,12 @@ class ReadAloudConfigDialog : DialogFragment() {
             refreshReadAloudUi()
         }
 
+        private var lastAppliedSpeechRate: Pair<Int,Boolean>? = null
         private fun applySpeechRate() {
+            val key=AppConfig.ttsSpeechRatePercent to AppConfig.ttsFlowSys
+            if(lastAppliedSpeechRate==key) return
+            lastAppliedSpeechRate=key
             ReadAloud.upTtsSpeechRate(requireContext())
-            if (!BaseReadAloudService.pause) {
-                ReadAloud.pause(requireContext())
-                ReadAloud.resume(requireContext())
-            }
         }
 
         private fun updateAiRolePreferences() {
@@ -829,14 +831,31 @@ class ReadAloudConfigDialog : DialogFragment() {
                     summary = "开启后使用系统语速，语速滑条仅展示当前保存值",
                     defaultValue = true
                 ),
-                slider(
+                action(
                     key = PreferKey.ttsSpeechRate,
                     title = getString(R.string.read_aloud_speed),
-                    summary = formatSpeechRate(AppConfig.ttsSpeechRate),
-                    value = AppConfig.ttsSpeechRate.coerceIn(0, 45),
-                    range = 0..45,
+                    summary = GlobalSpeechRateScale.format(AppConfig.ttsSpeechRatePercent) + " · 请求倍率，音源按能力量化",
                     enabled = !AppConfig.ttsFlowSys
-                )
+                ) {
+                    val choices=GlobalSpeechRateScale.main
+                    showComposeChoiceListDialog("全局语速",choices.map { GlobalSpeechRateScale.format(it) },
+                        selectedIndex=choices.indexOf(AppConfig.ttsSpeechRatePercent)) { index ->
+                        AppConfig.ttsSpeechRatePercent=choices[index]; applySpeechRate();refreshReadAloudUi()
+                    }
+                },
+                action(
+                    key = "AdvancedSpeechRate",
+                    title = "高级语速档位",
+                    summary = "按当前音源支持范围选择",
+                    enabled = !AppConfig.ttsFlowSys
+                ) {
+                    val choices=(GlobalSpeechRateScale.advancedLow+GlobalSpeechRateScale.advancedHigh)
+                        .filter { GlobalSpeechRateScale.advancedAllowed(ReadAloud.speechRoute,it) }
+                    if(choices.isNotEmpty()) showComposeChoiceListDialog("高级语速档位",choices.map { GlobalSpeechRateScale.format(it) },
+                        selectedIndex=choices.indexOf(AppConfig.ttsSpeechRatePercent)) { index ->
+                        AppConfig.ttsSpeechRatePercent=choices[index]; applySpeechRate();refreshReadAloudUi()
+                    }
+                }
             )
         }
 

@@ -180,12 +180,15 @@ private fun FullPageSettingSpecScreen(
 }
 
 @Composable
-internal fun fullPageSettingSurface(colors: AppSettingPalette, drawPanelImage: Boolean): Modifier {
+internal fun fullPageSettingSurface(colors: AppSettingPalette, drawPanelImage: Boolean, groupMaterial: Boolean = false): Modifier {
     val context = LocalContext.current
     val image = if (drawPanelImage) remember(context, colors.panelRadiusPx, colors.themeSignature) {
         UiCorner.panelImageDrawable(context, colors.panelRadiusPx, alphaMultiplier = .15f)
     } else null
-    return if (image != null) Modifier.appSettingPanelBackground(colors.row, image, null, colors.panelRadiusPx)
+    val highlight = colors.materialHighlight.takeIf { groupMaterial }
+    return if (image != null || highlight != null)
+        Modifier.appSettingPanelBackground(colors.row, image, colors.border.takeIf { highlight != null },
+            colors.panelRadiusPx, materialHighlight = highlight)
         else Modifier.background(Color(colors.row))
 }
 

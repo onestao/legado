@@ -160,10 +160,11 @@ object SpeechSpeedManager {
         followSystem: Boolean,
         globalTtsSpeechRate: Int,
         route: SpeechRoute?,
-        pluginIdentityResolver: (String) -> Pair<String, String>? = TtsPluginManager::resolveEngineIdentity
+        pluginIdentityResolver: (String) -> Pair<String, String>? = TtsPluginManager::resolveEngineIdentity,
+        globalRatePercent: Int = (globalTtsSpeechRate + 5) * 10
     ): Float? {
         if (followSystem) return null
-        val globalFactor = (globalTtsSpeechRate + 5) / 10f
+        val globalFactor = GlobalSpeechRateScale.normalize(globalRatePercent) / 100f
         val correction = resolve(route, pluginIdentityResolver).effectiveMultiplier
         return (globalFactor * correction).coerceIn(0.25f, 4.0f)
     }

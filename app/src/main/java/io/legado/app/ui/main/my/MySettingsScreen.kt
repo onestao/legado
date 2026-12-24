@@ -148,7 +148,7 @@ internal fun MySettingsScreen(
                                 top = if (sectionIndex == 0) 10.dp else 26.dp, bottom = 8.dp))
                         val radius = with(LocalDensity.current) { colors.panelRadiusPx.toDp() }
                         Column(Modifier.fillMaxWidth().testTag("my-section:$sectionIndex").clip(RoundedCornerShape(radius))
-                            .then(fullPageSettingSurface(colors, true))
+                            .then(fullPageSettingSurface(colors, true, groupMaterial = true))
                             .then(if (AppConfig.isEInkMode) Modifier else Modifier.animateContentSize())) {
                             section.rows.forEachIndexed { index, item ->
                                 if (index > 0) HorizontalDivider(Modifier.padding(start = 60.dp, end = 16.dp), color = colors.divider)
@@ -220,13 +220,13 @@ private fun MySplicedRow(item: VisibleRow, service: MyWebServiceUiState?, colors
 
 private fun myRowIcon(key: String): Int = when (key) {
     "bookSourceManage" -> R.drawable.ic_cfg_source
-    "rssSourceManage" -> R.drawable.ic_bottom_rss_feed
+    "rssSourceManage" -> R.drawable.ic_bottom_rss_feed_e
     "speakEngineManage" -> R.drawable.ic_read_aloud
     "txtTocRuleManage" -> R.drawable.ic_toc
     "replaceManage" -> R.drawable.ic_find_replace
     "dictRuleManage" -> R.drawable.ic_book_has
     "appearanceKit", "theme_setting", "themeMode" -> R.drawable.ic_cfg_theme
-    "ai_setting" -> R.drawable.ic_bottom_ai
+    "ai_setting" -> R.drawable.ic_bottom_ai_e
     "web_dav_setting" -> R.drawable.ic_backup
     "cacheManage" -> R.drawable.ic_download
     "publicWebRelay", "webService" -> R.drawable.ic_web_outline

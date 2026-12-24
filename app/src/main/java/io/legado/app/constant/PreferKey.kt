@@ -58,6 +58,7 @@ object PreferKey {
     const val ttsEngine = "appTtsEngine"
     const val ttsFollowSys = "ttsFollowSys"
     const val ttsSpeechRate = "ttsSpeechRate"
+    const val ttsSpeechRatePercent = "ttsSpeechRatePercent"
     const val ttsDisabledPluginEngines = "ttsDisabledPluginEnginesV1"
     const val ttsKnownPluginEngines = "ttsKnownPluginEnginesV1"
     const val ttsHttpCustomGroups = "ttsHttpCustomGroupsV1"

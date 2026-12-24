@@ -296,7 +296,7 @@ internal fun AudioResourceHome(onBack: () -> Unit, onSection: (AudioResourceMana
                             .forEach { group ->
                                 item(key = "audio-group:" + group.first().section.name) {
                                     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(radius))
-                                        .then(fullPageSettingSurface(colors, drawPanelImage = false))) {
+                                        .then(fullPageSettingSurface(colors, drawPanelImage = false, groupMaterial = true))) {
                                         group.forEachIndexed { index, destination ->
                                             key(destination.section.name) {
                                                 if (index > 0) HorizontalDivider(

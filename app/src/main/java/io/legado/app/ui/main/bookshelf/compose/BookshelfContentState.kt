@@ -81,7 +81,7 @@ internal fun BookshelfContentState(
                     primary = true, minHeight = 48.dp, insidePadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp))
             }
             DailyPageLayoutPolicy.ContentState.EMPTY -> {
-                Icon(painterResource(R.drawable.ic_bottom_books), contentDescription = null,
+                Icon(painterResource(R.drawable.ic_bottom_books_e), contentDescription = null,
                     tint = palette.accent, modifier = Modifier.size(42.dp))
                 Text(
                     if (filtered) stringResource(R.string.content_empty) else stringResource(R.string.bookshelf_empty),

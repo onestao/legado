@@ -121,6 +121,10 @@ import io.legado.app.lib.theme.composePanelRadius
 import io.legado.app.lib.theme.primaryTextColor
 import io.legado.app.lib.theme.secondaryTextColor
 import io.legado.app.lib.theme.uiTypeface
+import io.legado.app.ui.widget.compose.AppChromeTopBar
+import io.legado.app.ui.widget.compose.AppManagementCard
+import io.legado.app.ui.widget.compose.rememberAppManagementPalette
+import io.legado.app.ui.config.compose.rememberReadableFullPageSettingPalette
 import io.legado.app.ui.widget.compose.LegadoMiuixSwitch
 import io.legado.app.ui.widget.compose.LegadoMiuixSlider
 import io.legado.app.ui.widget.compose.LegadoMiuixCard
@@ -351,23 +355,18 @@ internal fun TtsPluginManageDialog(
     PluginBackHandler(enabled = parentVisible) { navigateBack() }
     if (parentVisible) {
         PluginPageHost(fullPage = true, onDismiss = navigateBack, colors = colors, maxWidth = 560) {
-                Column(modifier = Modifier.fillMaxSize().then(pageMotion).padding(16.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = when {
-                                pluginDetail != null -> plugins.firstOrNull { it.packageName == pluginDetail }?.displayName ?: "插件详情"
-                                packDetail != null -> packEngines.firstOrNull { it.engineCode == packDetail }?.let { it.name.ifBlank { it.engineCode } } ?: "语音包详情"
-                                else -> "插件与扩展"
-                            },
-                            color = colors.text,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.weight(1f)
-                        )
-                        TextButton(enabled = !effectiveBusy, onClick = navigateBack) {
-                            Text(if (detail) "返回" else "关闭", color = colors.subText)
-                        }
-                    }
+                Column(modifier = Modifier.fillMaxSize().then(pageMotion).padding(horizontal = 4.dp)) {
+                    AppChromeTopBar(
+                        title = when {
+                            pluginDetail != null -> plugins.firstOrNull { it.packageName == pluginDetail }?.displayName ?: "插件详情"
+                            packDetail != null -> packEngines.firstOrNull { it.engineCode == packDetail }?.let { it.name.ifBlank { it.engineCode } } ?: "语音包详情"
+                            else -> "插件与扩展"
+                        },
+                        color = colors.page,
+                        contentColor = colors.text,
+                        palette = rememberAppManagementPalette(),
+                        onBack = navigateBack
+                    ) {}
                     if (!detail) {
                         AudioManagementTabs(
                             labels = listOf("已安装插件 (${plugins.size})", "语音包与实例 (${packEngines.size})"),
@@ -389,11 +388,11 @@ internal fun TtsPluginManageDialog(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         if (!detail) item(key = "manager-actions") {
-                            LegadoMiuixCard(
-                                modifier = Modifier.fillMaxWidth(), color = colors.card, contentColor = colors.text,
-                                cornerRadius = context.composePanelRadius()
+                            AppManagementCard(
+                                palette = rememberAppManagementPalette(), drawPanelImage = false,
+                                insidePadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                             ) {
-                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text(if (page == 0) "管理插件" else "语音包与引擎实例", fontSize = 17.sp,
                                         fontWeight = FontWeight.SemiBold, color = colors.text)
                                     Text(
@@ -401,6 +400,7 @@ internal fun TtsPluginManageDialog(
                                         else "支持批量导入 MultiTTS 在线、离线语音包。",
                                         fontSize = 13.sp, lineHeight = 19.sp, color = colors.subText
                                     )
+                                    AudioCompactActions {
                                     if (page == 0) {
                                         PluginActionPill("重新扫描", colors, enabled = !effectiveBusy, primary = true) {
                                             busy = true
@@ -425,6 +425,7 @@ internal fun TtsPluginManageDialog(
                                         PluginActionPill("导入语音包 (.zip)", colors, enabled = !effectiveBusy, primary = true) {
                                             onImportVoicePack()
                                         }
+                                    }
                                     }
                                 }
                             }
@@ -1700,13 +1701,11 @@ private fun PluginCard(
         TtsPluginStatus.API_INCOMPATIBLE -> "API 不兼容" to colors.danger
         TtsPluginStatus.LOAD_ERROR -> "加载失败" to colors.danger
     }
-    LegadoMiuixCard(
-        modifier = Modifier.fillMaxWidth(),
-        color = colors.card,
-        contentColor = colors.text,
-        cornerRadius = LocalContext.current.composePanelRadius()
+    AppManagementCard(
+        palette = rememberAppManagementPalette(), drawPanelImage = false,
+        insidePadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
     ) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -1743,19 +1742,15 @@ private fun PluginCard(
                         "SHA256:${plugin.certSha256.take(12)}…",
                         color = colors.subText,
                         fontSize = 13.sp,
-                        fontFamily = FontFamily.Monospace,
-                        modifier = Modifier.clickable(onClick = onCopyFingerprint)
+                        fontFamily = FontFamily.Monospace
                     )
-                    Text(
-                        "复制指纹",
-                        color = colors.accent,
-                        fontSize = 13.sp,
-                        modifier = Modifier.clickable(onClick = onCopyFingerprint)
-                    )
+                    AudioCompactAction("复制指纹", colors.toAudioPalette(), onClick = onCopyFingerprint)
                 }
             }
             if (!showDetails) {
-                PluginActionPill("查看插件与引擎", colors, enabled = !busy, primary = true, onClick = onOpenDetails)
+                AudioCompactActions {
+                    PluginActionPill("查看插件与引擎", colors, enabled = !busy, onClick = onOpenDetails)
+                }
             } else {
             if (plugin.description.isNotBlank()) {
                 Text(plugin.description, color = colors.subText, fontSize = 13.sp)
@@ -1831,21 +1826,11 @@ private fun PluginCard(
                         else -> "已停用（不参与选择与朗读）"
                     }
 
-                    Surface(
-                        color = colors.page,
-                        shape = RoundedCornerShape(LocalContext.current.composeActionRadius()),
-                        border = BorderStroke(
-                            1.dp,
-                            if (masterLoaded && !subEnabled) colors.danger.copy(alpha = 0.35f) else colors.stroke
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 4.dp)
+                    HorizontalDivider(color = colors.stroke)
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(3.dp)
-                        ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -1905,6 +1890,7 @@ private fun PluginCard(
                                 val supportsInstances = remember(code, catalogVersion) {
                                     TtsPluginManager.supportsCustomInstances(code)
                                 }
+                                AudioCompactActions {
                                 if (fields.isNotEmpty()) {
                                     PluginActionPill("配置", colors, enabled = !busy, primary = missing.isNotEmpty()) {
                                         onOpenConfig(code, engineTitle, fields)
@@ -1913,20 +1899,16 @@ private fun PluginCard(
                                 if (supportsInstances) {
                                     PluginActionPill("+ 新建实例", colors, enabled = !busy) { onCreateInstance(code, engineTitle, fields) }
                                 }
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    TextButton(
-                                        enabled = !busy && !checking,
-                                        onClick = { onDiagnose(code) }
-                                    ) { Text(if (checking) "诊断中…" else "诊断", color = colors.accent, fontSize = 14.sp) }
+                                    PluginActionPill(if (checking) "诊断中…" else "诊断", colors, enabled = !busy && !checking) {
+                                        onDiagnose(code)
+                                    }
                                     if (provider is TtsDynamicSpeakerProvider) {
-                                        TextButton(
-                                            enabled = !busy && !checking,
-                                            onClick = { onRefreshSpeakers(code, engineTitle) }
-                                        ) { Text("刷新音色", color = colors.accent, fontSize = 14.sp) }
+                                        PluginActionPill("刷新音色", colors, enabled = !busy && !checking) {
+                                            onRefreshSpeakers(code, engineTitle)
+                                        }
                                     }
                                 }
                             }
-                        }
                     }
                 }
             }
@@ -1982,13 +1964,11 @@ private fun VoicePackCard(
         resourceKind == AudioExtensionKind.IMPORTED_PACK && !packValid -> "语音包校验未通过" to colors.danger
         else -> "已绑定 · ${provider.descriptor.displayName}" to colors.accent
     }
-    LegadoMiuixCard(
-        modifier = Modifier.fillMaxWidth(),
-        color = colors.card,
-        contentColor = colors.text,
-        cornerRadius = context.composePanelRadius()
+    AppManagementCard(
+        palette = rememberAppManagementPalette(), drawPanelImage = false,
+        insidePadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
     ) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -2018,12 +1998,17 @@ private fun VoicePackCard(
                 Text(msg, color = if (h.ok) colors.accent else colors.danger, fontSize = 13.sp)
             }
             if (!showDetails) {
-                PluginActionPill("查看详情", colors, enabled = !busy, primary = true, onClick = onOpenDetails)
+                AudioCompactActions {
+                    PluginActionPill("查看详情", colors, enabled = !busy, onClick = onOpenDetails)
+                }
             } else {
             Text("发言人", color = colors.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-            PluginActionPill("调音 / 发言人", colors, enabled = !busy && speakerCount > 0, primary = true, onClick = onOpenSpeakers)
+            AudioCompactActions {
+                PluginActionPill("调音 / 发言人", colors, enabled = !busy && speakerCount > 0, primary = true, onClick = onOpenSpeakers)
+            }
             HorizontalDivider(color = colors.stroke)
             Text("引擎配置与维护", color = colors.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            AudioCompactActions {
             if (provider != null && fields.isNotEmpty()) {
                 PluginActionPill("配置", colors, enabled = !busy) { onOpenConfig(engine.engineCode, title, fields) }
             }
@@ -2045,6 +2030,7 @@ private fun VoicePackCard(
             }
             TextButton(enabled = !busy, onClick = { onClearCache(engine.engineCode, title) }) {
                 Text("清缓存", color = colors.subText, fontSize = 14.sp)
+            }
             }
             HorizontalDivider(color = colors.stroke)
             TextButton(enabled = !busy, onClick = onDelete) {
@@ -2125,16 +2111,7 @@ private fun PluginActionPill(
     primary: Boolean = false,
     onClick: () -> Unit
 ) {
-    if (enabled) {
-        LegadoMiuixActionButton(
-            text = text, palette = colors.toAudioPalette(), onClick = onClick, primary = primary,
-            minHeight = 44.dp, insidePadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
-        )
-    } else {
-        TextButton(onClick = onClick, enabled = false) {
-            Text(text, color = colors.subText)
-        }
-    }
+    AudioCompactAction(text, colors.toAudioPalette(), enabled = enabled, emphasized = primary, onClick = onClick)
 }
 
 private fun Float.isDefaultTuning(): Boolean = kotlin.math.abs(this - 1.0f) < 0.005f
@@ -2169,21 +2146,10 @@ private data class TtsPluginColors(
 
 @Composable
 private fun rememberTtsPluginColors(): TtsPluginColors {
-    val context = LocalContext.current
-    val night = AppConfig.isNightTheme
-    val scheme = context.uiDesignColorSchemeOrNull(rememberUiDesignSettings())
-    val page = scheme?.background ?: Color(if (night) 0xff15171b.toInt() else 0xffffffff.toInt())
-    val card = scheme?.surfaceContainerLow ?: Color(if (night) 0xff20242a.toInt() else 0xfff6f7fa.toInt())
-    val backgrounds = intArrayOf(page.toArgb(), card.toArgb())
-    fun readable(color: Int) = Color(ReaderSheetStyle.readableColor(color, backgrounds))
-    val accent = scheme?.primary?.toArgb() ?: context.accentColor
+    val colors = rememberReadableFullPageSettingPalette()
     return TtsPluginColors(
-        page = page,
-        card = card,
-        text = readable(context.primaryTextColor),
-        subText = readable(context.secondaryTextColor),
-        stroke = scheme?.outlineVariant ?: Color(if (night) 0x26ffffff else 0x18000000),
-        accent = readable(accent),
-        danger = readable(scheme?.error?.toArgb() ?: ColorUtils.blendColors(0xffff4444.toInt(), accent, 0.08f))
+        page = colors.page, card = Color(colors.row),
+        text = colors.primaryText, subText = colors.secondaryText,
+        stroke = colors.divider, accent = colors.accent, danger = colors.danger
     )
 }

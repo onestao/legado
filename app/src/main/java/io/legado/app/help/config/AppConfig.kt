@@ -16,6 +16,8 @@ import io.legado.app.utils.fromJsonArray
 import io.legado.app.utils.fromJsonObject
 import io.legado.app.utils.getPrefBoolean
 import io.legado.app.utils.getPrefInt
+import io.legado.app.utils.defaultSharedPreferences
+import io.legado.app.help.readaloud.speech.GlobalSpeechRateScale
 import io.legado.app.utils.getPrefLong
 import io.legado.app.utils.getPrefString
 import io.legado.app.utils.getPrefStringSet
@@ -2114,8 +2116,26 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
     var ttsSpeechRate: Int
         get() = appCtx.getPrefInt(PreferKey.ttsSpeechRate, defaultSpeechRate)
         set(value) {
-            appCtx.putPrefInt(PreferKey.ttsSpeechRate, value)
+            appCtx.defaultSharedPreferences.edit()
+                .remove(PreferKey.ttsSpeechRatePercent)
+                .putInt(PreferKey.ttsSpeechRate, value.coerceIn(0,45)).apply()
         }
+
+    const val defaultSpeechRatePercent = 100
+    var ttsSpeechRatePercent: Int
+        get() {
+            val legacy = ttsSpeechRate
+            // Old versions that write only the legacy preference remain authoritative.
+            return GlobalSpeechRateScale.readStoredPercent(legacy,
+                appCtx.defaultSharedPreferences.all[PreferKey.ttsSpeechRatePercent])
+        }
+        set(value) {
+            val percent = GlobalSpeechRateScale.normalize(value)
+            appCtx.defaultSharedPreferences.edit()
+                .putInt(PreferKey.ttsSpeechRate, GlobalSpeechRateScale.legacyRaw(percent))
+                .putInt(PreferKey.ttsSpeechRatePercent, percent).apply()
+        }
+    val speechRatePlayPercent: Int get() = if (ttsFlowSys) defaultSpeechRatePercent else ttsSpeechRatePercent
 
     var ttsTimer: Int
         get() = appCtx.getPrefInt(PreferKey.ttsTimer, 0)

@@ -192,6 +192,7 @@ android {
                 exclude '**/NativeBookshelfGroupRailTest.class'
                 exclude '**/NativeMyExploreInteractionTest.class'
                 exclude '**/NativeAudioResourceHomeTest.class'
+                exclude '**/NativeAudioCompactManagementTest.class'
                 exclude '**/NativeAudioResourceHostRoutingTest.class'
                 exclude '**/NativeAudioResourceEntryTest.class'
                 exclude '**/NativeReaderFloatingChromeTest.class'

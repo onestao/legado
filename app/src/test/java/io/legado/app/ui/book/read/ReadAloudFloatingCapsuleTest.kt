@@ -120,15 +120,15 @@ class ReadAloudFloatingCapsuleTest {
     }
 
     @Test
-    fun `speech rate stepping clamps to 0 through 45 and formats multiplier`() {
-        assertEquals(0, ReadAloudCapsuleLogic.stepSpeechRate(0, -1))
-        assertEquals(45, ReadAloudCapsuleLogic.stepSpeechRate(45, 1))
-        assertEquals(8, ReadAloudCapsuleLogic.stepSpeechRate(7, 1))
-        assertEquals(6, ReadAloudCapsuleLogic.stepSpeechRate(7, -1))
-        assertEquals("0.5x", ReadAloudCapsuleLogic.formatSpeechRate(0))
-        assertEquals("1.0x", ReadAloudCapsuleLogic.formatSpeechRate(5))
-        assertEquals("1.2x", ReadAloudCapsuleLogic.formatSpeechRate(7))
-        assertEquals("5.0x", ReadAloudCapsuleLogic.formatSpeechRate(45))
+    fun `speech rate stepping uses centered reciprocal main ladder without truncating saved advanced rate`() {
+        assertEquals(50, ReadAloudCapsuleLogic.stepSpeechRate(50, -1))
+        assertEquals(200, ReadAloudCapsuleLogic.stepSpeechRate(200, 1))
+        assertEquals(105, ReadAloudCapsuleLogic.stepSpeechRate(100, 1))
+        assertEquals(95, ReadAloudCapsuleLogic.stepSpeechRate(100, -1))
+        assertEquals("0.50×", ReadAloudCapsuleLogic.formatSpeechRate(50))
+        assertEquals("1.00×", ReadAloudCapsuleLogic.formatSpeechRate(100))
+        assertEquals("0.25×", ReadAloudCapsuleLogic.formatSpeechRate(25))
+        assertEquals("5.00×", ReadAloudCapsuleLogic.formatSpeechRate(500))
     }
 
     @Test
