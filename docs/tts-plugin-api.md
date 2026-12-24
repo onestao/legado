@@ -1,37 +1,22 @@
-# Legado TTS 插件开发与接入指南（API v1.1.0）
+# Legado TTS 插件开发与接入指南（API v2.0.0）
 
 Legado 提供了一套开源、零第三方依赖、同进程加载的 TTS 插件标准（[`:modules:tts-plugin-api`](../modules/tts-plugin-api)）。开发者可以独立构建开源或闭源的伴生插件 APK：
 
 - **无桌面图标、无外部后台进程**：由宿主通过 `PackageManager` 发现占位 `Service` 后，使用 `PathClassLoader` 直接在 Legado 进程内加载 DEX 与原生 `.so`。
 - **原生接入完整听书管线**：支持在线/离线/混合合成、流式播放、多角色配音、音色目录与情感风格、试听、响度均衡、语速校正、缓存指纹与失败降级。
 - **零网络库冗余**：宿主注入 HTTP（多值响应头）与 WebSocket 桥，插件无需自行打包 OkHttp、Gson 或 Coroutines。
-- **版本兼容**：`API_VERSION = 1`、`API_MINOR_VERSION = 1`。旧插件 APK 的既有公开 v1 接口与宿主兼容；新插件通过 `host.apiMinorVersion` 与 `host.capabilities` 按需探测 v1.1 能力。
+- **版本与最低系统要求**：`API_VERSION = 2`、`API_MINOR_VERSION = 0`，宿主与插件统一要求 `minSdk = 24`（Android 7.0+）。不再保留旧版 `minSdk 21` 的 D8 `$-CC` 二进制兼容桥，旧 v1 插件会被宿主标记为 `API_INCOMPATIBLE` 并提示更新。
 
 ---
 
 
-## 从旧版插件向新工具链迁移（Android 7.0+）
+## 从 v1.x 向 API v2.0.0（Android 7.0+）迁移
 
-宿主升级最低系统版本不会自动升级 TTS 插件业务协议：当前公开 SDK 仍为 API major 1 / minor 1（制品版本 `1.1.0`）。新插件应遵循以下规则：
+宿主已移除旧版 `minSdk 21` D8 `$-CC` 二进制兼容桥，并将 `tts-plugin-api` 升级为 `API_VERSION = 2`、`API_MINOR_VERSION = 0`（制品版本 `2.0.0`）：
 
-1. 新建插件或下次正常更新时，将 `minSdk` 设为 24 或更高，并继续使用 `compileOnly` 引用公开 SDK。使用 `TtsPluginFactory`、`TtsEngineProvider` 等公开接口；依照 Kotlin/Java 的正常接口默认实现编写，不手工引用诸如 `TtsPluginFactory$-CC`、`$default$...`、`access$...$jd` 的编译器生成符号。
-2. 不在插件 APK 内打包 SDK 实现、宿主内部兼容类或自行复制这些合成符号。插件能力仍由 `host.apiMinorVersion` / `host.capabilities` 判断，而不是通过反射检查编译器生成类。
-3. 旧的独立 APK（包括以 minSdk 21 编译的插件）保留原安装、版本、签名和能力配置，无需强制重新安装或重新编译。旧版 D8 曾将接口默认方法拆成 `$-CC` 合成类；宿主升到 minSdk 24 后 D8 不再自动生成这些类，故仅宿主包含相应的二进制兼容桥。它们不是新的公开 API，也不进入 SDK 制品。
-4. 本项目在构建 APK 后校验实际 DEX 的 8 个旧合成类及 38 条方法签名，防止误删、重命名或混淆导致仍在使用的旧插件加载失败。相关回归测试还覆盖默认方法直接语义、默认参数及避免旧插件转发方法递归。若未来确需删除兼容桥，应先公布弃用范围、审计存量插件和迁移路径、进行真实旧/新独立 APK 验证并由项目明确决定；不能仅因新的 `minSdk` 或 SDK 版本而删除。
-
-### 当前迁移策略：只保证新版宿主向后兼容老插件
-
-项目仍处于活跃开发阶段。新插件以 Android 7.0（API24）及新版宿主为目标，**不要求新插件反向兼容旧 minSdk21 宿主**。新版宿主在过渡阶段保留旧 ABI 兼容桥，以支持尚未重新构建的旧插件；新版宿主与插件稳定后协同迁移，确认存量旧插件完成更新，再明确废弃兼容桥并同步更新文档、CI ABI 基线与最低兼容版本。不要因更换工具链而提前删除旧桥。
-
-实际 D8 对照：minSdk21 输出中的 `TtsPluginFactory.getApiVersion`、`createPackImporters` 是抽象方法；minSdk24 输出包含默认方法体。以 API24 编译的新插件不一定在旧 minSdk21 宿主中成功加载；不应为这种反向兼容增加额外实现。只有某个插件单独明确要求支持旧宿主时，才暂时采用 minSdk21 构建并在两个真实宿主上验证。更早仅提供 API minor 0 的宿主不自动获得 v1.1 新能力；公开 SDK 的主要业务契约依然是 API major 1 / minor 1，不需要因合成辅助类变化而随意更换公开接口名称。
-
-本地可对实际生成的宿主 APK 运行守门检查（无需安装 APK）：
-
-```bash
-python3 scripts/verify-legacy-tts-abi.py app/build/outputs/apk/app/debug/*.apk
-```
-
-检查失败意味着旧插件 ABI 不完整，该 APK 不应发布。通过此静态检查不代表所有插件业务或原生库已通过实机运行测试；仍需分别测试旧插件发现、加载、音色枚举、合成、取消及新插件编译接入。
+1. 所有伴生插件将 `minSdk` 设为 **24** 或更高，使用 `compileOnly` 引用 `tts-plugin-api-2.0.0.jar`。
+2. `AndroidManifest.xml` 中 `io.legado.tts.plugin.API_VERSION` 改为 `2`。
+3. 如插件提供独立原生配置页（如 WebView 登录、扫码登录、Cookie 池管理、本地参考音频选择器），可实现 `TtsCustomConfigActivityProvider` 并在 `<activity>` 上声明 `io.legado.tts.plugin.ACTION_TTS_PLUGIN_CONFIG`（或同时在 Service 上声明 `io.legado.tts.plugin.CONFIG_ACTIVITY`）。宿主通过 `startActivityForResult` 拉起该页面并将回传的 `EXTRA_RESULT_CONFIG_JSON` 合并保存进对应引擎配置（值为 `null` 表示删除该键）。
 
 ---
 
@@ -45,9 +30,9 @@ python3 scripts/verify-legacy-tts-abi.py app/build/outputs/apk/app/debug/*.apk
 
 > AGP 8+ 不支持对本地 `.aar` 使用 `compileOnly files(...)`，因此本地文件依赖请使用 Release 资产里的 `.jar`；`.aar` 保留给 Maven / GitHub Packages 使用。
 
-- Release 页面：`https://github.com/onestao/legado/releases/tag/tts-plugin-api-v1.1.0`
-- 直接下载 JAR：`https://github.com/onestao/legado/releases/download/tts-plugin-api-v1.1.0/tts-plugin-api-1.1.0.jar`
-- 校验文件：`https://github.com/onestao/legado/releases/download/tts-plugin-api-v1.1.0/SHA256SUMS.txt`
+- Release 页面：`https://github.com/onestao/legado/releases/tag/tts-plugin-api-v2.0.0`
+- 直接下载 JAR：`https://github.com/onestao/legado/releases/download/tts-plugin-api-v2.0.0/tts-plugin-api-2.0.0.jar`
+- 校验文件：`https://github.com/onestao/legado/releases/download/tts-plugin-api-v2.0.0/SHA256SUMS.txt`
 
 将下载后的 JAR 放入 `app/libs/tts-plugin-api.jar`：
 
@@ -251,13 +236,20 @@ API 模块本身通过 [consumer-rules.pro](../modules/tts-plugin-api/consumer-r
 
 | 常量 | 值 | 说明 |
 |---|---|---|
-| `API_VERSION` | `1` | 主契约版本（宿主严格相等校验） |
-| `API_MINOR_VERSION` | `1` | 次版本号（向后兼容增量扩展） |
+| `API_VERSION` | `2` | 主契约版本（宿主严格相等校验） |
+| `API_MINOR_VERSION` | `0` | 次版本号（向后兼容增量扩展） |
 | `ACTION_TTS_PLUGIN` | `"io.legado.tts.plugin.ACTION_TTS_PLUGIN"` | 占位 `Service` Intent Action |
+| `ACTION_TTS_PLUGIN_CONFIG` | `"io.legado.tts.plugin.ACTION_TTS_PLUGIN_CONFIG"` | 插件原生配置 Activity Intent Action |
 | `META_API_VERSION` | `"io.legado.tts.plugin.API_VERSION"` | 必填，对应 `API_VERSION` |
 | `META_FACTORY_CLASS` | `"io.legado.tts.plugin.FACTORY_CLASS"` | 必填，`TtsPluginFactory` 全限定类名 |
 | `META_DISPLAY_NAME` | `"io.legado.tts.plugin.DISPLAY_NAME"` | 插件显示名称 |
 | `META_DESCRIPTION` | `"io.legado.tts.plugin.DESCRIPTION"` | 插件简介 |
+| `META_CONFIG_ACTIVITY` | `"io.legado.tts.plugin.CONFIG_ACTIVITY"` | 可选，插件默认原生配置 Activity 类名 |
+| `EXTRA_ENGINE_CODE` | `"io.legado.tts.plugin.extra.ENGINE_CODE"` | 拉起配置页时传入的引擎代码 |
+| `EXTRA_ENGINE_NAME` | `"io.legado.tts.plugin.extra.ENGINE_NAME"` | 拉起配置页时传入的引擎名称 |
+| `EXTRA_ENGINE_CONFIG_JSON` | `"io.legado.tts.plugin.extra.ENGINE_CONFIG_JSON"` | 拉起配置页时传入的当前配置 JSON |
+| `EXTRA_RESULT_CONFIG_JSON` | `"io.legado.tts.plugin.extra.RESULT_CONFIG_JSON"` | 配置页 `RESULT_OK` 回传的增量配置 JSON（`null` 表示删除键） |
+| `EXTRA_RESULT_MESSAGE` | `"io.legado.tts.plugin.extra.RESULT_MESSAGE"` | 配置页可选回传提示文案 |
 | `CAP_WEBSOCKET` | `"websocket"` | 宿主提供 `webSocketBridge` |
 | `CAP_HTTP_DETAILED` | `"http_detailed"` | 宿主支持 `executeDetailed` |
 | `CAP_STREAMING` | `"streaming"` | 宿主支持 `TtsStreamingEngineProvider` |
@@ -265,6 +257,7 @@ API 模块本身通过 [consumer-rules.pro](../modules/tts-plugin-api/consumer-r
 | `CAP_DYNAMIC_SPEAKERS` | `"dynamic_speakers"` | 宿主支持 `TtsDynamicSpeakerProvider` |
 | `CAP_RICH_CONFIG` | `"rich_config"` | 宿主支持 `TtsRichConfigProvider` |
 | `CAP_CONFIG_LISTENER` | `"config_listener"` | 宿主支持 `TtsConfigurableProvider` |
+| `CAP_CONFIG_ACTIVITY` | `"config_activity"` | 宿主支持 `TtsCustomConfigActivityProvider` 原生配置页 |
 
 ### 2.2 `TtsPluginFactory`
 
@@ -428,6 +421,7 @@ Provider 可按需多实现以下接口（建议先检查 `host.capabilities`）
 | `TtsDiagnosticProvider` | `CAP_DIAGNOSTICS` | `checkHealth(engineConfig, packDir, cancellation): TtsEngineHealth(ok, message, latencyMs, details)`，UI 一键测试连通性/模型就绪状态（宿主超时 `15s`） |
 | `TtsDynamicSpeakerProvider` | `CAP_DYNAMIC_SPEAKERS` | `fetchSpeakers(engineConfig, packDir, cancellation): List<TtsSpeakerDescriptor>`，UI 一键刷新音色目录并保留用户调音值（宿主超时 `20s`） |
 | `TtsStreamingEngineProvider` | `CAP_STREAMING` | `synthesizeStream(request, sink: TtsAudioStreamSink, cancellation)`；`sink` 提供 `onAudioHeader(mimeType, sampleRate, isRawPcm16Mono)`、`onAudioChunk(bytes, offset, length)`、`onComplete()` |
+| `TtsCustomConfigActivityProvider` | `CAP_CONFIG_ACTIVITY` | `customConfigEntry(engineCode): TtsCustomConfigEntry?`；返回插件原生配置 `Activity` 类名与按钮文案，宿主通过 `startActivityForResult` 拉起并合并回传 JSON |
 
 ### 2.10 `TtsVoicePackImporter`
 
@@ -798,7 +792,7 @@ class MyOfflineEngine(private val host: TtsPluginHost) : TtsEngineProvider {
 | `DISABLED` | 已发现但用户未启用 | 在插件管理页核对签名后开启总开关 |
 | `LOADED` | 校验通过并已注册 Provider | 正常使用；如无声音可点「诊断」或检查子引擎开关 |
 | `CERT_MISMATCH` | 安装包签名 SHA-256 与首次启用时不一致 | 确认使用同一 Keystore 签名；如确属更换签名需在 UI 确认重新信任 |
-| `API_INCOMPATIBLE` | `META_API_VERSION` 或 `factory.apiVersion != 1` | 对齐 `API_VERSION = 1` 并重新编译 |
+| `API_INCOMPATIBLE` | `META_API_VERSION` 或 `factory.apiVersion != 2` | 对齐 `API_VERSION = 2` 并使用 `minSdk 24` 重新编译 |
 | `LOAD_ERROR` | 类加载、实例化或 `createProviders` 抛出异常 | 检查 `FACTORY_CLASS` 拼写、混淆规则、`compileOnly` 配置与错误详情 |
 
 ### 6.3 常见问题

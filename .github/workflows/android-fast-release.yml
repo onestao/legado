@@ -109,10 +109,6 @@ jobs:
           APK_PATH=$(find app/build/outputs/apk/app/release -type f -name '*.apk' | head -n 1)
           cp "$APK_PATH" "release-apks/legado-armeabi-v7a_app_${{ steps.version.outputs.name }}_${{ steps.version.outputs.code }}.apk"
 
-      - name: Verify legacy TTS plugin binary ABI
-        shell: bash
-        run: python3 scripts/verify-legacy-tts-abi.py release-apks/*.apk
-
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:

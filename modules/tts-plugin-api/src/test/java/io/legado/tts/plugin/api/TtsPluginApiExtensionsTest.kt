@@ -61,8 +61,20 @@ class TtsPluginApiExtensionsTest {
 
     @Test
     fun extensionModelsHaveCompatibleDefaults() {
-        assertEquals(1, TtsPluginContract.API_VERSION)
-        assertEquals(1, TtsPluginContract.API_MINOR_VERSION)
+        assertEquals(2, TtsPluginContract.API_VERSION)
+        assertEquals(0, TtsPluginContract.API_MINOR_VERSION)
+        assertEquals("config_activity", TtsPluginContract.CAP_CONFIG_ACTIVITY)
+        assertEquals("io.legado.tts.plugin.ACTION_TTS_PLUGIN_CONFIG", TtsPluginContract.ACTION_TTS_PLUGIN_CONFIG)
+        assertEquals("io.legado.tts.plugin.CONFIG_ACTIVITY", TtsPluginContract.META_CONFIG_ACTIVITY)
+        assertEquals("io.legado.tts.plugin.extra.ENGINE_CODE", TtsPluginContract.EXTRA_ENGINE_CODE)
+        assertEquals("io.legado.tts.plugin.extra.ENGINE_NAME", TtsPluginContract.EXTRA_ENGINE_NAME)
+        assertEquals("io.legado.tts.plugin.extra.ENGINE_CONFIG_JSON", TtsPluginContract.EXTRA_ENGINE_CONFIG_JSON)
+        assertEquals("io.legado.tts.plugin.extra.RESULT_CONFIG_JSON", TtsPluginContract.EXTRA_RESULT_CONFIG_JSON)
+        assertEquals("io.legado.tts.plugin.extra.RESULT_MESSAGE", TtsPluginContract.EXTRA_RESULT_MESSAGE)
+
+        val customConfig = TtsCustomConfigEntry(activityClass = "com.example.ConfigActivity")
+        assertEquals("高级配置", customConfig.actionLabel)
+        assertEquals("", customConfig.description)
 
         val ws = TtsWebSocketRequest(url = "wss://example.com/ws")
         assertEquals(15_000, ws.connectTimeoutMs)

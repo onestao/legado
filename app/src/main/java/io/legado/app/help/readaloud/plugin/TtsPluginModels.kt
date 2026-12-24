@@ -21,7 +21,8 @@ data class InstalledTtsPluginInfo(
     val pinnedCertSha256: String,
     val status: TtsPluginStatus,
     val errorMessage: String = "",
-    val loadedEngineCodes: List<String> = emptyList()
+    val loadedEngineCodes: List<String> = emptyList(),
+    val configActivityClass: String = ""
 )
 
 data class ImportPackSummary(

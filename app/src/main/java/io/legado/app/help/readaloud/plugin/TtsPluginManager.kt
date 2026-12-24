@@ -30,6 +30,7 @@ import io.legado.tts.plugin.api.TtsAudioStreamSink
 import io.legado.tts.plugin.api.TtsCancellationSignal
 import io.legado.tts.plugin.api.TtsConfigInputType
 import io.legado.tts.plugin.api.TtsConfigurableProvider
+import io.legado.tts.plugin.api.TtsCustomConfigActivityProvider
 import io.legado.tts.plugin.api.TtsDiagnosticProvider
 import io.legado.tts.plugin.api.TtsDynamicSpeakerProvider
 import io.legado.tts.plugin.api.TtsEngineHealth
@@ -283,6 +284,73 @@ object TtsPluginManager {
         val canonicalEngineCode: String,
         val provider: TtsEngineProvider
     )
+
+    data class ResolvedCustomConfigActivity(
+        val packageName: String,
+        val activityClass: String,
+        val actionLabel: String,
+        val description: String
+    )
+
+    fun resolveCustomConfigActivity(engineCode: String): ResolvedCustomConfigActivity? {
+        val resolved = resolveLoadedEngine(engineCode) ?: return null
+        val ownerPkg = resolved.ownerPackage
+        val provider = resolved.provider
+        val pluginInfo = _pluginsFlow.value.firstOrNull { it.packageName == ownerPkg }
+        val rawEntry = if (provider is TtsCustomConfigActivityProvider) {
+            runCatching { provider.customConfigEntry(engineCode) }.getOrNull()
+        } else {
+            null
+        }
+        val rawClass = rawEntry?.activityClass?.trim().orEmpty()
+            .ifBlank { pluginInfo?.configActivityClass?.trim().orEmpty() }
+        if (rawClass.isEmpty()) return null
+        val fullClass = if (rawClass.startsWith(".")) "$ownerPkg$rawClass" else rawClass
+        val label = rawEntry?.actionLabel?.trim().orEmpty().ifBlank { "高级管理" }
+        val description = rawEntry?.description?.trim().orEmpty()
+        return ResolvedCustomConfigActivity(
+            packageName = ownerPkg,
+            activityClass = fullClass,
+            actionLabel = label,
+            description = description
+        )
+    }
+
+    fun buildCustomConfigIntent(engineCode: String, engineName: String): Intent? {
+        val target = resolveCustomConfigActivity(engineCode) ?: return null
+        val currentConfigJson = encodeConfigJson(getEngineConfig(engineCode))
+        return Intent(TtsPluginContract.ACTION_TTS_PLUGIN_CONFIG).apply {
+            setClassName(target.packageName, target.activityClass)
+            putExtra(TtsPluginContract.EXTRA_ENGINE_CODE, engineCode)
+            putExtra(TtsPluginContract.EXTRA_ENGINE_NAME, engineName)
+            putExtra(TtsPluginContract.EXTRA_ENGINE_CONFIG_JSON, currentConfigJson)
+        }
+    }
+
+    internal fun mergeCustomConfigJson(
+        current: Map<String, String>,
+        resultJson: String
+    ): Map<String, String>? {
+        val raw = resultJson.trim()
+        if (raw.isEmpty()) return null
+        val root = runCatching { JsonParser.parseString(raw) }.getOrNull() ?: return null
+        if (!root.isJsonObject) return null
+        val merged = LinkedHashMap<String, String>(current)
+        for ((k, v) in root.asJsonObject.entrySet()) {
+            when {
+                v == null || v.isJsonNull -> merged.remove(k)
+                v.isJsonPrimitive -> merged[k] = v.asString
+                else -> merged[k] = v.toString()
+            }
+        }
+        return merged
+    }
+
+    fun applyCustomConfigResult(engineCode: String, resultJson: String): Boolean {
+        val merged = mergeCustomConfigJson(getEngineConfig(engineCode), resultJson) ?: return false
+        saveEngineConfig(engineCode, merged)
+        return true
+    }
 
     fun resolveLoadedEngine(engineCode: String): ResolvedPluginEngine? {
         if (engineCode.isBlank()) return null
@@ -1328,6 +1396,14 @@ object TtsPluginManager {
             val description = svcMeta?.getString(TtsPluginContract.META_DESCRIPTION)
                 ?: appMeta?.getString(TtsPluginContract.META_DESCRIPTION)
                 ?: ""
+            val rawConfigActivity = svcMeta?.getString(TtsPluginContract.META_CONFIG_ACTIVITY)
+                ?: appMeta?.getString(TtsPluginContract.META_CONFIG_ACTIVITY)
+                ?: ""
+            val configActivityClass = if (rawConfigActivity.startsWith(".")) {
+                "$pkg$rawConfigActivity"
+            } else {
+                rawConfigActivity.trim()
+            }
             val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 pkgInfo.longVersionCode
             } else {
@@ -1347,7 +1423,8 @@ object TtsPluginManager {
                     certSha256 = certSha256,
                     enabled = false,
                     pinnedCertSha256 = "",
-                    status = TtsPluginStatus.DISABLED
+                    status = TtsPluginStatus.DISABLED,
+                    configActivityClass = configActivityClass
                 )
             )
         }
@@ -1485,7 +1562,8 @@ object TtsPluginManager {
             TtsPluginContract.CAP_DIAGNOSTICS,
             TtsPluginContract.CAP_DYNAMIC_SPEAKERS,
             TtsPluginContract.CAP_RICH_CONFIG,
-            TtsPluginContract.CAP_CONFIG_LISTENER
+            TtsPluginContract.CAP_CONFIG_LISTENER,
+            TtsPluginContract.CAP_CONFIG_ACTIVITY
         )
         override val httpBridge: TtsHttpBridge = OkHttpTtsHttpBridge()
         override val webSocketBridge: TtsWebSocketBridge = OkHttpTtsWebSocketBridge()

@@ -1,5 +1,6 @@
 package io.legado.app.ui.book.read.config
 
+import android.app.Activity
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Build
@@ -139,6 +140,7 @@ import io.legado.tts.plugin.api.TtsConfigInputType
 import io.legado.tts.plugin.api.TtsDynamicSpeakerProvider
 import io.legado.tts.plugin.api.TtsEngineHealth
 import io.legado.tts.plugin.api.TtsEngineMode
+import io.legado.tts.plugin.api.TtsPluginContract
 import io.legado.tts.plugin.api.TtsRichConfigField
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -158,6 +160,71 @@ class TtsPluginManageDialogFragment : BaseDialogFragment(0) {
 
     private var importBusy by mutableStateOf(false)
     private var importStatusMessage by mutableStateOf("")
+    private var pendingCustomConfigEngineCode: String? = null
+    private var pendingCustomConfigEngineTitle: String? = null
+
+    private val pluginConfigActivityLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val code = pendingCustomConfigEngineCode
+        val title = pendingCustomConfigEngineTitle.orEmpty().ifBlank { code.orEmpty() }
+        pendingCustomConfigEngineCode = null
+        pendingCustomConfigEngineTitle = null
+        if (result.resultCode != Activity.RESULT_OK || code.isNullOrBlank()) return@registerForActivityResult
+        val data = result.data
+        val resultJson = data?.getStringExtra(TtsPluginContract.EXTRA_RESULT_CONFIG_JSON).orEmpty()
+        val resultMessage = data?.getStringExtra(TtsPluginContract.EXTRA_RESULT_MESSAGE).orEmpty().trim()
+        if (resultJson.isBlank()) {
+            if (resultMessage.isNotBlank()) {
+                importStatusMessage = resultMessage
+                toastOnUi(resultMessage)
+            }
+            return@registerForActivityResult
+        }
+        importBusy = true
+        lifecycleScope.launch {
+            try {
+                val applied = withContext(Dispatchers.IO) {
+                    TtsPluginManager.applyCustomConfigResult(code, resultJson)
+                }
+                val msg = when {
+                    resultMessage.isNotBlank() -> resultMessage
+                    applied -> "已更新「$title」配置"
+                    else -> "「$title」返回的配置格式无效"
+                }
+                importStatusMessage = msg
+                toastOnUi(msg)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Throwable) {
+                val err = "保存插件配置失败：${e.message ?: e.javaClass.simpleName}"
+                AppLog.put(err, e)
+                importStatusMessage = err
+                toastOnUi(err)
+            } finally {
+                importBusy = false
+            }
+        }
+    }
+
+    private val launchCustomConfig: (String, String) -> Unit = { code, title ->
+        val intent = TtsPluginManager.buildCustomConfigIntent(code, title)
+        if (intent == null) {
+            toastOnUi("未找到「$title」对应的原生配置页")
+        } else {
+            pendingCustomConfigEngineCode = code
+            pendingCustomConfigEngineTitle = title
+            runCatching {
+                pluginConfigActivityLauncher.launch(intent)
+            }.onFailure { err ->
+                pendingCustomConfigEngineCode = null
+                pendingCustomConfigEngineTitle = null
+                val msg = "无法打开「$title」配置页：${err.message ?: err.javaClass.simpleName}"
+                AppLog.put(msg, err)
+                toastOnUi(msg)
+            }
+        }
+    }
 
     private val importVoicePacksLauncher = registerForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
@@ -250,6 +317,7 @@ class TtsPluginManageDialogFragment : BaseDialogFragment(0) {
                         onImportVoicePack = {
                             importVoicePacksLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
                         },
+                        onLaunchCustomConfig = launchCustomConfig,
                         externalBusy = importBusy,
                         externalStatus = importStatusMessage
                     )
@@ -265,6 +333,7 @@ class TtsPluginManageDialogFragment : BaseDialogFragment(0) {
 internal fun TtsPluginManageDialog(
     onDismiss: () -> Unit,
     onImportVoicePack: () -> Unit,
+    onLaunchCustomConfig: (String, String) -> Unit = { _, _ -> },
     externalBusy: Boolean = false,
     externalStatus: String = ""
 ) {
@@ -504,6 +573,7 @@ internal fun TtsPluginManageDialog(
                                         onOpenConfig = { code, title, fields ->
                                             configTarget = Triple(code, title, fields)
                                         },
+                                        onLaunchCustomConfig = onLaunchCustomConfig,
                                         onCreateInstance = { code, title, fields ->
                                             createInstanceTarget = Triple(code, title, fields)
                                         },
@@ -549,6 +619,7 @@ internal fun TtsPluginManageDialog(
                                         onOpenConfig = { code, title, fields ->
                                             configTarget = Triple(code, title, fields)
                                         },
+                                        onLaunchCustomConfig = onLaunchCustomConfig,
                                         onRename = { renameTarget = engine },
                                         onRefreshSpeakers = refreshSpeakersAction,
                                         onDiagnose = { code ->
@@ -1690,6 +1761,7 @@ private fun PluginCard(
     onRetrust: () -> Unit,
     onRetryLoad: () -> Unit,
     onOpenConfig: (String, String, List<TtsRichConfigField>) -> Unit,
+    onLaunchCustomConfig: (String, String) -> Unit,
     onCreateInstance: (String, String, List<TtsRichConfigField>) -> Unit,
     onDiagnose: (String) -> Unit,
     onRefreshSpeakers: (String, String) -> Unit
@@ -1896,6 +1968,14 @@ private fun PluginCard(
                                         onOpenConfig(code, engineTitle, fields)
                                     }
                                 }
+                                val customConfig = remember(code, catalogVersion) {
+                                    TtsPluginManager.resolveCustomConfigActivity(code)
+                                }
+                                if (customConfig != null) {
+                                    PluginActionPill(customConfig.actionLabel, colors, enabled = !busy) {
+                                        onLaunchCustomConfig(code, engineTitle)
+                                    }
+                                }
                                 if (supportsInstances) {
                                     PluginActionPill("+ 新建实例", colors, enabled = !busy) { onCreateInstance(code, engineTitle, fields) }
                                 }
@@ -1932,6 +2012,7 @@ private fun VoicePackCard(
     isDiagnosing: Boolean,
     onOpenSpeakers: () -> Unit,
     onOpenConfig: (String, String, List<TtsRichConfigField>) -> Unit,
+    onLaunchCustomConfig: (String, String) -> Unit,
     onRename: () -> Unit,
     onRefreshSpeakers: (String, String) -> Unit,
     onDiagnose: (String) -> Unit,
@@ -2011,6 +2092,14 @@ private fun VoicePackCard(
             AudioCompactActions {
             if (provider != null && fields.isNotEmpty()) {
                 PluginActionPill("配置", colors, enabled = !busy) { onOpenConfig(engine.engineCode, title, fields) }
+            }
+            val customConfig = remember(engine.engineCode, catalogVersion) {
+                if (provider != null) TtsPluginManager.resolveCustomConfigActivity(engine.engineCode) else null
+            }
+            if (customConfig != null) {
+                PluginActionPill(customConfig.actionLabel, colors, enabled = !busy) {
+                    onLaunchCustomConfig(engine.engineCode, title)
+                }
             }
             TextButton(enabled = !busy, onClick = onRename) {
                 Text("重命名", color = colors.accent, fontSize = 14.sp)

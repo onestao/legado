@@ -93,3 +93,19 @@ interface TtsStreamingEngineProvider {
         cancellation: TtsCancellationSignal
     )
 }
+
+data class TtsCustomConfigEntry(
+    val activityClass: String,
+    val actionLabel: String = "高级配置",
+    val description: String = ""
+)
+
+/**
+ * Optional provider extension allowing a plugin engine to expose its own native Android
+ * configuration Activity (e.g. WebView login, QR login, Cookie pool, reference audio picker).
+ * Host launches the Activity for result and merges [TtsPluginContract.EXTRA_RESULT_CONFIG_JSON]
+ * back into the engine's persisted configuration.
+ */
+interface TtsCustomConfigActivityProvider {
+    fun customConfigEntry(engineCode: String): TtsCustomConfigEntry?
+}

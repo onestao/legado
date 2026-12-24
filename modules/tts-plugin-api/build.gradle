@@ -13,7 +13,7 @@ android {
         }
     }
     defaultConfig {
-        minSdk 21
+        minSdk 24
         targetSdk 36
 
         consumerProguardFiles "consumer-rules.pro"
@@ -45,7 +45,7 @@ afterEvaluate {
                 from components.release
                 groupId = (project.findProperty("TTS_PLUGIN_API_GROUP") ?: "io.legado.tts").toString()
                 artifactId = "tts-plugin-api"
-                version = (project.findProperty("TTS_PLUGIN_API_VERSION") ?: "1.1.0").toString()
+                version = (project.findProperty("TTS_PLUGIN_API_VERSION") ?: "2.0.0").toString()
 
                 pom {
                     name = "Legado TTS Plugin API"

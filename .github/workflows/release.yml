@@ -81,10 +81,6 @@ jobs:
           mkdir -p ${{ github.workspace }}/apk/
           cp -rf ${{ github.workspace }}/app/build/outputs/apk/*/*/*.apk ${{ github.workspace }}/apk/
           
-      - name: Verify legacy TTS plugin binary ABI
-        shell: bash
-        run: python3 scripts/verify-legacy-tts-abi.py apk/*.apk
-
       - name: Upload App To Artifact
         uses: actions/upload-artifact@v7
         with:
