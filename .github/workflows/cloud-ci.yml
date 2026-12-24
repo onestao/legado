@@ -49,11 +49,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: cloud-ci-${{ github.ref }}-${{ github.event_name }}${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[knowledge-ui-smoke]') && '-device-smoke' || '' }}
+  group: cloud-ci-${{ github.ref }}-${{ github.event_name }}${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[knowledge-ui-smoke]') && '-device-smoke' || '' }}${{ github.event_name == 'push' && github.ref_name == 'test/tts-ui-p5' && contains(github.event.head_commit.message, '[visual-smoke-only]') && '-visual-smoke-only' || '' }}
   cancel-in-progress: ${{ github.event_name == 'push' }}
 
 jobs:
   check-and-build:
+    # Smoke-only commits use the retained ARM64 artifact instead of rebuilding.
+    if: ${{ !(github.event_name == 'push' && github.ref_name == 'test/tts-ui-p5' && contains(github.event.head_commit.message, '[visual-smoke-only]')) }}
     runs-on: ubuntu-latest
     env:
       R2_TEST_PUSH: ${{ github.event_name == 'push' && github.ref_name == 'test/tts-ui-p5' }}
