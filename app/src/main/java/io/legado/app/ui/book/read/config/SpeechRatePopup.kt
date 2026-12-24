@@ -2,10 +2,12 @@ package io.legado.app.ui.book.read.config
 
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
+import android.view.View
 import android.view.Window
 import android.view.WindowManager
 import androidx.activity.ComponentDialog
-import androidx.activity.compose.BackHandler
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.findViewTreeOnBackPressedDispatcherOwner
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -71,6 +73,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -85,6 +88,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.LifecycleOwner
 import io.legado.app.R
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.readaloud.speech.GlobalSpeechRateScale
@@ -112,6 +116,43 @@ internal fun applyPopupWindowSize(window: Window, width: Int) {
     window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
 }
 
+/** Register Back on the actual hosting window, not the Activity behind a ComponentDialog. */
+@Composable
+private fun InlineSpeechRateBackHandler(onDismiss: () -> Unit) {
+    val view = LocalView.current
+    val latestDismiss by rememberUpdatedState(onDismiss)
+    DisposableEffect(view) {
+        var callback: OnBackPressedCallback? = null
+        fun unregister() {
+            callback?.remove()
+            callback = null
+        }
+        fun register() {
+            if (callback != null) return
+            val owner = view.findViewTreeOnBackPressedDispatcherOwner() ?: return
+            val next = object : OnBackPressedCallback(true) {
+                override fun handleOnBackPressed() = latestDismiss()
+            }
+            val dispatcher = owner.onBackPressedDispatcher
+            if (owner is LifecycleOwner) dispatcher.addCallback(owner, next)
+            else dispatcher.addCallback(next)
+            callback = next
+        }
+        val listener = object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) = register()
+            override fun onViewDetachedFromWindow(v: View) = unregister()
+        }
+        // The Activity and ComponentDialog install this owner in their own view tree.
+        // Wait for attach when necessary; do not accidentally route to a parent Activity.
+        view.addOnAttachStateChangeListener(listener)
+        if (view.isAttachedToWindow) register()
+        onDispose {
+            view.removeOnAttachStateChangeListener(listener)
+            unregister()
+        }
+    }
+}
+
 /** One real system dialog window. Compose 1.12 does not expose the newer backgroundBlurRadius/windowShape properties. */
 @Composable
 internal fun SpeechRatePopupDialog(onDismiss: () -> Unit, content: @Composable (Window) -> Unit) =
@@ -123,7 +164,7 @@ internal fun SpeechRatePopupDialog(onDismiss: () -> Unit, inlineHost: Boolean,
     if (inlineHost) {
         // A real in-place modal, sibling of the caller's actual recorded page content.
         // A separate ComponentDialog has a different window token and cannot use this source.
-        BackHandler(onBack = onDismiss)
+        InlineSpeechRateBackHandler(onDismiss)
         val focus = remember { FocusRequester() }
         LaunchedEffect(focus) { focus.requestFocus() }
         Box(Modifier.fillMaxSize().testTag("speed-popup-inline-host").semantics {
