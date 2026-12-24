@@ -1,5 +1,9 @@
 package io.legado.app.ui.book.character
 
+import io.legado.app.help.readaloud.speech.SpeechSelection
+import kotlinx.coroutines.CancellationException
+
+import io.legado.app.ui.widget.compose.LegadoComposeTheme
 import android.os.Bundle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -37,6 +41,7 @@ class BookCharacterCardActivity : BaseActivity<ViewBinding>(
     private var characterId: Long = 0L
     private var character by mutableStateOf<BookCharacter?>(null)
     private var speechEngines by mutableStateOf<List<CharacterSpeechEngineUi>>(emptyList())
+    private var allCatalogSpeechEngines by mutableStateOf<List<CharacterSpeechEngineUi>>(emptyList())
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
         bookUrl = intent.getStringExtra(BookCharacterManageActivity.EXTRA_BOOK_URL).orEmpty()
@@ -44,13 +49,16 @@ class BookCharacterCardActivity : BaseActivity<ViewBinding>(
         characterId = intent.getLongExtra(BookCharacterManageActivity.EXTRA_CHARACTER_ID, 0L)
         composeView.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
         composeView.setContent {
-            CharacterCardScreen(
-                character = character,
-                onBack = ::finish,
-                onEdit = ::openEdit,
-                speechEngines = speechEngines,
-                onSpeechRouteChange = ::updateSpeechRoute
-            )
+            LegadoComposeTheme {
+                CharacterCardScreen(
+                    character = character,
+                    onBack = ::finish,
+                    onEdit = ::openEdit,
+                    speechEngines = speechEngines,
+                    allCatalogSpeechEngines = allCatalogSpeechEngines,
+                    onSpeechRouteChange = ::updateSpeechRoute
+                )
+            }
         }
         load()
     }
@@ -68,10 +76,14 @@ class BookCharacterCardActivity : BaseActivity<ViewBinding>(
         }
         lifecycleScope.launch {
             val data = withContext(IO) {
-                appDb.bookCharacterDao.getCharacter(characterId) to
-                    SpeechVoiceCatalogRepository
-                        .allGroups(applicationContext, appDb.httpTTSDao.all)
-                        .map { CharacterSpeechEngineUi(it) }
+                val httpAll = appDb.httpTTSDao.all
+                val selectable = SpeechVoiceCatalogRepository
+                    .allGroups(applicationContext, httpAll, includeArchived = false, includeDisabledPlugins = false)
+                    .map { CharacterSpeechEngineUi(it) }
+                val catalogAll = SpeechVoiceCatalogRepository
+                    .allGroups(applicationContext, httpAll, includeArchived = true, includeDisabledPlugins = true)
+                    .map { CharacterSpeechEngineUi(it) }
+                Triple(appDb.bookCharacterDao.getCharacter(characterId), selectable, catalogAll)
             }
             val item = data.first
             if (item == null) {
@@ -81,6 +93,7 @@ class BookCharacterCardActivity : BaseActivity<ViewBinding>(
             }
             character = item
             speechEngines = data.second
+            allCatalogSpeechEngines = data.third
         }
     }
 
@@ -91,8 +104,17 @@ class BookCharacterCardActivity : BaseActivity<ViewBinding>(
                 speechRouteJson = routeJson.trim(),
                 updatedAt = System.currentTimeMillis()
             )
-            withContext(IO) {
-                appDb.bookCharacterDao.updateCharacter(updated)
+            try {
+                withContext(IO) {
+                    SpeechSelection.commitCharacterReference(item, updated) {
+                        appDb.bookCharacterDao.updateCharacter(updated)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                toastOnUi(e.localizedMessage ?: "未能保存角色配音，请重新选择")
+                return@launch
             }
             ReadAloudConfigChangeNotifier.notifySpeech()
             character = updated

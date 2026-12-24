@@ -1,5 +1,6 @@
 package io.legado.app.ui.config
 
+import io.legado.app.ui.widget.compose.setLegadoContent
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
@@ -79,7 +80,7 @@ class AiImageProviderEditActivity : BaseActivity<ActivityAiImageProviderEditBind
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
-            setContent {
+            setLegadoContent {
                 val isOpenAi = providerType == AiImageProviderConfig.TYPE_OPENAI
                 AiImageProviderEditScreen(
                     name = nameText,

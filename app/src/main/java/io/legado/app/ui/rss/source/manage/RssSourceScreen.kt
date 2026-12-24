@@ -1,6 +1,13 @@
 package io.legado.app.ui.rss.source.manage
 
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.Alignment
+import io.legado.app.ui.management.RemainingPageSummary
+import io.legado.app.ui.management.RemainingPageEmpty
+import io.legado.app.ui.management.RemainingPageUiPolicy
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -80,9 +87,14 @@ internal fun RssSourceScreen(
         )
     }
 
-    AppManagementLazyColumn(
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+    Column(Modifier.widthIn(max = 840.dp).fillMaxSize()) {
+        RemainingPageSummary(sources.size, sources.count { it.enabled }, palette)
+        if (sources.isEmpty()) {
+            RemainingPageEmpty(palette, stringResource(R.string.p7_empty_rss_sources))
+        } else AppManagementLazyColumn(
         palette = palette,
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.weight(1f).fillMaxSize(),
         state = lazyListState,
         contentPadding = PaddingValues(bottom = 24.dp)
     ) {
@@ -94,17 +106,12 @@ internal fun RssSourceScreen(
             ) { source ->
                 ReorderableItem(reorderState, key = source.sourceUrl) {
                     itemRow(source) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_drag_handle),
-                            contentDescription = stringResource(R.string.sort),
-                            tint = palette.settings.secondaryText,
-                            modifier = Modifier
-                                .padding(end = 6.dp)
-                                .size(22.dp)
-                                .draggableHandle(
-                                    onDragStopped = { onReorder(orderedSources) }
-                                )
-                        )
+                        Box(Modifier.size(48.dp).draggableHandle(onDragStopped = { onReorder(orderedSources) }),
+                            contentAlignment = Alignment.Center) {
+                            Icon(painter = painterResource(R.drawable.ic_drag_handle),
+                                contentDescription = stringResource(R.string.sort), tint = palette.settings.secondaryText,
+                                modifier = Modifier.size(22.dp))
+                        }
                     }
                 }
             }
@@ -117,6 +124,8 @@ internal fun RssSourceScreen(
                 itemRow(source)
             }
         }
+    }
+    }
     }
 }
 
@@ -134,7 +143,11 @@ private fun RssSourceItemRow(
 ) {
     AppManagementListRow(
         title = source.sourceName,
-        subtitle = source.sourceGroup,
+        subtitle = listOfNotNull(
+            source.sourceGroup?.takeIf { it.isNotBlank() }?.let { RemainingPageUiPolicy.preview(it, 80) },
+            source.sourceComment?.takeIf { it.isNotBlank() }?.let { RemainingPageUiPolicy.preview(it, 120) },
+            if (!source.loginUrl.isNullOrBlank()) stringResource(R.string.p7_source_login_configured) else null,
+        ).joinToString(" · "),
         palette = palette,
         selected = isSelected,
         selectionVisible = isSelectMode,
@@ -143,9 +156,9 @@ private fun RssSourceItemRow(
         onToggleSelection = onToggleSelect,
         switchChecked = source.enabled,
         onSwitchChange = onToggleEnabled,
-        titleMaxLines = 1,
-        subtitleMaxLines = 1,
-        minHeight = 56.dp,
+        titleMaxLines = 2,
+        subtitleMaxLines = 3,
+        minHeight = 64.dp,
         drawPanelImage = false,
         onClick = {
             if (isSelectMode) onToggleSelect() else onEdit()

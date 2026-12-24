@@ -1,5 +1,9 @@
 package io.legado.app.ui.widget.compose
 
+import io.legado.app.lib.theme.rememberUiDesignSettings
+import io.legado.app.lib.theme.UiDesignColorMode
+import io.legado.app.lib.theme.UiDesignEngine
+import io.legado.app.help.config.ThemeConfig
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
@@ -10,11 +14,13 @@ import android.widget.ImageView
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
@@ -28,6 +34,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -38,6 +45,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.ripple
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -54,13 +67,20 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -83,6 +103,9 @@ import io.legado.app.utils.ColorUtils
 import io.legado.app.lib.theme.composeActionRadius
 import io.legado.app.lib.theme.composePanelRadius
 import io.legado.app.ui.widget.ModernActionPopup
+import top.yukonga.miuix.kmp.basic.Card as MiuixCard
+import top.yukonga.miuix.kmp.basic.CardDefaults as MiuixCardDefaults
+import top.yukonga.miuix.kmp.basic.Checkbox as MiuixCheckbox
 
 @Immutable
 data class AppSettingPalette(
@@ -102,7 +125,8 @@ data class AppSettingPalette(
     val panelRadiusPx: Float,
     val bodyFontFamily: FontFamily,
     val titleFontFamily: FontFamily,
-    val themeSignature: String
+    val themeSignature: String,
+    val materialHighlight: Int? = null
 )
 
 @Immutable
@@ -120,36 +144,91 @@ data class AppManagementMenuAction(
     val onClick: () -> Unit
 )
 
+/** Neutral tonal step for the existing-color M3 fallback; no accent tint at rest. */
+internal fun neutralSettingSurface(page: Color, amount: Float): Color {
+    val background = page.copy(alpha = 1f)
+    val ink = if (background.luminance() > .45f) Color.Black else Color.White
+    return ink.copy(alpha = amount.coerceIn(0f, 1f)).compositeOver(background)
+}
+
+internal data class OrdinarySettingMaterial(val color: Color, val visible: List<Color>) {
+    fun contrast(fg: Color): Float = visible.minOf { bg ->
+        val foreground = fg.compositeOver(bg).luminance()
+        val background = bg.luminance()
+        (maxOf(foreground, background) + .05f) / (minOf(foreground, background) + .05f)
+    }
+
+    fun readable(preferred: Color): Color {
+        if (contrast(preferred) >= 4.5f) return preferred
+        if (contrast(preferred.copy(alpha = 1f)) >= 4.5f) return preferred.copy(alpha = 1f)
+        return if (contrast(Color.Black) >= contrast(Color.White)) Color.Black else Color.White
+    }
+}
+
+internal fun ordinarySettingMaterial(base: Color, page: Color, variableBackdrop: Boolean): OrdinarySettingMaterial {
+    val backdrops = if (variableBackdrop) listOf(Color.Black, Color.White)
+        else listOf(page.copy(alpha = 1f))
+    val requested = (base.alpha * 255f + .5f).toInt().coerceIn(0, 255)
+    for (alpha in requested..255) {
+        val candidate = base.copy(alpha = alpha / 255f)
+        val material = OrdinarySettingMaterial(candidate, backdrops.map { candidate.compositeOver(it) })
+        if (maxOf(material.contrast(Color.Black), material.contrast(Color.White)) >= 4.5f) return material
+    }
+    val opaque = base.copy(alpha = 1f)
+    return OrdinarySettingMaterial(opaque, listOf(opaque))
+}
+
 @Composable
 fun rememberAppSettingPalette(): AppSettingPalette {
     val context = LocalContext.current
     val dialogStyle = rememberAppDialogStyle()
     val themeUiPalette = rememberThemeUiPalette()
-    val rowBaseColor = themeUiPalette.cardColor
+    val design = rememberUiDesignSettings()
+    val materialEngine = !AppConfig.isEInkMode && design.engine == UiDesignEngine.MATERIAL_EXPRESSIVE
+    val page = Color(context.backgroundColor)
+    // MD3 reference groups use surfaceContainerLow, not an accented glass swatch.
+    // Keep deliberate theme card colors and dynamic/seed surface roles unchanged.
+    val rowBaseColor = if (materialEngine && !themeUiPalette.hasCustomCardColor) neutralSettingSurface(page, .045f).toArgb()
+        else themeUiPalette.cardColor
     // 文字/强调前景色按实际背景明暗推导，避免随 night 标志产生深底深字/浅底白字
     val customUiText = AppConfig.uiFontColor.toThemeTextColorOrNull()
     val customTitleText = AppConfig.titleFontColor.toThemeTextColorOrNull()
-    val secondaryText = if (customUiText != null) {
-        Color(customUiText).copy(alpha = 0.72f)
+    val rawSecondaryText = if (customUiText != null) {
+        ColorUtils.withAlpha(customUiText, 0.72f)
     } else {
-        Color(context.secondaryTextColor)
+        context.secondaryTextColor
     }
-    val page = Color(context.backgroundColor)
-    val row = UiCorner.surfaceColor(rowBaseColor)
-    val rowPressed = UiCorner.surfaceColor(rowBaseColor, pressed = true)
-    val divider = Color(themeUiPalette.dividerColor)
-    val bottomBarBase = if (themeUiPalette.hasCustomCardColor || themeUiPalette.hasCustomMutedColor) {
+    val initialRow = UiCorner.surfaceColor(rowBaseColor)
+    // Ordinary cards retain user-selected opacity, but do not acquire a synthetic
+    // accent tint when the independent glass permission changes. For a variable
+    // wallpaper, raise alpha only enough for one readable neutral foreground.
+    val ordinary = remember(context, themeUiPalette.signature, initialRow, page) {
+        ordinarySettingMaterial(Color(initialRow), page, ThemeConfig.hasUsableBgImage(context))
+    }
+    val row = ordinary.color.toArgb()
+    val secondaryText = ordinary.readable(Color(rawSecondaryText))
+    val rowPressed = Color(context.accentColor).copy(alpha = .08f)
+        .compositeOver(ordinary.color).toArgb()
+    val divider = if (materialEngine) ordinary.readable(Color(rawSecondaryText)).copy(alpha = .12f)
+        else Color(themeUiPalette.dividerColor)
+    val bottomBarBase = if (materialEngine && design.colorMode != UiDesignColorMode.EXISTING) {
+        themeUiPalette.tabBackgroundColor
+    } else if (themeUiPalette.hasCustomCardColor || themeUiPalette.hasCustomMutedColor) {
         themeUiPalette.mutedColor
     } else {
         context.bottomBackground
     }
-    val bottomBarText = Color(customUiText ?: context.primaryTextColor)
+    val bottomBarText = Color(ColorUtils.readableForeground(customUiText ?: context.primaryTextColor, bottomBarBase))
     val border = UiCorner.panelBorderColor(context)
-    val primaryText = Color(customTitleText ?: customUiText ?: context.titleTextColor)
-    val accentArgb = context.accentColor
+    val preferredTitle = customTitleText ?: customUiText ?: context.titleTextColor
+    val primaryText = ordinary.readable(Color(preferredTitle))
+    val accentArgb = ordinary.readable(Color(context.accentColor)).toArgb()
     val accent = Color(accentArgb)
-    val onAccent = if (ColorUtils.isColorLight(accentArgb)) Color.Black else Color.White
-    val panelRadiusPx = UiCorner.panelRadius(context)
+    val onAccent = if (ColorUtils.prefersDarkForeground(accentArgb)) Color.Black else Color.White
+    val danger = ordinary.readable(dialogStyle.danger)
+    val panelRadiusPx = if (materialEngine) with(LocalDensity.current) {
+        AppSettingDensity.MaterialGroupRadius.toPx() * UiCorner.scale()
+    } else UiCorner.panelRadius(context)
     return remember(
         page,
         row,
@@ -162,7 +241,7 @@ fun rememberAppSettingPalette(): AppSettingPalette {
         secondaryText,
         accent,
         onAccent,
-        dialogStyle.danger,
+        danger,
         panelRadiusPx,
         dialogStyle.bodyFontFamily,
         dialogStyle.titleFontFamily,
@@ -179,13 +258,14 @@ fun rememberAppSettingPalette(): AppSettingPalette {
             primaryText = primaryText,
             secondaryText = secondaryText,
             accent = accent,
-            danger = dialogStyle.danger,
+            danger = danger,
             disabledText = secondaryText.copy(alpha = 0.48f),
             onAccent = onAccent,
             panelRadiusPx = panelRadiusPx,
             bodyFontFamily = dialogStyle.bodyFontFamily,
             titleFontFamily = dialogStyle.titleFontFamily,
-            themeSignature = themeUiPalette.signature
+            themeSignature = themeUiPalette.signature,
+            materialHighlight = null
         )
     }
 }
@@ -256,6 +336,47 @@ fun AppManagementLazyColumn(
     }
 }
 
+/**
+ * Shared native section surface used by ordinary settings and audio groups.
+ * The reference HapeLee/legado-with-MD3 SplicedColumnGroup (GPLv3) chooses the
+ * native Miuix card or a Material group; user artwork keeps its old drawable.
+ * No backdrop capture or static glass tint on ordinary lists.
+ */
+@Composable
+fun AppNativeSectionSurface(
+    palette: AppSettingPalette,
+    modifier: Modifier = Modifier,
+    drawPanelImage: Boolean = true,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val context = LocalContext.current
+    val radius = with(LocalDensity.current) { palette.panelRadiusPx.toDp() }
+    val image = if (drawPanelImage) remember(context, palette.panelRadiusPx, palette.themeSignature) {
+        UiCorner.panelImageDrawable(context, palette.panelRadiusPx, alphaMultiplier = .15f)
+    } else null
+    val shape = RoundedCornerShape(radius)
+    val cardColor = Color(palette.row)
+    val border = palette.border?.let { BorderStroke(with(LocalDensity.current) { 1f.toDp() }, Color(it)) }
+    if (image != null) {
+        Column(modifier.fillMaxWidth().clip(shape).appSettingPanelBackground(
+            normalColor = palette.row, panelImage = image, borderColor = palette.border,
+            radiusPx = palette.panelRadiusPx), content = content)
+    } else if (appUsesMiuix()) {
+        MiuixCard(
+            modifier = modifier.fillMaxWidth().then(border?.let { Modifier.border(it, shape) } ?: Modifier),
+            cornerRadius = radius,
+            insideMargin = PaddingValues(0.dp),
+            colors = MiuixCardDefaults.defaultColors(color = cardColor, contentColor = palette.primaryText),
+            content = content
+        )
+    } else {
+        Surface(modifier = modifier.fillMaxWidth(), shape = shape, color = cardColor,
+            contentColor = palette.primaryText, border = border, tonalElevation = 0.dp) {
+            Column(content = content)
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun AppManagementCard(
@@ -271,7 +392,6 @@ fun AppManagementCard(
 ) {
     val context = LocalContext.current
     val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
     val panelRadiusPx = palette.settings.panelRadiusPx
     val panelImage = if (drawPanelImage) {
         remember(context, panelRadiusPx, palette.settings.themeSignature) {
@@ -280,18 +400,61 @@ fun AppManagementCard(
     } else {
         null
     }
+    val miuix = appUsesMiuix()
+    val radius = with(LocalDensity.current) { panelRadiusPx.toDp() }
+    val shape = RoundedCornerShape(radius)
+    val nativeModifier = modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp)
+        .then(if (onClick != null) Modifier.heightIn(min = AppSettingDensity.MinTouch) else Modifier)
+    val border = palette.settings.border?.let { BorderStroke(with(LocalDensity.current) { 1f.toDp() }, Color(it)) }
+    if (panelImage == null) {
+        val container = Color(palette.settings.row)
+        if (miuix) {
+            val cardModifier = nativeModifier.then(border?.let { Modifier.border(it, shape) } ?: Modifier)
+                .then(if (!enabled && onClick != null) Modifier.semantics { disabled() } else Modifier)
+            val cardColors = MiuixCardDefaults.defaultColors(color = container, contentColor = palette.settings.primaryText)
+            if (enabled && onClick != null) {
+                MiuixCard(
+                    modifier = cardModifier, cornerRadius = radius, insideMargin = insidePadding,
+                    colors = cardColors, onClick = onClick, onLongPress = onLongClick, content = content
+                )
+            } else {
+                MiuixCard(modifier = cardModifier, cornerRadius = radius, insideMargin = insidePadding,
+                    colors = cardColors, content = content)
+            }
+        } else if (onClick != null && onLongClick == null) {
+            Surface(onClick = onClick, enabled = enabled, modifier = nativeModifier,
+                shape = shape, color = container, contentColor = palette.settings.primaryText,
+                border = border, tonalElevation = 0.dp, interactionSource = interactionSource) {
+                Column(Modifier.padding(insidePadding), content = content)
+            }
+        } else {
+            Surface(modifier = nativeModifier, shape = shape, color = container,
+                contentColor = palette.settings.primaryText, border = border, tonalElevation = 0.dp) {
+                Column(
+                    modifier = Modifier.then(if (onClick != null) Modifier.fillMaxWidth().heightIn(min = AppSettingDensity.MinTouch).combinedClickable(
+                        enabled = enabled, interactionSource = interactionSource, indication = ripple(),
+                        onClick = onClick, onLongClick = onLongClick) else Modifier)
+                        .padding(insidePadding),
+                    content = content
+                )
+            }
+        }
+        return
+    }
+    // Only explicitly configured panel imagery requires the original drawable path.
+    val pressed by interactionSource.collectIsPressedAsState()
     val clickableModifier = when {
         onClick != null && onLongClick != null -> Modifier.combinedClickable(
             enabled = enabled,
             interactionSource = interactionSource,
-            indication = null,
+            indication = if (miuix) null else ripple(),
             onClick = onClick,
             onLongClick = onLongClick
         )
         onClick != null -> Modifier.clickable(
             enabled = enabled,
             interactionSource = interactionSource,
-            indication = null,
+            indication = if (miuix) null else ripple(),
             onClick = onClick
         )
         else -> Modifier
@@ -300,11 +463,14 @@ fun AppManagementCard(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 4.dp)
+            .then(if (onClick != null) Modifier.heightIn(min = AppSettingDensity.MinTouch) else Modifier)
+            .clip(shape)
             .appSettingPanelBackground(
                 normalColor = if (pressed) palette.settings.rowPressed else palette.settings.row,
                 panelImage = panelImage.takeIf { drawPanelImage },
                 borderColor = palette.settings.border,
-                radiusPx = panelRadiusPx
+                radiusPx = panelRadiusPx,
+                materialHighlight = palette.settings.materialHighlight.takeIf { !pressed }
             )
             .then(clickableModifier)
             .padding(insidePadding),
@@ -340,6 +506,7 @@ fun AppManagementListRow(
     trailingBeforeSwitch: (@Composable RowScope.() -> Unit)? = null,
     leadingContent: (@Composable () -> Unit)? = null
 ) {
+    val miuix = appUsesMiuix()
     AppManagementCard(
         palette = palette,
         modifier = modifier.fillMaxWidth(),
@@ -378,7 +545,7 @@ fun AppManagementListRow(
                 Text(
                     text = title,
                     color = palette.settings.primaryText,
-                    fontSize = 15.sp,
+                    style = if (miuix) LocalTextStyle.current.copy(fontSize = 15.sp) else MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Medium,
                     fontFamily = palette.settings.bodyFontFamily,
                     maxLines = titleMaxLines,
@@ -388,7 +555,7 @@ fun AppManagementListRow(
                     Text(
                         text = it,
                         color = palette.settings.secondaryText,
-                        fontSize = 12.sp,
+                        style = if (miuix) LocalTextStyle.current.copy(fontSize = 12.sp) else MaterialTheme.typography.bodySmall,
                         fontFamily = palette.settings.bodyFontFamily,
                         maxLines = subtitleMaxLines,
                         overflow = TextOverflow.Ellipsis,
@@ -414,7 +581,7 @@ fun AppManagementListRow(
             }
             if (moreActions.isNotEmpty()) {
                 Box(
-                    modifier = Modifier.size(36.dp),
+                    modifier = Modifier.size(AppSettingDensity.MinTouch),
                     contentAlignment = Alignment.Center
                 ) {
                     AppManagementMoreActionButton(
@@ -436,7 +603,7 @@ fun AppManagementListRow(
             } else {
                 onMore?.let {
                     Box(
-                        modifier = Modifier.size(36.dp),
+                        modifier = Modifier.size(AppSettingDensity.MinTouch),
                         contentAlignment = Alignment.Center
                     ) {
                         AppManagementIconAction(
@@ -481,7 +648,7 @@ private fun AppManagementSelectionSlot(
     if (!animated && !reserveSpace && !visible) {
         return
     }
-    val targetWidth = if (visible || reserveSpace) 36.dp else 0.dp
+    val targetWidth = if (visible || reserveSpace) AppSettingDensity.MinTouch else 0.dp
     val width by animateDpAsState(
         targetValue = targetWidth,
         animationSpec = tween(durationMillis = 140),
@@ -517,42 +684,24 @@ private fun AppManagementCheckbox(
     onToggleSelection: (() -> Unit)?,
     modifier: Modifier = Modifier
 ) {
-    val checkedProgress by animateFloatAsState(
-        targetValue = if (selected) 1f else 0f,
-        animationSpec = tween(durationMillis = 120),
-        label = "managementCheckboxChecked"
-    )
-    Box(
-        modifier = modifier
-            .size(24.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(palette.settings.accent.copy(alpha = checkedProgress))
-            .border(
-                width = 1.2.dp,
-                color = if (selected) {
-                    palette.settings.accent
-                } else {
-                    palette.settings.secondaryText.copy(alpha = 0.46f)
-                },
-                shape = RoundedCornerShape(8.dp)
-            )
-            .clickable(
-                enabled = onToggleSelection != null,
-                indication = null,
-                interactionSource = remember { MutableInteractionSource() }
-            ) { onToggleSelection?.invoke() },
-        contentAlignment = Alignment.Center
-    ) {
-        Icon(
-            painter = painterResource(id = R.drawable.ic_check),
-            contentDescription = null,
-            tint = palette.settings.onAccent,
-            modifier = Modifier
-                .size(16.dp)
-                .graphicsLayer {
-                    alpha = checkedProgress
-                }
-        )
+    val checkedChange: ((Boolean) -> Unit)? = onToggleSelection?.let { callback -> { _ -> callback() } }
+    // Native checkbox visuals are compact; a single real 48dp toggle target
+    // owns interaction/semantics in both engines. Do not let the native 20–24dp
+    // visual mark expose a second action or an undersized accessibility target.
+    val target = if (checkedChange != null) Modifier.toggleable(
+        value = selected, role = Role.Checkbox, onValueChange = checkedChange
+    ) else Modifier
+    Box(modifier.size(AppSettingDensity.MinTouch).then(target), contentAlignment = Alignment.Center) {
+        if (appUsesMiuix()) {
+            val state = if (selected) ToggleableState.On else ToggleableState.Off
+            MiuixCheckbox(state = state, onClick = null, enabled = checkedChange != null)
+        } else {
+            Checkbox(checked = selected, onCheckedChange = null,
+                enabled = checkedChange != null,
+                colors = CheckboxDefaults.colors(checkedColor = palette.settings.accent,
+                    checkmarkColor = palette.settings.onAccent,
+                    uncheckedColor = palette.settings.secondaryText))
+        }
     }
 }
 
@@ -565,6 +714,14 @@ fun AppManagementMoreActionButton(
     contentDescription: String? = null,
     tint: Color = palette.settings.primaryText
 ) {
+    if (!appUsesMiuix() || !reducedChromeMotion()) {
+        AppChromeOverflow(actionsProvider = actionsProvider, palette = palette,
+            modifier = modifier.size(AppSettingDensity.MinTouch), iconRes = iconRes,
+            label = contentDescription ?: stringResource(R.string.more_menu), tint = tint)
+        return
+    }
+    // Match AppChromeOverflow's reduced-motion Miuix fallback condition exactly;
+    // do not call the native dispatcher-hosted WindowListPopup which crashed earlier.
     var popupHandle by remember { mutableStateOf<ModernActionPopup.Handle?>(null) }
     DisposableEffect(Unit) {
         onDispose {
@@ -602,7 +759,7 @@ fun AppManagementMoreActionButton(
                 )
             }
         },
-        modifier = modifier.size(36.dp)
+        modifier = modifier.size(AppSettingDensity.MinTouch)
     )
 }
 
@@ -614,9 +771,9 @@ fun AppManagementIconAction(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    IconButton(
+    AppNativeIconButton(
         onClick = onClick,
-        modifier = modifier.size(36.dp)
+        modifier = modifier
     ) {
         Icon(
             painter = painterResource(id = iconRes),
@@ -637,14 +794,15 @@ fun AppSettingSectionTitle(
     Text(
         text = title.toString(),
         color = palette.accent,
-        fontSize = 14.sp,
+        fontSize = AppSettingDensity.SectionTitleSize,
         fontWeight = FontWeight.Medium,
         fontFamily = palette.titleFontFamily,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
         modifier = modifier
             .fillMaxWidth()
-            .padding(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 8.dp)
+            .padding(start = AppSettingDensity.RowHorizontal, top = AppSettingDensity.SectionTop,
+                end = AppSettingDensity.RowHorizontal, bottom = AppSettingDensity.SectionBottom)
     )
 }
 
@@ -652,7 +810,8 @@ fun Modifier.appSettingPanelBackground(
     normalColor: Int,
     panelImage: Drawable?,
     borderColor: Int?,
-    radiusPx: Float
+    radiusPx: Float,
+    materialHighlight: Int? = null
 ): Modifier {
     return drawWithCache {
         val path = Path()
@@ -663,6 +822,10 @@ fun Modifier.appSettingPanelBackground(
         val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
             color = normalColor
+            if (materialHighlight != null && size.height > 0f) {
+                shader = android.graphics.LinearGradient(0f, 0f, 0f, size.height,
+                    materialHighlight, normalColor, android.graphics.Shader.TileMode.CLAMP)
+            }
         }
         val strokePaint = borderColor?.let { color ->
             Paint(Paint.ANTI_ALIAS_FLAG).apply {

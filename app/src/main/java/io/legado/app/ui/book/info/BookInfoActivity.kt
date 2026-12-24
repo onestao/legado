@@ -1,5 +1,6 @@
 package io.legado.app.ui.book.info
 
+import io.legado.app.ui.widget.compose.setLegadoContent
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.graphics.Bitmap
@@ -557,7 +558,7 @@ class BookInfoActivity :
         composeBookInfoView = ComposeView(this@BookInfoActivity).apply {
             id = View.generateViewId()
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-            setContent {
+            setLegadoContent {
                 val actions = remember { composeBookInfoActions() }
                 BookInfoComposeRoute(
                     state = composeBookInfoState,

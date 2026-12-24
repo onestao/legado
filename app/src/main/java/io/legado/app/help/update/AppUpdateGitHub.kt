@@ -1,6 +1,9 @@
 package io.legado.app.help.update
 
+import android.os.Build
 import androidx.annotation.Keep
+import io.legado.app.BuildConfig
+import io.legado.app.R
 import io.legado.app.constant.AppConst
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.coroutine.Coroutine
@@ -9,77 +12,52 @@ import io.legado.app.help.http.okHttpClient
 import io.legado.app.help.http.text
 import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonArray
-import io.legado.app.utils.fromJsonObject
 import kotlinx.coroutines.CoroutineScope
+import splitties.init.appCtx
 
 @Keep
-@Suppress("unused")
 object AppUpdateGitHub : AppUpdate.AppUpdateInterface {
 
-    private val checkVariant: AppVariant
-        get() = AppVariant.OFFICIAL
-
-    private suspend fun getLatestRelease(): List<AppReleaseInfo> {
-        val lastReleaseUrl = if (checkVariant.isBeta()) {
-            "https://api.github.com/repos/Rimchars/legado/releases/tags/latest-arm64-debug"
-        } else {
-            "https://api.github.com/repos/Rimchars/legado/releases?per_page=10"
+    private suspend fun getLatestRelease(): List<GithubRelease> {
+        val response = okHttpClient.newCallResponse {
+            url(AppUpdateConfig.applyGithubProxy(OfficialUpdatePolicy.API_RELEASES_URL))
         }
-        val res = okHttpClient.newCallResponse {
-            url(AppUpdateConfig.applyGithubProxy(lastReleaseUrl))
-        }
-        if (!res.isSuccessful) {
-            throw NoStackTraceException("获取新版本出错(${res.code})")
-        }
-        val body = res.body.text()
-        if (body.isBlank()) {
-            throw NoStackTraceException("获取新版本出错")
-        }
-        if (!checkVariant.isBeta()) {
-            return GSON.fromJsonArray<GithubRelease>(body)
-                .getOrElse {
-                    throw NoStackTraceException("获取新版本出错" + it.localizedMessage)
-                }
-                .filterNot { it.isPreRelease }
-                .flatMap { it.gitReleaseToAppReleaseInfo() }
-                .sortedByDescending { it.createdAt }
-        }
-        return GSON.fromJsonObject<GithubRelease>(body)
-            .getOrElse {
-                throw NoStackTraceException("获取新版本出错" + it.localizedMessage)
+        response.use { res ->
+            if (!res.isSuccessful) {
+                throw NoStackTraceException("获取新版本出错(${res.code})")
             }
-            .gitReleaseToAppReleaseInfo()
-            .sortedByDescending { it.createdAt }
+            val body = res.body.text()
+            if (body.isBlank()) throw NoStackTraceException("获取新版本出错")
+            return GSON.fromJsonArray<GithubRelease>(body)
+                .getOrElse { throw NoStackTraceException("获取新版本出错" + it.localizedMessage) }
+        }
     }
 
-    override fun check(
-        scope: CoroutineScope,
-    ): Coroutine<AppUpdate.UpdateInfo> {
-        return Coroutine.async(scope) {
-            checkNow()
-        }.timeout(10000)
-    }
+    override fun check(scope: CoroutineScope): Coroutine<AppUpdate.UpdateInfo> =
+        Coroutine.async(scope) { checkNow() }.timeout(10000)
 
     suspend fun checkNow(): AppUpdate.UpdateInfo {
-        return getLatestRelease()
-            .filter { it.appVariant == checkVariant }
-            .filter { it.supportsDeviceAbi() }
-            .firstOrNull {
-                if (it.versionCode > 0L) {
-                    it.versionCode > AppConst.appInfo.versionCode
-                } else {
-                    it.versionName > AppConst.appInfo.versionName
-                }
-            }
-            ?.let {
-                AppUpdate.UpdateInfo(
-                    tagName = it.versionName,
-                    updateLog = it.note,
-                    downloadUrl = AppUpdateConfig.applyGithubProxy(it.downloadUrl),
-                    fileName = it.name,
-                    versionCode = it.versionCode
-                )
-            }
+        AppUpdateConfig.normalizeOfficialSource()
+        // The debug/test package is a different install identity. It has no public
+        // release update path; a separately configured internal beta still works.
+        if (!OfficialUpdatePolicy.supportsInstalledPackage(BuildConfig.APPLICATION_ID)) {
+            throw NoStackTraceException(appCtx.getString(R.string.official_update_not_production))
+        }
+        val releases = OfficialUpdatePolicy.candidates(
+            getLatestRelease(), BuildConfig.APPLICATION_ID, Build.SUPPORTED_ABIS.toList()
+        )
+        if (releases.isEmpty()) {
+            throw NoStackTraceException(appCtx.getString(R.string.official_update_no_compatible))
+        }
+        val release = releases.firstOrNull { it.expectation.versionCode > AppConst.appInfo.versionCode }
             ?: throw AppUpdate.latestVersionError()
+        return AppUpdate.UpdateInfo(
+            tagName = release.versionName,
+            updateLog = release.releaseNotes,
+            downloadUrl = AppUpdateConfig.applyGithubProxy(release.downloadUrl),
+            fileName = release.fileName,
+            versionCode = release.expectation.versionCode,
+            officialExpectation = release.expectation
+        )
     }
 }

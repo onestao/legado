@@ -112,6 +112,12 @@
                 app:labelVisibilityMode="unlabeled"
                 app:menu="@menu/main_bnv" />
 
+            <androidx.compose.ui.platform.ComposeView
+                android:id="@+id/main_native_chrome"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:visibility="gone" />
+
         </FrameLayout>
 
         <FrameLayout

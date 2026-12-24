@@ -10,7 +10,10 @@ import io.legado.app.data.appDb
 import io.legado.app.data.entities.HttpTTS
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.readaloud.speech.SpeechRoute
+import io.legado.app.help.readaloud.speech.SpeechRouteAvailability
 import io.legado.app.help.readaloud.speech.SpeechRouteSanitizer
+import io.legado.app.help.readaloud.speech.SpeechVoiceCatalogRepository
+import io.legado.app.help.readaloud.speech.TtsEngineMetadataStore
 import io.legado.app.service.BaseReadAloudService
 import io.legado.app.service.HttpReadAloudService
 import io.legado.app.service.TTSReadAloudService
@@ -29,23 +32,43 @@ object ReadAloud {
     private fun getReadAloudClass(): Class<*> {
         val ttsEngine = ttsEngine
         val route = SpeechRoute.fromTtsEngineValue(ttsEngine)
+        val allHttp = appDb.httpTTSDao.all
+        val httpById = allHttp.associateBy { it.id }
+        val activeHttp = allHttp.filterNot { TtsEngineMetadataStore.isHttpArchived(it.id) }
         if (AppConfig.aiReadAloudRoleEnabled) {
-            httpTTS = route
+            val preferredHttp = route
                 .takeIf { it.engineType == SpeechRoute.ENGINE_HTTP }
                 ?.engineValue
                 ?.toLongOrNull()
-                ?.let { appDb.httpTTSDao.get(it) }
-                ?: appDb.httpTTSDao.all.firstOrNull()
+                ?.takeUnless(TtsEngineMetadataStore::isHttpArchived)
+                ?.let { httpById[it] }
+            httpTTS = preferredHttp ?: activeHttp.firstOrNull()
             return HttpReadAloudService::class.java
         }
         if (ttsEngine.isNullOrBlank() || route.engineType == SpeechRoute.ENGINE_SYSTEM) {
             return TTSReadAloudService::class.java
         }
+        if (route.engineType == SpeechRoute.ENGINE_PLUGIN) {
+            return if (SpeechRouteAvailability.isPlayable(route, httpById)) {
+                HttpReadAloudService::class.java
+            } else {
+                val hasAlt = SpeechVoiceCatalogRepository.assignableRoutes(activeHttp).any {
+                    it.engineType == SpeechRoute.ENGINE_HTTP || it.engineType == SpeechRoute.ENGINE_PLUGIN
+                }
+                if (hasAlt) HttpReadAloudService::class.java else TTSReadAloudService::class.java
+            }
+        }
         if (route.engineType == SpeechRoute.ENGINE_HTTP) {
-            httpTTS = route.engineValue.toLongOrNull()?.let { appDb.httpTTSDao.get(it) }
-            if (httpTTS != null) {
+            val id = route.engineValue.toLongOrNull()
+            val candidate = id?.let { httpById[it] }
+            if (candidate != null && !TtsEngineMetadataStore.isHttpArchived(candidate.id)) {
+                httpTTS = candidate
                 return HttpReadAloudService::class.java
             }
+            httpTTS = activeHttp.firstOrNull()
+            val hasAlt = activeHttp.isNotEmpty() || SpeechVoiceCatalogRepository.pluginGroups(includeDisabled = false)
+                .any { it.warning.isBlank() }
+            return if (hasAlt) HttpReadAloudService::class.java else TTSReadAloudService::class.java
         }
         return TTSReadAloudService::class.java
     }

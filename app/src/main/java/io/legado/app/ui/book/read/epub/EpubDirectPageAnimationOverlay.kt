@@ -122,6 +122,12 @@ internal class EpubDirectPageAnimationOverlay(
         super.onDraw(canvas)
         if (released || sourceBitmap.isRecycled || width <= 0 || height <= 0) return
         if (opaqueBackground || drawableTargetBitmap() != null) canvas.drawColor(backgroundColor)
+        // No prepared or committed live target: hold the complete source page.
+        // A renderer at progress zero can still paint an incoming edge shadow.
+        if (!canAnimate && style != EpubDirectPageAnimationPolicy.Style.None) {
+            drawBitmap(canvas, sourceBitmap, 0f)
+            return
+        }
         when (style) {
             EpubDirectPageAnimationPolicy.Style.Cover -> drawCover(canvas)
             EpubDirectPageAnimationPolicy.Style.Slide -> drawSlide(canvas)

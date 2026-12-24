@@ -3,6 +3,7 @@ package io.legado.app.lib.cronet
 import android.annotation.SuppressLint
 import android.os.Build
 import androidx.annotation.Keep
+import io.legado.app.help.http.isWebSocketUpgradeRequest
 import io.legado.app.help.http.CookieManager
 import io.legado.app.help.http.CookieManager.cookieJarHeader
 import io.legado.app.utils.printOnDebug
@@ -24,6 +25,8 @@ class CronetInterceptor(private val cookieJar: CookieJar) : Interceptor {
             throw IOException("Canceled")
         }
         val original: Request = chain.request()
+        // Cronet HTTP responses cannot supply OkHttp's upgraded socket.
+        if (original.isWebSocketUpgradeRequest()) return chain.proceed(original)
         //Cronet未初始化
         if (!CronetLoader.install() || cronetEngine == null) {
             return chain.proceed(original)

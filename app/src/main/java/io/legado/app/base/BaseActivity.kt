@@ -25,6 +25,7 @@ import io.legado.app.constant.EventBus
 import io.legado.app.constant.Theme
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.ThemeConfig
+import io.legado.app.help.config.ThemeActivityRecreationGate
 import io.legado.app.lib.theme.ThemeStore
 import io.legado.app.lib.theme.UiCorner
 import io.legado.app.lib.theme.applyUiBodyTypefaceDeep
@@ -56,6 +57,30 @@ abstract class BaseActivity<VB : ViewBinding>(
     protected abstract val binding: VB
     private var lastThemeValuesChanged = 0L
     private var lastNightMode = false
+    private val themeActivityRecreationGate = ThemeActivityRecreationGate()
+
+    protected fun shouldHandleThemeRecreateEvent(event: String): Boolean =
+        themeActivityRecreationGate.shouldHandle(event)
+
+    // Used only by the two hosts that explicitly recreate on RECREATE events.
+    // AppCompat can also call Activity.recreate on a uiMode transition.
+    protected fun beginThemeSafeRecreate(): Boolean =
+        !isFinishing && !isDestroyed && themeActivityRecreationGate.beginRecreate()
+
+    protected fun themeSafeRecreateFailed() = themeActivityRecreationGate.recreateFailed()
+
+    /** Hot Compose hosts keep their View tree. AppCompat may deliver a manual configuration callback
+     * without distributing it to descendants; mirror the reference application's in-place refresh.
+     * Explicit package/restore refreshes and legacy-only hosts retain their existing recreation path.
+     */
+    protected fun applyCommittedModeTheme() {
+        if (theme == Theme.Auto) {
+            setTheme(if (AppConfig.isNightTheme) R.style.AppTheme_Dark else R.style.AppTheme_Light)
+        }
+        window.decorView.dispatchConfigurationChanged(resources.configuration)
+        invalidateOptionsMenu()
+        refreshThemeBackgroundIfChanged()
+    }
 
     val isInMultiWindow: Boolean
         @SuppressLint("ObsoleteSdkInt")
@@ -97,6 +122,7 @@ abstract class BaseActivity<VB : ViewBinding>(
     override fun onCreate(savedInstanceState: Bundle?) {
         window.decorView.disableAutoFill()
         initTheme()
+        themeActivityRecreationGate.initialized(ThemeConfig.committedModeTransitionGeneration())
         super.onCreate(savedInstanceState)
         lastNightMode = AppConfig.isNightTheme
         applyPreferredRefreshRate()
@@ -106,7 +132,11 @@ abstract class BaseActivity<VB : ViewBinding>(
             .observe(this) { isNightTheme ->
                 if (isNightTheme == AppConfig.isNightTheme) {
                     lastNightMode = isNightTheme
+                    // Explicit background notices include asynchronous photo downloads,
+                    // which can finish without changing ThemeStore preference stamps.
+                    // MainActivity independently deduplicates by actual file identity.
                     lastThemeValuesChanged = ThemeStore.valuesChanged(this)
+                    setupSystemBar()
                     applyRootBackgroundPolicy()
                     upBackgroundImage()
                 }

@@ -236,6 +236,10 @@ class AudioPlayActivity :
                 showAudioCacheRangeDialog(it)
             }
         }
+        binding.ivPlayMode?.setOnClickListener {
+            AudioPlay.changePlayMode()
+        }
+        updatePlayModeIcon()
         binding.fabPlayStop.setOnClickListener {
             playButton()
         }
@@ -294,6 +298,10 @@ class AudioPlayActivity :
     }
 
     private fun updatePlayModeIcon() {
+        binding.ivPlayMode?.apply {
+            setImageResource(playMode.iconRes)
+            contentDescription=getPlayModeTitle(playMode)
+        }
         invalidateOptionsMenu()
     }
 
@@ -442,8 +450,10 @@ class AudioPlayActivity :
             AudioPlay.status = it
             if (it == Status.PLAY) {
                 binding.fabPlayStop.setImageResource(R.drawable.ic_pause_24dp)
+                binding.fabPlayStop.contentDescription=getString(R.string.pause)
             } else {
                 binding.fabPlayStop.setImageResource(R.drawable.ic_play_24dp)
+                binding.fabPlayStop.contentDescription=getString(R.string.audio_play)
             }
         }
         observeEventSticky<String>(EventBus.AUDIO_SUB_TITLE) {

@@ -4,24 +4,21 @@ package io.legado.app.ui.rss.article
 
 import android.content.Context
 import android.content.Intent
-import android.content.res.Configuration
-import android.graphics.drawable.Drawable
-import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.StateListDrawable
 import android.os.Bundle
-import android.view.Gravity
 import android.view.Menu
 import android.view.MenuItem
 import android.view.MotionEvent
-import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.InputMethodManager
-import android.widget.HorizontalScrollView
-import android.widget.LinearLayout
-import android.widget.TextView
 import androidx.activity.addCallback
 import androidx.activity.viewModels
 import androidx.appcompat.widget.SearchView
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import io.legado.app.ui.widget.compose.LegadoComposeTheme
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.FragmentStatePagerAdapter
 import androidx.lifecycle.lifecycleScope
@@ -29,9 +26,6 @@ import io.legado.app.R
 import io.legado.app.base.VMBaseActivity
 import io.legado.app.databinding.ActivityRssArtivlesBinding
 import io.legado.app.help.source.sortUrls
-import io.legado.app.lib.theme.accentColor
-import io.legado.app.lib.theme.primaryTextColor
-import io.legado.app.lib.theme.uiTypeface
 import io.legado.app.ui.login.SourceLoginActivity
 import io.legado.app.ui.rss.source.edit.RssSourceEditActivity
 import io.legado.app.ui.widget.dialog.VariableDialog
@@ -52,7 +46,6 @@ class RssSortActivity : VMBaseActivity<ActivityRssArtivlesBinding, RssSortViewMo
     private var sortUrls: List<Pair<String, String>>? = null
     private val sortList = mutableListOf<Pair<String, String>>()
     private val fragmentMap = hashMapOf<String, Fragment>()
-    private val orientation by lazy { resources.configuration.orientation }
     private var shouldFocusSearch = false
     private var pureSearch = false
     private val editSourceResult = registerForActivityResult(
@@ -66,153 +59,38 @@ class RssSortActivity : VMBaseActivity<ActivityRssArtivlesBinding, RssSortViewMo
         }
     }
 
-    // 添加类属性
-    private val tabRows = mutableListOf<LinearLayout>()
-    var maxTagsPerRow = 10 // 每行尽量容纳10个标签,横屏20
-    private val tabScrollViews = mutableListOf<HorizontalScrollView>() // 添加滚动视图列表
+    private var visibleSorts by mutableStateOf<List<Pair<String,String>>>(emptyList())
+    private var selectedTab by mutableIntStateOf(0)
+    private var lastRequest: RssUiRequest? = null
+    private var restoredSelection: RssUiSelection? = null
 
-    private fun setupMultiLineTabs() {
-        val tabsContainer = binding.tabsContainer
-        tabsContainer.removeAllViews()
-        tabRows.clear()
-        tabScrollViews.clear()
-        if (sortList.isEmpty()) {
-            tabsContainer.gone()
-            return
-        }
-        // 动态计算每行标签数量,最多3行
-        var rowCount = when {
-            sortList.size <= 10 -> 1
-            sortList.size <= 20 -> 2
-            else -> 3
-        }
-        if (rowCount > 1 && orientation == Configuration.ORIENTATION_LANDSCAPE) rowCount-- //横屏最多2行
-        maxTagsPerRow = (sortList.size + rowCount - 1) / rowCount
-        sortList.chunked(maxTagsPerRow).forEachIndexed { rowIndex, rowItems ->
-            // 创建横向滚动容器
-            val scrollView = HorizontalScrollView(this).apply {
-                overScrollMode = View.OVER_SCROLL_NEVER
-                isHorizontalScrollBarEnabled = false
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    bottomMargin = 6.dpToPx()
-                }
-                tabScrollViews.add(this)
-            }
-            // 创建行容器
-            val rowLayout = LinearLayout(this).apply {
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                )
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER
-            }
-            // 添加标签到行
-            rowItems.forEachIndexed { indexInRow, sort ->
-                val globalIndex = rowIndex * maxTagsPerRow + indexInRow
-                val tabView = createTabView(sort.first, globalIndex)
-                rowLayout.addView(tabView)
-            }
-            scrollView.addView(rowLayout)
-            tabsContainer.addView(scrollView)
-            tabRows.add(rowLayout)
-        }
-        // 初始选中状态
-        updateTabSelection(binding.viewPager.currentItem)
-    }
-
-    private fun createTabView(title: String, position: Int): TextView {
-        return TextView(this).apply {
-            text = title
-            gravity = Gravity.CENTER
-            textSize = 14f
-            typeface = uiTypeface()
-            background = createTabBackground(accentColor, context)
-            setPadding(12.dpToPx(), 6.dpToPx(), 12.dpToPx(), 6.dpToPx())
-            tag = position
-            setTextColor(context.primaryTextColor)
-            // 宽度自适应内容
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply {
-                marginEnd = 6.dpToPx()
-            }
-            setOnClickListener {
-                binding.viewPager.currentItem = position
-                updateTabSelection(position)
-            }
-        }
-    }
-
-    private fun createTabBackground(accentColor: Int, context: Context): Drawable {
-        val radius = 16f.dpToPx()
-        val strokeWidth = 1f.dpToPx()
-
-        val selectedDrawable = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = radius
-            setStroke(strokeWidth.toInt(), accentColor)
-        }
-
-        val defaultDrawable = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = radius
-        }
-
-        return StateListDrawable().apply {
-            addState(intArrayOf(android.R.attr.state_selected), selectedDrawable)
-            addState(intArrayOf(), defaultDrawable)
-        }
-    }
-
-    //更新选中状态
     private fun updateTabSelection(position: Int) {
-        if (!isDestroyed && !isFinishing) {
-            tabRows.forEachIndexed { rowIndex, row ->
-                for (i in 0 until row.childCount) {
-                    val tabIndex = rowIndex * maxTagsPerRow + i
-                    val tabView = row.getChildAt(i) as? TextView
-                    val selected = tabIndex == position
-                    tabView?.isSelected = selected
-                    tabView?.setTextColor(if (selected) accentColor else primaryTextColor)
-                }
-            }
-            // 确保选中标签在视图内
-            ensureTabVisible(position)
+        if (!isDestroyed && !isFinishing && visibleSorts.isNotEmpty()) {
+            selectedTab = position.coerceIn(0,visibleSorts.lastIndex)
         }
     }
 
-    private fun ensureTabVisible(position: Int) {
-        if (position < 0 || position >= sortList.size) return
-        val rowIndex = position / maxTagsPerRow
-        if (rowIndex >= tabScrollViews.size) return
-        val scrollView = tabScrollViews[rowIndex]
-        val rowLayout = tabRows[rowIndex]
-        val indexInRow = position % maxTagsPerRow
-        if (indexInRow >= rowLayout.childCount) return
+    private fun currentRequest() = RssUiRequest(viewModel.url,viewModel.sortUrl,viewModel.searchKey,pureSearch)
 
-        val tabView = rowLayout.getChildAt(indexInRow)
-        scrollView.post {
-            val tabLeft = tabView.left
-            val tabRight = tabView.right
-            val scrollViewWidth = scrollView.width
-            val padding = 12.dpToPx()
-            when {
-                tabLeft - padding < scrollView.scrollX ->
-                    scrollView.smoothScrollTo(tabLeft - padding, 0)
-                tabRight + padding > scrollView.scrollX + scrollViewWidth ->
-                    scrollView.smoothScrollTo(tabRight - scrollViewWidth + padding, 0)
+    private fun installTabs() {
+        binding.tabsContainer.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        binding.tabsContainer.setContent {
+            LegadoComposeTheme {
+                RssNativeSortTabs(visibleSorts.map { it.first },selectedTab) { index ->
+                    if (index in sortList.indices && index != binding.viewPager.currentItem) {
+                        binding.viewPager.currentItem = index
+                    }
+                }
             }
         }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        setIntent(intent) // 更新当前intent
+        val oldSource = this.intent.getStringExtra("sourceUrl")
+        setIntent(intent)
+        if (oldSource != intent.getStringExtra("sourceUrl")) sortUrls = null
+        restoredSelection = null
         shouldFocusSearch = intent.getBooleanExtra("focusSearch", false)
         pureSearch = intent.getBooleanExtra("pureSearch", false)
         // 重新初始化数据，复用时重建
@@ -224,6 +102,8 @@ class RssSortActivity : VMBaseActivity<ActivityRssArtivlesBinding, RssSortViewMo
     override fun onActivityCreated(savedInstanceState: Bundle?) {
         shouldFocusSearch = intent.getBooleanExtra("focusSearch", false)
         pureSearch = intent.getBooleanExtra("pureSearch", false)
+        restoredSelection = savedInstanceState?.let(::restoreRssUiSelection)
+        installTabs()
         binding.viewPager.adapter = adapter
         binding.viewPager.addOnPageChangeListener(object : ViewPager.SimpleOnPageChangeListener() {
             override fun onPageSelected(position: Int) {
@@ -259,26 +139,33 @@ class RssSortActivity : VMBaseActivity<ActivityRssArtivlesBinding, RssSortViewMo
         return super.dispatchTouchEvent(ev)
     }
 
-    // 保存当前选中位置
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        outState.putInt("CURRENT_POSITION", binding.viewPager.currentItem)
+        val index = binding.viewPager.currentItem
+        val request = lastRequest ?: currentRequest()
+        val route = visibleSorts.getOrNull(index)
+        outState.putInt("CURRENT_POSITION",index)
+        outState.putString("CURRENT_SORT_SOURCE",request.source)
+        outState.putString("CURRENT_SORT_URL",request.sort)
+        outState.putString("CURRENT_SORT_QUERY",request.query)
+        outState.putBoolean("CURRENT_SORT_PURE",request.pure)
+        outState.putString("CURRENT_SORT_LABEL",route?.first)
+        outState.putString("CURRENT_SORT_LINK",route?.second)
     }
 
-    // 恢复状态
-    override fun onRestoreInstanceState(savedInstanceState: Bundle) {
-        super.onRestoreInstanceState(savedInstanceState)
-        val position = savedInstanceState.getInt("CURRENT_POSITION", 0)
-        binding.viewPager.currentItem = position
-        updateTabSelection(position)
+    private fun restoreRssUiSelection(state:Bundle):RssUiSelection? {
+        if (!state.containsKey("CURRENT_POSITION")) return null
+        val label=state.getString("CURRENT_SORT_LABEL")
+        val link=state.getString("CURRENT_SORT_LINK")
+        return RssUiSelection(
+            if(state.containsKey("CURRENT_SORT_SOURCE")) RssUiRequest(state.getString("CURRENT_SORT_SOURCE"),state.getString("CURRENT_SORT_URL"),
+                state.getString("CURRENT_SORT_QUERY"),state.getBoolean("CURRENT_SORT_PURE")) else RssUiRequest(intent.getStringExtra("sourceUrl"),intent.getStringExtra("sortUrl"),intent.getStringExtra("key"),pureSearch),
+            state.getInt("CURRENT_POSITION",0),if(label!=null&&link!=null)label to link else null)
     }
 
-    // 在onDestroy中释放资源
     override fun onDestroy() {
         super.onDestroy()
         fragmentMap.clear()
-        tabScrollViews.clear()
-        tabRows.clear()
     }
 
     override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
@@ -386,7 +273,7 @@ class RssSortActivity : VMBaseActivity<ActivityRssArtivlesBinding, RssSortViewMo
             val source = viewModel.rssSource ?: return@launch
             if (viewModel.searchKey != null) {
                 sortList.apply {
-                    val name = "搜索"
+                    val name = getString(R.string.search)
                     val url = source.searchUrl ?: return@apply
                     clear()
                     add(Pair(name, url))
@@ -432,25 +319,29 @@ class RssSortActivity : VMBaseActivity<ActivityRssArtivlesBinding, RssSortViewMo
         }
     }
     private fun upFragmentsView() {
-        if (pureSearch) {
-            binding.titleBar.title = viewModel.searchKey ?: getString(R.string.rss_search_hint)
+        val request=currentRequest()
+        val oldIndex=binding.viewPager.currentItem
+        val previous=lastRequest?.let { RssUiSelection(it,oldIndex,visibleSorts.getOrNull(oldIndex)) }
+        val next=sortList.toList()
+        val restored=restoredSelection
+        restoredSelection=null
+        val index=rssTabSelection(request,next,restored ?: previous)
+        visibleSorts=next
+        lastRequest=request
+        if(pureSearch) {
+            binding.titleBar.title=viewModel.searchKey ?: getString(R.string.rss_search_hint)
             binding.tabsContainer.gone()
-            adapter.notifyDataSetChanged()
-            return
-        }
-        if (sortList.size == 1) {
-            sortList.first().first.takeIf { it.isNotEmpty() }?.let {
-                binding.titleBar.title = viewModel.searchKey ?: it
-            }
+        } else if(next.size==1) {
+            next.first().first.takeIf { it.isNotEmpty() }?.let { binding.titleBar.title=viewModel.searchKey ?: it }
             binding.tabsContainer.gone()
         } else {
-            binding.titleBar.title = viewModel.sourceName
-            binding.tabsContainer.visible()
-            setupMultiLineTabs()
+            binding.titleBar.title=viewModel.sourceName
+            if(next.isEmpty()) binding.tabsContainer.gone() else binding.tabsContainer.visible()
         }
         adapter.notifyDataSetChanged()
-        if (sortList.isNotEmpty()) {
-            updateTabSelection(binding.viewPager.currentItem)
+        if(next.isNotEmpty()) {
+            binding.viewPager.setCurrentItem(index,false)
+            updateTabSelection(index)
         }
     }
 

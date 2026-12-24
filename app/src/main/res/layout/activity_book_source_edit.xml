@@ -37,6 +37,7 @@
                 android:id="@+id/sp_type"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:minHeight="48dp"
                 android:entries="@array/book_type"
                 android:theme="@style/Spinner"
                 tools:ignore="TouchTargetSizeCheck" />
@@ -45,6 +46,7 @@
                 android:id="@+id/cb_is_enable"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:minHeight="48dp"
                 android:checked="true"
                 android:text="@string/is_enable" />
 
@@ -52,6 +54,7 @@
                 android:id="@+id/cb_is_enable_explore"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:minHeight="48dp"
                 android:checked="true"
                 android:text="@string/discovery" />
 
@@ -59,6 +62,7 @@
                 android:id="@+id/cb_is_enable_cookie"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:minHeight="48dp"
                 android:checked="true"
                 android:text="@string/auto_save_cookie" />
 
@@ -66,6 +70,7 @@
                 android:id="@+id/cb_is_enable_review"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:minHeight="48dp"
                 android:checked="false"
                 android:text="@string/review"
                 android:visibility="gone" />
@@ -92,6 +97,7 @@
                 android:id="@+id/cb_is_event_listener"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:minHeight="48dp"
                 android:checked="false"
                 android:text="@string/is_event_listener" />
 
@@ -99,6 +105,7 @@
                 android:id="@+id/cb_is_custom_button"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:minHeight="48dp"
                 android:checked="false"
                 android:text="@string/custom_button" />
 
@@ -109,7 +116,9 @@
     <com.google.android.material.tabs.TabLayout
         android:id="@+id/tab_layout"
         android:layout_width="match_parent"
-        android:layout_height="36dp"
+        android:layout_height="wrap_content"
+        android:minHeight="48dp"
+        app:tabMode="scrollable"
         android:background="@color/background"
         android:elevation="3dp"
         tools:ignore="SpeakableTextPresentCheck" />
@@ -117,7 +126,10 @@
     <androidx.recyclerview.widget.RecyclerView
         android:id="@+id/recycler_view"
         android:layout_width="match_parent"
-        android:layout_height="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:paddingStart="8dp"
+        android:paddingEnd="8dp"
         android:clipToPadding="false"
         app:layoutManager="androidx.recyclerview.widget.LinearLayoutManager"
         tools:listitem="@layout/item_source_edit" />

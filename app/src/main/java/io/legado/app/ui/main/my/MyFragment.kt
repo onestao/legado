@@ -1,14 +1,26 @@
 package io.legado.app.ui.main.my
 
+import android.content.Context
 import android.content.SharedPreferences
 import android.content.res.XmlResourceParser
 import android.os.Bundle
-import android.view.Menu
-import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
-import androidx.appcompat.widget.SearchView
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
+import io.legado.app.ui.widget.compose.useMiuixChrome
+import io.legado.app.help.config.AppConfig
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import io.legado.app.R
@@ -16,21 +28,18 @@ import io.legado.app.base.BaseFragment
 import io.legado.app.constant.EventBus
 import io.legado.app.constant.PreferKey
 import io.legado.app.databinding.FragmentMyConfigBinding
-import io.legado.app.help.config.ThemeConfig
-import io.legado.app.lib.theme.TopBarSearchStyle
-import io.legado.app.lib.theme.applyUiBodyTypefaceDeep
-import io.legado.app.lib.theme.uiTypeface
 import io.legado.app.model.AutoTask
 import io.legado.app.service.WebService
 import io.legado.app.ui.about.AboutActivity
 import io.legado.app.ui.about.ReadRecordActivity
 import io.legado.app.ui.book.bookmark.AllBookmarkActivity
 import io.legado.app.ui.book.cache.CacheManageActivity
+import io.legado.app.ui.book.read.config.AudioResourceManagementActivity
 import io.legado.app.ui.book.source.manage.BookSourceActivity
 import io.legado.app.ui.book.toc.rule.TxtTocRuleActivity
 import io.legado.app.ui.config.ConfigActivity
 import io.legado.app.ui.config.ConfigTag
-import io.legado.app.ui.config.AppearanceKitActivity
+import io.legado.app.ui.config.AppearanceSettingsRoutes
 import io.legado.app.ui.config.RelaySettingsActivity
 import io.legado.app.ui.dict.rule.DictRuleActivity
 import io.legado.app.ui.file.FileManageActivity
@@ -39,13 +48,17 @@ import io.legado.app.ui.autoTask.AutoTaskActivity
 import io.legado.app.ui.replace.ReplaceRuleActivity
 import io.legado.app.ui.rss.source.manage.RssSourceActivity
 import io.legado.app.ui.widget.compose.ComposeActionListDialog
+import io.legado.app.ui.widget.compose.LegadoComposeTheme
+import io.legado.app.ui.widget.compose.AppChromeTopBar
+import io.legado.app.ui.widget.compose.AppChromeIconAction
+import io.legado.app.ui.widget.compose.AppChromeSearch
+import io.legado.app.ui.widget.compose.rememberAppManagementPalette
+import io.legado.app.ui.config.compose.SETTINGS_SEARCH_ORIGIN_EXTRA
 import io.legado.app.utils.defaultSharedPreferences
 import io.legado.app.utils.getPrefBoolean
-import io.legado.app.utils.getPrefString
 import io.legado.app.utils.observeEventSticky
 import io.legado.app.utils.openUrl
 import io.legado.app.utils.putPrefBoolean
-import io.legado.app.utils.putPrefString
 import io.legado.app.utils.sendToClip
 import io.legado.app.utils.showDialogFragment
 import io.legado.app.utils.showHelp
@@ -53,6 +66,38 @@ import io.legado.app.utils.startActivity
 import io.legado.app.utils.viewbindingdelegate.viewBinding
 import io.legado.app.utils.LogUtils
 import org.xmlpull.v1.XmlPullParser
+
+// The sole global audio-resource entry; keep the legacy key for search aliases and callbacks.
+internal fun audioManagementMyRow(context: Context) = MySettingsRowModel(
+    key = "speakEngineManage",
+    title = context.getString(R.string.audio_resource_management),
+    summary = context.getString(R.string.audio_resource_management_summary),
+    searchAliases = listOf("朗读", "引擎", "TTS", "语音", "声音", "发言人", "音频", "插件", "语音包", "音色", "配乐", "音效", "多角色", "朗读引擎管理", "悬浮窗", "悬浮小窗", "胶囊", "播控", "极简按钮", "快捷操作")
+)
+
+/** Keep the historical owner key so all preference XML search routes still work. */
+internal fun appearanceMyRow(context: Context) = MySettingsRowModel(
+    key = AppearanceSettingsRoutes.OVERVIEW_KEY,
+    title = context.getString(R.string.appearance_settings),
+    summary = context.getString(R.string.appearance_settings_summary),
+    searchAliases = listOf("界面设置", "主题模式", "主题风格", "深色模式", "墨水屏",
+        "Appearance", "Theme", "配色", "字体", "背景", "导航", "玻璃", "appearanceKit")
+)
+
+internal fun appearanceMySection(context: Context) = MySettingsSectionModel(
+    title = context.getString(R.string.config_category_appearance),
+    rows = listOf(
+        appearanceMyRow(context),
+        MySettingsRowModel(
+            key = "ai_setting",
+            title = context.getString(R.string.ai_setting),
+            summary = context.getString(R.string.ai_setting_summary)
+        )
+    )
+)
+
+internal fun openMyAudioResources(context: Context) =
+    AudioResourceManagementActivity.start(context, AudioResourceManagementActivity.Section.HOME)
 
 class MyFragment() : BaseFragment(R.layout.fragment_my_config),
     MainFragmentInterface,
@@ -67,11 +112,7 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config),
     override val position: Int? get() = arguments?.getInt("position")
 
     private val binding by viewBinding(FragmentMyConfigBinding::bind)
-    private val settingsSearchView by lazy(LazyThreadSafetyMode.NONE) {
-        binding.root.findViewById<SearchView>(R.id.search_view)
-    }
     private val searchQueryState = mutableStateOf("")
-    private val themeModeState = mutableStateOf("0")
     private val webServiceState = mutableStateOf(
         MyWebServiceUiState(checked = false, summary = "")
     )
@@ -79,16 +120,22 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config),
         MyWebServiceUiState(checked = false, summary = "")
     )
     private val sections by lazy(LazyThreadSafetyMode.NONE) { buildSections() }
-    private val themeOptions by lazy(LazyThreadSafetyMode.NONE) { buildThemeOptions() }
     private val subSearchItems by lazy(LazyThreadSafetyMode.NONE) { buildSubSearchItems() }
 
     override fun onFragmentCreated(view: View, savedInstanceState: Bundle?) {
-        setSupportToolbar(binding.titleBar.toolbar)
+        // The actual layout contains only the Compose host. Tolerate an old
+        // resource shell during an in-place preview, without creating a second toolbar.
+        binding.root.findViewById<View>(R.id.title_bar)?.visibility = View.GONE
+        binding.root.findViewById<View>(R.id.search_view)?.visibility = View.GONE
         requireContext().putPrefBoolean(PreferKey.webService, WebService.isRun)
-        initSearchView()
-        applySearchBarStyle()
+        searchQueryState.value = savedInstanceState?.getString("mySettingsSearchQuery") ?: searchQueryState.value
         installComposeContent()
         updateSettingsState()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("mySettingsSearchQuery", searchQueryState.value)
+        super.onSaveInstanceState(outState)
     }
 
     override fun observeLiveBus() {
@@ -111,16 +158,6 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config),
         super.onPause()
     }
 
-    override fun onCompatCreateOptionsMenu(menu: Menu) {
-        menuInflater.inflate(R.menu.main_my, menu)
-    }
-
-    override fun onCompatOptionsItemSelected(item: MenuItem) {
-        when (item.itemId) {
-            R.id.menu_help -> showHelp("appHelp")
-        }
-    }
-
     override fun onSharedPreferenceChanged(sharedPreferences: SharedPreferences?, key: String?) {
         when (key) {
             PreferKey.webService -> {
@@ -132,10 +169,6 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config),
                 updateWebServiceState()
             }
 
-            PreferKey.themeMode -> {
-                themeModeState.value = requireContext().getPrefString(PreferKey.themeMode, "0") ?: "0"
-            }
-
             PreferKey.autoTaskService -> updateAutoTaskServiceState()
 
             "recordLog" -> LogUtils.upLevel()
@@ -145,60 +178,57 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config),
     private fun installComposeContent() {
         binding.preFragment.removeAllViews()
         val composeView = ComposeView(requireContext()).apply {
+            id = R.id.settings_overview_content_compose
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
-                MySettingsScreen(
+                LegadoComposeTheme {
+                    val palette = rememberAppManagementPalette()
+                    val scroll = if (useMiuixChrome() && !AppConfig.isEInkMode) MiuixScrollBehavior() else null
+                    Column(Modifier.fillMaxSize().background(palette.settings.page).statusBarsPadding()
+                        .then(scroll?.let { Modifier.nestedScroll(it.nestedScrollConnection) } ?: Modifier)) {
+                        AppChromeTopBar(
+                            title = stringResource(R.string.my), color = palette.settings.page,
+                            contentColor = palette.settings.primaryText, palette = palette, onBack = null,
+                            largeTitle = true, miuixScrollBehavior = scroll
+                        ) {
+                            AppChromeIconAction(R.drawable.ic_help, stringResource(R.string.help),
+                                palette.settings.primaryText, onClick = { showHelp("appHelp") })
+                        }
+                        AppChromeSearch(query = searchQueryState.value, hint = stringResource(R.string.search),
+                            palette = palette, onQueryChange = ::applySearchQuery,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp))
+                        Box(Modifier.weight(1f)) {
+                        MySettingsScreen(
                     sections = sections,
                     subSearchItems = subSearchItems,
                     searchQuery = searchQueryState.value,
-                    themeModeLabel = currentThemeModeLabel(),
+                    themeModeLabel = "",
                     webServiceState = webServiceState.value,
                     autoTaskServiceState = autoTaskServiceState.value,
-                    onThemeModeClick = ::showThemeModeActions,
+                    onThemeModeClick = { openAppearance(PreferKey.themeMode) },
                     onWebServiceCheckedChange = ::setWebServiceEnabled,
                     onWebServiceClick = ::handleWebServiceClick,
                     onAutoTaskServiceCheckedChange = ::setAutoTaskServiceEnabled,
                     onAutoTaskServiceClick = ::handleAutoTaskServiceClick,
                     onRowClick = ::handleRowClick
-                )
+                        )
+                        }
+                    }
+                }
             }
         }
         binding.preFragment.addView(composeView)
     }
 
-    private fun initSearchView() {
-        settingsSearchView.setOnQueryTextListener(object : SearchView.OnQueryTextListener {
-            override fun onQueryTextSubmit(query: String?): Boolean {
-                applySearchQuery(query)
-                return true
-            }
-
-            override fun onQueryTextChange(newText: String?): Boolean {
-                applySearchQuery(newText)
-                return true
-            }
-        })
-        settingsSearchView.setOnCloseListener {
-            applySearchQuery("")
-            false
-        }
-    }
-
-    private fun applySearchQuery(query: String?) {
-        searchQueryState.value = query?.trim().orEmpty()
-    }
-
-    private fun applySearchBarStyle() {
-        settingsSearchView.applyUiBodyTypefaceDeep(requireContext().uiTypeface())
-        TopBarSearchStyle.apply(settingsSearchView)
+    private fun applySearchQuery(query: String) {
+        searchQueryState.value = query
     }
 
     private fun updateSettingsState() {
-        themeModeState.value = requireContext().getPrefString(PreferKey.themeMode, "0") ?: "0"
         updateWebServiceState()
         updateAutoTaskServiceState()
     }
@@ -219,39 +249,6 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config),
         autoTaskServiceState.value = MyWebServiceUiState(
             checked = enabled,
             summary = getString(R.string.auto_task_service_desc)
-        )
-    }
-
-    private fun setThemeMode(value: String) {
-        requireContext().putPrefString(PreferKey.themeMode, value)
-        themeModeState.value = value
-        view?.post {
-            ThemeConfig.applyDayNight(requireContext())
-        }
-    }
-
-    private fun currentThemeModeLabel(): String {
-        return themeOptions.firstOrNull { it.value == themeModeState.value }?.label
-            ?: themeOptions.firstOrNull()?.label
-            ?: getString(R.string.theme_mode)
-    }
-
-    private fun showThemeModeActions() {
-        showDialogFragment(
-            ComposeActionListDialog.create(
-                title = getString(R.string.theme_mode),
-                labels = themeOptions.map { option ->
-                    if (option.value == themeModeState.value) {
-                        "${option.label}  ✓"
-                    } else {
-                        option.label
-                    }
-                },
-                negativeText = getString(R.string.cancel),
-                onSelected = { index ->
-                    themeOptions.getOrNull(index)?.value?.let(::setThemeMode)
-                }
-            )
         )
     }
 
@@ -313,12 +310,14 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config),
             startActivity<ConfigActivity> {
                 putExtra("configTag", searchTarget.ownerConfigTag)
                 putExtra("targetKey", searchTarget.key)
+                putExtra(SETTINGS_SEARCH_ORIGIN_EXTRA, true)
             }
             return
         }
         when (key) {
             "bookSourceManage" -> startActivity<BookSourceActivity>()
             "rssSourceManage" -> startActivity<RssSourceActivity>()
+            "speakEngineManage" -> openMyAudioResources(requireContext())
             "replaceManage" -> startActivity<ReplaceRuleActivity>()
             "dictRuleManage" -> startActivity<DictRuleActivity>()
             "txtTocRuleManage" -> startActivity<TxtTocRuleActivity>()
@@ -335,11 +334,10 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config),
             "publicWebRelay" -> startActivity<RelaySettingsActivity>()
 
             "cacheManage" -> startActivity<CacheManageActivity>()
-            "theme_setting" -> startActivity<ConfigActivity> {
-                putExtra("configTag", ConfigTag.THEME_CONFIG)
-            }
-
-            "appearanceKit" -> startActivity<AppearanceKitActivity>()
+            AppearanceSettingsRoutes.OVERVIEW_KEY -> openAppearance()
+            // Legacy top-level actions now enter the same settings destination.
+            AppearanceSettingsRoutes.KIT_MANAGE -> openAppearance(AppearanceSettingsRoutes.KIT_MANAGE)
+            PreferKey.themeMode -> openAppearance(PreferKey.themeMode)
 
             "ai_setting" -> startActivity<ConfigActivity> {
                 putExtra("configTag", ConfigTag.AI_CONFIG)
@@ -359,29 +357,13 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config),
                 rows = listOf(
                     actionRow("bookSourceManage", R.string.book_source_manage, R.string.book_source_manage_desc),
                     actionRow("rssSourceManage", R.string.rss_source_manage, R.string.rss_source_manage_summary),
+                    audioManagementMyRow(requireContext()),
                     actionRow("txtTocRuleManage", R.string.txt_toc_rule, R.string.config_txt_toc_rule),
                     actionRow("replaceManage", R.string.replace_purify, R.string.replace_purify_desc),
                     actionRow("dictRuleManage", R.string.dict_rule, R.string.config_dict_rule)
                 )
             ),
-            MySettingsSectionModel(
-                title = getString(R.string.config_category_appearance),
-                rows = listOf(
-                    MySettingsRowModel(
-                        key = PreferKey.themeMode,
-                        title = getString(R.string.theme_mode),
-                        summary = getString(R.string.theme_mode_desc),
-                        kind = MySettingsRowKind.ThemeMode
-                    ),
-                    MySettingsRowModel(
-                        key = "appearanceKit",
-                        title = getString(R.string.appearance_kit_manage),
-                        summary = getString(R.string.appearance_kit_summary)
-                    ),
-                    actionRow("theme_setting", R.string.theme_setting, R.string.theme_setting_s),
-                    actionRow("ai_setting", R.string.ai_setting, R.string.ai_setting_summary)
-                )
-            ),
+            appearanceMySection(requireContext()),
             MySettingsSectionModel(
                 title = getString(R.string.config_category_sync),
                 rows = listOf(
@@ -434,27 +416,21 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config),
         key: String,
         titleRes: Int,
         summaryRes: Int?,
-        danger: Boolean = false
+        danger: Boolean = false,
+        searchAliases: List<String> = emptyList()
     ): MySettingsRowModel {
         return MySettingsRowModel(
             key = key,
             title = getString(titleRes),
             summary = summaryRes?.let(::getString),
-            danger = danger
+            danger = danger,
+            searchAliases = searchAliases
         )
     }
 
-    private fun buildThemeOptions(): List<MySettingsThemeOption> {
-        val labels = resources.getStringArray(R.array.theme_mode)
-        val values = resources.getStringArray(R.array.theme_mode_v)
-        return labels.mapIndexed { index, label ->
-            MySettingsThemeOption(
-                value = values.getOrElse(index) { index.toString() },
-                label = label
-            )
-        }.ifEmpty {
-            listOf(MySettingsThemeOption("0", getString(R.string.theme_mode)))
-        }
+    private fun openAppearance(targetKey: String? = null) = startActivity<ConfigActivity> {
+        putExtra("configTag", ConfigTag.THEME_CONFIG)
+        targetKey?.let { putExtra("targetKey", it) }
     }
 
     private fun buildSubSearchItems(): List<MySettingsSubSearchItem> {

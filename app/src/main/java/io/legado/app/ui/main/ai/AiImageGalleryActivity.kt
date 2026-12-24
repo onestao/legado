@@ -1,6 +1,14 @@
 package io.legado.app.ui.main.ai
 
 import android.os.Bundle
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.padding
+import io.legado.app.ui.management.SecondaryListEpoch
+import io.legado.app.ui.widget.compose.LegadoComposeTheme
+import io.legado.app.ui.widget.compose.LegadoMiuixActionButton
+import io.legado.app.ui.widget.compose.rememberAppManagementPalette
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -45,6 +53,8 @@ class AiImageGalleryActivity : BaseActivity<ActivityAiImageGalleryBinding>() {
     override val binding by viewBinding(ActivityAiImageGalleryBinding::inflate)
     private val adapter by lazy { Adapter() }
     private val selectedIds = linkedSetOf<String>()
+    private val reloadGeneration = SecondaryListEpoch()
+    private var displayedGeneration = 0L
     private var currentFilter: GalleryFilter = GalleryFilter.ALL
     private var fixedBookKey: String = ""
     private var fixedTitle: String = ""
@@ -62,7 +72,15 @@ class AiImageGalleryActivity : BaseActivity<ActivityAiImageGalleryBinding>() {
             UiCorner.actionRadius(this)
         )
         binding.etSearch.doAfterTextChanged { reload() }
-        binding.recyclerView.layoutManager = GridLayoutManager(this, 2)
+        binding.recyclerView.layoutManager = GridLayoutManager(this, galleryColumns(resources.displayMetrics.widthPixels))
+        binding.recyclerView.addOnLayoutChangeListener { view, left, _, right, _, oldLeft, _, oldRight, _ ->
+            if (right - left != oldRight - oldLeft) {
+                (binding.recyclerView.layoutManager as? GridLayoutManager)?.let { manager ->
+                    val columns = galleryColumns(view.width)
+                    if (manager.spanCount != columns) manager.spanCount = columns
+                }
+            }
+        }
         binding.recyclerView.adapter = adapter
         (binding.recyclerView.itemAnimator as? SimpleItemAnimator)?.supportsChangeAnimations = false
         binding.recyclerView.setPadding(10.dpToPx(), 0, 10.dpToPx(), 16.dpToPx())
@@ -91,19 +109,27 @@ class AiImageGalleryActivity : BaseActivity<ActivityAiImageGalleryBinding>() {
         reload()
     }
 
+    private fun galleryColumns(widthPx: Int): Int =
+        (widthPx / (156.dpToPx() * resources.configuration.fontScale.coerceAtLeast(1f))).toInt().coerceIn(1, 5)
+
     private fun reload() {
+        val generation = reloadGeneration.begin()
+        val query = binding.etSearch.text?.toString().orEmpty().trim()
+        val filter = currentFilter
+        binding.batchBar.isVisible = false
         lifecycleScope.launch {
-            val query = binding.etSearch.text?.toString().orEmpty().trim()
             val data = withContext(Dispatchers.IO) {
                 AiImageGalleryManager.cleanupExpiredTemporary()
                 val groups = AiImageGalleryManager.listGroups()
                 val images = when {
                     query.isNotBlank() -> AiImageGalleryManager.listImages(GalleryFilter.SEARCH(query))
                         .let { list -> if (fixedBookKey.isBlank()) list else list.filter { it.bookKey == fixedBookKey } }
-                    else -> AiImageGalleryManager.listImages(currentFilter)
+                    else -> AiImageGalleryManager.listImages(filter)
                 }
                 groups to images
             }
+            if (!reloadGeneration.accepts(generation)) return@launch
+            displayedGeneration = generation
             selectedIds.retainAll(data.second.map { it.id }.toSet())
             renderFilters(data.first)
             adapter.setItems(data.second)
@@ -146,31 +172,19 @@ class AiImageGalleryActivity : BaseActivity<ActivityAiImageGalleryBinding>() {
     }
 
     private fun addFilterChip(text: String, selected: Boolean, onClick: () -> Unit) {
-        val chip = TextView(this).apply {
-            this.text = text
-            minHeight = 34.dpToPx()
-            minWidth = 64.dpToPx()
-            gravity = android.view.Gravity.CENTER
-            setPadding(14.dpToPx(), 0, 14.dpToPx(), 0)
-            typeface = uiTypeface()
-            setTextColor(if (selected) accentColor else secondaryTextColor)
-            background = UiCorner.actionSelector(
-                if (selected) {
-                    this@AiImageGalleryActivity.themeCardColorOrDefault()
-                } else {
-                    this@AiImageGalleryActivity.themeMutedColorOrDefault()
-                },
-                this@AiImageGalleryActivity.themeCardColorOrDefault(),
-                UiCorner.actionRadius(this@AiImageGalleryActivity)
-            )
-            setOnClickListener { onClick() }
+        val chip = ComposeView(this).apply {
+            setContent {
+                LegadoComposeTheme {
+                    val palette = rememberAppManagementPalette()
+                    LegadoMiuixActionButton(
+                        text = text, palette = palette.miuix, primary = selected, onClick = onClick,
+                        minHeight = 48.dp, minWidth = 64.dp, modifier = Modifier.padding(end = 8.dp)
+                    )
+                }
+            }
         }
         binding.filterContainer.addView(chip, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply {
-            marginEnd = 8.dpToPx()
-        })
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
     }
 
     private fun toggleSelection(image: AiGeneratedImage) {
@@ -188,6 +202,7 @@ class AiImageGalleryActivity : BaseActivity<ActivityAiImageGalleryBinding>() {
     }
 
     private fun selectAllVisibleImages() {
+        if (!reloadGeneration.accepts(displayedGeneration)) return
         val ids = adapter.getItems().map { it.id }
         if (ids.isEmpty()) return
         selectedIds.addAll(ids)
@@ -196,11 +211,12 @@ class AiImageGalleryActivity : BaseActivity<ActivityAiImageGalleryBinding>() {
     }
 
     private fun updateBatchBar() {
-        binding.batchBar.isVisible = selectedIds.isNotEmpty()
+        binding.batchBar.isVisible = selectedIds.isNotEmpty() && reloadGeneration.accepts(displayedGeneration)
         binding.tvBatchCount.text = "已选择 ${selectedIds.size} 张"
     }
 
     private fun showBatchGroupDialog() {
+        if (!reloadGeneration.accepts(displayedGeneration)) return
         val ids = selectedIds.toList()
         if (ids.isEmpty()) return
         lifecycleScope.launch {
@@ -246,6 +262,7 @@ class AiImageGalleryActivity : BaseActivity<ActivityAiImageGalleryBinding>() {
     }
 
     private fun confirmBatchDelete() {
+        if (!reloadGeneration.accepts(displayedGeneration)) return
         val ids = selectedIds.toList()
         if (ids.isEmpty()) return
         alert(title = getString(R.string.delete), message = "删除选中的 ${ids.size} 张图片？") {
@@ -279,6 +296,7 @@ class AiImageGalleryActivity : BaseActivity<ActivityAiImageGalleryBinding>() {
             payloads: MutableList<Any>
         ) = binding.run {
             val selected = item.id in selectedIds
+            root.tag = item.id
             root.setCardBackgroundColor(
                 if (selected) root.context.themeMutedColorOrDefault() else root.context.themeCardColorOrDefault()
             )
@@ -309,7 +327,7 @@ class AiImageGalleryActivity : BaseActivity<ActivityAiImageGalleryBinding>() {
 
         override fun registerListener(holder: ItemViewHolder, binding: ItemAiGeneratedImageBinding) {
             holder.itemView.setOnClickListener {
-                getItem(holder.bindingAdapterPosition - getHeaderCount())?.let { image ->
+                getItem(holder.bindingAdapterPosition - getHeaderCount())?.takeIf { reloadGeneration.accepts(displayedGeneration) && binding.root.tag == it.id }?.let { image ->
                     if (selectedIds.isNotEmpty()) {
                         toggleSelection(image)
                     } else {
@@ -321,7 +339,7 @@ class AiImageGalleryActivity : BaseActivity<ActivityAiImageGalleryBinding>() {
                 }
             }
             holder.itemView.setOnLongClickListener {
-                getItem(holder.bindingAdapterPosition - getHeaderCount())?.let { image ->
+                getItem(holder.bindingAdapterPosition - getHeaderCount())?.takeIf { reloadGeneration.accepts(displayedGeneration) && binding.root.tag == it.id }?.let { image ->
                     toggleSelection(image)
                 }
                 true

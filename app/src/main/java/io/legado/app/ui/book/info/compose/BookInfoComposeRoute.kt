@@ -26,6 +26,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -111,6 +112,11 @@ import io.legado.app.ui.widget.compose.BookCoverImage
 import io.legado.app.ui.widget.compose.releaseComposeImage
 import androidx.compose.ui.zIndex
 import io.legado.app.R
+import io.legado.app.ui.book.BookSecondaryUiPolicy
+import io.legado.app.lib.theme.rememberThemeUiPalette
+import io.legado.app.lib.theme.uiDesignColorSchemeOrNull
+import io.legado.app.ui.widget.compose.LegadoMiuixActionButton
+import io.legado.app.ui.widget.compose.LegadoMiuixPalette
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.BookInfoQuickActionConfig
 import io.legado.app.help.config.BookInfoQuickActionItem
@@ -274,6 +280,7 @@ private data class BookInfoMetricPreview(
 @Stable
 fun bookInfoComposeStyle(context: Context, coverColor: Int? = null): BookInfoComposeStyle {
     val night = AppConfig.isNightTheme
+    val designScheme = context.uiDesignColorSchemeOrNull()
     val coverAccent = coverColor ?: context.accentColor
     val accent = if (night) {
         coverAccent.coverTone(saturation = 0.58f, value = 0.72f)
@@ -330,21 +337,21 @@ fun bookInfoComposeStyle(context: Context, coverColor: Int? = null): BookInfoCom
     val secondaryText = context.secondaryTextColor
     return BookInfoComposeStyle(
         colors = BookInfoComposeColors(
-            background = Color(pageBackground),
-            contentBackground = Color(contentBackground),
-            contentTop = Color(contentTop),
-            surface = Color(surface),
-            surfaceVariant = Color(variant),
-            primaryText = Color(primaryText),
-            secondaryText = Color(secondaryText),
-            accent = Color(accent),
-            accentContainer = Color(accentContainer),
-            metricTop = Color(metricTop),
-            metricBottom = Color(metricBottom),
-            metricText = Color(primaryText),
-            metricSecondaryText = Color(secondaryText),
+            background = designScheme?.background ?: Color(pageBackground),
+            contentBackground = designScheme?.background ?: Color(contentBackground),
+            contentTop = designScheme?.surfaceContainerLow ?: Color(contentTop),
+            surface = designScheme?.surfaceContainerLow ?: Color(surface),
+            surfaceVariant = designScheme?.surfaceVariant ?: Color(variant),
+            primaryText = designScheme?.onSurface ?: Color(primaryText),
+            secondaryText = designScheme?.onSurfaceVariant ?: Color(secondaryText),
+            accent = designScheme?.primary ?: Color(accent),
+            accentContainer = designScheme?.secondaryContainer ?: Color(accentContainer),
+            metricTop = designScheme?.surfaceContainer ?: Color(metricTop),
+            metricBottom = designScheme?.surfaceContainerHigh ?: Color(metricBottom),
+            metricText = designScheme?.onSurface ?: Color(primaryText),
+            metricSecondaryText = designScheme?.onSurfaceVariant ?: Color(secondaryText),
             metricHighlight = Color(if (night) 0x3dffffff else 0x80ffffff),
-            actionText = Color(actionText),
+            actionText = designScheme?.onPrimary ?: Color(actionText),
             scrim = Color(scrim)
         ),
         metrics = BookInfoComposeMetrics(
@@ -375,7 +382,8 @@ fun BookInfoComposeRoute(
     }
     val configuration = LocalConfiguration.current
     val night = AppConfig.isNightTheme
-    val style = remember(context, coverColor, configuration, night) {
+    val themeSignature = rememberThemeUiPalette().signature
+    val style = remember(context, coverColor, configuration, night, themeSignature) {
         bookInfoComposeStyle(context, coverColor)
     }
     var showMoreMenu by remember { mutableStateOf(false) }
@@ -386,6 +394,8 @@ fun BookInfoComposeRoute(
     var metricPreviewVisible by remember { mutableStateOf(false) }
     var rootSize by remember { mutableStateOf(IntSize.Zero) }
     val pageScrollState = rememberScrollState()
+    val density = LocalDensity.current
+    var bottomActionsPx by remember { mutableStateOf(0) }
     val refreshAtTop by remember {
         derivedStateOf { pageScrollState.value == 0 }
     }
@@ -428,6 +438,8 @@ fun BookInfoComposeRoute(
     ) {
         Column(
             modifier = Modifier
+                .align(Alignment.TopCenter)
+                .widthIn(max = 840.dp)
                 .fillMaxSize()
                 .verticalScroll(pageScrollState),
             verticalArrangement = Arrangement.spacedBy(0.dp)
@@ -435,7 +447,7 @@ fun BookInfoComposeRoute(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 548.dp)
+                    .heightIn(min = 360.dp)
             ) {
                 BookInfoCoverBackdrop(
                     coverPath = state.coverPath,
@@ -448,7 +460,7 @@ fun BookInfoComposeRoute(
                         .fillMaxWidth()
                         .align(Alignment.BottomCenter)
                         .statusBarsPadding()
-                        .padding(top = 72.dp)
+                        .padding(top = 56.dp)
                         .padding(horizontal = 18.dp)
                         .padding(bottom = 20.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -482,7 +494,7 @@ fun BookInfoComposeRoute(
             Spacer(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(116.dp)
+                    .height(with(density) { bottomActionsPx.toDp() }.coerceAtLeast(88.dp))
                     .background(style.colors.contentBackground)
             )
         }
@@ -491,8 +503,10 @@ fun BookInfoComposeRoute(
             actions = actions,
             style = style,
             modifier = Modifier
-                .fillMaxWidth()
                 .align(Alignment.BottomCenter)
+                .widthIn(max = 840.dp)
+                .fillMaxWidth()
+                .onSizeChanged { bottomActionsPx = it.height }
         )
         BookInfoTopGradient(
             style = style,
@@ -1637,9 +1651,9 @@ private fun BookInfoTopIcon(
 ) {
     Box(
         modifier = Modifier
-            .size(40.dp)
+            .size(48.dp)
             .clip(CircleShape)
-            .background(style.colors.scrim.copy(alpha = 0.30f))
+            .background(style.colors.scrim.copy(alpha = 0.76f))
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
@@ -1697,11 +1711,10 @@ private fun BookInfoCoverBackdrop(
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
-                        0f to style.colors.scrim.copy(alpha = 0.22f),
-                        0.36f to style.colors.scrim.copy(alpha = 0.04f),
-                        0.70f to style.colors.contentTop.copy(alpha = 0.62f),
-                        0.90f to style.colors.contentTop.copy(alpha = 0.90f),
-                        1f to style.colors.contentTop
+                        0f to style.colors.scrim.copy(alpha = 0.30f),
+                        0.36f to style.colors.scrim.copy(alpha = 0.66f),
+                        0.70f to style.colors.scrim.copy(alpha = 0.94f),
+                        1f to style.colors.scrim
                     )
                 )
         )
@@ -1715,13 +1728,12 @@ private fun BookInfoPosterHero(
     actions: BookInfoActions,
     style: BookInfoComposeStyle
 ) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+    val compact = maxWidth < 340.dp
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 232.dp)
-            .padding(top = 22.dp),
+        modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
         verticalAlignment = Alignment.Bottom,
-        horizontalArrangement = Arrangement.spacedBy(18.dp)
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 12.dp else 18.dp)
     ) {
         BookCoverImage(
             path = state.coverPath,
@@ -1729,7 +1741,7 @@ private fun BookInfoPosterHero(
             author = state.author,
             sourceOrigin = null,
             modifier = Modifier
-                .width(126.dp)
+                .width(if (compact) 94.dp else 126.dp)
                 .aspectRatio(0.75f)
                 .combinedClickable(
                     onClick = actions.onChangeCover,
@@ -1745,9 +1757,9 @@ private fun BookInfoPosterHero(
             Text(
                 text = state.name.ifBlank { stringResource(R.string.book_name) },
                 color = Color.White,
-                fontSize = 28.sp,
+                fontSize = if (compact) 23.sp else 28.sp,
                 fontWeight = FontWeight.SemiBold,
-                maxLines = 3,
+                maxLines = 4,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.combinedClickable(
                     onClick = actions.onNameClick,
@@ -1802,6 +1814,7 @@ private fun BookInfoPosterHero(
             }
         }
     }
+    } // Adaptive cover/title width
 }
 
 @Composable
@@ -1897,41 +1910,23 @@ private fun BookInfoBottomActions(
     style: BookInfoComposeStyle,
     modifier: Modifier = Modifier
 ) {
-    Box(
-        modifier = modifier
-            .background(
-                Brush.verticalGradient(
-                    0f to Color.Transparent,
-                    0.45f to style.colors.contentBackground.copy(alpha = 0.90f),
-                    1f to style.colors.contentBackground
-                )
-            )
-            .navigationBarsPadding()
-            .padding(horizontal = 18.dp, vertical = 14.dp)
+    BoxWithConstraints(
+        modifier = modifier.background(style.colors.contentBackground)
+            .navigationBarsPadding().padding(horizontal = 16.dp, vertical = 10.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            BookInfoActionButton(
-                text = if (state.inBookshelf) {
-                    stringResource(R.string.remove_from_bookshelf)
-                } else {
-                    stringResource(R.string.add_to_bookshelf)
-                },
-                primary = false,
-                style = style,
-                onClick = actions.onShelf,
-                modifier = Modifier.weight(1f)
-            )
-            BookInfoActionButton(
-                text = stringResource(R.string.reading),
-                primary = true,
-                style = style,
-                onClick = actions.onRead,
-                modifier = Modifier.weight(1f)
-            )
+        val stack = BookSecondaryUiPolicy.shouldStackActions(maxWidth.value, LocalDensity.current.fontScale)
+        val shelfText = stringResource(if (state.inBookshelf) R.string.remove_from_bookshelf else R.string.add_to_bookshelf)
+        val readText = stringResource(R.string.reading)
+        if (stack) {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                BookInfoActionButton(readText, true, style, actions.onRead, Modifier.fillMaxWidth())
+                BookInfoActionButton(shelfText, false, style, actions.onShelf, Modifier.fillMaxWidth())
+            }
+        } else {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                BookInfoActionButton(shelfText, false, style, actions.onShelf, Modifier.weight(1f))
+                BookInfoActionButton(readText, true, style, actions.onRead, Modifier.weight(1f))
+            }
         }
     }
 }
@@ -1944,26 +1939,19 @@ private fun BookInfoActionButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val background = if (primary) style.colors.accent else style.colors.accentContainer
-    val textColor = if (primary) style.colors.actionText else style.colors.primaryText
-    Box(
-        modifier = modifier
-            .height(52.dp)
-            .shadow(if (primary) 7.dp else 4.dp, RoundedCornerShape(style.metrics.actionRadius), clip = false)
-            .clip(RoundedCornerShape(style.metrics.actionRadius))
-            .background(background)
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = text,
-            color = textColor,
-            fontSize = 15.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
+    LegadoMiuixActionButton(
+        text = text,
+        palette = LegadoMiuixPalette(
+            accent = style.colors.accent, surface = style.colors.surface,
+            surfaceVariant = style.colors.accentContainer,
+            primaryText = style.colors.primaryText, secondaryText = style.colors.secondaryText,
+            danger = androidx.compose.material3.MaterialTheme.colorScheme.error,
+            onAccent = style.colors.actionText,
+            actionRadius = style.metrics.actionRadius,
+        ),
+        onClick = onClick, primary = primary, modifier = modifier,
+        minHeight = 52.dp, minWidth = 48.dp,
+    )
 }
 
 @Composable

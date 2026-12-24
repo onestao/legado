@@ -74,6 +74,7 @@ data class SpeechRoute(
         const val ENGINE_DEFAULT = "default"
         const val ENGINE_SYSTEM = "system"
         const val ENGINE_HTTP = "http"
+        const val ENGINE_PLUGIN = "plugin"
         const val SOURCE_AUTO = "auto"
         const val SOURCE_MANUAL = "manual"
 
@@ -256,155 +257,79 @@ object SpeechVoiceCatalogParser {
 
 object SpeechVoiceAssigner {
 
-    private data class RouteCandidate(
-        val route: SpeechRoute,
-        val searchableText: String
-    )
+    fun assignRoute(character: BookCharacter, httpTtsList: List<HttpTTS>): SpeechRoute =
+        forCatalog(httpTtsList)(character)
 
-    fun assignRoute(
+    /** Compatibility preview API; writers use PreparedCastingCatalog in their Room transaction. */
+    fun forCatalog(httpTtsList: List<HttpTTS>): (BookCharacter) -> SpeechRoute {
+        val groups = SpeechVoiceGroupRepository.managedGroups(httpTtsList)
+        return { character ->
+            selectRoute(character, groups, io.legado.app.data.appDb.bookCharacterDao.characters(character.bookUrl))
+        }
+    }
+
+    internal fun selectRoute(
         character: BookCharacter,
-        httpTtsList: List<HttpTTS>
+        groups: List<ManagedSpeechVoiceGroup>,
+        occupiedCharacters: Collection<BookCharacter> = emptyList()
     ): SpeechRoute {
         val gender = BookCharacter.normalizeGender(character.gender)
-        val ageKeywords = ageKeywords(character)
-        val candidates = routesForCharacter(character, httpTtsList, gender, ageKeywords)
-            .ifEmpty {
-                SpeechVoiceGroupRepository.assignableRoutes(httpTtsList)
-                    .ifEmpty { SpeechVoiceCatalogRepository.assignableRoutes(httpTtsList) }
-            }
+        // Explicit profile age is authoritative; descriptions can mention other characters.
+        val explicitAge = BookCharacterProfileMeta.ageOf(character)
+        val age = ageTags(explicitAge.ifBlank {
+            listOf(character.identity, character.attributes, character.biography).joinToString(" ")
+        })
+        val eligible = groups
+            .filter { it.group.enabled && !SpeechVoiceGroupRepository.isInvalidGroup(it.group) }
+            .filter { SpeakerCastingGender.accepts(it.group.castingGender, it.group.name, gender) }
+        val matching = eligible.filter { group -> ageTags(group.group.name).any { it in age } }
+        val generic = eligible.filter { ageTags(it.group.name).isEmpty() }
+        // Retain the compatible-age tier even if all voices there are used. Never force a
+        // conflicting explicit age tier just to find an unused speaker.
+        val tier = when {
+            matching.any { it.routes.any(SpeechRoute::isConfigured) } -> matching
+            age.isNotEmpty() -> generic
+            explicitAge.isNotBlank() -> generic
+            generic.any { it.routes.any(SpeechRoute::isConfigured) } -> generic
+            else -> eligible // No age was known: retain legacy same-gender-only behavior.
+        }
+        val candidates = tier.flatMap { it.routes }.filter { it.isConfigured }
+            .distinctBy(::stableRouteKey).sortedBy(::stableRouteKey)
         if (candidates.isEmpty()) return SpeechRoute()
-        return stablePick(character, candidates).copy(source = SpeechRoute.SOURCE_AUTO)
-    }
-
-    private fun routesForCharacter(
-        character: BookCharacter,
-        httpTtsList: List<HttpTTS>,
-        gender: String,
-        ageKeywords: List<String>
-    ): List<SpeechRoute> {
-        val managedCandidates = SpeechVoiceGroupRepository.managedGroups(httpTtsList)
-            .flatMap { group ->
-                group.items.mapNotNull { item ->
-                    RouteCandidate(
-                        route = item.toSpeechRoute(),
-                        searchableText = listOf(
-                            group.group.name,
-                            item.speakerName,
-                            item.engineName,
-                            item.sourceGroupName
-                        ).joinToString(" ")
-                    )
-                }
-            }
-        rankedRoutes(managedCandidates, gender, ageKeywords)?.let { return it }
-
-        val catalogCandidates = SpeechVoiceCatalogRepository.httpGroups(httpTtsList)
-            .flatMap { group ->
-                group.options.map { option ->
-                    val route = option.toRoute(group.emotions.firstOrNull(), SpeechRoute.SOURCE_AUTO)
-                    RouteCandidate(
-                        route = route,
-                        searchableText = listOf(
-                            group.title,
-                            option.speakerName,
-                            option.engineName,
-                            option.groupName,
-                            option.groupId
-                        ).joinToString(" ")
-                    )
-                }
-            }
-            .filterNot { SpeechVoiceGroupRepository.isBlockedRoute(it.route) }
-        rankedRoutes(catalogCandidates, gender, ageKeywords)?.let { return it }
-
-        val inferredGender = BookCharacter.inferGender(
-            listOf(character.name, character.identity, character.biography).joinToString(" ")
-        )
-        return if (inferredGender.isNotBlank() && inferredGender != gender) {
-            routesForCharacter(character.copy(gender = inferredGender), httpTtsList, inferredGender, ageKeywords)
-        } else {
-            emptyList()
-        }
-    }
-
-    private fun rankedRoutes(
-        candidates: List<RouteCandidate>,
-        gender: String,
-        ageKeywords: List<String>
-    ): List<SpeechRoute>? {
-        if (candidates.isEmpty()) return null
-        val genderMatched = if (gender.isBlank()) {
-            emptyList()
-        } else {
-            candidates.filter { matchesGender(gender, it.searchableText) }
-        }
-        val ageMatched = if (ageKeywords.isEmpty()) {
-            emptyList()
-        } else {
-            candidates.filter { matchesAge(ageKeywords, it.searchableText) }
-        }
-        val genderAgeMatched = if (genderMatched.isNotEmpty() && ageKeywords.isNotEmpty()) {
-            genderMatched.filter { matchesAge(ageKeywords, it.searchableText) }
-        } else {
-            emptyList()
-        }
-        val picked = when {
-            genderAgeMatched.isNotEmpty() -> genderAgeMatched
-            genderMatched.isNotEmpty() -> genderMatched
-            ageMatched.isNotEmpty() -> ageMatched
-            else -> return null
-        }
-        return picked.map { it.route }.distinctBy { it.routeKey() }
-    }
-
-    private fun stablePick(character: BookCharacter, candidates: List<SpeechRoute>): SpeechRoute {
+        val counts = occupiedCharacters.asSequence()
+            .filter { it.bookUrl == character.bookUrl }
+            .filterNot { character.id > 0L && it.id == character.id }
+            .map { SpeechRoute.fromJson(it.speechRouteJson) }
+            .filter { it.isConfigured }
+            .groupingBy(::stableRouteKey).eachCount()
+        val least = candidates.minOf { counts[stableRouteKey(it)] ?: 0 }
+        val available = candidates.filter { (counts[stableRouteKey(it)] ?: 0) == least }
         val stableKey = "${character.bookUrl}|${character.id}|${character.name}"
-        val index = Math.floorMod(stableKey.hashCode(), candidates.size)
-        return candidates[index]
+        val index = Math.floorMod(stableKey.hashCode(), available.size)
+        return available[index].copy(source = SpeechRoute.SOURCE_AUTO)
     }
 
-    private fun matchesGender(gender: String, vararg texts: String): Boolean {
-        val text = texts.joinToString(" ").lowercase()
-        return when (gender) {
-            BookCharacter.GENDER_MALE -> maleVoiceKeywords.any { text.contains(it) } &&
-                femaleVoiceKeywords.none { text.contains(it) }
-            BookCharacter.GENDER_FEMALE -> femaleVoiceKeywords.any { text.contains(it) }
-            else -> false
+    // Exact provider identity, not the display/engine name or membership group. A blank tone
+    // can identify a legacy named voice; don't coalesce distinct named voices without IDs.
+    internal fun stableRouteKey(route: SpeechRoute): String {
+        val engine = when (route.engineType) {
+            SpeechRoute.ENGINE_PLUGIN -> route.engineValue.lowercase()
+            SpeechRoute.ENGINE_HTTP -> route.engineValue.toLongOrNull()?.toString() ?: route.engineValue
+            else -> route.engineValue
+        }
+        return listOf(route.engineType, engine, route.toneID,
+            if (route.toneID.isBlank()) route.speakerName else "").joinToString("") { "${it.length}:$it" }
+    }
+
+    private fun ageTags(text: String): Set<String> {
+        val lower = text.lowercase()
+        return buildSet {
+            fun has(vararg keys: String) = keys.any { lower.contains(it) }
+            if (has("幼", "儿童", "小孩", "孩子", "萝莉", "正太", "child", "kid")) add("child")
+            if (has("少年", "少女", "青少年", "teen", "boy", "girl")) add("teen")
+            if (has("青年", "年轻", "young")) add("young")
+            if (has("中年", "大叔", "大妈", "叔", "阿姨", "middle")) add("middle")
+            if (has("老人", "老年", "老者", "老头", "老太", "婆婆", "爷爷", "奶奶", "old")) add("old")
         }
     }
-
-    private fun matchesAge(ageKeywords: List<String>, vararg texts: String): Boolean {
-        if (ageKeywords.isEmpty()) return false
-        val text = texts.joinToString(" ").lowercase()
-        return ageKeywords.any { text.contains(it) }
-    }
-
-    private fun ageKeywords(character: BookCharacter): List<String> {
-        val text = listOf(
-            BookCharacterProfileMeta.ageOf(character),
-            character.identity,
-            character.attributes,
-            character.biography
-        ).joinToString(" ").lowercase()
-        return when {
-            listOf("幼", "童", "儿童", "小孩", "孩子", "萝莉", "正太").any { text.contains(it) } ->
-                listOf("幼", "童", "儿童", "小孩", "孩子", "萝莉", "正太", "child", "kid")
-            listOf("少年", "少女", "青少年").any { text.contains(it) } ->
-                listOf("少年", "少女", "青少年", "boy", "girl", "young")
-            listOf("青年", "年轻").any { text.contains(it) } ->
-                listOf("青年", "年轻", "young")
-            listOf("中年", "大叔", "大妈", "叔", "阿姨").any { text.contains(it) } ->
-                listOf("中年", "大叔", "大妈", "叔", "阿姨", "middle")
-            listOf("老人", "老年", "老者", "老头", "老太", "婆婆", "爷爷", "奶奶").any { text.contains(it) } ->
-                listOf("老人", "老年", "老者", "老头", "老太", "婆婆", "爷爷", "奶奶", "old")
-            else -> emptyList()
-        }
-    }
-
-    private fun SpeechRoute.routeKey(): String {
-        return "$engineType|$engineValue|$toneID|$speakerName"
-    }
-
-    private val maleVoiceKeywords = listOf("男", "男声", "男性", "male", "man", "boy", "少年", "青年", "大叔", "叔")
-    private val femaleVoiceKeywords = listOf("女", "女声", "女性", "female", "woman", "girl", "少女", "姐姐", "妹妹", "萝莉")
 }

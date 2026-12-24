@@ -20,6 +20,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
+import io.legado.app.ui.widget.compose.setLegadoContent
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -70,7 +71,7 @@ class CrashLogsDialog : ComposeDialogFragment() {
         viewModel.initData()
         return ComposeView(requireContext()).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-            setContent {
+            setLegadoContent {
                 CrashLogsContent(
                     viewModel = viewModel,
                     onShowLogFile = { fileDoc -> showLogFile(fileDoc) },

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="p7_expanded">已展开</string>
+    <string name="p7_collapsed">已收起</string>
+    <string name="p7_discovery_loading">正在加载分类…</string>
+    <string name="p7_discovery_empty">该书源没有返回分类，长按书源可刷新或编辑。</string>
+    <string name="p7_discovery_error">分类加载失败，长按书源可刷新。</string>
+    <string name="p7_visible_items">当前显示 %1$d 项</string>
+    <string name="p7_enabled_items">已启用 %1$d 项</string>
+    <string name="p7_empty_filter_hint">可调整搜索词或筛选条件，也可通过原有菜单添加或导入。</string>
+    <string name="p7_empty_rss_sources">没有匹配的 RSS 源</string>
+    <string name="p7_empty_replace_rules">没有匹配的替换规则</string>
+    <string name="p7_source_login_configured">已配置登录</string>
+    <string name="p7_rule_regex">正则表达式</string>
+    <string name="p7_rule_literal">普通文本</string>
+    <string name="p7_rule_title">标题</string>
+    <string name="p7_rule_body">正文</string>
+    <string name="p7_rule_limited">限定范围</string>
+    <string name="p7_rule_remove">删除匹配内容</string>
+</resources>

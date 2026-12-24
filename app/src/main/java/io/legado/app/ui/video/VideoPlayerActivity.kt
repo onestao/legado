@@ -29,6 +29,11 @@ import com.bumptech.glide.Glide
 import com.bumptech.glide.request.RequestOptions
 import com.shuyu.gsyvideoplayer.listener.GSYSampleCallBack
 import io.legado.app.R
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import io.legado.app.ui.widget.compose.LegadoComposeTheme
 import io.legado.app.base.VMBaseActivity
 import io.legado.app.constant.BookType
 import io.legado.app.constant.EventBus
@@ -151,7 +156,7 @@ class VideoPlayerActivity : VMBaseActivity<ActivityVideoPlayerBinding, VideoPlay
     private var isNew = true
     private var isFullScreen = false
     private var preparedVideoStarted = false
-    private var detailTabIndex = 0
+    private var detailTabIndex by mutableIntStateOf(0)
     private var orientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
     private var menuCustomBtn: MenuItem? = null
     private val bookSourceEditResult =
@@ -286,9 +291,10 @@ class VideoPlayerActivity : VMBaseActivity<ActivityVideoPlayerBinding, VideoPlay
     }
 
     private fun setupDetailTabs() {
-        binding.tabIntro.setOnClickListener { selectVideoDetailTab(0) }
-        binding.tabToc.setOnClickListener { selectVideoDetailTab(1) }
-        binding.tabInfo.setOnClickListener { selectVideoDetailTab(2) }
+        binding.detailTabs.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        binding.detailTabs.setContent {
+            LegadoComposeTheme { VideoDetailTabs(detailTabIndex,::selectVideoDetailTab) }
+        }
         selectVideoDetailTab(0)
     }
 
@@ -297,12 +303,6 @@ class VideoPlayerActivity : VMBaseActivity<ActivityVideoPlayerBinding, VideoPlay
         binding.panelIntro.visibility = if (detailTabIndex == 0) View.VISIBLE else View.GONE
         binding.chaptersContainer.visibility = if (detailTabIndex == 1) View.VISIBLE else View.GONE
         binding.panelInfo.visibility = if (detailTabIndex == 2) View.VISIBLE else View.GONE
-        val tabs = listOf(binding.tabIntro, binding.tabToc, binding.tabInfo)
-        tabs.forEachIndexed { tabIndex, tab ->
-            val selected = tabIndex == detailTabIndex
-            tab.isSelected = selected
-            tab.setTextColor(if (selected) accentColor else secondaryTextColor)
-        }
     }
 
     private fun prepareVideoBook() {

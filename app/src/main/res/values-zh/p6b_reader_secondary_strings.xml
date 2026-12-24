@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="p6b_previous_search_result">上个结果</string>
+    <string name="p6b_next_search_result">下个结果</string>
+    <string name="p6b_search_results">结果</string>
+    <string name="p6b_search_result_count">搜索结果：%1$d</string>
+    <string name="p6b_current_chapter">当前章节：%1$s</string>
+</resources>

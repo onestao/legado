@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="p9b_restore_cloud">从云端还原</string>
+    <string name="p9b_restore_cloud_summary">从已配置的云端存储选择备份。</string>
+    <string name="p9b_restore_local">从本地文件还原</string>
+    <string name="p9b_restore_local_summary">选择本机已有的 ZIP 备份。</string>
+    <string name="p9b_restore_source">云端来源：%1$s</string>
+    <string name="p9b_backup_search">搜索备份文件名</string>
+    <string name="p9b_backup_matches">显示 %1$d / %2$d 份备份</string>
+    <string name="p9b_backup_no_matches">没有匹配的备份</string>
+    <string name="p9b_restore_selected">将还原所选备份：%1$s</string>
+    <string name="p9b_sync_task_count">共 %1$d 项任务 · %2$d 项活动中</string>
+    <string name="p9b_restore_source_changed">云端备份来源已变动，请刷新列表并重新选择后还原。</string>
+    <string name="p9b_restore_ambiguous">存在同名备份，无法区分来源。</string>
+</resources>

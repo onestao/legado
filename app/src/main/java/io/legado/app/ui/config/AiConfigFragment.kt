@@ -6,6 +6,7 @@ import io.legado.app.R
 import io.legado.app.constant.EventBus
 import io.legado.app.constant.PreferKey
 import io.legado.app.help.ai.AiToolRegistry
+import io.legado.app.help.ai.AiFreeWebSearch
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.http.newCallResponse
 import io.legado.app.help.http.importHttpClient as okHttpClient
@@ -257,6 +258,46 @@ class AiConfigFragment : ComposeSettingFragment() {
                 SettingSectionSpec(
                     title = getString(R.string.ai_web_tools),
                     items = listOf(
+                        SettingSwitchSpec(
+                            key = PreferKey.aiFreeSearchEnabled,
+                            title = getString(R.string.ai_free_search_enable),
+                            summary = getString(R.string.ai_free_search_enable_summary),
+                            checked = AppConfig.aiFreeSearchEnabled,
+                            onCheckedChange = { AppConfig.aiFreeSearchEnabled = it; refreshUi() }
+                        ),
+                        SettingActionSpec(
+                            key = PreferKey.aiFreeSearchEngine,
+                            title = getString(R.string.ai_free_search_engine),
+                            summary = if (AppConfig.aiFreeSearchEngine == AiFreeWebSearch.AUTO)
+                                getString(R.string.ai_free_search_auto)
+                            else AiFreeWebSearch.Engine.fromId(AppConfig.aiFreeSearchEngine)?.let(::freeSearchLabel).orEmpty(),
+                            onClick = ::showFreeSearchEngineDialog
+                        ),
+                        SettingActionSpec(
+                            key = PreferKey.aiFreeSearchPool,
+                            title = getString(R.string.ai_free_search_pool),
+                            summary = AiFreeWebSearch.engines.filter { it.id in AppConfig.aiFreeSearchPool }
+                                .joinToString(" · ") { it.label }.ifBlank { getString(R.string.ai_free_search_empty) },
+                            onClick = ::showFreeSearchPoolDialog
+                        ),
+                        SettingActionSpec(
+                            key = "aiFreeSearchTest",
+                            title = getString(R.string.ai_free_search_test),
+                            summary = getString(R.string.ai_free_search_test_summary),
+                            onClick = ::showFreeSearchTestDialog
+                        ),
+                        SettingActionSpec(
+                            key = PreferKey.aiFreeSearchSearxngUrl,
+                            title = "SearXNG",
+                            summary = AppConfig.aiFreeSearchSearxngUrl.ifBlank { getString(R.string.ai_free_search_instance) },
+                            onClick = { showFreeSearchInstanceDialog(true) }
+                        ),
+                        SettingActionSpec(
+                            key = PreferKey.aiFreeSearchDegoogUrl,
+                            title = "Degoog",
+                            summary = AppConfig.aiFreeSearchDegoogUrl.ifBlank { getString(R.string.ai_free_search_instance) },
+                            onClick = { showFreeSearchInstanceDialog(false) }
+                        ),
                         SettingSwitchSpec(
                             key = PreferKey.aiTavilyEnabled,
                             title = getString(R.string.ai_tavily_enable),
@@ -707,6 +748,69 @@ class AiConfigFragment : ComposeSettingFragment() {
             "MCP 工具" -> 9
             else -> 9
         }
+    }
+
+    private fun freeSearchLabel(engine: AiFreeWebSearch.Engine): String =
+        engine.label + if (engine.experimental) " · " + getString(R.string.ai_free_search_experimental) else ""
+
+    private fun showFreeSearchEngineDialog() {
+        val engines = AiFreeWebSearch.engines
+        showComposeActionListDialog(
+            title = getString(R.string.ai_free_search_engine),
+            labels = listOf(getString(R.string.ai_free_search_auto)) + engines.map(::freeSearchLabel)
+        ) { index ->
+            AppConfig.aiFreeSearchEngine = if (index == 0) AiFreeWebSearch.AUTO else engines[index - 1].id
+            refreshUi()
+        }
+    }
+
+    private fun showFreeSearchPoolDialog() {
+        val engines = AiFreeWebSearch.engines
+        showComposeMultiChoiceDialog(
+            title = getString(R.string.ai_free_search_pool),
+            labels = engines.map(::freeSearchLabel),
+            checkedIndices = engines.indices.filter { engines[it].id in AppConfig.aiFreeSearchPool }.toSet(),
+            positiveText = getString(android.R.string.ok),
+            negativeText = getString(R.string.cancel),
+            onPositive = { checked ->
+                AppConfig.aiFreeSearchPool = engines.indices.filter { checked[it] }.map { engines[it].id }.toSet()
+                refreshUi()
+            }
+        )
+    }
+
+    private fun showFreeSearchTestDialog() {
+        val engines = AiFreeWebSearch.engines
+        showComposeActionListDialog(
+            title = getString(R.string.ai_free_search_test),
+            labels = engines.map(::freeSearchLabel)
+        ) { index ->
+            val engine = engines[index]
+            toastOnUi(getString(R.string.ai_free_search_testing, engine.label))
+            lifecycleScope.launch {
+                val result = AiFreeWebSearch.test(engine.id)
+                val count = result.optJSONArray("results")?.length() ?: 0
+                val status = result.optJSONArray("attempts")?.optJSONObject(0)?.optString("status").orEmpty()
+                if (result.optBoolean("ok") && count > 0) {
+                    toastOnUi(getString(R.string.ai_free_search_test_ok, engine.label, count))
+                } else {
+                    toastOnUi(getString(R.string.ai_free_search_test_failed, engine.label, status))
+                }
+            }
+        }
+    }
+
+    private fun showFreeSearchInstanceDialog(searxng: Boolean) {
+        showComposeTextInputDialog(
+            title = if (searxng) "SearXNG" else "Degoog",
+            hint = "https://search.example.org",
+            initialValue = if (searxng) AppConfig.aiFreeSearchSearxngUrl else AppConfig.aiFreeSearchDegoogUrl,
+            onPositive = { value ->
+                if (searxng) AppConfig.aiFreeSearchSearxngUrl = value
+                else AppConfig.aiFreeSearchDegoogUrl = value
+                refreshUi()
+            }
+        )
     }
 
     private fun showTavilyApiKeyDialog() {

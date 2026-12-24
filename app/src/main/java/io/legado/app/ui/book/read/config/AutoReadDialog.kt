@@ -34,6 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.ComposeView
+import io.legado.app.ui.widget.compose.setLegadoContent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.res.painterResource
@@ -106,7 +107,7 @@ class AutoReadDialog : ComposeDialogFragment() {
             if (shouldDismissForExistingDialog) {
                 post { dismissAllowingStateLoss() }
             }
-            setContent {
+            setLegadoContent {
                 if (!shouldDismissForExistingDialog) {
                     AutoReadContent(
                         onShowMenu = {

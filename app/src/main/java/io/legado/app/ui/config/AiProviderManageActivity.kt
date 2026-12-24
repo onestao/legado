@@ -1,5 +1,14 @@
 package io.legado.app.ui.config
 
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import io.legado.app.ui.widget.compose.AppChromeTopBar
+import io.legado.app.ui.widget.compose.AppChromeIconAction
+import io.legado.app.ui.widget.compose.AppChromeSearch
+import io.legado.app.ui.widget.compose.LegadoComposeTheme
+
 import android.content.Intent
 import android.os.Bundle
 import androidx.compose.foundation.clickable
@@ -25,9 +34,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -154,7 +160,12 @@ private fun AiProviderManageScreen(
     onOpenProvider: (AiProviderConfig) -> Unit,
     providerActions: (AiProviderConfig) -> List<AppManagementMenuAction>
 ) {
+    LegadoComposeTheme {
     val palette = rememberAppManagementPalette()
+    var query by rememberSaveable { mutableStateOf("") }
+    val filtered = providers.filter { provider ->
+        providerSearchMatches(query, provider.name, provider.baseUrl)
+    }
     CompositionLocalProvider(
         LocalTextStyle provides LocalTextStyle.current.copy(fontFamily = palette.settings.bodyFontFamily)
     ) {
@@ -169,7 +180,14 @@ private fun AiProviderManageScreen(
                     .statusBarsPadding()
                     .navigationBarsPadding()
             ) {
-                AiProviderTopBar(onBack = onBack)
+                AppChromeTopBar(
+                    title = stringResource(R.string.ai_provider_manage_title),
+                    color = palette.settings.page, contentColor = palette.settings.primaryText,
+                    palette = palette, onBack = onBack
+                ) {
+                }
+                AppChromeSearch(query, "搜索名称 / 服务地址", palette, { query = it },
+                    Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
                 Text(
                     text = stringResource(R.string.ai_provider_manage_summary),
                     color = palette.settings.secondaryText,
@@ -190,8 +208,11 @@ private fun AiProviderManageScreen(
                         item {
                             AiProviderEmptyCard()
                         }
+                    } else if (filtered.isEmpty()) {
+                        item { Text("没有匹配的服务商", color = palette.settings.secondaryText,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 24.dp)) }
                     } else {
-                        items(providers, key = { it.id }) { provider ->
+                        items(filtered, key = { it.id }) { provider ->
                             AiProviderCard(
                                 provider = provider,
                                 modelCount = modelCounts[provider.id] ?: 0,
@@ -218,50 +239,6 @@ private fun AiProviderManageScreen(
     }
 }
 
-@Composable
-private fun AiProviderTopBar(onBack: () -> Unit) {
-    val palette = rememberAppManagementPalette()
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(54.dp)
-            .padding(horizontal = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Surface(
-            modifier = Modifier
-                .size(42.dp)
-                .clickable(onClick = onBack),
-            shape = RoundedCornerShape(palette.miuix.actionRadius ?: 12.dp),
-            color = Color.Transparent,
-            contentColor = palette.settings.primaryText,
-            tonalElevation = 0.dp,
-            shadowElevation = 0.dp
-        ) {
-            Row(
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_arrow_back),
-                    contentDescription = null,
-                    tint = palette.settings.primaryText,
-                    modifier = Modifier.size(22.dp)
-                )
-            }
-        }
-        Text(
-            text = stringResource(R.string.ai_provider_manage_title),
-            color = palette.settings.primaryText,
-            fontSize = 20.sp,
-            fontWeight = FontWeight.SemiBold,
-            fontFamily = palette.settings.titleFontFamily,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
-        )
-        Spacer(modifier = Modifier.width(42.dp))
-    }
 }
 
 @Composable
@@ -288,13 +265,13 @@ private fun AiProviderCard(
                         color = palette.settings.primaryText,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
+                        maxLines = 3,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
-                    if (current) {
-                        AiProviderCurrentBadge(palette)
-                    }
+                }
+                if (current) {
+                    AiProviderCurrentBadge(palette)
                 }
                 Spacer(modifier = Modifier.height(5.dp))
                 Text(

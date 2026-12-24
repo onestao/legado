@@ -196,7 +196,8 @@
 
                             <HorizontalScrollView
                                 android:layout_width="match_parent"
-                                android:layout_height="34dp"
+                                android:layout_height="wrap_content"
+                                android:minHeight="48dp"
                                 android:layout_marginTop="10dp"
                                 android:scrollbars="none">
 
@@ -383,7 +384,8 @@
                     <LinearLayout
                         android:id="@+id/ll_detail_tabs"
                         android:layout_width="match_parent"
-                        android:layout_height="38dp"
+                        android:layout_height="wrap_content"
+                        android:minHeight="48dp"
                         android:background="@android:color/transparent"
                         android:gravity="center"
                         android:orientation="horizontal"
@@ -392,7 +394,8 @@
                         <TextView
                             android:id="@+id/tv_tab_intro"
                             android:layout_width="0dp"
-                            android:layout_height="match_parent"
+                            android:layout_height="wrap_content"
+                            android:minHeight="48dp"
                             android:layout_weight="1"
                             android:background="@drawable/bg_bookshelf_tag_item"
                             android:gravity="center"
@@ -404,7 +407,8 @@
                         <TextView
                             android:id="@+id/tv_tab_toc"
                             android:layout_width="0dp"
-                            android:layout_height="match_parent"
+                            android:layout_height="wrap_content"
+                            android:minHeight="48dp"
                             android:layout_weight="1"
                             android:background="@drawable/bg_bookshelf_tag_item"
                             android:gravity="center"
@@ -416,7 +420,8 @@
                         <TextView
                             android:id="@+id/tv_tab_info"
                             android:layout_width="0dp"
-                            android:layout_height="match_parent"
+                            android:layout_height="wrap_content"
+                            android:minHeight="48dp"
                             android:layout_weight="1"
                             android:visibility="gone"
                             android:background="@drawable/bg_bookshelf_tag_item"
@@ -458,7 +463,8 @@
                         <TextView
                             android:id="@+id/tv_toc_full"
                             android:layout_width="match_parent"
-                            android:layout_height="38dp"
+                            android:layout_height="wrap_content"
+                        android:minHeight="48dp"
                             android:layout_marginTop="8dp"
                             android:gravity="center"
                             android:includeFontPadding="false"
@@ -484,7 +490,8 @@
                         <TextView
                             android:id="@+id/tv_intro_toggle"
                             android:layout_width="wrap_content"
-                            android:layout_height="34dp"
+                            android:layout_height="wrap_content"
+                                android:minHeight="48dp"
                             android:layout_gravity="end"
                             android:layout_marginTop="6dp"
                             android:background="@drawable/bg_book_info_subtle_button"
@@ -514,7 +521,8 @@
 
                         <LinearLayout
                             android:layout_width="match_parent"
-                            android:layout_height="38dp"
+                            android:layout_height="wrap_content"
+                        android:minHeight="48dp"
                             android:gravity="center_vertical"
                             android:orientation="horizontal">
 
@@ -544,7 +552,8 @@
                         <EditText
                             android:id="@+id/et_catalog_search"
                             android:layout_width="match_parent"
-                            android:layout_height="38dp"
+                            android:layout_height="wrap_content"
+                        android:minHeight="48dp"
                             android:layout_marginTop="8dp"
                             android:background="@drawable/bg_textfield_search"
                             android:hint="@string/search"

@@ -30,6 +30,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.ComposeView
+import io.legado.app.ui.widget.compose.setLegadoContent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.res.stringResource
@@ -85,7 +86,7 @@ class TipConfigDialog : ReaderBottomSheetComposeDialogFragment() {
         }
         return ComposeView(requireContext()).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-            setContent {
+            setLegadoContent {
                 ReaderBottomSheetFrame(maxHeightFraction = maxSheetHeightFraction) { style ->
                     TipConfigContent(
                         style = style,

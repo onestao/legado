@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!--App-->
-    <string name="app_name">阅读Archive</string>
-    <string name="app_launcher_name">阅读</string>
-    <string name="app_name_a">阅读Archive·A</string>
-    <string name="app_name_s" translatable="false">阅读ArchivePlus</string>
+    <string name="app_name">Legado</string>
+    <string name="app_launcher_name">Legado</string>
+    <string name="app_name_a">Legado</string>
+    <string name="app_name_s" translatable="false">Legado</string>
     <string name="receiving_shared_label">阅读Archive·搜索</string>
     <string name="tip_perm_request_storage">阅读Archive needs storage access to find and read books. please go "App Settings" to allow "Storage permission".</string>
 
@@ -109,7 +109,7 @@
         \u3000\u3000 This is an open source reading software newly developed by Kotlin, welcome to join us.
     </string>
     <string name="app_share_description">
-        阅读Archive download link：\nhttps://gitee.com/zziji/legado/releases\nGitHub fallback：\nhttps://github.com/Rimchars/legado/releases
+        阅读Archive download link：\nhttps://github.com/onestao/legado/releases
     </string>
     <string name="version_name">Version %s</string>
     <string name="pt_background_verification">Background-verification</string>
@@ -670,6 +670,19 @@
     <string name="ai_custom_headers">Custom headers</string>
     <string name="ai_web_tools">Web tools</string>
     <string name="ai_tavily_enable">Enable Tavily search</string>
+    <string name="ai_free_search_enable">Enable free web search</string>
+    <string name="ai_free_search_enable_summary">Send public queries only to selected anonymous providers. No API key or paid fallback.</string>
+    <string name="ai_free_search_engine">Search engine</string>
+    <string name="ai_free_search_auto">Automatic (free only)</string>
+    <string name="ai_free_search_pool">Automatic search engines</string>
+    <string name="ai_free_search_empty">No engines selected</string>
+    <string name="ai_free_search_test">Test a search engine</string>
+    <string name="ai_free_search_test_summary">Send a fixed public query to one engine; no fallback.</string>
+    <string name="ai_free_search_instance">Set your own instance URL</string>
+    <string name="ai_free_search_experimental">Experimental</string>
+    <string name="ai_free_search_testing">Testing %1$s…</string>
+    <string name="ai_free_search_test_ok">%1$s: %2$d usable source links returned</string>
+    <string name="ai_free_search_test_failed">%1$s: %2$s</string>
     <string name="ai_tavily_enable_summary">Expose Tavily as a real-time web search tool for AI.</string>
     <string name="ai_tavily_enable_summary_missing">Set a Tavily API key first, then enable the tool.</string>
     <string name="ai_manage_native_tools">Manage native tools</string>
@@ -928,6 +941,8 @@
     <string name="modern_rss_page_summary">Use the new RSS home layout with source switch, categories, and embedded content.</string>
     <string name="rss_source_manage">RSS source management</string>
     <string name="rss_source_manage_summary">Manage RSS sources and source repository.</string>
+    <string name="speak_engine_manage">TTS Engine Management</string>
+    <string name="speak_engine_manage_summary">Manage TTS engines, preview voices, and groups</string>
     <string name="merge_discovery_rss">Merge discovery and RSS tab</string>
     <string name="merge_discovery_rss_summary">Use one bottom tab for discovery and RSS. Long press the tab to switch between them.</string>
     <string name="service_stop">Service stopped</string>
@@ -1848,11 +1863,17 @@ function login() {
     <string name="video_setting">视频设置</string>
     <string name="video_setting_summary">自动播放、全屏播放等配置</string>
     <string name="history">历史记录</string>
-    <string name="app_name_sigma">阅读Archive</string>
+    <string name="app_name_sigma">Legado</string>
+    <string name="read_aloud_capsule_manage">Read aloud floating bar</string>
+    <string name="read_aloud_capsule_manage_summary">Choose floating bar style and playback behavior</string>
+    <string name="read_aloud_capsule_current_summary">Current: %1$s</string>
+    <string name="read_aloud_capsule_style_minimal">Minimal buttons</string>
+    <string name="read_aloud_capsule_style_quick">Quick controls</string>
+    <string name="read_aloud_capsule_reset_done">Reset to bottom-right</string>
     <string name="about_description_sigma">\u3000\u3000阅读Archive 基于 Legado 持续定制，专注阅读体验、书源工具与 AI 辅助能力。</string>
-    <string name="contributors_summary_sigma">当前维护仓库：Rimchars/legado，详情请在 GitHub 中查看</string>
+    <string name="contributors_summary_sigma">Maintained at onestao/legado. View contributors on GitHub.</string>
     <string name="app_share_description_sigma">
-        阅读Archive 下载地址：\nhttps://gitee.com/zziji/legado/releases\nGitHub 备用：\nhttps://github.com/Rimchars/legado/releases
+        Legado download link:\nhttps://github.com/onestao/legado/releases
     </string>
     <string name="sure_cache_book">是否确认开始缓存？</string>
     <string name="non_printable_set">不可视字符设定</string>

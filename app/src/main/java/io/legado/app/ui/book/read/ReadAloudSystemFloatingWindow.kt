@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.view.View
 import android.view.Gravity
 import android.view.Choreographer
 import android.view.WindowInsets
@@ -142,7 +143,9 @@ internal class ReadAloudSystemFloatingWindow(
     )
 
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-    private val viewTreeOwners = FloatingViewTreeOwners(lifecycleOwner)
+    private val serviceLifecycleOwner = lifecycleOwner
+    private data class MountedWindow(val view: ComposeView, val owners: FloatingViewTreeOwners)
+    private var mountedWindow: MountedWindow? = null
     private val handler = Handler(Looper.getMainLooper())
     private var uiState by mutableStateOf(ReadAloudPlayerPanel.PlayerUiState())
     private var themeRevision by mutableIntStateOf(0)
@@ -194,7 +197,8 @@ internal class ReadAloudSystemFloatingWindow(
         title = "Legado read aloud controls"
     }
 
-    private val composeView = ComposeView(context).apply {
+    private fun createComposeView(viewTreeOwners: FloatingViewTreeOwners) = ComposeView(context).apply {
+        id = View.generateViewId()
         setViewTreeLifecycleOwner(viewTreeOwners)
         setViewTreeViewModelStoreOwner(viewTreeOwners)
         setViewTreeSavedStateRegistryOwner(viewTreeOwners)
@@ -320,30 +324,46 @@ internal class ReadAloudSystemFloatingWindow(
         layoutAnimator = null
         transitioning = false
         capsuleExpansion = if (mode == WindowMode.Controls) 1f else 0f
-        if (!attached) return
-        runCatching { windowManager.removeViewImmediate(composeView) }
+        val mounted = mountedWindow ?: return
+        runCatching { windowManager.removeViewImmediate(mounted.view) }
             .onFailure { LogUtils.d(TAG, "remove floating window failed: ${it.localizedMessage}") }
+        // Do not clear an owner while its composition is still attached if WM rejects removal.
+        if (mounted.view.isAttachedToWindow) return
+        mountedWindow = null
         attached = false
         dragging = false
+        mounted.view.disposeComposition()
+        mounted.owners.clear()
     }
 
     fun dispose() {
         remove()
-        composeView.disposeComposition()
-        viewTreeOwners.clear()
     }
 
     private fun attachIfNeeded() {
-        if (attached || !canDrawOverlays()) return
+        if (mountedWindow != null || !canDrawOverlays() ||
+            serviceLifecycleOwner.lifecycle.currentState == Lifecycle.State.DESTROYED
+        ) return
         applyFrame(targetFrame(mode), updateWindow = false)
+        val owners = FloatingViewTreeOwners(serviceLifecycleOwner)
+        val view = createComposeView(owners)
+        mountedWindow = MountedWindow(view, owners)
         runCatching {
-            windowManager.addView(composeView, layoutParams)
+            windowManager.addView(view, layoutParams)
             attached = true
             LogUtils.d(TAG, "floating window attached mode=$mode")
             noteInteraction()
         }.onFailure {
-            attached = false
             LogUtils.d(TAG, "add floating window failed: ${it.localizedMessage}")
+            if (view.isAttachedToWindow) {
+                attached = true
+                remove()
+            } else {
+                mountedWindow = null
+                attached = false
+                view.disposeComposition()
+                owners.clear()
+            }
         }
     }
 
@@ -648,7 +668,8 @@ internal class ReadAloudSystemFloatingWindow(
 
     private fun updateLayout() {
         if (!attached) return
-        runCatching { windowManager.updateViewLayout(composeView, layoutParams) }
+        val view = mountedWindow?.view ?: return
+        runCatching { windowManager.updateViewLayout(view, layoutParams) }
             .onFailure {
                 LogUtils.d(TAG, "update floating window failed: ${it.localizedMessage}")
                 remove()

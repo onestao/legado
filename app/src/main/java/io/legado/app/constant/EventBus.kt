@@ -46,8 +46,13 @@ object EventBus {
     const val READ_ALOUD_CONFIG_CHANGED = "readAloudConfigChanged"
     const val READ_ALOUD_CONFIG_SCOPE = "scope"
     const val READ_ALOUD_CONFIG_SCOPE_AUDIO = "audio"
+    const val READ_ALOUD_CONFIG_SCOPE_RATE = "rate"
     const val READ_ALOUD_CONFIG_SCOPE_SPEECH = "speech"
     const val READ_ALOUD_CONFIG_SCOPE_ENGINE = "engine"
+    const val READ_ALOUD_CONFIG_SCOPE_AVAILABILITY = "availability"
+    // Catalog-only UI refresh: do not interrupt audio currently streaming.
+    const val READ_ALOUD_CONFIG_SCOPE_SPEAKER_CATALOG = "speakerCatalog"
+    const val READ_ALOUD_CONFIG_SCOPE_CAPSULE = "capsule"
     const val AI_READ_ALOUD_ROLE_STATE = "aiReadAloudRoleState"
     const val AI_CONFIG_CHANGED = "aiConfigChanged"
     const val EXPORT_BOOK = "exportBook"

@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.LocaleList
 import io.legado.app.constant.PreferKey
 import io.legado.app.lib.theme.ThemeRuntimeKeys
+import io.legado.app.lib.theme.UiDesignPreferences
 import io.legado.app.utils.getPrefInt
 import io.legado.app.utils.getPrefString
 import io.legado.app.utils.sysConfiguration
@@ -20,7 +21,7 @@ object AppContextWrapper {
     @SuppressLint("ObsoleteSdkInt")
     fun wrap(context: Context): Context {
         val resources: Resources = context.resources
-        val configuration: Configuration = resources.configuration
+        val configuration = Configuration(resources.configuration)
         val targetLocale = getSetLocale(context)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             configuration.setLocale(targetLocale)
@@ -40,11 +41,16 @@ object AppContextWrapper {
             else -> (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
                 Configuration.UI_MODE_NIGHT_YES
         }
-        var fontScale = context.getPrefInt(ThemeRuntimeKeys.fontScale(isNightTheme)) / 10f
-        if (fontScale !in 0.8f..1.6f) {
-            fontScale = sysConfiguration.fontScale
-        }
-        return fontScale
+        val themeScale = context.getPrefInt(ThemeRuntimeKeys.fontScale(isNightTheme))
+        val userScale = UiDesignPreferences.read(context).uiFontScale
+        return resolveUiFontScale(userScale, themeScale, sysConfiguration.fontScale)
+    }
+
+    internal fun resolveUiFontScale(userScale: Int, themeScale: Int, systemScale: Float): Float = when {
+        userScale == -1 -> systemScale
+        userScale in 8..16 -> userScale / 10f
+        themeScale in 8..16 -> themeScale / 10f
+        else -> systemScale
     }
 
     /**

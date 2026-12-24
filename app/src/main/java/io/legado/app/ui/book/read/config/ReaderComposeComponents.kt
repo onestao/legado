@@ -32,6 +32,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -84,6 +85,7 @@ fun rememberReaderMenuDialogStyle(bgColor: Int): AppDialogStyle {
         primaryText = Color(palette.textColor),
         secondaryText = Color(palette.secondaryTextColor),
         accent = Color(palette.accentColor),
+        onAccent = Color(ReaderSheetStyle.readableColor(base.onAccent.toArgb(), intArrayOf(palette.accentColor))),
         stroke = Color(palette.stroke)
     )
 }

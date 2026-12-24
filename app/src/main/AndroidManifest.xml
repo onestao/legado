@@ -240,6 +240,7 @@
         <!-- 配置界面 -->
         <activity
             android:name=".ui.config.ConfigActivity"
+            android:configChanges="uiMode"
             android:launchMode="standard" />
         <activity
             android:name=".ui.autoTask.AutoTaskActivity"
@@ -276,6 +277,10 @@
         <activity
             android:name=".ui.book.read.config.ReaderAssetPreviewActivity"
             android:exported="false" />
+        <activity
+            android:name=".ui.book.read.config.AudioResourceManagementActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize|stateHidden" />
         <activity
             android:name=".ui.book.read.config.ReadAloudBgmManageActivity"
             android:launchMode="standard" />
@@ -316,6 +321,10 @@
             android:launchMode="standard" />
         <activity
             android:name=".ui.config.BubbleManageActivity"
+            android:launchMode="standard" />
+        <activity
+            android:name=".ui.config.ReadAloudCapsuleStyleActivity"
+            android:exported="false"
             android:launchMode="standard" />
         <activity
             android:name=".ui.config.AdvancedTitleManageActivity"
@@ -390,6 +399,11 @@
         <activity
             android:name=".ui.book.character.BookCharacterRelationActivity"
             android:launchMode="standard" />
+        <activity
+            android:name=".ui.book.character.KnowledgeImportActivity"
+            android:launchMode="standard"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize|stateHidden" />
         <!-- 搜索界面 -->
         <activity
             android:name=".ui.book.search.SearchActivity"
@@ -810,6 +824,9 @@
         </intent>
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+        <intent>
+            <action android:name="io.legado.tts.plugin.ACTION_TTS_PLUGIN" />
         </intent>
         <intent>
             <action android:name="android.intent.action.PROCESS_TEXT" />

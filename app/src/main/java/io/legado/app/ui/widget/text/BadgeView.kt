@@ -1,7 +1,6 @@
 package io.legado.app.ui.widget.text
 
 import android.content.Context
-import android.graphics.Color
 import android.graphics.drawable.ShapeDrawable
 import android.graphics.drawable.shapes.RoundRectShape
 import android.text.TextUtils
@@ -15,6 +14,7 @@ import android.widget.FrameLayout.LayoutParams
 import androidx.appcompat.widget.AppCompatTextView
 import io.legado.app.R
 import io.legado.app.lib.theme.accentColor
+import io.legado.app.lib.theme.ThemeStore
 import io.legado.app.lib.theme.uiTypeface
 import io.legado.app.utils.ColorUtils
 import io.legado.app.utils.getCompatColor
@@ -129,13 +129,9 @@ class BadgeView @JvmOverloads constructor(
         val bgDrawable = ShapeDrawable(roundRect)
         bgDrawable.paint.color = badgeColor
         background = bgDrawable
-        setTextColor(
-            if (ColorUtils.isColorLight(badgeColor)) {
-                Color.BLACK
-            } else {
-                Color.WHITE
-            }
-        )
+        val backdrop = if (isInEditMode) context.getCompatColor(R.color.background)
+            else ThemeStore.backgroundColor(context)
+        setTextColor(ColorUtils.contrastTextColor(badgeColor, backdrop))
     }
 
     /**

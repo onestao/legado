@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui_design_section_title">Interface style and color</string>
+    <string name="ui_design_engine">Interface style</string>
+    <string name="ui_design_engine_summary">Switch the component style without changing your reading settings.</string>
+    <string name="ui_design_engine_miuix_summary">The familiar Miuix interface.</string>
+    <string name="ui_design_engine_m3e_summary">Material You with expressive Material 3 components.</string>
+    <string name="ui_design_color_mode">App color mode</string>
+    <string name="ui_design_color_mode_summary">Keep your theme, follow system colors, or choose your own palette.</string>
+    <string name="ui_design_color_existing">Existing theme colors</string>
+    <string name="ui_design_color_existing_summary">Keep your saved theme and custom colors.</string>
+    <string name="ui_design_color_system">System dynamic colors</string>
+    <string name="ui_design_color_system_summary">Follow the system wallpaper color scheme.</string>
+    <string name="ui_design_color_seed">Custom palette</string>
+    <string name="ui_design_color_seed_summary">Choose a seed color and palette style.</string>
+    <string name="ui_design_color_system_unavailable">System dynamic colors require Android 12 or later. Existing theme colors are used if this mode is restored on an older device.</string>
+    <string name="ui_design_seed">Palette seed color</string>
+    <string name="ui_design_seed_summary">Current color: %1$s. Tap to choose a preset or enter a custom color.</string>
+    <string name="ui_design_seed_inactive">Select Custom palette in App color mode first.</string>
+    <string name="ui_design_palette">Palette style</string>
+    <string name="ui_design_palette_summary">Adjust the color relationships generated from your seed color.</string>
+    <string name="ui_design_palette_tonal">Balanced</string>
+    <string name="ui_design_palette_neutral">Neutral</string>
+    <string name="ui_design_palette_vibrant">Vibrant</string>
+    <string name="ui_design_palette_expressive">Expressive</string>
+    <string name="ui_design_glass">Liquid glass and light material</string>
+    <string name="ui_design_glass_summary">Uses glass on supported floating navigation and overlay controls. Ordinary settings lists keep their native surfaces. Adjust transparency in navigation bar settings. Turning off retains component settings.</string>
+    <string name="ui_design_glass_unavailable">E Ink uses solid surfaces; saved choices are retained.</string>
+    <string name="ui_design_glass_static">This device uses the normal native surface fallback; blur is unavailable.</string>
+    <string name="ui_design_color_eink">E Ink mode temporarily uses existing theme colors; your choices are kept.</string>
+    <string name="ui_design_engine_eink">E Ink mode temporarily uses Miuix; your selected interface style is retained for when you exit E Ink mode.</string>
+</resources>

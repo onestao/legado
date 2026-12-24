@@ -17,6 +17,11 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.AppCompatSpinner
 import androidx.collection.LruCache
 import androidx.core.view.children
+import androidx.core.view.ViewCompat
+import androidx.recyclerview.widget.RecyclerView
+import io.legado.app.lib.theme.primaryTextColor
+import io.legado.app.lib.theme.secondaryTextColor
+import io.legado.app.ui.management.RemainingPageUiPolicy
 import com.google.android.flexbox.FlexboxLayout
 import com.script.rhino.runScriptWithContext
 import io.legado.app.R
@@ -73,8 +78,8 @@ class ExploreAdapter(context: Context, val callBack: CallBack) :
     private val textRecycler = arrayListOf<AutoCompleteTextView>()
     private val selectRecycler = arrayListOf<LinearLayout>()
 
-    private var exIndex = -1
-    private var scrollTo = -1
+    private var expandedSourceUrl: String? = null
+    private var scrollToSourceUrl: String? = null
     private var lastClickTime: Long = 0
     private val sourceKinds = ConcurrentHashMap<String, List<ExploreKind>>()
     private var saveInfoMapJob: Job? = null
@@ -89,44 +94,74 @@ class ExploreAdapter(context: Context, val callBack: CallBack) :
         item: BookSourcePart,
         payloads: MutableList<Any>
     ) {
+        val sourceUrl = item.bookSourceUrl
+        val token = Any()
+        binding.root.setTag(R.id.p7_classic_bind_token, token)
         binding.run {
             if (holder.layoutPosition == itemCount - 1) {
-                root.setPadding(16.dpToPx(), 12.dpToPx(), 16.dpToPx(), 12.dpToPx())
+                root.setPadding(16.dpToPx(), 10.dpToPx(), 16.dpToPx(), 12.dpToPx())
             } else {
-                root.setPadding(16.dpToPx(), 12.dpToPx(), 16.dpToPx(), 0)
+                root.setPadding(16.dpToPx(), 10.dpToPx(), 16.dpToPx(), 0)
             }
-            if (payloads.isEmpty()) {
-                tvName.text = item.bookSourceName
-            }
-            if (exIndex == holder.layoutPosition) {
-                ivStatus.setImageResource(R.drawable.ic_arrow_down)
+            tvName.text = item.bookSourceName
+            tvName.setTextColor(context.primaryTextColor)
+            tvExploreState.setTextColor(context.secondaryTextColor)
+            // Do not leave the previous provider's executable controls visible while loading a new one.
+            recyclerFlexbox(flexbox)
+            flexbox.gone()
+            val expanded = expandedSourceUrl == sourceUrl
+            bindClassicSourceCard(binding, context, sourceUrl, expanded)
+            ViewCompat.setStateDescription(llTitle, context.getString(if (expanded) R.string.p7_expanded else R.string.p7_collapsed))
+            if (expanded) {
                 rotateLoading.loadingColor = context.accentColor
                 rotateLoading.visible()
+                tvExploreState.setText(R.string.p7_discovery_loading)
+                tvExploreState.visible()
                 Coroutine.async(callBack.scope) {
                     loadExploreKinds(item)
                 }.onSuccess { kindList ->
-                    upKindList(this@run, item, kindList, exIndex)
+                    if (!isCurrentBinding(binding, token, sourceUrl)) return@onSuccess
+                    if (kindList.isEmpty()) {
+                        tvExploreState.setText(R.string.p7_discovery_empty)
+                        tvExploreState.visible()
+                    } else {
+                        tvExploreState.gone()
+                        upKindList(binding, item, kindList, token)
+                    }
+                }.onError {
+                    if (!isCurrentBinding(binding, token, sourceUrl)) return@onError
+                    tvExploreState.setText(R.string.p7_discovery_error)
+                    tvExploreState.visible()
                 }.onFinally {
+                    if (!isCurrentBinding(binding, token, sourceUrl)) return@onFinally
                     rotateLoading.gone()
-                    if (scrollTo >= 0) {
-                        callBack.scrollTo(scrollTo)
-                        scrollTo = -1
+                    if (scrollToSourceUrl == sourceUrl) {
+                        expandedPosition().takeIf { it >= 0 }?.let(callBack::scrollTo)
+                        scrollToSourceUrl = null
                     }
                 }
-            } else kotlin.runCatching {
-                ivStatus.setImageResource(R.drawable.ic_arrow_right)
+            } else {
                 rotateLoading.gone()
-                recyclerFlexbox(flexbox)
-                flexbox.gone()
+                tvExploreState.gone()
             }
         }
     }
 
-    @SuppressLint("SetTextI18n", "ClickableViewAccessibility")
-    private fun upKindList(binding: ItemFindBookBinding, item: BookSourcePart, kinds: List<ExploreKind>, exIndex: Int) {
-        if (kinds.isEmpty()) {
-            return
+    private fun isCurrentBinding(binding: ItemFindBookBinding, token: Any?, sourceUrl: String): Boolean =
+        RemainingPageUiPolicy.isCurrentBinding(binding.root.getTag(R.id.p7_classic_bind_token), token, expandedSourceUrl, sourceUrl)
+
+    private fun expandedPosition(): Int = RemainingPageUiPolicy.expandedIndex(getItems().map { it.bookSourceUrl }, expandedSourceUrl)
+
+    override fun onCurrentListChanged() {
+        if (expandedPosition() < 0) {
+            expandedSourceUrl = null
+            scrollToSourceUrl = null
         }
+    }
+
+    @SuppressLint("SetTextI18n", "ClickableViewAccessibility")
+    private fun upKindList(binding: ItemFindBookBinding, item: BookSourcePart, kinds: List<ExploreKind>, token: Any) {
+        if (kinds.isEmpty() || !isCurrentBinding(binding, token, item.bookSourceUrl)) return
         val flexbox = binding.flexbox
         val sourceUrl = item.bookSourceUrl
         kotlin.runCatching {
@@ -145,7 +180,7 @@ class ExploreAdapter(context: Context, val callBack: CallBack) :
                         }
 
                         override fun reUiView(deltaUp: Boolean) {
-                            refreshExplore(item, exIndex, binding)
+                            refreshExplore(item, binding)
                         }
                     })
             }
@@ -155,7 +190,7 @@ class ExploreAdapter(context: Context, val callBack: CallBack) :
                 val viewName = kind.viewName
                 when (type) {
                     Type.url -> {
-                        val tv = getFlexboxChild(flexbox)
+                        val tv = getFlexboxChild(flexbox).apply { minimumHeight = 48.dpToPx(); minimumWidth = 48.dpToPx() }
                         flexbox.addView(tv)
                         kind.style().apply {
                             when (this.layout_justifySelf) {
@@ -175,17 +210,23 @@ class ExploreAdapter(context: Context, val callBack: CallBack) :
                             Coroutine.async(callBack.scope, IO) {
                                 evalUiJs(viewName, source, infoMap)
                             }.onSuccess { n ->
+                                if (!isCurrentBinding(binding, token, sourceUrl)) return@onSuccess
                                 if (n.isNullOrEmpty()) {
                                     tv.text = "null"
                                 } else {
                                     tv.text = n
                                 }
                             }.onError { _ ->
+                                if (!isCurrentBinding(binding, token, sourceUrl)) return@onError
                                 tv.text = "err"
                             }
                         }
                         tv.setOnClickListener {// 辅助触发无障碍功能正常
-                            val url = kind.url ?: return@setOnClickListener
+                            if (!isCurrentBinding(binding, token, sourceUrl)) return@setOnClickListener
+                            val now = System.currentTimeMillis()
+                            if (now - lastClickTime < 200) return@setOnClickListener
+                            lastClickTime = now
+                            val url = kind.url?.takeIf { it.isNotBlank() } ?: return@setOnClickListener
                             if (kind.title.startsWith("ERROR:")) {
                                 it.activity?.showDialogFragment(TextDialog("ERROR", url))
                             } else {
@@ -193,34 +234,18 @@ class ExploreAdapter(context: Context, val callBack: CallBack) :
                             }
                         }
                         tv.setOnTouchListener { view, event ->
-                            when (event.action) {
-                                MotionEvent.ACTION_DOWN -> {
-                                    view.isSelected = true
-                                }
-                                MotionEvent.ACTION_UP -> {
-                                    view.isSelected = false
-                                    val upTime = System.currentTimeMillis()
-                                    if (upTime - lastClickTime < 200) {
-                                        return@setOnTouchListener true
-                                    }
-                                    lastClickTime = upTime
-                                    val url = kind.url?.takeIf { it.isNotBlank() } ?: return@setOnTouchListener true
-                                    if (kind.title.startsWith("ERROR:")) {
-                                        view.activity?.showDialogFragment(TextDialog("ERROR", url))
-                                    } else {
-                                        callBack.openExplore(sourceUrl, kind.title, url)
-                                    }
-                                }
-                                MotionEvent.ACTION_CANCEL -> {
-                                    view.isSelected = false
-                                }
+                            when (event.actionMasked) {
+                                MotionEvent.ACTION_DOWN -> view.isSelected = true
+                                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> view.isSelected = false
                             }
-                            return@setOnTouchListener true
+                            // Leave event ownership with TextView/RecyclerView: scrolling cancels clicks,
+                            // accessibility and keyboard use the same single onClick path.
+                            false
                         }
                     }
 
                     Type.button -> {
-                        val tv = getFlexboxChild(flexbox)
+                        val tv = getFlexboxChild(flexbox).apply { minimumHeight = 48.dpToPx(); minimumWidth = 48.dpToPx() }
                         flexbox.addView(tv)
                         kind.style().apply {
                             when (this.layout_justifySelf) {
@@ -240,48 +265,40 @@ class ExploreAdapter(context: Context, val callBack: CallBack) :
                             Coroutine.async(callBack.scope, IO) {
                                 evalUiJs(viewName, source, infoMap)
                             }.onSuccess { n ->
+                                if (!isCurrentBinding(binding, token, sourceUrl)) return@onSuccess
                                 if (n.isNullOrEmpty()) {
                                     tv.text = "null"
                                 } else {
                                     tv.text = n
                                 }
                             }.onError{ _ ->
+                                if (!isCurrentBinding(binding, token, sourceUrl)) return@onError
                                 tv.text = "err"
                             }
                         }
                         tv.setOnClickListener {
+                            if (!isCurrentBinding(binding, token, sourceUrl)) return@setOnClickListener
+                            val now = System.currentTimeMillis()
+                            if (now - lastClickTime < 200) return@setOnClickListener
+                            lastClickTime = now
                             val action = kind.action?.takeIf { it.isNotBlank() } ?: return@setOnClickListener
                             callBack.scope.launch(IO) {
                                 evalButtonClick(action, source, infoMap, title, sourceJsExtensions)
                             }
                         }
                         tv.setOnTouchListener { view, event ->
-                            when (event.action) {
-                                MotionEvent.ACTION_DOWN -> {
-                                    view.isSelected = true
-                                }
-                                MotionEvent.ACTION_UP -> {
-                                    view.isSelected = false
-                                    val upTime = System.currentTimeMillis()
-                                    if (upTime - lastClickTime < 200) {
-                                        return@setOnTouchListener true
-                                    }
-                                    lastClickTime = upTime
-                                    val action = kind.action?.takeIf { it.isNotBlank() } ?: return@setOnTouchListener true
-                                    callBack.scope.launch(IO) {
-                                        evalButtonClick(action, source, infoMap, title, sourceJsExtensions)
-                                    }
-                                }
-                                MotionEvent.ACTION_CANCEL -> {
-                                    view.isSelected = false
-                                }
+                            when (event.actionMasked) {
+                                MotionEvent.ACTION_DOWN -> view.isSelected = true
+                                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> view.isSelected = false
                             }
-                            return@setOnTouchListener true
+                            // Leave event ownership with TextView/RecyclerView: scrolling cancels clicks,
+                            // accessibility and keyboard use the same single onClick path.
+                            false
                         }
                     }
 
                     Type.text -> {
-                        val ti = getFlexboxChildText(flexbox)
+                        val ti = getFlexboxChildText(flexbox).apply { minimumHeight = 48.dpToPx(); minimumWidth = 48.dpToPx() }
                         flexbox.addView(ti)
                         kind.style().apply {
                             when (this.layout_justifySelf) {
@@ -301,12 +318,14 @@ class ExploreAdapter(context: Context, val callBack: CallBack) :
                             Coroutine.async(callBack.scope, IO) {
                                 evalUiJs(viewName, source, infoMap)
                             }.onSuccess { n ->
+                                if (!isCurrentBinding(binding, token, sourceUrl)) return@onSuccess
                                 if (n.isNullOrEmpty()) {
                                     ti.hint = "null"
                                 } else {
                                     ti.hint = n
                                 }
                             }.onError{ _ ->
+                                if (!isCurrentBinding(binding, token, sourceUrl)) return@onError
                                 ti.hint = "err"
                             }
                         }
@@ -321,6 +340,7 @@ class ExploreAdapter(context: Context, val callBack: CallBack) :
                             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
 
                             override fun afterTextChanged(s: Editable?) {
+                                if (!isCurrentBinding(binding, token, sourceUrl)) return
                                 val reContent = s.toString()
                                 infoMap[title] = reContent
                                 if (kind.action != null && reContent != content) {
@@ -340,7 +360,7 @@ class ExploreAdapter(context: Context, val callBack: CallBack) :
                     Type.toggle -> {
                         var newName = title
                         var left = true
-                        val tv = getFlexboxChild(flexbox)
+                        val tv = getFlexboxChild(flexbox).apply { minimumHeight = 48.dpToPx(); minimumWidth = 48.dpToPx() }
                         flexbox.addView(tv)
                         kind.style().apply {
                             when (this.layout_justifySelf) {
@@ -371,6 +391,7 @@ class ExploreAdapter(context: Context, val callBack: CallBack) :
                             Coroutine.async(callBack.scope, IO) {
                                 evalUiJs(viewName, source, infoMap)
                             }.onSuccess { n ->
+                                if (!isCurrentBinding(binding, token, sourceUrl)) return@onSuccess
                                 if (n.isNullOrEmpty()) {
                                     tv.text = char + "null"
                                 } else {
@@ -378,10 +399,15 @@ class ExploreAdapter(context: Context, val callBack: CallBack) :
                                     tv.text = if (left) char + n else n + char
                                 }
                             }.onError{ _ ->
+                                if (!isCurrentBinding(binding, token, sourceUrl)) return@onError
                                 tv.text = char + "err"
                             }
                         }
                         tv.setOnClickListener {
+                            if (!isCurrentBinding(binding, token, sourceUrl)) return@setOnClickListener
+                            val now = System.currentTimeMillis()
+                            if (now - lastClickTime < 200) return@setOnClickListener
+                            lastClickTime = now
                             val currentIndex = chars.indexOf(char)
                             val nextIndex = (currentIndex + 1) % chars.size
                             char = chars.getOrNull(nextIndex) ?: ""
@@ -393,37 +419,18 @@ class ExploreAdapter(context: Context, val callBack: CallBack) :
                             }
                         }
                         tv.setOnTouchListener { view, event ->
-                            when (event.action) {
-                                MotionEvent.ACTION_DOWN -> {
-                                    view.isSelected = true
-                                }
-                                MotionEvent.ACTION_UP -> {
-                                    view.isSelected = false
-                                    val upTime = System.currentTimeMillis()
-                                    if (upTime - lastClickTime < 200) {
-                                        return@setOnTouchListener true
-                                    }
-                                    lastClickTime = upTime
-                                    val currentIndex = chars.indexOf(char)
-                                    val nextIndex = (currentIndex + 1) % chars.size
-                                    char = chars.getOrNull(nextIndex) ?: ""
-                                    infoMap[title] = char
-                                    tv.text = if (left) char + newName else newName + char
-                                    val action = kind.action?.takeIf { it.isNotBlank() } ?: return@setOnTouchListener true
-                                    callBack.scope.launch(IO) {
-                                        evalButtonClick(action, source, infoMap, title, sourceJsExtensions)
-                                    }
-                                }
-                                MotionEvent.ACTION_CANCEL -> {
-                                    view.isSelected = false
-                                }
+                            when (event.actionMasked) {
+                                MotionEvent.ACTION_DOWN -> view.isSelected = true
+                                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> view.isSelected = false
                             }
-                            return@setOnTouchListener true
+                            // Leave event ownership with TextView/RecyclerView: scrolling cancels clicks,
+                            // accessibility and keyboard use the same single onClick path.
+                            false
                         }
                     }
 
                     Type.select -> {
-                        val sl = getFlexboxChildSelect(flexbox)
+                        val sl = getFlexboxChildSelect(flexbox).apply { minimumHeight = 48.dpToPx(); minimumWidth = 48.dpToPx() }
                         flexbox.addView(sl)
                         kind.style().apply {
                             when (this.layout_justifySelf) {
@@ -444,12 +451,14 @@ class ExploreAdapter(context: Context, val callBack: CallBack) :
                             Coroutine.async(callBack.scope, IO) {
                                 evalUiJs(viewName, source, infoMap)
                             }.onSuccess { n ->
+                                if (!isCurrentBinding(binding, token, sourceUrl)) return@onSuccess
                                 if (n.isNullOrEmpty()) {
                                     spName.text = "null"
                                 } else {
                                     spName.text = n
                                 }
                             }.onError{ _ ->
+                                if (!isCurrentBinding(binding, token, sourceUrl)) return@onError
                                 spName.text = "err"
                             }
                         }
@@ -475,6 +484,7 @@ class ExploreAdapter(context: Context, val callBack: CallBack) :
                         selector.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
                             var isInitializing = true
                             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                                if (!isCurrentBinding(binding, token, sourceUrl) || position !in chars.indices) return
                                 if (isInitializing) { //忽略初始化选择
                                     isInitializing = false
                                     return
@@ -582,39 +592,49 @@ class ExploreAdapter(context: Context, val callBack: CallBack) :
     override fun registerListener(holder: ItemViewHolder, binding: ItemFindBookBinding) {
         binding.apply {
             llTitle.setOnClickListener {
-                val position = holder.layoutPosition
-                val oldEx = exIndex
-                exIndex = if (exIndex == position) -1 else position
-                notifyItemChanged(oldEx, false)
-                if (exIndex != -1) {
-                    scrollTo = position
-                    callBack.scrollTo(position)
-                    notifyItemChanged(position, false)
+                val position = holder.bindingAdapterPosition
+                if (position == RecyclerView.NO_POSITION) return@setOnClickListener
+                val source = getItemByLayoutPosition(position) ?: return@setOnClickListener
+                val previous = expandedPosition()
+                if (expandedSourceUrl == source.bookSourceUrl) {
+                    expandedSourceUrl = null
+                    scrollToSourceUrl = null
+                } else {
+                    expandedSourceUrl = source.bookSourceUrl
+                    scrollToSourceUrl = source.bookSourceUrl
+                }
+                // Notify only valid positions; never -1 when expanding from a collapsed list.
+                previous.takeIf { it >= 0 }?.let { notifyItemChanged(it, false) }
+                if (expandedSourceUrl != null) {
+                    val nextPosition = expandedPosition()
+                    if (nextPosition >= 0) {
+                        callBack.scrollTo(nextPosition)
+                        if (nextPosition != previous) notifyItemChanged(nextPosition, false)
+                    }
                 }
             }
             llTitle.onLongClick {
-                showMenu(binding, holder.layoutPosition)
+                val position = holder.bindingAdapterPosition
+                if (position != RecyclerView.NO_POSITION) showMenu(binding, position)
             }
         }
     }
 
     fun compressExplore(): Boolean {
-        return if (exIndex < 0) {
-            false
-        } else {
-            val oldExIndex = exIndex
-            exIndex = -1
-            notifyItemChanged(oldExIndex)
-            true
-        }
+        val old = expandedPosition()
+        if (old < 0) return false
+        expandedSourceUrl = null
+        scrollToSourceUrl = null
+        notifyItemChanged(old)
+        return true
     }
 
     fun refreshExpandedIfNoKinds(): Boolean {
-        val position = exIndex
+        val position = expandedPosition()
         if (position < 0) return false
         val source = getItem(position) ?: return false
         if (!sourceKinds[source.bookSourceUrl].isNullOrEmpty()) return false
-        refreshExplore(source, position, null)
+        refreshExplore(source, null)
         return true
     }
 
@@ -645,15 +665,21 @@ class ExploreAdapter(context: Context, val callBack: CallBack) :
         }
     }
 
-    private fun refreshExplore(source: BookSourcePart, position: Int, binding: ItemFindBookBinding?) {
-        binding?.rotateLoading?.visible()
+    private fun refreshExplore(source: BookSourcePart, binding: ItemFindBookBinding?) {
+        val sourceUrl = source.bookSourceUrl
+        val token = binding?.root?.getTag(R.id.p7_classic_bind_token)
+        binding?.let { bound ->
+            bound.root.post { if (isCurrentBinding(bound, token, sourceUrl)) bound.rotateLoading.visible() }
+        }
         Coroutine.async(callBack.scope) {
             source.clearExploreKindsCache()
-            sourceKinds[source.bookSourceUrl] = source.exploreKinds()
+            sourceKinds[sourceUrl] = source.exploreKinds()
         }.onSuccess {
-            notifyItemChanged(position, false)
+            // A source-specific action may finish after filter/reorder; never refresh a different row.
+            val position = getItems().indexOfFirst { it.bookSourceUrl == sourceUrl }
+            if (position >= 0) notifyItemChanged(position, false)
         }.onFinally {
-            binding?.rotateLoading?.gone()
+            binding?.takeIf { isCurrentBinding(it, token, sourceUrl) }?.rotateLoading?.gone()
         }
     }
 
@@ -678,7 +704,7 @@ class ExploreAdapter(context: Context, val callBack: CallBack) :
                 callBack.searchBook(source)
             })
             add(ModernActionPopup.Action(context.getString(R.string.refresh)) {
-                refreshExplore(source, position, binding)
+                refreshExplore(source, binding)
             })
             add(ModernActionPopup.Action(context.getString(R.string.delete)) {
                 callBack.deleteSource(source)

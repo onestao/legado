@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="p8a_empty_book_sources">No matching book sources</string>
+    <string name="p8a_empty_toc_rules">No TXT catalog rules</string>
+    <string name="p8a_discovery_on">Discovery enabled</string>
+    <string name="p8a_discovery_off">Discovery disabled</string>
+    <string name="p8a_rule_example">Example: %1$s</string>
+    <string name="p8a_rule_pattern">Pattern: %1$s</string>
+    <string name="p8a_subscription_summary">%1$d shown · %2$d automatic updates</string>
+    <string name="p8a_subscription_auto">Automatic update</string>
+    <string name="p8a_subscription_manual">Manual update</string>
+</resources>

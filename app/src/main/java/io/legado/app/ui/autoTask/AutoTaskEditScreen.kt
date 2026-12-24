@@ -2,14 +2,21 @@ package io.legado.app.ui.autoTask
 
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
+import androidx.compose.material3.Text
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.Modifier
 import androidx.annotation.StringRes
 import androidx.compose.ui.text.input.KeyboardType
@@ -59,24 +66,20 @@ internal fun AutoTaskEditScreen(
     onOpenEditor: ((AutoTaskEditorField) -> Unit)? = null,
     onLogin: (() -> Unit)? = null
 ) {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
     Column(
-        modifier = Modifier
+        modifier = Modifier.widthIn(max = 840.dp)
             .fillMaxSize()
+            .imePadding()
             .verticalScroll(rememberScrollState())
             .windowInsetsPadding(WindowInsets.navigationBars)
             .padding(horizontal = 12.dp, vertical = 10.dp)
     ) {
+        TaskEditorHeading(stringResource(R.string.p7b_task_general), style)
         AppRuleSwitchRow(
             text = stringResource(R.string.is_enable),
             checked = state.enabled,
             onCheckedChange = { onStateChange(state.copy(enabled = it)) },
-            style = style
-        )
-        AppRuleFieldSpacer()
-        AppRuleSwitchRow(
-            text = stringResource(R.string.auto_task_cookie_jar),
-            checked = state.cookieJar,
-            onCheckedChange = { onStateChange(state.copy(cookieJar = it)) },
             style = style
         )
         AppRuleFieldSpacer()
@@ -103,7 +106,7 @@ internal fun AutoTaskEditScreen(
             onValueChange = { onStateChange(state.copy(comment = it)) },
             onOpenEditor = onOpenEditor?.let { open -> { open(AutoTaskEditorField.COMMENT) } }
         )
-        AppRuleFieldSpacer()
+        TaskEditorHeading(stringResource(R.string.p7b_task_script_section), style)
         EditorField(
             value = state.script,
             label = stringResource(R.string.auto_task_script),
@@ -112,6 +115,14 @@ internal fun AutoTaskEditScreen(
             style = style,
             onValueChange = { onStateChange(state.copy(script = it)) },
             onOpenEditor = onOpenEditor?.let { open -> { open(AutoTaskEditorField.SCRIPT) } }
+        )
+        TaskEditorHeading(stringResource(R.string.p7b_task_network_section), style)
+        AppRuleFieldSpacer()
+        AppRuleSwitchRow(
+            text = stringResource(R.string.auto_task_cookie_jar),
+            checked = state.cookieJar,
+            onCheckedChange = { onStateChange(state.copy(cookieJar = it)) },
+            style = style
         )
         AppRuleFieldSpacer()
         EditorField(
@@ -176,10 +187,18 @@ internal fun AutoTaskEditScreen(
                     .fillMaxWidth()
                     .padding(vertical = 4.dp),
                 primary = true,
+                minHeight = 48.dp,
                 cornerRadius = style.actionRadius
             )
         }
     }
+    }
+}
+
+@Composable
+private fun TaskEditorHeading(label: String, style: AppDialogStyle) {
+    Text(label, color = style.primaryText, fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
+        fontFamily = style.titleFontFamily, modifier = Modifier.padding(top = 12.dp, bottom = 8.dp))
 }
 
 @Composable

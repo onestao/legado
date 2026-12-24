@@ -1,5 +1,6 @@
 package io.legado.app.ui.book.character
 
+import io.legado.app.ui.widget.compose.LegadoComposeTheme
 import android.os.Bundle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -46,22 +47,31 @@ class BookCharacterRelationActivity : BaseActivity<ViewBinding>(
         characterBookKey = intent.getStringExtra(BookCharacterManageActivity.EXTRA_CHARACTER_BOOK_KEY).orEmpty()
         composeView.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
         composeView.setContent {
-            CharacterRelationScreen(
-                characters = characters,
-                relations = relations,
-                selectedCenterId = selectedCenterId,
-                selectedRelation = selectedRelation,
-                editingRelation = editingRelation,
-                onBack = ::finish,
-                onAddRelation = ::addRelation,
-                onEditRelation = ::editRelation,
-                onDeleteRelation = ::confirmDeleteRelation,
-                onSaveRelation = ::saveRelation,
-                onDismissEdit = { editingRelation = null },
-                onSelectCenter = { selectedCenterId = it },
-                onOpenCard = ::openCharacterCard,
-                onSelectRelation = { selectedRelation = it }
-            )
+            LegadoComposeTheme {
+                CharacterRelationScreen(
+                    characters = characters,
+                    relations = relations,
+                    selectedCenterId = selectedCenterId,
+                    selectedRelation = selectedRelation,
+                    editingRelation = editingRelation,
+                    onBack = ::finish,
+                    onAddRelation = ::addRelation,
+                    onEditRelation = ::editRelation,
+                    onDeleteRelation = ::confirmDeleteRelation,
+                    onSaveRelation = ::saveRelation,
+                    onDismissEdit = { editingRelation = null },
+                    onSelectCenter = { selectedCenterId = it },
+                    onOpenCard = ::openCharacterCard,
+                    onSelectRelation = { selectedRelation = it },
+                    onAiCompleteRelations = {
+                        startActivity<KnowledgeImportActivity> {
+                            putExtra(KnowledgeImportActivity.EXTRA_MODE, "RELATIONS")
+                            putExtra(BookCharacterManageActivity.EXTRA_BOOK_URL, bookUrl)
+                            putExtra(BookCharacterManageActivity.EXTRA_CHARACTER_BOOK_KEY, characterBookKey)
+                        }
+                    }
+                )
+            }
         }
         load()
     }

@@ -9,9 +9,12 @@ import io.legado.app.constant.AppLog
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.HttpTTS
 import io.legado.app.exception.NoStackTraceException
+import io.legado.app.help.readaloud.plugin.TtsPluginManager
 import io.legado.app.help.readaloud.speech.SpeechRoute
+import io.legado.app.help.readaloud.speech.SpeechRouteAvailability
 import io.legado.app.help.readaloud.speech.SpeechVoiceCatalogRepository
 import io.legado.app.help.readaloud.speech.SpeechVoiceGroupRepository
+import io.legado.app.help.readaloud.speech.TtsEngineMetadataStore
 import io.legado.app.model.analyzeRule.AnalyzeUrl
 import io.legado.app.utils.MD5Utils
 import io.legado.app.utils.printOnDebug
@@ -74,7 +77,7 @@ object AiChatSpeechPlayer : TextToSpeech.OnInitListener {
         val clean = sanitize(text)
         if (clean.isBlank()) return
         val route = SpeechRoute.fromJson(routeJson)
-        if (route.engineType == SpeechRoute.ENGINE_HTTP) {
+        if (route.engineType == SpeechRoute.ENGINE_HTTP || route.engineType == SpeechRoute.ENGINE_PLUGIN) {
             speakHttp(clean, route, playbackKey)
             return
         }
@@ -190,11 +193,40 @@ object AiChatSpeechPlayer : TextToSpeech.OnInitListener {
     }
 
     private suspend fun synthesizeHttp(text: String, route: SpeechRoute): HttpSynthesisResult {
-        val httpTts = httpTtsForRoute(route) ?: return HttpSynthesisResult(fallbackRoute = fallbackRoute(route))
         val file = File(speechCacheDir(), speechCacheName(text, route))
         if (file.exists() && file.length() > 0L) {
             return HttpSynthesisResult(file = file)
         }
+        if (route.engineType == SpeechRoute.ENGINE_PLUGIN) {
+            if (!SpeechRouteAvailability.isPlayable(route)) {
+                return HttpSynthesisResult(fallbackRoute = fallbackRoute(route))
+            }
+            return runCatching {
+                val ok = TtsPluginManager.synthesizeToFileSuspend(
+                    file,
+                    route,
+                    text,
+                    AI_CHAT_SPEECH_SPEED,
+                    scope = TtsPluginManager.SCOPE_AI_CHAT
+                )
+                if (ok && file.exists() && file.length() > 0L) {
+                    HttpSynthesisResult(file = file)
+                } else {
+                    file.delete()
+                    HttpSynthesisResult(fallbackRoute = fallbackRoute(route))
+                }
+            }.getOrElse { throwable ->
+                if (throwable is CancellationException) throw throwable
+                file.delete()
+                AppLog.put("AI 聊天插件 TTS 合成失败\n${throwable.localizedMessage}", throwable)
+                HttpSynthesisResult(fallbackRoute = fallbackRoute(route), error = throwable)
+            }
+        }
+        val availability = SpeechRouteAvailability.evaluate(route)
+        if (!availability.playable) {
+            return HttpSynthesisResult(fallbackRoute = fallbackRoute(route))
+        }
+        val httpTts = httpTtsForRoute(route) ?: return HttpSynthesisResult(fallbackRoute = fallbackRoute(route))
         return runCatching {
             val stream = getSpeakStream(httpTts, text, route)
             if (stream != null) {
@@ -207,7 +239,9 @@ object AiChatSpeechPlayer : TextToSpeech.OnInitListener {
             }
         }.getOrElse { throwable ->
             if (throwable is CancellationException) throw throwable
-            SpeechVoiceGroupRepository.markInvalidRoute(route, reason = "AI 聊天合成失败")
+            if (!SpeechRouteAvailability.evaluate(route).isUserSuppressed) {
+                SpeechVoiceGroupRepository.markInvalidRoute(route, reason = "AI 聊天合成失败")
+            }
             AppLog.put("AI 聊天 TTS 合成失败\n${throwable.localizedMessage}", throwable)
             HttpSynthesisResult(fallbackRoute = fallbackRoute(route), error = throwable)
         }
@@ -332,7 +366,12 @@ object AiChatSpeechPlayer : TextToSpeech.OnInitListener {
     }
 
     private fun speechCacheName(text: String, route: SpeechRoute): String {
-        val raw = listOf(text, route.toJson()).joinToString("|")
+        val fingerprint = if (route.engineType == SpeechRoute.ENGINE_PLUGIN) {
+            TtsPluginManager.cacheFingerprint(route.engineValue, route.toneID)
+        } else {
+            ""
+        }
+        val raw = listOf(text, route.toJson(), fingerprint).joinToString("|")
         return MD5Utils.md5Encode(raw) + ".audio"
     }
 

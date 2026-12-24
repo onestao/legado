@@ -1,21 +1,50 @@
 package io.legado.app.ui.book.read.config
 
-import android.graphics.Color
+import android.content.SharedPreferences
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import io.legado.app.ui.config.compose.SettingSpecScreen
 import android.os.Bundle
-import android.view.Gravity
+import androidx.fragment.app.DialogFragment
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.ui.res.stringResource
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
-import android.widget.FrameLayout
-import android.widget.LinearLayout
-import android.widget.TextView
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.material3.MaterialTheme
+import io.legado.app.ui.widget.compose.AppChromeTopBar
+import io.legado.app.ui.widget.compose.rememberAppManagementPalette
+import io.legado.app.ui.book.read.readerMotionEnabled
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewCompositionStrategy
 import io.legado.app.R
-import io.legado.app.base.BasePrefDialogFragment
 import io.legado.app.constant.EventBus
 import io.legado.app.constant.PreferKey
 import io.legado.app.data.appDb
 import io.legado.app.help.IntentHelp
 import io.legado.app.help.config.AppConfig
+import io.legado.app.help.readaloud.speech.GlobalSpeechRateScale
 import io.legado.app.help.readaloud.ReadAloudConfigChangeNotifier
 import io.legado.app.help.readaloud.ReadAloudSpeakerLoudnessManager
 import io.legado.app.help.readaloud.role.ReadAloudPreprocessRuleConfig
@@ -23,16 +52,14 @@ import io.legado.app.help.readaloud.role.ReadAloudQuotePair
 import io.legado.app.help.readaloud.role.ReadAloudRolePreprocessor
 import io.legado.app.help.readaloud.role.ReadAloudSoundEffectPreprocessor
 import io.legado.app.help.readaloud.speech.SpeechRoute
-import io.legado.app.lib.theme.UiCorner
 import io.legado.app.lib.permission.Permissions
 import io.legado.app.lib.permission.PermissionsCompat
-import io.legado.app.lib.theme.dialogSurfaceBackground
-import io.legado.app.lib.theme.primaryColor
-import io.legado.app.lib.theme.primaryTextColor
-import io.legado.app.lib.theme.themeCardColorOrDefault
-import io.legado.app.lib.theme.uiTypeface
+import io.legado.app.lib.theme.UiDesignEngine
+import io.legado.app.lib.theme.rememberUiDesignSettings
 import io.legado.app.model.ReadAloud
 import io.legado.app.service.BaseReadAloudService
+import io.legado.app.ui.config.ConfigActivity
+import io.legado.app.ui.config.ConfigTag
 import io.legado.app.ui.config.compose.ComposeSettingFragment
 import io.legado.app.ui.config.compose.SettingActionSpec
 import io.legado.app.ui.config.compose.SettingChoiceOption
@@ -42,13 +69,14 @@ import io.legado.app.ui.config.compose.SettingPageSpec
 import io.legado.app.ui.config.compose.SettingSectionSpec
 import io.legado.app.ui.config.compose.SettingSliderSpec
 import io.legado.app.ui.config.compose.SettingSwitchSpec
+import io.legado.app.ui.config.compose.readableSettingColor
+import io.legado.app.ui.widget.compose.LegadoComposeTheme
+import io.legado.app.ui.widget.compose.rememberAppDialogStyle
 import io.legado.app.ui.widget.compose.showComposeChoiceListDialog
 import io.legado.app.ui.widget.compose.showComposeConfirmDialog
 import io.legado.app.ui.widget.compose.showComposeNumberPickerDialog
 import io.legado.app.ui.widget.compose.showComposeTextInputDialog
-import io.legado.app.utils.dpToPx
 import io.legado.app.utils.postEvent
-import io.legado.app.utils.setLayout
 import io.legado.app.utils.showDialogFragment
 import io.legado.app.utils.startActivity
 import io.legado.app.utils.toastOnUi
@@ -60,6 +88,23 @@ private const val KEY_READ_ALOUD_SPEAKER_MANAGE = "readAloudSpeakerManage"
 private const val KEY_READ_ALOUD_LOUDNESS_RESET = "readAloudSpeakerLoudnessReset"
 private const val KEY_MEDIA_BUTTON_PER_NEXT = "mediaButtonPerNext"
 private const val KEY_SYS_TTS_CONFIG = "sysTtsConfig"
+private const val KEY_TTS_PLUGIN_MANAGE = "ttsPluginManage"
+// Shared entry factories are used by both preference categories and native click regression.
+internal fun readAloudResourceAction(
+    context: android.content.Context,
+    key: String,
+    title: CharSequence,
+    summary: CharSequence?,
+    section: AudioResourceManagementActivity.Section
+): SettingActionSpec = SettingActionSpec(key, title, summary = summary,
+    onClick = { AudioResourceManagementActivity.start(context, section) })
+
+internal fun openReadAloudAiProviders(context: android.content.Context) {
+    context.startActivity(android.content.Intent(context, ConfigActivity::class.java)
+        .putExtra("configTag", ConfigTag.AI_CONFIG)
+        .putExtra("targetKey", "aiManageProviders"))
+}
+
 private const val SPEAKER_MANAGE_SUMMARY =
     "管理多角色可用发言人；未绑定或失效时朗读会自动回退到默认配音，不在正文里反复提示"
 
@@ -120,6 +165,7 @@ enum class ReadAloudConfigGroup(
         "\u5f15\u64ce",
         setOf(
             PreferKey.ttsEngine,
+            KEY_TTS_PLUGIN_MANAGE,
             KEY_READ_ALOUD_SPEAKER_MANAGE,
             KEY_SYS_TTS_CONFIG
         )
@@ -137,151 +183,288 @@ enum class ReadAloudConfigGroup(
     }
 }
 
-class ReadAloudConfigDialog : BasePrefDialogFragment() {
-    private val readAloudPreferTag = "readAloudPreferTag"
-    private val groupTabs = arrayListOf<Pair<ReadAloudConfigGroup, TextView>>()
-    private var selectedGroup = ReadAloudConfigGroup.Base
+/** Split only at existing preference boundaries. New or hidden items keep their original order. */
+internal fun readAloudConfigSections(
+    group: ReadAloudConfigGroup,
+    items: List<SettingItemSpec>
+): List<SettingSectionSpec> {
+    val titles = when (group) {
+        ReadAloudConfigGroup.Base -> mapOf(
+            PreferKey.ignoreAudioFocus to "音频与通话",
+            PreferKey.readAloudWakeLock to "后台播放",
+            KEY_MEDIA_BUTTON_PER_NEXT to "耳机与媒体按键"
+        )
+        ReadAloudConfigGroup.Reading -> mapOf(
+            PreferKey.readAloudByPage to "朗读方式",
+            PreferKey.ttsFollowSys to "语速与播放"
+        )
+        ReadAloudConfigGroup.Engine -> mapOf(
+            PreferKey.ttsEngine to "默认朗读引擎",
+            KEY_TTS_PLUGIN_MANAGE to "音源与发言人",
+            KEY_SYS_TTS_CONFIG to "系统设置"
+        )
+        ReadAloudConfigGroup.AiRole -> mapOf(
+            PreferKey.aiReadAloudRoleEnabled to "多角色朗读",
+            PreferKey.aiReadAloudAutoCreateCharacters to "角色识别与配音",
+            PreferKey.aiReadAloudRoleMode to "正文处理",
+            PreferKey.aiReadAloudRoleThreadCount to "识别效率与上下文",
+            PreferKey.aiReadAloudRolePrompt to "识别规则与用量",
+            PreferKey.aiReadAloudBgmEnabled to "配乐与音效",
+            PreferKey.readAloudSpeakerLoudnessEnabled to "响度均衡"
+        )
+    }
+    if (titles.isEmpty()) return listOf(SettingSectionSpec(items = items))
+    return buildList {
+        var sectionTitle: String? = null
+        val sectionItems = mutableListOf<SettingItemSpec>()
+        fun flush() {
+            if (sectionItems.isNotEmpty()) {
+                add(SettingSectionSpec(title = sectionTitle, items = sectionItems.toList()))
+                sectionItems.clear()
+            }
+        }
+        items.forEach { item ->
+            titles[item.key]?.let { title ->
+                flush()
+                sectionTitle = title
+            }
+            sectionItems += item
+        }
+        flush()
+    }
+}
+
+internal enum class ReadAloudSettingsSubpage(val title: String) {
+    ModelRouting("AI 模型与超时"), Preprocess("预处理规则"),
+    Threshold("判断阈值"), SoundEffect("音效预筛规则");
+    val depth: Int get() = if (parent() == null) 1 else 2
+    fun parent(): ReadAloudSettingsSubpage? = when (this) {
+        Threshold, SoundEffect -> Preprocess
+        else -> null
+    }
+}
+
+/**
+ * Backwards-compatible forwarding entry for any older caller or restored DialogFragment.
+ * Production settings use the one AudioResourceManagementActivity container. There is
+ * no second full-screen dialog or pager attached on top of the settings hub.
+ */
+class ReadAloudConfigDialog : DialogFragment() {
+    private var restoredGroup: String? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        restoredGroup = savedInstanceState?.getString(STATE_SELECTED_GROUP)
+        showsDialog = false
+        // An old installed build may have saved the obsolete dialog's child fragment.
+        // Remove it before view restoration: there is no legacy FrameLayout container.
+        if (childFragmentManager.fragments.isNotEmpty()) {
+            childFragmentManager.beginTransaction().apply {
+                childFragmentManager.fragments.forEach { remove(it) }
+            }.commitNowAllowingStateLoss()
+        }
+    }
+
+    internal fun currentAudioPreferenceGroup(): String =
+        ReadAloudConfigGroup.entries.firstOrNull {
+            it.name == (restoredGroup ?: arguments?.getString(STATE_SELECTED_GROUP))
+        }?.name ?: ReadAloudConfigGroup.Base.name
 
     override fun onStart() {
         super.onStart()
-        dialog?.window?.run {
-            setBackgroundDrawableResource(R.color.transparent)
-            val maxHeight = minOf(
-                (resources.displayMetrics.heightPixels * 0.72f).toInt(),
-                620.dpToPx()
-            ).coerceAtLeast(360.dpToPx())
-            setLayout(0.9f, maxHeight)
-        }
-    }
-
-    override fun onCreateView(
-        inflater: LayoutInflater,
-        container: ViewGroup?,
-        savedInstanceState: Bundle?
-    ): View {
-        groupTabs.clear()
-        val root = LinearLayout(requireContext()).apply {
-            orientation = LinearLayout.VERTICAL
-            background = requireContext().dialogSurfaceBackground
-            clipToOutline = true
-            setPadding(10.dpToPx(), 10.dpToPx(), 10.dpToPx(), 8.dpToPx())
-        }
-        val tabBar = LinearLayout(requireContext()).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            setPadding(4.dpToPx(), 4.dpToPx(), 4.dpToPx(), 4.dpToPx())
-            setBackgroundResource(R.drawable.bg_bookshelf_tag_track)
-        }
-        ReadAloudConfigGroup.values().forEach { group ->
-            val tab = TextView(requireContext()).apply {
-                text = group.title
-                gravity = Gravity.CENTER
-                textSize = 14f
-                typeface = requireContext().uiTypeface()
-                isSingleLine = true
-                background = UiCorner.actionSelector(
-                    Color.TRANSPARENT,
-                    requireContext().themeCardColorOrDefault(),
-                    UiCorner.actionRadius(requireContext())
-                )
-                setOnClickListener { selectGroup(group) }
+        val group = currentAudioPreferenceGroup()
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            if (!isAdded || parentFragmentManager.isStateSaved) return@post
+            val context = requireContext()
+            dismissAllowingStateLoss()
+            val section = when (group) {
+                ReadAloudConfigGroup.AiRole.name -> AudioResourceManagementActivity.Section.ROLE
+                ReadAloudConfigGroup.Engine.name -> AudioResourceManagementActivity.Section.ENGINES
+                else -> AudioResourceManagementActivity.Section.PREFERENCES
             }
-            groupTabs.add(group to tab)
-            tabBar.addView(
-                tab,
-                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
-            )
+            AudioResourceManagementActivity.start(context, section)
         }
-        root.addView(
-            tabBar,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                42.dpToPx()
-            ).apply {
-                bottomMargin = 8.dpToPx()
+    }
+
+    companion object {
+        private const val STATE_SELECTED_GROUP = "readAloudSelectedGroup"
+
+        internal fun forAudioPreferenceGroup(group: String?): ReadAloudConfigDialog =
+            ReadAloudConfigDialog().apply {
+                val selected = ReadAloudConfigGroup.entries.firstOrNull { it.name == group }
+                    ?: ReadAloudConfigGroup.Base
+                arguments = Bundle().apply { putString(STATE_SELECTED_GROUP, selected.name) }
             }
-        )
-        root.addView(
-            FrameLayout(requireContext()).apply { id = R.id.tag1 },
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                0,
-                1f
-            )
-        )
-        container?.addView(root)
-        return root
-    }
-
-    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
-        super.onViewCreated(view, savedInstanceState)
-        var preferenceFragment = childFragmentManager.findFragmentByTag(readAloudPreferTag)
-        if (preferenceFragment == null) preferenceFragment = ReadAloudPreferenceFragment()
-        childFragmentManager.beginTransaction()
-            .replace(R.id.tag1, preferenceFragment, readAloudPreferTag)
-            .commit()
-        selectGroup(selectedGroup)
-    }
-
-    private fun selectGroup(group: ReadAloudConfigGroup) {
-        selectedGroup = group
-        groupTabs.forEach { (tabGroup, tab) ->
-            val selected = tabGroup == group
-            tab.isSelected = selected
-            tab.setTextColor(
-                if (selected) requireContext().primaryColor
-                else requireContext().primaryTextColor
-            )
-        }
-        (childFragmentManager.findFragmentByTag(readAloudPreferTag) as? ReadAloudPreferenceFragment)
-            ?.selectGroup(group)
     }
 
     class ReadAloudPreferenceFragment : ComposeSettingFragment(),
         SpeakEngineDialog.CallBack {
 
-        private var selectedGroup = ReadAloudConfigGroup.Base
+        private val section: AudioResourceManagementActivity.Section
+            get() = AudioResourceManagementActivity.Section.entries.firstOrNull {
+                it.name == arguments?.getString(ARG_SECTION)
+            } ?: AudioResourceManagementActivity.Section.PREFERENCES
+        private var uiRefresh by mutableIntStateOf(0)
+        private var requestedTarget by mutableStateOf<String?>(null)
+        internal var subpage by mutableStateOf<ReadAloudSettingsSubpage?>(null)
+            private set
 
-        override val titleRes: Int = R.string.aloud_config
+        companion object {
+            private const val ARG_SECTION = "readAloudPreferenceSection"
+
+            internal fun forSection(section: AudioResourceManagementActivity.Section) =
+                ReadAloudPreferenceFragment().apply {
+                    require(section in setOf(AudioResourceManagementActivity.Section.PREFERENCES,
+                        AudioResourceManagementActivity.Section.ROLE, AudioResourceManagementActivity.Section.MIX))
+                    arguments = Bundle().apply { putString(ARG_SECTION, section.name) }
+                }
+        }
+
+        override fun onCreate(savedInstanceState: Bundle?) {
+            super.onCreate(savedInstanceState)
+            subpage = ReadAloudSettingsSubpage.entries.firstOrNull { it.name == savedInstanceState?.getString("readAloudSubpage") }
+        }
+
+        override fun onSaveInstanceState(outState: Bundle) {
+            outState.putString("readAloudSubpage", subpage?.name)
+            super.onSaveInstanceState(outState)
+        }
+
+        internal fun navigateUp(): Boolean {
+            val page = subpage ?: return false
+            subpage = page.parent()
+            return true
+        }
+
+        override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
+            return ComposeView(requireContext()).apply {
+                id = R.id.settings_fullpage_content_compose
+                layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+                setContent { LegadoComposeTheme { ReadAloudSettingsContent() } }
+            }
+        }
+
+        override fun onResume() {
+            super.onResume()
+            requestedTarget = activity?.intent?.getStringExtra("targetKey")?.trim()?.takeIf { it.isNotEmpty() }
+            uiRefresh++
+        }
+
+        override fun onSharedPreferenceChanged(sharedPreferences: SharedPreferences?, key: String?) {
+            super.onSharedPreferenceChanged(sharedPreferences, key)
+            uiRefresh++
+        }
+
+        private fun refreshReadAloudUi() {
+            refreshSettings()
+            uiRefresh++
+        }
+
+        private fun consumeReadAloudTarget() {
+            if (requestedTarget != null) {
+                requestedTarget = null
+                activity?.intent?.removeExtra("targetKey")
+            }
+        }
+
+        private fun onReadAloudRowClick(item: SettingItemSpec) {
+            if (!item.enabled) return
+            when (item) {
+                is SettingActionSpec -> item.onClick()
+                is SettingSwitchSpec -> item.onCheckedChange(!item.checked)
+                is SettingSliderSpec -> Unit
+                is SettingChoiceSpec -> showComposeChoiceListDialog(
+                    title = item.title,
+                    labels = item.options.map { it.label },
+                    selectedIndex = item.options.indexOfFirst { it.value == item.selectedValue },
+                    descriptions = item.options.map { it.description?.toString().orEmpty() },
+                    iconNames = item.options.map { it.iconName.orEmpty() },
+                    negativeText = getString(R.string.cancel),
+                    onSelected = { index -> item.options.getOrNull(index)?.value?.let(item.onSelected) }
+                )
+            }
+        }
+
+        @OptIn(ExperimentalMaterial3ExpressiveApi::class)
+        @Composable
+        private fun ReadAloudSettingsContent() {
+            val style = rememberAppDialogStyle()
+            val surface = style.surface.copy(alpha = 1f)
+            val foreground = readableSettingColor(style.primaryText, surface)
+            val holder = rememberSaveableStateHolder()
+            val motionEnabled = readerMotionEnabled(requireContext(), true)
+            val duration = if (motionEnabled) 260 else 0
+            val expressive = motionEnabled &&
+                rememberUiDesignSettings().engine == UiDesignEngine.MATERIAL_EXPRESSIVE
+            val spatial = if (expressive) MaterialTheme.motionScheme.defaultSpatialSpec<IntOffset>()
+                else tween(duration, easing = FastOutSlowInEasing)
+            val effects = if (expressive) MaterialTheme.motionScheme.fastEffectsSpec<Float>()
+                else tween(duration)
+            Column(Modifier.fillMaxSize().background(surface).windowInsetsPadding(WindowInsets.safeDrawing)) {
+                AppChromeTopBar(subpage?.title ?: stringResource(titleRes), surface, foreground,
+                    rememberAppManagementPalette(), onBack = {
+                        (activity as? AudioResourceManagementActivity)?.returnFromSection(this@ReadAloudPreferenceFragment)
+                    }) {}
+                AnimatedContent(targetState = subpage, modifier = Modifier.weight(1f).fillMaxWidth(),
+                    transitionSpec = {
+                        val forward = (targetState?.depth ?: 0) > (initialState?.depth ?: 0)
+                        val direction = if (forward) AnimatedContentTransitionScope.SlideDirection.Left
+                            else AnimatedContentTransitionScope.SlideDirection.Right
+                        (slideIntoContainer(direction, spatial) + fadeIn(effects)) togetherWith
+                            (slideOutOfContainer(direction, spatial) + fadeOut(effects))
+                    }, label = "speechSettingsNavigation") { destination ->
+                    holder.SaveableStateProvider(destination?.name ?: section.name) {
+                        uiRefresh
+                        SettingSpecScreen(page = pageSpecFor(section, destination),
+                            scrollTargetKey = requestedTarget.takeIf { destination == null },
+                            drawPanelImage = false, compactDialog = true,
+                            compactDialogKey = destination?.name ?: section.name,
+                            onTargetReady = { consumeReadAloudTarget() }, onTargetMissing = ::consumeReadAloudTarget,
+                            onItemClick = ::onReadAloudRowClick)
+                    }
+                }
+            }
+        }
+
+        override val titleRes: Int
+            get() = when (section) {
+                AudioResourceManagementActivity.Section.ROLE -> R.string.audio_resource_role
+                AudioResourceManagementActivity.Section.MIX -> R.string.audio_resource_mix
+                else -> R.string.audio_resource_preferences
+            }
 
         override val applyActivityTitle: Boolean = false
 
         override val autoOpenTargetItem: Boolean = false
 
-        private val speakEngineSummary: String
-            get() {
-                val route = SpeechRoute.fromTtsEngineValue(ReadAloud.ttsEngine)
-                val engineName = when (route.engineType) {
-                    SpeechRoute.ENGINE_HTTP -> route.engineValue.toLongOrNull()
-                        ?.let { appDb.httpTTSDao.getName(it) }
-                        ?: "HTTP TTS"
-                    SpeechRoute.ENGINE_SYSTEM -> route.speakerName.ifBlank { getString(R.string.system_tts) }
-                    else -> getString(R.string.system_tts)
-                }
-                return buildList {
-                    add(engineName)
-                    route.speakerName
-                        .takeIf { it.isNotBlank() && it != engineName }
-                        ?.let(::add)
-                    route.emotionName.takeIf { it.isNotBlank() }?.let(::add)
-                }.joinToString(" · ")
-            }
+        override val drawPanelImage: Boolean = false
+        override val compactDialog: Boolean = true
+        override val compactDialogKey: String get() = subpage?.let { "subpage:${it.name}" } ?: section.name
 
-        override fun buildPageSpec(): SettingPageSpec {
-            return SettingPageSpec(
-                titleRes = titleRes,
-                sections = listOf(
-                    SettingSectionSpec(
-                        title = selectedGroup.title,
-                        items = when (selectedGroup) {
-                            ReadAloudConfigGroup.Base -> baseItems()
-                            ReadAloudConfigGroup.Reading -> readingItems()
-                            ReadAloudConfigGroup.AiRole -> aiRoleItems()
-                            ReadAloudConfigGroup.Engine -> engineItems()
-                        }
-                    )
-                )
-            )
+        override fun buildPageSpec(): SettingPageSpec = pageSpecFor(section, subpage)
+
+        private fun pageSpecFor(section: AudioResourceManagementActivity.Section, destination: ReadAloudSettingsSubpage?): SettingPageSpec {
+            destination?.let { page ->
+                val items = when (page) {
+                    ReadAloudSettingsSubpage.ModelRouting -> modelRoutingItems()
+                    ReadAloudSettingsSubpage.Preprocess -> preprocessItems()
+                    ReadAloudSettingsSubpage.Threshold -> preprocessThresholdItems(ReadAloudPreprocessRuleConfig.current())
+                    ReadAloudSettingsSubpage.SoundEffect -> soundEffectRuleItems(ReadAloudPreprocessRuleConfig.current())
+                }
+                return SettingPageSpec(titleRes = titleRes, sections = listOf(SettingSectionSpec(items = items)))
+            }
+            val sections = when (section) {
+                AudioResourceManagementActivity.Section.ROLE ->
+                    readAloudConfigSections(ReadAloudConfigGroup.AiRole, aiRoleItems())
+                AudioResourceManagementActivity.Section.MIX ->
+                    readAloudConfigSections(ReadAloudConfigGroup.AiRole, mixItems())
+                else ->
+                    readAloudConfigSections(ReadAloudConfigGroup.Base, baseItems()) +
+                        readAloudConfigSections(ReadAloudConfigGroup.Reading, readingItems()) +
+                        listOf(SettingSectionSpec(items = listOf(systemTtsSettingsItem())))
+            }
+            return SettingPageSpec(titleRes = titleRes, sections = sections)
         }
 
         override fun onSettingPreferenceChanged(key: String) {
@@ -293,7 +476,8 @@ class ReadAloudConfigDialog : BasePrefDialogFragment() {
                 }
 
                 PreferKey.ttsFollowSys,
-                PreferKey.ttsSpeechRate -> {
+                PreferKey.ttsSpeechRate,
+                PreferKey.ttsSpeechRatePercent -> {
                     applySpeechRate()
                 }
 
@@ -341,24 +525,19 @@ class ReadAloudConfigDialog : BasePrefDialogFragment() {
         }
 
         override fun upSpeakEngineSummary() {
-            refreshSettings()
+            refreshReadAloudUi()
         }
 
-        fun selectGroup(group: ReadAloudConfigGroup) {
-            selectedGroup = group
-            refreshSettings()
-        }
-
+        private var lastAppliedSpeechRate: Pair<Int,Boolean>? = null
         private fun applySpeechRate() {
+            val key=AppConfig.ttsSpeechRatePercent to AppConfig.ttsFlowSys
+            if(lastAppliedSpeechRate==key) return
+            lastAppliedSpeechRate=key
             ReadAloud.upTtsSpeechRate(requireContext())
-            if (!BaseReadAloudService.pause) {
-                ReadAloud.pause(requireContext())
-                ReadAloud.resume(requireContext())
-            }
         }
 
         private fun updateAiRolePreferences() {
-            refreshSettings()
+            refreshReadAloudUi()
         }
 
         private fun baseItems(): List<SettingItemSpec> {
@@ -438,14 +617,31 @@ class ReadAloudConfigDialog : BasePrefDialogFragment() {
                     summary = "开启后使用系统语速，语速滑条仅展示当前保存值",
                     defaultValue = true
                 ),
-                slider(
+                action(
                     key = PreferKey.ttsSpeechRate,
                     title = getString(R.string.read_aloud_speed),
-                    summary = formatSpeechRate(AppConfig.ttsSpeechRate),
-                    value = AppConfig.ttsSpeechRate.coerceIn(0, 45),
-                    range = 0..45,
+                    summary = GlobalSpeechRateScale.format(AppConfig.ttsSpeechRatePercent) + " · 请求倍率，音源按能力量化",
                     enabled = !AppConfig.ttsFlowSys
-                )
+                ) {
+                    val choices=GlobalSpeechRateScale.main
+                    showComposeChoiceListDialog("全局语速",choices.map { GlobalSpeechRateScale.format(it) },
+                        selectedIndex=choices.indexOf(AppConfig.ttsSpeechRatePercent)) { index ->
+                        AppConfig.ttsSpeechRatePercent=choices[index]; applySpeechRate();refreshReadAloudUi()
+                    }
+                },
+                action(
+                    key = "AdvancedSpeechRate",
+                    title = "高级语速档位",
+                    summary = "按当前音源支持范围选择",
+                    enabled = !AppConfig.ttsFlowSys
+                ) {
+                    val choices=(GlobalSpeechRateScale.advancedLow+GlobalSpeechRateScale.advancedHigh)
+                        .filter { GlobalSpeechRateScale.advancedAllowed(ReadAloud.speechRoute,it) }
+                    if(choices.isNotEmpty()) showComposeChoiceListDialog("高级语速档位",choices.map { GlobalSpeechRateScale.format(it) },
+                        selectedIndex=choices.indexOf(AppConfig.ttsSpeechRatePercent)) { index ->
+                        AppConfig.ttsSpeechRatePercent=choices[index]; applySpeechRate();refreshReadAloudUi()
+                    }
+                }
             )
         }
 
@@ -453,28 +649,19 @@ class ReadAloudConfigDialog : BasePrefDialogFragment() {
             val enabled = AppConfig.aiReadAloudRoleEnabled
             val hasModel = AppConfig.aiReadAloudRoleModelConfig != null
             val fullMode = AppConfig.aiReadAloudRoleMode == AppConfig.AI_READ_ALOUD_ROLE_MODE_FULL
-            val audioEnabled = enabled && AppConfig.aiReadAloudBgmEnabled
-            val bgmCount = appDb.readAloudBgmDao
-                .enabledTracksByType(io.legado.app.data.entities.ReadAloudBgmTrack.TYPE_BGM)
-                .size
-            val sfxCount = appDb.readAloudBgmDao
-                .enabledTracksByType(io.legado.app.data.entities.ReadAloudBgmTrack.TYPE_SFX)
-                .size
-            val loudnessCount = ReadAloudSpeakerLoudnessManager.learnedSpeakerCount()
             return listOf(
                 switch(
                     key = PreferKey.aiReadAloudRoleEnabled,
                     title = "多角色",
                     summary = if (hasModel) "后台分析当前章节的旁白和角色片段，并缓存结果" else "请先选择多角色模型",
                     checked = enabled,
-                    enabled = hasModel,
+                    enabled = hasModel || enabled,
                     onCheckedChange = { AppConfig.aiReadAloudRoleEnabled = it }
                 ),
                 action(
                     key = KEY_AI_READ_ALOUD_MODEL_ROUTING,
                     title = "AI 模型与超时",
                     summary = aiReadAloudModelRoutingSummary(),
-                    enabled = hasModel,
                     onClick = ::showAiReadAloudModelRoutingDialog
                 ),
                 switch(
@@ -510,12 +697,6 @@ class ReadAloudConfigDialog : BasePrefDialogFragment() {
                     checked = AppConfig.aiReadAloudAutoCreateAvatar,
                     enabled = enabled && AppConfig.aiReadAloudAutoCreateCharacters,
                     onCheckedChange = { AppConfig.aiReadAloudAutoCreateAvatar = it }
-                ),
-                action(
-                    key = KEY_READ_ALOUD_SPEAKER_MANAGE,
-                    title = "发言人管理",
-                    summary = SPEAKER_MANAGE_SUMMARY,
-                    onClick = { startActivity<SpeakerGroupManageActivity>() }
                 ),
                 choice(
                     key = PreferKey.aiReadAloudRoleMode,
@@ -588,29 +769,26 @@ class ReadAloudConfigDialog : BasePrefDialogFragment() {
                             android.content.Intent(requireContext(), AiReadAloudUsageRecordActivity::class.java)
                         )
                     }
-                ),
+                )
+            )
+        }
+
+        private fun mixItems(): List<SettingItemSpec> {
+            val enabled = AppConfig.aiReadAloudRoleEnabled
+            val audioEnabled = enabled && AppConfig.aiReadAloudBgmEnabled
+            val loudnessCount = ReadAloudSpeakerLoudnessManager.learnedSpeakerCount()
+            return listOf(
                 switch(
                     key = PreferKey.aiReadAloudBgmEnabled,
                     title = "智能配乐",
-                    summary = if (AppConfig.aiReadAloudBgmEnabled) {
-                        "AI 可按段落范围选择配乐，朗读时淡入淡出"
-                    } else {
-                        "关闭后不会请求或播放章节配乐"
+                    summary = when {
+                        !enabled -> "请先在多角色识别中开启多角色朗读"
+                        AppConfig.aiReadAloudBgmEnabled -> "AI 可按段落范围选择配乐，朗读时淡入淡出"
+                        else -> "关闭后不会请求或播放章节配乐"
                     },
                     checked = AppConfig.aiReadAloudBgmEnabled,
                     enabled = enabled,
                     onCheckedChange = { AppConfig.aiReadAloudBgmEnabled = it }
-                ),
-                action(
-                    key = KEY_AI_READ_ALOUD_BGM_MANAGE,
-                    title = "智能音频设置",
-                    summary = "$bgmCount 首配乐 · $sfxCount 个音效",
-                    enabled = enabled,
-                    onClick = {
-                        startActivity(
-                            android.content.Intent(requireContext(), ReadAloudBgmManageActivity::class.java)
-                        )
-                    }
                 ),
                 action(
                     key = PreferKey.aiReadAloudBgmPrompt,
@@ -673,28 +851,12 @@ class ReadAloudConfigDialog : BasePrefDialogFragment() {
             )
         }
 
-        private fun engineItems(): List<SettingItemSpec> {
-            return listOf(
-                action(
-                    key = PreferKey.ttsEngine,
-                    title = getString(R.string.speak_engine),
-                    summary = speakEngineSummary,
-                    onClick = { showDialogFragment(SpeakEngineDialog()) }
-                ),
-                action(
-                    key = KEY_READ_ALOUD_SPEAKER_MANAGE,
-                    title = "发言人管理",
-                    summary = SPEAKER_MANAGE_SUMMARY,
-                    onClick = { startActivity<SpeakerGroupManageActivity>() }
-                ),
-                action(
-                    key = KEY_SYS_TTS_CONFIG,
-                    title = getString(R.string.sys_tts_config),
-                    summary = getString(R.string.sys_tts_config_summary),
-                    onClick = { IntentHelp.openTTSSetting() }
-                )
-            )
-        }
+        private fun systemTtsSettingsItem(): SettingItemSpec = action(
+            key = KEY_SYS_TTS_CONFIG,
+            title = getString(R.string.sys_tts_config),
+            summary = getString(R.string.sys_tts_config_summary),
+            onClick = { IntentHelp.openTTSSetting() }
+        )
 
         private fun switch(
             key: String,
@@ -824,7 +986,9 @@ class ReadAloudConfigDialog : BasePrefDialogFragment() {
                 .orEmpty()
         }
 
-        private fun showAiReadAloudModelRoutingDialog() {
+        private fun showAiReadAloudModelRoutingDialog() { subpage = ReadAloudSettingsSubpage.ModelRouting }
+
+        private fun modelRoutingItems(): List<SettingItemSpec> {
             val options = listOf(
                 "多角色主模型：${modelLabel(AppConfig.aiReadAloudRoleModelConfig)}",
                 "多角色备用模型：${optionalModelLabel(AppConfig.aiReadAloudRoleBackupModelId, "不使用")}",
@@ -832,7 +996,8 @@ class ReadAloudConfigDialog : BasePrefDialogFragment() {
                 "智能音频模型：${optionalModelLabel(AppConfig.aiReadAloudAudioModelId, "跟随多角色")}",
                 "智能音频备用：${optionalModelLabel(AppConfig.aiReadAloudAudioBackupModelId, "跟随多角色备用")}"
             )
-            showComposeChoiceListDialog("AI 模型与超时", options) { index ->
+            return options.mapIndexed { index, label ->
+                action(key = "ModelRouting:$index", title = label) {
                 when (index) {
                     0 -> showAiModelPicker(
                         title = "多角色主模型",
@@ -876,6 +1041,10 @@ class ReadAloudConfigDialog : BasePrefDialogFragment() {
                         updateAiRolePreferences()
                     }
                 }
+                }
+            } + action(key = "ModelRouting:Providers", title = "管理 AI 供应商与模型",
+                summary = "添加供应商、导入模型后返回选择") {
+                openReadAloudAiProviders(requireContext())
             }
         }
 
@@ -886,8 +1055,13 @@ class ReadAloudConfigDialog : BasePrefDialogFragment() {
             onSelected: (String?) -> Unit
         ) {
             val models = AppConfig.aiModelConfigList
-            if (models.isEmpty()) {
-                toastOnUi(R.string.ai_no_models)
+            if (models.isEmpty() && noneLabel == null) {
+                showComposeConfirmDialog(
+                    title = "尚未配置可用 AI 模型",
+                    message = "请先在 AI 配置中添加供应商和模型，再返回选择。",
+                    positiveText = "配置模型",
+                    onPositive = { openReadAloudAiProviders(requireContext()) }
+                )
                 return
             }
             val providerNameMap = AppConfig.aiProviderList.associateBy({ it.id }, { it.name })
@@ -917,7 +1091,7 @@ class ReadAloudConfigDialog : BasePrefDialogFragment() {
                 } else {
                     onSelected(models[index - offset].id)
                 }
-                selectGroup(selectedGroup)
+                refreshReadAloudUi()
             }
         }
 
@@ -1081,7 +1255,9 @@ class ReadAloudConfigDialog : BasePrefDialogFragment() {
             )
         }
 
-        private fun showMultiRolePreprocessRulesDialog() {
+        private fun showMultiRolePreprocessRulesDialog() { subpage = ReadAloudSettingsSubpage.Preprocess }
+
+        private fun preprocessItems(): List<SettingItemSpec> {
             val config = ReadAloudPreprocessRuleConfig.current()
             val items = listOf(
                 "引号与句末规则 · ${config.quotePairs.size} 组引号",
@@ -1091,7 +1267,8 @@ class ReadAloudConfigDialog : BasePrefDialogFragment() {
                 "试运行预处理",
                 "恢复默认"
             )
-            showComposeChoiceListDialog("预处理规则", items) { index ->
+            return items.mapIndexed { index, label ->
+                action(key = "Preprocess:$index", title = label) {
                 when (index) {
                     0 -> showPreprocessQuoteDialog(config)
                     1 -> showRuleListEditor(
@@ -1108,6 +1285,7 @@ class ReadAloudConfigDialog : BasePrefDialogFragment() {
                         updateAiRolePreferences()
                         toastOnUi("已恢复内置预处理规则")
                     }
+                }
                 }
             }
         }
@@ -1155,7 +1333,9 @@ class ReadAloudConfigDialog : BasePrefDialogFragment() {
             )
         }
 
-        private fun showPreprocessThresholdDialog(config: ReadAloudPreprocessRuleConfig) {
+        private fun showPreprocessThresholdDialog(config: ReadAloudPreprocessRuleConfig) { subpage = ReadAloudSettingsSubpage.Threshold }
+
+        private fun preprocessThresholdItems(config: ReadAloudPreprocessRuleConfig): List<SettingItemSpec> {
             val items = listOf(
                 "台词最短长度 · ${config.dialogueMinLength}",
                 "强调文本最大长度 · ${config.emphasisMaxLength}",
@@ -1163,7 +1343,8 @@ class ReadAloudConfigDialog : BasePrefDialogFragment() {
                 "跨段引号合并 · ${if (config.mergeCrossParagraphQuote) "开启" else "关闭"}",
                 "音效上下文字符数 · ${config.soundEffectContextChars}"
             )
-            showComposeChoiceListDialog("判断阈值", items) { index ->
+            return items.mapIndexed { index, label ->
+                action(key = "Threshold:$index", title = label) {
                 when (index) {
                     0 -> showPreprocessNumberDialog("台词最短长度", config.dialogueMinLength, 1, 80) {
                         savePreprocessConfig(config.copy(dialogueMinLength = it))
@@ -1179,16 +1360,20 @@ class ReadAloudConfigDialog : BasePrefDialogFragment() {
                         savePreprocessConfig(config.copy(soundEffectContextChars = it))
                     }
                 }
+                }
             }
         }
 
-        private fun showSoundEffectRuleDialog(config: ReadAloudPreprocessRuleConfig) {
+        private fun showSoundEffectRuleDialog(config: ReadAloudPreprocessRuleConfig) { subpage = ReadAloudSettingsSubpage.SoundEffect }
+
+        private fun soundEffectRuleItems(config: ReadAloudPreprocessRuleConfig): List<SettingItemSpec> {
             val items = listOf(
                 "音效预筛触发词 · ${config.soundEffectCuePatterns.size} 条",
                 "音效排除词 · ${config.soundEffectExcludePatterns.size} 条",
                 "上下文字符数 · ${config.soundEffectContextChars}"
             )
-            showComposeChoiceListDialog("音效预筛规则", items) { index ->
+            return items.mapIndexed { index, label ->
+                action(key = "SoundEffect:$index", title = label) {
                 when (index) {
                     0 -> showRuleListEditor(
                         title = "音效预筛触发词",
@@ -1205,6 +1390,7 @@ class ReadAloudConfigDialog : BasePrefDialogFragment() {
                     2 -> showPreprocessNumberDialog("音效上下文字符数", config.soundEffectContextChars, 8, 120) {
                         savePreprocessConfig(config.copy(soundEffectContextChars = it))
                     }
+                }
                 }
             }
         }

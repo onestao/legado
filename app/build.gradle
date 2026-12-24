@@ -22,18 +22,21 @@ def name = "legado"
 def version = project.hasProperty("VERSION_NAME")
         ? project.property("VERSION_NAME").toString()
         : "3." + releaseTime()
-def gitCommitsText = ""
-try {
-    def gitRevList = ['git', 'rev-list', 'HEAD', '--count'].execute(null, rootDir)
-    gitRevList.waitFor()
-    gitCommitsText = gitRevList.in.text.trim()
-} catch (Throwable ignored) {
-    gitCommitsText = ""
+def rawVersionCode = project.findProperty("VERSION_CODE")?.toString()?.trim()
+def buildVersionCode
+if (rawVersionCode) {
+    if (!rawVersionCode.isInteger() || Integer.parseInt(rawVersionCode) <= 0) {
+        throw new GradleException("Invalid VERSION_CODE property: '${rawVersionCode}'")
+    }
+    buildVersionCode = Integer.parseInt(rawVersionCode)
+} else {
+    // Align default versionCode with CI's UTC epoch-minute formula so builds without -PVERSION_CODE never downgrade CI APKs.
+    buildVersionCode = Math.floorDiv(System.currentTimeMillis(), 60000L) as int
 }
-def gitCommits = gitCommitsText?.isInteger() ? Integer.parseInt(gitCommitsText) : 0
-def buildVersionCode = project.hasProperty("VERSION_CODE")
-        ? project.property("VERSION_CODE").toString().toInteger()
-        : 10000 + gitCommits
+def releaseAppIdSuffix = providers.gradleProperty("RELEASE_APP_ID_SUFFIX").getOrElse(".tts").trim()
+if (releaseAppIdSuffix != ".tts" && releaseAppIdSuffix != ".release") {
+    throw new GradleException("Unsupported RELEASE_APP_ID_SUFFIX: '${releaseAppIdSuffix}' (expected '.tts' or '.release')")
+}
 
 android {
     compileSdk = compile_sdk_version
@@ -60,7 +63,9 @@ android {
     }
     defaultConfig {
         applicationId "io.legado.app"
-        minSdk 21
+        // Cloud-only validation: Material3 1.5.0 requires API 24.
+        // Material3 1.5.0 requires API 24; approved minimum for this candidate.
+        minSdk 24
         targetSdk 36
         multiDexEnabled true
         multiDexKeepFile file('multidex-config.txt')
@@ -94,14 +99,8 @@ android {
             if (project.hasProperty("RELEASE_STORE_FILE")) {
                 signingConfig signingConfigs.myConfig
             }
-            applicationIdSuffix '.Archive'
-            if (getApplicationIdSuffix() == '.releaseA') {
-                manifestPlaceholders.put("app_name", "@string/app_name_a")
-            } else if (getApplicationIdSuffix() == '.releaseS') {
-                manifestPlaceholders.put("app_name", "@string/app_name_s")
-            } else {
-                manifestPlaceholders.put("app_name", "@string/app_launcher_name")
-            }
+            applicationIdSuffix releaseAppIdSuffix
+            manifestPlaceholders.put("app_name", "@string/app_launcher_name")
 
             minifyEnabled false
             shrinkResources = false
@@ -113,7 +112,7 @@ android {
             }
             manifestPlaceholders.put("app_name", "@string/app_launcher_name")
 
-            applicationIdSuffix '.debug'
+            applicationIdSuffix '.tts.test'
             versionNameSuffix 'debug'
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro', 'cronet-proguard-rules.pro'
@@ -172,9 +171,48 @@ android {
         androidTest.assets.srcDirs += files("$projectDir/schemas".toString())
     }
     testOptions {
+        // Opt in only for the dedicated native QA stage; keep normal unit tests unchanged.
+        def nativeQaResources = project.findProperty('nativeQaResources')?.toString()?.toBoolean() ?: false
+        unitTests.includeAndroidResources = nativeQaResources
         unitTests.all {
+            // Test JVM module encapsulation differs from Android's existing Gson ReadConfig converter.
+            jvmArgs '--add-opens=java.base/java.time=ALL-UNNAMED'
+            systemProperty 'native.qa.resources.enabled', nativeQaResources.toString()
+            if (nativeQaResources) {
+                // Miuix host classes use Java 21 bytecode. Only the native test JVM changes;
+                // application Kotlin/Java targets and ordinary regression remain Java 17.
+                def toolchains = project.extensions.getByType(org.gradle.jvm.toolchain.JavaToolchainService)
+                javaLauncher.set(toolchains.launcherFor {
+                    languageVersion.set(JavaLanguageVersion.of(21))
+                })
+            }
+            if (!nativeQaResources) {
+                exclude '**/NativeReaderPageAnimationGraphicsTest.class'
+                exclude '**/NativeReadingSearchScrollTest.class'
+                exclude '**/NativeMainChromeInteractionTest.class'
+                exclude '**/ReaderMenuCompositionLifecycleTest.class'
+                exclude '**/ReaderPanelCompositionLifecycleTest.class'
+                exclude '**/NativeMainPagerMotionTest.class'
+                exclude '**/NativeBookshelfGroupRailTest.class'
+                exclude '**/NativeMyExploreInteractionTest.class'
+                exclude '**/NativeThemeModeTransitionTest.class'
+                exclude '**/NativePluginSettingsCardTest.class'
+                exclude '**/NativePluginSpeakerManagementTest.class'
+                exclude '**/ThemeModeFixtureActivity*.class'
+                exclude '**/NativeAudioResourceHomeTest.class'
+                exclude '**/NativeAudioCompactManagementTest.class'
+                exclude '**/NativeAudioResourceHostRoutingTest.class'
+                exclude '**/NativeAudioResourceEntryTest.class'
+                exclude '**/NativeReaderFloatingChromeTest.class'
+                exclude '**/NativeReadAloudModePagerTest.class'
+                exclude '**/NativeUiDesignPlatformPaletteTest.class'
+                exclude '**/NativeSpeechRatePopupInteractionTest.class'
+            }
+            def previewDir = project.findProperty('nativeQaPreviewDir') ?: System.getProperty('native.qa.preview.dir')
+            if (previewDir != null) systemProperty 'native.qa.preview.dir', previewDir.toString()
             maxHeapSize = '1536m'
-            systemProperty 'robolectric.dependency.repo.url', 'https://repo.maven.apache.org/maven2'
+            systemProperty 'robolectric.dependency.repo.url',
+                System.getenv('ROBOLECTRIC_REPO_URL') ?: 'https://repo.maven.apache.org/maven2'
         }
     }
     lint {
@@ -224,6 +262,11 @@ dependencies {
     implementation(libs.preference.ktx)
     implementation(libs.androidx.constraintlayout)
     implementation(libs.liquidglass)
+    // Android-only Backdrop 1.0.6, Kotlin 2.3.10. Shapes' KMP ui dependency
+    // uses the same androidx classes; use this app's existing Compose BOM.
+    implementation(libs.kyant.backdrop) {
+        exclude group: "org.jetbrains.compose.ui"
+    }
     implementation(libs.androidx.swiperefreshlayout)
     implementation(libs.androidx.recyclerview)
     implementation(libs.androidx.viewpager2)
@@ -238,6 +281,7 @@ dependencies {
     implementation(libs.reorderable)
     implementation(libs.lazycolumnscrollbar)
     implementation(libs.miuix.android)
+    implementation("com.materialkolor:material-color-utilities-android:4.1.1")
 
     //google
     implementation(libs.material)
@@ -289,6 +333,7 @@ dependencies {
     implementation(libs.jsoupxpath)
     implementation(project(path: ':modules:book'))
     implementation(project(path: ':modules:rhino'))
+    implementation(project(path: ':modules:tts-plugin-api'))
 
     //JS rhino
 

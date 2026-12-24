@@ -789,6 +789,12 @@ class ReadRecordFragment() : BaseFragment(R.layout.activity_read_record), MainFr
         }
     }
 
+    /** Theme-only redraw of retained XML panels and heatmap, using the current dashboard. */
+    internal fun refreshThemeChrome() {
+        if (view == null || !isAdded) return
+        applyPageChrome()
+    }
+
     private fun applyPageChrome() {
         val panelSurfaceColor = requireContext().themeCardColorOrDefault()
 

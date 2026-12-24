@@ -50,6 +50,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.ComposeView
+import io.legado.app.ui.widget.compose.setLegadoContent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.res.stringResource
@@ -242,11 +243,27 @@ class ThemeManageActivity : BaseActivity<ActivityThemeManageBinding>(),
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
         restorePendingRemoteSyncTasks()
+        val editorGroup = intent.getStringExtra(AppearanceSettingsRoutes.EDITOR_GROUP_EXTRA)
+            ?.let { requested -> AppearanceThemeEditorGroup.entries.firstOrNull { it.name == requested } }
+        // Consume once: ordinary Activity recreation must not stack another editor dialog.
+        intent.removeExtra(AppearanceSettingsRoutes.EDITOR_GROUP_EXTRA)
+        if (editorGroup != null) isNightTheme = AppConfig.isNightTheme
         initView()
         lifecycleScope.launch {
             kotlin.runCatching {
-                ThemePackageManager.ensureLocalAppliedTheme(this@ThemeManageActivity, false)
-                ThemePackageManager.ensureLocalAppliedTheme(this@ThemeManageActivity, true)
+                val day = ThemePackageManager.ensureLocalAppliedTheme(this@ThemeManageActivity, false)
+                val night = ThemePackageManager.ensureLocalAppliedTheme(this@ThemeManageActivity, true)
+                if (editorGroup != null && !isFinishing && !isDestroyed) {
+                    val current = if (isNightTheme) night else day
+                    if (current.source == ThemePackageManager.Source.BUILTIN) {
+                        showManualAddDialog(editorGroup.tabIndex, applyAfterSave = true)
+                    } else {
+                        showEditDialog(current, editorGroup.tabIndex, applyAfterSave = true)
+                    }
+                }
+            }.onFailure {
+                if (it.isJobCancellation()) return@onFailure
+                if (editorGroup != null) toastOnUi(getString(R.string.theme_package_read_failed, it.localizedMessage))
             }
             loadThemes()
         }
@@ -273,7 +290,7 @@ class ThemeManageActivity : BaseActivity<ActivityThemeManageBinding>(),
                 0,
                 1f
             )
-            setContent {
+            setLegadoContent {
                 ThemePackageManageScreen(
                     entries = entriesState,
                     isNightTheme = isNightTheme,
@@ -414,12 +431,17 @@ class ThemeManageActivity : BaseActivity<ActivityThemeManageBinding>(),
         }
     }
 
-    private fun showManualAddDialog() {
-        val dialogBinding = createEditBinding(currentConfig(), null)
+    private fun showManualAddDialog(initialGroup: Int = 0, applyAfterSave: Boolean = false) {
+        val config = currentConfig().let { current ->
+            if (applyAfterSave) current.copy(themeName = getString(
+                R.string.appearance_custom_theme_name, current.themeName
+            )) else current
+        }
+        val dialogBinding = createEditBinding(config, null, initialGroup)
         editDialogBinding = dialogBinding
         editingEntry = null
         val dialog = AndroidAlertBuilder(this).apply {
-            setTitle(getString(R.string.theme_manual_add))
+            setTitle(getString(if (applyAfterSave) R.string.appearance_edit_current_theme else R.string.theme_manual_add))
             customView { dialogBinding.root }
             onDismiss {
                 editDialogBinding = null
@@ -431,11 +453,15 @@ class ThemeManageActivity : BaseActivity<ActivityThemeManageBinding>(),
             applyThemeEditDialogSize(dialog)
         }
         applyThemeEditFonts(dialogBinding)
-        bindThemeEditDialogActions(dialog, dialogBinding)
+        bindThemeEditDialogActions(dialog, dialogBinding, applyAfterSave)
         dialog.show()
     }
 
-    private fun showEditDialog(entry: ThemePackageManager.Entry) {
+    private fun showEditDialog(
+        entry: ThemePackageManager.Entry,
+        initialGroup: Int = 0,
+        applyAfterSave: Boolean = false
+    ) {
         if (entry.source == ThemePackageManager.Source.BUILTIN) {
             toastOnUi(R.string.theme_builtin_export_forbidden)
             return
@@ -448,7 +474,7 @@ class ThemeManageActivity : BaseActivity<ActivityThemeManageBinding>(),
                     entry
                 }
             }.onSuccess { localEntry ->
-                val dialogBinding = createEditBinding(ThemePackageManager.getConfig(localEntry), localEntry)
+                val dialogBinding = createEditBinding(ThemePackageManager.getConfig(localEntry), localEntry, initialGroup)
                 editDialogBinding = dialogBinding
                 editingEntry = localEntry
                 val dialog = AndroidAlertBuilder(this@ThemeManageActivity).apply {
@@ -464,7 +490,7 @@ class ThemeManageActivity : BaseActivity<ActivityThemeManageBinding>(),
                     applyThemeEditDialogSize(dialog)
                 }
                 applyThemeEditFonts(dialogBinding)
-                bindThemeEditDialogActions(dialog, dialogBinding)
+                bindThemeEditDialogActions(dialog, dialogBinding, applyAfterSave)
                 dialog.show()
             }.onFailure {
                 if (it.isJobCancellation()) return@onFailure
@@ -475,7 +501,8 @@ class ThemeManageActivity : BaseActivity<ActivityThemeManageBinding>(),
 
     private fun createEditBinding(
         current: ThemeConfig.Config,
-        entry: ThemePackageManager.Entry?
+        entry: ThemePackageManager.Entry?,
+        initialGroup: Int = 0
     ): DialogThemePackageEditBinding {
         val configNight = current.isNightTheme
         editingConfigNight = configNight
@@ -519,28 +546,28 @@ class ThemeManageActivity : BaseActivity<ActivityThemeManageBinding>(),
                 R.string.theme_color_primary,
                 current.primaryColor,
                 colorPrimary,
-                ThemeStore.primaryColor(this@ThemeManageActivity)
+                ThemeStore.originalPrimaryColor(this@ThemeManageActivity)
             )
             setupColorRow(
                 rowAccent,
                 R.string.theme_color_accent,
                 current.accentColor,
                 colorAccent,
-                ThemeStore.accentColor(this@ThemeManageActivity)
+                ThemeStore.originalAccentColor(this@ThemeManageActivity)
             )
             setupColorRow(
                 rowBackground,
                 R.string.theme_color_background,
                 current.backgroundColor,
                 colorBackground,
-                ThemeStore.backgroundColor(this@ThemeManageActivity)
+                ThemeStore.originalBackgroundColor(this@ThemeManageActivity)
             )
             setupColorRow(
                 rowBottomBackground,
                 R.string.theme_color_bottom_background,
                 current.bottomBackground,
                 colorBottomBackground,
-                ThemeStore.bottomBackground(this@ThemeManageActivity)
+                ThemeStore.originalBottomBackground(this@ThemeManageActivity)
             )
             setupOptionalColorRow(rowCardColor, R.string.theme_color_card, pendingCardColor, colorCard)
             setupOptionalColorRow(rowMutedColor, R.string.theme_color_muted, pendingMutedColor, colorMuted)
@@ -562,15 +589,17 @@ class ThemeManageActivity : BaseActivity<ActivityThemeManageBinding>(),
             setupImageRow(rowPanelBackground, R.string.theme_image_panel_background, ThemeImageTarget.PANEL)
             setupPanelBackgroundModeRow(rowPanelBackgroundMode)
             setupInterfaceRows(this)
-            setupEditGroups(this)
+            setupEditGroups(this, initialGroup)
             etName.isEnabled = entry?.source != ThemePackageManager.Source.REMOTE
         }
     }
 
     private fun bindThemeEditDialogActions(
         dialog: androidx.appcompat.app.AlertDialog,
-        binding: DialogThemePackageEditBinding
+        binding: DialogThemePackageEditBinding,
+        applyAfterSave: Boolean = false
     ) {
+        if (applyAfterSave) binding.btnConfirm.setText(R.string.appearance_save_apply)
         val entry = editingEntry
         binding.btnDelete.visibility =
             if (entry?.source == ThemePackageManager.Source.LOCAL) View.VISIBLE else View.GONE
@@ -592,13 +621,13 @@ class ThemeManageActivity : BaseActivity<ActivityThemeManageBinding>(),
             dialog.dismiss()
         }
         binding.btnConfirm.setOnClickListener {
-            if (saveTheme(binding)) {
+            if (saveTheme(binding, applyAfterSave)) {
                 dialog.dismiss()
             }
         }
     }
 
-    private fun setupEditGroups(binding: DialogThemePackageEditBinding) = binding.run {
+    private fun setupEditGroups(binding: DialogThemePackageEditBinding, initialGroup: Int) = binding.run {
         val tabs = listOf(
             btnColorGroup to llColorGroup,
             btnImageGroup to llImageGroup,
@@ -624,7 +653,7 @@ class ThemeManageActivity : BaseActivity<ActivityThemeManageBinding>(),
         tabs.forEachIndexed { index, (button, _) ->
             button.setOnClickListener { select(index) }
         }
-        select(0)
+        select(initialGroup.coerceIn(tabs.indices))
     }
 
     private fun setupInterfaceRows(binding: DialogThemePackageEditBinding) = binding.run {
@@ -1212,7 +1241,7 @@ class ThemeManageActivity : BaseActivity<ActivityThemeManageBinding>(),
         }
     }
 
-    private fun saveTheme(dialogBinding: DialogThemePackageEditBinding): Boolean {
+    private fun saveTheme(dialogBinding: DialogThemePackageEditBinding, applyAfterSave: Boolean): Boolean {
         val name = dialogBinding.etName.text?.toString()?.trim().orEmpty()
             .ifBlank { getString(if (isNightTheme) R.string.theme_night else R.string.theme_day) }
         val baseConfig = editingEntry?.let {
@@ -1224,19 +1253,19 @@ class ThemeManageActivity : BaseActivity<ActivityThemeManageBinding>(),
                 isNightTheme = isNightTheme,
                 primaryColor = normalizeColor(
                     dialogBinding.rowPrimary.tvValue.text?.toString(),
-                    ThemeStore.primaryColor(this)
+                    ThemeStore.originalPrimaryColor(this)
                 ),
                 accentColor = normalizeColor(
                     dialogBinding.rowAccent.tvValue.text?.toString(),
-                    ThemeStore.accentColor(this)
+                    ThemeStore.originalAccentColor(this)
                 ),
                 backgroundColor = normalizeColor(
                     dialogBinding.rowBackground.tvValue.text?.toString(),
-                    ThemeStore.backgroundColor(this)
+                    ThemeStore.originalBackgroundColor(this)
                 ),
                 bottomBackground = normalizeColor(
                     dialogBinding.rowBottomBackground.tvValue.text?.toString(),
-                    ThemeStore.bottomBackground(this)
+                    ThemeStore.originalBottomBackground(this)
                 ),
                 transparentNavBar = true,
                 backgroundImgPath = pendingMainBackgroundPath,
@@ -1268,15 +1297,15 @@ class ThemeManageActivity : BaseActivity<ActivityThemeManageBinding>(),
         }.onFailure {
             toastOnUi(R.string.color_format_error)
         }.getOrNull() ?: return false
-        addTheme(config)
+        addTheme(config, applyAfterSave)
         return true
     }
 
-    private fun addTheme(config: ThemeConfig.Config) {
+    private fun addTheme(config: ThemeConfig.Config, applyAfterSave: Boolean = false) {
         val oldEntry = editingEntry
         lifecycleScope.launch {
             kotlin.runCatching {
-                val wasApplied = oldEntry?.let { isApplied(it) } == true
+                val wasApplied = applyAfterSave || oldEntry?.let { isApplied(it) } == true
                 val exists = ThemePackageManager.localThemeExists(
                     config.isNightTheme,
                     config.themeName,

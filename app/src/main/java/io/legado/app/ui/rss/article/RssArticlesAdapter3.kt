@@ -1,6 +1,7 @@
 package io.legado.app.ui.rss.article
 
 import android.annotation.SuppressLint
+import com.bumptech.glide.Glide
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Color
@@ -16,8 +17,6 @@ import io.legado.app.databinding.ItemRssArticle3Binding
 import io.legado.app.help.glide.ImageLoader
 import io.legado.app.help.glide.OkHttpModelLoader
 import io.legado.app.lib.theme.UiCorner
-import io.legado.app.lib.theme.primaryTextColor
-import io.legado.app.lib.theme.secondaryTextColor
 import io.legado.app.lib.theme.themeCardColorOrDefault
 import io.legado.app.ui.widget.WaterfallCardMetrics
 
@@ -39,14 +38,16 @@ class RssArticlesAdapter3(context: Context, callBack: CallBack) :
             imageView.layoutParams = imageView.layoutParams.apply {
                 height = metrics.coverHeight
             }
+            val enlargedText = parent.resources.configuration.fontScale > 1.3f
+            if(enlargedText) root.layoutParams = root.layoutParams.apply { height = ViewGroup.LayoutParams.WRAP_CONTENT }
             root.setCardBackgroundColor(Color.TRANSPARENT)
             root.getChildAt(0)?.let { content ->
                 content.layoutParams = content.layoutParams.apply {
-                    height = metrics.cardHeight
+                    height = if(enlargedText) ViewGroup.LayoutParams.WRAP_CONTENT else metrics.cardHeight
                 }
                 content.background = UiCorner.panelRounded(
                     root.context,
-                    root.context.themeCardColorOrDefault(),
+                    io.legado.app.utils.ColorUtils.stripAlpha(root.context.themeCardColorOrDefault()),
                     UiCorner.panelRadius(root.context)
                 )
             }
@@ -60,16 +61,11 @@ class RssArticlesAdapter3(context: Context, callBack: CallBack) :
         item: RssArticle,
         payloads: MutableList<Any>
     ) {
+        bindRssArticleVisual(binding.root,binding.tvTitle,binding.tvPubDate,binding.imageView,item,card=false)
         if (payloads.isNotEmpty()) {
             payloads.forEach { payload ->
                 when (payload) {
-                    "read" -> {
-                        if (item.read) {
-                            binding.tvTitle.setTextColor(context.secondaryTextColor)
-                        } else {
-                            binding.tvTitle.setTextColor(context.primaryTextColor)
-                        }
-                    }
+                    "read" -> Unit
                     "title" -> {
                         binding.tvTitle.text = item.title
                     }
@@ -79,11 +75,7 @@ class RssArticlesAdapter3(context: Context, callBack: CallBack) :
         }
         binding.run {
             tvTitle.text = item.title
-            if (item.read) {
-                tvTitle.setTextColor(context.secondaryTextColor)
-            } else {
-                tvTitle.setTextColor(context.primaryTextColor)
-            }
+
             tvPubDate.text = item.pubDate
             val radius = UiCorner.panelRadius(context)
             imageView.outlineProvider = object : ViewOutlineProvider() {
@@ -95,6 +87,7 @@ class RssArticlesAdapter3(context: Context, callBack: CallBack) :
             imageView.adjustViewBounds = false
             val imageUrl = item.image
             if (imageUrl.isNullOrEmpty()) {
+                Glide.with(imageView).clear(imageView)
                 imageView.setImageResource(R.drawable.image_rss_article)
                 return
             }
@@ -108,9 +101,7 @@ class RssArticlesAdapter3(context: Context, callBack: CallBack) :
 
     override fun registerListener(holder: ItemViewHolder, binding: ItemRssArticle3Binding) {
         holder.itemView.setOnClickListener {
-            getItem(holder.layoutPosition)?.let {
-                callBack.readRss(it)
-            }
+            currentArticle(holder)?.let(callBack::readRss)
         }
     }
 }

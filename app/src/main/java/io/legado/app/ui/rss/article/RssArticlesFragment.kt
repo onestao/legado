@@ -85,6 +85,20 @@ class RssArticlesFragment() : VMBaseFragment<RssArticlesViewModel>(R.layout.frag
         initData()
     }
 
+    /** No new article query or image synthesis/load for attached rows; keep scroll and selection. */
+    internal fun refreshThemeChrome() {
+        if (view == null || !isAdded) return
+        binding.refreshLayout.setColorSchemeColors(accentColor)
+        binding.recyclerView.setEdgeEffectColor(primaryColor)
+        val recycler = binding.recyclerView
+        val adapter = recycler.adapter as? BaseRssArticlesAdapter<*>
+        if (adapter != null) {
+            if (recycler.isComputingLayout) recycler.post {
+                if (recycler.adapter === adapter) adapter.refreshThemeChrome()
+            } else adapter.refreshThemeChrome()
+        }
+    }
+
     private fun initView() = binding.run {
         refreshLayout.setColorSchemeColors(accentColor)
         if (embeddedInModernRss) {

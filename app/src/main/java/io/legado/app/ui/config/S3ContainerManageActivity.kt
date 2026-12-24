@@ -1,5 +1,6 @@
 package io.legado.app.ui.config
 
+import io.legado.app.ui.widget.compose.setLegadoContent
 import android.os.Bundle
 import android.view.ViewGroup
 import androidx.compose.runtime.mutableStateOf
@@ -53,7 +54,7 @@ class S3ContainerManageActivity : BaseActivity<ActivityS3ContainerManageBinding>
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
-            setContent {
+            setLegadoContent {
                 S3ContainerManageScreen(
                     containers = containersState.value,
                     onBack = { finish() },

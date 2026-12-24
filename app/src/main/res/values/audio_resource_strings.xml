@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="audio_resource_management">Read aloud settings</string>
+    <string name="audio_resource_management_summary">Voice resources, playback and character recognition</string>
+    <string name="audio_resource_engines">Speech engines &amp; default voice</string>
+    <string name="audio_resource_engines_summary">System &amp; HTTP · default voice · archive</string>
+    <string name="audio_resource_plugins">Plugins &amp; extensions</string>
+    <string name="audio_resource_plugins_summary">APKs · ZIP packs · instances</string>
+    <string name="audio_resource_voices">Character voice pools &amp; voices</string>
+    <string name="audio_resource_voices_summary">Manage casting pools, preview and tune voices</string>
+    <string name="audio_resource_bgm">Music &amp; sound effect pool</string>
+    <string name="audio_resource_bgm_summary">Background audio · sound effects</string>
+    <string name="audio_resource_preferences">Playback &amp; speed</string>
+    <string name="audio_resource_preferences_summary">Speed, reading behavior, background playback and media keys</string>
+    <string name="audio_resource_group_resources">Voice &amp; sound resources</string>
+    <string name="audio_resource_group_playback">Read aloud behavior</string>
+    <string name="audio_resource_role">Character recognition</string>
+    <string name="audio_resource_role_summary">Models, character creation and text recognition rules</string>
+    <string name="audio_resource_mix">Audio recognition &amp; volume</string>
+    <string name="audio_resource_mix_summary">Music, sound effects, prompts and loudness balancing</string>
+    <string name="audio_resource_capsule">Read aloud capsule settings</string>
+</resources>

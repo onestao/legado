@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="p7b_task_general">Task and schedule</string>
+    <string name="p7b_task_script_section">Script</string>
+    <string name="p7b_task_network_section">Network and login</string>
+    <string name="p7b_debug_lines">%1$d log entries</string>
+    <string name="p7b_debug_follow">Follow output</string>
+    <string name="p7b_debug_stop_follow">Stop following</string>
+    <string name="p7b_debug_latest">Latest log</string>
+    <string name="p7b_dict_empty">No matching dictionary rules</string>
+    <string name="p7b_dict_no_lookup">Lookup rule not configured</string>
+    <string name="p7b_dict_raw_result">Display the original lookup response</string>
+    <string name="p7b_dict_parsed_result">Display the parsed lookup result</string>
+    <string name="p7b_file_read_failed">Could not read this folder</string>
+    <string name="p7b_file_loading">Loading folder…</string>
+    <string name="p7b_file_no_matches">No matching files</string>
+    <string name="p7b_file_empty">This folder is empty</string>
+    <string name="p7b_file_retry">Retry</string>
+    <string name="p7b_file_root">Root folder</string>
+    <string name="p7b_file_parent">Parent folder</string>
+    <string name="p7b_file_folder">Folder</string>
+    <string name="p7b_file_document">File</string>
+    <string name="p7b_file_actions">Delete file</string>
+    <string name="p7b_rss_favorites_empty">No favorite articles yet</string>
+    <string name="p7b_rss_remove_favorite">Remove favorite</string>
+</resources>

@@ -5,10 +5,8 @@ import android.os.Build
 import io.legado.app.BuildConfig
 import io.legado.app.constant.AppConst
 import io.legado.app.constant.AppLog
-import io.legado.app.constant.EventBus
 import io.legado.app.constant.PreferKey
 import io.legado.app.data.appDb
-import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.lib.theme.ThemeRuntimeKeys
 import io.legado.app.utils.GSON
 import io.legado.app.utils.canvasrecorder.CanvasRecorderFactory
@@ -16,12 +14,13 @@ import io.legado.app.utils.fromJsonArray
 import io.legado.app.utils.fromJsonObject
 import io.legado.app.utils.getPrefBoolean
 import io.legado.app.utils.getPrefInt
+import io.legado.app.utils.defaultSharedPreferences
+import io.legado.app.help.readaloud.speech.GlobalSpeechRateScale
 import io.legado.app.utils.getPrefLong
 import io.legado.app.utils.getPrefString
 import io.legado.app.utils.getPrefStringSet
 import io.legado.app.utils.isNightMode
 import io.legado.app.utils.parseIpsFromString
-import io.legado.app.utils.postEvent
 import io.legado.app.utils.putPrefBoolean
 import io.legado.app.utils.putPrefInt
 import io.legado.app.utils.putPrefLong
@@ -106,20 +105,12 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
             PreferKey.adaptSpecialStyle -> adaptSpecialStyle = appCtx.getPrefBoolean(PreferKey.adaptSpecialStyle, true)
 
             PreferKey.themeMode -> {
+                val previous = themeMode
                 themeMode = appCtx.getPrefString(PreferKey.themeMode, "0")
                 isEInkMode = themeMode == "3"
-                val expectedNight = isNightTheme
-                Coroutine.async {
-                    runCatching {
-                        // 调用方在写入 themeMode 后会立刻同步 applyDayNight 重建界面，
-                        // 套件投影异步完成时界面可能已用旧偏好重建，需补发刷新事件。
-                        if (AppearanceKitManager.applyCurrentModeTheme(appCtx, expectedNight)) {
-                            postEvent(EventBus.MAIN_THEME_BACKGROUND_CHANGED, expectedNight)
-                            postEvent(EventBus.RECREATE, "")
-                        }
-                    }.onFailure {
-                        AppLog.put("apply current appearance kit theme failed\n${it.localizedMessage}", it)
-                    }
+                // All callers writing this preference share a single asynchronous projection.
+                if (previous != themeMode) {
+                    ThemeConfig.requestModeTransition(themeMode, isNightTheme)
                 }
             }
 
@@ -251,8 +242,9 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
         set(value) {
             appCtx.putPrefInt(PreferKey.showBooknameLayout, value)
         }
+    internal fun defaultBookshelfMarginPx(density: Float): Int = kotlin.math.round(5f * density).toInt()
     var bookshelfMargin: Int
-        get() = appCtx.getPrefInt(PreferKey.bookshelfMargin, 12)
+        get() = appCtx.getPrefInt(PreferKey.bookshelfMargin, defaultBookshelfMarginPx(appCtx.resources.displayMetrics.density))
         set(value) {
             appCtx.putPrefInt(PreferKey.bookshelfMargin, value)
         }
@@ -1308,6 +1300,27 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
         get() = appCtx.getPrefBoolean(PreferKey.aiTavilyEnabled, false)
         set(value) = appCtx.putPrefBoolean(PreferKey.aiTavilyEnabled, value)
 
+    var aiFreeSearchEnabled: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.aiFreeSearchEnabled, false)
+        set(value) = appCtx.putPrefBoolean(PreferKey.aiFreeSearchEnabled, value)
+
+    var aiFreeSearchEngine: String
+        get() = appCtx.getPrefString(PreferKey.aiFreeSearchEngine, "auto") ?: "auto"
+        set(value) = appCtx.putPrefString(PreferKey.aiFreeSearchEngine, value)
+
+    var aiFreeSearchPool: Set<String>
+        get() = appCtx.getPrefStringSet(PreferKey.aiFreeSearchPool,
+            mutableSetOf("parallel", "anysearch", "keenable"))?.toSet().orEmpty()
+        set(value) = appCtx.putPrefStringSet(PreferKey.aiFreeSearchPool, value.toMutableSet())
+
+    var aiFreeSearchSearxngUrl: String
+        get() = appCtx.getPrefString(PreferKey.aiFreeSearchSearxngUrl).orEmpty()
+        set(value) = appCtx.putPrefString(PreferKey.aiFreeSearchSearxngUrl, value.trim())
+
+    var aiFreeSearchDegoogUrl: String
+        get() = appCtx.getPrefString(PreferKey.aiFreeSearchDegoogUrl).orEmpty()
+        set(value) = appCtx.putPrefString(PreferKey.aiFreeSearchDegoogUrl, value.trim())
+
     var aiEnterToSend: Boolean
         get() = appCtx.getPrefBoolean(PreferKey.aiEnterToSend, true)
         set(value) = appCtx.putPrefBoolean(PreferKey.aiEnterToSend, value)
@@ -2093,8 +2106,26 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
     var ttsSpeechRate: Int
         get() = appCtx.getPrefInt(PreferKey.ttsSpeechRate, defaultSpeechRate)
         set(value) {
-            appCtx.putPrefInt(PreferKey.ttsSpeechRate, value)
+            appCtx.defaultSharedPreferences.edit()
+                .remove(PreferKey.ttsSpeechRatePercent)
+                .putInt(PreferKey.ttsSpeechRate, value.coerceIn(0,45)).apply()
         }
+
+    const val defaultSpeechRatePercent = 100
+    var ttsSpeechRatePercent: Int
+        get() {
+            val legacy = ttsSpeechRate
+            // Old versions that write only the legacy preference remain authoritative.
+            return GlobalSpeechRateScale.readStoredPercent(legacy,
+                appCtx.defaultSharedPreferences.all[PreferKey.ttsSpeechRatePercent])
+        }
+        set(value) {
+            val percent = GlobalSpeechRateScale.normalize(value)
+            appCtx.defaultSharedPreferences.edit()
+                .putInt(PreferKey.ttsSpeechRate, GlobalSpeechRateScale.legacyRaw(percent))
+                .putInt(PreferKey.ttsSpeechRatePercent, percent).apply()
+        }
+    val speechRatePlayPercent: Int get() = if (ttsFlowSys) defaultSpeechRatePercent else ttsSpeechRatePercent
 
     var ttsTimer: Int
         get() = appCtx.getPrefInt(PreferKey.ttsTimer, 0)
@@ -2470,6 +2501,44 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
             PreferKey.readAloudFloatingHeightPercent,
             value.coerceIn(15, 90)
         )
+
+    var readAloudCapsuleStyle: String
+        get() = appCtx.getPrefString(PreferKey.readAloudCapsuleStyle, "b1_compact_4")
+            ?.takeIf { it == "a_minimal_3" || it == "b1_compact_4" }
+            ?: "b1_compact_4"
+        set(value) = appCtx.putPrefString(
+            PreferKey.readAloudCapsuleStyle,
+            value.takeIf { it == "a_minimal_3" || it == "b1_compact_4" } ?: "b1_compact_4"
+        )
+
+    var readAloudCapsulePrimaryTone: String
+        get() = appCtx.getPrefString(PreferKey.readAloudCapsulePrimaryTone, "soft")
+            ?.takeIf { it == "soft" || it == "accent" }
+            ?: "soft"
+        set(value) = appCtx.putPrefString(
+            PreferKey.readAloudCapsulePrimaryTone,
+            value.takeIf { it == "soft" || it == "accent" } ?: "soft"
+        )
+
+    var readAloudAutoExpandPlayer: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.readAloudAutoExpandPlayer, false)
+        set(value) = appCtx.putPrefBoolean(PreferKey.readAloudAutoExpandPlayer, value)
+
+    var readAloudCapsuleAutoFold: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.readAloudCapsuleAutoFold, true)
+        set(value) = appCtx.putPrefBoolean(PreferKey.readAloudCapsuleAutoFold, value)
+
+    var readAloudCapsuleGlobalInApp: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.readAloudCapsuleGlobalInApp, true)
+        set(value) = appCtx.putPrefBoolean(PreferKey.readAloudCapsuleGlobalInApp, value)
+
+    var readAloudInReaderSide: Int
+        get() = appCtx.getPrefInt(PreferKey.readAloudInReaderSide, 1).coerceIn(0, 1)
+        set(value) = appCtx.putPrefInt(PreferKey.readAloudInReaderSide, value.coerceIn(0, 1))
+
+    var readAloudInReaderYPercent: Int
+        get() = appCtx.getPrefInt(PreferKey.readAloudInReaderYPercent, 92).coerceIn(0, 100)
+        set(value) = appCtx.putPrefInt(PreferKey.readAloudInReaderYPercent, value.coerceIn(0, 100))
 
     val replaceEnableDefault get() = appCtx.getPrefBoolean(PreferKey.replaceEnableDefault, true)
 

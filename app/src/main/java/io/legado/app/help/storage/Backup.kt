@@ -8,6 +8,7 @@ import com.google.gson.stream.JsonWriter
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.PreferKey
 import io.legado.app.data.appDb
+import java.util.concurrent.Callable
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.AppCloudStorage
 import io.legado.app.help.DirectLinkUpload
@@ -73,6 +74,8 @@ object Backup {
     val zipFilePath = "${appCtx.externalFiles.absolutePath}${File.separator}tmp_backup.zip"
     internal const val bookCharactersFileName = "bookCharacters.json"
     internal const val bookCharacterRelationsFileName = "bookCharacterRelations.json"
+    internal const val knowledgeRecordsFileName = "knowledgeRecords.json"
+    internal const val knowledgeSpeakerGroupsFileName = "knowledgeSpeakerGroups.json"
     internal const val bookCharacterAvatarsDirName = "bookCharacterAvatars"
     internal const val advancedTitlePackagesDirName = "advancedTitlePackages"
     internal const val bubblePackagesDirName = "bubblePackages"
@@ -99,6 +102,8 @@ object Backup {
             "dictRule.json",
             bookCharactersFileName,
             bookCharacterRelationsFileName,
+            knowledgeRecordsFileName,
+            knowledgeSpeakerGroupsFileName,
             "servers.json",
             "autoTask.json",
             DirectLinkUpload.ruleFileName,
@@ -190,8 +195,15 @@ object Backup {
         writeListToJson(appDb.httpTTSDao.all, "httpTTS.json", backupPath)
         writeListToJson(appDb.keyboardAssistsDao.all, "keyboardAssists.json", backupPath)
         writeListToJson(appDb.dictRuleDao.all, "dictRule.json", backupPath)
-        writeListToJson(appDb.bookCharacterDao.allCharacters(), bookCharactersFileName, backupPath)
-        writeListToJson(appDb.bookCharacterDao.allRelations(), bookCharacterRelationsFileName, backupPath)
+        // Keep knowledge undo snapshots in sync with the character/relationship backup.
+        val knowledgeSnapshot = appDb.runInTransaction(Callable {
+            Triple(appDb.bookCharacterDao.allCharacters(), appDb.bookCharacterDao.allRelations(),
+                appDb.knowledgeDao.all() to io.legado.app.help.knowledge.KnowledgeStore.instance.groupsForBackup())
+        })
+        writeListToJson(knowledgeSnapshot.first, bookCharactersFileName, backupPath)
+        writeListToJson(knowledgeSnapshot.second, bookCharacterRelationsFileName, backupPath)
+        writeListToJson(knowledgeSnapshot.third.first, knowledgeRecordsFileName, backupPath)
+        writeListToJson(knowledgeSnapshot.third.second, knowledgeSpeakerGroupsFileName, backupPath)
         AutoTask.all().takeIf { it.isNotEmpty() }?.let { rules ->
             FileUtils.createFileIfNotExist(backupPath + File.separator + "autoTask.json")
                 .writeText(AutoTaskImport.exportJson(rules), Charsets.UTF_8)
@@ -231,7 +243,9 @@ object Backup {
         currentCoroutineContext().ensureActive()
         appCtx.getSharedPreferences(backupPath, "config")?.let { sp ->
             val edit = sp.edit()
-            appCtx.defaultSharedPreferences.all.forEach { (key, value) ->
+            val preferences = io.legado.app.help.readaloud.speech.TtsEngineMetadataStore
+                .withPluginSpeakerPolicyBackupDefault(appCtx.defaultSharedPreferences.all)
+            preferences.forEach { (key, value) ->
                 if (BackupConfig.keyIsNotIgnore(key)) {
                     when (key) {
                         PreferKey.webDavPassword, PreferKey.s3SecretKey, PreferKey.s3SessionToken -> {

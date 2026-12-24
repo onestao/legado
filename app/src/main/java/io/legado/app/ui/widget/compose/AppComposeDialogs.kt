@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -29,6 +30,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Checkbox
@@ -52,10 +57,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -82,6 +92,8 @@ import io.legado.app.lib.theme.titleTypeface
 import io.legado.app.lib.theme.uiTypeface
 import io.legado.app.utils.ColorUtils
 import kotlin.math.roundToInt
+import top.yukonga.miuix.kmp.extra.SuperSwitch
+import top.yukonga.miuix.kmp.basic.BasicComponentDefaults
 
 private const val MAX_SAVEABLE_MULTI_CHOICE_ITEMS = 128
 private const val MAX_ACTION_LIST_ITEMS = 64
@@ -114,10 +126,16 @@ data class AppDialogStyle(
     val titleFontFamily: FontFamily
 )
 
+enum class AppDialogSurfaceRole { Modal, Menu }
+
 @Composable
-fun rememberAppDialogStyle(): AppDialogStyle {
+fun rememberAppDialogStyle(): AppDialogStyle = rememberAppDialogStyle(AppDialogSurfaceRole.Modal)
+
+@Composable
+fun rememberAppDialogStyle(role: AppDialogSurfaceRole): AppDialogStyle {
     val context = LocalContext.current
     val night = AppConfig.isNightTheme
+    val miuix = appUsesMiuix()
     val accent = context.accentColor
     val layoutAlpha = if (AppConfig.isEInkMode) {
         1f
@@ -127,12 +145,17 @@ fun rememberAppDialogStyle(): AppDialogStyle {
     val themeUiPalette = rememberThemeUiPalette()
     val customSurface = themeUiPalette.cardColor.takeIf { themeUiPalette.hasCustomCardColor }
     val customFieldSurface = themeUiPalette.mutedColor.takeIf { themeUiPalette.hasCustomMutedColor }
-    val surfaceBase = customSurface ?: context.bottomBackground
-    val fieldSurface = customFieldSurface ?: ColorUtils.blendColors(
-        surfaceBase,
-        accent,
-        if (night) 0.10f else 0.05f
-    )
+    val useNativeRoles = hasLegadoComposeTheme() && !AppConfig.isEInkMode
+    val scheme = MaterialTheme.colorScheme
+    // HapeLee native AlertDialog uses surfaceContainer. Keep explicitly supplied
+    // card/field colors and dialog opacity, but don't lose the surface hierarchy
+    // when the user's page and legacy bottom background happen to be identical.
+    val surfaceBase = customSurface ?: if (useNativeRoles) {
+        (if (role == AppDialogSurfaceRole.Menu) scheme.surfaceContainerHigh else scheme.surfaceContainer).toArgb()
+    } else context.bottomBackground
+    val fieldSurface = customFieldSurface ?: if (useNativeRoles && customSurface == null) {
+        scheme.surfaceContainerHigh.toArgb()
+    } else ColorUtils.blendColors(surfaceBase, accent, if (night) 0.10f else 0.05f)
     val fieldAlpha = (layoutAlpha + if (night) 0.10f else 0.08f).coerceIn(0f, 1f)
     val stroke = UiCorner.panelBorderColor(context)
         ?: if (customSurface != null || customFieldSurface != null) {
@@ -140,18 +163,28 @@ fun rememberAppDialogStyle(): AppDialogStyle {
         } else {
             UiCorner.effectStrokeColor(surfaceBase)
         }
-    // 文字色按对话框实际背景明暗推导，而非全局 night 标志，避免深底深字/浅底白字
+    // Resolve contrast against the rendered background, including transparent custom surfaces.
+    val fallback = if (night) Color(0xff121212) else Color.White
+    val effectiveSurface = Color(ColorUtils.withAlpha(surfaceBase, layoutAlpha))
+        .compositeOver(Color(context.bottomBackground).compositeOver(fallback))
+    val readableText = readableForeground(effectiveSurface, Color(context.primaryTextColor))
+    val readableSecondary = readableForeground(effectiveSurface, Color(context.secondaryTextColor))
     return AppDialogStyle(
         accent = Color(accent),
-        onAccent = if (ColorUtils.isColorLight(accent)) Color.Black else Color.White,
+        onAccent = readableForeground(Color(accent), Color.White),
         surface = Color(ColorUtils.withAlpha(surfaceBase, layoutAlpha)),
         fieldSurface = Color(ColorUtils.withAlpha(fieldSurface, fieldAlpha)),
-        primaryText = Color(context.primaryTextColor),
-        secondaryText = Color(context.secondaryTextColor),
+        primaryText = readableText,
+        secondaryText = readableSecondary,
         stroke = Color(stroke),
         danger = Color(ContextCompat.getColor(context, R.color.md_red_500)),
-        panelRadius = context.composePanelRadius(),
-        actionRadius = context.composeActionRadius(),
+        // The user-approved modal shape scale is distinct from ordinary list/cards
+        // and legacy XML 10/9dp. Honour existing user radius scale and e-ink policy.
+        panelRadius = if (AppConfig.isEInkMode) context.composePanelRadius()
+            else (if (role == AppDialogSurfaceRole.Menu) 16.dp
+                else if (miuix) 24.dp else 28.dp) * UiCorner.scale(),
+        actionRadius = if (AppConfig.isEInkMode) context.composeActionRadius()
+            else (if (miuix) 16.dp else 20.dp) * UiCorner.scale(),
         bodyFontFamily = FontFamily(context.uiTypeface()),
         titleFontFamily = FontFamily(context.titleTypeface())
     )
@@ -167,22 +200,22 @@ fun AppDialogFrame(
     content: @Composable () -> Unit,
     actions: @Composable () -> Unit
 ) {
+    EnsureLegadoComposeTheme {
+        AppDialogFrameContent(title, modifier, message, scrollContent, messageInContent, content, actions)
+    }
+}
+
+@Composable
+private fun AppDialogFrameContent(
+    title: String, modifier: Modifier, message: String?, scrollContent: Boolean,
+    messageInContent: Boolean, content: @Composable () -> Unit, actions: @Composable () -> Unit
+) {
     val style = rememberAppDialogStyle()
     val frameShape = RoundedCornerShape(style.panelRadius)
     CompositionLocalProvider(
         LocalTextStyle provides LocalTextStyle.current.copy(fontFamily = style.bodyFontFamily)
     ) {
-        LegadoMiuixCard(
-            modifier = modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 10.dp)
-                .shadow(14.dp, frameShape, clip = false)
-                .border(1.dp, style.stroke, frameShape),
-            color = style.surface,
-            contentColor = style.primaryText,
-            cornerRadius = style.panelRadius,
-            insidePadding = PaddingValues(horizontal = 18.dp, vertical = 18.dp)
-        ) {
+        val frameContent: @Composable ColumnScope.() -> Unit = {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -191,7 +224,7 @@ fun AppDialogFrame(
                 Text(
                     text = title,
                     color = style.primaryText,
-                    fontSize = 20.sp,
+                    style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.SemiBold,
                     fontFamily = style.titleFontFamily,
                     maxLines = 2,
@@ -232,11 +265,39 @@ fun AppDialogFrame(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.End,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     actions()
                 }
+            }
+        }
+        val frameModifier = modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 10.dp)
+        // Existing DialogFragment/Compose hosts retain their lifecycle and dismissal
+        // semantics; only the content surface dispatches to the real native engine.
+        // Do not open a second AlertDialog or WindowListPopup inside the old window.
+        if (appUsesMiuix()) {
+            LegadoMiuixCard(
+                modifier = if (AppConfig.isEInkMode || UiCorner.panelBorderColor(LocalContext.current) != null)
+                    frameModifier.border(1.dp, style.stroke, frameShape) else frameModifier,
+                color = style.surface,
+                contentColor = style.primaryText,
+                cornerRadius = style.panelRadius,
+                insidePadding = PaddingValues(horizontal = 18.dp, vertical = 18.dp),
+                content = frameContent
+            )
+        } else {
+            Surface(
+                modifier = frameModifier,
+                shape = frameShape,
+                color = style.surface,
+                contentColor = style.primaryText,
+                border = UiCorner.panelBorderColor(LocalContext.current)?.let {
+                    androidx.compose.foundation.BorderStroke(1.dp, Color(it))
+                },
+                shadowElevation = 6.dp
+            ) {
+                Column(Modifier.padding(18.dp), content = frameContent)
             }
         }
     }
@@ -347,7 +408,7 @@ class ComposeTextInputDialog : ComposeDialogFragment() {
         val args = arguments ?: Bundle()
         return ComposeView(requireContext()).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-            setContent {
+            setLegadoContent {
                 DismissWhenCallbackMissing(
                     missing = onPositive == null,
                     dismiss = ::dismissAllowingStateLoss
@@ -489,7 +550,7 @@ class ComposeSuggestionTextInputDialog : ComposeDialogFragment() {
         val args = arguments ?: Bundle()
         return ComposeView(requireContext()).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-            setContent {
+            setLegadoContent {
                 DismissWhenCallbackMissing(
                     missing = onPositive == null,
                     dismiss = ::dismissAllowingStateLoss
@@ -701,7 +762,7 @@ class ComposeTextFormDialog : ComposeDialogFragment() {
         val args = arguments ?: Bundle()
         return ComposeView(requireContext()).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-            setContent {
+            setLegadoContent {
                 DismissWhenCallbackMissing(
                     missing = onPositive == null && onPositiveWithChecks == null,
                     dismiss = ::dismissAllowingStateLoss
@@ -948,7 +1009,7 @@ class ComposeNumberPickerDialog : ComposeDialogFragment() {
         val args = arguments ?: Bundle()
         return ComposeView(requireContext()).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-            setContent {
+            setLegadoContent {
                 DismissWhenCallbackMissing(
                     missing = onPositive == null,
                     dismiss = ::dismissAllowingStateLoss
@@ -1244,7 +1305,7 @@ class ComposeMultiChoiceDialog : ComposeDialogFragment() {
         val args = arguments ?: Bundle()
         return ComposeView(requireContext()).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-            setContent {
+            setLegadoContent {
                 DismissWhenCallbackMissing(
                     missing = onPositive == null && onItemCheckedChange == null,
                     dismiss = ::dismissAllowingStateLoss
@@ -1418,7 +1479,7 @@ class ComposeConfirmDialog : ComposeDialogFragment() {
         val args = arguments ?: Bundle()
         return ComposeView(requireContext()).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-            setContent {
+            setLegadoContent {
                 val style = rememberAppDialogStyle()
                 val positiveText = args.getString(ARG_POSITIVE_TEXT)
                     .orEmpty()
@@ -1568,7 +1629,7 @@ class ComposeSingleChoiceDialog : ComposeDialogFragment() {
         val args = arguments ?: Bundle()
         return ComposeView(requireContext()).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-            setContent {
+            setLegadoContent {
                 DismissWhenCallbackMissing(
                     missing = onPositive == null,
                     dismiss = ::dismissAllowingStateLoss
@@ -1693,7 +1754,7 @@ class ComposeActionListDialog : ComposeDialogFragment() {
         val args = arguments ?: Bundle()
         return ComposeView(requireContext()).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-            setContent {
+            setLegadoContent {
                 DismissWhenCallbackMissing(
                     missing = onSelected == null,
                     dismiss = ::dismissAllowingStateLoss
@@ -1797,6 +1858,7 @@ class ComposeActionListDialog : ComposeDialogFragment() {
     }
 }
 
+@OptIn(androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun AppDialogSwitchRow(
     text: String,
@@ -1804,33 +1866,39 @@ fun AppDialogSwitchRow(
     onCheckedChange: (Boolean) -> Unit
 ) {
     val style = rememberAppDialogStyle()
-    val palette = style.toMiuixPalette()
-    LegadoMiuixCard(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onCheckedChange(!checked) },
-        color = style.fieldSurface,
-        contentColor = style.primaryText,
-        cornerRadius = style.actionRadius,
-        insidePadding = PaddingValues(horizontal = 13.dp, vertical = 10.dp)
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = text,
-                modifier = Modifier.weight(1f),
-                color = if (checked) style.primaryText else style.secondaryText,
-                fontSize = 15.sp,
-                fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Medium,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(modifier = Modifier.width(10.dp))
-            LegadoMiuixSwitch(
-                checked = checked,
-                onCheckedChange = onCheckedChange,
-                palette = palette
-            )
-        }
+    if (appUsesMiuix()) {
+        SuperSwitch(
+            title = text,
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            titleColor = BasicComponentDefaults.titleColor(style.primaryText, style.secondaryText),
+            insideMargin = PaddingValues(horizontal = 0.dp, vertical = 8.dp)
+        )
+    } else {
+        // The whole native row is the sole switch action; the visual switch has
+        // no duplicate click callback. Dialog content does not gain another card.
+        ListItem(
+            checked = checked, onCheckedChange = onCheckedChange,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                .semantics { role = Role.Switch },
+            verticalAlignment = Alignment.CenterVertically,
+            contentPadding = PaddingValues(vertical = 8.dp),
+            trailingContent = {
+                Switch(
+                    checked = checked,
+                    onCheckedChange = null,
+                    colors = SwitchDefaults.colors(
+                        checkedTrackColor = style.accent,
+                        checkedThumbColor = style.onAccent
+                    )
+                )
+            },
+            colors = ListItemDefaults.colors(containerColor = Color.Transparent,
+                contentColor = style.primaryText, selectedContainerColor = Color.Transparent,
+                selectedContentColor = style.primaryText),
+            content = { Text(text, color = style.primaryText, style = MaterialTheme.typography.titleMedium) }
+        )
     }
 }
 
@@ -2013,7 +2081,7 @@ class ComposeFetchedModelDialog : ComposeDialogFragment() {
         val args = arguments ?: Bundle()
         return ComposeView(requireContext()).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-            setContent {
+            setLegadoContent {
                 DismissWhenCallbackMissing(
                     missing = onAddSingle == null,
                     dismiss = ::dismissAllowingStateLoss

@@ -59,6 +59,7 @@ import io.legado.app.ui.widget.compose.AppManagementPalette
 import io.legado.app.ui.widget.compose.AppPackageManageActionButton
 import io.legado.app.ui.widget.compose.AppPackageManageItemCard
 import io.legado.app.ui.widget.compose.AppRuleTextField
+import io.legado.app.ui.widget.compose.LegadoComposeTheme
 import io.legado.app.ui.widget.compose.LegadoMiuixActionButton
 import io.legado.app.ui.widget.compose.rememberAppManagementPalette
 import io.legado.app.ui.widget.compose.showComposeConfirmDialog
@@ -69,7 +70,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import top.yukonga.miuix.kmp.theme.MiuixTheme
 import java.io.File
 
 class ReaderTemplateDialog : ReaderBottomSheetComposeDialogFragment() {
@@ -151,7 +151,7 @@ class ReaderTemplateDialog : ReaderBottomSheetComposeDialogFragment() {
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View =
         ComposeView(requireContext()).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-            setContent { MiuixTheme { this@ReaderTemplateDialog.ReaderTemplateContent() } }
+            setContent { LegadoComposeTheme { this@ReaderTemplateDialog.ReaderTemplateContent() } }
         }
 
     @Composable

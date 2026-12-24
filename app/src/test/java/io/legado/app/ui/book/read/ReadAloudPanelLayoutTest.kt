@@ -1,9 +1,49 @@
 package io.legado.app.ui.book.read
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ReadAloudPanelLayoutTest {
+
+    @Test
+    fun portraitCoverLeavesMeasuredSpaceForCueAndIdentity() {
+        val result = ReadAloudPanelLayout.immersiveLayout(360f, 390f, 1f)
+        assertEquals(false, result.inlineIdentity)
+        assertEquals(false, result.textFirst)
+        assertTrue(result.coverWidthDp <= 160f)
+        assertTrue(390f - result.coverWidthDp / 0.75f >= 124f + 56f + 20f)
+    }
+
+    @Test
+    fun smallerBodyUsesInlineCoverInsteadOfClippingCue() {
+        val result = ReadAloudPanelLayout.immersiveLayout(350f, 240f, 1f)
+        assertEquals(true, result.inlineIdentity)
+        assertEquals(false, result.textFirst)
+        assertTrue(result.coverWidthDp <= 68f)
+        assertTrue(240f - result.coverWidthDp / 0.75f - 8f >= 94f)
+    }
+
+    @Test
+    fun emergencyHeightAndFontScaleUseTextFirstScrollableLayout() {
+        val result = ReadAloudPanelLayout.immersiveLayout(320f, 180f, 1.8f)
+        assertEquals(true, result.inlineIdentity)
+        assertEquals(true, result.textFirst)
+        assertTrue(result.coverWidthDp > 0f)
+    }
+
+    @Test
+    fun featureWidthsGrowWithFontScaleInsteadOfTruncatingTimerText() {
+        assertEquals(64f, ReadAloudPanelLayout.featureMinWidth(1f))
+        assertEquals(96f, ReadAloudPanelLayout.featureMinWidth(1.5f))
+    }
+
+    @Test
+    fun sheetAnchorUsesDockUnlessInsufficientHeight() {
+        assertEquals(200f, ReadAloudPanelLayout.sheetBottomGap(700f, 180f, 12f, false))
+        assertEquals(100f, ReadAloudPanelLayout.sheetBottomGap(320f, 180f, 12f, false))
+        assertEquals(12f, ReadAloudPanelLayout.sheetBottomGap(320f, 180f, 12f, true))
+    }
 
     @Test
     fun everyCueChangeRequestsUiRebuild() {

@@ -294,10 +294,10 @@ class TextActionMenu(private val context: Context, private val callBack: CallBac
         } else {
             (endBottomY + margin).coerceAtMost((safeWindowHeight - popupHeight - margin).coerceAtLeast(margin))
         }
-        showInHostView(view, x, y)
+        showInHostView(view, x, y, showAbove)
     }
 
-    private fun showInHostView(anchor: View, x: Int, y: Int) {
+    private fun showInHostView(anchor: View, x: Int, y: Int, aboveSelection: Boolean) {
         dismiss()
         composeView.installViewTreeOwnersFrom(anchor, context)
         val parent = anchor.rootView as? ViewGroup
@@ -314,9 +314,22 @@ class TextActionMenu(private val context: Context, private val callBack: CallBac
             }
         )
         overlayParent = parent
+        if (readerMotionEnabled(context, true)) {
+            composeView.pivotX = popupWidthPx / 2f
+            composeView.pivotY = if (aboveSelection) popupHeightPx.toFloat() else 0f
+            composeView.alpha = 0f
+            composeView.scaleX = .96f
+            composeView.scaleY = .96f
+            composeView.animate().alpha(1f).scaleX(1f).scaleY(1f)
+                .setDuration(160L).setInterpolator(android.view.animation.DecelerateInterpolator(1.5f)).start()
+        }
     }
 
     override fun dismiss() {
+        composeView.animate().cancel()
+        composeView.alpha = 1f
+        composeView.scaleX = 1f
+        composeView.scaleY = 1f
         overlayParent?.let {
             (composeView.parent as? ViewGroup)?.removeView(composeView)
             overlayParent = null

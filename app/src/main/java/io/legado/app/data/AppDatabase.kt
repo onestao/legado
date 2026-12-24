@@ -28,6 +28,7 @@ import io.legado.app.data.dao.CookieDao
 import io.legado.app.data.dao.DictRuleDao
 import io.legado.app.data.dao.HttpTTSDao
 import io.legado.app.data.dao.KeyboardAssistsDao
+import io.legado.app.data.dao.KnowledgeDao
 import io.legado.app.data.dao.ParagraphRuleDao
 import io.legado.app.data.dao.ReadAloudBgmDao
 import io.legado.app.data.dao.ReadAloudSpeakerGroupDao
@@ -44,6 +45,7 @@ import io.legado.app.data.dao.RuleSubDao
 import io.legado.app.data.dao.SearchBookDao
 import io.legado.app.data.dao.SearchKeywordDao
 import io.legado.app.data.dao.ServerDao
+import io.legado.app.data.dao.TtsPluginDao
 import io.legado.app.data.dao.TxtTocRuleDao
 import io.legado.app.data.entities.AiAgentJob
 import io.legado.app.data.entities.AiAgentSession
@@ -71,6 +73,7 @@ import io.legado.app.data.entities.Cookie
 import io.legado.app.data.entities.DictRule
 import io.legado.app.data.entities.HttpTTS
 import io.legado.app.data.entities.KeyboardAssist
+import io.legado.app.data.entities.KnowledgeRecord
 import io.legado.app.data.entities.ParagraphRule
 import io.legado.app.data.entities.ParagraphRuleVar
 import io.legado.app.data.entities.ReadAloudBgmAssignmentCache
@@ -91,6 +94,9 @@ import io.legado.app.data.entities.RuleSub
 import io.legado.app.data.entities.SearchBook
 import io.legado.app.data.entities.SearchKeyword
 import io.legado.app.data.entities.Server
+import io.legado.app.data.entities.TtsPluginTrust
+import io.legado.app.data.entities.TtsVoicePackEngine
+import io.legado.app.data.entities.TtsVoicePackSpeaker
 import io.legado.app.data.entities.TxtTocRule
 import io.legado.app.help.DefaultData
 import io.legado.app.model.AutoTaskRule
@@ -108,7 +114,7 @@ val appDb by lazy {
 }
 
 @Database(
-    version = 113,
+    version = 117,
     exportSchema = true,
     entities = [Book::class, BookGroup::class, BookSource::class, BookChapter::class,
         ReplaceRule::class, SearchBook::class, SearchKeyword::class, Cookie::class,
@@ -126,7 +132,9 @@ val appDb by lazy {
         AiReadAloudUsageRecord::class,
         AiAgentSession::class, AiAgentJob::class, AiAgentTrace::class,
         AiMemoryItem::class, AiMemoryFragment::class, AiMemoryItemFts::class, AiMemoryFragmentFts::class,
-        AutoTaskRule::class],
+        AutoTaskRule::class,
+        TtsPluginTrust::class, TtsVoicePackEngine::class, TtsVoicePackSpeaker::class,
+        KnowledgeRecord::class],
     views = [BookSourcePart::class],
     autoMigrations = [
         AutoMigration(from = 43, to = 44),
@@ -186,6 +194,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract val bookSourceDao: BookSourceDao
     abstract val bookChapterDao: BookChapterDao
     abstract val bookCharacterDao: BookCharacterDao
+    abstract val knowledgeDao: KnowledgeDao
     abstract val replaceRuleDao: ReplaceRuleDao
     abstract val searchBookDao: SearchBookDao
     abstract val searchKeywordDao: SearchKeywordDao
@@ -217,6 +226,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract val aiAgentDao: AiAgentDao
     abstract val aiMemoryDao: AiMemoryDao
     abstract val autoTaskRuleDao: AutoTaskRuleDao
+    abstract val ttsPluginDao: TtsPluginDao
 
     companion object {
 

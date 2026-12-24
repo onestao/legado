@@ -11,6 +11,7 @@ import io.legado.app.base.BaseActivity
 import io.legado.app.databinding.ActivityAboutBinding
 import io.legado.app.lib.theme.UiCorner
 import io.legado.app.lib.theme.accentColor
+import io.legado.app.lib.theme.primaryTextColor
 import io.legado.app.lib.theme.themeCardColorOrDefault
 import io.legado.app.utils.openUrl
 import io.legado.app.utils.share
@@ -26,6 +27,7 @@ class AboutActivity : BaseActivity<ActivityAboutBinding>() {
             themeCardColorOrDefault(),
             UiCorner.panelRadius(this)
         )
+        binding.tvAppSummary.setTextColor(primaryTextColor)
         val fTag = "aboutFragment"
         var aboutFragment = supportFragmentManager.findFragmentByTag(fTag)
         if (aboutFragment == null) aboutFragment = AboutFragment()

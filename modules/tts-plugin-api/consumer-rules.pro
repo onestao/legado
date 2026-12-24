@@ -1,0 +1,2 @@
+-keep class io.legado.tts.plugin.api.** { *; }
+-keep interface io.legado.tts.plugin.api.** { *; }

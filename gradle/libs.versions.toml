@@ -2,12 +2,13 @@
 
 kotlin = "2.3.10"
 ksp = "2.3.7"
-agp = "8.13.2"
+agp = "9.1.1"
 appcompat = "1.7.1"
 colorpicker = "1.1.0"
 constraintlayout = "2.2.1"
 core = "1.17.0"
 liquidglass = "1.0.3"
+kyantBackdrop = "1.0.6"
 lottie = "6.6.6"
 flexbox = "3.0.0"
 fragment = "1.8.9"
@@ -38,8 +39,9 @@ desugar = "2.1.5"
 #kotlinxSerialization = "1.8.0"
 swiperefreshlayout = "1.2.0"
 collection = "1.5.0"
-composeBom = "2025.10.00"
-composeMaterial3 = "1.4.0"
+# Align Compose foundation/UI/runtime with Material3 1.5.0 minimum dependencies.
+composeBom = "2026.08.00"
+composeMaterial3 = "1.5.0"
 miuix = "0.8.8"
 reorderable = "3.1.0"
 lazyColumnScrollbar = "2.2.0"
@@ -97,6 +99,7 @@ androidx-collection = { module = "androidx.collection:collection", version.ref =
 appcompat-appcompat = { module = "androidx.appcompat:appcompat", version.ref = "appcompat" }
 androidx-constraintlayout = { module = "androidx.constraintlayout:constraintlayout", version.ref = "constraintlayout" }
 liquidglass = { module = "com.qmdeve.liquidglass:core", version.ref = "liquidglass" }
+kyant-backdrop = { module = "io.github.kyant0:backdrop", version.ref = "kyantBackdrop" }
 reorderable = { module = "sh.calvin.reorderable:reorderable", version.ref = "reorderable" }
 lottie = { module = "com.airbnb.android:lottie", version.ref = "lottie" }
 

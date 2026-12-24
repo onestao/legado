@@ -83,8 +83,19 @@ class CacheActivity : VMBaseActivity<ActivityCacheBookBinding, CacheViewModel>()
     private var modernMenuPopup: ModernActionPopup.Handle? = null
     private val groupList: ArrayList<BookGroup> = arrayListOf()
     private var groupId: Long = -1
+    private var pendingExport: CacheExportTarget? = null
+    private var pendingExportToken: String? = null
 
     private val exportDir = registerForActivityResult(HandleFileContract()) { result ->
+        val pending = pendingExport
+        val token = pendingExportToken
+        pendingExport = null
+        pendingExportToken = null
+        if (result.uri == null) return@registerForActivityResult
+        if (pending == null || !CacheShelfUiPolicy.matchesFolderResult(token, result.value)) {
+            toastOnUi(R.string.p8b_export_unavailable)
+            return@registerForActivityResult
+        }
         var isReadyPath = false
         var dirPath = ""
         result.uri?.let { uri ->
@@ -103,14 +114,26 @@ class CacheActivity : VMBaseActivity<ActivityCacheBookBinding, CacheViewModel>()
         if (!isReadyPath) {
             return@registerForActivityResult
         }
-        if (enableCustomExport()) {// 启用自定义导出 and 导出类型为Epub
-            configExportSection(dirPath, result.requestCode)
-        } else {
-            startExport(dirPath, result.requestCode)
+        if (pending.requestCode == -1) return@registerForActivityResult
+        dispatchExport(dirPath, pending)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        pendingExport?.let {
+            outState.putString("cacheExportToken", pendingExportToken)
+            outState.putInt("cacheExportRequestCode", it.requestCode)
+            outState.putStringArrayList("cacheExportBookUrls", ArrayList(it.bookUrls))
         }
+        super.onSaveInstanceState(outState)
     }
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
+        pendingExportToken = savedInstanceState?.getString("cacheExportToken")
+        pendingExport = savedInstanceState?.let { state ->
+            state.getStringArrayList("cacheExportBookUrls")?.let { urls ->
+                CacheExportTarget(state.getInt("cacheExportRequestCode"), urls)
+            }
+        }
         groupId = intent.getLongExtra("groupId", -1)
         lifecycleScope.launch {
             binding.titleBar.subtitle = withContext(IO) {
@@ -263,6 +286,8 @@ class CacheActivity : VMBaseActivity<ActivityCacheBookBinding, CacheViewModel>()
                 AppLog.put("缓存管理界面获取书籍列表失败\n${it.localizedMessage}", it)
             }.flowOn(IO).conflate().collect { books ->
                 adapter.setItems(books)
+                binding.tvSummary.text = getString(R.string.p8b_cache_list_count, books.size)
+                binding.tvEmpty.visibility = if (books.isEmpty()) View.VISIBLE else View.GONE
                 viewModel.loadCacheFiles(books)
             }
         }
@@ -324,39 +349,53 @@ class CacheActivity : VMBaseActivity<ActivityCacheBookBinding, CacheViewModel>()
         }
     }
 
-    override fun export(position: Int) {
+    override fun export(bookUrl: String) {
+        val target = CacheExportTarget(0, listOf(bookUrl))
         val path = ACache.get().getAsString(exportBookPathKey)
         lifecycleScope.launch {
-            if (path.isNullOrEmpty() ||
-                withContext(IO) { !FileDoc.fromDir(path).checkWrite() }
-            ) {
-                selectExportFolder(position)
-            } else if (enableCustomExport()) {// 启用自定义导出 and 导出类型为Epub
-                configExportSection(path, position)
-            } else {
-                startExport(path, position)
-            }
+            if (path.isNullOrEmpty() || withContext(IO) { !FileDoc.fromDir(path).checkWrite() }) {
+                selectExportFolder(target.requestCode, target.bookUrls)
+            } else dispatchExport(path, target)
         }
     }
 
     private fun exportAll() {
-        val path = ACache.get().getAsString(exportBookPathKey)
-        if (path.isNullOrEmpty()) {
-            selectExportFolder(-10)
-        } else {
-            startExport(path, -10)
+        val target = CacheExportTarget(-10, adapter.getItems().map { it.bookUrl })
+        if (target.bookUrls.isEmpty()) {
+            toastOnUi(R.string.no_book)
+            return
         }
+        val path = ACache.get().getAsString(exportBookPathKey)
+        if (path.isNullOrEmpty()) selectExportFolder(target.requestCode, target.bookUrls)
+        else startExport(path, target)
+    }
+
+    private fun resolveExportBooks(target: CacheExportTarget): List<Book>? {
+        val books = adapter.getItems()
+        val urls = CacheShelfUiPolicy.resolveExportUrls(target.bookUrls, books.map { it.bookUrl })
+        if (urls == null) {
+            toastOnUi(R.string.p8b_export_unavailable)
+            return null
+        }
+        val byUrl = books.associateBy { it.bookUrl }
+        return urls.mapNotNull(byUrl::get)
+    }
+
+    private fun dispatchExport(path: String, target: CacheExportTarget) {
+        if (resolveExportBooks(target) == null) return
+        if (target.requestCode >= 0 && enableCustomExport()) configExportSection(path, target)
+        else startExport(path, target)
     }
 
     /**
      * 配置自定义导出对话框
      *
      * @param path  导出路径
-     * @param position  book位置
+     * @param target  stable book identity
      * @author Discut
      * @since 1.0.0
      */
-    private fun configExportSection(path: String, position: Int) {
+    private fun configExportSection(path: String, target: CacheExportTarget) {
 
         val alertBinding = DialogSelectSectionExportBinding.inflate(layoutInflater)
             .apply {
@@ -368,7 +407,7 @@ class CacheActivity : VMBaseActivity<ActivityCacheBookBinding, CacheViewModel>()
                 fun enableLyEtEpubFilenameIcon() {
                     lyEtEpubFilename.endIconMode = TextInputLayout.END_ICON_CUSTOM
                     lyEtEpubFilename.setEndIconOnClickListener {
-                        adapter.getItem(position)?.run {
+                        resolveExportBooks(target)?.singleOrNull()?.run {
                             lyEtEpubFilename.helperText =
                                 if (verifyExportFileNameJsStr(etEpubFilename.text.toString()))
                                     "${resources.getString(R.string.result_analyzed)}: ${
@@ -381,7 +420,7 @@ class CacheActivity : VMBaseActivity<ActivityCacheBookBinding, CacheViewModel>()
                                 else "Error"
                         } ?: run {
                             lyEtEpubFilename.helperText = "Error"
-                            AppLog.put("未找到书籍，position is $position")
+                            AppLog.put("导出书籍已不可用")
                         }
                     }
                 }
@@ -445,7 +484,7 @@ class CacheActivity : VMBaseActivity<ActivityCacheBookBinding, CacheViewModel>()
         alertDialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             alertBinding.apply {
                 if (cbAllExport.isChecked) {
-                    startExport(path, position)
+                    startExport(path, target)
                     alertDialog.hide()
                     return@apply
                 }
@@ -456,7 +495,7 @@ class CacheActivity : VMBaseActivity<ActivityCacheBookBinding, CacheViewModel>()
                 }
                 etInputScope.error = null
                 val epubSize = etEpubSize.text.toString().toIntOrNull() ?: 1
-                adapter.getItem(position)?.let { book ->
+                resolveExportBooks(target)?.singleOrNull()?.let { book ->
                     startService<ExportBookService> {
                         action = IntentAction.start
                         putExtra("bookUrl", book.bookUrl)
@@ -472,44 +511,35 @@ class CacheActivity : VMBaseActivity<ActivityCacheBookBinding, CacheViewModel>()
         }
     }
 
-    private fun selectExportFolder(exportPosition: Int) {
+    private fun selectExportFolder(exportPosition: Int, bookUrls: List<String> = emptyList()) {
+        if (pendingExport != null) {
+            toastOnUi(R.string.p8b_export_pending)
+            return
+        }
         val default = arrayListOf<SelectItem<Int>>()
         val path = ACache.get().getAsString(exportBookPathKey)
         if (!path.isNullOrEmpty()) {
             default.add(SelectItem(path, -1))
         }
+        pendingExport = CacheExportTarget(exportPosition, bookUrls.toList())
+        val token = java.util.UUID.randomUUID().toString()
+        pendingExportToken = token
         exportDir.launch {
             otherActions = default
             requestCode = exportPosition
+            value = token
         }
     }
 
-    private fun startExport(path: String, exportPosition: Int) {
-        val exportType = when (AppConfig.exportType) {
-            1 -> "epub"
-            else -> "txt"
-        }
-        if (exportPosition == -10) {
-            if (adapter.getItems().isNotEmpty()) {
-                adapter.getItems().forEach { book ->
-                    startService<ExportBookService> {
-                        action = IntentAction.start
-                        putExtra("bookUrl", book.bookUrl)
-                        putExtra("exportType", exportType)
-                        putExtra("exportPath", path)
-                    }
-                }
-            } else {
-                toastOnUi(R.string.no_book)
-            }
-        } else if (exportPosition >= 0) {
-            adapter.getItem(exportPosition)?.let { book ->
-                startService<ExportBookService> {
-                    action = IntentAction.start
-                    putExtra("bookUrl", book.bookUrl)
-                    putExtra("exportType", exportType)
-                    putExtra("exportPath", path)
-                }
+    private fun startExport(path: String, target: CacheExportTarget) {
+        val exportType = if (AppConfig.exportType == 1) "epub" else "txt"
+        val books = resolveExportBooks(target) ?: return
+        books.forEach { book ->
+            startService<ExportBookService> {
+                action = IntentAction.start
+                putExtra("bookUrl", book.bookUrl)
+                putExtra("exportType", exportType)
+                putExtra("exportPath", path)
             }
         }
     }

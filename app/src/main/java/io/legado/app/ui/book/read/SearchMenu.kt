@@ -1,269 +1,199 @@
 package io.legado.app.ui.book.read
 
-import android.annotation.SuppressLint
 import android.content.Context
-import android.content.res.ColorStateList
-import android.graphics.PorterDuff
-import android.graphics.drawable.GradientDrawable
 import android.util.AttributeSet
-import android.view.LayoutInflater
-import android.view.animation.Animation
 import android.widget.FrameLayout
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.view.isVisible
 import io.legado.app.R
-import io.legado.app.databinding.ViewSearchMenuBinding
 import io.legado.app.help.config.AppConfig
-import io.legado.app.lib.theme.Selector
-import io.legado.app.lib.theme.UiCorner
-import io.legado.app.lib.theme.applyUiBodyTypefaceDeep
-import io.legado.app.lib.theme.accentColor
 import io.legado.app.lib.theme.bottomBackground
-import io.legado.app.lib.theme.primaryTextColor
-import io.legado.app.lib.theme.themeCardColorOrDefault
-import io.legado.app.lib.theme.themeMutedColorOrDefault
-import io.legado.app.lib.theme.uiTypeface
 import io.legado.app.model.ReadBook
 import io.legado.app.ui.book.searchContent.SearchResult
-import io.legado.app.utils.ColorUtils
+import io.legado.app.ui.widget.compose.*
 import io.legado.app.utils.activity
 import io.legado.app.utils.applyNavigationBarPadding
-import io.legado.app.utils.dpToPx
-import io.legado.app.utils.getCompatColor
-import io.legado.app.utils.invisible
-import io.legado.app.utils.loadAnimation
-import io.legado.app.utils.visible
 
-/**
- * 搜索界面菜单
- */
-class SearchMenu @JvmOverloads constructor(
-    context: Context, attrs: AttributeSet? = null
-) : FrameLayout(context, attrs) {
-
+/** Search presentation only; the actual reader owns selection and result navigation. */
+class SearchMenu @JvmOverloads constructor(context: Context, attrs: AttributeSet? = null) : FrameLayout(context, attrs) {
     private val callBack: CallBack get() = activity as CallBack
-    private val binding = ViewSearchMenuBinding.inflate(LayoutInflater.from(context), this, true)
-
-    private val menuBottomIn: Animation = loadAnimation(context, R.anim.anim_readbook_bottom_in)
-    private val menuBottomOut: Animation = loadAnimation(context, R.anim.anim_readbook_bottom_out)
-    private val accentColor: Int = context.accentColor
-    private val bgColor: Int = context.bottomBackground
-    private val textColor: Int = context.primaryTextColor
-    private var bottomBackgroundList: ColorStateList = Selector.colorBuild()
-        .setDefaultColor(context.themeCardColorOrDefault())
-        .setPressedColor(ColorUtils.darkenColor(context.themeCardColorOrDefault()))
-        .create()
-    private var onMenuOutEnd: (() -> Unit)? = null
-    private var isMenuOutAnimating = false
-
-    private val searchResultList: MutableList<SearchResult> = mutableListOf()
-    private var currentSearchResultIndex: Int = -1
-    private var lastSearchResultIndex: Int = -1
-    private val hasSearchResult: Boolean
-        get() = searchResultList.isNotEmpty()
-    val selectedSearchResult: SearchResult?
-        get() = searchResultList.getOrNull(currentSearchResultIndex)
-    val previousSearchResult: SearchResult?
-        get() = searchResultList.getOrNull(lastSearchResultIndex)
-    val bottomMenuVisible get() = isVisible && binding.llBottomMenu.isVisible
+    private val epoch = ReaderPresentationEpoch()
+    private var closing by mutableStateOf<Long?>(null)
+    private var completion: (() -> Unit)? = null
+    private var animate by mutableStateOf(true)
+    private var shown = MutableTransitionState(false)
+    private val menuComposition = ReaderMenuComposition(this) { LegadoComposeTheme { Content() } }
+    private var searchResultList by mutableStateOf<List<SearchResult>>(emptyList())
+    private var currentSearchResultIndex by mutableIntStateOf(-1)
+    private var lastSearchResultIndex by mutableIntStateOf(-1)
+    private var chapterTitle by mutableStateOf("")
+    val selectedSearchResult: SearchResult? get() = searchResultList.getOrNull(currentSearchResultIndex)
+    val previousSearchResult: SearchResult? get() = searchResultList.getOrNull(lastSearchResultIndex)
+    val bottomMenuVisible: Boolean get() = isVisible && (shown.currentState || shown.targetState || closing != null)
 
     init {
-        binding.root.applyUiBodyTypefaceDeep(context.uiTypeface())
-        initAnimation()
-        initView()
-        bindEvent()
-        updateSearchInfo()
-    }
-
-    fun upSearchResultList(resultList: List<SearchResult>) {
-        searchResultList.clear()
-        searchResultList.addAll(resultList)
-        updateSearchInfo()
-    }
-
-    private fun initView() = binding.run {
-        val isBgLight = ColorUtils.isColorLight(bgColor)
-        val themeSurfaceColor = context.themeMutedColorOrDefault()
-        val themeCardColor = context.themeCardColorOrDefault()
-        val dividerColor = context.getCompatColor(R.color.divider)
-        val panelBaseColor = ColorUtils.blendColors(
-            bgColor,
-            themeSurfaceColor,
-            if (isBgLight) 0.90f else 0.82f
-        )
-        val panelInnerColor = ColorUtils.blendColors(
-            bgColor,
-            themeCardColor,
-            if (isBgLight) 0.80f else 0.70f
-        )
-        bottomBackgroundList = Selector.colorBuild()
-            .setDefaultColor(panelInnerColor)
-            .setPressedColor(ColorUtils.darkenColor(panelInnerColor))
-            .create()
-        val panelStrokeColor = ColorUtils.adjustAlpha(
-            if (isBgLight) dividerColor else textColor,
-            if (isBgLight) 1f else 0.14f
-        )
-        val menuOpacity = (AppConfig.readMenuAlpha / 100f).coerceIn(0.35f, 1f)
-        llBottomMenu.background = GradientDrawable().apply {
-            cornerRadius = UiCorner.scaledDp(18F)
-            setColor(ColorUtils.withAlpha(panelBaseColor, menuOpacity))
-            setStroke(1.dpToPx(), panelStrokeColor)
-        }
-        llSearchBaseInfo.background = GradientDrawable().apply {
-            cornerRadius = UiCorner.searchRadius(14F)
-            setColor(ColorUtils.withAlpha(panelInnerColor, menuOpacity))
-            setStroke(1.dpToPx(), panelStrokeColor)
-        }
-        tvCurrentSearchInfo.setTextColor(textColor)
-        llBottomBg.setBackgroundColor(android.graphics.Color.TRANSPARENT)
-        fabLeft.backgroundTintList = bottomBackgroundList
-        fabLeft.setColorFilter(accentColor, PorterDuff.Mode.SRC_IN)
-        fabRight.backgroundTintList = bottomBackgroundList
-        fabRight.setColorFilter(accentColor, PorterDuff.Mode.SRC_IN)
-        tvMainMenu.setTextColor(textColor)
-        tvSearchResults.setTextColor(textColor)
-        tvSearchExit.setTextColor(textColor)
-        ivMainMenu.setColorFilter(textColor, PorterDuff.Mode.SRC_IN)
-        ivSearchResults.setColorFilter(textColor, PorterDuff.Mode.SRC_IN)
-        ivSearchExit.setColorFilter(textColor, PorterDuff.Mode.SRC_IN)
-        ivSearchContentUp.setColorFilter(accentColor, PorterDuff.Mode.SRC_IN)
-        ivSearchContentDown.setColorFilter(accentColor, PorterDuff.Mode.SRC_IN)
         applyNavigationBarPadding()
+        updateSearchInfo()
     }
-
-
-    fun runMenuIn() {
-        callBack.onMenuShow()
-        this.visible()
-        binding.llBottomMenu.visible()
-        binding.vwMenuBg.visible()
-        binding.llBottomMenu.startAnimation(menuBottomIn)
+    fun upSearchResultList(resultList: List<SearchResult>) {
+        searchResultList = resultList.toList()
+        currentSearchResultIndex = if (currentSearchResultIndex < 0) -1 else clampSearchMenuIndex(currentSearchResultIndex,resultList.size)
+        lastSearchResultIndex = if (lastSearchResultIndex < 0) -1 else clampSearchMenuIndex(lastSearchResultIndex,resultList.size)
+        updateSearchInfo()
     }
-
-    fun runMenuOut(onMenuOutEnd: (() -> Unit)? = null) {
-        if (isMenuOutAnimating || !isVisible) {
-            return
-        }
-        this.onMenuOutEnd = onMenuOutEnd
-        callBack.onMenuHide()
-        binding.llBottomMenu.startAnimation(menuBottomOut)
+    /** Called only when the reader really exits full-text search, not on a temporary hide. */
+    fun clearSearchResults() {
+        searchResultList = emptyList()
+        currentSearchResultIndex = -1
+        lastSearchResultIndex = -1
     }
-
-    @SuppressLint("SetTextI18n")
-    fun updateSearchInfo() {
-        ReadBook.curTextChapter?.let {
-            binding.tvCurrentSearchInfo.text =
-                """${context.getString(R.string.search_content_size)}: ${searchResultList.size} / 当前章节: ${it.title}"""
-        }
-    }
-
+    fun updateSearchInfo() { chapterTitle = ReadBook.curTextChapter?.title.orEmpty() }
     fun updateSearchResultIndex(updateIndex: Int) {
         lastSearchResultIndex = currentSearchResultIndex
-        currentSearchResultIndex = when {
-            updateIndex < 0 -> 0
-            updateIndex >= searchResultList.size -> searchResultList.size - 1
-            else -> updateIndex
+        currentSearchResultIndex = clampSearchMenuIndex(updateIndex,searchResultList.size)
+    }
+    private fun navigate(delta: Int) {
+        if (closing != null || searchResultList.isEmpty()) return
+        updateSearchResultIndex(currentSearchResultIndex + delta)
+        selectedSearchResult?.let { callBack.navigateToSearch(it,currentSearchResultIndex) }
+    }
+    fun runMenuIn() {
+        if (!mayReopenReaderMenu(closing != null,completion != null)) return
+        epoch.advance(); closing = null; completion = null
+        animate = readerMotionEnabled(context,true)
+        callBack.onMenuShow()
+        visibility = VISIBLE
+        menuComposition.mount()
+        shown.targetState = true
+        updateSearchInfo()
+        callBack.upSystemUiVisibility()
+    }
+    fun runMenuOut(onMenuOutEnd: (() -> Unit)? = null) {
+        // ReadBookActivity.exitSearchMenu already handles the hidden branch.
+        if (!isVisible) return
+        if (closing != null) {
+            if (completion == null) completion = onMenuOutEnd
+            return
         }
+        val token = epoch.advance()
+        closing = token; completion = onMenuOutEnd
+        animate = readerMotionEnabled(context,true)
+        callBack.onMenuHide()
+        shown.targetState = false
+        if (!animate || (shown.isIdle && !shown.currentState)) post { finishClose(token) }
+    }
+    private fun finishClose(token: Long) {
+        if (closing != token || !epoch.consume(token)) return
+        val action = completion
+        visibility = INVISIBLE
+        closing = null; completion = null
+        menuComposition.unmount()
+        shown = MutableTransitionState(false)
+        callBack.onMenuHidden()
+        action?.invoke()
+        callBack.upSystemUiVisibility()
+    }
+    override fun onDetachedFromWindow() {
+        epoch.advance(); closing = null; completion = null
+        shown.targetState = false; visibility = INVISIBLE
+        menuComposition.unmount()
+        shown = MutableTransitionState(false)
+        super.onDetachedFromWindow()
     }
 
-    private fun bindEvent() = binding.run {
-        //搜索结果
-        llSearchResults.setOnClickListener {
-            runMenuOut {
-                callBack.openSearchActivity(selectedSearchResult?.query)
+    @Composable
+    private fun Content() {
+        val spatial = readerSpatialMotion(animate,fast=true)
+        val effects = readerEffectsMotion(animate)
+        val app = rememberAppDialogStyle()
+        val surface = Color(context.bottomBackground).copy(alpha=(AppConfig.readMenuAlpha/100f).coerceIn(0.35f,1f))
+        val foreground = readableChromeColor(app.primaryText,surface.copy(alpha=1f))
+        val field = opaqueChromeSurface(app.fieldSurface,surface.copy(alpha=1f),AppConfig.isNightTheme)
+        val ink = readableChromeColor(app.primaryText,field)
+        val enabled = closing == null && searchResultList.isNotEmpty()
+        val previousLabel = stringResource(R.string.p6b_previous_search_result)
+        val nextLabel = stringResource(R.string.p6b_next_search_result)
+        val resultLabel = stringResource(R.string.p6b_search_results)
+        val exitLabel = stringResource(R.string.exit)
+        LaunchedEffect(closing,shown.isIdle,shown.currentState,shown.targetState) {
+            val token = closing
+            if (token != null && shown.isIdle && !shown.currentState && !shown.targetState) post { finishClose(token) }
+            else if (shown.isIdle && shown.currentState) callBack.upSystemUiVisibility()
+        }
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val menuMaxHeight = maxHeight * 0.72f
+            val narrow = maxWidth < 420.dp || androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.3f
+            ReaderMenuDismissLayer(shown.targetState && closing == null) { runMenuOut() }
+            if (shown.targetState && searchResultList.isNotEmpty()) {
+                LegadoMiuixCard(Modifier.align(Alignment.CenterStart).padding(start=18.dp),field,ink,24.dp) {
+                    SearchMenuIcon(R.drawable.ic_arrow_right,previousLabel,ink,enabled,rotate=180f) { navigate(-1) }
+                }
+                LegadoMiuixCard(Modifier.align(Alignment.CenterEnd).padding(end=18.dp),field,ink,24.dp) {
+                    SearchMenuIcon(R.drawable.ic_arrow_right,nextLabel,ink,enabled) { navigate(1) }
+                }
             }
-        }
-
-        //主菜单
-        llMainMenu.setOnClickListener {
-            runMenuOut {
-                callBack.cancelSelect()
-                callBack.showMenuBar()
-                this@SearchMenu.invisible()
+            AnimatedVisibility(visibleState=shown,modifier=Modifier.align(Alignment.BottomCenter),
+                enter=slideInVertically(spatial){it}+fadeIn(effects),exit=slideOutVertically(spatial){it}+fadeOut(effects)) {
+                Box(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                    .padding(horizontal=16.dp,vertical=12.dp), contentAlignment=Alignment.Center) {
+                ReaderFloatingMenuSurface(app.copy(surface=surface,primaryText=foreground),
+                    Modifier.heightIn(max=menuMaxHeight),PaddingValues(12.dp)) {
+                    Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                        Column(Modifier.fillMaxWidth()) {
+                            Row(verticalAlignment=Alignment.CenterVertically) {
+                                SearchMenuIcon(R.drawable.ic_arrow_drop_up,previousLabel,foreground,enabled) { navigate(-1) }
+                                SearchMenuIcon(R.drawable.ic_arrow_drop_down,nextLabel,foreground,enabled) { navigate(1) }
+                                Column(Modifier.weight(1f).padding(horizontal=6.dp)) {
+                                    Text(stringResource(R.string.p6b_search_result_count,searchResultList.size),color=foreground,fontWeight=FontWeight.Medium,fontFamily=app.bodyFontFamily)
+                                    if(chapterTitle.isNotBlank()) Text(stringResource(R.string.p6b_current_chapter,chapterTitle),color=foreground,fontSize=12.sp,fontFamily=app.bodyFontFamily)
+                                }
+                            }
+                        }
+                        ReadMenuDivider(app)
+                        val result = { runMenuOut { callBack.openSearchActivity(selectedSearchResult?.query) } }
+                        val menu = { runMenuOut { callBack.cancelSelect(); callBack.showMenuBar() } }
+                        val exit = { runMenuOut { callBack.exitSearchMenu() } }
+                        if (narrow) {
+                            Column(verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                                SearchMenuAction(resultLabel,R.drawable.ic_toc,foreground,closing==null,Modifier.fillMaxWidth(),result)
+                                SearchMenuAction(stringResource(R.string.main_menu),R.drawable.ic_menu,foreground,closing==null,Modifier.fillMaxWidth(),menu)
+                                SearchMenuAction(exitLabel,R.drawable.ic_auto_page_stop,foreground,closing==null,Modifier.fillMaxWidth(),exit)
+                            }
+                        } else {
+                            Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                                SearchMenuAction(resultLabel,R.drawable.ic_toc,foreground,closing==null,Modifier.weight(1f),result)
+                                SearchMenuAction(stringResource(R.string.main_menu),R.drawable.ic_menu,foreground,closing==null,Modifier.weight(1f),menu)
+                                SearchMenuAction(exitLabel,R.drawable.ic_auto_page_stop,foreground,closing==null,Modifier.weight(1f),exit)
+                            }
+                        }
+                    }
+                }
+                }
             }
-        }
-
-        //退出
-        llSearchExit.setOnClickListener {
-            runMenuOut {
-                callBack.exitSearchMenu()
-            }
-        }
-
-        fabLeft.setOnClickListener {
-            updateSearchResultIndex(currentSearchResultIndex - 1)
-            callBack.navigateToSearch(
-                searchResultList[currentSearchResultIndex],
-                currentSearchResultIndex
-            )
-        }
-
-        ivSearchContentUp.setOnClickListener {
-            updateSearchResultIndex(currentSearchResultIndex - 1)
-            callBack.navigateToSearch(
-                searchResultList[currentSearchResultIndex],
-                currentSearchResultIndex
-            )
-        }
-
-        ivSearchContentDown.setOnClickListener {
-            updateSearchResultIndex(currentSearchResultIndex + 1)
-            callBack.navigateToSearch(
-                searchResultList[currentSearchResultIndex],
-                currentSearchResultIndex
-            )
-        }
-
-        fabRight.setOnClickListener {
-            updateSearchResultIndex(currentSearchResultIndex + 1)
-            callBack.navigateToSearch(
-                searchResultList[currentSearchResultIndex],
-                currentSearchResultIndex
-            )
         }
     }
-
-    private fun initAnimation() {
-        //显示菜单
-        menuBottomIn.setAnimationListener(object : Animation.AnimationListener {
-            override fun onAnimationStart(animation: Animation) {
-                callBack.upSystemUiVisibility()
-                binding.fabLeft.visible(hasSearchResult)
-                binding.fabRight.visible(hasSearchResult)
-            }
-
-            @SuppressLint("RtlHardcoded")
-            override fun onAnimationEnd(animation: Animation) {
-                binding.vwMenuBg.setOnClickListener { runMenuOut() }
-                callBack.upSystemUiVisibility()
-            }
-
-            override fun onAnimationRepeat(animation: Animation) = Unit
-        })
-
-        //隐藏菜单
-        menuBottomOut.setAnimationListener(object : Animation.AnimationListener {
-            override fun onAnimationStart(animation: Animation) {
-                isMenuOutAnimating = true
-                binding.vwMenuBg.setOnClickListener(null)
-            }
-
-            override fun onAnimationEnd(animation: Animation) {
-                isMenuOutAnimating = false
-                binding.llBottomMenu.invisible()
-                binding.vwMenuBg.invisible()
-                this@SearchMenu.invisible()
-                binding.vwMenuBg.setOnClickListener { runMenuOut() }
-
-                callBack.onMenuHidden()
-                onMenuOutEnd?.invoke()
-                callBack.upSystemUiVisibility()
-            }
-
-            override fun onAnimationRepeat(animation: Animation) = Unit
-        })
-    }
-
     interface CallBack {
         var isShowingSearchResult: Boolean
         fun openSearchActivity(searchWord: String?)
@@ -280,3 +210,26 @@ class SearchMenu @JvmOverloads constructor(
     }
 
 }
+
+@Composable
+private fun SearchMenuIcon(icon: Int,label: String,tint: Color,enabled: Boolean,rotate: Float=0f,onClick: ()->Unit) {
+    if (useMiuixChrome()) {
+        top.yukonga.miuix.kmp.basic.IconButton(onClick=onClick,enabled=enabled,minWidth=48.dp,minHeight=48.dp) {
+            Icon(painterResource(icon),label,tint=if(enabled)tint else tint.copy(alpha=.38f),modifier=Modifier.size(24.dp).rotate(rotate))
+        }
+    } else androidx.compose.material3.IconButton(onClick=onClick,enabled=enabled,modifier=Modifier.size(48.dp)) {
+        Icon(painterResource(icon),label,tint=if(enabled)tint else tint.copy(alpha=.38f),modifier=Modifier.size(24.dp).rotate(rotate))
+    }
+}
+@Composable
+private fun SearchMenuAction(label:String,icon:Int,tint:Color,enabled:Boolean,modifier:Modifier,onClick:()->Unit) {
+    val content:@Composable ()->Unit = {
+        Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(4.dp)) {
+            Icon(painterResource(icon),null,tint=if(enabled)tint else tint.copy(alpha=.38f),modifier=Modifier.size(18.dp))
+            Text(label,color=if(enabled)tint else tint.copy(alpha=.38f),fontSize=13.sp)
+        }
+    }
+    if(useMiuixChrome()) top.yukonga.miuix.kmp.basic.IconButton(onClick=onClick,enabled=enabled,modifier=modifier,minWidth=48.dp,minHeight=48.dp,content=content)
+    else androidx.compose.material3.TextButton(onClick=onClick,enabled=enabled,modifier=modifier.heightIn(min=48.dp),contentPadding=PaddingValues(horizontal=4.dp)){content()}
+}
+internal fun clampSearchMenuIndex(value:Int,count:Int):Int = if(count<=0) -1 else value.coerceIn(0,count-1)

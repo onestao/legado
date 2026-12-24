@@ -14,7 +14,14 @@ import io.legado.app.data.entities.BookGroup
 import io.legado.app.databinding.ItemArrangeBookBinding
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.config.AppConfig
-import io.legado.app.lib.theme.backgroundColor
+import io.legado.app.lib.theme.UiCorner
+import io.legado.app.lib.theme.themeCardColorOrDefault
+import io.legado.app.lib.theme.themeMutedColorOrDefault
+import io.legado.app.lib.theme.primaryTextColor
+import io.legado.app.lib.theme.secondaryTextColor
+import io.legado.app.lib.theme.applyUiBodyTypefaceDeep
+import io.legado.app.lib.theme.applyUiTitleTypeface
+import io.legado.app.lib.theme.uiTypeface
 import io.legado.app.ui.widget.recycler.DragSelectTouchHelper
 import io.legado.app.ui.widget.recycler.ItemTouchCallback
 import java.util.Collections
@@ -49,7 +56,17 @@ class BookAdapter(context: Context, val callBack: CallBack) :
         payloads: MutableList<Any>
     ) {
         binding.apply {
-            root.setBackgroundColor(context.backgroundColor)
+            root.tag = item.bookUrl
+            root.background = UiCorner.panelRounded(context, context.themeCardColorOrDefault(), UiCorner.panelRadius(context))
+            root.applyUiBodyTypefaceDeep(context.uiTypeface())
+            tvName.applyUiTitleTypeface(context)
+            tvName.setTextColor(context.primaryTextColor)
+            listOf(tvAuthor, tvOrigin, tvGroupS).forEach { it.setTextColor(context.secondaryTextColor) }
+            tvGroupS.setHintTextColor(context.secondaryTextColor)
+            listOf(tvGroup, tvDelete).forEach {
+                it.background = UiCorner.actionSelector(android.graphics.Color.TRANSPARENT, context.themeMutedColorOrDefault(), UiCorner.actionRadius(context))
+                it.setTextColor(context.primaryTextColor)
+            }
             tvName.text = item.name
             tvAuthor.text = item.author
             tvAuthor.visibility = if (item.author.isEmpty()) View.GONE else View.VISIBLE
@@ -66,7 +83,7 @@ class BookAdapter(context: Context, val callBack: CallBack) :
     override fun registerListener(holder: ItemViewHolder, binding: ItemArrangeBookBinding) {
         binding.apply {
             checkbox.setOnUserCheckedChangeListener { isChecked ->
-                getItem(holder.layoutPosition)?.let {
+                getItem(holder.bindingAdapterPosition)?.takeIf { it.bookUrl == root.tag }?.let {
                     if (isChecked) {
                         selectedBooks.add(it)
                     } else {
@@ -76,7 +93,7 @@ class BookAdapter(context: Context, val callBack: CallBack) :
                 }
             }
             root.setOnClickListener {
-                getItem(holder.layoutPosition)?.let {
+                getItem(holder.bindingAdapterPosition)?.takeIf { it.bookUrl == root.tag }?.let {
                     checkbox.isChecked = !checkbox.isChecked
                     if (checkbox.isChecked) {
                         selectedBooks.add(it)
@@ -88,18 +105,18 @@ class BookAdapter(context: Context, val callBack: CallBack) :
             }
             if (AppConfig.openBookInfoByClickTitle) {
                 tvName.setOnClickListener {
-                    getItem(holder.layoutPosition)?.let {
+                    getItem(holder.bindingAdapterPosition)?.takeIf { it.bookUrl == root.tag }?.let {
                         callBack.openBook(it)
                     }
                 }
             }
             tvDelete.setOnClickListener {
-                getItem(holder.layoutPosition)?.let {
+                getItem(holder.bindingAdapterPosition)?.takeIf { it.bookUrl == root.tag }?.let {
                     callBack.deleteBook(it)
                 }
             }
             tvGroup.setOnClickListener {
-                getItem(holder.layoutPosition)?.let {
+                getItem(holder.bindingAdapterPosition)?.takeIf { it.bookUrl == root.tag }?.let {
                     actionItem = it
                     callBack.selectGroup(groupRequestCode, it.group)
                 }
@@ -140,6 +157,7 @@ class BookAdapter(context: Context, val callBack: CallBack) :
                 selectedPosition.add(index)
             }
         }
+        if (selectedPosition.isEmpty()) return
         val minPosition = Collections.min(selectedPosition)
         val maxPosition = Collections.max(selectedPosition)
         val itemCount = maxPosition - minPosition + 1

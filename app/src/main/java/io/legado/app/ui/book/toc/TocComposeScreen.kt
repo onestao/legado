@@ -7,6 +7,9 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -30,6 +33,18 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRowDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import io.legado.app.lib.theme.UiDesignEngine
+import io.legado.app.lib.theme.rememberUiDesignSettings
+import top.yukonga.miuix.kmp.basic.TabRowWithContour as MiuixTabRowWithContour
+import top.yukonga.miuix.kmp.basic.TabRowDefaults as MiuixTabRowDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -56,6 +71,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import io.legado.app.R
+import io.legado.app.ui.book.BookSecondaryUiPolicy
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
@@ -293,10 +309,9 @@ fun TocComposeScreen(
             }
         }
 
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Transparent)
+            modifier = Modifier.widthIn(max = 840.dp).fillMaxSize().background(Color.Transparent)
         ) {
             TocTopBar(
                 selectedPage = selectedPage,
@@ -383,8 +398,8 @@ fun TocComposeScreen(
                                 )
                             }
                             bookLoaded && book == null -> TocEmptyState(text = stringResource(R.string.empty))
-                            chaptersLoaded -> TocEmptyState(text = stringResource(R.string.empty))
-                            else -> Box(modifier = Modifier.fillMaxSize())
+                            chaptersLoaded -> TocEmptyState(text = stringResource(if (searchQuery.isNotBlank()) R.string.p4_toc_no_matches else R.string.empty))
+                            else -> TocLoadingState()
                         }
                     }
 
@@ -409,8 +424,8 @@ fun TocComposeScreen(
                                 )
                             }
                             bookLoaded && book == null -> TocEmptyState(text = stringResource(R.string.empty))
-                            bookmarksLoaded -> TocEmptyState(text = stringResource(R.string.empty))
-                            else -> Box(modifier = Modifier.fillMaxSize())
+                            bookmarksLoaded -> TocEmptyState(text = stringResource(if (searchQuery.isNotBlank()) R.string.p4_toc_no_matches else R.string.p4_bookmarks_empty))
+                            else -> TocLoadingState()
                         }
                     }
                 }
@@ -420,17 +435,27 @@ fun TocComposeScreen(
                 TocBottomBar(
                     book = book,
                     onCurrentClick = {
-                        book?.let {
-                            scope.launch {
-                                chapterListState.scrollToItem(
-                                    visiblePositionOf(visibleChapters, it.durChapterIndex),
+                        book?.let { currentBook ->
+                            // Explicit current-chapter navigation clears a filter that hides the target.
+                            if (searchQuery.isNotBlank() && visibleChapters.none { it.index == currentBook.durChapterIndex }) {
+                                searchQuery = "" // existing query effect reloads and positions at current chapter
+                            } else scope.launch {
+                                if (visibleChapters.none { it.index == currentBook.durChapterIndex } && searchQuery.isBlank()) {
+                                    val enclosingVolume = BookSecondaryUiPolicy.enclosingVolume(chapterList.filter { it.isVolume }.map { it.index }, currentBook.durChapterIndex)
+                                    if (enclosingVolume != null && enclosingVolume in collapsedVolumeIndexes) {
+                                        collapsedVolumeIndexes -= enclosingVolume
+                                        visibleChapters = visibleChapters(chapterList, "", collapsedVolumeIndexes)
+                                    }
+                                }
+                                if (visibleChapters.isNotEmpty()) chapterListState.scrollToItem(
+                                    visiblePositionOf(visibleChapters, currentBook.durChapterIndex),
                                     if (hasVolumes) volumeHeaderOffsetPx else 0
                                 )
                             }
                         }
                     },
                     onTopClick = {
-                        scope.launch { chapterListState.scrollToItem(0) }
+                        scope.launch { if (visibleChapters.isNotEmpty()) chapterListState.scrollToItem(0) }
                     },
                     onBottomClick = {
                         scope.launch {
@@ -441,6 +466,18 @@ fun TocComposeScreen(
                     }
                 )
             }
+        }
+        } // centered, bounded content on wide screens
+    }
+}
+
+@Composable
+private fun TocLoadingState() {
+    val palette = rememberAppManagementPalette()
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (!AppConfig.isEInkMode) CircularProgressIndicator(color = palette.settings.accent, modifier = Modifier.size(28.dp), strokeWidth = 3.dp)
+            Text(stringResource(R.string.p4_toc_loading), color = palette.settings.secondaryText)
         }
     }
 }
@@ -499,7 +536,7 @@ private fun TocTopBar(
         ) {
             AppManagementIconAction(
                 iconRes = R.drawable.ic_arrow_back,
-                contentDescription = null,
+                contentDescription = stringResource(R.string.back),
                 tint = palette.settings.primaryText,
                 onClick = onBack
             )
@@ -538,115 +575,65 @@ private fun TocTopBar(
 }
 
 @Composable
-private fun TocSearchField(
-    query: String,
-    onQueryChange: (String) -> Unit
-) {
+private fun TocSearchField(query: String, onQueryChange: (String) -> Unit) {
     val palette = rememberAppManagementPalette()
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(Color(palette.settings.row))
-            .padding(horizontal = 12.dp, vertical = 9.dp)
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-                painter = painterResource(id = R.drawable.ic_search),
-                contentDescription = null,
-                tint = palette.settings.secondaryText,
-                modifier = Modifier.size(18.dp)
-            )
-            BasicTextField(
-                value = query,
-                onValueChange = onQueryChange,
-                singleLine = true,
-                textStyle = TextStyle(
-                    color = palette.settings.primaryText,
-                    fontSize = 14.sp,
-                    fontFamily = palette.settings.bodyFontFamily
+    OutlinedTextField(
+        value = query, onValueChange = onQueryChange, singleLine = true,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+        placeholder = { Text(stringResource(R.string.search), color = palette.settings.secondaryText) },
+        leadingIcon = { Icon(painterResource(R.drawable.ic_search), contentDescription = null, tint = palette.settings.secondaryText) },
+        trailingIcon = if (query.isNotBlank()) ({
+            IconButton(onClick = { onQueryChange("") }) {
+                Icon(painterResource(R.drawable.ic_clear), contentDescription = stringResource(R.string.clear), tint = palette.settings.primaryText)
+            }
+        }) else null,
+        textStyle = TextStyle(color = palette.settings.primaryText, fontSize = 15.sp, fontFamily = palette.settings.bodyFontFamily),
+        shape = RoundedCornerShape(palette.miuix.actionRadius ?: 12.dp),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedTextColor = palette.settings.primaryText, unfocusedTextColor = palette.settings.primaryText,
+            focusedContainerColor = Color(palette.settings.row), unfocusedContainerColor = Color(palette.settings.row),
+            focusedBorderColor = palette.settings.accent, unfocusedBorderColor = palette.settings.border?.let { Color(it) } ?: palette.settings.secondaryText.copy(alpha = 0.35f),
+            cursorColor = palette.settings.accent,
+        ),
+    )
+}
+
+@Composable
+private fun TocTabs(selectedPage: TocPage, onSelectPage: (TocPage) -> Unit, modifier: Modifier = Modifier) {
+    val palette = rememberAppManagementPalette()
+    val labels = listOf(stringResource(R.string.chapter_list), stringResource(R.string.bookmark))
+    val selected = if (selectedPage == TocPage.Chapters) 0 else 1
+    val select: (Int) -> Unit = { onSelectPage(if (it == 0) TocPage.Chapters else TocPage.Bookmarks) }
+    val useMiuix = AppConfig.isEInkMode || rememberUiDesignSettings().engine == UiDesignEngine.MIUIX
+    if (useMiuix) {
+        BoxWithConstraints(modifier.fillMaxWidth()) {
+            val width = ((maxWidth - 12.dp) / 2).coerceAtLeast(48.dp)
+            MiuixTabRowWithContour(
+                tabs = labels, selectedTabIndex = selected, onTabSelected = select,
+                modifier = Modifier.fillMaxWidth(), height = (52 * LocalDensity.current.fontScale.coerceAtLeast(1f)).dp,
+                minWidth = width, maxWidth = width, itemSpacing = 4.dp,
+                colors = MiuixTabRowDefaults.tabRowColors(
+                    backgroundColor = palette.miuix.surfaceVariant, contentColor = palette.miuix.primaryText,
+                    selectedBackgroundColor = palette.miuix.accent, selectedContentColor = palette.miuix.onAccent,
                 ),
-                cursorBrush = SolidColor(palette.settings.accent),
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(horizontal = 8.dp),
-                decorationBox = { inner ->
-                    if (query.isBlank()) {
-                        Text(
-                            text = stringResource(R.string.search),
-                            color = palette.settings.secondaryText,
-                            fontSize = 14.sp,
-                            fontFamily = palette.settings.bodyFontFamily
-                        )
-                    }
-                    inner()
-                }
             )
         }
-    }
-}
-
-@Composable
-private fun TocTabs(
-    selectedPage: TocPage,
-    onSelectPage: (TocPage) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val palette = rememberAppManagementPalette()
-    Row(
-        modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(Color(palette.settings.row))
-            .padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(3.dp)
-    ) {
-        TocTabButton(
-            text = stringResource(R.string.chapter_list),
-            selected = selectedPage == TocPage.Chapters,
-            onClick = { onSelectPage(TocPage.Chapters) },
-            modifier = Modifier.weight(1f)
-        )
-        TocTabButton(
-            text = stringResource(R.string.bookmark),
-            selected = selectedPage == TocPage.Bookmarks,
-            onClick = { onSelectPage(TocPage.Bookmarks) },
-            modifier = Modifier.weight(1f)
-        )
-    }
-}
-
-@Composable
-private fun TocTabButton(
-    text: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val palette = rememberAppManagementPalette()
-    val interactionSource = remember { MutableInteractionSource() }
-    Box(
-        modifier = modifier
-            .height(34.dp)
-            .clip(RoundedCornerShape(9.dp))
-            .background(
-                if (selected) palette.settings.accent.copy(alpha = 0.16f) else Color.Transparent
-            )
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick
-            ),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = text,
-            color = if (selected) palette.settings.accent else palette.settings.primaryText,
-            fontSize = 14.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-            fontFamily = palette.settings.bodyFontFamily,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+    } else {
+        PrimaryTabRow(
+            selectedTabIndex = selected, modifier = modifier.fillMaxWidth(),
+            containerColor = palette.miuix.surface, contentColor = palette.miuix.accent,
+            indicator = { TabRowDefaults.PrimaryIndicator(
+                modifier = Modifier.tabIndicatorOffset(selected, matchContentSize = true),
+                color = palette.miuix.accent,
+            ) },
+        ) {
+            labels.forEachIndexed { index, label ->
+                Tab(selected = selected == index, onClick = { select(index) },
+                    modifier = Modifier.heightIn(min = 52.dp),
+                    selectedContentColor = palette.miuix.accent, unselectedContentColor = palette.miuix.secondaryText,
+                    text = { Text(label, maxLines = 2, fontSize = 15.sp) })
+            }
+        }
     }
 }
 
@@ -802,6 +789,7 @@ private fun TocChapterRow(
     onClick: () -> Unit
 ) {
     val isCurrent = book?.durChapterIndex == chapter.index
+    val currentLabel = stringResource(R.string.p4_current_chapter)
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val rowBackground = when {
@@ -812,6 +800,8 @@ private fun TocChapterRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 52.dp)
+            .semantics { if (isCurrent) stateDescription = currentLabel }
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -841,10 +831,10 @@ private fun TocChapterRow(
             Text(
                 text = title,
                 color = if (isCurrent) palette.settings.accent else palette.settings.primaryText,
-                fontSize = 14.sp,
+                fontSize = 15.sp,
                 fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
                 fontFamily = palette.settings.bodyFontFamily,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
             val meta = listOfNotNull(
@@ -975,7 +965,7 @@ private fun TocBottomBar(
     ) {
         AppManagementCard(
             palette = palette,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
             insidePadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
             drawPanelImage = true,
             onClick = onCurrentClick
@@ -1020,7 +1010,7 @@ private fun TocBottomIconButton(
     Box(
         modifier = Modifier
             .padding(start = 8.dp)
-            .defaultMinSize(minWidth = 42.dp, minHeight = 42.dp)
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
             .clip(RoundedCornerShape(palette.miuix.actionRadius ?: 12.dp))
             .appSettingPanelBackground(
                 normalColor = if (pressed) palette.settings.rowPressed else palette.settings.row,

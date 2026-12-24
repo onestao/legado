@@ -1,5 +1,6 @@
 package io.legado.app.ui.widget.dialog
 
+import io.legado.app.ui.widget.compose.setLegadoContent
 import android.content.DialogInterface
 import android.os.Build
 import android.os.Bundle
@@ -111,7 +112,7 @@ class TextDialog() : ComposeDialogFragment() {
 
         return ComposeView(requireContext()).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-            setContent {
+            setLegadoContent {
                 val style = rememberAppDialogStyle()
                 val palette = style.toMiuixPalette()
                 var countdownSeconds by remember {

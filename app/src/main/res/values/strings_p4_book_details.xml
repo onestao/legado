@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="p4_toc_loading">Loading chapters and bookmarks…</string>
+    <string name="p4_toc_no_matches">No matches. Clear or change your search.</string>
+    <string name="p4_bookmarks_empty">No bookmarks yet</string>
+    <string name="p4_current_chapter">Current chapter</string>
+    <string name="p4_searching_books">Searching…</string>
+    <string name="p4_no_books_found">No books found. Try a different title or source.</string>
+    <string name="p4_search_results_count">%1$d results</string>
+    <string name="p4_search_in_book_hint">Enter a keyword to search within this book.</string>
+    <string name="p4_search_stopped">Search stopped</string>
+    <string name="p4_chapter_match">Match %1$d in this chapter</string>
+    <string name="p4_current_chapter_match">Current chapter · Match %1$d</string>
+    <string name="p4_search_failed">Search failed. Please try again.</string>
+    <string name="p4_search_failed_count">%1$d matches · Search interrupted</string>
+    <string name="p4_search_stopped_count">%1$d matches · Stopped</string>
+</resources>

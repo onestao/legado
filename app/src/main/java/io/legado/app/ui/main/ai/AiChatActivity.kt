@@ -1,5 +1,17 @@
 package io.legado.app.ui.main.ai
 
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.window.DialogProperties
+import io.legado.app.ui.widget.compose.AppChromeTopBar
+import io.legado.app.ui.widget.compose.AppChromeSearch
+import io.legado.app.ui.widget.compose.AppManagementCard
+import io.legado.app.ui.widget.compose.rememberAppManagementPalette
+import io.legado.app.ui.widget.compose.setLegadoContent
+import androidx.compose.ui.res.stringResource
+import io.legado.app.ui.config.providerSearchMatches
+
 import android.content.Intent
 import android.os.Bundle
 import android.text.InputType
@@ -92,12 +104,13 @@ class AiChatActivity : BaseActivity<ActivityAiChatBinding>(
     private val refreshToken = mutableIntStateOf(0)
     private var characterPickerGroups by mutableStateOf<List<CharacterPickGroup>>(emptyList())
     private var characterPickerVisible by mutableStateOf(false)
+    private var modelPickerVisible by mutableStateOf(false)
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
         binding.composeRoot.setViewCompositionStrategy(
             ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed
         )
-        binding.composeRoot.setContent {
+        binding.composeRoot.setLegadoContent {
             AiChatRoute(
                 viewModel = viewModel,
                 lifecycleOwner = this,
@@ -130,6 +143,23 @@ class AiChatActivity : BaseActivity<ActivityAiChatBinding>(
                     onAssistantAvatarLongPress = ::showAgentModeDialog
                 )
             )
+            if (modelPickerVisible) {
+                AiChatModelPicker(
+                    models = AppConfig.aiModelConfigList,
+                    providers = AppConfig.aiProviderList,
+                    current = AppConfig.aiCurrentModelId,
+                    onDismiss = { modelPickerVisible = false },
+                    onSelect = { id ->
+                        if (viewModel.isRequesting) {
+                            toastOnUi(R.string.ai_chat_wait_current)
+                        } else if (AppConfig.aiModelConfigList.any { it.id == id }) {
+                            AppConfig.aiCurrentModelId = id
+                            refreshToken.intValue += 1
+                            modelPickerVisible = false
+                        }
+                    }
+                )
+            }
             if (characterPickerVisible) {
                 AiCharacterCompanionPickerDialogV2(
                     groups = characterPickerGroups,
@@ -726,18 +756,7 @@ class AiChatActivity : BaseActivity<ActivityAiChatBinding>(
             toastOnUi(R.string.ai_no_models)
             return
         }
-        val providerNameMap = AppConfig.aiProviderList.associateBy({ it.id }, { it.name })
-        selector(
-            getString(R.string.ai_current_model),
-            models.map { model ->
-                providerNameMap[model.providerId]?.takeIf { it.isNotBlank() }
-                    ?.let { "${model.modelId} · $it" }
-                    ?: model.modelId
-            }
-        ) { _, _, index ->
-            AppConfig.aiCurrentModelId = models[index].id
-            refreshToken.intValue += 1
-        }
+        modelPickerVisible = true
     }
 
     private fun characterCompanionId(character: BookCharacter): String {
@@ -1249,4 +1268,45 @@ class AiChatActivity : BaseActivity<ActivityAiChatBinding>(
         val label: String,
         val characters: List<BookCharacter>
     )
+}
+
+@Composable
+private fun AiChatModelPicker(
+    models: List<AiModelConfig>,
+    providers: List<AiProviderConfig>,
+    current: String?,
+    onDismiss: () -> Unit,
+    onSelect: (String) -> Unit
+) {
+    var query by rememberSaveable { mutableStateOf("") }
+    val byProvider = remember(providers) { providers.associateBy { it.id } }
+    val visible = models.filter {
+        providerSearchMatches(query, it.modelId, byProvider[it.providerId]?.name.orEmpty())
+    }
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        val palette = rememberAppManagementPalette()
+        Surface(Modifier.fillMaxSize(), color = palette.settings.page, contentColor = palette.settings.primaryText) {
+            Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
+                AppChromeTopBar(stringResource(R.string.ai_current_model), palette.settings.page,
+                    palette.settings.primaryText, palette, onDismiss) {}
+                AppChromeSearch(query, "搜索模型 ID / 服务商", palette, { query = it },
+                    Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+                LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (visible.isEmpty()) item {
+                        Text("没有匹配的模型", color = palette.settings.secondaryText)
+                    }
+                    items(visible, key = { it.id }) { model ->
+                        AppManagementCard(palette = palette, modifier = Modifier.fillMaxWidth(),
+                            onClick = { onSelect(model.id) }, insidePadding = PaddingValues(14.dp)) {
+                            Text(model.modelId, fontWeight = FontWeight.Medium, color = palette.settings.primaryText)
+                            val name = byProvider[model.providerId]?.name.orEmpty()
+                            if (name.isNotBlank()) Text(name, color = palette.settings.secondaryText, fontSize = 13.sp)
+                            if (model.id == current) Text("当前", color = palette.settings.accent, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

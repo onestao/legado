@@ -25,6 +25,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
+import io.legado.app.ui.widget.compose.setLegadoContent
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -60,7 +61,7 @@ class ShareNoteTemplateSelectDialog : ComposeDialogFragment() {
         val appContext = requireContext().applicationContext
         return ComposeView(requireContext()).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-            setContent {
+            setLegadoContent {
                 val palette = rememberAppManagementPalette()
                 var entries by remember { mutableStateOf<List<ShareNoteTemplateManager.Entry>>(emptyList()) }
                 var previews by remember { mutableStateOf<Map<String, File>>(emptyMap()) }

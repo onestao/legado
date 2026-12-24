@@ -98,7 +98,7 @@ object SpeechRouteSanitizer {
 
         appDb.bookCharacterDao.allCharacters()
             .filter { it.speechRouteJson.isNotBlank() }
-            .filter { validOrNull(SpeechRoute.fromJson(it.speechRouteJson), httpTtsList) == null }
+            .filter { shouldCleanStoredRoute(SpeechRoute.fromJson(it.speechRouteJson), httpTtsList) }
             .forEach { character ->
                 SpeechVoiceGroupRepository.markInvalidRoute(
                     SpeechRoute.fromJson(character.speechRouteJson),
@@ -115,7 +115,7 @@ object SpeechRouteSanitizer {
 
         appDb.bookDao.all
             .filter { it.getTtsEngine().isNullOrBlank().not() }
-            .filter { validOrNull(SpeechRoute.fromTtsEngineValue(it.getTtsEngine()), httpTtsList) == null }
+            .filter { shouldCleanStoredRoute(SpeechRoute.fromTtsEngineValue(it.getTtsEngine()), httpTtsList) }
             .forEach { book ->
                 SpeechVoiceGroupRepository.markInvalidRoute(
                     SpeechRoute.fromTtsEngineValue(book.getTtsEngine()),
@@ -127,7 +127,7 @@ object SpeechRouteSanitizer {
             }
 
         val globalCleared = AppConfig.ttsEngine?.let {
-            validOrNull(SpeechRoute.fromTtsEngineValue(it), httpTtsList) == null
+            shouldCleanStoredRoute(SpeechRoute.fromTtsEngineValue(it), httpTtsList)
         } ?: false
         if (globalCleared) {
             SpeechVoiceGroupRepository.markInvalidRoute(
@@ -137,12 +137,13 @@ object SpeechRouteSanitizer {
             AppConfig.ttsEngine = null
         }
         ReadBook.book?.takeIf {
-            validOrNull(SpeechRoute.fromTtsEngineValue(it.getTtsEngine()), httpTtsList) == null
+            shouldCleanStoredRoute(SpeechRoute.fromTtsEngineValue(it.getTtsEngine()), httpTtsList)
         }?.setTtsEngine(null)
         val groupsById = appDb.readAloudSpeakerGroupDao.groups().associateBy { it.id }
         val invalidSpeakerItems = appDb.readAloudSpeakerGroupDao.items()
             .filter { item ->
                 groupsById[item.groupId]?.let(SpeechVoiceGroupRepository::isInvalidGroup) != true &&
+                    item.engineType != SpeechRoute.ENGINE_PLUGIN &&
                     !SpeechVoiceGroupRepository.isValidItem(item, httpTtsList)
             }
         SpeechVoiceGroupRepository.markInvalidItems(invalidSpeakerItems, reason = "发言人已失效")
@@ -155,6 +156,12 @@ object SpeechRouteSanitizer {
         )
     }
 
+    private fun shouldCleanStoredRoute(route: SpeechRoute, httpTtsList: List<HttpTTS>): Boolean {
+        // A refresh, disabled engine or OS uninstall can hide a plugin speaker.
+        // Keep the stored choice; playback availability is evaluated separately.
+        return route.engineType != SpeechRoute.ENGINE_PLUGIN && validOrNull(route, httpTtsList) == null
+    }
+
     private fun routeReferencesHttpTts(value: String?, httpTtsId: String): Boolean {
         val raw = value?.trim().orEmpty()
         if (raw.isBlank()) return false
@@ -162,14 +169,34 @@ object SpeechRouteSanitizer {
         return route.engineType == SpeechRoute.ENGINE_HTTP && route.engineValue == httpTtsId
     }
 
+    internal fun isStructurallyValidPluginRoute(
+        route: SpeechRoute,
+        groups: () -> List<SpeechVoiceEngineGroup>
+    ): Boolean {
+        // A suppressed voice can disappear from a dynamic catalog refresh. Keep
+        // the stored binding as intentionally unavailable, never rewrite it.
+        if (route.toneID.isNotBlank() &&
+            TtsEngineMetadataStore.pluginSpeakerStatus(route.engineValue, route.toneID) != PluginSpeakerStatus.ENABLED) {
+            return true
+        }
+        val group = groups().firstOrNull { it.engineValue.equals(route.engineValue, ignoreCase = true) } ?: return true
+        if (route.toneID.isBlank()) return true
+        return group.options.isEmpty() || group.options.any { it.toneID == route.toneID }
+    }
+
     private fun isValid(route: SpeechRoute, httpTtsList: List<HttpTTS>): Boolean {
         if (!route.isConfigured) return true
+        if (route.engineType == SpeechRoute.ENGINE_PLUGIN) {
+            return isStructurallyValidPluginRoute(route) {
+                SpeechVoiceCatalogRepository.pluginGroups(includeDisabled = true, includeSuppressedSpeakers = true)
+            }
+        }
         if (route.engineType != SpeechRoute.ENGINE_HTTP) return true
         val id = route.engineValue.toLongOrNull() ?: return false
         val httpTTS = httpTtsList.firstOrNull { it.id == id } ?: return false
         if (route.toneID.isBlank()) return true
-        val speakers = SpeechVoiceCatalogParser
-            .parseSpeakerGroups(httpTTS.speakersJson)
+        val speakers = SpeechVoiceCatalogRepository
+            .speakerGroups(httpTTS)
             .flatMap { it.items }
         return speakers.any { it.toneID == route.toneID }
     }

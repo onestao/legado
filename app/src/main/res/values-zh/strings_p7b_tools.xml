@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="p7b_task_general">任务与计划</string>
+    <string name="p7b_task_script_section">脚本</string>
+    <string name="p7b_task_network_section">网络与登录</string>
+    <string name="p7b_debug_lines">%1$d 条日志</string>
+    <string name="p7b_debug_follow">跟随输出</string>
+    <string name="p7b_debug_stop_follow">停止跟随</string>
+    <string name="p7b_debug_latest">最新日志</string>
+    <string name="p7b_dict_empty">没有匹配的字典规则</string>
+    <string name="p7b_dict_no_lookup">尚未配置查询规则</string>
+    <string name="p7b_dict_raw_result">显示原始查询响应</string>
+    <string name="p7b_dict_parsed_result">显示解析后的查询结果</string>
+    <string name="p7b_file_read_failed">无法读取此文件夹</string>
+    <string name="p7b_file_loading">正在读取文件夹…</string>
+    <string name="p7b_file_no_matches">没有匹配的文件</string>
+    <string name="p7b_file_empty">此文件夹为空</string>
+    <string name="p7b_file_retry">重试</string>
+    <string name="p7b_file_root">根目录</string>
+    <string name="p7b_file_parent">上一级目录</string>
+    <string name="p7b_file_folder">文件夹</string>
+    <string name="p7b_file_document">文件</string>
+    <string name="p7b_file_actions">删除文件</string>
+    <string name="p7b_rss_favorites_empty">还没有收藏的文章</string>
+    <string name="p7b_rss_remove_favorite">取消收藏</string>
+</resources>

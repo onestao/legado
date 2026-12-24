@@ -29,11 +29,44 @@ object SpeechVoiceGroupRepository {
         if (groups.isEmpty()) return emptyList()
         val blockedKeys = invalidRouteKeys()
         val itemsByGroup = appDb.readAloudSpeakerGroupDao.items().groupBy { it.groupId }
+        val activeHttpList = httpTtsList.filterNot { TtsEngineMetadataStore.isHttpArchived(it.id) }
+        val engines = activeHttpList.associateBy { it.id }
+        val speakersById = activeHttpList.associate { engine ->
+            engine.id to SpeechVoiceCatalogRepository.speakerGroups(engine).flatMap { it.items }.groupBy { it.toneID }
+        }
+        val pluginGroupsByCode = SpeechVoiceCatalogRepository.pluginGroups(includeDisabled = false)
+            .filter { it.warning.isBlank() }
+            .associateBy { it.engineValue.lowercase() }
         return groups.mapNotNull { group ->
             val validItems = itemsByGroup[group.id]
                 .orEmpty()
-                .filter { isValidItem(it, httpTtsList) }
-                .filterNot { itemKey(it) in blockedKeys }
+                .mapNotNull itemLoop@ { item ->
+                    if (itemKey(item) in blockedKeys) return@itemLoop null
+                    if (item.engineType == SpeechRoute.ENGINE_PLUGIN) {
+                        if (io.legado.app.help.readaloud.plugin.TtsPluginManager.isEngineManuallyDisabled(item.engineValue) ||
+                            TtsEngineMetadataStore.pluginSpeakerPlaybackSuppression(item.engineValue, item.toneID) != null) {
+                            return@itemLoop null
+                        }
+                        val resolvedCanonical = io.legado.app.help.readaloud.plugin.TtsPluginManager
+                            .resolveLoadedEngine(item.engineValue)?.canonicalEngineCode
+                        val pluginGroup = pluginGroupsByCode[item.engineValue.lowercase()]
+                            ?: resolvedCanonical?.let { pluginGroupsByCode[it.lowercase()] }
+                            ?: return@itemLoop null
+                        if (item.toneID.isBlank()) return@itemLoop item.copy(engineName = pluginGroup.title)
+                        val option = pluginGroup.options.firstOrNull { it.toneID == item.toneID }
+                            ?: return@itemLoop null
+                        return@itemLoop item.copy(engineName = pluginGroup.title, speakerName = option.speakerName)
+                    }
+                    if (item.engineType != SpeechRoute.ENGINE_HTTP) {
+                        return@itemLoop item.takeIf { isValidItem(it, activeHttpList) }
+                    }
+                    val id = item.engineValue.toLongOrNull() ?: return@itemLoop null
+                    val engine = engines[id] ?: return@itemLoop null
+                    if (item.toneID.isBlank()) return@itemLoop item.copy(engineName = engine.name)
+                    val speaker = speakersById[id]?.get(item.toneID)?.singleOrNull()
+                        ?: return@itemLoop null
+                    item.copy(engineName = engine.name, speakerName = speaker.speakerName)
+                }
             if (validItems.isEmpty()) {
                 null
             } else {
@@ -130,15 +163,25 @@ object SpeechVoiceGroupRepository {
                 val httpTts = item.engineValue.toLongOrNull()
                     ?.let { id -> httpTtsList.firstOrNull { it.id == id } }
                     ?: return false
-                val speakers = SpeechVoiceCatalogParser.parseSpeakerGroups(httpTts.speakersJson)
+                val speakers = SpeechVoiceCatalogRepository.speakerGroups(httpTts)
                     .flatMap { it.items }
                 when {
                     item.toneID.isBlank() -> true
-                    speakers.isEmpty() -> false
-                    else -> speakers.any { speaker ->
-                        speaker.toneID == item.toneID &&
-                            (item.speakerName.isBlank() || speaker.speakerName == item.speakerName)
-                    }
+                    else -> speakers.count { it.toneID == item.toneID } == 1
+                }
+            }
+            SpeechRoute.ENGINE_PLUGIN -> {
+                // Expose suppressed voices as unavailable to AI/group management.
+                // Stored plugin items are never erased by this validity result.
+                if (TtsEngineMetadataStore.pluginSpeakerPlaybackSuppression(item.engineValue, item.toneID) != null) {
+                    return false
+                }
+                val pluginGroup = SpeechVoiceCatalogRepository.pluginGroups(includeDisabled = true)
+                    .firstOrNull { it.engineValue.equals(item.engineValue, ignoreCase = true) }
+                    ?: return false
+                when {
+                    item.toneID.isBlank() -> true
+                    else -> pluginGroup.options.count { it.toneID == item.toneID } == 1
                 }
             }
             else -> false
@@ -184,12 +227,23 @@ object SpeechVoiceGroupRepository {
     }
 
     fun routeKey(route: SpeechRoute): String {
-        return "${route.engineType}|${route.engineValue}|${route.toneID}|${route.speakerName}"
+        return routeIdentity(route.engineType, route.engineValue, route.toneID, route.speakerName)
     }
 
     fun itemKey(item: ReadAloudSpeakerGroupItem): String {
-        return "${item.engineType}|${item.engineValue}|${item.toneID}|${item.speakerName}"
+        return routeIdentity(item.engineType, item.engineValue, item.toneID, item.speakerName)
     }
+
+    fun optionKey(option: SpeechVoiceOption): String {
+        return routeIdentity(option.engineType, option.engineValue, option.toneID, option.speakerName)
+    }
+
+    private fun routeIdentity(engineType: String, engineValue: String, tone: String, name: String): String =
+        if ((engineType == SpeechRoute.ENGINE_HTTP || engineType == SpeechRoute.ENGINE_PLUGIN) && tone.isNotBlank()) {
+            "$engineType|$engineValue|$tone|"
+        } else {
+            "$engineType|$engineValue|$tone|$name"
+        }
 
     private fun invalidRouteKeys(): Set<String> {
         val invalidGroupIds = appDb.readAloudSpeakerGroupDao.groups()

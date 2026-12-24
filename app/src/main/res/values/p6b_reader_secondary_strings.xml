@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="p6b_previous_search_result">Previous result</string>
+    <string name="p6b_next_search_result">Next result</string>
+    <string name="p6b_search_results">Results</string>
+    <string name="p6b_search_result_count">Search results: %1$d</string>
+    <string name="p6b_current_chapter">Current chapter: %1$s</string>
+</resources>

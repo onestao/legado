@@ -2,6 +2,9 @@ package io.legado.app.ui.main.rss
 
 import android.content.Context
 import android.view.View
+import androidx.recyclerview.widget.RecyclerView
+import io.legado.app.lib.theme.primaryTextColor
+import io.legado.app.lib.theme.secondaryTextColor
 import android.view.ViewGroup
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.Lifecycle
@@ -16,6 +19,7 @@ import io.legado.app.help.glide.OkHttpModelLoader
 import io.legado.app.lib.theme.applyUiBodyTypefaceDeep
 import io.legado.app.lib.theme.uiTypeface
 import io.legado.app.ui.widget.ModernActionPopup
+import io.legado.app.ui.rss.article.RssThemeChromePayload
 import splitties.views.onLongClick
 
 class RssAdapter(
@@ -40,7 +44,14 @@ class RssAdapter(
         payloads: MutableList<Any>
     ) {
         binding.apply {
+            tvName.setTextColor(context.primaryTextColor)
+            tvGroup.setTextColor(context.secondaryTextColor)
+            ivMore.setColorFilter(context.secondaryTextColor)
+            // Theme-only payload does not restart the icon request.
+            if (payloads.isNotEmpty() && payloads.all { it === RssThemeChromePayload }) return
             tvName.text = item.sourceName
+            tvGroup.text = item.sourceGroup.orEmpty()
+            tvGroup.visibility = if (item.sourceGroup.isNullOrBlank()) View.GONE else View.VISIBLE
             val options = RequestOptions()
                 .set(OkHttpModelLoader.sourceOriginOption, item.sourceUrl)
             ImageLoader.load(fragment, lifecycle, item.sourceIcon)
@@ -52,18 +63,20 @@ class RssAdapter(
         }
     }
 
+    internal fun refreshThemeChrome() {
+        if (getActualItemCount() > 0) notifyItemRangeChanged(getHeaderCount(), getActualItemCount(), RssThemeChromePayload)
+    }
+
     override fun registerListener(holder: ItemViewHolder, binding: ItemRssBinding) {
         binding.apply {
-            root.setOnClickListener {
-                getItemByLayoutPosition(holder.layoutPosition)?.let {
-                    callBack.openRss(it)
-                }
+            fun currentSource(): RssSource? {
+                val position = holder.bindingAdapterPosition
+                return if (position == RecyclerView.NO_POSITION) null else getItemByLayoutPosition(position)
             }
-            root.onLongClick {
-                getItemByLayoutPosition(holder.layoutPosition)?.let {
-                    showMenu(ivIcon, it)
-                }
-            }
+            root.setOnClickListener { currentSource()?.let(callBack::openRss) }
+            // A visible management target supplements the existing long-press entrance.
+            ivMore.setOnClickListener { currentSource()?.let { showMenu(ivMore, it) } }
+            root.onLongClick { currentSource()?.let { showMenu(ivMore, it) } }
         }
     }
 

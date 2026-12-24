@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="p8a_empty_book_sources">没有匹配的书源</string>
+    <string name="p8a_empty_toc_rules">暂无 TXT 目录规则</string>
+    <string name="p8a_discovery_on">已开启发现</string>
+    <string name="p8a_discovery_off">未开启发现</string>
+    <string name="p8a_rule_example">示例：%1$s</string>
+    <string name="p8a_rule_pattern">规则：%1$s</string>
+    <string name="p8a_subscription_summary">显示 %1$d 项 · %2$d 项自动更新</string>
+    <string name="p8a_subscription_auto">自动更新</string>
+    <string name="p8a_subscription_manual">手动更新</string>
+</resources>

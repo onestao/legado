@@ -1,5 +1,6 @@
 package io.legado.app.ui.config
 
+import io.legado.app.ui.widget.compose.setLegadoContent
 import android.content.Intent
 import android.os.Bundle
 import android.view.Menu
@@ -75,7 +76,7 @@ class AiImageProviderManageActivity : BaseActivity<ActivityAiProviderManageBindi
         binding.composeRoot.setViewCompositionStrategy(
             ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed
         )
-        binding.composeRoot.setContent {
+        binding.composeRoot.setLegadoContent {
             AiImageProviderManageScreen(
                 providers = providersState.value,
                 currentProviderId = currentProviderIdState.value,

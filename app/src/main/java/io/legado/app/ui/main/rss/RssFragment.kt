@@ -196,6 +196,23 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
         activity?.invalidateOptionsMenu()
     }
 
+    /** Refresh only incumbent view chrome; do not rerun source observation or WebView navigation. */
+    internal fun refreshThemeChrome() {
+        if (view == null || !isAdded) return
+        binding.titleBar.findViewById<SearchView>(R.id.search_view)?.applyTint(primaryTextColor)
+        binding.recyclerView.setEdgeEffectColor(primaryColor)
+        binding.swipeRefreshLayout.setColorSchemeColors(accentColor)
+        val recycler = binding.recyclerView
+        val adapter = recycler.adapter as? RssAdapter
+        if (adapter != null) {
+            if (recycler.isComputingLayout) recycler.post {
+                if (recycler.adapter === adapter) adapter.refreshThemeChrome()
+            } else adapter.refreshThemeChrome()
+        }
+        (childFragmentManager.findFragmentById(R.id.rss_fragment_container) as? RssArticlesFragment)
+            ?.refreshThemeChrome()
+    }
+
     private fun upGroupsMenu() = groupsMenu?.transaction { subMenu ->
         subMenu.removeGroup(R.id.menu_group_text)
         groups.forEach {

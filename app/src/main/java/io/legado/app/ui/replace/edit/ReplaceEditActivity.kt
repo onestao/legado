@@ -12,6 +12,7 @@ import androidx.activity.viewModels
 import androidx.annotation.RequiresApi
 import androidx.lifecycle.lifecycleScope
 import io.legado.app.R
+import io.legado.app.ui.ruleedit.RuleEditChrome
 import io.legado.app.base.VMBaseActivity
 import io.legado.app.data.entities.ReplaceRule
 import io.legado.app.databinding.ActivityReplaceEditBinding
@@ -69,6 +70,7 @@ class ReplaceEditActivity :
 
     override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
         menuInflater.inflate(R.menu.replace_edit, menu)
+        menu.findItem(R.id.menu_fullscreen_edit)?.setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
         return super.onCompatCreateOptionsMenu(menu)
     }
 
@@ -126,6 +128,8 @@ class ReplaceEditActivity :
     }
 
     private fun initView() {
+        RuleEditChrome.replaceForm(binding.llContent)
+
         binding.ivHelp.setOnClickListener {
             showHelp("regexHelp")
         }

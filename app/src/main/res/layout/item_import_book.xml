@@ -3,29 +3,37 @@
     xmlns:app="http://schemas.android.com/apk/res-auto"
     xmlns:tools="http://schemas.android.com/tools"
     android:layout_width="match_parent"
-    android:layout_height="60dp"
+    android:layout_height="wrap_content"
+    android:minHeight="64dp"
     android:background="?attr/selectableItemBackground"
     android:orientation="horizontal"
+    android:gravity="center_vertical"
+    android:paddingStart="12dp"
+    android:paddingEnd="14dp"
+    android:focusable="true"
     android:baselineAligned="false">
 
     <FrameLayout
-        android:layout_width="60dp"
-        android:layout_height="match_parent">
-        <!--选择是否添加文件-->
+        android:layout_width="48dp"
+        android:layout_height="48dp">
+
         <io.legado.app.lib.theme.view.ThemeCheckBox
             android:id="@+id/cb_select"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
             android:layout_gravity="center"
             android:clickable="false"
             android:enabled="true"
-            android:focusable="true" />
-        <!--文件夹标识或已选文件标识-->
+            android:focusable="false"
+            android:importantForAccessibility="no" />
+
         <androidx.appcompat.widget.AppCompatImageView
             android:id="@+id/iv_icon"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:scaleType="center"
+            android:layout_width="24dp"
+            android:layout_height="24dp"
+            android:layout_gravity="center"
+            android:scaleType="centerInside"
+            android:importantForAccessibility="no"
             android:visibility="invisible"
             android:src="@drawable/ic_folder"
             app:tint="@color/primaryText" />
@@ -33,28 +41,37 @@
 
     <LinearLayout
         android:layout_width="0dp"
-        android:layout_height="match_parent"
+        android:layout_height="wrap_content"
         android:layout_weight="1"
-        android:paddingTop="5dp"
-        android:paddingBottom="5dp"
+        android:paddingStart="8dp"
+        android:paddingTop="10dp"
+        android:paddingBottom="10dp"
         android:orientation="vertical">
 
         <TextView
             android:id="@+id/tv_name"
-            android:layout_width="wrap_content"
-            android:layout_height="0dp"
-            android:layout_weight="1"
-            android:singleLine="true"
-            android:text="@string/app_name"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:maxLines="3"
+            android:ellipsize="end"
+            android:textColor="@color/primaryText"
             android:textSize="16sp"
-            android:gravity="center_vertical"
-            tools:ignore="NestedWeights" />
+            android:fontFamily="sans-serif-medium"
+            tools:text="A book with a long title" />
+
+        <TextView
+            android:id="@+id/tv_import_state"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="3dp"
+            android:textColor="@color/secondaryText"
+            android:textSize="12sp" />
 
         <LinearLayout
             android:id="@+id/ll_brief"
             android:layout_width="match_parent"
-            android:layout_height="0dp"
-            android:layout_weight="1"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
@@ -62,27 +79,34 @@
                 android:id="@+id/tv_tag"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginRight="15dp"
+                android:layout_marginEnd="8dp"
                 android:paddingStart="5dp"
                 android:paddingEnd="5dp"
-                android:text="TXT"
-                android:maxLines="1"
-                android:maxWidth="50dp"
-                app:radius="2dp"
-                tools:ignore="HardcodedText,RtlHardcoded" />
+                android:maxLines="2"
+                android:ellipsize="end"
+                android:maxWidth="80dp"
+                app:radius="4dp"
+                tools:text="EPUB" />
 
             <TextView
                 android:id="@+id/tv_size"
-                android:layout_width="wrap_content"
+                android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_marginRight="15dp"
-                tools:ignore="RtlHardcoded"
+                android:layout_weight="1"
+                android:layout_marginEnd="6dp"
+                android:textColor="@color/secondaryText"
+                android:textSize="12sp"
+                android:maxLines="3"
                 tools:text="324kb" />
 
             <TextView
                 android:id="@+id/tv_date"
-                android:layout_width="wrap_content"
+                android:layout_width="0dp"
                 android:layout_height="wrap_content"
+                android:layout_weight="1.35"
+                android:textColor="@color/secondaryText"
+                android:textSize="12sp"
+                android:maxLines="3"
                 tools:text="2017-05-22" />
         </LinearLayout>
 

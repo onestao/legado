@@ -19,24 +19,27 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import io.legado.app.ui.widget.compose.useMiuixChrome
+import top.yukonga.miuix.kmp.basic.Button as MiuixButton
+import top.yukonga.miuix.kmp.basic.ButtonDefaults as MiuixButtonDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.disabled
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -55,6 +58,7 @@ import io.legado.app.model.localBook.epubcore.template.EpubTemplateLayoutPolicy
 import io.legado.app.ui.book.read.config.rememberReaderMenuDialogStyle
 import io.legado.app.ui.widget.compose.AppDialogStyle
 import io.legado.app.ui.widget.compose.ComposeDialogFragment
+import io.legado.app.ui.widget.compose.LegadoComposeTheme
 import io.legado.app.ui.widget.compose.LegadoMiuixActionButton
 import io.legado.app.ui.widget.compose.toMiuixPalette
 import io.legado.app.utils.toastOnUi
@@ -64,7 +68,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import top.yukonga.miuix.kmp.theme.MiuixTheme
 import java.util.UUID
 
 /** A real reader surface whose position and lifetime are independent of the main reader. */
@@ -132,7 +135,7 @@ class ReaderTemplatePreviewDialog : ComposeDialogFragment() {
         }
         return ComposeView(requireContext()).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-            setContent { MiuixTheme { PreviewContent(current) } }
+            setContent { LegadoComposeTheme { PreviewContent(current) } }
         }
     }
 
@@ -172,11 +175,23 @@ class ReaderTemplatePreviewDialog : ComposeDialogFragment() {
 
     @Composable
     private fun PreviewAction(label: Int, style: AppDialogStyle, modifier: Modifier, enabled: Boolean = true, onClick: () -> Unit) {
-        LegadoMiuixActionButton(
-            text = stringResource(label), palette = style.toMiuixPalette(),
-            modifier = modifier.alpha(if (enabled) 1f else .45f).semantics { if (!enabled) disabled() },
-            onClick = { if (enabled) onClick() }
-        )
+        val text=stringResource(label)
+        val palette=style.toMiuixPalette()
+        if(enabled) {
+            LegadoMiuixActionButton(text=text,palette=palette,modifier=modifier,onClick=onClick,
+                minWidth=0.dp,minHeight=48.dp,insidePadding=PaddingValues(horizontal=6.dp,vertical=8.dp))
+        } else if(useMiuixChrome()) {
+            MiuixButton(onClick={},enabled=false,modifier=modifier,minWidth=0.dp,minHeight=48.dp,
+                insideMargin=PaddingValues(horizontal=6.dp,vertical=8.dp),
+                colors=MiuixButtonDefaults.buttonColors(color=palette.surfaceVariant,
+                    disabledColor=palette.surfaceVariant,contentColor=palette.primaryText,
+                    disabledContentColor=palette.secondaryText)) {
+                Text(text,color=palette.secondaryText,fontSize=13.sp,maxLines=2)
+            }
+        } else TextButton(onClick={},enabled=false,modifier=modifier.heightIn(min=48.dp),
+            contentPadding=PaddingValues(horizontal=6.dp,vertical=8.dp)) {
+            Text(text,color=palette.secondaryText,fontSize=13.sp,maxLines=2)
+        }
     }
 
     private fun createLayer(context: Context, current: ReaderTemplatePreviewRequest): EpubDirectWebLayer {

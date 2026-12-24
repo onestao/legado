@@ -199,16 +199,15 @@ abstract class BaseReadBookActivity :
                 setLightStatusBar(ReadBookConfig.durConfig.curStatusIconDark())
             }
         } else {
-            val statusBarColor =
-                if (AppConfig.readBarStyleFollowPage
-                    && ReadBookConfig.durConfig.curBgType() == 0
-                    || useBgMeanColor
-                ) {
-                    ReadBookConfig.bgMeanColor
-                } else {
-                    ThemeStore.statusBarColor(this, AppConfig.isTransparentStatusBar)
-                }
-            setLightStatusBar(ColorUtils.isColorLight(statusBarColor))
+            // The visible menu owns the status-bar backdrop, not the reading-page ink
+            // or the user's global light/dark flag. The menu can be light over a dark page.
+            val statusBarColor = when {
+                binding.readMenu.isVisible -> binding.readMenu.menuChromeBackgroundColor()
+                (AppConfig.readBarStyleFollowPage && ReadBookConfig.durConfig.curBgType() == 0) ||
+                    useBgMeanColor -> ReadBookConfig.bgMeanColor
+                else -> ThemeStore.statusBarColor(this, AppConfig.isTransparentStatusBar)
+            }
+            setLightStatusBar(ReaderChromeContrast.prefersDarkIcons(statusBarColor))
         }
     }
 

@@ -1,6 +1,11 @@
 package io.legado.app.ui.main.bookshelf.compose
 
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import io.legado.app.ui.widget.compose.LegadoMiuixCard
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -38,7 +43,7 @@ fun BookshelfListRenderConfig.roundedCardMetrics(compact: Boolean): BookListCard
     return BookListCardMetrics(
         minHeight = if (compact) roundedCompactMinHeight else roundedMinHeight,
         horizontalPadding = if (compact) 10.dp else 12.dp,
-        verticalPadding = if (compact) 8.dp else 10.dp,
+        verticalPadding = if (compact) 5.dp else 6.dp,
         coverWidth = if (compact) cardCompactCoverWidth else cardCoverWidth,
         cornerRadius = palette.actionRadius
     )
@@ -62,33 +67,32 @@ fun BookListCardSurface(
         renderConfig.classicCardMetrics(compact)
     }
     val shape = RoundedCornerShape(if (rounded) palette.panelRadius else metrics.cornerRadius)
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .then(
-                if (rounded) {
-                    Modifier.appSettingPanelBackground(
-                        normalColor = palette.rowColor,
-                        panelImage = renderConfig.panelImage,
-                        borderColor = palette.borderColor,
-                        radiusPx = palette.panelRadiusPx
-                    )
-                } else {
-                    Modifier
-                }
-            )
-            .heightIn(min = metrics.minHeight)
-            .combinedClickable(
-                onClick = onClick,
-                onLongClick = onLongClick
-            )
-            .padding(
-                horizontal = metrics.horizontalPadding,
-                vertical = metrics.verticalPadding
+    val row: @Composable () -> Unit = {
+        Row(
+            modifier = Modifier.fillMaxWidth().heightIn(min = metrics.minHeight)
+                .combinedClickable(role = Role.Button, onClick = onClick, onLongClick = onLongClick)
+                .padding(horizontal = metrics.horizontalPadding, vertical = metrics.verticalPadding),
+            verticalAlignment = Alignment.CenterVertically
+        ) { content(metrics) }
+    }
+    if (rounded && renderConfig.panelImage == null) {
+        // Native dual-engine card, not a recreated shape with fake click animation.
+        LegadoMiuixCard(
+            modifier = modifier.fillMaxWidth().then(
+                palette.borderColor?.let { Modifier.border(1.dp, Color(it), shape) } ?: Modifier
             ),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        content(metrics)
+            color = Color(palette.rowColor), contentColor = palette.primaryText,
+            cornerRadius = palette.panelRadius, insidePadding = PaddingValues(0.dp)
+        ) { row() }
+    } else {
+        // Retain the user-selected classic style and existing image-backed card treatment.
+        androidx.compose.foundation.layout.Box(
+            modifier = modifier.fillMaxWidth().clip(shape).then(
+                if (rounded) Modifier.appSettingPanelBackground(
+                    normalColor = palette.rowColor, panelImage = renderConfig.panelImage,
+                    borderColor = palette.borderColor, radiusPx = palette.panelRadiusPx
+                ) else Modifier
+            )
+        ) { row() }
     }
 }

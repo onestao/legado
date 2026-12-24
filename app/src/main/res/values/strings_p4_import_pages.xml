@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="p4_import_folder">Folder · Open</string>
+    <string name="p4_import_existing">On bookshelf · Read</string>
+    <string name="p4_import_selected">Selected for import</string>
+    <string name="p4_import_available">Available to import</string>
+</resources>

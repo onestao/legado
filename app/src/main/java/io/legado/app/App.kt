@@ -38,18 +38,19 @@ import io.legado.app.help.CrashHandler
 import io.legado.app.help.DefaultData
 import io.legado.app.help.DispatchersMonitor
 import io.legado.app.help.LifecycleHelp
+import io.legado.app.ui.book.read.ReadAloudAppWideCapsuleController
 import io.legado.app.help.RuleBigDataHelp
 import io.legado.app.help.book.BookHelp
 import io.legado.app.help.config.AppConfig
-import io.legado.app.help.config.AppearanceKitManager
 import io.legado.app.help.config.ReadBookConfig
-import io.legado.app.help.config.ThemeConfig.applyDayNight
+import io.legado.app.help.config.ThemeConfig
 import io.legado.app.help.config.ThemeConfig.applyDayNightInit
 import io.legado.app.lib.theme.ThemeRuntimeKeys
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.http.Cronet
 import io.legado.app.help.http.ObsoleteUrlFactory
 import io.legado.app.help.http.okHttpClient
+import io.legado.app.help.readaloud.plugin.TtsPluginManager
 import io.legado.app.help.rhino.NativeBaseSource
 import io.legado.app.help.source.SourceHelp
 import io.legado.app.help.storage.Backup
@@ -63,30 +64,16 @@ import io.legado.app.utils.defaultSharedPreferences
 import io.legado.app.utils.getPrefBoolean
 import io.legado.app.utils.isDebuggable
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.withContext
 import org.chromium.base.ThreadUtils
 import splitties.init.appCtx
 import splitties.systemservices.notificationManager
 import java.net.URL
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicLong
 import java.util.logging.Level
 
 class App : Application() {
 
     private lateinit var oldConfig: Configuration
-    private val themeConfigurationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var themeConfigurationJob: Job? = null
-    private val themeConfigurationMutex = Mutex()
-    private val themeConfigurationGeneration = AtomicLong()
 
     override fun onCreate() {
         super.onCreate()
@@ -98,6 +85,7 @@ class App : Application() {
         oldConfig = Configuration(resources.configuration)
         applyDayNightInit(this)
         registerActivityLifecycleCallbacks(LifecycleHelp)
+        ReadAloudAppWideCapsuleController.install(this)
         defaultSharedPreferences.registerOnSharedPreferenceChangeListener(AppConfig)
         Coroutine.async {
             RestoreJournal.recoverIfNeeded("应用启动检测到上次恢复未完成")
@@ -116,6 +104,7 @@ class App : Application() {
             DefaultData.upVersion()
             AppFreezeMonitor.init(this@App)
             DispatchersMonitor.init()
+            TtsPluginManager.initialize()
             URL.setURLStreamHandlerFactory(ObsoleteUrlFactory(okHttpClient))
             launch { installGmsTlsProvider(appCtx) }
             initRhino()
@@ -176,34 +165,8 @@ class App : Application() {
         if (nightChanged && AppConfig.themeMode == "0") {
             val expectedNight = newConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
                 Configuration.UI_MODE_NIGHT_YES
-            val generation = themeConfigurationGeneration.incrementAndGet()
-            themeConfigurationJob?.cancel()
-            themeConfigurationJob = themeConfigurationScope.launch {
-                try {
-                    themeConfigurationMutex.lock()
-                    try {
-                        currentCoroutineContext().ensureActive()
-                        if (generation != themeConfigurationGeneration.get()) return@launch
-                        val applied = AppearanceKitManager.applyCurrentModeTheme(this@App, expectedNight)
-                        currentCoroutineContext().ensureActive()
-                        if (!applied || generation != themeConfigurationGeneration.get()) return@launch
-                    } finally {
-                        themeConfigurationMutex.unlock()
-                    }
-                    withContext(Dispatchers.Main.immediate) {
-                        //必须用 newConfig 的 expectedNight，resources.configuration 被包装上下文固定为启动模式，跟随系统切换后不更新，否则会跳过 applyDayNight
-                        if (generation == themeConfigurationGeneration.get() &&
-                            AppConfig.themeMode == "0"
-                        ) {
-                            applyDayNight(this@App, expectedNight)
-                        }
-                    }
-                } catch (_: CancellationException) {
-                    // A newer system theme request superseded this one.
-                } catch (e: Throwable) {
-                    AppLog.put("apply system theme failed\n${e.localizedMessage}", e)
-                }
-            }
+            // Use the actual system Configuration, not a wrapped Activity's cached uiMode.
+            ThemeConfig.requestModeTransition("0", expectedNight)
         }
         oldConfig = Configuration(newConfig)
     }

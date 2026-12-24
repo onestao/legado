@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="appearance_settings">Appearance</string>
+    <string name="appearance_settings_summary">Theme, colors, fonts, backgrounds, navigation and display</string>
+    <string name="appearance_theme_colors">Theme and colors</string>
+    <string name="appearance_fonts_background">Fonts and backgrounds</string>
+    <string name="appearance_home_navigation">Home and navigation</string>
+    <string name="appearance_layout_motion">Layout and motion</string>
+    <string name="appearance_cards_lists">Cards and lists</string>
+    <string name="appearance_reader_launch">Reader and launch</string>
+    <string name="appearance_font_settings">Theme fonts</string>
+    <string name="appearance_font_settings_summary">Edit the theme UI and title fonts, colors and default size · %1$s</string>
+    <string name="appearance_system_font_scale">System font size</string>
+    <string name="appearance_background_settings">Background images</string>
+    <string name="appearance_background_settings_summary">Edit main, book detail and panel backgrounds for the current theme</string>
+    <string name="appearance_surface_settings">Card and panel appearance</string>
+    <string name="appearance_surface_settings_summary">Edit current theme corner radius, card shadows, transparency and borders</string>
+    <string name="appearance_theme_packages">Theme packages</string>
+    <string name="appearance_share_templates">Excerpt share templates</string>
+    <string name="appearance_share_templates_summary">Manage HTML templates used for sharing excerpts as images</string>
+    <string name="appearance_custom_theme_name">%1$s (custom)</string>
+    <string name="appearance_edit_current_theme">Customize current theme</string>
+    <string name="appearance_save_apply">Save and apply</string>
+    <string name="appearance_ui_font_size">App font size</string>
+    <string name="appearance_ui_font_size_summary">Changes app controls, not book text. This screen updates immediately; older screens inherit the size when reopened. Choose the theme/system default to reset.</string>
+    <string name="appearance_font_follow_theme">Theme / system default</string>
+    <string name="appearance_font_compact">Compact (%1$s)</string>
+    <string name="appearance_font_normal">Normal (%1$s)</string>
+    <string name="appearance_font_large">Large (%1$s)</string>
+</resources>

@@ -434,6 +434,11 @@ interface BookDao {
         durChapterTime: Long
     )
 
+    // Only replace readConfig; never write a stale full Book when changing its voice.
+    @TypeConverters(Book.Converters::class)
+    @Query("UPDATE books SET readConfig = :config WHERE bookUrl = :bookUrl")
+    fun updateReadConfigForSpeech(bookUrl: String, config: Book.ReadConfig?): Int
+
     @Query("update books set customTag = :customTag where bookUrl = :bookUrl")
     fun updateCustomTag(bookUrl: String, customTag: String?)
 

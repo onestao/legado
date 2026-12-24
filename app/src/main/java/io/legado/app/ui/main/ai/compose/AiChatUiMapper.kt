@@ -405,7 +405,7 @@ private fun parseToolDisplayPayload(
                 books = books
             )
         }
-        "search_web_tavily" -> {
+        "search_web_tavily", "search_web_free" -> {
             val webResults = root?.optJSONArray("results")?.let { array ->
                 buildList {
                     for (index in 0 until array.length()) {
@@ -424,7 +424,10 @@ private fun parseToolDisplayPayload(
                 type = AiToolPreviewType.WebResults,
                 title = context.getString(R.string.ai_tool_web_search),
                 summary = if (webResults.isNotEmpty()) {
-                    "找到 ${webResults.size} 条网页"
+                    val provider = root?.optString("provider").orEmpty()
+                    "找到 ${webResults.size} 条网页" + if (provider.isNotBlank()) " · $provider" else ""
+                } else if (root?.optBoolean("ok", true) == false) {
+                    root?.optString("error").orEmpty().ifBlank { "联网搜索失败" }
                 } else {
                     root?.optString("query")?.takeIf { it.isNotBlank() }?.let { "搜索：$it" }
                         ?: summarizeProcessDetail(raw, context.getString(R.string.ai_tool_status_calling))

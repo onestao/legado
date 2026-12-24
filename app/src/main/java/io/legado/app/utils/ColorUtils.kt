@@ -17,6 +17,30 @@ object ColorUtils {
         return ColorUtils.calculateLuminance(color) >= 0.5
     }
 
+    /** For black/white foreground roles, prefer higher WCAG contrast rather than classifying a theme. */
+    fun prefersDarkForeground(@ColorInt opaqueBackground: Int): Boolean {
+        val l = ColorUtils.calculateLuminance(opaqueBackground)
+        return (l + 0.05) / 0.05 >= 1.05 / (l + 0.05)
+    }
+
+    /** Keep a chosen text color when readable; otherwise use the higher-contrast neutral. */
+    @ColorInt
+    fun readableForeground(@ColorInt foreground: Int, @ColorInt background: Int): Int {
+        val opaque = stripAlpha(background)
+        if (ColorUtils.calculateContrast(foreground, opaque) >= 4.5) return foreground
+        return if (prefersDarkForeground(opaque)) Color.BLACK else Color.WHITE
+    }
+
+    /** The higher-contrast black/white foreground, after alpha compositing the surface.
+     * Do not use the generic 0.5 luminance classifier for readable text. */
+    @ColorInt
+    fun contrastTextColor(@ColorInt surface: Int, @ColorInt backdrop: Int): Int {
+        val opaque = ColorUtils.compositeColors(surface, stripAlpha(backdrop))
+        return if (ColorUtils.calculateContrast(Color.BLACK, opaque) >=
+            ColorUtils.calculateContrast(Color.WHITE, opaque)
+        ) Color.BLACK else Color.WHITE
+    }
+
     fun intToString(intColor: Int): String {
         return String.format("#%06X", 0xFFFFFF and intColor)
     }

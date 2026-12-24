@@ -6,13 +6,15 @@ import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
 import kotlinx.parcelize.Parcelize
+import java.util.UUID
 
 @Parcelize
 @Entity(
     tableName = "book_characters",
     indices = [
         Index(value = ["bookUrl"]),
-        Index(value = ["bookUrl", "name"], unique = true)
+        Index(value = ["bookUrl", "name"], unique = true),
+        Index(value = ["entityUuid"], unique = true)
     ]
 )
 data class BookCharacter(
@@ -53,7 +55,9 @@ data class BookCharacter(
     @ColumnInfo(defaultValue = "0")
     var createdAt: Long = System.currentTimeMillis(),
     @ColumnInfo(defaultValue = "0")
-    var updatedAt: Long = System.currentTimeMillis()
+    var updatedAt: Long = System.currentTimeMillis(),
+    @ColumnInfo(defaultValue = "")
+    var entityUuid: String = ""
 ) : Parcelable {
 
     fun displayName(): String = name.ifBlank { "未命名角色" }
@@ -71,6 +75,10 @@ data class BookCharacter(
     }
 
     companion object {
+        fun newEntityUuid(): String = UUID.randomUUID().toString().replace("-", "")
+
+        fun validEntityUuid(value: String?): Boolean = value?.matches(Regex("[0-9a-f]{32}")) == true
+
         const val ROLE_NORMAL = 0
         const val ROLE_IMPORTANT = 1
         const val ROLE_MAIN = 2

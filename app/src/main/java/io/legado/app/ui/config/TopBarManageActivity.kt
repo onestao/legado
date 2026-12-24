@@ -1,5 +1,6 @@
 package io.legado.app.ui.config
 
+import io.legado.app.ui.widget.compose.setLegadoContent
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
@@ -143,7 +144,7 @@ class TopBarManageActivity : BaseActivity<ActivityThemeManageBinding>(),
                 0,
                 1f
             )
-            setContent {
+            setLegadoContent {
                 TopBarManageScreen(
                     entries = entriesState,
                     activeDirName = activeDirNameState,

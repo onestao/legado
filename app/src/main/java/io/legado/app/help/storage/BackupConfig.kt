@@ -2,6 +2,7 @@ package io.legado.app.help.storage
 
 import io.legado.app.R
 import io.legado.app.constant.PreferKey
+import io.legado.app.lib.theme.UiDesignPreferences
 import io.legado.app.utils.FileUtils
 import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonObject
@@ -89,6 +90,12 @@ object BackupConfig {
     )
 
     private val themePrefKeys = arrayOf(
+        UiDesignPreferences.ENGINE,
+        UiDesignPreferences.COLOR_MODE,
+        UiDesignPreferences.SEED_ARGB,
+        UiDesignPreferences.PALETTE_STYLE,
+        UiDesignPreferences.GLASS,
+        UiDesignPreferences.FONT_SCALE,
         PreferKey.cPrimary,
         PreferKey.cAccent,
         PreferKey.cBackground,

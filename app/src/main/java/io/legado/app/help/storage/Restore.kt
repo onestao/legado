@@ -137,6 +137,9 @@ object Restore {
     suspend fun restoreLocked(path: String) {
         mutex.withLock {
             val journalGeneration = RestoreJournal.begin(RestoreJournal.buildSnapshotTargets(path))
+            // Restores may replace HTTP source IDs or grouping preferences. Retire
+            // session-local undo before writes, then refresh even on rollback.
+            io.legado.app.help.readaloud.speech.TtsEngineMetadataStore.onHttpGroupingPreferencesRestored()
             try {
                 restore(path)
                 RestoreJournal.markPendingValidation(journalGeneration)
@@ -146,6 +149,8 @@ object Restore {
                     journalGeneration
                 )
                 throw e
+            } finally {
+                io.legado.app.help.readaloud.speech.TtsEngineMetadataStore.onHttpGroupingPreferencesRestored()
             }
         }
     }
@@ -287,6 +292,7 @@ object Restore {
 
             map.forEach { (key, value) ->
                 if (BackupConfig.keyIsNotIgnore(key) &&
+                    key != PreferKey.ttsSpeechRatePercent &&
                     key != PreferKey.advancedTitleLottieJson &&
                     key != PreferKey.advancedTitleLottiePath
                 ) {
@@ -316,6 +322,16 @@ object Restore {
                         }
                     }
                 }
+            }
+            // Old backups must clear a newer exact-rate override in the same transaction.
+            val exact = io.legado.app.help.readaloud.speech.GlobalSpeechRateScale
+                .restoredBackupPercent(map[PreferKey.ttsSpeechRate], map[PreferKey.ttsSpeechRatePercent])
+            if (exact != null) {
+                edit.putInt(PreferKey.ttsSpeechRatePercent, exact)
+                edit.putInt(PreferKey.ttsSpeechRate,
+                    io.legado.app.help.readaloud.speech.GlobalSpeechRateScale.legacyRaw(exact))
+            } else if (map.containsKey(PreferKey.ttsSpeechRate)) {
+                edit.remove(PreferKey.ttsSpeechRatePercent)
             }
             edit.commit()
         }
@@ -354,52 +370,23 @@ object Restore {
     }
 
     private fun restoreBookCharacters(path: String) {
-        val characters = fileToListT<BookCharacter>(path, Backup.bookCharactersFileName) ?: return
         kotlin.runCatching {
+            val characters = if (File(path, Backup.bookCharactersFileName).isFile)
+                requireNotNull(fileToListT<BookCharacter>(path, Backup.bookCharactersFileName)) else emptyList()
+            val relations = if (File(path, Backup.bookCharacterRelationsFileName).isFile)
+                requireNotNull(fileToListT<BookCharacterRelation>(path, Backup.bookCharacterRelationsFileName)) else emptyList()
+            // Older backups omit new files; missing means no change, malformed means abort.
+            val records = if (File(path, Backup.knowledgeRecordsFileName).isFile)
+                requireNotNull(fileToListT<io.legado.app.data.entities.KnowledgeRecord>(path, Backup.knowledgeRecordsFileName)) else emptyList()
+            val groups = if (File(path, Backup.knowledgeSpeakerGroupsFileName).isFile)
+                requireNotNull(fileToListT<io.legado.app.help.knowledge.KnowledgeStore.VoiceGroupSnapshot>(path, Backup.knowledgeSpeakerGroupsFileName)) else emptyList()
             restoreBookCharacterAvatars(path)
-            val idMap = hashMapOf<Long, Long>()
-            characters.forEach { character ->
-                val oldId = character.id
-                val normalized = character.copy(
-                    avatar = restoreBookCharacterAvatarPath(character.avatar),
-                    updatedAt = character.updatedAt.takeIf { it > 0 } ?: System.currentTimeMillis()
-                )
-                val exists = appDb.bookCharacterDao.getCharacter(normalized.bookUrl, normalized.name)
-                val newId = if (exists != null) {
-                    appDb.bookCharacterDao.updateCharacter(normalized.copy(id = exists.id))
-                    exists.id
-                } else {
-                    appDb.bookCharacterDao.insertCharacter(normalized.copy(id = 0L))
-                }
-                if (oldId > 0L) {
-                    idMap[oldId] = newId
-                }
-            }
-            fileToListT<BookCharacterRelation>(path, Backup.bookCharacterRelationsFileName)
-                ?.forEach { relation ->
-                    val fromId = idMap[relation.fromCharacterId] ?: return@forEach
-                    val toId = idMap[relation.toCharacterId] ?: return@forEach
-                    val saving = relation.copy(
-                        id = 0L,
-                        fromCharacterId = fromId,
-                        toCharacterId = toId,
-                        relationName = relation.relationName.ifBlank { "关系" },
-                        updatedAt = relation.updatedAt.takeIf { it > 0 } ?: System.currentTimeMillis()
-                    )
-                    val exists = appDb.bookCharacterDao.getRelation(
-                        saving.bookUrl,
-                        saving.fromCharacterId,
-                        saving.toCharacterId,
-                        saving.relationName
-                    )
-                    if (exists != null) {
-                        appDb.bookCharacterDao.updateRelation(saving.copy(id = exists.id))
-                    } else {
-                        appDb.bookCharacterDao.insertRelation(saving)
-                    }
-                }
+            val normalized = characters.map { it.copy(avatar = restoreBookCharacterAvatarPath(it.avatar.orEmpty()),
+                entityUuid = it.entityUuid.orEmpty()) }
+            io.legado.app.help.knowledge.KnowledgeStore.instance.restoreBackup(normalized, relations, records, groups)
         }.onFailure {
             AppLog.put("恢复角色资料出错\n${it.localizedMessage}", it)
+            appCtx.toastOnUi("角色与音色资料恢复失败，已保留当前资料")
         }
     }
 

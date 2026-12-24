@@ -32,7 +32,7 @@ class ComposeChoiceListDialog : ComposeDialogFragment() {
         val args = arguments ?: Bundle()
         return ComposeView(requireContext()).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-            setContent {
+            setLegadoContent {
                 LaunchedEffect(onSelected == null) {
                     if (onSelected == null) {
                         dismissAllowingStateLoss()

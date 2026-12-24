@@ -11,6 +11,7 @@ import androidx.fragment.app.FragmentStatePagerAdapter
 import androidx.lifecycle.lifecycleScope
 import androidx.viewpager.widget.ViewPager
 import io.legado.app.R
+import io.legado.app.ui.management.RemainingToolsUiPolicy
 import io.legado.app.base.BaseActivity
 import io.legado.app.constant.AppLog
 import io.legado.app.data.appDb
@@ -54,7 +55,7 @@ class RssFavoritesActivity : BaseActivity<ActivityRssFavoritesBinding>() {
                 return
             }
             if (item == -1) {
-                item = currentItem
+                item = currentItem.coerceIn(groupList.indices)
             }
             lifecycleScope.launch {
                 delay(100)
@@ -74,7 +75,7 @@ class RssFavoritesActivity : BaseActivity<ActivityRssFavoritesBinding>() {
             }
 
             override fun onPageSelected(position: Int) {
-                currentGroup = groupList[position]
+                currentGroup = groupList.getOrNull(position).orEmpty()
             }
 
             override fun onPageScrollStateChanged(state: Int) {}
@@ -115,17 +116,26 @@ class RssFavoritesActivity : BaseActivity<ActivityRssFavoritesBinding>() {
             appDb.rssStarDao.flowGroups().catch {
                 AppLog.put("订阅分组数据获取失败\n${it.localizedMessage}", it)
             }.distinctUntilChanged().flowOn(IO).collect {
+                val preferred = currentGroup.ifBlank { groupList.getOrNull(binding.viewPager.currentItem).orEmpty() }
+                val oldPosition = binding.viewPager.currentItem
                 groupList.clear()
                 groupList.addAll(it)
-                if (groupList.size == 1) {
-                    binding.tabLayout.gone()
+                if (groupList.size <= 1) binding.tabLayout.gone() else binding.tabLayout.visible()
+                if (groupList.isEmpty()) {
+                    binding.viewPager.gone()
+                    binding.tvEmptyFavorites.visible()
                 } else {
-                    binding.tabLayout.visible()
+                    binding.tvEmptyFavorites.gone()
+                    binding.viewPager.visible()
                 }
                 if (groupsMenu != null) {
                     upGroupsMenu()
                 }
                 adapter.notifyDataSetChanged()
+                RemainingToolsUiPolicy.favoriteGroupPosition(groupList, preferred, oldPosition)?.let { position ->
+                    binding.viewPager.setCurrentItem(position, false)
+                    currentGroup = groupList[position]
+                } ?: run { currentGroup = "" }
             }
         }
     }
@@ -136,7 +146,7 @@ class RssFavoritesActivity : BaseActivity<ActivityRssFavoritesBinding>() {
         }
         alert(R.string.draw) {
             val item = binding.viewPager.currentItem
-            val group = groupList[item]
+            val group = groupList.getOrNull(item) ?: return@alert
             setMessage(
                 getString(R.string.sure_del) + "\n<" + group + ">" + getString(R.string.group)
             )

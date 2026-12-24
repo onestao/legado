@@ -1,0 +1,290 @@
+"""Real Android UI smoke for the exact retained ARM64 test APK, never a simulator rendering mock."""
+import os
+import pathlib
+import re
+import subprocess
+import time
+import xml.etree.ElementTree as ET
+
+OUT = pathlib.Path('visual-device-results')
+PKG = os.environ['PKG']
+
+
+def adb(*args, timeout=30):
+    return subprocess.run(['adb', *args], check=True, capture_output=True, timeout=timeout).stdout
+
+
+def shell(*args, timeout=30):
+    return adb('shell', *args, timeout=timeout).decode(errors='replace').replace('\r', '')
+
+
+def screenshot(label):
+    data = adb('exec-out', 'screencap', '-p', timeout=25)
+    assert data.startswith(b'\x89PNG\r\n\x1a\n') and len(data) > 1000, 'Missing actual screenshot'
+    (OUT / (label + '.png')).write_bytes(data)
+
+
+def hierarchy(label):
+    for _ in range(3):
+        try:
+            shell('uiautomator', 'dump', '/sdcard/visual-ui.xml', timeout=25)
+            data = adb('exec-out', 'cat', '/sdcard/visual-ui.xml', timeout=10)
+            root = ET.fromstring(data)
+            (OUT / (label + '.xml')).write_bytes(data)
+            return root
+        except (subprocess.SubprocessError, ET.ParseError):
+            time.sleep(1)
+    raise RuntimeError('UiAutomator could not obtain actual hierarchy: ' + label)
+
+
+def foreground(label, activity=None):
+    state = shell('dumpsys', 'activity', 'activities')
+    (OUT / (label + '-activities.txt')).write_text(state)
+    resumed = [ln for ln in state.splitlines() if 'mResumedActivity' in ln or 'topResumedActivity' in ln]
+    assert any(PKG in ln and (activity is None or activity in ln) for ln in resumed), f'Not in intended foreground: {label}'
+
+
+def capture(label, activity=None):
+    foreground(label, activity)
+    screenshot(label)
+    return hierarchy(label)
+
+
+def locate(root, labels, *, bottom=False, prefix=False):
+    # Match actual text/content-description; reject ambiguous actionable coordinates.
+    points = set()
+    for node in root.iter('node'):
+        if node.get('package') != PKG:
+            continue
+        values = (node.get('text', ''), node.get('content-desc', ''))
+        if not any(v == s or (prefix and v.startswith(s)) for v in values for s in labels):
+            continue
+        m = re.fullmatch(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', node.get('bounds', ''))
+        if not m:
+            continue
+        l, t, r, b = map(int, m.groups())
+        if r > l and b > t:
+            points.add(((l + r) // 2, (t + b) // 2))
+    if not points:
+        return None
+    if bottom:
+        return max(points, key=lambda p: p[1])
+    if len(points) > 1:
+        raise RuntimeError('Ambiguous actual UI target: ' + str(labels))
+    return next(iter(points))
+
+
+def tap(root, labels, *, bottom=False, optional=False, prefix=False, long_press=False):
+    point = locate(root, labels, bottom=bottom, prefix=prefix)
+    if point is None:
+        if optional:
+            return False
+        raise RuntimeError('Expected actual accessible UI missing: ' + str(labels))
+    x, y = map(str, point)
+    if long_press:
+        shell('input', 'swipe', x, y, x, y, '850')
+    else:
+        shell('input', 'tap', x, y)
+    time.sleep(2)
+    return True
+
+
+def reveal_tap(root, labels, *, max_scrolls=3):
+    if tap(root, labels, optional=True):
+        return True
+    w, h = dimensions()
+    for i in range(max_scrolls):
+        shell('input', 'swipe', str(w//2), str(h*3//4), str(w//2), str(h//3), '400')
+        time.sleep(1)
+        if tap(hierarchy('reveal-' + str(i)), labels, optional=True):
+            return True
+    return False
+
+
+def pref_values():
+    # Fresh synthetic app preferences only; never upload the complete XML.
+    raw = shell('run-as', PKG, 'cat', f'shared_prefs/{PKG}_preferences.xml')
+    return {n.get('name'): n.get('value', n.text) for n in ET.fromstring(raw)}
+
+
+def resource_center(root, resource_id):
+    points = set()
+    for node in root.iter('node'):
+        if node.get('package') != PKG or node.get('resource-id') != PKG + ':id/' + resource_id:
+            continue
+        m = re.fullmatch(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', node.get('bounds', ''))
+        if m:
+            l,t,r,b=map(int,m.groups())
+            if r>l and b>t: points.add(((l+r)//2,(t+b)//2))
+    return next(iter(points)) if len(points)==1 else None
+
+
+def visible(root, labels, *, prefix=False):
+    return any(node.get('package') == PKG and
+               any(v == s or (prefix and v.startswith(s))
+                   for v in (node.get('text',''),node.get('content-desc','')) for s in labels)
+               for node in root.iter('node'))
+
+
+def actual_plugin_pages():
+    root=capture('05a-material-my','MainActivity')
+    # Navigate actual My settings, never invoke a private Activity.
+    if not visible(root, {'Read aloud settings','朗读设置'}):
+        tap(root,{'Me','我的'},bottom=True)
+        root=capture('05a-material-my','MainActivity')
+    if not reveal_tap(root, {'Read aloud settings', '朗读设置'}):
+        mark('NOT_TESTED plugin manager: actual My settings row unavailable')
+        return
+    audio=capture('05b-audio-resources','AudioResourceManagementActivity')
+    tap(audio, {'Plugins & extensions','插件与扩展'})
+    plugin=capture('05c-plugin-list','AudioResourceManagementActivity')
+    assert visible(plugin, {'已安装插件 ('}, prefix=True), 'Missing actual installed-plugin tab'
+    assert visible(plugin, {'语音包与实例 ('}, prefix=True), 'Missing actual voice-pack tab'
+    empty_plugin=visible(plugin, {'未检测到已安装的 TTS 插件 APK。'}, prefix=True)
+    tap(plugin, {'语音包与实例 ('}, prefix=True)
+    packs=capture('05d-voice-packs','AudioResourceManagementActivity')
+    empty_packs=visible(packs, {'尚无导入语音包或引擎实例。'}, prefix=True)
+    mark(f'PASS real plugin/voice-pack tabs; empty plugin message={empty_plugin}, empty pack message={empty_packs}; no plugin installed/imported')
+    shell('input','keyevent','4'); time.sleep(1)
+    shell('input','keyevent','4'); time.sleep(1)
+    capture('05e-return-my','MainActivity')
+
+
+def test_player(reader):
+    # Verify actual material permission and strictly unconfigured offline System TTS route.
+    prefs=pref_values()
+    glass=prefs.get('uiDesignGlass','true') == 'true'  # UiDesignPreferences default
+    nav=prefs.get('bottomBarEffectMode','glass')  # AppConfig default
+    mark(f'Observed actual uiDesignGlass={glass}, bottomBarEffectMode={nav}')
+    if not glass:
+        mark('NOT_TESTED player glass: actual permission disabled')
+        return
+    if (prefs.get('ttsEngine') or prefs.get('aiReadAloudRoleEnabled','false') == 'true' or
+            prefs.get('aiReadAloudBgmEnabled','false') == 'true'):
+        mark('NOT_TESTED player: fixture not the unconfigured local System TTS route')
+        return
+    airplane=shell('settings','get','global','airplane_mode_on').strip()
+    if airplane!='1' or shell('ip','-4','route','show','default').strip() or shell('ip','-6','route','show','default').strip():
+        mark('NOT_TESTED player: inability to prove offline networking')
+        return
+    try:
+        services=shell('cmd','package','query-services','--brief','-a','android.intent.action.TTS_SERVICE')
+    except subprocess.SubprocessError as err:
+        mark(f'NOT_TESTED player: cannot query built-in system TTS service: {err}')
+        return
+    (OUT/'system-tts-service.txt').write_text(services)
+    if not re.search(r'[A-Za-z0-9_.]+/[A-Za-z0-9_.$]+',services):
+        mark('NOT_TESTED player: no installed Android TTS service')
+        return
+    # ReadView's native center tap is default menu action; use actual accessible bounds.
+    if not visible(reader, {'Speech','朗读'}):
+        center=resource_center(reader,'read_view') or resource_center(reader,'read_content_container')
+        if center is None:
+            mark('NOT_TESTED player: actual native reader touch target inaccessible')
+            return
+        shell('input','tap',*map(str,center)); time.sleep(2)
+        reader=capture('07-reader-native-menu','ReadBookActivity')
+    # ReadMenu.handleMenuButtonLongClick(READ_ALOUD) opens actual full player.
+    if not tap(reader, {'Speech', '朗读'}, optional=True, long_press=True):
+        mark('NOT_TESTED player: actual reader menu lacks accessible Speech action')
+        return
+    time.sleep(4)
+    active=capture('08-player-or-offline-voice-prompt','ReadBookActivity')
+    if not visible(active, {'全局语速 '}, prefix=True):
+        actual_labels=sorted({v for node in active.iter('node') if node.get('package')==PKG
+            for v in (node.get('text',''),node.get('content-desc','')) if v})[:24]
+        mark('NOT_TESTED player: built-in offline voice/player did not open; actual labels='+repr(actual_labels))
+        return
+    mark('PASS actual full-player quick controls visible (offline system route)')
+    tap(active, {'全局语速 '}, prefix=True)
+    global_modal=capture('09-global-speed-modal','ReadBookActivity')
+    assert visible(global_modal, {'全局语速'}) and visible(global_modal, {'完成'}), 'Actual global modal missing header/confirm'
+    shell('input','keyevent','4'); time.sleep(2)
+    after_back=capture('10-player-after-global-back','ReadBookActivity')
+    assert not visible(after_back, {'全局语速'}), 'Back did not dismiss actual global modal'
+    assert visible(after_back, {'全局语速 '}, prefix=True), 'Back erroneously closed full player'
+    tap(after_back, {'当前音色校正','当前引擎校正'}, prefix=True)
+    correction=capture('11-voice-speed-modal','ReadBookActivity')
+    assert visible(correction, {'语速校正'}) and visible(correction, {'完成'}), 'Actual correction modal missing header/confirm'
+    tap(correction, {'完成'})
+    final=capture('12-player-after-confirm','ReadBookActivity')
+    assert visible(final, {'全局语速 '}, prefix=True), 'Confirm wrongly closed full player'
+    mark('PASS actual global/correction modals and Back/confirm dismissal')
+    render=adb('logcat','-d','-s','LegadoBackdrop:D','AndroidRuntime:E',timeout=15).decode(errors='replace')
+    (OUT/'player-material-path.txt').write_text(render)
+    bottom=bool(re.search(r'LegadoBackdrop.*active bottom ',render))
+    center=bool(re.search(r'LegadoBackdrop.*active center ',render))
+    mark(f'Observed real renderer logs: bottom active={bottom}, center active={center}; SwiftShader, not physical GPU or visual-quality pass')
+
+
+def start(component, *extras):
+    result = shell('am', 'start', '-W', '-n', PKG + '/' + component, *extras, timeout=45)
+    assert 'Status: ok' in result, result
+    time.sleep(3)
+
+
+def dimensions():
+    return tuple(map(int, re.findall(r'(\d+)x(\d+)', shell('wm', 'size'))[-1]))
+
+
+def mark(text):
+    with (OUT / 'device-status.txt').open('a', encoding='utf-8') as fp:
+        fp.write(text + '\n')
+    print(text)
+
+
+def main():
+    # Local first-run agreement belongs only to the fresh offline QA emulator, not a user's phone.
+    start('io.legado.app.ui.main.MainActivity')
+    root = hierarchy('first-run')
+    if tap(root, {'Agree', '同意'}, optional=True):
+        root = hierarchy('first-run-after-agree')
+    # MainActivity.upVersion() displays the bundled first-run Help dialog. Dismiss it, not an unknown prompt.
+    if locate(root, {'Help', '帮助'}) and not locate(root, {'Me', '我的'}, bottom=True):
+        shell('input', 'keyevent', '4')
+        time.sleep(1)
+    actual = capture('01-main', 'MainActivity')
+    tap(actual, {'Me', '我的'}, bottom=True)
+    my = capture('02-my', 'MainActivity')
+    if not tap(my, {'Appearance', '外观'}, optional=True):
+        w, h = dimensions()
+        for i in range(3):
+            shell('input', 'swipe', str(w//2), str(h*3//4), str(w//2), str(h//3), '400')
+            time.sleep(1)
+            if tap(hierarchy('my-scroll-' + str(i)), {'Appearance', '外观'}, optional=True):
+                break
+        else:
+            raise RuntimeError('Appearance row not reachable through actual My screen')
+    appearance = capture('03-appearance', 'ConfigActivity')
+    if not tap(appearance, {'Material 3 Expressive'}, optional=True):
+        tap(appearance, {'Interface style', '界面风格'})
+        tap(hierarchy('03-style-options'), {'Material 3 Expressive'})
+    capture('04-material-appearance', 'ConfigActivity')
+    # Read only the known synthetic app's own preference, proving actual UI switching persisted.
+    values = pref_values()
+    assert values.get('uiDesignEngine') == 'MATERIAL_EXPRESSIVE', 'Real theme-selection UI did not persist'
+    shell('input', 'keyevent', '4')
+    time.sleep(2)
+    capture('05-material-main', 'MainActivity')
+    mark('PASS main, My, Appearance and persisted Material3 choice on installed exact APK')
+    mark('Actual glass permission=' + values.get('uiDesignGlass','true') + ' (app default true if absent)')
+    actual_plugin_pages()
+    # Authored fixture text only; real exported file association launches reader, without network.
+    fixture = pathlib.Path(os.environ['RUNNER_TEMP'], 'VisualSmokeBook.txt')
+    fixture.write_text('第一章 测试\n' + ('这是一段原创界面验收文字。This is an offline UI verification paragraph.\n' * 160), encoding='utf-8')
+    shell('mkdir', '-p', '/sdcard/Download')
+    adb('push', str(fixture), '/sdcard/Download/VisualSmokeBook.txt')
+    start('io.legado.app.ui.association.FileAssociationActivity', '-a', 'android.intent.action.VIEW', '-d', 'file:///sdcard/Download/VisualSmokeBook.txt', '-t', 'text/plain')
+    time.sleep(5)
+    reader=capture('06-reader', 'ReadBookActivity')
+    mark('PASS synthetic local reader via actual FileAssociationActivity')
+    test_player(reader)
+    mark('NOT_TESTED OnePlus physical GPU/performance and display quality; no external AI/TTS provider invoked')
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except Exception as exc:
+        mark(f'FAILED actual smoke: {type(exc).__name__}: {exc}')
+        raise

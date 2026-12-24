@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.drawable.Drawable
 import android.view.ViewGroup
+import androidx.recyclerview.widget.RecyclerView
 import com.bumptech.glide.load.DataSource
 import com.bumptech.glide.load.engine.GlideException
 import com.bumptech.glide.request.RequestListener
@@ -38,11 +39,14 @@ class RssArticlesAdapter(context: Context, callBack: CallBack) :
         if (payloads.isNotEmpty()) {
             payloads.forEach { payload ->
                 when (payload) {
-                    "read" -> {
+                    "read", RssThemeChromePayload -> {
                         if (item.read) {
                             binding.tvTitle.setTextColor(context.secondaryTextColor)
                         } else {
                             binding.tvTitle.setTextColor(context.primaryTextColor)
+                        }
+                        if (payload === RssThemeChromePayload) {
+                            binding.tvPubDate.setTextColor(context.secondaryTextColor)
                         }
                     }
                     "title" -> {
@@ -60,6 +64,9 @@ class RssArticlesAdapter(context: Context, callBack: CallBack) :
                 tvTitle.setTextColor(context.primaryTextColor)
             }
             tvPubDate.text = item.pubDate
+            tvPubDate.setTextColor(context.secondaryTextColor)
+            ivFavoriteRemove.gone()
+            if (callBack.isGridLayout) imageView.visible() else imageView.gone()
             if (item.image.isNullOrBlank() && !callBack.isGridLayout) {
                 imageView.gone()
             } else {
@@ -76,7 +83,8 @@ class RssArticlesAdapter(context: Context, callBack: CallBack) :
                                 target: Target<Drawable>,
                                 isFirstResource: Boolean
                             ): Boolean {
-                                imageView.gone()
+                                val current = getItem(holder.bindingAdapterPosition)
+                                if (current != null && current.origin == item.origin && current.link == item.link) imageView.gone()
                                 return false
                             }
 
@@ -87,7 +95,8 @@ class RssArticlesAdapter(context: Context, callBack: CallBack) :
                                 dataSource: DataSource,
                                 isFirstResource: Boolean
                             ): Boolean {
-                                imageView.visible()
+                                val current = getItem(holder.bindingAdapterPosition)
+                                if (current != null && current.origin == item.origin && current.link == item.link) imageView.visible()
                                 return false
                             }
 
@@ -100,9 +109,8 @@ class RssArticlesAdapter(context: Context, callBack: CallBack) :
 
     override fun registerListener(holder: ItemViewHolder, binding: ItemRssArticleBinding) {
         holder.itemView.setOnClickListener {
-            getItem(holder.layoutPosition)?.let {
-                callBack.readRss(it)
-            }
+            val position = holder.bindingAdapterPosition
+            if (position != RecyclerView.NO_POSITION) getItem(position)?.let(callBack::readRss)
         }
     }
 

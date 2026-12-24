@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="p2_reader_close_menu">關閉閱讀選單</string>
+    <string name="p2_reader_menu_page">選單第 %1$d / %2$d 頁</string>
+</resources>

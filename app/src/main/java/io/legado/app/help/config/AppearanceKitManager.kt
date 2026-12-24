@@ -156,23 +156,27 @@ object AppearanceKitManager {
 
     suspend fun applyCurrentModeTheme(
         context: Context,
-        isNightTheme: Boolean = AppConfig.isNightTheme
+        isNightTheme: Boolean = AppConfig.isNightTheme,
+        applyRuntimeTheme: Boolean = true,
+        isCurrentRequest: () -> Boolean = { true }
     ): Boolean {
         val generation = currentModeThemeGeneration.incrementAndGet()
         currentModeThemeMutex.lock()
         try {
             currentCoroutineContext().ensureActive()
-            if (generation != currentModeThemeGeneration.get()) return false
+            if (generation != currentModeThemeGeneration.get() || !isCurrentRequest()) return false
             val binding = loadIndex().firstOrNull { it.id == currentKitId() }?.binding
             currentCoroutineContext().ensureActive()
-            if (generation != currentModeThemeGeneration.get()) return false
+            if (generation != currentModeThemeGeneration.get() || !isCurrentRequest()) return false
             if (binding != null) {
                 applyCurrentThemeRef(context, binding, isNightTheme)
             }
             currentCoroutineContext().ensureActive()
-            if (generation != currentModeThemeGeneration.get()) return false
-            ThemeConfig.applyTheme(context, isNightTheme)
-            BookCover.upDefaultCover()
+            if (generation != currentModeThemeGeneration.get() || !isCurrentRequest()) return false
+            if (applyRuntimeTheme) {
+                ThemeConfig.applyTheme(context, isNightTheme)
+                BookCover.upDefaultCover()
+            }
             return true
         } finally {
             currentModeThemeMutex.unlock()

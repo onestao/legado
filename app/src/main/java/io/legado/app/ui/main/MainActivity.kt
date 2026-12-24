@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Outline
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
@@ -17,6 +18,7 @@ import android.view.Menu
 import android.view.MenuItem
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewOutlineProvider
 import android.view.ViewGroup
 import android.view.ViewConfiguration
 import android.view.WindowInsets
@@ -33,6 +35,7 @@ import androidx.constraintlayout.widget.ConstraintSet
 import androidx.activity.viewModels
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.appcompat.widget.AppCompatImageButton
@@ -72,6 +75,10 @@ import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.storage.Backup
 import io.legado.app.lib.dialogs.alert
 import io.legado.app.lib.theme.ThemeStore
+import io.legado.app.lib.theme.UiGlassPolicy
+import io.legado.app.help.config.ThemeModeTransitionGate
+import io.legado.app.lib.theme.UiDesignPreferences
+import io.legado.app.lib.theme.UiDesignEngine
 import io.legado.app.lib.theme.UiCorner
 import io.legado.app.lib.theme.applyUiTitleTypeface
 import io.legado.app.lib.theme.bottomBackground
@@ -101,6 +108,7 @@ import io.legado.app.ui.main.rss.RssFragment
 import io.legado.app.ui.widget.MainTopBarView
 import io.legado.app.ui.widget.StableLiquidGlassView
 import io.legado.app.ui.widget.compose.ComposeThemeImageLayer
+import io.legado.app.ui.widget.compose.AppMotionPolicy
 import io.legado.app.ui.widget.compose.ComposeThemeImageState
 import io.legado.app.ui.widget.dialog.TextDialog
 import io.legado.app.ui.widget.text.BadgeView
@@ -182,6 +190,96 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     }
     private var bottomNavigationConfigSignature: String? = null
     private var bottomNavigationInset = 0
+    private var mainChromeSnapshot by mutableStateOf(MainChromeSnapshot())
+    private var mainChromeBadgeCount = 0
+    private val renderedEInkMode = AppConfig.isEInkMode
+    private var mainPagerScrollActive = false
+    private val mainChromeLowRam by lazy {
+        getSystemService(android.app.ActivityManager::class.java)?.isLowRamDevice == true
+    }
+
+    private fun usesNativeMainChrome() = !AppConfig.isEInkMode && !isSidebarMode()
+
+    private fun mainPageMotionEnabled(): Boolean {
+        val scale = if (Build.VERSION.SDK_INT >= 26) {
+            if (ValueAnimator.areAnimatorsEnabled()) 1f else 0f
+        } else runCatching {
+            android.provider.Settings.Global.getFloat(contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+        }.getOrDefault(1f)
+        return !mainChromeLowRam && !AppMotionPolicy.reduced(AppConfig.isEInkMode, scale)
+    }
+
+    private fun initNativeMainChrome() = binding.run {
+        mainNativeChrome.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        mainNativeChrome.setContent {
+            MainNativeChrome(mainChromeSnapshot, onClick = ::dispatchMainChromeItem, onLongClick = ::longPressMainChromeItem)
+        }
+        syncNativeMainChromeVisibility()
+        publishMainChromeSnapshot()
+    }
+
+    private fun dispatchMainChromeItem(itemId: Int) {
+        val item = binding.bottomNavigationView.menu.findItem(itemId) ?: return
+        if (!item.isVisible || !item.isEnabled) return
+        if (itemId == getBottomNavigationItemId(pagePosition)) {
+            onNavigationItemReselected(item)
+        } else {
+            handleNavigationItemSelected(item, closeSidebar = true)
+        }
+    }
+
+    private fun longPressMainChromeItem(itemId: Int) {
+        if (itemId == R.id.menu_discovery && isDiscoveryRssMerged()) toggleMergedDiscoveryNavTarget()
+    }
+
+    private fun syncNativeMainChromeVisibility() = binding.run {
+        val native = usesNativeMainChrome()
+        // Keep the existing Menu and item metadata for the legacy sidebar and route callbacks.
+        // INVISIBLE keeps its geometry but removes all interaction and accessibility targeting.
+        bottomNavigationView.visibility = if (native) View.INVISIBLE else View.VISIBLE
+        mainNativeChrome.visibility = if (native) View.VISIBLE else View.GONE
+        if (native) {
+            bottomNavigationIndicatorContainer.animate().cancel()
+            bottomIndicatorAnimator.cancel()
+            bottomNavigationIndicatorContainer.visibility = View.GONE
+        } else if (mainChromeBadgeCount > 0 && onUpBooksBadgeView == null) {
+            // Restore badge when changing back to the non-Compose e-ink / sidebar shell.
+            bottomNavigationView.post {
+                if (!usesNativeMainChrome() && onUpBooksBadgeView == null) {
+                    onUpBooksBadgeView = bottomNavigationView.addBadgeView(bookshelfPosition())
+                    onUpBooksBadgeView?.setBadgeCount(mainChromeBadgeCount)
+                }
+            }
+        }
+    }
+
+    private fun publishMainChromeSnapshot() = binding.run {
+        if (!usesNativeMainChrome()) return@run
+        val selectedId = getBottomNavigationItemId(pagePosition)
+        val menu = bottomNavigationView.menu
+        val tabs = buildList {
+            for (index in 0 until menu.size()) {
+                val item = menu.getItem(index)
+                if (!item.isVisible) continue
+                val selected = item.itemId == selectedId
+                val state = if (selected) intArrayOf(android.R.attr.state_checked, android.R.attr.state_selected) else intArrayOf()
+                val tint = bottomNavigationView.itemIconTintList?.let { it.getColorForState(state, it.defaultColor) }
+                add(MainChromeTab(
+                    item.itemId, item.title?.toString().orEmpty(),
+                    item.icon.snapshotMainChromeIcon(this@MainActivity, selected), tint,
+                    badge = if (item.itemId == R.id.menu_bookshelf) mainChromeBadgeCount else 0,
+                    longPress = item.itemId == R.id.menu_discovery && isDiscoveryRssMerged(),
+                    enabled = item.isEnabled,
+                ))
+            }
+        }
+        val previous = mainChromeSnapshot
+        val progress = previous.pagerProgress?.takeIf {
+            mainPagerScrollActive && previous.tabs.map { tab -> tab.menuId } == tabs.map { tab -> tab.menuId }
+        }
+        mainChromeSnapshot = MainChromeSnapshot(tabs, selectedId, isStandardBottomMode(),
+            animate = mainPageMotionEnabled(), pagerProgress = progress)
+    }
     private val sidebarTouchSlop by lazy {
         ViewConfiguration.get(this).scaledTouchSlop
     }
@@ -296,7 +394,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
                 return@addCallback
             }
             if (pagePosition != bookshelfPosition()) {
-                binding.viewPagerMain.currentItem = bookshelfPosition()
+                binding.viewPagerMain.setCurrentItem(bookshelfPosition(), mainPageMotionEnabled())
                 return@addCallback
             }
             (fragmentMap[getFragmentId(bookshelfPosition())] as? BookshelfFragment2)?.let {
@@ -364,7 +462,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         refreshMainThemeBackground()
         refreshBottomNavigationConfig()
         binding.root.post {
-            scheduleLiquidGlassWarmup()
+            if (!liquidGlassReady) scheduleLiquidGlassWarmup() else scheduleLiquidGlassSetup()
         }
         if (isSidebarMode()) {
             updateSideGoalHeader()
@@ -434,7 +532,9 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     }
 
     override fun upBackgroundImage() {
-        refreshMainThemeBackground(force = true)
+        // The signature includes file identity, mode, crop/blur and fallback color.
+        // Repeated configuration/background callbacks no longer decode the same image.
+        refreshMainThemeBackground()
     }
 
     override fun onNavigationItemSelected(item: MenuItem): Boolean {
@@ -444,19 +544,19 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     private fun handleNavigationItemSelected(item: MenuItem, closeSidebar: Boolean): Boolean = binding.run {
         when (item.itemId) {
             R.id.menu_bookshelf ->
-                selectFragmentId(idBookshelf, false)
+                selectFragmentId(idBookshelf, usesNativeMainChrome())
 
             R.id.menu_discovery ->
                 selectFragmentId(resolveDiscoveryNavTarget(), true)
 
             R.id.menu_rss ->
-                selectFragmentId(idRss, false)
+                selectFragmentId(idRss, usesNativeMainChrome())
 
             R.id.menu_read_record ->
-                selectFragmentId(idReadRecord, false)
+                selectFragmentId(idReadRecord, usesNativeMainChrome())
 
             R.id.menu_my_config ->
-                selectFragmentId(idMy, false)
+                selectFragmentId(idMy, usesNativeMainChrome())
         }
         if (closeSidebar && isSidebarMode()) {
             closeSideNavigation()
@@ -467,7 +567,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     private fun selectFragmentId(fragmentId: Int, smoothScroll: Boolean) {
         realPositions.take(bottomMenuCount).indexOf(fragmentId)
             .takeIf { it >= 0 }
-            ?.let { binding.viewPagerMain.setCurrentItem(it, smoothScroll) }
+            ?.let { binding.viewPagerMain.setCurrentItem(it, smoothScroll && mainPageMotionEnabled()) }
     }
 
     private fun bookshelfPosition(): Int {
@@ -511,6 +611,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         bottomNavigationView.setOnNavigationItemReselectedListener(this@MainActivity)
         bindSideNavigationButtons()
         bottomNavigationView.menu.findItem(getBottomNavigationItemId(initialPage))?.isChecked = true
+        initNativeMainChrome()
         applyBottomNavigationIcons()
         searchButton.setOnClickListener {
             startActivity(Intent(this@MainActivity, SearchActivity::class.java))
@@ -673,12 +774,12 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         syncLiquidGlassSampleBackground()
         if (scheduleWarmup) {
             binding.root.post {
-                scheduleLiquidGlassWarmup()
+                if (!liquidGlassReady) scheduleLiquidGlassWarmup() else scheduleLiquidGlassSetup()
             }
         }
     }
 
-    private fun refreshBottomNavigationConfig() {
+    private fun refreshBottomNavigationConfig(scheduleWarmup: Boolean = true) {
         val signature = NavigationBarIconConfig.currentSignature(AppConfig.isNightTheme)
         if (bottomNavigationConfigSignature == signature) {
             return
@@ -687,7 +788,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         NavigationBarIconConfig.applyCurrentBottomConfig(AppConfig.isNightTheme)
         applyBottomNavigationIcons()
         applyBottomLayoutMode()
-        scheduleLiquidGlassWarmup()
+        if (scheduleWarmup) scheduleLiquidGlassWarmup()
         binding.bottomNavigationView.doOnLayout {
             updateBottomNavigationIndicator(animate = false)
         }
@@ -717,10 +818,26 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        updateFloatingGlassLight(ev)
         if (handleSidebarSwipe(ev)) {
             return true
         }
         return super.dispatchTouchEvent(ev)
+    }
+
+    private fun updateFloatingGlassLight(event: MotionEvent) {
+        if (!usesNativeMainChrome() || isStandardBottomMode()) return
+        val moving = event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_MOVE
+        val motionEnabled = mainPageMotionEnabled()
+        val screen = IntArray(2)
+        for (shell in arrayOf(binding.bottomNavigationShellOverlay, binding.searchButtonShellOverlay)) {
+            val rim = shell.background as? FloatingGlassRimDrawable ?: continue
+            shell.getLocationOnScreen(screen)
+            val x = event.rawX - screen[0]
+            val y = event.rawY - screen[1]
+            rim.moveLight(x, y, moving && shell.isShown && x >= 0f && x <= shell.width && y >= 0f && y <= shell.height,
+                motionEnabled)
+        }
     }
 
     private fun handleSidebarSwipe(ev: MotionEvent): Boolean {
@@ -830,13 +947,33 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     private fun applyBottomNavigationShape(standardMode: Boolean) = binding.run {
         val searchHidden = isFloatingSearchHidden()
         searchButtonContainer.isVisible = !standardMode && !searchHidden
-        val horizontalPadding = resources.getDimensionPixelSize(R.dimen.main_bottom_nav_horizontal_padding)
-        val standardContentHeight = resources.getDimensionPixelSize(R.dimen.main_bottom_standard_height)
-        val floatingContentHeight = resources.getDimensionPixelSize(R.dimen.main_bottom_bar_height)
+        val originalHorizontalPadding = resources.getDimensionPixelSize(R.dimen.main_bottom_nav_horizontal_padding)
+        val nativeFloating = !standardMode && usesNativeMainChrome()
+        val nativeMiuix = UiDesignPreferences.read(this@MainActivity).engine == UiDesignEngine.MIUIX
+        val originalOuterPadding = if (nativeFloating) (if (nativeMiuix) 18 else 12).dpToPx()
+            else resources.getDimensionPixelSize(R.dimen.main_bottom_controls_horizontal_padding)
+        val searchSize = if (nativeFloating) 56.dpToPx() else resources.getDimensionPixelSize(R.dimen.main_search_button_size)
+        val searchGap = if (nativeFloating) 8.dpToPx() else resources.getDimensionPixelSize(R.dimen.main_bottom_bar_gap)
+        val floatingSearchWidth = if (searchHidden) 0 else searchSize + searchGap
+        searchButtonContainer.layoutParams = searchButtonContainer.layoutParams.apply {
+            width = searchSize
+            height = searchSize
+        }
+        val availableWidth = root.width.takeIf { it > 0 } ?: resources.configuration.screenWidthDp.dpToPx()
+        val touchBudget = (availableWidth - bottomMenuCount * 48.dpToPx() - (if (standardMode) 0 else floatingSearchWidth)).coerceAtLeast(0)
+        val horizontalPadding = if (usesNativeMainChrome()) minOf(originalHorizontalPadding, touchBudget / 2) else originalHorizontalPadding
+        val outerPadding = if (usesNativeMainChrome()) minOf(originalOuterPadding, (touchBudget - horizontalPadding * 2).coerceAtLeast(0) / 2) else originalOuterPadding
+        val standardContentHeight = resources.getDimensionPixelSize(R.dimen.main_bottom_standard_height).let {
+            if (standardMode && usesNativeMainChrome() && UiDesignPreferences.read(this@MainActivity).engine == UiDesignEngine.MATERIAL_EXPRESSIVE)
+                maxOf(it, 80.dpToPx()) else it
+        }
+        val floatingContentHeight = resources.getDimensionPixelSize(R.dimen.main_bottom_bar_height).let {
+            if (usesNativeMainChrome()) maxOf(it, 63.dpToPx()) else it
+        }
         bottomControls.setPadding(
-            if (standardMode) 0 else resources.getDimensionPixelSize(R.dimen.main_bottom_controls_horizontal_padding),
+            if (standardMode) 0 else outerPadding,
             bottomControls.paddingTop,
-            if (standardMode) 0 else resources.getDimensionPixelSize(R.dimen.main_bottom_controls_horizontal_padding),
+            if (standardMode) 0 else outerPadding,
             if (standardMode) 0 else floatingBottomControlsBottomPadding()
         )
         bottomControls.requestLayout()
@@ -861,6 +998,10 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         } else {
             floatingContentHeight
         }
+        // Existing View owns system-bar inset; native composables disable their default inset.
+        mainNativeChrome.setPadding(horizontalPadding, 0, horizontalPadding, if (standardMode) bottomNavigationInset else 0)
+        syncNativeMainChromeVisibility()
+        publishMainChromeSnapshot()
         bottomNavigationGlass.layoutParams = bottomNavigationGlass.layoutParams.apply {
             height = if (standardMode) standardContentHeight + bottomNavigationInset else floatingContentHeight
         }
@@ -881,7 +1022,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
                 connect(R.id.bottom_navigation_glass, ConstraintSet.TOP, ConstraintSet.PARENT_ID, ConstraintSet.TOP)
             } else {
                 connect(R.id.bottom_navigation_glass, ConstraintSet.END, R.id.search_button_container, ConstraintSet.START)
-                setMargin(R.id.bottom_navigation_glass, ConstraintSet.END, resources.getDimensionPixelSize(R.dimen.main_bottom_bar_gap))
+                setMargin(R.id.bottom_navigation_glass, ConstraintSet.END, searchGap)
                 connect(R.id.bottom_navigation_glass, ConstraintSet.BOTTOM, R.id.search_button_container, ConstraintSet.BOTTOM)
                 connect(R.id.bottom_navigation_glass, ConstraintSet.TOP, R.id.search_button_container, ConstraintSet.TOP)
             }
@@ -958,8 +1099,9 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     }
 
     private fun floatingBottomControlsBottomPadding(): Int {
-        return bottomNavigationInset +
-                resources.getDimensionPixelSize(R.dimen.main_bottom_controls_bottom_padding)
+        return if (usesNativeMainChrome() && !isStandardBottomMode())
+            maxOf(20.dpToPx(), bottomNavigationInset + 8.dpToPx())
+        else bottomNavigationInset + resources.getDimensionPixelSize(R.dimen.main_bottom_controls_bottom_padding)
     }
 
     private fun placeAiFloatingBall(ball: View, animate: Boolean, attached: Boolean): Boolean = binding.run {
@@ -1436,13 +1578,26 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
 
     private fun setupLiquidGlass() {
         binding.run {
+            bottomNavigationGlassView.onGlassReadyChanged = null
+            searchButtonGlassView.onGlassReadyChanged = null
             val standardMode = isStandardBottomMode()
-            val bottomPillRadius = measuredPillRadius(bottomNavigationGlass, bottomBarCornerRadius)
+            val nativeFloating = usesNativeMainChrome() && !standardMode
+            val nativeMiuix = UiDesignPreferences.read(this@MainActivity).engine == UiDesignEngine.MIUIX
+            val targetRadius = (if (nativeMiuix) 26f else 31f).dpToPx()
+            val bottomPillRadius = if (nativeFloating) minOf(measuredPillRadius(bottomNavigationGlass, targetRadius), targetRadius)
+                else measuredPillRadius(bottomNavigationGlass, bottomBarCornerRadius)
             val searchPillRadius = measuredPillRadius(searchButtonContainer, searchButtonCornerRadius)
             val indicatorPillRadius = measuredPillRadius(
                 bottomNavigationIndicatorContainer,
                 bottomIndicatorCornerRadius
             )
+            if (nativeFloating) {
+                applyFloatingGlassOutline(bottomNavigationGlass, bottomPillRadius)
+                applyFloatingGlassOutline(searchButtonContainer, searchPillRadius)
+            } else {
+                bottomNavigationGlass.outlineProvider = ViewOutlineProvider.BACKGROUND
+                searchButtonContainer.outlineProvider = ViewOutlineProvider.BACKGROUND
+            }
             if (AppConfig.isEInkMode) {
                 bottomNavigationGlassView.visibility = android.view.View.GONE
                 bottomNavigationIndicatorContainer.visibility = android.view.View.GONE
@@ -1467,14 +1622,14 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
                 syncSearchButtonTint()
                 return
             }
-            val effectMode = AppConfig.bottomBarEffectMode
+            val effectMode = if (UiGlassPolicy.allowed(this@MainActivity)) AppConfig.bottomBarEffectMode else "solid"
             if (standardMode) {
                 bottomNavigationGlassView.visibility = android.view.View.GONE
                 bottomNavigationIndicatorGlassView.visibility = android.view.View.GONE
                 searchButtonGlassView.visibility = android.view.View.GONE
                 searchButtonShellOverlay.visibility = android.view.View.GONE
                 bottomNavigationShellOverlay.isVisible = true
-                bottomNavigationIndicatorContainer.isVisible = true
+                bottomNavigationIndicatorContainer.isVisible = !usesNativeMainChrome()
                 bottomNavigationIndicatorContainer.alpha = 1f
                 bottomNavigationIndicatorContainer.scaleX = 1f
                 bottomNavigationIndicatorContainer.scaleY = 1f
@@ -1494,7 +1649,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
                 searchButtonGlassView.visibility = android.view.View.GONE
                 bottomNavigationShellOverlay.isVisible = true
                 searchButtonShellOverlay.isVisible = !standardMode
-                bottomNavigationIndicatorContainer.isVisible = true
+                bottomNavigationIndicatorContainer.isVisible = !usesNativeMainChrome()
                 bottomNavigationIndicatorContainer.alpha = 1f
                 bottomNavigationIndicatorContainer.scaleX = 1f
                 bottomNavigationIndicatorContainer.scaleY = 1f
@@ -1514,7 +1669,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
                 updateBottomNavigationIndicator(animate = false)
                 return
             }
-            bottomNavigationIndicatorContainer.isVisible = true
+            bottomNavigationIndicatorContainer.isVisible = !usesNativeMainChrome()
             bottomNavigationIndicatorContainer.alpha = 0f
             bottomNavigationIndicatorContainer.scaleX = 0.82f
             bottomNavigationIndicatorContainer.scaleY = 0.82f
@@ -1524,7 +1679,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
             if (!standardMode) searchButton.setBackgroundResource(R.drawable.bg_main_search_button)
             syncSearchButtonTint()
             bottomNavigationGlassView.visibility = android.view.View.VISIBLE
-            bottomNavigationIndicatorGlassView.visibility = android.view.View.VISIBLE
+            bottomNavigationIndicatorGlassView.visibility = if (usesNativeMainChrome()) View.GONE else View.VISIBLE
             searchButtonGlassView.visibility = if (standardMode) android.view.View.GONE else android.view.View.VISIBLE
             val glassLevel = when (effectMode) {
                 "frosted" -> bottomBarOpacityLevel(AppConfig.frostedGlassLevel)
@@ -1534,7 +1689,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
             val blurRadius = if (frostedMode) {
                 (12f + glassLevel * 18f).dpToPx()
             } else {
-                (8f + glassLevel * 10f).dpToPx()
+                (9f + glassLevel * 7f).dpToPx()
             }
             val tintAlpha = if (frostedMode) {
                 0.05f + glassLevel * 0.10f
@@ -1544,30 +1699,24 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
             val dispersion = if (frostedMode) {
                 (0.10f + glassLevel * 0.12f).coerceAtMost(0.28f)
             } else {
-                (0.20f + glassLevel * 0.24f).coerceAtMost(0.48f)
+                (0.28f + glassLevel * 0.25f).coerceAtMost(0.55f)
             }
             val refractionHeight = if (frostedMode) {
                 (14f + glassLevel * 8f).dpToPx()
             } else {
-                (22f + glassLevel * 12f).dpToPx()
+                (24f + glassLevel * 12f).dpToPx()
             }
             val refractionOffset = if (frostedMode) {
                 (26f + glassLevel * 16f).dpToPx()
             } else {
-                (42f + glassLevel * 24f).dpToPx()
+                (50f + glassLevel * 22f).dpToPx()
             }
-            bottomNavigationShellOverlay.background = createLiquidGlassShellDrawable(
-                glassLevel = glassLevel,
-                cornerRadius = bottomPillRadius,
-                oval = false,
-                selected = false
-            )
-            searchButtonShellOverlay.background = createLiquidGlassShellDrawable(
-                glassLevel = glassLevel,
-                cornerRadius = searchPillRadius,
-                oval = true,
-                selected = false
-            )
+            bottomNavigationShellOverlay.background = if (bottomNavigationGlassView.glassReady)
+                createLiquidGlassShellDrawable(glassLevel, bottomPillRadius, oval = false, selected = false)
+            else createSolidBottomShellDrawable(bottomPillRadius, oval = false)
+            searchButtonShellOverlay.background = if (searchButtonGlassView.glassReady)
+                createLiquidGlassShellDrawable(glassLevel, searchPillRadius, oval = true, selected = false)
+            else createSolidBottomShellDrawable(searchPillRadius, oval = true)
             bottomNavigationIndicatorOverlay.background = createLiquidGlassShellDrawable(
                 glassLevel = glassLevel,
                 cornerRadius = indicatorPillRadius,
@@ -1581,6 +1730,21 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
                 }
                 return
             }
+            bottomNavigationGlassView.onGlassReadyChanged = { ready ->
+                bottomNavigationShellOverlay.background = if (ready) createLiquidGlassShellDrawable(
+                    glassLevel, bottomPillRadius, oval = false, selected = false
+                ) else createSolidBottomShellDrawable(bottomPillRadius, oval = false)
+            }
+            searchButtonGlassView.onGlassReadyChanged = { ready ->
+                searchButtonShellOverlay.background = if (ready) createLiquidGlassShellDrawable(
+                    glassLevel, searchPillRadius, oval = true, selected = false
+                ) else createSolidBottomShellDrawable(searchPillRadius, oval = true)
+            }
+            // When waiting for layout/driver, preserve the readable solid shell.
+            if (!bottomNavigationGlassView.glassReady) bottomNavigationShellOverlay.background =
+                createSolidBottomShellDrawable(bottomPillRadius, oval = false)
+            if (!searchButtonGlassView.glassReady) searchButtonShellOverlay.background =
+                createSolidBottomShellDrawable(searchPillRadius, oval = true)
             setupLiquidGlassView(
                 liquidGlassView = bottomNavigationGlassView,
                 cornerRadius = bottomPillRadius,
@@ -1607,7 +1771,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
                     pixelSafePill = false
                 )
             }
-            setupLiquidGlassView(
+            if (!usesNativeMainChrome()) setupLiquidGlassView(
                 liquidGlassView = bottomNavigationIndicatorGlassView,
                 cornerRadius = indicatorPillRadius,
                 refractionHeight = (refractionHeight * 0.9f).coerceAtLeast(16f.dpToPx()),
@@ -1656,6 +1820,20 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         }
     }
 
+    private class FloatingGlassOutline(var radius: Float) : ViewOutlineProvider() {
+        override fun getOutline(view: View, outline: Outline) {
+            outline.setRoundRect(0, 0, view.width, view.height, radius)
+            outline.alpha = .65f
+        }
+    }
+
+    private fun applyFloatingGlassOutline(view: View, radius: Float) {
+        val old = view.outlineProvider as? FloatingGlassOutline
+        if (old == null) view.outlineProvider = FloatingGlassOutline(radius)
+        else if (old.radius != radius) old.radius = radius else return
+        view.invalidateOutline()
+    }
+
     private fun measuredPillRadius(view: View, fallback: Float): Float {
         val width = view.width.takeIf { it > 0 } ?: return fallback
         val height = view.height.takeIf { it > 0 } ?: return fallback
@@ -1675,6 +1853,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         }
         updateSideNavigationItems()
         syncSearchButtonTint()
+        publishMainChromeSnapshot()
     }
 
     private fun syncSearchButtonTint() = binding.run {
@@ -1715,11 +1894,26 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         val config = NavigationBarIconConfig.currentEntry(AppConfig.isNightTheme).config
         val baseColor = bottomBackground
         val alpha = standardBottomBarOpacityLevel(config.opacity)
+        // Never touch the user's explicit solid mode, bar opacity, wallpaper, or e-ink.
+        // Static material only: no backdrop renderer, new bitmap, sampling, or animation.
+        val tints = binding.bottomNavigationView.itemIconTintList
+        val material = if (alpha == 1f && AppConfig.bottomBarEffectMode != "solid" &&
+            UiGlassPolicy.materialAllowed(AppConfig.isEInkMode, UiDesignPreferences.read(this).glass) &&
+            NavigationBarIconConfig.currentBottomWallpaperPath(AppConfig.isNightTheme).isNullOrBlank() &&
+            tints != null) {
+            UiGlassPolicy.staticMaterial(baseColor or 0xff000000.toInt(), baseColor, primaryColor)
+                .takeIf { m -> listOf(primaryTextColor, secondaryTextColor, tints.defaultColor,
+                    tints.getColorForState(intArrayOf(android.R.attr.state_checked), tints.defaultColor))
+                    .all { m.contrast(it) >= 4.5 } }
+        } else null
         return GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = 0f
-            setColor(AppColorUtils.withAlpha(baseColor, alpha))
-            bottomBarBorderColor(config)?.let { setStroke(1.dpToPx(), it) }
+            if (material != null) {
+                orientation = GradientDrawable.Orientation.TOP_BOTTOM
+                colors = intArrayOf(material.highlight, material.surface)
+            } else setColor(AppColorUtils.withAlpha(baseColor, alpha))
+            (bottomBarBorderColor(config) ?: material?.edge)?.let { setStroke(1.dpToPx(), it) }
         }
     }
 
@@ -1902,17 +2096,19 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         cornerRadius: Float,
         oval: Boolean,
         selected: Boolean
-    ): GradientDrawable {
+    ): Drawable {
         val baseColor = bottomBackground
         val isLight = AppColorUtils.isColorLight(baseColor)
         val surfaceColor = if (isLight) Color.WHITE else Color.rgb(22, 24, 28)
         val fallbackBoost = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) 0.08f else 0f
-        val startAlpha = (0.18f + glassLevel * 0.16f + fallbackBoost).coerceIn(0f, 0.44f)
-        val centerAlpha = (0.10f + glassLevel * 0.12f + fallbackBoost * 0.65f).coerceIn(0f, 0.32f)
-        val endAlpha = (0.08f + glassLevel * 0.10f + fallbackBoost * 0.45f).coerceIn(0f, 0.26f)
+        // Let the real refraction remain visible. The overlay is only an illuminated
+        // material rim on top of an active renderer, not a substitute for backdrop blur.
+        val startAlpha = (0.12f + glassLevel * 0.11f + fallbackBoost).coerceIn(0f, 0.31f)
+        val centerAlpha = (0.03f + glassLevel * 0.05f + fallbackBoost * 0.65f).coerceIn(0f, 0.16f)
+        val endAlpha = (0.06f + glassLevel * 0.07f + fallbackBoost * 0.45f).coerceIn(0f, 0.21f)
         val selectedBoost = if (selected) 0.05f else 0f
-        val strokeAlpha = (0.18f + glassLevel * 0.16f + selectedBoost).coerceIn(0f, 0.42f)
-        return GradientDrawable(
+        val strokeAlpha = (0.55f + glassLevel * 0.2f + selectedBoost).coerceIn(0f, 0.85f)
+        val material = GradientDrawable(
             GradientDrawable.Orientation.TOP_BOTTOM,
             intArrayOf(
                 AppColorUtils.withAlpha(surfaceColor, startAlpha + selectedBoost),
@@ -1925,10 +2121,13 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
                 setCornerRadius(cornerRadius)
             }
             setStroke(
-                1.dpToPx(),
-                bottomBarBorderColor() ?: AppColorUtils.withAlpha(surfaceColor, strokeAlpha)
+                1.2f.dpToPx().toInt().coerceAtLeast(1),
+                bottomBarBorderColor() ?: AppColorUtils.withAlpha(Color.WHITE, strokeAlpha)
             )
         }
+        // Only called for a ready navigation/search renderer. The old non-native
+        // selection indicator keeps its original independent material behavior.
+        return if (selected) material else FloatingGlassRimDrawable(material, cornerRadius, oval, 2f.dpToPx())
     }
 
     private fun bottomBarBorderColor(
@@ -1970,6 +2169,10 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     }
 
     private fun updateBottomNavigationIndicator(animate: Boolean) {
+        if (usesNativeMainChrome()) {
+            binding.bottomNavigationIndicatorContainer.visibility = View.GONE
+            return
+        }
         if (isSidebarMode()) return
         if (AppConfig.isEInkMode) return
         val menuView = binding.bottomNavigationView.getChildAt(0) as? ViewGroup ?: return
@@ -2109,7 +2312,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         upBottomMenu()
         val targetPosition = realPositions.take(bottomMenuCount).indexOf(resolveDiscoveryNavTarget())
         if (targetPosition >= 0) {
-            binding.viewPagerMain.setCurrentItem(targetPosition, true)
+            binding.viewPagerMain.setCurrentItem(targetPosition, mainPageMotionEnabled())
         }
     }
 
@@ -2289,22 +2492,57 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
      * 如果重启太快fragment不会重建,这里更新一下书架的排序
      */
     override fun recreate() {
-        (fragmentMap[getFragmentId(bookshelfPosition())] as? BaseBookshelfFragment)?.run {
-            upSort()
+        if (!beginThemeSafeRecreate()) return
+        try {
+            (fragmentMap[getFragmentId(bookshelfPosition())] as? BaseBookshelfFragment)?.run {
+                upSort()
+            }
+            super.recreate()
+        } catch (failure: RuntimeException) {
+            themeSafeRecreateFailed()
+            throw failure
         }
-        super.recreate()
     }
 
     override fun observeLiveBus() {
         viewModel.onUpBooksLiveData.observe(this) {
-            if (onUpBooksBadgeView == null) {
-                onUpBooksBadgeView = binding.bottomNavigationView.addBadgeView(bookshelfPosition())
+            mainChromeBadgeCount = it
+            if (!usesNativeMainChrome()) {
+                if (onUpBooksBadgeView == null) {
+                    onUpBooksBadgeView = binding.bottomNavigationView.addBadgeView(bookshelfPosition())
+                }
+                onUpBooksBadgeView?.setBadgeCount(it)
             }
-            onUpBooksBadgeView!!.setBadgeCount(it)
+            publishMainChromeSnapshot()
         }
-        observeEvent<String>(EventBus.RECREATE) {
-            refreshMainThemeBackground(force = true, scheduleWarmup = false)
-            recreate()
+        observeEvent<String>(EventBus.RECREATE) { event ->
+            if (!shouldHandleThemeRecreateEvent(event)) return@observeEvent
+            if (!ThemeModeTransitionGate.canHotApply(event, renderedEInkMode, AppConfig.isEInkMode)) {
+                // E-ink switches the legacy/native shell. Package/restore events may
+                // change layout structure and still legitimately require a rebuild.
+                recreate()
+            } else {
+                applyCommittedModeTheme()
+                refreshBottomNavigationConfig(scheduleWarmup = false)
+                refreshMainThemeBackground(scheduleWarmup = false)
+                refreshMainTopBars(binding.root)
+                // Offscreen tabs are retained by the pager. Refresh their legacy
+                // chrome, not the Fragment/adapter, so tab/scroll/content stay put.
+                fragmentMap.values.toList().forEach { fragment ->
+                    when (fragment) {
+                        is RssFragment -> fragment.refreshThemeChrome()
+                        is ReadRecordFragment -> fragment.refreshThemeChrome()
+                        else -> Unit
+                    }
+                }
+                applyBottomNavigationIcons()
+                syncNativeMainChromeVisibility()
+                publishMainChromeSnapshot()
+                updateAiFloatingBall()
+                // Warm-up is a first-layout recovery path, not a four-pass theme animation.
+                clearLiquidGlassCallbacks()
+                scheduleLiquidGlassSetup()
+            }
         }
         observeEvent<Boolean>(EventBus.NAVIGATION_BAR_CHANGED) {
             if (it == AppConfig.isNightTheme) {
@@ -2334,6 +2572,9 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     }
 
     private fun upBottomMenu() {
+        mainPagerScrollActive = false
+        mainChromeSnapshot = mainChromeSnapshot.copy(pagerProgress = null)
+        val previousRoute = realPositions.getOrNull(pagePosition)
         val visibleItems = MainBottomNavConfig.visibleItems()
         val mergedDiscovery = isDiscoveryRssMerged()
         rebuildBottomNavigationMenu(binding.bottomNavigationView.menu, visibleItems, mergedDiscovery)
@@ -2343,10 +2584,21 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
             }
         }
         bottomMenuCount = visibleItems.size
-        pagePosition = pagePosition.coerceIn(0, bottomMenuCount - 1)
+        val target = MainChromeNavigationPolicy.selectedPosition(previousRoute, realPositions.take(bottomMenuCount), idBookshelf)
+        // ViewPager is still the route owner. Rebuild can synchronously dispatch a page callback;
+        // reapply the logical destination afterwards rather than keeping an obsolete numeric index.
+        pagePosition = target
         adapter.notifyDataSetChanged()
+        if (binding.viewPagerMain.adapter != null) {
+            binding.viewPagerMain.offscreenPageLimit = (bottomMenuCount - 1).coerceAtLeast(1)
+            binding.viewPagerMain.setCurrentItem(target, false)
+        }
+        pagePosition = target
+        binding.bottomNavigationView.menu.findItem(getBottomNavigationItemId(target))?.isChecked = true
+        onUpBooksBadgeView = null
         applyBottomNavigationIcons()
         applyMergedDiscoveryIcon()
+        publishMainChromeSnapshot()
         binding.bottomNavigationView.post {
             bindMergedDiscoveryLongClick()
             updateSideNavigationItems()
@@ -2399,7 +2651,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         val target = (binding.viewPagerMain.currentItem + direction)
             .coerceIn(0, bottomMenuCount - 1)
         if (target == binding.viewPagerMain.currentItem) return false
-        binding.viewPagerMain.setCurrentItem(target, true)
+        binding.viewPagerMain.setCurrentItem(target, mainPageMotionEnabled())
         return true
     }
 
@@ -2426,10 +2678,24 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     }
 
     private inner class PageChangeCallback : ViewPager.SimpleOnPageChangeListener() {
+        override fun onPageScrollStateChanged(state: Int) {
+            mainPagerScrollActive = state != ViewPager.SCROLL_STATE_IDLE
+            if (!mainPagerScrollActive) mainChromeSnapshot = mainChromeSnapshot.copy(pagerProgress = null)
+        }
+        override fun onPageScrolled(position: Int, positionOffset: Float, positionOffsetPixels: Int) {
+            if (!mainPagerScrollActive || !usesNativeMainChrome() || position !in 0 until bottomMenuCount) return
+            val next = (position + 1).coerceAtMost(bottomMenuCount - 1)
+            val progress = MainChromeNavigationPolicy.progress(getBottomNavigationItemId(position), getBottomNavigationItemId(next), positionOffset)
+            // Do not allocate new Drawable snapshots on every frame.
+            if (mainChromeSnapshot.pagerProgress != progress) {
+                mainChromeSnapshot = mainChromeSnapshot.copy(pagerProgress = progress)
+            }
+        }
 
         override fun onPageSelected(position: Int) {
             pagePosition = position
             binding.bottomNavigationView.menu.findItem(getBottomNavigationItemId(position))?.isChecked = true
+            publishMainChromeSnapshot()
             updateSideNavigationItems()
             updateBottomNavigationIndicator(animate = true)
             scheduleLiquidGlassWarmup()

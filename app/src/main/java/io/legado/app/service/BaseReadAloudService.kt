@@ -116,10 +116,74 @@ abstract class BaseReadAloudService : BaseService(),
             return isRun && !pause
         }
 
+        val activeBookUrl: String
+            get() = activeInstance?.playbackBookUrl.orEmpty()
+
+        internal fun activeSpeechRoutesSnapshot(): List<SpeechRoute> =
+            if (isRun) activeInstance?.speechRoutes.orEmpty().filterNotNull() else emptyList()
+
+        /** Snapshot owned by the audio session, not the reader's current chapter. */
+        fun activeReadAloudProgress(): ReadAloudProgressState? {
+            val service = activeInstance ?: return null
+            if (!isRun) return null
+            val state = service.floatingPlaybackState
+            val session = service.activeSessionId
+            val latest = service.latestReadAloudProgress
+            if (latest != null && latest.sessionId == session &&
+                latest.bookUrl == service.playbackBookUrl &&
+                latest.chapterIndex == service.playbackChapterIndex &&
+                latest.chapterUrl == service.playbackChapterUrl
+            ) return latest
+            if (state.sessionId != session || state.bookUrl.isBlank() ||
+                state.chapterIndex < 0 || state.chapterUrl.isBlank() ||
+                state.phase == ReadAloudPlaybackState.PHASE_STOPPED
+            ) return null
+            return ReadAloudProgressState(
+                bookUrl = state.bookUrl,
+                chapterIndex = state.chapterIndex,
+                chapterUrl = state.chapterUrl,
+                chapterPosition = state.cueChapterPosition.coerceAtLeast(0),
+                cueIndex = state.cueIndex,
+                cueStartPosition = state.cueChapterPosition,
+                sessionId = session,
+                planKey = state.planKey
+            )
+        }
+
+        fun isRunningForBook(bookUrl: String?): Boolean {
+            if (!isRun) return false
+            val currentUrl = activeBookUrl.ifBlank { ReadBook.book?.bookUrl.orEmpty() }
+            if (bookUrl.isNullOrBlank()) return true
+            return currentUrl.isBlank() || currentUrl == bookUrl
+        }
+
         private const val TAG = "BaseReadAloudService"
         private const val READ_FROM_POSITION_TIMEOUT_MILLIS = 15_000L
 
         private var suppressNextStopEvent = false
+        @Volatile
+        private var activeInstance: BaseReadAloudService? = null
+        private val playbackStateMutationVersion = AtomicLong(0L)
+        @Volatile
+        private var previewPauseToken: Long? = null
+
+        fun pauseForVoicePreview(): Long? {
+            val svc = activeInstance ?: return null
+            if (!isPlay()) return null
+            svc.pauseReadAloud(abandonFocus = true)
+            val token = playbackStateMutationVersion.get()
+            previewPauseToken = token
+            return token
+        }
+
+        fun resumeAfterVoicePreview(token: Long?) {
+            if (token == null) return
+            val svc = activeInstance ?: return
+            if (isRun && pause && previewPauseToken == token && playbackStateMutationVersion.get() == token) {
+                previewPauseToken = null
+                svc.resumeReadAloud()
+            }
+        }
 
     }
 
@@ -151,6 +215,7 @@ abstract class BaseReadAloudService : BaseService(),
     }
     internal var contentList = emptyList<String>()
     internal var readAloudCues = emptyList<ReadAloudCue>()
+    @Volatile
     internal var speechRoutes = emptyList<SpeechRoute?>()
     internal var speechItems = emptyList<ReadAloudSpeechPlanItem>()
     internal var readAloudPlanKey = ""
@@ -181,6 +246,8 @@ abstract class BaseReadAloudService : BaseService(),
     private var upNotificationJob: Coroutine<*>? = null
     @Volatile
     private var floatingPlaybackState = ReadAloudPlaybackState()
+    @Volatile
+    private var latestReadAloudProgress: ReadAloudProgressState? = null
     private var floatingWindow: ReadAloudSystemFloatingWindow? = null
     private var floatingWindowPermissionRequested = false
     private var readAloudPanelActive = false
@@ -198,6 +265,8 @@ abstract class BaseReadAloudService : BaseService(),
         private set
 
     private fun beginReadAloudSession(bookUrl: String?, chapter: TextChapter?): Long {
+        playbackStateMutationVersion.incrementAndGet()
+        previewPauseToken = null
         val sessionId = sessionSeed.incrementAndGet()
         activeSessionId = sessionId
         playbackBookUrl = bookUrl.orEmpty()
@@ -281,6 +350,8 @@ abstract class BaseReadAloudService : BaseService(),
     @SuppressLint("WakelockTimeout")
     override fun onCreate() {
         super.onCreate()
+        activeInstance = this
+        playbackBookUrl = ReadBook.book?.bookUrl.orEmpty()
         isRun = true
         pause = false
         readAloudPanelActive = ReadAloudAppCapsuleHost.isReadBookPanelVisible()
@@ -340,8 +411,10 @@ abstract class BaseReadAloudService : BaseService(),
                     bgmPlayer.refreshConfig()
                     onReadAloudAudioConfigChanged()
                 }
+                EventBus.READ_ALOUD_CONFIG_SCOPE_RATE -> onReadAloudRateConfigChanged()
                 EventBus.READ_ALOUD_CONFIG_SCOPE_ENGINE -> restartOrRebuildReadAloud()
                 EventBus.READ_ALOUD_CONFIG_SCOPE_SPEECH -> rebuildCurrentReadAloud()
+                EventBus.READ_ALOUD_CONFIG_SCOPE_AVAILABILITY -> onEngineAvailabilityChanged()
             }
         }
         observeEvent<Boolean>(EventBus.READ_ALOUD_PANEL_ACTIVE) { active ->
@@ -369,6 +442,12 @@ abstract class BaseReadAloudService : BaseService(),
     }
 
     protected open fun onReadAloudAudioConfigChanged() = Unit
+
+    protected open fun onReadAloudRateConfigChanged() = onReadAloudAudioConfigChanged()
+
+    protected open fun onEngineAvailabilityChanged() {
+        restartOrRebuildReadAloud()
+    }
 
     protected fun speakerLoudnessInfo(cueIndex: Int = nowSpeak): ReadAloudSpeakerLoudnessManager.LoudnessInfo {
         return ReadAloudSpeakerLoudnessManager.infoFor(
@@ -398,7 +477,7 @@ abstract class BaseReadAloudService : BaseService(),
         stopSelf()
     }
 
-    private fun rebuildCurrentReadAloud() {
+    protected fun rebuildCurrentReadAloud() {
         val (targetPageIndex, targetStartPos) = currentReadAloudStart() ?: return
         val shouldPlay = !pause
         playStop()
@@ -414,6 +493,12 @@ abstract class BaseReadAloudService : BaseService(),
     }
 
     override fun onDestroy() {
+        if (activeInstance === this) {
+            activeInstance = null
+        }
+        playbackBookUrl = ""
+        playbackStateMutationVersion.incrementAndGet()
+        previewPauseToken = null
         floatingWindow?.dispose()
         floatingWindow = null
         super.onDestroy()
@@ -772,6 +857,8 @@ abstract class BaseReadAloudService : BaseService(),
 
     @SuppressLint("WakelockTimeout")
     open fun play() {
+        playbackStateMutationVersion.incrementAndGet()
+        previewPauseToken = null
         if (useWakeLock) {
             if (!wakeLock.isHeld) wakeLock.acquire()
             wifiLock?.let { if (!it.isHeld) it.acquire() }
@@ -789,6 +876,8 @@ abstract class BaseReadAloudService : BaseService(),
 
     @CallSuper
     open fun pauseReadAloud(abandonFocus: Boolean = true) {
+        playbackStateMutationVersion.incrementAndGet()
+        previewPauseToken = null
         if (useWakeLock) {
             if (wakeLock.isHeld) wakeLock.release()
             wifiLock?.let { if (it.isHeld) it.release() }
@@ -808,6 +897,8 @@ abstract class BaseReadAloudService : BaseService(),
     @SuppressLint("WakelockTimeout")
     @CallSuper
     open fun resumeReadAloud() {
+        playbackStateMutationVersion.incrementAndGet()
+        previewPauseToken = null
         if (resumeBlockedReadAloudIfNeeded()) return
         resumeReadAloudInternal()
     }
@@ -832,9 +923,7 @@ abstract class BaseReadAloudService : BaseService(),
 
     fun upTtsProgress(progress: Int) {
         val cue = readAloudCues.getOrNull(nowSpeak)
-        postEvent(
-            EventBus.READ_ALOUD_PROGRESS,
-            ReadAloudProgressState(
+        val snapshot = ReadAloudProgressState(
                 bookUrl = playbackBookUrl,
                 chapterIndex = playbackChapterIndex,
                 chapterUrl = playbackChapterUrl,
@@ -844,8 +933,9 @@ abstract class BaseReadAloudService : BaseService(),
                 cueStartPosition = cue?.chapterPosition ?: -1,
                 sessionId = activeSessionId,
                 planKey = readAloudPlanKey
-            )
         )
+        latestReadAloudProgress = snapshot
+        postEvent(EventBus.READ_ALOUD_PROGRESS, snapshot)
     }
 
     protected fun postReadAloudPlaybackPhase(
@@ -853,7 +943,9 @@ abstract class BaseReadAloudService : BaseService(),
         cueIndex: Int = nowSpeak,
         message: String = "",
         playing: Boolean? = null,
-        buffering: Boolean = phase == ReadAloudPlaybackState.PHASE_BUFFERING
+        buffering: Boolean = phase == ReadAloudPlaybackState.PHASE_BUFFERING,
+        actualRouteJson: String = "",
+        actualRouteFallback: Boolean = false
     ) {
         val isPlaying = playing ?: when (phase) {
             ReadAloudPlaybackState.PHASE_PLAYING -> isPlay()
@@ -878,7 +970,9 @@ abstract class BaseReadAloudService : BaseService(),
             playing = isPlaying,
             buffering = buffering,
             serviceRunning = isRun,
-            sessionId = activeSessionId
+            sessionId = activeSessionId,
+            actualRouteJson = actualRouteJson,
+            actualRouteFallback = actualRouteFallback
         )
         floatingPlaybackState = state
         bgmPlayer.onPlaybackState(state)
@@ -1175,6 +1269,7 @@ abstract class BaseReadAloudService : BaseService(),
                 durChapterPos = chapterPosition,
                 upContent = true,
                 fromReadAloud = true,
+                resumeReadAloudWhenLoaded = false,
                 success = ::startWhenReady
             )
         }
@@ -1544,7 +1639,8 @@ abstract class BaseReadAloudService : BaseService(),
             chapterIndex,
             durChapterPos = 0,
             upContent = true,
-            fromReadAloud = true
+            fromReadAloud = true,
+            resumeReadAloudWhenLoaded = false
         ) {
             ReadBook.readAloud(play = continuePlayback, startPos = 0)
         }

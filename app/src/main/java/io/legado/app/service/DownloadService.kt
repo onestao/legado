@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.Environment
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.lifecycle.lifecycleScope
 import io.legado.app.R
 import io.legado.app.base.BaseService
@@ -17,11 +18,17 @@ import io.legado.app.constant.AppConst
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.IntentAction
 import io.legado.app.constant.NotificationId
+import io.legado.app.help.update.OfficialUpdateExpectation
+import io.legado.app.help.update.OfficialUpdatePolicy
+import io.legado.app.help.update.OfficialUpdateApkVerifier
 import io.legado.app.utils.IntentType
 import io.legado.app.utils.openFileUri
 import io.legado.app.utils.servicePendingIntent
 import io.legado.app.utils.toastOnUi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -36,6 +43,7 @@ class DownloadService : BaseService() {
     private val groupKey = "${appCtx.packageName}.download"
     private val downloads = hashMapOf<Long, DownloadInfo>()
     private val completeDownloads = hashSetOf<Long>()
+    private val validatingUpdates = hashSetOf<Long>()
     private var upStateJob: Job? = null
     private val downloadReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -61,11 +69,26 @@ class DownloadService : BaseService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            IntentAction.start -> startDownload(
-                intent.getStringExtra("url"),
-                intent.getStringExtra("fileName"),
-                readHeaders(intent)
-            )
+            IntentAction.start -> {
+                val official = intent.getBooleanExtra("officialUpdate", false)
+                val expected = OfficialUpdateExpectation(
+                    intent.getLongExtra("officialVersionCode", 0L),
+                    intent.getStringExtra("officialAbi").orEmpty(),
+                    intent.getLongExtra("officialSize", 0L),
+                    intent.getStringExtra("officialSha256")
+                ).takeIf { official && OfficialUpdatePolicy.validExpectation(it) }
+                if (official && expected == null) {
+                    toastOnUi(R.string.official_update_recheck)
+                    if (downloads.isEmpty()) stopSelf()
+                } else {
+                    startDownload(
+                        intent.getStringExtra("url"),
+                        intent.getStringExtra("fileName"),
+                        readHeaders(intent),
+                        expected
+                    )
+                }
+            }
 
             IntentAction.play -> {
                 val id = intent.getLongExtra("downloadId", 0)
@@ -101,7 +124,10 @@ class DownloadService : BaseService() {
      * 开始下载
      */
     @Synchronized
-    private fun startDownload(url: String?, fileName: String?, headers: Map<String, String> = emptyMap()) {
+    private fun startDownload(
+        url: String?, fileName: String?, headers: Map<String, String> = emptyMap(),
+        officialUpdate: OfficialUpdateExpectation? = null
+    ) {
         if (url == null || fileName == null) {
             if (downloads.isEmpty()) {
                 stopSelf()
@@ -127,7 +153,7 @@ class DownloadService : BaseService() {
             // 添加一个下载任务
             val downloadId = downloadManager.enqueue(request)
             downloads[downloadId] =
-                DownloadInfo(url, fileName, NotificationId.Download + downloads.size)
+                DownloadInfo(url, fileName, NotificationId.Download + downloads.size, officialUpdate = officialUpdate)
             queryState()
             if (upStateJob == null) {
                 checkDownloadState()
@@ -232,6 +258,35 @@ class DownloadService : BaseService() {
      * 打开下载文件
      */
     private fun openDownload(downloadId: Long, fileName: String?) {
+        val expected = downloads[downloadId]?.officialUpdate
+        if (expected != null) {
+            if (!validatingUpdates.add(downloadId)) return
+            lifecycleScope.launch {
+                try {
+                    val verifiedFile = withContext(Dispatchers.IO) {
+                        val uri = checkNotNull(downloadManager.getUriForDownloadedFile(downloadId))
+                        OfficialUpdateApkVerifier.copyAndVerify(this@DownloadService, uri, expected)
+                    }
+                    // If the user dismissed the download during verification, do not open it.
+                    if (downloads[downloadId]?.officialUpdate == expected) {
+                        val verifiedUri = FileProvider.getUriForFile(
+                            this@DownloadService, AppConst.authority, verifiedFile
+                        )
+                        openFileUri(verifiedUri, "application/vnd.android.package-archive")
+                    } else {
+                        verifiedFile.delete()
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    toastOnUi(R.string.official_update_verification_failed)
+                    AppLog.put("Official update APK verification failed", failure)
+                } finally {
+                    validatingUpdates.remove(downloadId)
+                }
+            }
+            return
+        }
         kotlin.runCatching {
             downloadManager.getUriForDownloadedFile(downloadId)?.let { uri ->
                 val type = IntentType.from(fileName)
@@ -292,7 +347,8 @@ class DownloadService : BaseService() {
         val url: String,
         val fileName: String,
         val notificationId: Int,
-        val startTime: Long = System.currentTimeMillis()
+        val startTime: Long = System.currentTimeMillis(),
+        val officialUpdate: OfficialUpdateExpectation? = null
     )
 
 }

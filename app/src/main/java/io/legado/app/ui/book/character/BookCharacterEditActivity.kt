@@ -1,5 +1,9 @@
 package io.legado.app.ui.book.character
 
+import io.legado.app.help.readaloud.speech.SpeechSelection
+import kotlinx.coroutines.CancellationException
+
+import io.legado.app.ui.widget.compose.LegadoComposeTheme
 import android.net.Uri
 import android.os.Bundle
 import android.view.Gravity
@@ -84,6 +88,7 @@ class BookCharacterEditActivity : BaseActivity<ViewBinding>(
     private var character = BookCharacter()
     private var draft by mutableStateOf(CharacterEditDraft())
     private var speechEngines by mutableStateOf<List<CharacterSpeechEngineUi>>(emptyList())
+    private var allCatalogSpeechEngines by mutableStateOf<List<CharacterSpeechEngineUi>>(emptyList())
     private val waitDialog by lazy { WaitDialog(this) }
 
     private val selectAvatar = registerForActivityResult(HandleFileContract()) { result ->
@@ -96,25 +101,49 @@ class BookCharacterEditActivity : BaseActivity<ViewBinding>(
         characterId = intent.getLongExtra(BookCharacterManageActivity.EXTRA_CHARACTER_ID, 0L)
         composeView.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
         composeView.setContent {
-            CharacterEditScreen(
-                title = if (characterId > 0L) "编辑角色" else "添加角色",
-                draft = draft,
-                speechEngines = speechEngines,
-                onDraftChange = { draft = it },
-                onBack = ::finish,
-                onSave = ::save,
-                onPickLocalAvatar = {
-                    selectAvatar.launch {
-                        mode = HandleFileContract.IMAGE
-                    }
-                },
-                onPickOnlineAvatar = ::showOnlineAvatarDialog,
-                onPickGalleryAvatar = ::showGalleryAvatarSelector,
-                onRegenerateAvatar = ::showRegenerateAvatarDialog,
-                onClearAvatar = { draft = draft.copy(avatar = "") }
-            )
+            LegadoComposeTheme {
+                CharacterEditScreen(
+                    title = if (characterId > 0L) "编辑角色" else "添加角色",
+                    draft = draft,
+                    speechEngines = speechEngines,
+                    onDraftChange = { draft = it },
+                    onBack = ::finish,
+                    onSave = ::save,
+                    onPickLocalAvatar = {
+                        selectAvatar.launch {
+                            mode = HandleFileContract.IMAGE
+                        }
+                    },
+                    onPickOnlineAvatar = ::showOnlineAvatarDialog,
+                    onPickGalleryAvatar = ::showGalleryAvatarSelector,
+                    onRegenerateAvatar = ::showRegenerateAvatarDialog,
+                    onClearAvatar = { draft = draft.copy(avatar = "") }
+                )
+            }
         }
         load()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshSpeechEngines()
+    }
+
+    private fun refreshSpeechEngines() {
+        lifecycleScope.launch {
+            val (selectable, catalogAll) = withContext(IO) {
+                val httpAll = appDb.httpTTSDao.all
+                val sel = SpeechVoiceCatalogRepository
+                    .allGroups(applicationContext, httpAll, includeArchived = false, includeDisabledPlugins = false)
+                    .map { CharacterSpeechEngineUi(it) }
+                val all = SpeechVoiceCatalogRepository
+                    .allGroups(applicationContext, httpAll, includeArchived = true, includeDisabledPlugins = true)
+                    .map { CharacterSpeechEngineUi(it) }
+                sel to all
+            }
+            speechEngines = selectable
+            allCatalogSpeechEngines = catalogAll
+        }
     }
 
     private fun load() {
@@ -127,17 +156,26 @@ class BookCharacterEditActivity : BaseActivity<ViewBinding>(
                 characterBookKey = key
                 loaded ?: BookCharacter(bookUrl = key)
             }
-            speechEngines = withContext(IO) {
-                SpeechVoiceCatalogRepository
-                    .allGroups(applicationContext, appDb.httpTTSDao.all)
+            val (selectable, catalogAll) = withContext(IO) {
+                val httpAll = appDb.httpTTSDao.all
+                val sel = SpeechVoiceCatalogRepository
+                    .allGroups(applicationContext, httpAll, includeArchived = false, includeDisabledPlugins = false)
                     .map { CharacterSpeechEngineUi(it) }
+                val all = SpeechVoiceCatalogRepository
+                    .allGroups(applicationContext, httpAll, includeArchived = true, includeDisabledPlugins = true)
+                    .map { CharacterSpeechEngineUi(it) }
+                sel to all
             }
+            speechEngines = selectable
+            allCatalogSpeechEngines = catalogAll
             draft = character.toDraft()
         }
     }
 
     private fun save() {
-        val name = draft.name.trim()
+        val original = character
+        val draftAtSave = draft
+        val name = draftAtSave.name.trim()
         if (characterBookKey.isBlank()) {
             toastOnUi("当前书籍不存在")
             return
@@ -148,45 +186,54 @@ class BookCharacterEditActivity : BaseActivity<ViewBinding>(
         }
         lifecycleScope.launch {
             val now = System.currentTimeMillis()
+            var failure = "已存在同名角色"
             val result = withContext(IO) {
                 val duplicated = appDb.bookCharacterDao.getCharacter(characterBookKey, name)
-                    ?.takeIf { it.id != character.id }
+                    ?.takeIf { it.id != original.id }
                 if (duplicated != null) {
                     return@withContext false
                 }
-                val saving = character.copy(
+                val saving = original.copy(
                     bookUrl = characterBookKey,
                     name = name,
-                    avatar = draft.avatar.trim(),
-                    gender = BookCharacter.normalizeGender(draft.gender),
-                    roleLevel = draft.roleLevel.coerceIn(
+                    avatar = draftAtSave.avatar.trim(),
+                    gender = BookCharacter.normalizeGender(draftAtSave.gender),
+                    roleLevel = draftAtSave.roleLevel.coerceIn(
                         BookCharacter.ROLE_NORMAL,
                         BookCharacter.ROLE_MAIN
                     ),
-                    identity = draft.identity.trim(),
-                    skills = draft.skills.trim(),
+                    identity = draftAtSave.identity.trim(),
+                    skills = draftAtSave.skills.trim(),
                     attributes = BookCharacterProfileMeta.mergeAgeIntoAttributes(
-                        draft.age,
-                        draft.attributes
+                        draftAtSave.age,
+                        draftAtSave.attributes
                     ),
-                    appearance = draft.appearance.trim(),
-                    personality = draft.personality.trim(),
-                    biography = draft.biography.trim(),
-                    speechRouteJson = draft.speechRouteJson.trim(),
-                    sortOrder = character.sortOrder.takeIf { it > 0 }
+                    appearance = draftAtSave.appearance.trim(),
+                    personality = draftAtSave.personality.trim(),
+                    biography = draftAtSave.biography.trim(),
+                    speechRouteJson = draftAtSave.speechRouteJson.trim(),
+                    sortOrder = original.sortOrder.takeIf { it > 0 }
                         ?: ((appDb.bookCharacterDao.maxCharacterOrder(characterBookKey) ?: -1) + 1),
-                    createdAt = character.createdAt.takeIf { it > 0 } ?: now,
+                    createdAt = original.createdAt.takeIf { it > 0 } ?: now,
                     updatedAt = now
                 )
-                if (saving.id > 0) {
-                    appDb.bookCharacterDao.updateCharacter(saving)
-                } else {
-                    appDb.bookCharacterDao.insertCharacter(saving)
+                try {
+                    SpeechSelection.commitCharacterReference(original.takeIf { it.id > 0 }, saving) {
+                        if (saving.id > 0) appDb.bookCharacterDao.updateCharacter(saving)
+                        else appDb.bookCharacterDao.insertCharacter(saving)
+                        true
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: android.database.sqlite.SQLiteConstraintException) {
+                    false
+                } catch (e: Exception) {
+                    failure = e.localizedMessage ?: "未能保存角色配音，请重新选择"
+                    false
                 }
-                true
             }
             if (!result) {
-                toastOnUi("已存在同名角色")
+                toastOnUi(failure)
                 return@launch
             }
             ReadAloudConfigChangeNotifier.notifySpeech()

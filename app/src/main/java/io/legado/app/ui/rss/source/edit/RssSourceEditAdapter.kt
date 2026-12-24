@@ -11,9 +11,12 @@ import io.legado.app.R
 import io.legado.app.databinding.ItemSourceEditBinding
 import io.legado.app.databinding.ItemSourceEditCheckBoxBinding
 import io.legado.app.help.config.AppConfig
-import io.legado.app.ui.widget.code.addJsPattern
-import io.legado.app.ui.widget.code.addJsonPattern
-import io.legado.app.ui.widget.code.addLegadoPattern
+import io.legado.app.ui.ruleedit.RuleEditChrome
+import io.legado.app.ui.widget.code.legadoPattern
+import io.legado.app.ui.widget.code.jsonPattern
+import io.legado.app.ui.widget.code.wrapPattern
+import io.legado.app.ui.widget.code.operationPattern
+import io.legado.app.ui.widget.code.jsPattern
 import io.legado.app.ui.widget.text.EditEntity
 import io.legado.app.utils.isTrue
 
@@ -38,15 +41,22 @@ class RssSourceEditAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
             EditEntity.ViewType.checkBox -> {
                 val binding = ItemSourceEditCheckBoxBinding
                     .inflate(LayoutInflater.from(parent.context), parent, false)
+                RuleEditChrome.check(binding.checkBox)
                 CheckBoxViewHolder(binding)
             }
 
             else -> {
                 val binding = ItemSourceEditBinding
                     .inflate(LayoutInflater.from(parent.context), parent, false)
-                binding.editText.addLegadoPattern()
-                binding.editText.addJsonPattern()
-                binding.editText.addJsPattern()
+                val field=binding.editText
+                val ctx=field.context
+                RuleEditChrome.input(binding.textInputLayout,field)
+                // Same exact syntax patterns and original colors where legible.
+                field.addSyntaxPattern(legadoPattern,RuleEditChrome.syntaxColor(ctx,R.color.md_orange_900))
+                field.addSyntaxPattern(jsonPattern,RuleEditChrome.syntaxColor(ctx,R.color.md_blue_800))
+                field.addSyntaxPattern(wrapPattern,RuleEditChrome.syntaxColor(ctx,R.color.md_blue_grey_500))
+                field.addSyntaxPattern(operationPattern,RuleEditChrome.syntaxColor(ctx,R.color.md_orange_900))
+                field.addSyntaxPattern(jsPattern,RuleEditChrome.syntaxColor(ctx,R.color.md_light_blue_600))
                 EditTextViewHolder(binding)
             }
         }

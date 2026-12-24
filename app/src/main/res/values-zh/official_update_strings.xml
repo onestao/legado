@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="official_update_source_label">正式版更新 · GitHub（onestao/legado）</string>
+    <string name="official_update_proxy_enabled"> · 已启用 GitHub 代理</string>
+    <string name="official_update_not_production">当前测试包或其他包名不使用正式版自动更新；可检查已配置的内测版或本仓库下载页。</string>
+    <string name="official_update_no_compatible">本仓库发布中暂无适用于当前应用包名和设备架构的正式 APK。插件 API 文件不作为应用更新。</string>
+    <string name="official_update_recheck">此更新的来源或信息已失效，请重新检查更新。</string>
+    <string name="official_update_verification_failed">正式版 APK 的包名、签名、版本、架构或文件校验失败，未打开安装。</string>
+</resources>

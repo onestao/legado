@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="p9b_restore_cloud">Restore from cloud</string>
+    <string name="p9b_restore_cloud_summary">Choose a backup from configured cloud storage.</string>
+    <string name="p9b_restore_local">Restore from local file</string>
+    <string name="p9b_restore_local_summary">Select an existing ZIP backup on this device.</string>
+    <string name="p9b_restore_source">Cloud source: %1$s</string>
+    <string name="p9b_backup_search">Search backup file names</string>
+    <string name="p9b_backup_matches">%1$d of %2$d backups</string>
+    <string name="p9b_backup_no_matches">No matching backups</string>
+    <string name="p9b_restore_selected">Restore selected backup: %1$s</string>
+    <string name="p9b_sync_task_count">%1$d tasks · %2$d active</string>
+    <string name="p9b_restore_source_changed">Cloud backup source has changed. Refresh the list and choose again before restoring.</string>
+    <string name="p9b_restore_ambiguous">Duplicate file name; source cannot be distinguished.</string>
+</resources>

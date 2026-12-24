@@ -28,6 +28,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.ComposeView
+import io.legado.app.ui.widget.compose.setLegadoContent
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -247,7 +248,7 @@ class NavigationBarManageActivity : BaseActivity<ActivityThemeManageBinding>(), 
                 0,
                 1f
             )
-            setContent {
+            setLegadoContent {
                 NavigationBarPackageManageScreen(
                     entries = entriesState,
                     activeDirName = activeDirNameState,
@@ -343,7 +344,7 @@ class NavigationBarManageActivity : BaseActivity<ActivityThemeManageBinding>(), 
             customView {
                 ComposeView(this@NavigationBarManageActivity).apply {
                     setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
-                    setContent {
+                    setLegadoContent {
                         BottomNavItemsManageContent(
                             initialItems = bottomNavItemsState,
                             onItemsChange = ::saveBottomNavItems

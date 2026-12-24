@@ -1,6 +1,13 @@
 package io.legado.app.ui.book.toc.rule
 
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.Alignment
+import io.legado.app.ui.management.RemainingPageSummary
+import io.legado.app.ui.management.RemainingPageEmpty
+import io.legado.app.ui.management.RemainingPageUiPolicy
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -56,10 +63,15 @@ internal fun TxtTocRuleScreen(
         }
     }
 
-    AppManagementLazyColumn(
+    Box(modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+    Column(Modifier.widthIn(max = 840.dp).fillMaxSize()) {
+    RemainingPageSummary(rules.size, rules.count { it.enable }, palette)
+    if (rules.isEmpty()) {
+        RemainingPageEmpty(palette, stringResource(R.string.p8a_empty_toc_rules))
+    } else AppManagementLazyColumn(
         palette = palette,
         state = lazyListState,
-        modifier = modifier.fillMaxSize(),
+        modifier = Modifier.weight(1f).fillMaxSize(),
         contentPadding = PaddingValues(bottom = 24.dp)
     ) {
         items(
@@ -71,6 +83,7 @@ internal fun TxtTocRuleScreen(
                 TxtTocRuleItemRow(
                     name = rule.name,
                     example = rule.example,
+                    pattern = rule.rule,
                     enabled = rule.enable,
                     isSelected = selectedIds.contains(rule.id),
                     isSelectMode = isSelectMode,
@@ -80,19 +93,17 @@ internal fun TxtTocRuleScreen(
                     onEdit = { onEdit(rule) },
                     moreActions = ruleMenuActions(rule),
                     dragHandle = {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_drag_handle),
-                            contentDescription = stringResource(R.string.sort),
-                            tint = palette.settings.secondaryText,
-                            modifier = Modifier
-                                .padding(end = 6.dp)
-                                .size(22.dp)
-                                .draggableHandle(onDragStopped = { onReorder(orderedRules) })
-                        )
+                        Box(Modifier.size(48.dp).draggableHandle(onDragStopped = { onReorder(orderedRules) }),
+                            contentAlignment = Alignment.Center) {
+                            Icon(painterResource(R.drawable.ic_drag_handle), contentDescription = stringResource(R.string.sort),
+                                tint = palette.settings.secondaryText, modifier = Modifier.size(22.dp))
+                        }
                     }
                 )
             }
         }
+    }
+    }
     }
 }
 
@@ -100,6 +111,7 @@ internal fun TxtTocRuleScreen(
 private fun TxtTocRuleItemRow(
     name: String,
     example: String?,
+    pattern: String,
     enabled: Boolean,
     isSelected: Boolean,
     isSelectMode: Boolean,
@@ -112,7 +124,11 @@ private fun TxtTocRuleItemRow(
 ) {
     AppManagementListRow(
         title = name,
-        subtitle = example,
+        subtitle = if (!example.isNullOrBlank()) {
+            stringResource(R.string.p8a_rule_example, RemainingPageUiPolicy.preview(example, 100))
+        } else {
+            stringResource(R.string.p8a_rule_pattern, RemainingPageUiPolicy.preview(pattern, 100))
+        },
         palette = palette,
         selected = isSelected,
         selectionVisible = isSelectMode,
@@ -121,9 +137,9 @@ private fun TxtTocRuleItemRow(
         onToggleSelection = onToggleSelect,
         switchChecked = enabled,
         onSwitchChange = onToggleEnable,
-        titleMaxLines = 1,
-        subtitleMaxLines = 1,
-        minHeight = 56.dp,
+        titleMaxLines = 2,
+        subtitleMaxLines = 3,
+        minHeight = 64.dp,
         drawPanelImage = false,
         onClick = {
             if (isSelectMode) onToggleSelect() else onEdit()

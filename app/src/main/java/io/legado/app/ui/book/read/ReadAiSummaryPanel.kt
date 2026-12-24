@@ -1,5 +1,7 @@
 package io.legado.app.ui.book.read
 
+import io.legado.app.ui.widget.compose.LegadoComposeTheme
+
 import android.content.Context
 import android.util.AttributeSet
 import android.view.MotionEvent
@@ -28,6 +30,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -38,9 +41,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInteropFilter
-import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -88,7 +89,7 @@ class ReadAiSummaryPanel @JvmOverloads constructor(
         val cached: Boolean = false
     )
 
-    private val composeView = ComposeView(context)
+    private var summaryScroll=ReaderPanelScroll()
     private val markwon: Markwon by lazy { AiMarkdownRender.createMarkwon(context) }
     private var input: AiChapterSummaryService.SummaryInput? = null
     private var job: Job? = null
@@ -99,15 +100,12 @@ class ReadAiSummaryPanel @JvmOverloads constructor(
 
     private var uiState by mutableStateOf(SummaryUiState())
 
-    init {
-        orientation = VERTICAL
-        clipChildren = false
-        clipToPadding = false
-        setBackgroundColor(android.graphics.Color.TRANSPARENT)
-        addView(composeView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-        composeView.setContent {
+    private val panelComposition=ReaderPanelComposition(this,{ LayoutParams(LayoutParams.MATCH_PARENT,LayoutParams.WRAP_CONTENT) }) {
+        LegadoComposeTheme {
             ReadAiSummaryContent(
                 state = uiState,
+                savedScroll = summaryScroll,
+                onSaveScroll = { summaryScroll=it },
                 markwon = markwon,
                 onTopDrag = ::handleDrag,
                 onSelectModel = ::selectModel,
@@ -118,10 +116,29 @@ class ReadAiSummaryPanel @JvmOverloads constructor(
         }
     }
 
-    @Suppress("UNUSED_PARAMETER")
-    fun attach(lifecycleOwner: LifecycleOwner) {
-        composeView.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+    init {
+        orientation = VERTICAL
+        clipChildren = false
+        clipToPadding = false
+        setBackgroundColor(android.graphics.Color.TRANSPARENT)
+
     }
+
+    @Suppress("UNUSED_PARAMETER")
+    fun attach(lifecycleOwner: LifecycleOwner) = Unit
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (visibility == VISIBLE) post {
+            if (isAttachedToWindow && visibility == VISIBLE) panelComposition.mount()
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        panelComposition.unmount()
+        super.onDetachedFromWindow()
+    }
+
 
     fun open(book: Book, chapter: BookChapter, content: String, anchor: ReadAiFloatingPanel.Anchor? = null) {
         input = AiChapterSummaryService.SummaryInput(book, chapter, content)
@@ -131,6 +148,7 @@ class ReadAiSummaryPanel @JvmOverloads constructor(
             summary = "正在读取缓存...",
             requesting = false
         )
+        panelComposition.mount()
         animate().cancel()
         translationY = 0f
         if (visibility != VISIBLE) {
@@ -152,6 +170,7 @@ class ReadAiSummaryPanel @JvmOverloads constructor(
 
     fun close() {
         visibility = GONE
+        panelComposition.unmount()
     }
 
     private fun stop() {
@@ -370,6 +389,8 @@ class ReadAiSummaryPanel @JvmOverloads constructor(
 @Composable
 private fun ReadAiSummaryContent(
     state: ReadAiSummaryPanel.SummaryUiState,
+    savedScroll: ReaderPanelScroll,
+    onSaveScroll: (ReaderPanelScroll) -> Unit,
     markwon: Markwon,
     onTopDrag: (MotionEvent) -> Boolean,
     onSelectModel: () -> Unit,
@@ -435,7 +456,7 @@ private fun ReadAiSummaryContent(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(bottom = 8.dp)
             )
-            SummaryBody(state, markwon, style)
+            SummaryBody(state,markwon,style,savedScroll,onSaveScroll)
         }
     }
 }
@@ -468,9 +489,14 @@ private fun SummaryIconButton(
 private fun SummaryBody(
     state: ReadAiSummaryPanel.SummaryUiState,
     markwon: Markwon,
-    style: AiComposeStyle
+    style: AiComposeStyle,
+    savedScroll: ReaderPanelScroll,
+    onSaveScroll: (ReaderPanelScroll) -> Unit
 ) {
-    val listState = rememberLazyListState()
+    val listState = rememberLazyListState(savedScroll.index,savedScroll.offset)
+    DisposableEffect(listState) {
+        onDispose { onSaveScroll(ReaderPanelScroll(listState.firstVisibleItemIndex,listState.firstVisibleItemScrollOffset)) }
+    }
     LazyColumn(
         state = listState,
         modifier = Modifier

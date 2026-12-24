@@ -704,6 +704,7 @@ object ReadBook : CoroutineScope by MainScope() {
         durChapterPos: Int = 0,
         upContent: Boolean = true,
         fromReadAloud: Boolean = false,
+        resumeReadAloudWhenLoaded: Boolean = fromReadAloud,
         success: (() -> Unit)? = null
     ) {
         if (ReadBookChapterIndexPolicy.canSelect(index, chapterSize)) {
@@ -717,6 +718,9 @@ object ReadBook : CoroutineScope by MainScope() {
             val oldChapterIndex = this.durChapterIndex
             val suppressVisualContent = suppressDirectReadAloudContent(fromReadAloud)
             clearTextChapter()
+            // An explicit seek/selection owns its own completion callback; do not
+            // let the automatic chapter transition restart it from a page boundary.
+            readAloudPendingLoadChapterIndex = -1
             durChapterIndex = index
             ReadBook.durChapterPos = durChapterPos
             if (suppressVisualContent && index != oldChapterIndex) {
@@ -724,7 +728,7 @@ object ReadBook : CoroutineScope by MainScope() {
                     index,
                     if (index >= oldChapterIndex) 1 else -1
                 )
-                readAloudPendingLoadChapterIndex = index
+                if (resumeReadAloudWhenLoaded) readAloudPendingLoadChapterIndex = index
             }
             if (upContent && !suppressVisualContent) callBack?.upContent()
             saveRead()

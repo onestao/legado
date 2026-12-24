@@ -3,15 +3,20 @@ package io.legado.app.lib.theme
 import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.Color
+import android.os.Handler
+import android.os.Looper
 import androidx.annotation.ColorInt
 import androidx.annotation.ColorRes
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.graphics.toArgb
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.toColorInt
 import io.legado.app.R
@@ -96,7 +101,7 @@ private val themeUiDependencyKeySet = (
         PreferKey.cNAccent,
         PreferKey.cNBackground,
         PreferKey.cNBBackground
-    )
+    ) + UiDesignPreferences.keys
 ).toSet()
 
 fun Context.themeUiPalette(): ThemeUiPalette {
@@ -115,33 +120,43 @@ fun Context.themeUiPalette(): ThemeUiPalette {
     )
 }
 
+/** Descendants reuse the root palette instead of each registering preference listeners. */
+val LocalThemeUiPalette = staticCompositionLocalOf<ThemeUiPalette?> { null }
+
 @Composable
-fun rememberThemeUiPalette(): ThemeUiPalette {
+fun rememberThemeUiPalette(): ThemeUiPalette = LocalThemeUiPalette.current ?: observeThemeUiPalette()
+
+@Composable
+private fun observeThemeUiPalette(): ThemeUiPalette {
     val context = LocalContext.current
+    val configuration = LocalConfiguration.current
     var signature by remember(context) {
         mutableStateOf(context.themeUiSignature())
     }
     DisposableEffect(context) {
         val defaultPrefs = context.defaultSharedPreferences
         val themeStorePrefs = ThemeStore.prefs(context)
+        val handler = Handler(Looper.getMainLooper())
+        val update = Runnable { signature = context.themeUiSignature() }
+        fun scheduleUpdate() {
+            handler.removeCallbacks(update)
+            handler.post(update)
+        }
         val defaultListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            if (key != null && key in themeUiDependencyKeySet) {
-                signature = context.themeUiSignature()
-            }
+            if (key == null || key in themeUiDependencyKeySet) scheduleUpdate()
         }
         val themeStoreListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            if (key == ThemeStorePrefKeys.VALUES_CHANGED) {
-                signature = context.themeUiSignature()
-            }
+            if (key == ThemeStorePrefKeys.VALUES_CHANGED) scheduleUpdate()
         }
         defaultPrefs.registerOnSharedPreferenceChangeListener(defaultListener)
         themeStorePrefs.registerOnSharedPreferenceChangeListener(themeStoreListener)
         onDispose {
+            handler.removeCallbacks(update)
             defaultPrefs.unregisterOnSharedPreferenceChangeListener(defaultListener)
             themeStorePrefs.unregisterOnSharedPreferenceChangeListener(themeStoreListener)
         }
     }
-    return remember(context, signature) {
+    return remember(context, signature, configuration) {
         context.themeUiPalette()
     }
 }
@@ -179,7 +194,7 @@ fun Context.themeUiSignature(): String {
         "shelf=${themeShelfColorOrDefault()}",
         "divider=${themeDividerColorOrDefault()}"
     ).joinToString("|")
-    return "mode=$themeMode|night=${AppConfig.isNightTheme}|eInk=${AppConfig.isEInkMode}|themeStore=${ThemeStore.valuesChanged(this)}|$rawPrefs|$shapePrefs|$computedColors"
+    return "design=${UiDesignPreferences.read(this)}|mode=$themeMode|night=${AppConfig.isNightTheme}|eInk=${AppConfig.isEInkMode}|themeStore=${ThemeStore.valuesChanged(this)}|$rawPrefs|$shapePrefs|$computedColors"
 }
 
 private fun Context.themePanelImageSignature(): String {
@@ -227,6 +242,7 @@ fun Context.themeShelfColorOrDefault(): Int {
 
 @ColorInt
 fun Context.themeDividerColorOrDefault(): Int {
+    uiDesignColorSchemeOrNull()?.let { return it.outlineVariant.toArgb() }
     if (!hasCustomThemeSurfaceColors()) {
         return ContextCompat.getColor(this, R.color.bg_divider_line)
     }
@@ -247,8 +263,23 @@ fun Context.themeColorOrDefault(key: String, @ColorRes defaultColor: Int): Int {
 
 @ColorInt
 fun Context.themeColorOrNull(key: String): Int? {
-    return getPrefString(ThemeRuntimeKeys.activeColorKey(key)).toThemeColorIntOrNull()
+    uiDesignColorSchemeOrNull()?.let { scheme ->
+        val color = when (key) {
+            PreferKey.themeCardColor -> scheme.surfaceContainerLow
+            PreferKey.themeMutedColor -> scheme.surfaceVariant
+            PreferKey.themeSearchFieldBackgroundColor -> scheme.surfaceContainerHigh
+            PreferKey.themeTabBackgroundColor -> scheme.surfaceContainer
+            PreferKey.themeShelfColor -> scheme.background
+            else -> null
+        }
+        color?.let { return it.toArgb() }
+    }
+    return originalThemeColorOrNull(key)
 }
+
+@ColorInt
+fun Context.originalThemeColorOrNull(key: String): Int? =
+    getPrefString(ThemeRuntimeKeys.activeColorKey(key)).toThemeColorIntOrNull()
 
 @ColorInt
 private fun String?.toThemeColorIntOrNull(): Int? {

@@ -1,5 +1,7 @@
 ﻿package io.legado.app.ui.book.read
 
+import io.legado.app.ui.widget.compose.LegadoComposeTheme
+
 import android.content.Intent
 import android.content.Context
 import android.util.AttributeSet
@@ -39,6 +41,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -50,9 +53,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInteropFilter
-import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
@@ -129,7 +130,11 @@ class ReadAiFloatingPanel @JvmOverloads constructor(
         val bottomY: Int
     )
 
-    private val composeView = ComposeView(context)
+    private val draft = mutableStateOf("")
+    private var messageScroll=ReaderPanelScroll()
+    private var messageStickToBottom=true
+    private var childWidth=LayoutParams.MATCH_PARENT
+    private var childHeight=LayoutParams.WRAP_CONTENT
     private val timeFormat = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
     private var readContext: ReadContext? = null
     private var currentSessionId: String = ""
@@ -158,18 +163,17 @@ class ReadAiFloatingPanel @JvmOverloads constructor(
     private var windowSkillIds: Set<String> = emptySet()
     private var windowMcpServerIds: Set<String> = emptySet()
 
-    init {
-        orientation = VERTICAL
-        clipChildren = false
-        clipToPadding = false
-        setBackgroundColor(android.graphics.Color.TRANSPARENT)
-        addView(
-            composeView,
-            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
-        )
-        composeView.setContent {
+    private val panelComposition=ReaderPanelComposition(this,{ LayoutParams(childWidth,childHeight) }) {
+        LegadoComposeTheme {
             ReadAiPanelContent(
                 messages = messages,
+                draftState = draft,
+                messageScroll = messageScroll,
+                messageStickToBottom = messageStickToBottom,
+                onSaveMessageScroll = { scroll,stick ->
+                    messageScroll=scroll
+                    messageStickToBottom=stick
+                },
                 historySessions = historySessions,
                 contextLabel = contextLabel,
                 showingHistory = showingHistory,
@@ -195,6 +199,13 @@ class ReadAiFloatingPanel @JvmOverloads constructor(
                 onClearHistory = ::confirmClearHistory
             )
         }
+    }
+
+    init {
+        orientation = VERTICAL
+        clipChildren = false
+        clipToPadding = false
+        setBackgroundColor(android.graphics.Color.TRANSPARENT)
         ViewCompat.setOnApplyWindowInsetsListener(this) { _, insets ->
             updateImeBottomInset(insets)
             if (visibility == VISIBLE) {
@@ -205,9 +216,20 @@ class ReadAiFloatingPanel @JvmOverloads constructor(
     }
 
     @Suppress("UNUSED_PARAMETER")
-    fun attach(lifecycleOwner: LifecycleOwner) {
-        composeView.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+    fun attach(lifecycleOwner: LifecycleOwner) = Unit
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (visibility == VISIBLE) post {
+            if (isAttachedToWindow && visibility == VISIBLE) panelComposition.mount()
+        }
     }
+
+    override fun onDetachedFromWindow() {
+        panelComposition.unmount()
+        super.onDetachedFromWindow()
+    }
+
 
     fun open(readContext: ReadContext, anchor: Anchor? = null) {
         this.readContext = readContext
@@ -216,6 +238,7 @@ class ReadAiFloatingPanel @JvmOverloads constructor(
         modelLabel = currentModelLabel()
         contextLabel = buildContextLabel(readContext)
         renderCurrentSession()
+        panelComposition.mount()
         animate().cancel()
         translationY = 0f
         if (visibility != VISIBLE) {
@@ -248,6 +271,7 @@ class ReadAiFloatingPanel @JvmOverloads constructor(
         }
         updateRequestingState()
         visibility = GONE
+        panelComposition.unmount()
     }
 
     fun exitFullscreenIfNeeded(): Boolean {
@@ -730,8 +754,8 @@ class ReadAiFloatingPanel @JvmOverloads constructor(
                 height = layoutParams?.height ?: ViewGroup.LayoutParams.WRAP_CONTENT,
                 x = x,
                 y = y,
-                composeWidth = composeView.layoutParams?.width ?: LayoutParams.MATCH_PARENT,
-                composeHeight = composeView.layoutParams?.height ?: LayoutParams.WRAP_CONTENT
+                composeWidth = childWidth,
+                composeHeight = childHeight
             )
             fullscreen = true
             x = 0f
@@ -766,10 +790,14 @@ class ReadAiFloatingPanel @JvmOverloads constructor(
     }
 
     private fun updateComposeLayout(width: Int, height: Int) {
-        val params = composeView.layoutParams ?: LayoutParams(width, height)
-        params.width = width
-        params.height = height
-        composeView.layoutParams = params
+        childWidth=width
+        childHeight=height
+        panelComposition.view?.let { child ->
+            val params = child.layoutParams ?: LayoutParams(width,height)
+            params.width = width
+            params.height = height
+            child.layoutParams = params
+        }
     }
 
     private fun currentModelLabel(): String {
@@ -1267,6 +1295,10 @@ class ReadAiFloatingPanel @JvmOverloads constructor(
 @Composable
 private fun ReadAiPanelContent(
     messages: List<ReadAiMessage>,
+    draftState: androidx.compose.runtime.MutableState<String>,
+    messageScroll: ReaderPanelScroll,
+    messageStickToBottom: Boolean,
+    onSaveMessageScroll: (ReaderPanelScroll, Boolean) -> Unit,
     historySessions: List<ReadAiSession>,
     contextLabel: String,
     showingHistory: Boolean,
@@ -1419,6 +1451,9 @@ private fun ReadAiPanelContent(
                 } else {
                     ReadAiMessageList(
                         messages = messages,
+                        savedScroll = messageScroll,
+                        savedStickToBottom = messageStickToBottom,
+                        onSaveScroll = onSaveMessageScroll,
                         requesting = requesting,
                         style = style,
                         fullscreen = fullscreen,
@@ -1428,6 +1463,7 @@ private fun ReadAiPanelContent(
                     )
                 }
                 ReadAiComposer(
+                    draftState = draftState,
                     requesting = requesting,
                     enterToSend = AppConfig.aiEnterToSend,
                     style = style,
@@ -1522,6 +1558,9 @@ private fun ReadAiTopMenu(
 @Composable
 private fun ReadAiMessageList(
     messages: List<ReadAiMessage>,
+    savedScroll: ReaderPanelScroll,
+    savedStickToBottom: Boolean,
+    onSaveScroll: (ReaderPanelScroll, Boolean) -> Unit,
     requesting: Boolean,
     style: AiComposeStyle,
     fullscreen: Boolean,
@@ -1529,8 +1568,13 @@ private fun ReadAiMessageList(
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues()
 ) {
-    val listState = rememberLazyListState()
-    var stickToBottom by remember { mutableStateOf(true) }
+    val listState = rememberLazyListState(savedScroll.index,savedScroll.offset)
+    var stickToBottom by remember { mutableStateOf(savedStickToBottom) }
+    DisposableEffect(listState) {
+        onDispose {
+            onSaveScroll(ReaderPanelScroll(listState.firstVisibleItemIndex,listState.firstVisibleItemScrollOffset),stickToBottom)
+        }
+    }
     val isAtBottom by remember {
         derivedStateOf {
             val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
@@ -1843,6 +1887,7 @@ private fun ReadAiHistoryList(
 
 @Composable
 private fun ReadAiComposer(
+    draftState: androidx.compose.runtime.MutableState<String>,
     requesting: Boolean,
     enterToSend: Boolean,
     style: AiComposeStyle,
@@ -1851,7 +1896,7 @@ private fun ReadAiComposer(
     onInputFocused: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var text by remember { mutableStateOf("") }
+    var text by draftState
     fun submitDraft() {
         val content = text.trim()
         if (!requesting && content.isNotEmpty() && onSend(content)) {

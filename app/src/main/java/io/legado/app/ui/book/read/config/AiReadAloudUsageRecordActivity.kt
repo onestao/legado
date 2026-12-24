@@ -1,6 +1,14 @@
 package io.legado.app.ui.book.read.config
 
 import android.os.Bundle
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.padding
+import io.legado.app.ui.management.SecondaryListEpoch
+import io.legado.app.ui.widget.compose.LegadoComposeTheme
+import io.legado.app.ui.widget.compose.AppManagementListRow
+import io.legado.app.ui.widget.compose.rememberAppManagementPalette
 import android.view.Gravity
 import android.view.Menu
 import android.view.MenuItem
@@ -45,6 +53,7 @@ class AiReadAloudUsageRecordActivity : BaseActivity<ActivityThemeManageBinding>(
     private val adapter = UsageAdapter()
     private val selectedIds = linkedSetOf<Long>()
     private var records: List<AiReadAloudUsageRecord> = emptyList()
+    private val listGeneration = SecondaryListEpoch()
     private var typeFilter: String = ""
     private var currentBookOnly = false
 
@@ -84,6 +93,10 @@ class AiReadAloudUsageRecordActivity : BaseActivity<ActivityThemeManageBinding>(
             MENU_FILTER_BOOK -> {
                 currentBookOnly = !currentBookOnly
                 selectedIds.clear()
+                records = emptyList()
+                adapter.submit(records)
+                updateSummary()
+                binding.tvSummary.setText(R.string.loading)
                 load()
             }
             MENU_DELETE_SELECTED -> deleteSelected()
@@ -93,11 +106,14 @@ class AiReadAloudUsageRecordActivity : BaseActivity<ActivityThemeManageBinding>(
     }
 
     private fun load() {
+        val generation = listGeneration.begin()
+        val bookUrl = if (currentBookOnly) ReadBook.book?.bookUrl.orEmpty() else ""
+        val requestedType = typeFilter
         lifecycleScope.launch {
-            val bookUrl = if (currentBookOnly) ReadBook.book?.bookUrl.orEmpty() else ""
             val loaded = withContext(Dispatchers.IO) {
-                appDb.aiReadAloudUsageRecordDao.list(typeFilter, bookUrl)
+                appDb.aiReadAloudUsageRecordDao.list(requestedType, bookUrl)
             }
+            if (!listGeneration.accepts(generation)) return@launch
             records = loaded
             selectedIds.retainAll(records.mapTo(hashSetOf()) { it.id })
             adapter.submit(records)
@@ -112,7 +128,8 @@ class AiReadAloudUsageRecordActivity : BaseActivity<ActivityThemeManageBinding>(
         val total = records.sumOf { it.totalTokens.takeIf { value -> value > 0 } ?: (it.inputTokens + it.outputTokens) }
         val typeText = typeLabel(typeFilter).takeIf { typeFilter.isNotBlank() } ?: "全部类型"
         val bookText = if (currentBookOnly) "当前书" else "全部书籍"
-        binding.tvSummary.text = "$typeText · $bookText · ${records.size} 条 · 输入 $totalInput · 缓存 $totalCached · 输出 $totalOutput · 总 $total · 已选 ${selectedIds.size}"
+        binding.tvSummary.text = "$typeText · $bookText · ${records.size} 条 · 已选 ${selectedIds.size}\n输入 $totalInput · 缓存 $totalCached · 输出 $totalOutput · 总 $total"
+        binding.btnAdd.text = if (records.isNotEmpty() && selectedIds.size == records.size) "取消全选" else "全选"
     }
 
     private fun showTypeFilter() {
@@ -132,6 +149,10 @@ class AiReadAloudUsageRecordActivity : BaseActivity<ActivityThemeManageBinding>(
                     types.getOrNull(index)?.let { selected ->
                         typeFilter = selected.first
                         selectedIds.clear()
+                        records = emptyList()
+                        adapter.submit(records)
+                        updateSummary()
+                        binding.tvSummary.setText(R.string.loading)
                         load()
                     }
                 }
@@ -167,8 +188,10 @@ class AiReadAloudUsageRecordActivity : BaseActivity<ActivityThemeManageBinding>(
                 onPositive = {
                     lifecycleScope.launch(Dispatchers.IO) {
                         appDb.aiReadAloudUsageRecordDao.deleteByIds(ids)
-                        selectedIds.clear()
-                        launch(Dispatchers.Main) { load() }
+                        withContext(Dispatchers.Main) {
+                            selectedIds.clear()
+                            load()
+                        }
                     }
                 }
             )
@@ -186,8 +209,10 @@ class AiReadAloudUsageRecordActivity : BaseActivity<ActivityThemeManageBinding>(
                 onPositive = {
                     lifecycleScope.launch(Dispatchers.IO) {
                         appDb.aiReadAloudUsageRecordDao.clear()
-                        selectedIds.clear()
-                        launch(Dispatchers.Main) { load() }
+                        withContext(Dispatchers.Main) {
+                            selectedIds.clear()
+                            load()
+                        }
                     }
                 }
             )
@@ -205,8 +230,10 @@ class AiReadAloudUsageRecordActivity : BaseActivity<ActivityThemeManageBinding>(
                     if (index == 0) {
                         lifecycleScope.launch(Dispatchers.IO) {
                             appDb.aiReadAloudUsageRecordDao.delete(record.id)
-                            selectedIds.remove(record.id)
-                            launch(Dispatchers.Main) { load() }
+                            withContext(Dispatchers.Main) {
+                                selectedIds.remove(record.id)
+                                load()
+                            }
                         }
                     }
                 }
@@ -216,97 +243,57 @@ class AiReadAloudUsageRecordActivity : BaseActivity<ActivityThemeManageBinding>(
 
     private inner class UsageAdapter : RecyclerView.Adapter<UsageHolder>() {
         private var items: List<AiReadAloudUsageRecord> = emptyList()
-
         fun submit(value: List<AiReadAloudUsageRecord>) {
             items = value
             notifyDataSetChanged()
         }
 
-        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): UsageHolder {
-            val root = LinearLayout(parent.context).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(14.dpToPx(), 12.dpToPx(), 14.dpToPx(), 12.dpToPx())
-                background = UiCorner.actionSelector(
-                    parent.context.themeCardColorOrDefault(),
-                    parent.context.themeMutedColorOrDefault(),
-                    UiCorner.panelRadius(parent.context)
-                )
-            }
-            val title = TextView(parent.context).apply {
-                textSize = 15f
-                setTextColor(primaryTextColor)
-                typeface = uiTypeface()
-            }
-            val sub = TextView(parent.context).apply {
-                textSize = 12f
-                setTextColor(secondaryTextColor)
-                typeface = uiTypeface()
-                gravity = Gravity.START
-            }
-            root.addView(title, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-            root.addView(sub, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = 4.dpToPx()
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): UsageHolder =
+            UsageHolder(ComposeView(parent.context).apply {
+                layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             })
-            root.layoutParams = RecyclerView.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply {
-                bottomMargin = 10.dpToPx()
-            }
-            return UsageHolder(root, title, sub)
-        }
 
         override fun getItemCount(): Int = items.size
 
         override fun onBindViewHolder(holder: UsageHolder, position: Int) {
-            holder.bind(items[position])
-        }
-    }
-
-    private inner class UsageHolder(
-        itemView: View,
-        private val title: TextView,
-        private val sub: TextView
-    ) : RecyclerView.ViewHolder(itemView) {
-
-        fun bind(record: AiReadAloudUsageRecord) {
-            val selected = record.id in selectedIds
-            title.text = buildString {
-                if (selected) append("✓ ")
-                append(typeLabel(record.type))
-                append(" · ")
-                append(statusLabel(record.status))
-                if (record.batchName.isNotBlank()) append(" · ").append(record.batchName)
-            }
-            sub.text = buildList {
-                add(record.chapterTitle.ifBlank { record.bookName.ifBlank { "未知章节" } })
-                add(formatTime(record.createdAt))
-                if (record.modelId.isNotBlank()) add(record.modelId)
-                add("输入 ${record.inputTokens}")
-                if (record.cachedInputTokens > 0) add("缓存 ${record.cachedInputTokens}")
-                add("输出 ${record.outputTokens}")
-                add("总 ${record.totalTokens.takeIf { it > 0 } ?: (record.inputTokens + record.outputTokens)}")
-                if (record.error.isNotBlank()) add(record.error)
-            }.joinToString(" · ")
-            itemView.setOnClickListener {
-                if (selectedIds.isNotEmpty()) {
-                    toggle(record.id)
-                } else {
-                    showRecordActions(record)
+            val record = items[position]
+            val toggle: () -> Unit = {
+                if (items.getOrNull(holder.bindingAdapterPosition)?.id == record.id) {
+                    if (!selectedIds.add(record.id)) selectedIds.remove(record.id)
+                    submit(records)
+                    updateSummary()
                 }
             }
-            itemView.setOnLongClickListener {
-                toggle(record.id)
-                true
+            holder.content.setContent {
+                LegadoComposeTheme {
+                    val palette = rememberAppManagementPalette()
+                    AppManagementListRow(
+                        title = buildString {
+                            append(typeLabel(record.type)).append(" · ").append(statusLabel(record.status))
+                            if (record.batchName.isNotBlank()) append(" · ").append(record.batchName)
+                        },
+                        subtitle = buildList {
+                            add(record.chapterTitle.ifBlank { record.bookName.ifBlank { "未知章节" } })
+                            add(listOfNotNull(formatTime(record.createdAt), record.modelId.takeIf { it.isNotBlank() }).joinToString(" · "))
+                            add("输入 ${record.inputTokens} · 缓存 ${record.cachedInputTokens} · 输出 ${record.outputTokens}")
+                            add("总 ${record.totalTokens.takeIf { it > 0 } ?: (record.inputTokens + record.outputTokens)}")
+                            if (record.error.isNotBlank()) add(record.error)
+                        }.joinToString("\n"),
+                        palette = palette, modifier = Modifier.padding(bottom = 8.dp),
+                        selected = record.id in selectedIds, selectionVisible = selectedIds.isNotEmpty(), onToggleSelection = toggle,
+                        titleMaxLines = 3, subtitleMaxLines = Int.MAX_VALUE, minHeight = 64.dp, drawPanelImage = false,
+                        onClick = {
+                            if (items.getOrNull(holder.bindingAdapterPosition)?.id == record.id) {
+                                if (selectedIds.isNotEmpty()) toggle() else showRecordActions(record)
+                            }
+                        },
+                        onLongClick = toggle
+                    )
+                }
             }
         }
-
-        private fun toggle(id: Long) {
-            if (!selectedIds.add(id)) selectedIds.remove(id)
-            adapter.submit(records)
-            updateSummary()
-        }
     }
+    private class UsageHolder(val content: ComposeView) : RecyclerView.ViewHolder(content)
 
     companion object {
         private const val MENU_FILTER_TYPE = 1

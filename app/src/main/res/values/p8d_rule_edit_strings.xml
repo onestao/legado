@@ -1,0 +1,13 @@
+<resources>
+    <string name="p8d_debug_search">Search: enter a keyword</string>
+    <string name="p8d_debug_category">Category: enter a category URL</string>
+    <string name="p8d_debug_discover">Discovery: enter a discovery URL</string>
+    <string name="p8d_debug_info">Details: enter a details URL</string>
+    <string name="p8d_debug_toc">Chapters: enter a chapter-list URL</string>
+    <string name="p8d_debug_content">Content: enter a content URL</string>
+    <string name="p8d_replace_details">Rule details</string>
+    <string name="p8d_replace_pattern">Match and replace</string>
+    <string name="p8d_replace_scope">Scope</string>
+    <string name="p8d_replace_advanced">Advanced</string>
+    <string name="p8d_webview">WebView</string>
+</resources>

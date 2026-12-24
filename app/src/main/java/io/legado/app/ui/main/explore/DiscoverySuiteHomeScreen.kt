@@ -16,9 +16,27 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.PrimaryScrollableTabRow
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRowDefaults
+import io.legado.app.lib.theme.UiDesignEngine
+import io.legado.app.lib.theme.rememberUiDesignSettings
+import top.yukonga.miuix.kmp.basic.TabRowDefaults as MiuixTabRowDefaults
+import top.yukonga.miuix.kmp.basic.TabRowWithContour as MiuixTabRowWithContour
+import top.yukonga.miuix.kmp.anim.folmeSpring
+import io.legado.app.ui.main.bookshelf.compose.DailyPageLayoutPolicy
+import io.legado.app.ui.main.bookshelf.compose.DailyPageProgress
+import io.legado.app.ui.main.bookshelf.compose.nativeActions
+import io.legado.app.ui.widget.compose.LegadoMiuixActionButton
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -216,6 +234,7 @@ fun DiscoverySuiteHomeScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun DiscoverySuiteAnimatedWidgetContainer(
     widgetKey: String,
@@ -223,13 +242,15 @@ private fun DiscoverySuiteAnimatedWidgetContainer(
 ) {
     val density = LocalDensity.current
     val progress = remember(widgetKey) { Animatable(if (AppConfig.isEInkMode) 1f else 0f) }
+    val motion = if (rememberUiDesignSettings().engine == UiDesignEngine.MATERIAL_EXPRESSIVE)
+        MaterialTheme.motionScheme.fastSpatialSpec<Float>() else folmeSpring(damping = 1f, response = 0.28f)
     LaunchedEffect(widgetKey) {
         if (AppConfig.isEInkMode) {
             progress.snapTo(1f)
         } else {
             progress.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = 260, easing = DiscoverySuiteEmphasizedEasing)
+                animationSpec = motion
             )
         }
     }
@@ -255,102 +276,43 @@ private fun DiscoverySuiteSearchBar(
     val context = LocalContext.current
     val palette = renderConfig.palette
     val managementPalette = rememberAppManagementPalette()
-    val radiusPx = with(LocalDensity.current) { 22.dp.toPx() }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 8.dp)
-            .height(44.dp)
-            .appSettingPanelBackground(
-                normalColor = palette.rowColor,
-                panelImage = renderConfig.panelImage,
-                borderColor = palette.borderColor,
-                radiusPx = radiusPx
-            ),
-        verticalAlignment = Alignment.CenterVertically
+    val currentSuite = suites.firstOrNull { it.id == selectedSuiteId }
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Row(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxHeight()
-                .clickable(onClick = onSearchClick)
-                .padding(start = 16.dp, end = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            SearchGlyph(color = palette.secondaryText)
-            Spacer(modifier = Modifier.width(8.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
-                text = context.getString(R.string.search),
-                color = palette.secondaryText,
-                fontSize = 16.sp,
-                fontFamily = palette.bodyFontFamily,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                text = currentSuite?.displayName ?: stringResource(R.string.discovery),
+                color = palette.primaryText,
+                fontFamily = palette.titleFontFamily,
+                fontSize = 24.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 2, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
             )
-        }
-        Box(
-            modifier = Modifier
-                .width(1.dp)
-                .height(28.dp)
-                .background(
-                    palette.borderColor?.let { Color(it) }?.copy(alpha = 0.50f)
-                        ?: palette.secondaryText.copy(alpha = 0.18f)
-                )
-        )
-        Box(
-            modifier = Modifier
-                .fillMaxHeight()
-                .width(50.dp),
-            contentAlignment = Alignment.Center
-        ) {
             AppManagementMoreActionButton(
                 actionsProvider = {
                     buildList {
-                        add(
-                            AppManagementMenuAction(
-                                text = context.getString(R.string.discovery_suite_manage),
-                                onClick = onSuiteClick
-                            )
-                        )
+                        add(AppManagementMenuAction(
+                            text = context.getString(R.string.discovery_suite_manage), onClick = onSuiteClick))
                         suites.forEach { suite ->
-                            add(
-                                AppManagementMenuAction(
-                                    text = if (suite.id == selectedSuiteId) {
-                                        "当前 ${suite.displayName}"
-                                    } else {
-                                        suite.displayName
-                                    },
-                                    onClick = { onSuiteSelect(suite) }
-                                )
-                            )
+                            add(AppManagementMenuAction(
+                                text = suite.displayName, checked = suite.id == selectedSuiteId,
+                                onClick = { onSuiteSelect(suite) }))
                         }
                     }
                 },
                 palette = managementPalette,
                 contentDescription = context.getString(R.string.more_menu),
                 tint = palette.primaryText,
-                modifier = Modifier
-                    .fillMaxSize()
+                modifier = Modifier.size(48.dp)
             )
         }
-    }
-}
-
-@Composable
-private fun SearchGlyph(color: Color) {
-    androidx.compose.foundation.Canvas(modifier = Modifier.size(21.dp)) {
-        val stroke = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.4.dp.toPx())
-        drawCircle(
-            color = color,
-            radius = 6.2.dp.toPx(),
-            center = androidx.compose.ui.geometry.Offset(9.dp.toPx(), 9.dp.toPx()),
-            style = stroke
-        )
-        drawLine(
-            color = color,
-            start = androidx.compose.ui.geometry.Offset(14.2.dp.toPx(), 14.2.dp.toPx()),
-            end = androidx.compose.ui.geometry.Offset(19.dp.toPx(), 19.dp.toPx()),
-            strokeWidth = 2.4.dp.toPx()
+        LegadoMiuixActionButton(
+            text = context.getString(R.string.search_book_key), palette = palette.nativeActions(),
+            onClick = onSearchClick, modifier = Modifier.fillMaxWidth(),
+            minHeight = 48.dp, insidePadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)
         )
     }
 }
@@ -367,7 +329,7 @@ private fun DiscoverySuiteEmptyState(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 22.dp, vertical = 96.dp),
+            .padding(horizontal = 22.dp, vertical = 44.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
@@ -384,28 +346,10 @@ private fun DiscoverySuiteEmptyState(
             fontFamily = palette.bodyFontFamily,
             color = palette.secondaryText
         )
-        Box(
-            modifier = Modifier
-                .height(42.dp)
-                .clip(RoundedCornerShape(palette.actionRadius))
-                .appSettingPanelBackground(
-                    normalColor = palette.rowColor,
-                    panelImage = renderConfig.panelImage,
-                    borderColor = palette.borderColor,
-                    radiusPx = with(LocalDensity.current) { palette.actionRadius.toPx() }
-                )
-                .clickable(onClick = onActionClick)
-                .padding(horizontal = 18.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = action,
-                fontWeight = FontWeight.Medium,
-                fontSize = 15.sp,
-                fontFamily = palette.bodyFontFamily,
-                color = palette.accent
-            )
-        }
+        LegadoMiuixActionButton(
+            text = action, palette = palette.nativeActions(), onClick = onActionClick,
+            primary = true, minHeight = 48.dp, insidePadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp)
+        )
     }
 }
 
@@ -427,24 +371,21 @@ private fun DiscoverySuiteWidgetSection(
 ) {
     val context = LocalContext.current
     val palette = renderConfig.palette
-    val showTitle = widget.type == DiscoverySuiteWidgetType.RandomBooks.value
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(11.dp)
     ) {
-        if (showTitle) {
-            Text(
+        Text(
                 text = widget.displayTitle(context),
                 fontSize = 21.sp,
                 fontWeight = FontWeight.SemiBold,
                 fontFamily = palette.titleFontFamily,
                 color = palette.primaryText,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
-        }
         when {
             widget.type == DiscoverySuiteWidgetType.TagBar.value -> {
                 if (widget.targets.isEmpty()) {
@@ -487,12 +428,7 @@ private fun DiscoverySuiteWidgetSection(
                         color = palette.secondaryText
                     )
                 } else if (isLoading && rankedBooks.isEmpty()) {
-                    Text(
-                        text = LocalContext.current.getString(R.string.discovery_suite_widget_loading),
-                        fontSize = 14.sp,
-                        fontFamily = palette.bodyFontFamily,
-                        color = palette.secondaryText
-                    )
+                    DiscoveryWidgetStatus(loading = true, palette = palette)
                 } else {
                     DiscoverySuiteRankedListWidget(
                         widget = widget,
@@ -506,18 +442,18 @@ private fun DiscoverySuiteWidgetSection(
                     )
                 }
             }
-            isLoading && books.isEmpty() -> Text(
-                text = LocalContext.current.getString(R.string.discovery_suite_widget_loading),
-                fontSize = 14.sp,
-                fontFamily = palette.bodyFontFamily,
-                color = palette.secondaryText
-            )
-            books.isEmpty() -> Text(
-                text = LocalContext.current.getString(R.string.discovery_suite_widget_pending),
-                fontSize = 14.sp,
-                fontFamily = palette.bodyFontFamily,
-                color = palette.secondaryText
-            )
+            isLoading && books.isEmpty() -> DiscoveryWidgetStatus(loading = true, palette = palette)
+            books.isEmpty() -> {
+                if (widget.targets.isEmpty()) {
+                    Text(stringResource(R.string.discovery_suite_widget_pending), color = palette.secondaryText,
+                        fontSize = 14.sp, fontFamily = palette.bodyFontFamily)
+                } else {
+                    DiscoveryWidgetStatus(loading = false, palette = palette)
+                    if (widget.type == DiscoverySuiteWidgetType.RandomBooks.value) {
+                        DiscoverySuiteRefreshButton(renderConfig) { onRefreshWidget(widget) }
+                    }
+                }
+            }
             widget.type == DiscoverySuiteWidgetType.HorizontalBooks.value -> DiscoverySuiteHorizontalBooksWidget(
                 widget = widget,
                 books = books,
@@ -548,6 +484,16 @@ private fun DiscoverySuiteWidgetSection(
                 lifecycle = lifecycle
             )
         }
+    }
+}
+
+@Composable
+private fun DiscoveryWidgetStatus(loading: Boolean, palette: io.legado.app.ui.main.bookshelf.compose.BookshelfListPalette) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 16.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (loading) DailyPageProgress(palette.accent)
+        Text(stringResource(if (loading) R.string.discovery_suite_widget_loading else R.string.content_empty),
+            fontSize = 14.sp, fontFamily = palette.bodyFontFamily, color = palette.secondaryText)
     }
 }
 
@@ -759,28 +705,20 @@ private fun DiscoverySuiteTagBarWidget(
             items = widget.targets,
             key = { "${it.sourceUrl}|${it.tagUrl}" }
         ) { target ->
-            Box(
-                modifier = Modifier
-                    .height(36.dp)
-                    .appSettingPanelBackground(
-                        normalColor = palette.rowColor,
-                        panelImage = renderConfig.panelImage,
-                        borderColor = palette.borderColor,
-                        radiusPx = radiusPx
-                    )
-                    .clickable { onTagClick(target) }
-                    .padding(horizontal = 14.dp),
+            if (renderConfig.panelImage == null) LegadoMiuixActionButton(
+                text = target.title.compactTagTitle(),
+                palette = palette.nativeActions(), onClick = { onTagClick(target) },
+                minWidth = 0.dp, minHeight = 48.dp, insidePadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+            )
+            else Box(
+                Modifier.heightIn(min = 48.dp).appSettingPanelBackground(
+                    normalColor = palette.rowColor, panelImage = renderConfig.panelImage,
+                    borderColor = palette.borderColor, radiusPx = radiusPx
+                ).clickable { onTagClick(target) }.padding(horizontal = 14.dp, vertical = 10.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = target.title.compactTagTitle(),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    fontFamily = palette.bodyFontFamily,
-                    color = palette.primaryText
-                )
+                Text(target.title.compactTagTitle(), maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    fontFamily = palette.bodyFontFamily, color = palette.primaryText, fontSize = 14.sp)
             }
         }
     }
@@ -804,7 +742,7 @@ private fun DiscoverySuiteRankButtonsWidget(
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .height(54.dp)
+                            .heightIn(min = 54.dp)
                             .appSettingPanelBackground(
                                 normalColor = palette.rowColor,
                                 panelImage = renderConfig.panelImage,
@@ -835,7 +773,7 @@ private fun DiscoverySuiteRankButtonsWidget(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun DiscoverySuiteRankedListWidget(
     widget: DiscoverySuiteWidget,
@@ -854,7 +792,7 @@ private fun DiscoverySuiteRankedListWidget(
             .take(RANKED_LIST_MAX_TARGET_COUNT)
     }
     if (targets.isEmpty()) return
-    var selectedTargetIndex by remember(widget.id, targets) { mutableStateOf(0) }
+    var selectedTargetIndex by rememberSaveable(widget.id, targets.map { it.deckKey() }) { mutableStateOf(0) }
     val selectedTarget = targets[selectedTargetIndex.coerceIn(0, targets.lastIndex)]
     val selectedBooks = rankedBooks[selectedTarget.deckKey()].orEmpty()
     val pages = remember(selectedTarget.deckKey(), selectedBooks) {
@@ -863,9 +801,11 @@ private fun DiscoverySuiteRankedListWidget(
             .ifEmpty { listOf(emptyList()) }
     }
     val pagerState = rememberPagerState(pageCount = { pages.size })
+    var previousTargetKey by rememberSaveable { mutableStateOf(selectedTarget.deckKey()) }
     LaunchedEffect(selectedTarget.deckKey()) {
-        if (pagerState.currentPage != 0) {
+        if (previousTargetKey != selectedTarget.deckKey()) {
             pagerState.scrollToPage(0)
+            previousTargetKey = selectedTarget.deckKey()
         }
     }
     val shouldLoadMore by remember(selectedTarget.deckKey(), pages.size, selectedBooks.size) {
@@ -892,54 +832,50 @@ private fun DiscoverySuiteRankedListWidget(
             .padding(horizontal = 12.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            LazyRow(
+        val selectedIndex = selectedTargetIndex.coerceIn(0, targets.lastIndex)
+        val labels = targets.map { it.title.compactTagTitle() }
+        val fontScale = LocalDensity.current.fontScale
+        val useMiuix = AppConfig.isEInkMode || rememberUiDesignSettings().engine == UiDesignEngine.MIUIX
+        if (useMiuix) {
+            MiuixTabRowWithContour(
+                tabs = labels, selectedTabIndex = selectedIndex, onTabSelected = { selectedTargetIndex = it },
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(22.dp),
-                contentPadding = PaddingValues(end = 10.dp)
+                height = (52f * fontScale.coerceAtLeast(1f)).dp,
+                minWidth = (76f * fontScale.coerceAtLeast(1f)).dp,
+                maxWidth = (160f * fontScale.coerceAtLeast(1f)).dp,
+                itemSpacing = 4.dp,
+                colors = MiuixTabRowDefaults.tabRowColors(
+                    backgroundColor = Color(palette.rowColor), contentColor = palette.primaryText,
+                    selectedBackgroundColor = palette.accent,
+                    selectedContentColor = palette.nativeActions().onAccent
+                )
+            )
+        } else {
+            PrimaryScrollableTabRow(
+                selectedTabIndex = selectedIndex,
+                containerColor = Color(palette.rowColor),
+                contentColor = palette.accent,
+                edgePadding = 0.dp,
+                indicator = { TabRowDefaults.PrimaryIndicator(
+                    modifier = Modifier.tabIndicatorOffset(selectedIndex, matchContentSize = true),
+                    color = palette.accent) }
             ) {
-                itemsIndexed(
-                    items = targets,
-                    key = { _, target -> target.deckKey() }
-                ) { index, target ->
-                    val selected = index == selectedTargetIndex
-                    Column(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable {
-                                selectedTargetIndex = index
-                            }
-                            .padding(vertical = 4.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = target.title.compactTagTitle(),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            fontSize = if (selected) 16.sp else 15.sp,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                            fontFamily = palette.bodyFontFamily,
-                            color = if (selected) palette.primaryText else palette.secondaryText
-                        )
-                        Box(
-                            modifier = Modifier
-                                .width(if (selected) 42.dp else 0.dp)
-                                .height(3.dp)
-                                .clip(RoundedCornerShape(2.dp))
-                                .background(if (selected) palette.accent else Color.Transparent)
-                        )
-                    }
+                labels.forEachIndexed { index, label ->
+                    Tab(
+                        selected = index == selectedIndex, onClick = { selectedTargetIndex = index },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                        selectedContentColor = palette.accent, unselectedContentColor = palette.secondaryText,
+                        text = { Text(label, fontFamily = palette.bodyFontFamily, maxLines = 2) }
+                    )
                 }
             }
         }
+        val rowHeight = DailyPageLayoutPolicy.rankingRowHeight(RANKED_LIST_ROW_HEIGHT.value, fontScale).dp
         HorizontalPager(
             state = pagerState,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(RANKED_LIST_ROW_HEIGHT * RANKED_LIST_PAGE_BOOK_COUNT)
+                .height(rowHeight * RANKED_LIST_PAGE_BOOK_COUNT + (2 * (RANKED_LIST_PAGE_BOOK_COUNT - 1)).dp)
         ) { page ->
             val books = pages.getOrNull(page).orEmpty()
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -947,7 +883,7 @@ private fun DiscoverySuiteRankedListWidget(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(RANKED_LIST_ROW_HEIGHT),
+                            .height(rowHeight),
                         contentAlignment = Alignment.CenterStart
                     ) {
                         Text(
@@ -961,6 +897,7 @@ private fun DiscoverySuiteRankedListWidget(
                     books.forEachIndexed { index, book ->
                         DiscoverySuiteRankedListBookRow(
                             rank = page * RANKED_LIST_PAGE_BOOK_COUNT + index + 1,
+                            rowHeight = rowHeight,
                             book = book,
                             renderConfig = renderConfig,
                             onBookClick = onBookClick,
@@ -979,6 +916,7 @@ private fun DiscoverySuiteRankedListWidget(
 @Composable
 private fun DiscoverySuiteRankedListBookRow(
     rank: Int,
+    rowHeight: androidx.compose.ui.unit.Dp,
     book: SearchBook,
     renderConfig: BookshelfListRenderConfig,
     onBookClick: (SearchBook) -> Unit,
@@ -991,7 +929,7 @@ private fun DiscoverySuiteRankedListBookRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(RANKED_LIST_ROW_HEIGHT)
+            .height(rowHeight)
             .clip(RoundedCornerShape(palette.actionRadius))
             .combinedClickable(
                 onClick = { onBookClick(book) },
@@ -1034,9 +972,10 @@ private fun DiscoverySuiteRankedListBookRow(
         ) {
             Text(
                 text = book.name,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 fontSize = 15.sp,
+                lineHeight = 20.sp,
                 fontWeight = FontWeight.SemiBold,
                 fontFamily = palette.titleFontFamily,
                 color = palette.primaryText
@@ -1048,9 +987,10 @@ private fun DiscoverySuiteRankedListBookRow(
                 Text(
                     text = meta,
                     modifier = Modifier.padding(top = 3.dp),
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     fontSize = 12.sp,
+                    lineHeight = 16.sp,
                     fontFamily = palette.bodyFontFamily,
                     color = palette.secondaryText
                 )
@@ -1157,27 +1097,11 @@ private fun DiscoverySuiteRefreshButton(
     onClick: () -> Unit
 ) {
     val palette = renderConfig.palette
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(46.dp)
-            .appSettingPanelBackground(
-                normalColor = palette.rowColor,
-                panelImage = renderConfig.panelImage,
-                borderColor = palette.borderColor,
-                radiusPx = palette.panelRadiusPx
-            )
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = LocalContext.current.getString(R.string.discovery_suite_refresh_batch),
-            fontSize = 15.sp,
-            fontWeight = FontWeight.SemiBold,
-            fontFamily = palette.bodyFontFamily,
-            color = palette.secondaryText
-        )
-    }
+    LegadoMiuixActionButton(
+        text = stringResource(R.string.discovery_suite_refresh_batch), palette = palette.nativeActions(),
+        onClick = onClick, modifier = Modifier.fillMaxWidth(), minHeight = 48.dp,
+        insidePadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)
+    )
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1303,7 +1227,7 @@ private const val HORIZONTAL_WIDGET_MAX_RENDER_COUNT = 72
 private const val RANK_BUTTON_MAX_COUNT = 9
 private const val RANKED_LIST_MAX_TARGET_COUNT = 9
 private const val RANKED_LIST_PAGE_BOOK_COUNT = 4
-private val RANKED_LIST_ROW_HEIGHT = 68.dp
+private val RANKED_LIST_ROW_HEIGHT = 88.dp
 
 private fun DiscoverySuiteWidget.displayTitle(context: Context): String {
     val title = title.trim()

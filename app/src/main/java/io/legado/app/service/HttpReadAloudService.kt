@@ -12,19 +12,17 @@ import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
-import androidx.media3.datasource.cache.CacheDataSink
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.offline.DefaultDownloaderFactory
-import androidx.media3.exoplayer.offline.DownloadRequest
-import androidx.media3.exoplayer.offline.Downloader
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -50,9 +48,21 @@ import io.legado.app.help.readaloud.ReadAloudSpeakerLoudnessManager
 import io.legado.app.help.readaloud.ReadAloudSpeechPlan
 import io.legado.app.help.readaloud.ReadAloudSpeechPlanItem
 import io.legado.app.help.readaloud.ReadAloudSpeechPlanner
+import io.legado.app.help.readaloud.plugin.TtsPluginManager
+import io.legado.app.help.readaloud.speech.HttpTtsRequestOptions
+import io.legado.app.help.readaloud.speech.HttpTtsSingleRequestExecutor
 import io.legado.app.help.readaloud.speech.SpeechRoute
+import io.legado.app.help.readaloud.speech.SpeechRouteAvailability
+import io.legado.app.help.readaloud.speech.CueAttributionState
+import io.legado.app.help.readaloud.speech.CuePlaybackAttribution
+import io.legado.app.help.readaloud.speech.CueRatePlan
+import io.legado.app.help.readaloud.speech.AtomicSpeakCache
+import io.legado.app.help.readaloud.speech.CueRatePlanner
+import io.legado.app.help.readaloud.speech.ReadAloudQueueEpoch
+import io.legado.app.help.readaloud.speech.SpeechSpeedManager
 import io.legado.app.help.readaloud.speech.SpeechVoiceCatalogRepository
 import io.legado.app.help.readaloud.speech.SpeechVoiceGroupRepository
+import io.legado.app.help.readaloud.speech.TtsEngineMetadataStore
 import io.legado.app.model.ReadAloud
 import io.legado.app.model.ReadBook
 import io.legado.app.model.analyzeRule.AnalyzeUrl
@@ -69,9 +79,9 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.Dispatchers.Main
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -92,6 +102,8 @@ import java.io.File
 import java.io.InputStream
 import java.net.ConnectException
 import java.net.SocketTimeoutException
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.abs
 
 /**
  * 在线朗读
@@ -118,7 +130,12 @@ class HttpReadAloudService : BaseReadAloudService(),
         }
     }
     private val exoPlayer: ExoPlayer by lazy {
-        ExoPlayer.Builder(this, renderersFactory).build()
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(1_500, 15_000, 350, 600)
+            .build()
+        ExoPlayer.Builder(this, renderersFactory)
+            .setLoadControl(loadControl)
+            .build()
     }
     private val ttsFolderPath: String by lazy {
         cacheDir.absolutePath + File.separator + "httpTTS" + File.separator
@@ -130,18 +147,30 @@ class HttpReadAloudService : BaseReadAloudService(),
             StandaloneDatabaseProvider(appCtx)
         )
     }
-    private val cacheDataSinkFactory by lazy {
-        CacheDataSink.Factory()
-            .setCache(cache)
-    }
     private val loadErrorHandlingPolicy by lazy {
         CustomLoadErrorHandlingPolicy()
     }
-    private var speechRate: Int = AppConfig.speechRatePlay + 5
+    private var speechRatePercent: Int = AppConfig.speechRatePlayPercent
     private var downloadTask: Coroutine<*>? = null
     private var playIndexJob: Job? = null
     private var playErrorNo = 0
     private val downloadTaskActiveLock = Mutex()
+    private val queueEpoch = ReadAloudQueueEpoch()
+    // Main-thread only. STATE_ENDED can mean current queue temporarily ran out, not chapter end.
+    private var waitingForCue: Int? = null
+
+    private class MediaCueTag(
+        val cueIndex: Int,
+        val plannedRoute: SpeechRoute?,
+        actualRoute: SpeechRoute? = plannedRoute,
+        isFallback: Boolean = false,
+        ratePlan: CueRatePlan
+    ) {
+        val attribution = CueAttributionState(CuePlaybackAttribution(actualRoute, isFallback, ratePlan))
+        val actualRoute: SpeechRoute? get() = attribution.current.route
+        val isFallback: Boolean get() = attribution.current.isFallback
+        val ratePlan: CueRatePlan get() = attribution.current.ratePlan
+    }
 
     private data class NextChapterSpeechPlan(
         val chapter: TextChapter,
@@ -153,19 +182,22 @@ class HttpReadAloudService : BaseReadAloudService(),
         val text: String,
         val speakText: String,
         val fileName: String,
+        val chapter: TextChapter?,
+        val plannedRoute: SpeechRoute?,
         val route: SpeechRoute?,
+        val isFallback: Boolean,
         val speechItem: ReadAloudSpeechPlanItem?,
-        val httpTts: HttpTTS?
-    )
-
-    private data class AudioDownloadTask(
-        val request: SpeakAudioRequest,
-        val downloader: Downloader
+        val httpTts: HttpTTS?,
+        val ratePlan: CueRatePlan
     )
 
     private data class SynthesisResult(
         val success: Boolean,
-        val error: Throwable? = null
+        val error: Throwable? = null,
+        val actualRoute: SpeechRoute? = null,
+        val actualFileName: String? = null,
+        val isFallback: Boolean = false,
+        val actualRatePlan: CueRatePlan? = null
     )
 
     private fun suppressRouteTtsError(route: SpeechRoute?): Boolean {
@@ -178,7 +210,10 @@ class HttpReadAloudService : BaseReadAloudService(),
     }
 
     override fun onDestroy() {
+        queueEpoch.next()
+        waitingForCue = null
         super.onDestroy()
+        TtsPluginManager.cancelScope(TtsPluginManager.SCOPE_READ_ALOUD)
         downloadTask?.cancel()
         exoPlayer.release()
         cache.release()
@@ -205,10 +240,14 @@ class HttpReadAloudService : BaseReadAloudService(),
     }
 
     override fun playStop() {
+        queueEpoch.next()
+        waitingForCue = null
+        TtsPluginManager.cancelScope(TtsPluginManager.SCOPE_READ_ALOUD)
         downloadTask?.cancel()
         exoPlayer.stop()
         exoPlayer.clearMediaItems()
         exoPlayer.volume = 1f
+        exoPlayer.playbackParameters = PlaybackParameters.DEFAULT
         loudnessAudioProcessor.setGain(1f)
         playIndexJob?.cancel()
     }
@@ -247,9 +286,10 @@ class HttpReadAloudService : BaseReadAloudService(),
             }
             return
         }
+        waitingForCue = null
         playIndexJob?.cancel()
         syncToCueIndex(targetIndex)
-        applySpeakerVolume(targetIndex)
+        applyCuePlaybackAudioParams(targetIndex)
         upTtsProgress(readAloudNumber + 1)
         exoPlayer.seekTo(mediaIndex, 0L)
         if (exoPlayer.playbackState == Player.STATE_IDLE) {
@@ -269,9 +309,33 @@ class HttpReadAloudService : BaseReadAloudService(),
         upPlayPos()
     }
 
+    private fun mediaCueTag(mediaItem: MediaItem?): MediaCueTag? {
+        return mediaItem?.localConfiguration?.tag as? MediaCueTag
+    }
+
     private fun mediaItemCueIndex(mediaItem: MediaItem?): Int? {
-        return (mediaItem?.localConfiguration?.tag as? Int)
-            ?.takeIf { it in contentList.indices }
+        return when (val tag = mediaItem?.localConfiguration?.tag) {
+            is MediaCueTag -> tag.cueIndex
+            is Int -> tag
+            else -> null
+        }?.takeIf { it in contentList.indices }
+    }
+
+    private fun actualRouteForCue(cueIndex: Int = nowSpeak): SpeechRoute? {
+        val currentItem = exoPlayer.currentMediaItem
+        val currentTag = mediaCueTag(currentItem)
+        if (currentTag != null && currentTag.cueIndex == cueIndex) {
+            currentTag.actualRoute?.let { return it }
+        }
+        return speechRouteForIndex(cueIndex)
+    }
+
+    private fun isFallbackCue(cueIndex: Int = nowSpeak): Boolean {
+        val currentTag = mediaCueTag(exoPlayer.currentMediaItem)
+        if (currentTag != null && currentTag.cueIndex == cueIndex) {
+            return currentTag.isFallback
+        }
+        return false
     }
 
     private fun syncToMediaItemCue(mediaItem: MediaItem? = exoPlayer.currentMediaItem): Int {
@@ -280,7 +344,7 @@ class HttpReadAloudService : BaseReadAloudService(),
             if (cueIndex != nowSpeak) {
                 syncToCueIndex(cueIndex)
             }
-            applySpeakerVolume(cueIndex)
+            applyCuePlaybackAudioParams(cueIndex)
             return cueIndex
         }
         return nowSpeak
@@ -291,101 +355,192 @@ class HttpReadAloudService : BaseReadAloudService(),
         loudnessAudioProcessor.setGain(speakerLoudnessInfo(cueIndex).gain)
     }
 
-    override fun onReadAloudAudioConfigChanged() {
-        applySpeakerVolume()
+    private fun applyCuePlaybackAudioParams(cueIndex: Int = nowSpeak) {
+        applySpeakerVolume(cueIndex)
+        val tag = mediaCueTag(exoPlayer.currentMediaItem)?.takeIf { it.cueIndex == cueIndex }
+            ?: (0 until exoPlayer.mediaItemCount).asSequence()
+                .mapNotNull { mediaCueTag(exoPlayer.getMediaItemAt(it)) }.firstOrNull { it.cueIndex == cueIndex }
+        val targetSpeed = tag?.ratePlan?.residual ?: 1f
+        val current = exoPlayer.playbackParameters
+        if (abs(current.speed - targetSpeed) >= 0.005f || abs(current.pitch - 1.0f) >= 0.005f) {
+            exoPlayer.playbackParameters = PlaybackParameters(targetSpeed, 1.0f)
+        }
     }
 
-    private fun downloadAndPlayAudios() {
-        exoPlayer.clearMediaItems()
+    override fun onReadAloudAudioConfigChanged() {
+        applyCuePlaybackAudioParams()
+        postExoPlaybackPhase()
+    }
+
+    override fun onReadAloudRateConfigChanged() {
+        refreshFutureRateQueue()
+    }
+
+    /** Keep the existing playing/paused item and its rate plan. Never cancel its active stream. */
+    private fun refreshFutureRateQueue() {
+        if (contentList.isEmpty()) return
+        val currentIdx = exoPlayer.currentMediaItemIndex
+        val currentCue = mediaItemCueIndex(exoPlayer.currentMediaItem)
+        downloadTask?.cancel()
+        val window = ReadAloudQueueEpoch.retainedWindow(currentIdx, currentCue,
+            exoPlayer.mediaItemCount, contentList.size)
+        if (window != null) {
+            // Explicit seek to an earlier cue must rebuild it at the new rate, not use old media.
+            if (window.removeBefore > 0) exoPlayer.removeMediaItems(0, window.removeBefore)
+            if (window.removeAfterStart < exoPlayer.mediaItemCount) {
+                exoPlayer.removeMediaItems(window.removeAfterStart, exoPlayer.mediaItemCount)
+            }
+            val next = window.nextCue
+            if (AppConfig.streamReadAloudAudio) {
+                downloadAndPlayAudiosStream(startCueIndex = next, appendOnly = true)
+            } else {
+                downloadAndPlayAudios(startCueIndex = next, appendOnly = true)
+            }
+        } else {
+            // No audio item exists yet; rebuilding does not move the saved reader/cue position.
+            if (AppConfig.streamReadAloudAudio) downloadAndPlayAudiosStream(nowSpeak)
+            else downloadAndPlayAudios(nowSpeak)
+        }
+    }
+
+    private fun resumeWaitingCue(generation: Long) {
+        if (!queueEpoch.isCurrent(generation)) return
+        val cue = waitingForCue ?: return
+        val index = (0 until exoPlayer.mediaItemCount).firstOrNull {
+            mediaItemCueIndex(exoPlayer.getMediaItemAt(it)) == cue
+        } ?: return
+        waitingForCue = null
+        exoPlayer.seekTo(index, 0L)
+        syncToMediaItemCue()
+        exoPlayer.prepare()
+        if (!pause) exoPlayer.play()
+    }
+
+    override fun onEngineAvailabilityChanged() {
+        if (exoPlayer.isPlaying && exoPlayer.currentMediaItemIndex in 0 until exoPlayer.mediaItemCount) {
+            // Let the currently playing sentence finish; rebuild queue from the very next sentence.
+            downloadTask?.cancel()
+            TtsPluginManager.cancelScope(TtsPluginManager.SCOPE_READ_ALOUD)
+            val currentMediaIdx = exoPlayer.currentMediaItemIndex
+            val removeStart = currentMediaIdx + 1
+            if (removeStart < exoPlayer.mediaItemCount) {
+                exoPlayer.removeMediaItems(removeStart, exoPlayer.mediaItemCount)
+            }
+            val currentCueIdx = mediaItemCueIndex(exoPlayer.currentMediaItem) ?: nowSpeak
+            val nextStartCue = currentCueIdx + 1
+            if (AppConfig.streamReadAloudAudio) {
+                downloadAndPlayAudiosStream(startCueIndex = nextStartCue, appendOnly = true)
+            } else {
+                downloadAndPlayAudios(startCueIndex = nextStartCue, appendOnly = true)
+            }
+        } else {
+            rebuildCurrentReadAloud()
+        }
+    }
+
+    private fun downloadAndPlayAudios(startCueIndex: Int = nowSpeak, appendOnly: Boolean = false) {
+        val generation = queueEpoch.next()
+        if (!appendOnly) {
+            waitingForCue = null
+            exoPlayer.clearMediaItems()
+        }
         downloadTask?.cancel()
         downloadTask = execute {
             downloadTaskActiveLock.withLock {
                 ensureActive()
                 val httpTts = ReadAloud.httpTTS
-                val requests = buildCurrentAudioRequests(httpTts)
+                val requests = buildCurrentAudioRequests(httpTts, startCueIndex)
+                if (requests.isEmpty() && !appendOnly) {
+                    launch(Main) {
+                        if (!queueEpoch.isCurrent(generation)) return@launch
+                        toastOnUi("当前没有可用的朗读引擎，已暂停朗读")
+                        pauseReadAloud()
+                    }
+                    return@execute
+                }
                 val chunkSize = maxSynthesisThreadCount(requests)
                 requests.chunked(chunkSize).forEach { chunk ->
                     ensureActive()
-                    if (!prepareAudioRequests(chunk, pauseOnFailure = true)) return@execute
+                    val prepared = prepareAudioRequestsWithResults(chunk, pauseOnFailure = true, generation = generation)
+                    if (prepared == null) return@execute
                     launch(Main) {
+                        if (!queueEpoch.isCurrent(generation)) return@launch
                         chunk.forEach { request ->
-                            val file = getSpeakFileAsMd5(request.fileName)
-                            exoPlayer.addMediaItem(mediaItemForRequest(request, Uri.fromFile(file)))
+                            val result = prepared[request.index]
+                            val targetFileName = result?.actualFileName ?: request.fileName
+                            val actualRoute = result?.actualRoute ?: request.route
+                            val fallbackUsed = result?.isFallback ?: request.isFallback
+                            val file = getSpeakFileAsMd5(targetFileName)
+                            exoPlayer.addMediaItem(
+                                mediaItemForRequest(
+                                    request = request,
+                                    uri = Uri.fromFile(file),
+                                    actualRoute = actualRoute,
+                                    isFallback = fallbackUsed,
+                                    ratePlan = result?.actualRatePlan ?: request.ratePlan
+                                )
+                            )
                         }
+                        resumeWaitingCue(generation)
                     }
                 }
                 preDownloadAudios(httpTts)
             }
         }.onError {
-            if (it is CancellationException) return@onError
+            if (it is CancellationException || !queueEpoch.isCurrent(generation)) return@onError
             AppLog.put("朗读下载出错\n${it.localizedMessage}", it, true)
         }
     }
 
     private suspend fun preDownloadAudios(httpTts: HttpTTS?) {
         val requests = waitForNextChapterAudioRequests(httpTts)
-        prepareAudioRequests(requests, pauseOnFailure = false)
+        prepareAudioRequestsWithResults(requests, pauseOnFailure = false)
     }
 
-    private fun downloadAndPlayAudiosStream() {
-        exoPlayer.clearMediaItems()
+    private fun downloadAndPlayAudiosStream(startCueIndex: Int = nowSpeak, appendOnly: Boolean = false) {
+        val generation = queueEpoch.next()
+        if (!appendOnly) {
+            waitingForCue = null
+            exoPlayer.clearMediaItems()
+        }
         downloadTask?.cancel()
         downloadTask = execute {
             downloadTaskActiveLock.withLock {
                 ensureActive()
                 val httpTts = ReadAloud.httpTTS
-                val requests = buildCurrentAudioRequests(httpTts)
-                val workerCount = maxSynthesisThreadCount(requests)
-                val downloaderChannel = Channel<AudioDownloadTask>((workerCount * 2).coerceAtLeast(4))
-                repeat(workerCount) {
-                    launch {
-                        for (task in downloaderChannel) {
-                            task.downloader.download(null)
-                            learnSpeakerLoudness(task.request)
-                        }
+                val requests = buildCurrentAudioRequests(httpTts, startCueIndex)
+                if (requests.isEmpty() && !appendOnly) {
+                    launch(Main) {
+                        if (!queueEpoch.isCurrent(generation)) return@launch
+                        toastOnUi("当前没有可用的朗读引擎，已暂停朗读")
+                        pauseReadAloud()
+                    }
+                    return@execute
+                }
+                requests.forEach { request ->
+                    ensureActive()
+                    val tag = MediaCueTag(
+                        cueIndex = request.index,
+                        plannedRoute = request.plannedRoute,
+                        actualRoute = request.route,
+                        isFallback = request.isFallback,
+                        ratePlan = request.ratePlan
+                    )
+                    val factory = createDataSourceFactory(request, tag)
+                    val mediaSource = createMediaSource(factory, request, tag)
+                    launch(Main) {
+                        if (!queueEpoch.isCurrent(generation)) return@launch
+                        exoPlayer.addMediaSource(mediaSource)
+                        resumeWaitingCue(generation)
                     }
                 }
-                try {
-                    requests.forEach { request ->
-                        ensureActive()
-                        val dataSourceFactory = createDataSourceFactory(
-                            request.httpTts,
-                            request.speakText,
-                            request.route,
-                            request.fileName
-                        )
-                        val downloader = createDownloader(dataSourceFactory, request.fileName)
-                        downloaderChannel.send(AudioDownloadTask(request, downloader))
-                        val mediaSource = createMediaSource(dataSourceFactory, request)
-                        launch(Main) {
-                            exoPlayer.addMediaSource(mediaSource)
-                        }
-                    }
-                    preDownloadAudiosStream(httpTts, downloaderChannel)
-                } finally {
-                    downloaderChannel.close()
-                }
+                // Prefetch the next chapter using distinct file synthesis/cache keys.
+                // A fallback is written only to its own actual-route key, never the primary stream key.
+                preDownloadAudios(httpTts)
             }
         }.onError {
-            if (it is CancellationException) return@onError
+            if (it is CancellationException || !queueEpoch.isCurrent(generation)) return@onError
             AppLog.put("朗读下载出错\n${it.localizedMessage}", it, true)
-        }
-    }
-
-    private suspend fun preDownloadAudiosStream(
-        httpTts: HttpTTS?,
-        downloaderChannel: Channel<AudioDownloadTask>
-    ) {
-        waitForNextChapterAudioRequests(httpTts).forEach { request ->
-            currentCoroutineContext().ensureActive()
-            val dataSourceFactory = createDataSourceFactory(
-                request.httpTts,
-                request.speakText,
-                request.route,
-                request.fileName
-            )
-            val downloader = createDownloader(dataSourceFactory, request.fileName)
-            downloaderChannel.send(AudioDownloadTask(request, downloader))
         }
     }
 
@@ -404,20 +559,27 @@ class HttpReadAloudService : BaseReadAloudService(),
         return emptyList()
     }
 
-    private fun buildCurrentAudioRequests(httpTts: HttpTTS?): List<SpeakAudioRequest> {
+    private fun buildCurrentAudioRequests(
+        httpTts: HttpTTS?,
+        startCueIndex: Int = nowSpeak
+    ): List<SpeakAudioRequest> {
+        val httpById = appDb.httpTTSDao.all.associateBy { it.id }
         return contentList.mapIndexedNotNull { index, content ->
-            if (index < nowSpeak) return@mapIndexedNotNull null
+            if (index < startCueIndex) return@mapIndexedNotNull null
             var text = content
             if (paragraphStartPos > 0 && index == nowSpeak) {
                 text = text.substring(paragraphStartPos.coerceIn(0, text.length))
             }
-            val route = speechRouteForIndex(index)
-            val routeHttpTts = httpTtsForRoute(httpTts, route)
+            val plannedRoute = speechRouteForIndex(index)
+            val (playableRoute, isFallback) = resolveInitialPlayableRoute(plannedRoute, httpById)
+            val routeHttpTts = httpTtsForRoute(httpTts, playableRoute)
             buildAudioRequest(
                 index = index,
                 text = text,
                 chapter = textChapter,
-                route = route,
+                plannedRoute = plannedRoute,
+                route = playableRoute,
+                isFallback = isFallback,
                 speechItem = speechItems.getOrNull(index),
                 httpTts = routeHttpTts
             )
@@ -426,24 +588,51 @@ class HttpReadAloudService : BaseReadAloudService(),
 
     private fun buildNextChapterAudioRequests(httpTts: HttpTTS?): List<SpeakAudioRequest> {
         val nextPlan = buildNextChapterSpeechPlan() ?: return emptyList()
+        val httpById = appDb.httpTTSDao.all.associateBy { it.id }
         return nextPlan.plan.cues.mapIndexed { index, cue ->
-            val route = nextPlan.plan.routes.getOrNull(index)
+            val plannedRoute = nextPlan.plan.routes.getOrNull(index)
+            val (playableRoute, isFallback) = resolveInitialPlayableRoute(plannedRoute, httpById)
             buildAudioRequest(
                 index = index,
                 text = cue.text,
                 chapter = nextPlan.chapter,
-                route = route,
+                plannedRoute = plannedRoute,
+                route = playableRoute,
+                isFallback = isFallback,
                 speechItem = nextPlan.plan.items.getOrNull(index),
-                httpTts = httpTtsForRoute(httpTts, route)
+                httpTts = httpTtsForRoute(httpTts, playableRoute)
             )
         }
+    }
+
+    private fun resolveInitialPlayableRoute(
+        plannedRoute: SpeechRoute?,
+        httpById: Map<Long, HttpTTS>
+    ): Pair<SpeechRoute?, Boolean> {
+        if (plannedRoute == null || !plannedRoute.isConfigured) {
+            val sysDefault = defaultSystemRoute()
+            return if (SpeechRouteAvailability.isPlayable(sysDefault, httpById)) {
+                sysDefault to false
+            } else {
+                null to true
+            }
+        }
+        val eval = SpeechRouteAvailability.evaluate(plannedRoute, httpById)
+        if (eval.playable) {
+            return plannedRoute to false
+        }
+        // User-disabled or archived routes must NEVER be marked invalid or read from stale cache.
+        val fallback = fallbackRoutesFor(plannedRoute, httpById).firstOrNull()
+        return fallback to true
     }
 
     private fun buildAudioRequest(
         index: Int,
         text: String,
         chapter: TextChapter?,
+        plannedRoute: SpeechRoute?,
         route: SpeechRoute?,
+        isFallback: Boolean,
         speechItem: ReadAloudSpeechPlanItem?,
         httpTts: HttpTTS?
     ): SpeakAudioRequest {
@@ -451,22 +640,33 @@ class HttpReadAloudService : BaseReadAloudService(),
         if (speakText.isEmpty()) {
             AppLog.put("阅读段落内容为空，使用无声音频代替。\n朗读文本：$text")
         }
+        val plan = ratePlanFor(route, httpTts)
         return SpeakAudioRequest(
             index = index,
             text = text,
             speakText = speakText,
-            fileName = md5SpeakFileName(text, chapter, route),
+            fileName = md5SpeakFileName(text, chapter, route, httpTts, plan),
+            chapter = chapter,
+            plannedRoute = plannedRoute,
             route = route,
+            isFallback = isFallback,
             speechItem = speechItem,
-            httpTts = httpTts
+            httpTts = httpTts,
+            ratePlan = plan
         )
     }
 
-    private suspend fun prepareAudioRequests(
+    private fun ratePlanFor(route: SpeechRoute?, source: HttpTTS?, basis: CueRatePlan? = null): CueRatePlan =
+        CueRatePlanner.resolve(route, source, basis?.globalRate ?: ((speechRatePercent + 5)/10).coerceIn(5,50),
+            basis?.followingSystem ?: AppConfig.ttsFlowSys, globalRatePercent = basis?.globalRatePercent ?: speechRatePercent)
+
+    private suspend fun prepareAudioRequestsWithResults(
         requests: List<SpeakAudioRequest>,
-        pauseOnFailure: Boolean
-    ): Boolean = coroutineScope {
-        if (requests.isEmpty()) return@coroutineScope true
+        pauseOnFailure: Boolean,
+        generation: Long? = null
+    ): Map<Int, SynthesisResult>? = coroutineScope {
+        if (requests.isEmpty()) return@coroutineScope emptyMap()
+        val resultByFile = ConcurrentHashMap<String, SynthesisResult>()
         val distinctRequests = requests.distinctBy { it.fileName }
         val engineSemaphores = distinctRequests
             .groupBy { it.engineLimitKey() }
@@ -474,42 +674,78 @@ class HttpReadAloudService : BaseReadAloudService(),
                 Semaphore(items.maxOf { it.synthesisThreadCount() }.coerceIn(1, 8))
             }
         val globalSemaphore = Semaphore(maxSynthesisThreadCount(distinctRequests))
-        distinctRequests.map { request ->
+        val allOk = distinctRequests.map { request ->
             async {
                 globalSemaphore.withPermit {
                     engineSemaphores.getValue(request.engineLimitKey()).withPermit {
-                        prepareAudioRequest(request, pauseOnFailure)
+                        val res = prepareAudioRequestWithResult(request, pauseOnFailure, generation)
+                        if (res != null) {
+                            resultByFile[request.fileName] = res
+                            true
+                        } else {
+                            false
+                        }
                     }
                 }
             }
         }.awaitAll().all { it }
+        if (!allOk) return@coroutineScope null
+        requests.associate { req ->
+            req.index to (resultByFile[req.fileName] ?: SynthesisResult(
+                success = true,
+                actualRoute = req.route,
+                actualFileName = req.fileName,
+                isFallback = req.isFallback
+            ))
+        }
     }
 
-    private suspend fun prepareAudioRequest(
+    private suspend fun prepareAudioRequestWithResult(
         request: SpeakAudioRequest,
-        pauseOnFailure: Boolean
-    ): Boolean {
+        pauseOnFailure: Boolean,
+        generation: Long?
+    ): SynthesisResult? {
         if (request.speakText.isEmpty()) {
             createSilentSound(request.fileName)
-            return true
+            return SynthesisResult(
+                success = true,
+                actualRoute = request.route,
+                actualFileName = request.fileName,
+                isFallback = request.isFallback
+            )
         }
-        if (hasSpeakFile(request.fileName)) {
+        val routePlayable = SpeechRouteAvailability.isPlayable(request.route)
+        if (routePlayable && hasSpeakFile(request.fileName)) {
             learnSpeakerLoudness(request)
-            return true
+            return SynthesisResult(
+                success = true,
+                actualRoute = request.route,
+                actualFileName = request.fileName,
+                isFallback = request.isFallback
+            )
         }
         return runCatching {
             val result = synthesizeRequestWithFallback(request)
             if (!result.success) {
                 result.error?.let { throw it }
                 createSilentSound(request.fileName)
+                SynthesisResult(
+                    success = true,
+                    actualRoute = request.route,
+                    actualFileName = request.fileName,
+                    isFallback = request.isFallback
+                )
             } else {
                 learnSpeakerLoudness(request)
+                result
             }
-            true
         }.getOrElse { throwable ->
             if (throwable is CancellationException) throw throwable
-            if (pauseOnFailure) pauseReadAloud()
-            false
+            currentCoroutineContext().ensureActive()
+            if (pauseOnFailure) withContext(Main) {
+                if (generation == null || queueEpoch.isCurrent(generation)) pauseReadAloud()
+            }
+            null
         }
     }
 
@@ -526,27 +762,64 @@ class HttpReadAloudService : BaseReadAloudService(),
     }
 
     private suspend fun synthesizeRequestWithFallback(request: SpeakAudioRequest): SynthesisResult {
-        val primary = synthesizeToSpeakFile(
-            fileName = request.fileName,
-            speakText = request.speakText,
-            route = request.route,
-            httpTts = request.httpTts
-        )
-        if (primary.success || !AppConfig.aiReadAloudRoleEnabled) return primary
-        val fallbackRoutes = fallbackRoutesFor(request.route)
-        var lastError = primary.error
-        fallbackRoutes.forEach { route ->
-            currentCoroutineContext().ensureActive()
-            val result = synthesizeToSpeakFile(
+        val primaryAvailability = SpeechRouteAvailability.evaluate(request.route)
+        val primary = if (primaryAvailability.playable && request.route != null) {
+            synthesizeToSpeakFile(
                 fileName = request.fileName,
                 speakText = request.speakText,
-                route = route,
-                httpTts = httpTtsForRoute(ReadAloud.httpTTS, route)
+                route = request.route,
+                httpTts = request.httpTts,
+                plan = request.ratePlan
             )
+        } else {
+            SynthesisResult(false, NoStackTraceException(primaryAvailability.detail.ifBlank { "引擎不可用" }))
+        }
+        if (primary.success) {
+            return primary.copy(
+                actualRoute = request.route,
+                actualFileName = request.fileName,
+                isFallback = request.isFallback,
+                actualRatePlan = request.ratePlan
+            )
+        }
+        if (primaryAvailability.playable &&
+            (!AppConfig.aiReadAloudRoleEnabled ||
+                request.httpTts?.let {
+                    io.legado.app.help.readaloud.speech.NextEdgeVoiceCatalog.isExplicitVoice(it, request.route?.toneID)
+                } == true)
+        ) {
+            return primary
+        }
+        val fallbackRoutes = fallbackRoutesFor(request.route)
+        var lastError = primary.error
+        fallbackRoutes.forEach { fallbackRoute ->
+            currentCoroutineContext().ensureActive()
+            val fallbackHttpTts = httpTtsForRoute(ReadAloud.httpTTS, fallbackRoute)
+            // Keep fallback audio strictly under its own cache key (never poison primary route cache).
+            val fallbackPlan = ratePlanFor(fallbackRoute, fallbackHttpTts, request.ratePlan)
+            val fallbackFileName = md5SpeakFileName(request.text, request.chapter, fallbackRoute, fallbackHttpTts, fallbackPlan)
+            val result = if (hasSpeakFile(fallbackFileName)) {
+                SynthesisResult(true)
+            } else {
+                synthesizeToSpeakFile(
+                    fileName = fallbackFileName,
+                    speakText = request.speakText,
+                    route = fallbackRoute,
+                    httpTts = fallbackHttpTts,
+                    plan = fallbackPlan
+                )
+            }
             if (result.success) {
-                SpeechVoiceGroupRepository.markInvalidRoute(request.route, reason = "合成失败")
-                AppLog.putDebug("多角色 TTS 路由失败，已临时改用：${route.speakerName.ifBlank { route.engineType }}")
-                return result
+                if (primaryAvailability.playable && !primaryAvailability.isUserSuppressed) {
+                    SpeechVoiceGroupRepository.markInvalidRoute(request.route, reason = "合成失败")
+                }
+                AppLog.putDebug("TTS 路由失败，已临时改用：${fallbackRoute.speakerName.ifBlank { fallbackRoute.engineType }}")
+                return result.copy(
+                    actualRoute = fallbackRoute,
+                    actualFileName = fallbackFileName,
+                    isFallback = true,
+                    actualRatePlan = fallbackPlan
+                )
             }
             lastError = result.error ?: lastError
         }
@@ -557,18 +830,26 @@ class HttpReadAloudService : BaseReadAloudService(),
         fileName: String,
         speakText: String,
         route: SpeechRoute?,
-        httpTts: HttpTTS?
+        httpTts: HttpTTS?,
+        plan: CueRatePlan
     ): SynthesisResult {
         return runCatching {
-            if (route?.engineType == SpeechRoute.ENGINE_SYSTEM || httpTts == null) {
-                synthesizeSystemSpeakFile(fileName, speakText, route ?: defaultSystemRoute())
+            if (route?.engineType == SpeechRoute.ENGINE_PLUGIN) {
+                AtomicSpeakCache.write(getSpeakFileAsMd5(fileName)) { temp ->
+                    TtsPluginManager.synthesizeToFileSuspend(
+                        temp, route, speakText, plan.speechRate,
+                        scope = TtsPluginManager.SCOPE_READ_ALOUD,
+                        resolvedSpeed = plan.pluginRate
+                    )
+                }
+            } else if (route?.engineType == SpeechRoute.ENGINE_SYSTEM || httpTts == null) {
+                synthesizeSystemSpeakFile(fileName, speakText, route ?: defaultSystemRoute(), plan)
             } else {
-                val inputStream = getSpeakStream(httpTts, speakText, route)
-                if (inputStream != null) {
-                    createSpeakFile(fileName, inputStream)
+                AtomicSpeakCache.write(getSpeakFileAsMd5(fileName)) { temp ->
+                    val inputStream = getSpeakStream(httpTts, speakText, route, plan)
+                        ?: return@write false
+                    inputStream.use { input -> temp.outputStream().use { output -> input.copyTo(output) } }
                     true
-                } else {
-                    false
                 }
             }
         }.fold(
@@ -585,15 +866,19 @@ class HttpReadAloudService : BaseReadAloudService(),
     }
 
     private fun SpeakAudioRequest.synthesisThreadCount(): Int {
+        if (route?.engineType == SpeechRoute.ENGINE_PLUGIN) {
+            return TtsPluginManager.maxConcurrency(route.engineValue)
+        }
         if (route?.engineType == SpeechRoute.ENGINE_SYSTEM || httpTts == null) return 1
         return httpTts.synthesisThreadCount.coerceIn(1, 8)
     }
 
     private fun SpeakAudioRequest.engineLimitKey(): String {
-        return if (route?.engineType == SpeechRoute.ENGINE_SYSTEM || httpTts == null) {
-            "system:${route?.engineValue.orEmpty()}"
-        } else {
-            "http:${httpTts.id}"
+        return when {
+            route?.engineType == SpeechRoute.ENGINE_PLUGIN -> "plugin:${route.engineValue}"
+            route?.engineType == SpeechRoute.ENGINE_SYSTEM || httpTts == null ->
+                "system:${route?.engineValue.orEmpty()}"
+            else -> "http:${httpTts.id}"
         }
     }
 
@@ -621,82 +906,147 @@ class HttpReadAloudService : BaseReadAloudService(),
     }
 
     private fun createDataSourceFactory(
-        httpTts: HttpTTS?,
-        speakText: String,
-        route: SpeechRoute? = null,
-        fileName: String? = null
+        request: SpeakAudioRequest,
+        tag: MediaCueTag?
     ): CacheDataSource.Factory {
+        val route = request.route
+        val speakText = request.speakText
+        val httpTts = request.httpTts
+        val fileName = request.fileName
         val upstreamFactory = DataSource.Factory {
             InputStreamDataSource {
-                if (speakText.isEmpty()) {
+                val stream: InputStream? = if (speakText.isEmpty()) {
                     resources.openRawResource(R.raw.silent_sound)
-                } else if ((route?.engineType == SpeechRoute.ENGINE_SYSTEM || httpTts == null) && !fileName.isNullOrBlank()) {
-                    val file = getSpeakFileAsMd5(fileName)
-                    if (!hasSpeakFile(fileName)) {
-                        runBlocking(lifecycleScope.coroutineContext[Job]!!) {
-                            synthesizeSystemSpeakFile(fileName, speakText, route ?: defaultSystemRoute())
-                        }
+                } else if (hasSpeakFile(fileName) && SpeechRouteAvailability.isPlayable(route)) {
+                    getSpeakFileAsMd5(fileName).inputStream().also {
+                        recordActualStreamRoute(request.index, tag, request.route, request.isFallback, request.ratePlan)
                     }
-                    file.takeIf { it.exists() && it.length() > 0L }?.inputStream()
-                        ?: resources.openRawResource(R.raw.silent_sound)
-                } else {
+                } else if (route?.engineType == SpeechRoute.ENGINE_PLUGIN) {
                     kotlin.runCatching {
                         runBlocking(lifecycleScope.coroutineContext[Job]!!) {
-                            val sourceHttpTts = httpTts ?: return@runBlocking resources.openRawResource(R.raw.silent_sound)
-                            getSpeakStreamWithFallback(sourceHttpTts, speakText, route, fileName)
+                            getPluginStreamWithFallback(request, route, speakText, fileName, tag)
                         }
                     }.onFailure {
                         when (it) {
                             is InterruptedException,
                             is CancellationException -> Unit
 
-                            else -> pauseReadAloud()
+                            else -> pauseFailedStream(tag)
                         }
                     }.getOrThrow()
-                } ?: resources.openRawResource(R.raw.silent_sound)
+                } else if ((route?.engineType == SpeechRoute.ENGINE_SYSTEM || httpTts == null) && fileName.isNotBlank()) {
+                    val file = getSpeakFileAsMd5(fileName)
+                    if (!hasSpeakFile(fileName)) {
+                        runBlocking(lifecycleScope.coroutineContext[Job]!!) {
+                            synthesizeSystemSpeakFile(fileName, speakText, route ?: defaultSystemRoute(), request.ratePlan)
+                        }
+                    }
+                    file.takeIf { it.exists() && it.length() > 0L }?.inputStream()?.also {
+                        recordActualStreamRoute(request.index, tag, request.route, request.isFallback, request.ratePlan)
+                    } ?: resources.openRawResource(R.raw.silent_sound)
+                } else {
+                    kotlin.runCatching {
+                        runBlocking(lifecycleScope.coroutineContext[Job]!!) {
+                            val sourceHttpTts = httpTts ?: return@runBlocking resources.openRawResource(R.raw.silent_sound)
+                            getSpeakStreamWithFallback(request, sourceHttpTts, speakText, route, fileName, tag)
+                        }
+                    }.onFailure {
+                        when (it) {
+                            is InterruptedException,
+                            is CancellationException -> Unit
+
+                            else -> pauseFailedStream(tag)
+                        }
+                    }.getOrThrow()
+                }
+                stream ?: resources.openRawResource(R.raw.silent_sound)
             }
         }
-        val factory = CacheDataSource.Factory()
+        // The input stream may switch to a fallback mid-load; never write under a planned key.
+        // Next-chapter prefetch now uses resolved file synthesis keys instead.
+        return CacheDataSource.Factory()
             .setCache(cache)
             .setUpstreamDataSourceFactory(upstreamFactory)
-            .setCacheWriteDataSinkFactory(cacheDataSinkFactory)
-        return factory
+            .setCacheWriteDataSinkFactory(null)
+    }
+
+    private fun pauseFailedStream(tag: MediaCueTag?) {
+        if (tag == null) return
+        lifecycleScope.launch(Main) {
+            if (mediaCueTag(exoPlayer.currentMediaItem) === tag) pauseReadAloud()
+        }
+    }
+
+    private fun recordActualStreamRoute(cueIndex: Int, tag: MediaCueTag?, actualRoute: SpeechRoute?,
+                                        isFallback: Boolean, plan: CueRatePlan) {
+        // A prefetch has no media tag, and a stale/next cue may not alter current playback.
+        tag ?: return
+        tag.attribution.record(actualRoute, isFallback, plan)
+        lifecycleScope.launch(Main) {
+            if (mediaCueTag(exoPlayer.currentMediaItem) === tag && nowSpeak == cueIndex) {
+                applyCuePlaybackAudioParams(cueIndex)
+                postExoPlaybackPhase()
+            }
+        }
     }
 
     private suspend fun getSpeakStreamWithFallback(
+        request: SpeakAudioRequest,
         httpTts: HttpTTS,
         speakText: String,
         route: SpeechRoute?,
-        fileName: String?
+        fileName: String?,
+        tag: MediaCueTag?
     ): InputStream? {
-        val primary = runCatching {
-            getSpeakStream(httpTts, speakText, route)
+        val primaryAvailability = SpeechRouteAvailability.evaluate(route)
+        val primary = if (primaryAvailability.playable) {
+            runCatching { getSpeakStream(httpTts, speakText, route, request.ratePlan) }
+        } else {
+            Result.failure(NoStackTraceException(primaryAvailability.detail))
         }
-        primary.getOrNull()?.let { return it }
-        if (!AppConfig.aiReadAloudRoleEnabled) {
+        primary.getOrNull()?.let {
+            recordActualStreamRoute(request.index, tag, request.route, request.isFallback, request.ratePlan)
+            return it
+        }
+        if (primaryAvailability.playable &&
+            (!AppConfig.aiReadAloudRoleEnabled ||
+                io.legado.app.help.readaloud.speech.NextEdgeVoiceCatalog.isExplicitVoice(httpTts, route?.toneID))
+        ) {
             primary.exceptionOrNull()?.let { throw it }
             return null
         }
         var lastError = primary.exceptionOrNull()
         fallbackRoutesFor(route).forEach { fallbackRoute ->
             currentCoroutineContext().ensureActive()
+            val fallbackHttpTts = httpTtsForRoute(ReadAloud.httpTTS, fallbackRoute)
+            val fallbackPlan = ratePlanFor(fallbackRoute, fallbackHttpTts, request.ratePlan)
             val result = runCatching {
-                if (fallbackRoute.engineType == SpeechRoute.ENGINE_SYSTEM) {
-                    val targetFileName = fileName ?: return@runCatching null
-                    if (synthesizeSystemSpeakFile(targetFileName, speakText, fallbackRoute)) {
-                        getSpeakFileAsMd5(targetFileName).inputStream()
+                if (fallbackRoute.engineType == SpeechRoute.ENGINE_PLUGIN) {
+                    TtsPluginManager.synthesizeToStreamSuspend(
+                        fallbackRoute,
+                        speakText,
+                        fallbackPlan.speechRate,
+                        scope = TtsPluginManager.SCOPE_READ_ALOUD,
+                        resolvedSpeed = fallbackPlan.pluginRate
+                    )
+                } else if (fallbackRoute.engineType == SpeechRoute.ENGINE_SYSTEM) {
+                    val fbFileName = md5SpeakFileName(request.text, request.chapter, fallbackRoute, null, fallbackPlan)
+                    if (synthesizeSystemSpeakFile(fbFileName, speakText, fallbackRoute, fallbackPlan)) {
+                        getSpeakFileAsMd5(fbFileName).inputStream()
                     } else {
                         null
                     }
                 } else {
-                    val fallbackHttpTts = httpTtsForRoute(ReadAloud.httpTTS, fallbackRoute)
-                        ?: return@runCatching null
-                    getSpeakStream(fallbackHttpTts, speakText, fallbackRoute)
+                    val src = fallbackHttpTts ?: return@runCatching null
+                    getSpeakStream(src, speakText, fallbackRoute, fallbackPlan)
                 }
             }
             result.getOrNull()?.let { stream ->
-                SpeechVoiceGroupRepository.markInvalidRoute(route, reason = "合成失败")
-                AppLog.putDebug("多角色 TTS 路由失败，已临时改用：${fallbackRoute.speakerName.ifBlank { fallbackRoute.engineType }}")
+                if (primaryAvailability.playable && !primaryAvailability.isUserSuppressed) {
+                    SpeechVoiceGroupRepository.markInvalidRoute(route, reason = "合成失败")
+                }
+                recordActualStreamRoute(request.index, tag, fallbackRoute, isFallback = true, plan = fallbackPlan)
+                AppLog.putDebug("TTS 路由失败，已临时改用：${fallbackRoute.speakerName.ifBlank { fallbackRoute.engineType }}")
                 return stream
             }
             lastError = result.exceptionOrNull() ?: lastError
@@ -705,95 +1055,61 @@ class HttpReadAloudService : BaseReadAloudService(),
         return null
     }
 
-    private fun createDownloader(factory: CacheDataSource.Factory, fileName: String): Downloader {
-        val uri = fileName.toUri()
-        val request = DownloadRequest.Builder(fileName, uri).build()
-        return DefaultDownloaderFactory(factory, okHttpClient.dispatcher.executorService)
-            .createDownloader(request)
-    }
-
-    private fun mediaItemForRequest(request: SpeakAudioRequest, uri: Uri): MediaItem {
+    private fun mediaItemForRequest(
+        request: SpeakAudioRequest,
+        uri: Uri,
+        actualRoute: SpeechRoute? = request.route,
+        isFallback: Boolean = request.isFallback,
+        explicitTag: MediaCueTag? = null,
+        ratePlan: CueRatePlan = request.ratePlan
+    ): MediaItem {
+        val tag = explicitTag ?: MediaCueTag(
+            cueIndex = request.index,
+            plannedRoute = request.plannedRoute,
+            actualRoute = actualRoute,
+            isFallback = isFallback,
+            ratePlan = ratePlan
+        )
         return MediaItem.Builder()
             .setUri(uri)
-            .setTag(request.index)
+            .setTag(tag)
             .build()
     }
 
-    private fun createMediaSource(factory: DataSource.Factory, request: SpeakAudioRequest): MediaSource {
+    private fun createMediaSource(
+        factory: DataSource.Factory,
+        request: SpeakAudioRequest,
+        tag: MediaCueTag
+    ): MediaSource {
         return DefaultMediaSourceFactory(this)
             .setDataSourceFactory(factory)
             .setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
-            .createMediaSource(mediaItemForRequest(request, request.fileName.toUri()))
+            .createMediaSource(mediaItemForRequest(request, request.fileName.toUri(), explicitTag = tag))
     }
 
     private suspend fun getSpeakStream(
         httpTts: HttpTTS,
         speakText: String,
-        route: SpeechRoute? = null
+        route: SpeechRoute?,
+        plan: CueRatePlan
     ): InputStream? {
         val suppressRouteError = suppressRouteTtsError(route)
         var downloadErrorNo = 0
         while (true) {
             try {
-                val analyzeUrl = AnalyzeUrl(
-                    httpTts.url,
-                    dnsScope = DnsScope.MEDIA,
+                val response = HttpTtsSingleRequestExecutor.executeSingle(
+                    httpTts = httpTts,
                     speakText = speakText,
-                    speakSpeed = speechRate,
-                    currentToneID = route?.toneID,
-                    currentSpeakerName = route?.speakerName,
-                    currentEmotionName = route?.emotionName,
-                    currentEmotionTag = route?.emotionTag,
-                    currentSpeechRouteJson = route?.toJson(),
-                    source = httpTts,
-                    readTimeout = 300 * 1000L,
-                    allowWebSocket = true,
-                    coroutineContext = currentCoroutineContext()
+                    speakSpeed = plan.speechRate,
+                    route = route,
+                    options = HttpTtsRequestOptions(
+                        readTimeoutMs = 300 * 1000L,
+                        allowWebSocket = true,
+                        dnsScope = DnsScope.MEDIA
+                    )
                 )
-                val checkJs = httpTts.loginCheckJs
-                val response = kotlin.runCatching {
-                    analyzeUrl.getResponseAwait().let {
-                        currentCoroutineContext().ensureActive()
-                        if (!checkJs.isNullOrBlank()) {
-                            analyzeUrl.evalJS(checkJs, it) as Response
-                        } else {
-                            it
-                        }
-                    }
-                }.getOrElse { throwable ->
-                    currentCoroutineContext().ensureActive()
-                    if (!checkJs.isNullOrBlank()) {
-                        val errResponse = analyzeUrl.getErrResponse(throwable)
-                        try {
-                            (analyzeUrl.evalJS(checkJs, errResponse) as Response).also {
-                                if (it.code == 500) {
-                                    throw throwable
-                                }
-                            }
-                        } catch (_: Throwable) {
-                            throw throwable
-                        }
-                    } else {
-                        throw throwable
-                    }
-                }
-                response.headers["Content-Type"]?.let { contentType ->
-                    val contentType = contentType.substringBefore(";")
-                    val ct = httpTts.contentType
-                    if (contentType == "application/json" || contentType.startsWith("text/")) {
-                        throw NoStackTraceException(response.peekBody(8_192).string())
-                    } else if (ct?.isNotBlank() == true) {
-                        if (!contentType.matches(ct.toRegex())) {
-                            throw NoStackTraceException(
-                                "TTS服务器返回错误：" + response.peekBody(8_192).string()
-                            )
-                        }
-                    }
-                }
                 currentCoroutineContext().ensureActive()
-                response.body.byteStream().let { stream ->
-                    return stream
-                }
+                return response.body.byteStream()
             } catch (e: Exception) {
                 when (e) {
                     is CancellationException -> throw e
@@ -892,10 +1208,83 @@ class HttpReadAloudService : BaseReadAloudService(),
         return route ?: speechItem.route?.takeIf { it.isConfigured && speechItem.characterId <= 0L }
     }
 
+    private suspend fun getPluginStreamWithFallback(
+        request: SpeakAudioRequest,
+        route: SpeechRoute,
+        speakText: String,
+        fileName: String?,
+        tag: MediaCueTag?
+    ): InputStream? {
+        val primaryAvailability = SpeechRouteAvailability.evaluate(route)
+        val primary = if (primaryAvailability.playable) {
+            runCatching {
+                TtsPluginManager.synthesizeToStreamSuspend(
+                    route,
+                    speakText,
+                    request.ratePlan.speechRate,
+                    scope = TtsPluginManager.SCOPE_READ_ALOUD,
+                    resolvedSpeed = request.ratePlan.pluginRate
+                )
+            }
+        } else {
+            Result.failure(NoStackTraceException(primaryAvailability.detail))
+        }
+        primary.getOrNull()?.let {
+            recordActualStreamRoute(request.index, tag, request.route, request.isFallback, request.ratePlan)
+            return it
+        }
+        if (primaryAvailability.playable && !AppConfig.aiReadAloudRoleEnabled) {
+            primary.exceptionOrNull()?.let { throw it }
+            return null
+        }
+        var lastError = primary.exceptionOrNull()
+        fallbackRoutesFor(route).forEach { fallbackRoute ->
+            currentCoroutineContext().ensureActive()
+            val fallbackHttpTts = httpTtsForRoute(ReadAloud.httpTTS, fallbackRoute)
+            val fallbackPlan = ratePlanFor(fallbackRoute, fallbackHttpTts, request.ratePlan)
+            val result = runCatching {
+                when (fallbackRoute.engineType) {
+                    SpeechRoute.ENGINE_PLUGIN -> TtsPluginManager.synthesizeToStreamSuspend(
+                        fallbackRoute,
+                        speakText,
+                        fallbackPlan.speechRate,
+                        scope = TtsPluginManager.SCOPE_READ_ALOUD,
+                        resolvedSpeed = fallbackPlan.pluginRate
+                    )
+                    SpeechRoute.ENGINE_SYSTEM -> {
+                        val fbFileName = md5SpeakFileName(request.text, request.chapter, fallbackRoute, null, fallbackPlan)
+                        if (synthesizeSystemSpeakFile(fbFileName, speakText, fallbackRoute, fallbackPlan)) {
+                            getSpeakFileAsMd5(fbFileName).inputStream()
+                        } else {
+                            null
+                        }
+                    }
+                    else -> {
+                        val src = fallbackHttpTts ?: return@runCatching null
+                        getSpeakStream(src, speakText, fallbackRoute, fallbackPlan)
+                    }
+                }
+            }
+            result.getOrNull()?.let { stream ->
+                if (primaryAvailability.playable && !primaryAvailability.isUserSuppressed) {
+                    SpeechVoiceGroupRepository.markInvalidRoute(route, reason = "插件合成失败")
+                }
+                recordActualStreamRoute(request.index, tag, fallbackRoute, isFallback = true, plan = fallbackPlan)
+                AppLog.putDebug("插件 TTS 路由失败，已临时改用：${fallbackRoute.speakerName.ifBlank { fallbackRoute.engineType }}")
+                return stream
+            }
+            lastError = result.exceptionOrNull() ?: lastError
+        }
+        lastError?.let { throw it }
+        return null
+    }
+
     private fun httpTtsForRoute(defaultHttpTts: HttpTTS?, route: SpeechRoute?): HttpTTS? {
-        if (route?.engineType == SpeechRoute.ENGINE_SYSTEM) return null
-        val id = route?.engineValue?.toLongOrNull() ?: return defaultHttpTts
-        return appDb.httpTTSDao.get(id) ?: defaultHttpTts
+        if (route?.engineType == SpeechRoute.ENGINE_SYSTEM || route?.engineType == SpeechRoute.ENGINE_PLUGIN) return null
+        val id = route?.engineValue?.toLongOrNull() ?: return defaultHttpTts?.takeUnless {
+            TtsEngineMetadataStore.isHttpArchived(it.id)
+        }
+        return appDb.httpTTSDao.get(id)?.takeUnless { TtsEngineMetadataStore.isHttpArchived(it.id) }
     }
 
     private fun defaultSystemRoute(): SpeechRoute {
@@ -903,24 +1292,23 @@ class HttpReadAloudService : BaseReadAloudService(),
         if (route.engineType == SpeechRoute.ENGINE_SYSTEM && route.isConfigured) return route
         return SpeechRoute(
             engineType = SpeechRoute.ENGINE_SYSTEM,
-            engineValue = ReadAloud.ttsEngine.orEmpty(),
+            engineValue = "",
             speakerName = "系统默认",
             source = SpeechRoute.SOURCE_AUTO
         )
     }
 
-    private fun fallbackRoutesFor(route: SpeechRoute?): List<SpeechRoute> {
-        val httpTtsList = appDb.httpTTSDao.all
+    private fun fallbackRoutesFor(
+        route: SpeechRoute?,
+        httpById: Map<Long, HttpTTS> = appDb.httpTTSDao.all.associateBy { it.id }
+    ): List<SpeechRoute> {
+        val activeHttpList = httpById.values.filterNot { TtsEngineMetadataStore.isHttpArchived(it.id) }
         val originalKey = route?.fallbackKey().orEmpty()
-        val candidates = if (route?.isConfigured == true) {
-            SpeechVoiceGroupRepository.assignableRoutes(httpTtsList)
-                .ifEmpty { SpeechVoiceCatalogRepository.assignableRoutes(httpTtsList) }
-        } else {
-            emptyList()
-        }
+        val candidates = SpeechVoiceGroupRepository.assignableRoutes(activeHttpList)
+            .ifEmpty { SpeechVoiceCatalogRepository.assignableRoutes(activeHttpList) }
         return (candidates + defaultSystemRoute())
             .filter { it.isConfigured }
-            .filterNot(SpeechVoiceGroupRepository::isBlockedRoute)
+            .filter { SpeechRouteAvailability.isPlayable(it, httpById) }
             .distinctBy { it.fallbackKey() }
             .filter { it.fallbackKey() != originalKey }
     }
@@ -932,14 +1320,14 @@ class HttpReadAloudService : BaseReadAloudService(),
     private suspend fun synthesizeSystemSpeakFile(
         fileName: String,
         speakText: String,
-        route: SpeechRoute
+        route: SpeechRoute,
+        plan: CueRatePlan
     ): Boolean {
-        val file = createSpeakFile(fileName)
-        if (file.exists() && file.length() > 0L) return true
         return runCatching {
+            AtomicSpeakCache.write(getSpeakFileAsMd5(fileName)) { file ->
             val engine = resolveSystemTtsEngine(route.engineValue)
             val initResult = CompletableDeferred<Int>()
-            val tts = withContext(Main) {
+            val tts = withContext(NonCancellable + Main) {
                 if (engine.isNullOrBlank()) {
                     TextToSpeech(this@HttpReadAloudService) { status ->
                         initResult.complete(status)
@@ -952,11 +1340,9 @@ class HttpReadAloudService : BaseReadAloudService(),
             }
             try {
                 if (withTimeout(20_000L) { initResult.await() } != TextToSpeech.SUCCESS) {
-                    return@runCatching false
+                    return@write false
                 }
-                if (!AppConfig.ttsFlowSys) {
-                    tts.setSpeechRate((AppConfig.ttsSpeechRate + 5) / 10f)
-                }
+                plan.systemRate?.let { tts.setSpeechRate(it) }
                 val utteranceId = "mixed_tts_$fileName"
                 val done = CompletableDeferred<Boolean>()
                 tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
@@ -977,16 +1363,17 @@ class HttpReadAloudService : BaseReadAloudService(),
                 })
                 val params = Bundle()
                 val result = tts.synthesizeToFile(speakText, params, file, utteranceId)
-                if (result == TextToSpeech.ERROR) return@runCatching false
+                if (result == TextToSpeech.ERROR) return@write false
                 withTimeout(120_000L) { done.await() } && file.exists() && file.length() > 0L
             } finally {
-                withContext(Main) {
+                withContext(NonCancellable + Main) {
                     tts.stop()
                     tts.shutdown()
                 }
             }
+            }
         }.onFailure {
-            file.takeIf { it.exists() && it.length() <= 0L }?.delete()
+            currentCoroutineContext().ensureActive()
             AppLog.put("系统 TTS 合成失败，使用静音占位\n${it.localizedMessage ?: it.javaClass.simpleName}", it)
         }.getOrDefault(false)
     }
@@ -1002,41 +1389,44 @@ class HttpReadAloudService : BaseReadAloudService(),
     private fun md5SpeakFileName(
         content: String,
         textChapter: TextChapter? = this.textChapter,
-        route: SpeechRoute? = null
+        route: SpeechRoute? = null,
+        routeHttpTts: HttpTTS?,
+        plan: CueRatePlan
     ): String {
         val routeKey = route?.takeIf { it.isConfigured }?.toJson().orEmpty()
-        val engineKey = ReadAloud.httpTTS?.url ?: ReadAloud.ttsEngine.orEmpty()
+        val engineKey = when (route?.engineType) {
+            SpeechRoute.ENGINE_PLUGIN ->
+                "plugin:${route.engineValue}:${TtsPluginManager.cacheFingerprint(route.engineValue, route.toneID)}"
+            SpeechRoute.ENGINE_SYSTEM ->
+                "system:${route.engineValue}"
+            else -> (routeHttpTts ?: ReadAloud.httpTTS)?.let(TtsEngineMetadataStore::configSignature)
+                ?: ReadAloud.ttsEngine.orEmpty()
+        }
+        val effectiveRateKey = plan.cacheToken
         return MD5Utils.md5Encode16(textChapter.readAloudTitle()) + "_" +
-                MD5Utils.md5Encode16("$engineKey-|-$routeKey-|-$speechRate-|-$content")
+            MD5Utils.md5Encode16("$engineKey-|-$routeKey-|-$effectiveRateKey-|-$content")
     }
 
     private fun TextChapter?.readAloudTitle(): String {
         return this?.chapter?.title?.takeIf { it.isNotBlank() }.orEmpty()
     }
 
-    private fun createSilentSound(fileName: String) {
-        val file = createSpeakFile(fileName)
-        file.writeBytes(resources.openRawResource(R.raw.silent_sound).readBytes())
+    private suspend fun createSilentSound(fileName: String) {
+        check(AtomicSpeakCache.write(getSpeakFileAsMd5(fileName)) { temp ->
+            resources.openRawResource(R.raw.silent_sound).use { input ->
+                temp.outputStream().use { output -> input.copyTo(output) }
+            }
+            true
+        }) { "Unable to complete silent cue cache" }
     }
 
     private fun hasSpeakFile(name: String): Boolean {
-        return FileUtils.exist("${ttsFolderPath}$name.mp3")
+        val file = getSpeakFileAsMd5(name)
+        return file.exists() && file.length() > 0L
     }
 
     private fun getSpeakFileAsMd5(name: String): File {
         return File("${ttsFolderPath}$name.mp3")
-    }
-
-    private fun createSpeakFile(name: String): File {
-        return FileUtils.createFileIfNotExist("${ttsFolderPath}$name.mp3")
-    }
-
-    private fun createSpeakFile(name: String, inputStream: InputStream) {
-        FileUtils.createFileIfNotExist("${ttsFolderPath}$name.mp3").outputStream().use { out ->
-            inputStream.use {
-                it.copyTo(out)
-            }
-        }
     }
 
     /**
@@ -1125,14 +1515,8 @@ class HttpReadAloudService : BaseReadAloudService(),
      * 更新朗读速度
      */
     override fun upSpeechRate(reset: Boolean) {
-        downloadTask?.cancel()
-        exoPlayer.stop()
-        speechRate = AppConfig.speechRatePlay + 5
-        if (AppConfig.streamReadAloudAudio) {
-            downloadAndPlayAudiosStream()
-        } else {
-            downloadAndPlayAudios()
-        }
+        speechRatePercent = AppConfig.speechRatePlayPercent
+        refreshFutureRateQueue()
     }
 
     override fun onPlaybackStateChanged(playbackState: Int) {
@@ -1150,6 +1534,7 @@ class HttpReadAloudService : BaseReadAloudService(),
             Player.STATE_READY -> {
                 // 准备好
                 if (pause) return
+                mediaItemCueIndex(exoPlayer.currentMediaItem)?.let { applyCuePlaybackAudioParams(it) }
                 exoPlayer.play()
                 postExoPlaybackPhase()
                 upPlayPos()
@@ -1158,9 +1543,19 @@ class HttpReadAloudService : BaseReadAloudService(),
             Player.STATE_ENDED -> {
                 // 结束
                 playErrorNo = 0
-                updateNextPos()
-                exoPlayer.stop()
-                exoPlayer.clearMediaItems()
+                val currentCue = mediaItemCueIndex(exoPlayer.currentMediaItem)
+                val more = ReadAloudQueueEpoch.nextUnfinishedCue(currentCue, contentList.size)
+                if (more != null) {
+                    waitingForCue = more
+                    resumeWaitingCue(queueEpoch.current())
+                    postExoPlaybackPhase("等待下一段音频")
+                } else if (currentCue != null && currentCue == contentList.lastIndex) {
+                    waitingForCue = null
+                    updateNextPos() // prepareChapterTransition already calls playStop.
+                } else {
+                    // No matching media item: not evidence the chapter completed.
+                    postExoPlaybackPhase("等待朗读音频")
+                }
             }
         }
     }
@@ -1216,6 +1611,9 @@ class HttpReadAloudService : BaseReadAloudService(),
     }
 
     private fun retryCurrentCue() {
+        queueEpoch.next()
+        waitingForCue = null
+        TtsPluginManager.cancelScope(TtsPluginManager.SCOPE_READ_ALOUD)
         playIndexJob?.cancel()
         downloadTask?.cancel()
         exoPlayer.stop()
@@ -1235,7 +1633,7 @@ class HttpReadAloudService : BaseReadAloudService(),
 
     private fun postExoPlaybackPhase(message: String = "") {
         val actualPlaying = exoPlayer.isPlaying
-        val buffering = exoPlayer.playbackState == Player.STATE_BUFFERING ||
+        val buffering = waitingForCue != null || exoPlayer.playbackState == Player.STATE_BUFFERING ||
                 (!pause && exoPlayer.playbackState == Player.STATE_READY && !actualPlaying)
         val phase = when {
             actualPlaying -> ReadAloudPlaybackState.PHASE_PLAYING
@@ -1244,12 +1642,18 @@ class HttpReadAloudService : BaseReadAloudService(),
             exoPlayer.playbackState == Player.STATE_ENDED -> ReadAloudPlaybackState.PHASE_STOPPED
             else -> ReadAloudPlaybackState.PHASE_PREPARING
         }
+        val currentCue = syncToMediaItemCue()
+        val attribution = mediaCueTag(exoPlayer.currentMediaItem)
+            ?.takeIf { it.cueIndex == currentCue }?.attribution?.current
+        val actualRoute = attribution?.route ?: speechRouteForIndex(currentCue)
         postReadAloudPlaybackPhase(
             phase = phase,
-            cueIndex = syncToMediaItemCue(),
+            cueIndex = currentCue,
             message = message,
             playing = actualPlaying,
-            buffering = buffering
+            buffering = buffering,
+            actualRouteJson = actualRoute?.toJson().orEmpty(),
+            actualRouteFallback = attribution?.isFallback ?: false
         )
     }
 

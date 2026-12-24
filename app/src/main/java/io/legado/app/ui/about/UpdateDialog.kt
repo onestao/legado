@@ -16,6 +16,9 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import io.legado.app.R
 import io.legado.app.help.update.AppUpdate
+import io.legado.app.help.update.AppUpdateConfig
+import io.legado.app.help.update.OfficialUpdateExpectation
+import io.legado.app.help.update.OfficialUpdatePolicy
 import io.legado.app.lib.theme.uiTypeface
 import io.legado.app.model.Download
 import io.legado.app.ui.widget.compose.AppDialogFrame
@@ -40,6 +43,13 @@ class UpdateDialog() : ComposeDialogFragment() {
             putString("updateBody", updateInfo.updateLog)
             putString("url", updateInfo.downloadUrl)
             putString("name", updateInfo.fileName)
+            updateInfo.officialExpectation?.let {
+                putBoolean("officialUpdate", true)
+                putLong("officialVersionCode", it.versionCode)
+                putString("officialAbi", it.abi)
+                putLong("officialSize", it.size)
+                putString("officialSha256", it.sha256)
+            }
             putStringArrayList("headerNames", ArrayList(updateInfo.requestHeaders.keys))
             putStringArrayList("headerValues", ArrayList(updateInfo.requestHeaders.values))
         }
@@ -58,6 +68,15 @@ class UpdateDialog() : ComposeDialogFragment() {
                 val updateBody = arguments?.getString("updateBody")
                 val url = arguments?.getString("url")
                 val name = arguments?.getString("name")
+                val isOfficialUpdate = arguments?.getBoolean("officialUpdate", false) == true
+                val expectation = arguments?.let {
+                    OfficialUpdateExpectation(
+                        it.getLong("officialVersionCode", 0L),
+                        it.getString("officialAbi").orEmpty(),
+                        it.getLong("officialSize", 0L),
+                        it.getString("officialSha256")
+                    )
+                }?.takeIf { isOfficialUpdate && OfficialUpdatePolicy.validExpectation(it) }
                 val headerNames = arguments?.getStringArrayList("headerNames").orEmpty()
                 val headerValues = arguments?.getStringArrayList("headerValues").orEmpty()
 
@@ -115,8 +134,17 @@ class UpdateDialog() : ComposeDialogFragment() {
                                             headerName to headerValue
                                         }
                                     }.toMap()
-                                    Download.start(requireContext(), url, name, headers)
-                                    toastOnUi(R.string.download_start)
+                                    if (expectation != null) {
+                                        Download.start(requireContext(), url, name, headers, expectation)
+                                        toastOnUi(R.string.download_start)
+                                    } else if (!isOfficialUpdate && headers[AppUpdateConfig.INTERNAL_BETA_KEY_HEADER]?.isNotBlank() == true) {
+                                        // Explicit configured internal beta retains its own download path.
+                                        Download.start(requireContext(), url, name, headers)
+                                        toastOnUi(R.string.download_start)
+                                    } else {
+                                        // Restored dialogs from old app versions must not open old mirror links.
+                                        toastOnUi(R.string.official_update_recheck)
+                                    }
                                 }
                             },
                             primary = true,

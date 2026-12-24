@@ -6,6 +6,7 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import androidx.annotation.StringRes
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.ComposeView
@@ -13,6 +14,7 @@ import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.core.content.edit
 import androidx.fragment.app.Fragment
 import io.legado.app.R
+import io.legado.app.constant.PreferKey
 import io.legado.app.ui.widget.compose.LegadoComposeTheme
 import io.legado.app.ui.widget.compose.showComposeChoiceListDialog
 import io.legado.app.utils.defaultSharedPreferences
@@ -21,6 +23,39 @@ import io.legado.app.utils.getPrefInt
 import io.legado.app.utils.getPrefString
 import io.legado.app.utils.putPrefBoolean
 import io.legado.app.utils.putPrefInt
+
+internal const val SETTINGS_SEARCH_ORIGIN_EXTRA = "settingsSearchOrigin"
+
+private val safeSearchActionKeys = setOf(
+    io.legado.app.ui.config.AppearanceSettingsRoutes.KIT_MANAGE,
+    io.legado.app.ui.config.AppearanceSettingsRoutes.FONT_EDITOR,
+    io.legado.app.ui.config.AppearanceSettingsRoutes.BACKGROUND_EDITOR,
+    io.legado.app.ui.config.AppearanceSettingsRoutes.SURFACE_EDITOR,
+    io.legado.app.ui.config.ConfigTag.WELCOME_CONFIG,
+    "theme_manage", "navigation_bar_manage", "discoverySubscriptionSettings", "top_bar_manage", "book_info_manage", "bubble_manage",
+    "read_aloud_capsule_manage", "share_note_template_manage", "epub_loading_templates", "coverRule", "coverCollectionManage",
+    "networkDns", "webDavAccountManage", "s3ContainerManage", "libraryContainerManage",
+    "aiContextCompression", "aiWorldBookManage", "aiDefaultModelSettings", "aiImageGallery",
+    "aiImageProviderManage", "aiManageProviders", "aiAddMcpServer", "aiManageMcpServers",
+    PreferKey.aiSkillPrompt, PreferKey.aiAgentMaxToolRounds, PreferKey.aiReadToolMode,
+    PreferKey.aiFreeSearchEngine, PreferKey.aiFreeSearchPool, PreferKey.aiFreeSearchSearxngUrl, PreferKey.aiFreeSearchDegoogUrl,
+    PreferKey.aiTavilyApiKey, PreferKey.aiTavilyBaseUrl, PreferKey.aiTavilyTopic, PreferKey.aiTavilySearchDepth, PreferKey.aiTavilyMaxResults,
+    PreferKey.discoveryPageLayout, PreferKey.contentSelectMenuConfig, "localPassword", PreferKey.userAgent,
+    PreferKey.defaultBookTreeUri, PreferKey.checkSource, PreferKey.videoSetting,
+    PreferKey.webDavDir, PreferKey.webDavDeviceName, PreferKey.backupPath, PreferKey.restoreIgnore,
+    PreferKey.welcomeImage, PreferKey.welcomeImageDark, io.legado.app.ui.config.ConfigTag.COVER_CONFIG
+)
+
+internal fun dispatchSettingSearchTarget(item: SettingItemSpec, autoOpen: Boolean, onOpen: (SettingItemSpec) -> Unit): Boolean {
+    if (!autoOpen || !item.enabled || !item.visible) return false
+    val mayOpen = when (item) {
+        is SettingChoiceSpec -> true
+        is SettingActionSpec -> item.key in safeSearchActionKeys
+        is SettingSwitchSpec, is SettingSliderSpec -> false
+    }
+    if (mayOpen) onOpen(item)
+    return mayOpen
+}
 
 abstract class ComposeSettingFragment : Fragment(),
     SharedPreferences.OnSharedPreferenceChangeListener {
@@ -33,6 +68,17 @@ abstract class ComposeSettingFragment : Fragment(),
     protected open val autoOpenTargetItem: Boolean = true
 
     protected open val drawPanelImage: Boolean = true
+
+    /** Opt-in compact dialog layout; full-screen settings keep the original presentation. */
+    protected open val compactDialog: Boolean = false
+
+    /** Separate persisted scroll positions for dialog tabs. */
+    protected open val compactDialogKey: String = "default"
+
+    /** Optional specialist controls: the page spec still owns storage, search and callbacks. */
+    protected open fun pageHeaderKeys(page: SettingPageSpec): Set<String> = emptySet()
+
+    @Composable protected open fun PageHeader(page: SettingPageSpec, onItemClick: (SettingItemSpec) -> Unit) = Unit
 
     private val refreshTick = mutableIntStateOf(0)
     private val scrollTargetKey = mutableStateOf<String?>(null)
@@ -47,6 +93,7 @@ abstract class ComposeSettingFragment : Fragment(),
         savedInstanceState: Bundle?
     ): View {
         return ComposeView(requireContext()).apply {
+            id = R.id.settings_fullpage_content_compose
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -55,10 +102,18 @@ abstract class ComposeSettingFragment : Fragment(),
             setContent {
                 refreshTick.intValue
                 LegadoComposeTheme {
+                    val page = buildPageSpec()
+                    val headerKeys = pageHeaderKeys(page)
                     SettingSpecScreen(
-                        page = buildPageSpec(),
+                        page = page,
+                        pageHeaderKeys = headerKeys,
+                        pageHeader = if (headerKeys.isEmpty()) null else {
+                            { PageHeader(page, ::handleItemClick) }
+                        },
                         scrollTargetKey = scrollTargetKey.value,
                         drawPanelImage = drawPanelImage,
+                        compactDialog = compactDialog,
+                        compactDialogKey = compactDialogKey,
                         onTargetReady = ::handleTargetReady,
                         onTargetMissing = ::consumeMissingTarget,
                         onItemClick = ::handleItemClick
@@ -158,14 +213,18 @@ abstract class ComposeSettingFragment : Fragment(),
 
     private fun handleTargetReady(targetKey: String) {
         if (targetKeyHandled) return
-        val item = findItem(targetKey) ?: return consumeMissingTarget()
+        if (findItem(targetKey) == null) return consumeMissingTarget()
         targetKeyHandled = true
         scrollTargetKey.value = null
+        val fromMySearch = activity?.intent?.getBooleanExtra(SETTINGS_SEARCH_ORIGIN_EXTRA, false) == true
+        activity?.intent?.removeExtra("targetKey")
+        activity?.intent?.removeExtra(SETTINGS_SEARCH_ORIGIN_EXTRA)
         view?.post {
-            if (autoOpenTargetItem) {
-                handleItemClick(item)
+            if (!isAdded || view == null) return@post
+            findItem(targetKey)?.let { item ->
+                if (fromMySearch) dispatchSettingSearchTarget(item, autoOpenTargetItem, ::handleItemClick)
+                else if (autoOpenTargetItem) handleItemClick(item)
             }
-            activity?.intent?.removeExtra("targetKey")
         }
     }
 
@@ -174,6 +233,7 @@ abstract class ComposeSettingFragment : Fragment(),
         targetKeyHandled = true
         scrollTargetKey.value = null
         activity?.intent?.removeExtra("targetKey")
+        activity?.intent?.removeExtra(SETTINGS_SEARCH_ORIGIN_EXTRA)
     }
 
     private fun findItem(targetKey: String): SettingItemSpec? {

@@ -16,6 +16,7 @@ import io.legado.app.constant.PreferKey
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.AppCloudStorage
 import io.legado.app.lib.cloud.CloudStorageType
+import io.legado.app.lib.cloud.S3ContainerScope
 import io.legado.app.lib.cloud.S3CapacityFullException
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.LocalConfig
@@ -36,7 +37,6 @@ import io.legado.app.ui.config.compose.SettingSectionSpec
 import io.legado.app.ui.config.compose.SettingSwitchSpec
 import io.legado.app.ui.file.HandleFileContract
 import io.legado.app.ui.widget.dialog.WaitDialog
-import io.legado.app.ui.widget.compose.showComposeChoiceListDialog
 import io.legado.app.ui.widget.compose.showComposeConfirmDialog
 import io.legado.app.ui.widget.compose.showComposeMultiChoiceDialog
 import io.legado.app.ui.widget.compose.showComposeTextFormDialog
@@ -279,10 +279,16 @@ class BackupConfigFragment : ComposeSettingFragment(), MenuProvider {
                         ),
                         SettingActionSpec(
                             key = KEY_WEB_DAV_RESTORE,
-                            title = getString(R.string.restore),
-                            summary = getString(R.string.restore_summary),
+                            title = getString(R.string.p9b_restore_cloud),
+                            summary = getString(R.string.p9b_restore_cloud_summary),
                             onClick = { restore() },
                             onLongClick = { restoreFromLocal() }
+                        ),
+                        SettingActionSpec(
+                            key = "restoreLocalBackup",
+                            title = getString(R.string.p9b_restore_local),
+                            summary = getString(R.string.p9b_restore_local_summary),
+                            onClick = { restoreFromLocal() }
                         ),
                         SettingActionSpec(
                             key = PreferKey.restoreIgnore,
@@ -700,30 +706,76 @@ class BackupConfigFragment : ComposeSettingFragment(), MenuProvider {
         }
     }
 
-    private suspend fun showRestoreDialog(context: Context) {
-        val names = withContext(IO) {
-            ensureCloudStorageForRestore()
-            AppCloudStorage.getBackupNames()
-        }
-        if (AppCloudStorage.isJianGuoYun && names.size > 700) {
-            context.toastOnUi("由于坚果云限制列出文件数量，部分备份可能未显示，请及时清理旧备份")
-        }
-        if (names.isNotEmpty()) {
-            currentCoroutineContext().ensureActive()
-                withContext(Main) {
-                    context.showComposeChoiceListDialog(
-                        title = context.getString(R.string.select_restore_file),
-                        labels = names
-                    ) { index ->
-                        if (index in 0 until names.size) {
-                            view?.post {
-                                restoreWebDav(names[index])
-                            }
-                        }
+    /**
+     * S3 backup listing actually walks all enabled containers in order, not CACHE scope.
+     * Keep a transient digest of that route; never store raw account or endpoint in a dialog.
+     */
+    private fun backupStorageIdentity(): String {
+        val type = AppCloudStorage.type
+        val fields = buildList {
+            add(type.name)
+            when (type) {
+                CloudStorageType.WEBDAV -> {
+                    add(AppConfig.webDavDir.orEmpty())
+                    add(getPrefString(PreferKey.webDavUrl).orEmpty())
+                    add(getPrefString(PreferKey.webDavAccount).orEmpty())
+                }
+                CloudStorageType.S3 -> {
+                    add(S3ContainerScope.MAIN_BACKUP.key)
+                    add(AppCloudStorage.selectedContainer(S3ContainerScope.MAIN_BACKUP)?.id.orEmpty())
+                    AppCloudStorage.listContainers().filter { it.enabled }.forEach { container ->
+                        add(container.id)
+                        add(container.endpoint)
+                        add(container.bucket)
+                        add(container.prefix)
+                        add(container.region)
+                        add(container.pathStyle.toString())
+                        add(container.accessKey)
                     }
                 }
-        } else {
-            throw NoStackTraceException("Cloud storage backup file not found")
+            }
+        }
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        fields.forEach { field ->
+            val bytes = field.toByteArray(Charsets.UTF_8)
+            digest.update(java.nio.ByteBuffer.allocate(4).putInt(bytes.size).array())
+            digest.update(bytes)
+        }
+        return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+    }
+
+    private suspend fun showRestoreDialog(context: Context) {
+        val (identity, names) = withContext(IO) {
+            ensureCloudStorageForRestore()
+            val expected = backupStorageIdentity()
+            expected to AppCloudStorage.getBackupNames()
+        }
+        currentCoroutineContext().ensureActive()
+        withContext(Main) {
+            if (identity != backupStorageIdentity()) {
+                context.toastOnUi(R.string.p9b_restore_source_changed)
+                return@withContext
+            }
+            if (AppCloudStorage.isJianGuoYun && names.size > 700) {
+                context.toastOnUi("由于坚果云限制列出文件数量，部分备份可能未显示，请及时清理旧备份")
+            }
+            if (names.isEmpty()) throw NoStackTraceException("Cloud storage backup file not found")
+            if (isAdded && view != null) {
+                showDialogFragment(BackupRestoreChooserDialog.create(names, AppCloudStorage.type.name) { name ->
+                    if (identity != backupStorageIdentity() || names.count { it == name } != 1) {
+                        toastOnUi(R.string.p9b_restore_source_changed)
+                        return@create
+                    }
+                    view?.post {
+                        // The chooser can outlive a cloud configuration change. Never replay a stale name.
+                        if (identity != backupStorageIdentity() || names.count { it == name } != 1) {
+                            toastOnUi(R.string.p9b_restore_source_changed)
+                        } else {
+                            restoreWebDav(name)
+                        }
+                    }
+                })
+            }
         }
     }
 

@@ -7,6 +7,7 @@ on:
       - 'feat/**'
       - 'fix/**'
       - 'dev/**'
+      - 'test/tts-ui-p5'
     paths-ignore:
       - 'docs/**'
       - '**/*.md'
@@ -30,6 +31,14 @@ on:
           - arm64-v8a
           - armeabi-v7a
           - all
+      release_package:
+        description: "Release applicationId (used when mode=release-apk)"
+        required: false
+        type: choice
+        default: io.legado.app.tts
+        options:
+          - io.legado.app.tts
+          - io.legado.app.release
       test_filter:
         description: "Optional Gradle --tests filter (e.g. *ReadAloud*)"
         required: false
@@ -40,12 +49,16 @@ permissions:
   contents: read
 
 concurrency:
-  group: cloud-ci-${{ github.ref }}-${{ github.event_name }}
+  group: cloud-ci-${{ github.ref }}-${{ github.event_name }}${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[knowledge-ui-smoke]') && '-device-smoke' || '' }}${{ github.event_name == 'push' && github.ref_name == 'test/tts-ui-p5' && contains(github.event.head_commit.message, '[visual-smoke-only]') && '-visual-smoke-only' || '' }}
   cancel-in-progress: ${{ github.event_name == 'push' }}
 
 jobs:
   check-and-build:
+    # Smoke-only commits use the retained ARM64 artifact instead of rebuilding.
+    if: ${{ !(github.event_name == 'push' && github.ref_name == 'test/tts-ui-p5' && contains(github.event.head_commit.message, '[visual-smoke-only]')) }}
     runs-on: ubuntu-latest
+    env:
+      R2_TEST_PUSH: ${{ github.event_name == 'push' && github.ref_name == 'test/tts-ui-p5' }}
 
     steps:
       - name: Checkout
@@ -61,6 +74,7 @@ jobs:
           cache: gradle
 
       - name: Restore incremental build cache
+        if: env.R2_TEST_PUSH != 'true'
         uses: actions/cache/restore@v4
         with:
           path: |
@@ -70,43 +84,220 @@ jobs:
             app/build
             modules/book/build
             modules/rhino/build
+            modules/tts-plugin-api/build
           key: legado-inc-${{ runner.os }}-${{ github.ref_name }}-${{ github.run_id }}
           restore-keys: |
             legado-inc-${{ runner.os }}-${{ github.ref_name }}-
             legado-inc-${{ runner.os }}-
+      - name: Cache Robolectric SDK
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric/android-all-instrumented
+          key: robolectric-sdk-9-i7-${{ runner.os }}
 
       - name: Grant gradlew permission
         run: chmod +x gradlew
 
-      - name: Compile check
+      - name: Ensure Android 37 SDK for isolated test build
+        if: env.R2_TEST_PUSH == 'true'
+        shell: bash
         run: |
-          ./gradlew :app:compileAppDebugKotlin :app:compileAppDebugJavaWithJavac :app:compileAppDebugUnitTestKotlin \
-            -Dorg.gradle.jvmargs="-XX:+UseParallelGC -Xmx4g -Xms256m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
-            --build-cache \
-            --no-daemon \
-            --max-workers=2 \
-            --stacktrace
+          set -euo pipefail
+          SDK_ROOT=${ANDROID_SDK_ROOT:-$ANDROID_HOME}
+          if [ ! -f "$SDK_ROOT/platforms/android-37.0/android.jar" ] || [ ! -x "$SDK_ROOT/build-tools/37.0.0/aapt" ]; then
+            SDK_MANAGER=$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager | sort -V | tail -1)
+            test -x "$SDK_MANAGER"
+            "$SDK_MANAGER" --sdk_root="$SDK_ROOT" "platforms;android-37.0" "build-tools;37.0.0"
+          fi
 
-      - name: Run targeted unit tests
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.test_filter != '' }}
-        env:
-          TEST_FILTER: ${{ inputs.test_filter }}
-        run: |
-          ./gradlew :app:testAppDebugUnitTest --tests "$TEST_FILTER" \
-            -Dorg.gradle.jvmargs="-XX:+UseParallelGC -Xmx4g -Xms256m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
-            --build-cache \
-            --no-daemon \
-            --max-workers=2 \
-            --stacktrace
-
-      - name: Build APK
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode != 'check-only' }}
-        env:
-          BUILD_MODE: ${{ inputs.mode }}
-          TARGET_ABI: ${{ inputs.abi }}
+      - name: Pin isolated test build identity
+        if: env.R2_TEST_PUSH == 'true'
+        shell: bash
         run: |
           VERSION_NAME="3.$(TZ=Asia/Shanghai date +%y.%m%d%H%M)"
           VERSION_CODE=$(($(date -u +%s) / 60))
+          # Must upgrade the previously verified R2 test APK.
+          if ! [[ "$VERSION_CODE" =~ ^[0-9]+$ ]] || [ "$VERSION_CODE" -le 29968417 ]; then
+            echo "Unexpected test VERSION_CODE: $VERSION_CODE" >&2
+            exit 1
+          fi
+          echo "R2_VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
+          echo "R2_VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
+
+      - name: Compile check
+        run: |
+          CACHE_ARGS=(--build-cache)
+          IDENTITY_ARGS=()
+          if [ "$R2_TEST_PUSH" = "true" ]; then
+            CACHE_ARGS=(--no-build-cache -Pkotlin.incremental=false)
+            IDENTITY_ARGS=(
+              -Pabi=arm64-v8a
+              "-PVERSION_NAME=$R2_VERSION_NAME"
+              "-PVERSION_CODE=$R2_VERSION_CODE"
+              -PRELEASE_STORE_FILE=ci-debug.keystore
+              -PRELEASE_STORE_PASSWORD=legado-ci-debug
+              -PRELEASE_KEY_ALIAS=legado-ci-debug
+              -PRELEASE_KEY_PASSWORD=legado-ci-debug
+            )
+          fi
+          ./gradlew :modules:tts-plugin-api:testDebugUnitTest :app:compileAppDebugKotlin :app:compileAppDebugJavaWithJavac :app:compileAppDebugUnitTestKotlin \
+            -Dorg.gradle.jvmargs="-XX:+UseParallelGC -Xmx4g -Xms256m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
+            "${CACHE_ARGS[@]}" \
+            "${IDENTITY_ARGS[@]}" \
+            --no-daemon \
+            --max-workers=2 \
+            --stacktrace
+
+      - name: Verify generated Room schema
+        if: ${{ github.ref_name == 'fix/legado-tts' }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import pathlib
+          import subprocess
+          root = pathlib.Path("app/schemas/io.legado.app.data.AppDatabase")
+          for version in (114, 115, 116):
+              path = root / f"{version}.json"
+              expected = subprocess.check_output(["git", "show", f"HEAD:{path.as_posix()}"])
+              if json.loads(expected) != json.loads(path.read_bytes()):
+                  raise SystemExit(f"Room schema {version} differs from the committed snapshot.")
+          current = json.loads((root / "117.json").read_bytes())
+          committed = json.loads(subprocess.check_output(["git", "show", f"HEAD:{root.as_posix()}/117.json"]))
+          assert current == committed, "Compiler-generated schema 117 differs from its committed snapshot."
+          previous = json.loads((root / "116.json").read_bytes())
+          old_tables = {x["tableName"]: x for x in previous["database"]["entities"]}
+          new_tables = {x["tableName"]: x for x in current["database"]["entities"]}
+          assert set(new_tables) == set(old_tables)
+          assert all(new_tables[name] == definition for name, definition in old_tables.items() if name != "book_characters")
+          old, new = old_tables["book_characters"], new_tables["book_characters"]
+          assert new["fields"][:-1] == old["fields"] and new["fields"][-1]["columnName"] == "entityUuid"
+          assert new["indices"][:-1] == old["indices"] and new["indices"][-1]["columnNames"] == ["entityUuid"]
+          assert new["indices"][-1]["unique"] and new["primaryKey"] == old["primaryKey"]
+          PY
+
+      - name: Prepare isolated parser probe
+        if: ${{ github.ref_name == 'fix/legado-tts' }}
+        shell: bash
+        run: |
+          # Use the exact Kotlin classes compiled above, not a second parser implementation.
+          set -euo pipefail
+          parser=$(find app/build -type f -path '*/io/legado/app/help/knowledge/KnowledgeImportParser.class' -print -quit)
+          test -n "$parser"
+          pkg=$(dirname "$parser")
+          mkdir -p knowledge-parser-harness/classes/io/legado/app/help/knowledge knowledge-parser-harness/lib
+          dest=knowledge-parser-harness/classes/io/legado/app/help/knowledge
+          for name in KnowledgeImportParser KnowledgeXlsxReader KnowledgeYamlReader KnowledgeBook KnowledgeEvidence KnowledgeAttributeAssertion KnowledgeIdentityLink KnowledgeVoiceHint KnowledgeRole KnowledgeRelation KnowledgeVoiceReview KnowledgeIssue KnowledgeDraft; do
+            cp "$pkg/$name"*.class "$dest/"
+          done
+          kotlin=$(find "$HOME/.gradle/caches/modules-2/files-2.1/org.jetbrains.kotlin/kotlin-stdlib" -type f -name 'kotlin-stdlib-*.jar' | sort -V | tail -1)
+          gson=$(find "$HOME/.gradle/caches/modules-2/files-2.1/com.google.code.gson/gson" -type f -name 'gson-*.jar' | sort -V | tail -1)
+          cp "$kotlin" "$gson" knowledge-parser-harness/lib/
+          jar cf knowledge-parser-harness/lib/parser.jar -C knowledge-parser-harness/classes .
+          javac -cp 'knowledge-parser-harness/lib/*' -d knowledge-parser-harness/classes tools/KnowledgeFixtureProbe.java
+          rm -rf knowledge-parser-harness/classes/io
+          echo '{"roles":[{"name":"Synthetic character A"}]}' > "$RUNNER_TEMP/knowledge-synthetic.json"
+          java -cp 'knowledge-parser-harness/classes:knowledge-parser-harness/lib/*' KnowledgeFixtureProbe "$RUNNER_TEMP/knowledge-synthetic.json" | tee "$RUNNER_TEMP/knowledge-probe.json"
+          python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["roles"] == 1' "$RUNNER_TEMP/knowledge-probe.json"
+
+      - name: Upload isolated parser probe
+        if: ${{ github.ref_name == 'fix/legado-tts' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: knowledge-parser-harness
+          path: knowledge-parser-harness/
+          retention-days: 14
+
+      - name: Run targeted unit tests
+        if: ${{ (github.event_name == 'workflow_dispatch' && inputs.test_filter != '') || (github.event_name == 'push' && (github.ref_name == 'fix/legado-tts' || github.ref_name == 'test/tts-ui-p5')) }}
+        env:
+          TEST_FILTER: ${{ inputs.test_filter }}
+          # Official Google Cloud Maven Central mirror; avoids runner-side central 429.
+          ROBOLECTRIC_REPO_URL: https://maven-central.storage-download.googleapis.com/maven2
+        run: |
+          if [ -n "$TEST_FILTER" ]; then
+            FILTERS=(--tests "$TEST_FILTER")
+          elif [ "$R2_TEST_PUSH" = "true" ]; then
+            FILTERS=(
+              --tests 'io.legado.app.help.config.ThemeModeTransitionGateTest'
+              --tests 'io.legado.app.help.readaloud.plugin.OkHttpTtsWebSocketBridgeTest'
+              --tests 'io.legado.app.help.readaloud.plugin.PluginSpeakerPolicyTest'
+              --tests 'io.legado.app.help.readaloud.plugin.TtsPluginCatalogAndRoutingTest'
+              --tests 'io.legado.app.help.readaloud.plugin.TtsPluginCustomConfigContractTest'
+              --tests 'io.legado.app.help.readaloud.speech.HttpTtsGroupingUndoTest'
+              --tests 'io.legado.app.help.readaloud.speech.HttpTtsServiceSuggestionsTest'
+              --tests 'io.legado.app.help.readaloud.speech.SpeechSelectionScopeTest'
+              --tests 'io.legado.app.help.readaloud.speech.SpeechVoiceCastingTest'
+              --tests 'io.legado.app.lib.theme.UiGlassPolicyTest'
+              --tests 'io.legado.app.ui.book.read.config.PluginSpeakerManagementItemsTest'
+              --tests 'io.legado.app.ui.book.read.config.ReadAloudConfigDialogLayoutTest'
+              --tests 'io.legado.app.ui.config.compose.FullPageSettingsContractTest'
+              --tests '*OfficialUpdatePolicyTest'
+              --tests '*LegadoBackdropPolicyTest'
+              --tests '*SpeechRatePopupPolicyTest'
+              --tests '*ReadAloudFloatingCapsuleTest'
+              --tests '*ReadAloudPanelLayoutTest'
+              --tests '*PlayerControlTonesTest'
+              --tests '*GeneratedNeutralSurfaceRolesTest'
+              --tests '*FloatingGlassRimDrawableTest'
+            )
+          else
+            FILTERS=(--tests '*HttpTtsSafeImportTest' --tests '*HttpTtsGatewayConfigTest' --tests '*SpeechVoiceCastingTest' --tests '*CharacterCastingBatchTest' --tests '*NextEdgeVoiceCatalogTest' --tests '*SpeakEngineBatchManagementTest' --tests '*ReadAloudFloatingCapsuleTest' --tests '*ReadAloudFloatingWindowLayoutTest' --tests '*ReadBookReadAloudContractTest' --tests '*TextChapterLayoutCompletionTest' --tests '*ReadAloudResumePolicyTest' --tests '*SpeechSpeedCorrectionTest' --tests '*SpeakerPickerAndFoldStateTest' --tests '*VoiceSampleAndArchiveTest' --tests '*AiReadAloudReidentifyTest' --tests 'io.legado.app.help.readaloud.plugin.*' --tests '*Knowledge*Test' --tests '*AiFreeWebSearchTest' --tests '*UiDesign*Test' --tests '*UiGlassPolicyTest' --tests '*ReaderChromeContrastTest' --tests '*UiForegroundContrastTest' --tests '*ReaderSheetStyleContrastTest' --tests '*ReadAloudPanelLayoutTest' --tests '*ReadAloudConfigDialogLayoutTest' --tests '*PluginManagementNavigationTest')
+          fi
+          CACHE_ARGS=(--build-cache)
+          IDENTITY_ARGS=()
+          if [ "$R2_TEST_PUSH" = "true" ]; then
+            CACHE_ARGS=(--no-build-cache -Pkotlin.incremental=false)
+            IDENTITY_ARGS=(
+              -Pabi=arm64-v8a
+              "-PVERSION_NAME=$R2_VERSION_NAME"
+              "-PVERSION_CODE=$R2_VERSION_CODE"
+              -PRELEASE_STORE_FILE=ci-debug.keystore
+              -PRELEASE_STORE_PASSWORD=legado-ci-debug
+              -PRELEASE_KEY_ALIAS=legado-ci-debug
+              -PRELEASE_KEY_PASSWORD=legado-ci-debug
+            )
+          fi
+          ./gradlew :app:testAppDebugUnitTest "${FILTERS[@]}" \
+            -Dorg.gradle.jvmargs="-XX:+UseParallelGC -Xmx4g -Xms256m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
+            "${CACHE_ARGS[@]}" \
+            "${IDENTITY_ARGS[@]}" \
+            --no-daemon \
+            --max-workers=2 \
+            --stacktrace
+
+      - name: Upload knowledge validation reports
+        if: ${{ always() && github.ref_name == 'fix/legado-tts' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: knowledge-validation
+          path: |
+            app/schemas/io.legado.app.data.AppDatabase/116.json
+            app/schemas/io.legado.app.data.AppDatabase/117.json
+            app/build/test-results/testAppDebugUnitTest/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Build APK
+        id: build_apk
+        if: ${{ (github.event_name == 'workflow_dispatch' && inputs.mode != 'check-only') || (github.event_name == 'push' && (github.ref_name == 'fix/legado-tts' || github.ref_name == 'test/tts-ui-p5')) }}
+        shell: bash
+        env:
+          BUILD_MODE: ${{ inputs.mode || 'debug-apk' }}
+          TARGET_ABI: ${{ inputs.abi || 'arm64-v8a' }}
+          RELEASE_PACKAGE: ${{ inputs.release_package || 'io.legado.app.tts' }}
+        run: |
+          if [ "$R2_TEST_PUSH" = "true" ]; then
+            VERSION_NAME="$R2_VERSION_NAME"
+            VERSION_CODE="$R2_VERSION_CODE"
+          else
+            VERSION_NAME="3.$(TZ=Asia/Shanghai date +%y.%m%d%H%M)"
+            VERSION_CODE=$(($(date -u +%s) / 60))
+          fi
+          if ! [[ "$VERSION_CODE" =~ ^[0-9]+$ ]] || [ "$VERSION_CODE" -lt 29960000 ]; then
+            echo "Unexpected VERSION_CODE: $VERSION_CODE" >&2
+            exit 1
+          fi
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
 
           if [ "$BUILD_MODE" = "release-apk" ]; then
             GRADLE_TASK=":app:assembleAppRelease"
@@ -119,6 +310,20 @@ jobs:
           EXTRA_ARGS=()
           if [ "$TARGET_ABI" != "all" ]; then
             EXTRA_ARGS+=("-Pabi=$TARGET_ABI")
+          fi
+          if [ "$BUILD_MODE" = "release-apk" ]; then
+            if [ "$RELEASE_PACKAGE" = "io.legado.app.release" ]; then
+              EXTRA_ARGS+=("-PRELEASE_APP_ID_SUFFIX=.release")
+            else
+              EXTRA_ARGS+=("-PRELEASE_APP_ID_SUFFIX=.tts")
+            fi
+          fi
+
+          CACHE_ARGS=(--build-cache)
+          if [ "$R2_TEST_PUSH" = "true" ]; then
+            test "$BUILD_MODE" = "debug-apk"
+            test "$TARGET_ABI" = "arm64-v8a"
+            CACHE_ARGS=(--no-build-cache -Pkotlin.incremental=false)
           fi
 
           rm -rf dist "$APK_OUT_DIR"
@@ -133,7 +338,7 @@ jobs:
             -PRELEASE_KEY_ALIAS=legado-ci-debug \
             -PRELEASE_KEY_PASSWORD=legado-ci-debug \
             -Dorg.gradle.jvmargs="-XX:+UseParallelGC -Xmx4g -Xms256m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
-            --build-cache \
+            "${CACHE_ARGS[@]}" \
             --no-daemon \
             --max-workers=2 \
             --stacktrace
@@ -141,8 +346,46 @@ jobs:
           cp "$APK_OUT_DIR"/*.apk dist/
           ls -lh dist/*.apk
 
+          AAPT=$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -type f -name aapt | sort -V | tail -n 1)
+          test -x "$AAPT"
+          for apk in dist/*.apk; do
+            BADGING=$("$AAPT" dump badging "$apk")
+            grep -F "versionCode='${VERSION_CODE}'" <<< "$BADGING"
+            if [ "$R2_TEST_PUSH" = "true" ]; then
+              grep -F "versionName='${VERSION_NAME}debug'" <<< "$BADGING"
+            fi
+          done
+
+      - name: Verify isolated TTS test package
+        if: ${{ (github.ref_name == 'fix/legado-tts' && (github.event_name == 'push' || inputs.mode == 'debug-apk')) || env.R2_TEST_PUSH == 'true' }}
+        shell: bash
+        run: |
+          AAPT=$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -type f -name aapt | sort -V | tail -n 1)
+          test -x "$AAPT"
+          APK=(dist/*.apk)
+          test "${#APK[@]}" -eq 1
+          BADGING=$("$AAPT" dump badging "${APK[0]}")
+          grep -F "package: name='io.legado.app.tts.test'" <<< "$BADGING"
+          grep -E "application-label:'(Legado|阅读)'" <<< "$BADGING"
+          MANIFEST=$("$AAPT" dump xmltree "${APK[0]}" AndroidManifest.xml)
+          grep -F '"io.legado.app.tts.test.readerProvider"' <<< "$MANIFEST"
+          grep -F '"io.legado.app.tts.test.fileProvider"' <<< "$MANIFEST"
+          APK_SIGNER="$(dirname "$AAPT")/apksigner"
+          test -x "$APK_SIGNER"
+          CERT_OUT=$("$APK_SIGNER" verify --print-certs "${APK[0]}")
+          echo "$CERT_OUT"
+          if [ "$R2_TEST_PUSH" = "true" ]; then
+            grep -Fx "application-debuggable" <<< "$BADGING"
+            grep -Fx "native-code: 'arm64-v8a'" <<< "$BADGING"
+            grep -Fx "sdkVersion:'24'" <<< "$BADGING"
+            grep -Fx "targetSdkVersion:'36'" <<< "$BADGING"
+            grep -F "compileSdkVersion='37'" <<< "$BADGING"
+            CERT_DIGESTS=$(sed -n 's/^.*certificate SHA-256 digest: //p' <<< "$CERT_OUT" | tr '[:upper:]' '[:lower:]' | sort -u)
+            test "$CERT_DIGESTS" = "d6441f18d3413a81c0e82e51f550c558c5d79213e921b02dec30bd3473d4f2b6"
+          fi
+
       - name: Save incremental build cache
-        if: always()
+        if: always() && env.R2_TEST_PUSH != 'true'
         continue-on-error: true
         uses: actions/cache/save@v4
         with:
@@ -153,12 +396,94 @@ jobs:
             app/build
             modules/book/build
             modules/rhino/build
+            modules/tts-plugin-api/build
           key: legado-inc-${{ runner.os }}-${{ github.ref_name }}-${{ github.run_id }}
 
       - name: Upload APK artifact
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode != 'check-only' }}
+        if: ${{ (github.event_name == 'workflow_dispatch' && inputs.mode != 'check-only') || (github.event_name == 'push' && (github.ref_name == 'fix/legado-tts' || github.ref_name == 'test/tts-ui-p5')) }}
         uses: actions/upload-artifact@v4
         with:
-          name: legado-${{ inputs.mode }}-${{ inputs.abi }}
+          name: legado-${{ inputs.mode || 'debug-apk' }}-${{ inputs.abi || 'arm64-v8a' }}
           path: dist/*.apk
+          retention-days: 14
+
+  knowledge-device-smoke:
+    # Device validation is deliberately opt-in per commit; ordinary pushes do not start an emulator.
+    if: ${{ github.event_name == 'push' && github.ref_name == 'fix/legado-tts' && contains(github.event.head_commit.message, '[knowledge-ui-smoke]') }}
+    needs: check-and-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: gradle
+      - name: Build isolated x86_64 test APKs
+        run: |
+          chmod +x gradlew
+          VERSION_CODE=$(($(date -u +%s) / 60))
+          ./gradlew :app:assembleAppDebug :app:assembleAppDebugAndroidTest -Pabi=x86_64 \
+            -PVERSION_CODE="$VERSION_CODE" \
+            -Dorg.gradle.jvmargs="-XX:+UseParallelGC -Xmx4g -Xms256m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
+            --build-cache --no-daemon --max-workers=2 --stacktrace
+      - name: Start Android emulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -e /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          SDK_ROOT=${ANDROID_SDK_ROOT:-$ANDROID_HOME}
+          SDK_MANAGER=$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager | sort -V | tail -1)
+          test -x "$SDK_MANAGER"
+          AVD_MANAGER="$(dirname "$SDK_MANAGER")/avdmanager"
+          test -x "$AVD_MANAGER"
+          "$SDK_MANAGER" --sdk_root="$SDK_ROOT" "emulator" "platform-tools" "system-images;android-34;google_apis;x86_64"
+          export PATH="$SDK_ROOT/platform-tools:$PATH"
+          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+          "$AVD_MANAGER" create avd -n knowledge_ui -k "system-images;android-34;google_apis;x86_64" --device "pixel_2" <<< no
+          nohup "$SDK_ROOT/emulator/emulator" -avd knowledge_ui -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect > "$RUNNER_TEMP/knowledge-emulator.log" 2>&1 &
+          timeout 240 adb wait-for-device
+          timeout 240 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = "1" ]; do sleep 3; done'
+          adb shell input keyevent 82
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell settings put global animator_duration_scale 0
+      - name: Run real Android migration and UI flow
+        shell: bash
+        run: |
+          set -euo pipefail
+          app_apk=$(find app/build/outputs/apk/app/debug -name '*.apk' -print -quit)
+          test_apk=$(find app/build/outputs/apk/androidTest -name '*.apk' -print -quit)
+          test -n "$app_apk" && test -n "$test_apk"
+          adb install -r "$app_apk"
+          adb install -r "$test_apk"
+          adb shell pm list instrumentation | grep -F 'io.legado.app.tts.test.test/androidx.test.runner.AndroidJUnitRunner'
+          mkdir -p knowledge-device-results
+          adb shell am instrument -w -r -e class io.legado.app.KnowledgeDeviceTest,io.legado.app.BookCharacterIdentityMigrationTest,io.legado.app.ViewContrastDeviceTest \
+            io.legado.app.tts.test.test/androidx.test.runner.AndroidJUnitRunner | tee knowledge-device-results/instrumentation.txt
+          grep -F 'OK (5 tests)' knowledge-device-results/instrumentation.txt
+      - name: Capture actual device screenshots
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p knowledge-device-results
+          if test -f "$RUNNER_TEMP/knowledge-emulator.log"; then
+            cp "$RUNNER_TEMP/knowledge-emulator.log" knowledge-device-results/emulator.log
+          fi
+          if adb get-state 2>/dev/null | grep -q device; then
+            for label in 01-source 02-preview 03-result 04-undo 05-restored; do
+              if adb shell run-as io.legado.app.tts.test test -f "files/knowledge-ui/$label.png"; then
+                adb exec-out run-as io.legado.app.tts.test cat "files/knowledge-ui/$label.png" > "knowledge-device-results/$label.png"
+              fi
+            done
+            adb logcat -d -t 500 > knowledge-device-results/logcat.txt || true
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: knowledge-device-results
+          path: knowledge-device-results/
+          if-no-files-found: ignore
           retention-days: 14

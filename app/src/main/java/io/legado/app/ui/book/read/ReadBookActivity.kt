@@ -107,6 +107,7 @@ import io.legado.app.help.config.ThemeConfig
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.readaloud.ReadAloudPlaybackState
 import io.legado.app.help.readaloud.ReadAloudProgressState
+import io.legado.app.help.readaloud.ReadAloudResumePolicy
 import io.legado.app.help.source.getSourceType
 import io.legado.app.help.storage.Backup
 import io.legado.app.lib.dialogs.AndroidAlertBuilder
@@ -184,6 +185,7 @@ import io.legado.app.ui.book.read.page.ReadView
 import io.legado.app.ui.book.read.page.LottieImageBitmapCache
 import io.legado.app.ui.book.read.page.delegate.ScrollPageDelegate
 import io.legado.app.ui.book.read.page.entities.PageDirection
+import io.legado.app.ui.book.read.page.entities.ReadSelectionPosition
 import io.legado.app.ui.book.read.page.entities.TextPage
 import io.legado.app.ui.book.read.page.provider.ChapterProvider
 import io.legado.app.ui.book.read.page.provider.LayoutProgressListener
@@ -304,6 +306,7 @@ class ReadBookActivity : BaseReadBookActivity(),
     ReaderTemplateDialog.PreviewHost {
 
     private var pendingReadAloudPlayerOpen = false
+    private var pendingReadAloudCapsuleOpen = false
     private var pendingReadAloudPanelIntentOpen = false
     private val shelfExitRequestGate = ShelfExitRequestGate()
     private var requestedReaderTemplate: EpubReaderTemplate? = null
@@ -429,6 +432,7 @@ class ReadBookActivity : BaseReadBookActivity(),
     private val prevPageDebounce by lazy { Debounce { keyPage(PageDirection.PREV) } }
     private var bookChanged = false
     private var pageChanged = false
+    private var readAloudPositionDialog: AlertDialog? = null
     private val handler by lazy { buildMainHandler() }
     private val screenOffRunnable by lazy { Runnable { keepScreenOn(false) } }
     private val executor = ReadBook.executor
@@ -546,9 +550,16 @@ class ReadBookActivity : BaseReadBookActivity(),
         binding.readAiPanel.attach(this)
         binding.readAiSummaryPanel.attach(this)
         binding.readAloudPlayerPanel.attach(this, this)
-        ReadAloudAppCapsuleHost.updateReadBookPanelActive(binding.readAloudPlayerPanel.isFullPanelActive())
+        binding.readAloudPlayerPanel.setGlassSampleSource(binding.readContentContainer)
+        binding.readAloudPlayerPanel.setIsEpubModeProvider { isEpubCoreMode() }
+        ReadAloudAppCapsuleHost.updateReadBookPanelActive(
+            binding.readAloudPlayerPanel.isAnyOverlayActive() ||
+                (BaseReadAloudService.isRun && isTargetBookMatchingRunningReadAloud())
+        )
         binding.readAloudPlayerPanel.post {
-            consumeGlobalReadAloudPanelOpen()
+            if (!consumeGlobalReadAloudPanelOpen()) {
+                syncRunningReadAloudOverlay()
+            }
         }
         binding.epubReadView.setListener(object : EpubReadView.Listener {
             override fun onLoadingPresentationChanged() {
@@ -778,8 +789,11 @@ class ReadBookActivity : BaseReadBookActivity(),
     }
 
     private fun handleBackPressedAfterEpubAnnotation() {
-        if (binding.readAloudPlayerPanel.isExpanded()) {
+        if (binding.readAloudPlayerPanel.isFullPanelActive()) {
             binding.readAloudPlayerPanel.close()
+            return
+        }
+        if (binding.readAloudPlayerPanel.dismissQuickPopoverIfVisible()) {
             return
         }
         if (binding.readAiPanel.isVisible) {
@@ -866,10 +880,11 @@ class ReadBookActivity : BaseReadBookActivity(),
             return
         }
         viewModel.initData(intent) {
-            if (openReadAloudPanel) {
-                openPendingReadAloudPanel()
+            val openedExplicit = (openReadAloudPanel && openPendingReadAloudPanel()) ||
+                consumeGlobalReadAloudPanelOpen()
+            if (!openedExplicit) {
+                syncRunningReadAloudOverlay()
             }
-            consumeGlobalReadAloudPanelOpen()
         }
     }
 
@@ -960,13 +975,18 @@ class ReadBookActivity : BaseReadBookActivity(),
             }
         }
         binding.readAloudPlayerPanel.setForegroundActive(true)
-        if (pendingReadAloudPanelIntentOpen && BaseReadAloudService.isRun) {
-            binding.readAloudPlayerPanel.post {
-                openPendingReadAloudPanel()
-            }
-        }
+        ReadAloudAppCapsuleHost.updateReadBookPanelActive(
+            binding.readAloudPlayerPanel.isAnyOverlayActive() ||
+                (BaseReadAloudService.isRun && isTargetBookMatchingRunningReadAloud())
+        )
         binding.readAloudPlayerPanel.post {
-            consumeGlobalReadAloudPanelOpen()
+            val openedExplicit = (pendingReadAloudPanelIntentOpen &&
+                BaseReadAloudService.isRun &&
+                openPendingReadAloudPanel()) ||
+                consumeGlobalReadAloudPanelOpen()
+            if (!openedExplicit) {
+                syncRunningReadAloudOverlay()
+            }
         }
     }
 
@@ -996,6 +1016,13 @@ class ReadBookActivity : BaseReadBookActivity(),
         }
         justInitData = false
         networkChangedListener.unRegister()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) {
+            ReadAloudAppCapsuleHost.updateReadBookPanelActive(false)
+        }
     }
 
     override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
@@ -2185,8 +2212,11 @@ class ReadBookActivity : BaseReadBookActivity(),
             intent.removeExtra("readAloud")
             ReadBook.readAloud()
         }
-        consumeOpenReadAloudPanelIntent(intent)
-        consumeGlobalReadAloudPanelOpen()
+        val openedExplicit = consumeOpenReadAloudPanelIntent(intent) ||
+            consumeGlobalReadAloudPanelOpen()
+        if (!openedExplicit) {
+            syncRunningReadAloudOverlay()
+        }
         loadStates = true
     }
 
@@ -2220,9 +2250,47 @@ class ReadBookActivity : BaseReadBookActivity(),
         return openReadAloudPanelFromExternalRequest()
     }
 
+    private fun isTargetBookMatchingRunningReadAloud(): Boolean {
+        val requestedUrl = intent.getStringExtra("bookUrl")
+            ?.takeIf { it.isNotBlank() }
+            ?: ReadBook.book?.bookUrl
+        return BaseReadAloudService.isRunningForBook(requestedUrl)
+    }
+
+    private fun syncRunningReadAloudOverlay() {
+        val action = ReadAloudCapsuleLogic.resolveReentryOverlayAction(
+            serviceRunning = BaseReadAloudService.isRun,
+            matchesBook = isTargetBookMatchingRunningReadAloud(),
+            anyOverlayActive = binding.readAloudPlayerPanel.isAnyOverlayActive(),
+            hasPendingExplicitOpen = pendingReadAloudPanelIntentOpen ||
+                pendingReadAloudPlayerOpen ||
+                pendingReadAloudCapsuleOpen,
+            autoExpandPlayer = AppConfig.readAloudAutoExpandPlayer,
+            autoFold = AppConfig.readAloudCapsuleAutoFold
+        )
+        when (action) {
+            ReentryOverlayAction.NONE -> Unit
+            ReentryOverlayAction.REFRESH_EXISTING -> {
+                binding.readAloudPlayerPanel.refreshCapsulePreferences()
+                binding.readAloudPlayerPanel.refresh()
+                ReadAloudAppCapsuleHost.updateReadBookPanelActive(true)
+            }
+            ReentryOverlayAction.SHOW_FOLDED_CAPSULE -> {
+                binding.readAloudPlayerPanel.showCapsule(force = true, startFolded = true)
+            }
+            ReentryOverlayAction.SHOW_EXPANDED_CAPSULE -> {
+                binding.readAloudPlayerPanel.showCapsule(force = true, startFolded = false)
+            }
+            ReentryOverlayAction.SHOW_FULL_PANEL -> {
+                binding.readAloudPlayerPanel.openFromBottom(force = false)
+            }
+        }
+    }
+
     private fun openReadAloudPanelFromExternalRequest(): Boolean {
         if (!BaseReadAloudService.isRun) return false
         pendingReadAloudPlayerOpen = false
+        pendingReadAloudCapsuleOpen = false
         binding.readAloudPlayerPanel.post {
             binding.readAloudPlayerPanel.openFromBottom(force = true)
             binding.readAloudPlayerPanel.refresh()
@@ -4034,12 +4102,43 @@ class ReadBookActivity : BaseReadBookActivity(),
      * 显示朗读菜单
      */
     override fun showReadAloudDialog() {
+        if (AppConfig.readAloudAutoExpandPlayer) {
+            openReadAloudFullPlayer()
+            return
+        }
+        fun startOrShowCapsule() {
+            if (offerReadAloudPositionChoice { binding.readAloudPlayerPanel.showCapsule(force = true) }) return
+            when {
+                !BaseReadAloudService.isRun -> {
+                    pendingReadAloudPlayerOpen = false
+                    pendingReadAloudCapsuleOpen = true
+                    onClickReadAloud()
+                }
+                BaseReadAloudService.pause -> {
+                    ReadAloud.resume(this)
+                    binding.readAloudPlayerPanel.showCapsule(force = true)
+                }
+                else -> binding.readAloudPlayerPanel.showCapsule(force = true)
+            }
+        }
+        if (binding.readMenu.isVisible) {
+            binding.readMenu.runMenuOut {
+                startOrShowCapsule()
+            }
+        } else {
+            startOrShowCapsule()
+        }
+    }
+
+    override fun openReadAloudFullPlayer() {
         fun openPlayerPanel() {
             binding.readAloudPlayerPanel.openFromBottom(force = true)
         }
         fun startOrOpenPlayerPanel() {
+            if (offerReadAloudPositionChoice(::openPlayerPanel)) return
             when {
                 !BaseReadAloudService.isRun -> {
+                    pendingReadAloudCapsuleOpen = false
                     pendingReadAloudPlayerOpen = true
                     onClickReadAloud()
                 }
@@ -4834,6 +4933,9 @@ class ReadBookActivity : BaseReadBookActivity(),
 
     @Suppress("DEPRECATION")
     private fun applyReadAloudPlayerSystemBars() {
+        val darkIcons = ReaderChromeContrast.prefersDarkIcons(
+            binding.readAloudPlayerPanel.statusBarReferenceColor()
+        )
         WindowCompat.setDecorFitsSystemWindows(window, false)
         binding.navigationBar.visibility = View.GONE
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -4848,8 +4950,8 @@ class ReadBookActivity : BaseReadBookActivity(),
                 } else {
                     show(WindowInsetsCompat.Type.statusBars())
                 }
-                isAppearanceLightStatusBars = false
-                isAppearanceLightNavigationBars = false
+                isAppearanceLightStatusBars = darkIcons
+                isAppearanceLightNavigationBars = darkIcons
             }
         }
         var flag = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
@@ -4864,8 +4966,12 @@ class ReadBookActivity : BaseReadBookActivity(),
         }
         window.decorView.systemUiVisibility = flag
         window.statusBarColor = Color.TRANSPARENT
-        window.navigationBarColor = Color.TRANSPARENT
-        setLightStatusBar(false)
+        // API 24–25 cannot draw dark navigation icons. Use a dark solid fallback there.
+        window.navigationBarColor = if (darkIcons && Build.VERSION.SDK_INT < Build.VERSION_CODES.O)
+            Color.BLACK else Color.TRANSPARENT
+        setLightStatusBar(darkIcons)
+        // Apply after legacy visibility flags, which can otherwise overwrite the icon appearance.
+        WindowCompat.getInsetsController(window, binding.root).isAppearanceLightNavigationBars = darkIcons
     }
 
     override fun onNightThemeChanged() = binding.run {
@@ -4894,6 +5000,7 @@ class ReadBookActivity : BaseReadBookActivity(),
             isShowingSearchResult = false
             binding.searchMenu.invalidate()
             binding.searchMenu.invisible()
+            binding.searchMenu.clearSearchResults()
             ReadBook.clearSearchResult()
             binding.readView.cancelSelect(true)
         }
@@ -5195,6 +5302,98 @@ class ReadBookActivity : BaseReadBookActivity(),
     /**
      * 朗读按钮
      */
+    private fun currentReadingResumePosition(): ReadSelectionPosition? {
+        val bookUrl = ReadBook.book?.bookUrl?.takeIf { it.isNotBlank() } ?: return null
+        val chapterIndex: Int
+        val position: Int
+        if (isEpubCoreMode()) {
+            val page = binding.epubReadView.currentPage() ?: return null
+            chapterIndex = page.chapterIndex
+            position = binding.epubReadView.currentDirectTextPosition() ?: run {
+                val chapter = ReadBook.curTextChapter?.takeIf {
+                    it.isCompleted && it.chapter.index == chapterIndex
+                } ?: return null
+                val last = chapter.lastPage ?: return null
+                EpubDirectReadAloudPagePolicy.chapterPositionForPage(
+                    pageIndex = page.pageIndex,
+                    pageCount = page.totalPagesInChapter,
+                    chapterLength = (last.chapterPosition + last.text.length).coerceAtLeast(1)
+                )
+            }
+        } else {
+            val scrollPosition = if (ReadBook.pageAnim() == 3) binding.readView.getReadAloudPos() else null
+            if (scrollPosition != null) {
+                chapterIndex = scrollPosition.first
+                position = scrollPosition.second.chapterPosition
+            } else {
+                // The visible text page is authoritative even when the audio service
+                // still owns a different chapter or character position.
+                val page = binding.readView.getCurVisiblePage()
+                if (page.textChapter.chapter.bookUrl == bookUrl && page.text.isNotEmpty()) {
+                    chapterIndex = page.chapterIndex
+                    val start = page.chapterPosition
+                    position = ReadBook.durChapterPos.takeIf {
+                        ReadBook.durChapterIndex == chapterIndex && it >= start &&
+                            it.toLong() < start.toLong() + page.text.length
+                    } ?: start
+                } else {
+                    chapterIndex = ReadBook.durChapterIndex
+                    position = ReadBook.durChapterPos
+                }
+            }
+        }
+        val chapter = ReadBook.textChapter(chapterIndex - ReadBook.durChapterIndex)?.chapter
+            ?.takeIf { it.bookUrl == bookUrl && it.index == chapterIndex }
+            ?: appDb.bookChapterDao.getChapter(bookUrl, chapterIndex)
+            ?: return null
+        if (chapter.url.isBlank()) return null
+        return ReadSelectionPosition(bookUrl, chapterIndex, chapter.url, position.coerceAtLeast(0))
+    }
+
+    private fun playAtReadingPosition(position: ReadSelectionPosition) {
+        if (ReadBook.book?.bookUrl != position.bookUrl) return
+        pageChanged = false
+        ReadAloud.playFromPosition(this, position.bookUrl, position.chapterIndex,
+            position.chapterUrl, position.chapterPosition)
+    }
+
+    private fun offerReadAloudPositionChoice(onSelected: () -> Unit = {}): Boolean {
+        if (!BaseReadAloudService.isRun) return false
+        if (readAloudPositionDialog?.isShowing == true) return true
+        val speech = BaseReadAloudService.activeReadAloudProgress()
+            ?.let(ReadAloudResumePolicy::position) ?: return false
+        val reader = currentReadingResumePosition() ?: return false
+        val sameChapter = ReadBook.curTextChapter?.takeIf {
+            it.isCompleted && it.chapter.index == reader.chapterIndex &&
+                it.chapter.url == reader.chapterUrl && reader.chapterUrl == speech.chapterUrl &&
+                reader.chapterIndex == speech.chapterIndex
+        }
+        val readerPage = sameChapter?.getPageIndexByCharIndex(reader.chapterPosition)?.takeIf { it >= 0 }
+        val speechPage = sameChapter?.getPageIndexByCharIndex(speech.chapterPosition)?.takeIf { it >= 0 }
+        if (!ReadAloudResumePolicy.needsChoice(reader, speech, readerPage, speechPage,
+            compareExactPosition = BaseReadAloudService.pause && ReadBook.pageAnim() == 3 && pageChanged)) return false
+        val choices = listOf<CharSequence>(
+            "从当前阅读位置开始（第 ${reader.chapterIndex + 1} 章）",
+            "继续上次朗读（第 ${speech.chapterIndex + 1} 章）"
+        )
+        readAloudPositionDialog = AndroidAlertBuilder(this).apply {
+            setTitle("选择朗读位置")
+            items(choices) { _, index ->
+                if (ReadBook.book?.bookUrl != reader.bookUrl) return@items
+                val target = if (index == 0) reader else {
+                    BaseReadAloudService.activeReadAloudProgress()
+                        ?.let(ReadAloudResumePolicy::position)
+                        ?.takeIf { it.bookUrl == speech.bookUrl } ?: speech
+                }
+                playAtReadingPosition(target)
+                onSelected()
+            }
+            negativeButton(android.R.string.cancel)
+            onDismiss { readAloudPositionDialog = null }
+        }.show()
+        return true
+    }
+
     private fun startDirectEpubReadAloud() {
         val requestedChapterIndex = binding.epubReadView.currentPage()?.chapterIndex ?: return
 
@@ -5236,12 +5435,21 @@ class ReadBookActivity : BaseReadBookActivity(),
             durChapterPos = 0,
             upContent = false,
             fromReadAloud = true,
+            resumeReadAloudWhenLoaded = false,
             success = ::startFromCurrentDirectPage
         )
     }
 
     override fun onClickReadAloud() {
         autoPageStop()
+        if (BaseReadAloudService.pause && offerReadAloudPositionChoice()) return
+        if (!BaseReadAloudService.isRun) {
+            currentReadingResumePosition()?.let { position ->
+                ReadAloud.upReadAloudClass()
+                playAtReadingPosition(position)
+                return
+            }
+        }
         if (isEpubCoreMode()) {
             when {
                 !BaseReadAloudService.isRun -> {
@@ -5642,6 +5850,14 @@ class ReadBookActivity : BaseReadBookActivity(),
             !binding.epubReadView.isSelectionBlockingPageTurn
         ) {
             epubDirectAutoPager.resume()
+        }
+    }
+
+    override fun onReadMenuBoundsChanged() {
+        syncReadMenuAvoidBounds()
+        // Composed menu geometry and palette may settle after its initial show callback.
+        if (binding.readMenu.isVisible && !binding.readAloudPlayerPanel.isFullPanelActive()) {
+            setLightStatusBar(ReaderChromeContrast.prefersDarkIcons(binding.readMenu.menuChromeBackgroundColor()))
         }
     }
 
@@ -6137,6 +6353,7 @@ class ReadBookActivity : BaseReadBookActivity(),
         }
         observeEvent<ArrayList<Int>>(EventBus.UP_CONFIG) {
             handleReadConfigUpdate(it)
+            readAloudPlayerPanel.refreshCapsulePreferences()
         }
         observeEvent<Boolean>(EventBus.LIBRARY_CONTAINER_CHANGED) {
             val bookUrl = ReadBook.book?.bookUrl.orEmpty()
@@ -6155,13 +6372,26 @@ class ReadBookActivity : BaseReadBookActivity(),
             )
         }
         observeEvent<Int>(EventBus.ALOUD_STATE) {
-            val shouldOpenPendingPanel = pendingReadAloudPlayerOpen && it == Status.PLAY
-            readAloudPlayerPanel.onAloudState(it, autoExpand = !shouldOpenPendingPanel)
-            if (shouldOpenPendingPanel) {
-                pendingReadAloudPlayerOpen = false
-                readAloudPlayerPanel.openFromBottom(force = true)
-            } else if (it == Status.STOP) {
-                pendingReadAloudPlayerOpen = false
+            val shouldOpenPendingFull = pendingReadAloudPlayerOpen && it == Status.PLAY
+            val shouldOpenPendingCapsule = pendingReadAloudCapsuleOpen && it == Status.PLAY
+            readAloudPlayerPanel.onAloudState(
+                it,
+                autoExpand = !shouldOpenPendingFull && !shouldOpenPendingCapsule
+            )
+            when {
+                shouldOpenPendingFull -> {
+                    pendingReadAloudPlayerOpen = false
+                    pendingReadAloudCapsuleOpen = false
+                    readAloudPlayerPanel.openFromBottom(force = true)
+                }
+                shouldOpenPendingCapsule -> {
+                    pendingReadAloudCapsuleOpen = false
+                    readAloudPlayerPanel.showCapsule(force = true)
+                }
+                it == Status.STOP -> {
+                    pendingReadAloudPlayerOpen = false
+                    pendingReadAloudCapsuleOpen = false
+                }
             }
             if (it == Status.STOP || it == Status.PAUSE) {
                 if (isEpubCoreMode()) {

@@ -1,0 +1,143 @@
+name: Publish TTS Plugin API
+
+on:
+  push:
+    tags:
+      - 'tts-plugin-api-v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "API version to publish (e.g. 1.0.0)"
+        required: true
+        type: string
+        default: "1.0.0"
+      publish_release:
+        description: "Upload JAR/AAR/POM/sources.jar to GitHub Release"
+        required: false
+        type: boolean
+        default: true
+      publish_github_packages:
+        description: "Publish Maven artifact to GitHub Packages"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  publish-api:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve and validate API version
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [ "$EVENT_NAME" = "push" ]; then
+            API_VERSION="${REF_NAME#tts-plugin-api-v}"
+          else
+            API_VERSION="$INPUT_VERSION"
+          fi
+          if ! [[ "$API_VERSION" =~ ^[0-9A-Za-z._-]+$ ]]; then
+            echo "Invalid API version: '$API_VERSION'" >&2
+            exit 1
+          fi
+          RELEASE_TAG="tts-plugin-api-v${API_VERSION}"
+          echo "version=$API_VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          echo "Resolved API_VERSION=$API_VERSION, RELEASE_TAG=$RELEASE_TAG"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: gradle
+
+      - name: Grant gradlew permission
+        run: chmod +x gradlew
+
+      - name: Test and publish to local staging repo
+        env:
+          API_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          ./gradlew :modules:tts-plugin-api:testDebugUnitTest \
+            :modules:tts-plugin-api:publishReleasePublicationToLocalDistRepository \
+            -PTTS_PLUGIN_API_VERSION="$API_VERSION" \
+            -Dorg.gradle.jvmargs="-XX:+UseParallelGC -Xmx2g -Xms256m -Dfile.encoding=UTF-8" \
+            --no-daemon \
+            --stacktrace
+
+      - name: Collect release artifacts and checksums
+        env:
+          API_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          rm -rf dist-api
+          mkdir -p dist-api
+          ARTIFACT_DIR="modules/tts-plugin-api/build/repo/io/legado/tts/tts-plugin-api/${API_VERSION}"
+          cp "${ARTIFACT_DIR}/tts-plugin-api-${API_VERSION}.aar" dist-api/
+          cp "${ARTIFACT_DIR}/tts-plugin-api-${API_VERSION}-sources.jar" dist-api/
+          cp "${ARTIFACT_DIR}/tts-plugin-api-${API_VERSION}.pom" dist-api/
+          unzip -p "dist-api/tts-plugin-api-${API_VERSION}.aar" classes.jar > "dist-api/tts-plugin-api-${API_VERSION}.jar"
+          (cd dist-api && sha256sum "tts-plugin-api-${API_VERSION}.jar" "tts-plugin-api-${API_VERSION}.aar" "tts-plugin-api-${API_VERSION}-sources.jar" "tts-plugin-api-${API_VERSION}.pom" > SHA256SUMS.txt)
+          ls -lh dist-api/
+          cat dist-api/SHA256SUMS.txt
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tts-plugin-api-${{ steps.meta.outputs.version }}
+          path: dist-api/*
+          retention-days: 30
+
+      - name: Publish to GitHub Packages
+        if: ${{ github.event_name == 'push' || inputs.publish_github_packages }}
+        env:
+          API_VERSION: ${{ steps.meta.outputs.version }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          ./gradlew :modules:tts-plugin-api:publishReleasePublicationToGitHubPackagesRepository \
+            -PTTS_PLUGIN_API_VERSION="$API_VERSION" \
+            -Dorg.gradle.jvmargs="-XX:+UseParallelGC -Xmx2g -Xms256m -Dfile.encoding=UTF-8" \
+            --no-daemon \
+            --stacktrace
+
+      - name: Publish GitHub Release
+        if: ${{ github.event_name == 'push' || inputs.publish_release }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          API_VERSION: ${{ steps.meta.outputs.version }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          NOTES_FILE="tts-plugin-api-release-notes.md"
+          cat > "$NOTES_FILE" <<EOF
+          ## Legado TTS Plugin API \`${API_VERSION}\`
+
+          - **Direct JAR Download (local \`compileOnly files(...)\`)**: \`https://github.com/${REPO}/releases/download/${RELEASE_TAG}/tts-plugin-api-${API_VERSION}.jar\`
+          - **Direct AAR Download (Maven/reference)**: \`https://github.com/${REPO}/releases/download/${RELEASE_TAG}/tts-plugin-api-${API_VERSION}.aar\`
+          - **GitHub Packages Maven**: \`compileOnly("io.legado.tts:tts-plugin-api:${API_VERSION}")\`
+          - **Repository**: \`https://maven.pkg.github.com/${REPO}\`
+
+          Commit: \`${{ github.sha }}\`
+          EOF
+
+          if gh release view "$RELEASE_TAG" -R "$REPO" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" dist-api/* --clobber -R "$REPO"
+            gh release edit "$RELEASE_TAG" --notes-file "$NOTES_FILE" -R "$REPO"
+          else
+            gh release create "$RELEASE_TAG" dist-api/* \
+              --title "TTS Plugin API v${API_VERSION}" \
+              --notes-file "$NOTES_FILE" \
+              -R "$REPO"
+          fi

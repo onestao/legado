@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="p7_classic_bind_token" type="id" />
+    <string name="p7_expanded">Expanded</string>
+    <string name="p7_collapsed">Collapsed</string>
+    <string name="p7_discovery_loading">Loading categories…</string>
+    <string name="p7_discovery_empty">This source returned no categories. Long-press the source to refresh or edit.</string>
+    <string name="p7_discovery_error">Could not load categories. Long-press the source to refresh.</string>
+    <string name="p7_visible_items">%1$d shown</string>
+    <string name="p7_enabled_items">%1$d enabled</string>
+    <string name="p7_empty_filter_hint">Adjust the search or filters, or use the existing add/import menu.</string>
+    <string name="p7_empty_rss_sources">No matching RSS sources</string>
+    <string name="p7_empty_replace_rules">No matching replacement rules</string>
+    <string name="p7_source_login_configured">Login configured</string>
+    <string name="p7_rule_regex">Regular expression</string>
+    <string name="p7_rule_literal">Literal text</string>
+    <string name="p7_rule_title">Title</string>
+    <string name="p7_rule_body">Content</string>
+    <string name="p7_rule_limited">Limited scope</string>
+    <string name="p7_rule_remove">Remove match</string>
+</resources>
