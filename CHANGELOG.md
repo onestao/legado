@@ -1,5 +1,22 @@
 # 更新日志
 
+## 2026-12-25（正式版 · 双包名 · TTS 插件 API v2.0.0）
+
+本次将 `test/tts-ui-p5` 合并至 `main` 发布正式版，提供独立共存包名与原版覆盖包名双版本 APK，并同步升级 TTS 插件体系至 API v2.0.0。
+
+### 新增与变更
+
+- **双包名正式发布与更新校验**：同步构建 `io.legado.app.tts`（独立共存版）与 `io.legado.app.release`（覆盖原版 `gedoor/legado` 包名版），正式更新仅信任本仓库 GitHub Releases 并校验包名、ABI、签名与摘要。
+- **TTS 插件 API v2.0.0（`minSdk 24` / Android 7.0+）**：升级 `API_VERSION = 2`、`API_MINOR_VERSION = 0`，移除旧版 `minSdk 21` `$-CC` 兼容桥；新增 `TtsCustomConfigActivityProvider` / `ACTION_TTS_PLUGIN_CONFIG` 原生插件配置页 SPI（支持 WebView/扫码登录、Cookie 池、本地参考音频选择等）。详见 [TTS 插件开发与接入指南](docs/tts-plugin-api.md)。
+- **P5 紧凑 TTS UI 与液态玻璃胶囊**：整合紧凑朗读与音源管理界面、浅/深双主题原生 UI 适配与局部玻璃效果、M3E 液态玻璃悬浮朗读胶囊及跨应用悬浮条。
+- **HTTP 音源网关与多实例管理**：新增免 JSON 可视化 HTTP TTS 网关配置、低延迟流式合成、通用 HTTP 服务归组、插件多实例管理及发音人多标签展示与筛选。
+- **角色知识库与 AI 能力**：支持多格式角色/关系/音色评测导入与跨重启批次撤销，以及可选的免费 AI 联网搜索（默认关闭）。
+
+### 修复
+
+- 隔离 `OkHttpTtsWebSocketBridge` 拦截器链并在 `HttpHelper` / `CronetInterceptor` 中跳过 WebSocket 升级请求，修复 OkHttp 5.3.2 下 `HTTP 101 Web Socket socket missing: bad interceptor?` 错误。
+- 修复行内语速弹窗返回键处理、朗读引擎播放与设置同步、章节排版完成信号等稳定性问题。
+
 ## 第十五版（2026-09-24）
 
 本次更新带来四套内置阅读主题、固定画框的滚动阅读和独立加载模板，并集中改善 EPUB 分页、翻页响应及书籍详情页体验。更新内容覆盖第十四版之后的累计改动。

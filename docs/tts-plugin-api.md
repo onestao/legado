@@ -62,7 +62,7 @@ dependencyResolutionManagement {
 
 // app/build.gradle
 dependencies {
-    compileOnly("io.legado.tts:tts-plugin-api:1.1.0")
+    compileOnly("io.legado.tts:tts-plugin-api:2.0.0")
 }
 ```
 
@@ -184,7 +184,7 @@ dependencies {
             </intent-filter>
             <meta-data
                 android:name="io.legado.tts.plugin.API_VERSION"
-                android:value="1" />
+                android:value="2" />
             <meta-data
                 android:name="io.legado.tts.plugin.FACTORY_CLASS"
                 android:value="com.example.tts.MyTtsPluginFactory" />
@@ -228,7 +228,7 @@ API 模块本身通过 [consumer-rules.pro](../modules/tts-plugin-api/consumer-r
 
 ---
 
-## 2. 完整 API 参考（v1.1.0）
+## 2. 完整 API 参考（v2.0.0）
 
 包名统一为 `io.legado.tts.plugin.api`。
 
@@ -410,7 +410,7 @@ interface TtsWebSocketBridge {
 }
 ```
 
-### 2.9 v1.1 可选扩展接口（`TtsEngineExtensions.kt`）
+### 2.9 可选扩展接口（`TtsEngineExtensions.kt`）
 
 Provider 可按需多实现以下接口（建议先检查 `host.capabilities`）：
 
@@ -809,7 +809,7 @@ class MyOfflineEngine(private val host: TtsPluginHost) : TtsEngineProvider {
 ### 7.1 在 Legado 主仓发布 API
 
 本仓库已内置 [.github/workflows/publish-tts-plugin-api.yml](../.github/workflows/publish-tts-plugin-api.yml)：
-- **打 Tag 自动发布**：推送 `tts-plugin-api-v1.1.0`（或后续版本标签）；
+- **打 Tag 自动发布**：推送 `tts-plugin-api-v2.0.0`（或后续版本标签）；
 - **手动触发**：GitHub → Actions → `Publish TTS Plugin API` → Run workflow。
 
 产物包括 `tts-plugin-api-<ver>.jar`、`.aar`、`-sources.jar`、`.pom`、`SHA256SUMS.txt` 以及 GitHub Packages `io.legado.tts:tts-plugin-api:<ver>`。
@@ -849,7 +849,7 @@ permissions:
 
 env:
   LEGADO_REPO: "onestao/legado"
-  API_VERSION: "1.1.0"
+  API_VERSION: "2.0.0"
 
 jobs:
   build:
