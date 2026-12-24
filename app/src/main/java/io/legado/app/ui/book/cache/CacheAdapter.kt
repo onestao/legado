@@ -13,6 +13,14 @@ import io.legado.app.data.entities.Book
 import io.legado.app.databinding.ItemDownloadBinding
 import io.legado.app.help.book.isLocal
 import io.legado.app.model.CacheBook
+import io.legado.app.lib.theme.UiCorner
+import io.legado.app.lib.theme.themeCardColorOrDefault
+import io.legado.app.lib.theme.themeMutedColorOrDefault
+import io.legado.app.lib.theme.primaryTextColor
+import io.legado.app.lib.theme.secondaryTextColor
+import io.legado.app.lib.theme.applyUiBodyTypefaceDeep
+import io.legado.app.lib.theme.applyUiTitleTypeface
+import io.legado.app.lib.theme.uiTypeface
 import io.legado.app.utils.gone
 import io.legado.app.utils.visible
 
@@ -43,7 +51,17 @@ class CacheAdapter(context: Context, private val callBack: CallBack) :
         payloads: MutableList<Any>
     ) {
         binding.run {
+            root.tag = item.bookUrl
             if (payloads.isEmpty()) {
+                root.background = UiCorner.panelRounded(context, context.themeCardColorOrDefault(), UiCorner.panelRadius(context))
+                root.applyUiBodyTypefaceDeep(context.uiTypeface())
+                tvName.applyUiTitleTypeface(context)
+                tvName.setTextColor(context.primaryTextColor)
+                tvAuthor.setTextColor(context.secondaryTextColor)
+                tvDownload.setTextColor(context.primaryTextColor)
+                tvMsg.setTextColor(context.secondaryTextColor)
+                tvExport.background = UiCorner.actionSelector(android.graphics.Color.TRANSPARENT, context.themeMutedColorOrDefault(), UiCorner.actionRadius(context))
+                tvExport.setTextColor(context.primaryTextColor)
                 tvName.text = item.name
                 tvAuthor.text = context.getString(R.string.author_show, item.getRealAuthor())
                 if (item.isLocal) {
@@ -78,7 +96,7 @@ class CacheAdapter(context: Context, private val callBack: CallBack) :
     override fun registerListener(holder: ItemViewHolder, binding: ItemDownloadBinding) {
         binding.run {
             ivDownload.setOnClickListener {
-                getItem(holder.layoutPosition)?.let { book ->
+                getItem(holder.bindingAdapterPosition)?.takeIf { it.bookUrl == root.tag }?.let { book ->
                     CacheBook.cacheBookMap[book.bookUrl]?.let {
                         if (!it.isStop()) {
                             CacheBook.remove(context, book.bookUrl)
@@ -91,7 +109,7 @@ class CacheAdapter(context: Context, private val callBack: CallBack) :
                 }
             }
             tvExport.setOnClickListener {
-                callBack.export(holder.layoutPosition)
+                getItem(holder.bindingAdapterPosition)?.takeIf { it.bookUrl == root.tag }?.let { callBack.export(it.bookUrl) }
             }
         }
     }
@@ -101,15 +119,9 @@ class CacheAdapter(context: Context, private val callBack: CallBack) :
             iv.gone()
         } else {
             iv.visible()
-            CacheBook.cacheBookMap[book.bookUrl]?.let {
-                if (!it.isStop()) {
-                    iv.setImageResource(R.drawable.ic_stop_black_24dp)
-                } else {
-                    iv.setImageResource(R.drawable.ic_play_24dp)
-                }
-            } ?: let {
-                iv.setImageResource(R.drawable.ic_play_24dp)
-            }
+            val running = CacheBook.cacheBookMap[book.bookUrl]?.isStop() == false
+            iv.setImageResource(if (running) R.drawable.ic_stop_black_24dp else R.drawable.ic_play_24dp)
+            iv.contentDescription = context.getString(if (running) R.string.stop else R.string.start)
         }
     }
 
@@ -134,7 +146,7 @@ class CacheAdapter(context: Context, private val callBack: CallBack) :
 
     interface CallBack {
         val cacheChapters: HashMap<String, HashSet<String>>
-        fun export(position: Int)
+        fun export(bookUrl: String)
         fun exportProgress(bookUrl: String): Int?
         fun exportMsg(bookUrl: String): String?
     }

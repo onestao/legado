@@ -9,12 +9,15 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import androidx.activity.viewModels
 import androidx.appcompat.widget.Toolbar
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalTextStyle
@@ -24,16 +27,21 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
-import io.legado.app.ui.widget.compose.setLegadoContent
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.res.stringResource
+import androidx.compose.foundation.background
+import io.legado.app.help.config.AppConfig
+import io.legado.app.lib.theme.UiDesignEngine
+import io.legado.app.lib.theme.rememberUiDesignSettings
+import io.legado.app.ui.widget.compose.LegadoComposeTheme
+import io.legado.app.ui.config.compose.readableSettingColor
+import top.yukonga.miuix.kmp.basic.SmallTopAppBar as MiuixSmallTopAppBar
+import top.yukonga.miuix.kmp.basic.IconButton as MiuixIconButton
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowInsetsCompat
 import androidx.fragment.app.Fragment
 import io.legado.app.R
@@ -45,17 +53,23 @@ import io.legado.app.utils.observeEvent
 import io.legado.app.utils.setOnApplyWindowInsetsListenerCompat
 import androidx.viewbinding.ViewBinding
 
-private const val CONFIG_MENU_HOST_WIDTH_DP = 128
+internal fun configMenuHostWidthDp(tag: String?): Int = when (tag) {
+    ConfigTag.BACKUP_CONFIG -> 128
+    ConfigTag.THEME_CONFIG -> 64
+    else -> 0
+}
 
 class ConfigActivity : VMBaseActivity<ViewBinding, ConfigViewModel>() {
 
     private lateinit var titleComposeView: ComposeView
     private lateinit var menuToolbar: Toolbar
     private var titleText by mutableStateOf("")
+    private var menuWidthDp by mutableStateOf(0)
 
     override val binding: ViewBinding by lazy {
         titleText = getString(R.string.setting)
-        titleComposeView = ComposeView(this)
+        menuWidthDp = configMenuHostWidthDp(intent.getStringExtra("configTag"))
+        titleComposeView = ComposeView(this).apply { id = R.id.settings_fullpage_header_compose }
         menuToolbar = Toolbar(this).apply {
             title = ""
             subtitle = ""
@@ -63,6 +77,7 @@ class ConfigActivity : VMBaseActivity<ViewBinding, ConfigViewModel>() {
             setContentInsetsAbsolute(0, 0)
             contentInsetStartWithNavigation = 0
             contentInsetEndWithActions = 0
+            visibility = if (menuWidthDp > 0) View.VISIBLE else View.GONE
         }
         val topBarHost = FrameLayout(this).apply {
             addView(
@@ -75,7 +90,7 @@ class ConfigActivity : VMBaseActivity<ViewBinding, ConfigViewModel>() {
             addView(
                 menuToolbar,
                 FrameLayoutParams(
-                    CONFIG_MENU_HOST_WIDTH_DP.dpToPx(),
+                    menuWidthDp.dpToPx(),
                     56.dpToPx(),
                     Gravity.END or Gravity.BOTTOM
                 )
@@ -128,11 +143,10 @@ class ConfigActivity : VMBaseActivity<ViewBinding, ConfigViewModel>() {
         titleComposeView.setViewCompositionStrategy(
             ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed
         )
-        titleComposeView.setLegadoContent {
-            ConfigTopBar(
-                title = titleText,
-                onBack = ::supportFinishAfterTransition
-            )
+        titleComposeView.setContent {
+            LegadoComposeTheme {
+                ConfigTopBar(title = titleText, menuWidthDp = menuWidthDp, onBack = ::supportFinishAfterTransition)
+            }
         }
         when (val configTag = intent.getStringExtra("configTag")) {
             ConfigTag.OTHER_CONFIG -> replaceFragment(configTag, OtherConfigFragment::class.java)
@@ -162,6 +176,9 @@ class ConfigActivity : VMBaseActivity<ViewBinding, ConfigViewModel>() {
 
     fun <T : Fragment> replaceFragment(configTag: String, fragmentClass: Class<T>) {
         intent.putExtra("configTag", configTag)
+        menuWidthDp = configMenuHostWidthDp(configTag)
+        menuToolbar.visibility = if (menuWidthDp > 0) View.VISIBLE else View.GONE
+        menuToolbar.layoutParams = menuToolbar.layoutParams.apply { width = menuWidthDp.dpToPx() }
         val configFragment = supportFragmentManager.findFragmentByTag(configTag)
             ?: fragmentClass.newInstance()
         supportFragmentManager.beginTransaction()
@@ -178,40 +195,33 @@ class ConfigActivity : VMBaseActivity<ViewBinding, ConfigViewModel>() {
 
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ConfigTopBar(
-    title: String,
-    onBack: () -> Unit
-) {
+private fun ConfigTopBar(title: String, menuWidthDp: Int, onBack: () -> Unit) {
     val palette = rememberAppSettingPalette()
-    CompositionLocalProvider(
-        LocalTextStyle provides LocalTextStyle.current.copy(fontFamily = palette.bodyFontFamily)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .height(56.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(onClick = onBack) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_arrow_back),
-                    contentDescription = null,
-                    tint = palette.primaryText
-                )
+    val surface = palette.page.copy(alpha = 1f)
+    val foreground = readableSettingColor(palette.primaryText, surface)
+    val useMiuix = AppConfig.isEInkMode || rememberUiDesignSettings().engine == UiDesignEngine.MIUIX
+    CompositionLocalProvider(LocalTextStyle provides LocalTextStyle.current.copy(fontFamily = palette.bodyFontFamily)) {
+        Column(Modifier.fillMaxWidth().background(surface).statusBarsPadding()) {
+            if (useMiuix) {
+                MiuixSmallTopAppBar(title = title, color = surface, titleColor = foreground,
+                    defaultWindowInsetsPadding = false,
+                    navigationIcon = {
+                        MiuixIconButton(onClick = onBack, minWidth = 48.dp, minHeight = 48.dp) {
+                            Icon(painterResource(R.drawable.ic_arrow_back), stringResource(R.string.back), tint = foreground)
+                        }
+                    }, actions = { if (menuWidthDp > 0) Spacer(Modifier.width(menuWidthDp.dp)) })
+            } else {
+                TopAppBar(title = { Text(title, color = foreground, fontFamily = palette.titleFontFamily,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                    navigationIcon = { IconButton(onClick = onBack) {
+                        Icon(painterResource(R.drawable.ic_arrow_back), stringResource(R.string.back), tint = foreground)
+                    } }, actions = { if (menuWidthDp > 0) Spacer(Modifier.width(menuWidthDp.dp)) },
+                    windowInsets = WindowInsets(0, 0, 0, 0),
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = surface,
+                        titleContentColor = foreground, navigationIconContentColor = foreground, actionIconContentColor = foreground))
             }
-            Text(
-                text = title,
-                color = palette.primaryText,
-                fontFamily = palette.titleFontFamily,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            Spacer(modifier = Modifier.width(CONFIG_MENU_HOST_WIDTH_DP.dp))
         }
     }
 }

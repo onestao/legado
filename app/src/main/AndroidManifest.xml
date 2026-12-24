@@ -277,6 +277,10 @@
             android:name=".ui.book.read.config.ReaderAssetPreviewActivity"
             android:exported="false" />
         <activity
+            android:name=".ui.book.read.config.AudioResourceManagementActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize|stateHidden" />
+        <activity
             android:name=".ui.book.read.config.ReadAloudBgmManageActivity"
             android:launchMode="standard" />
         <activity

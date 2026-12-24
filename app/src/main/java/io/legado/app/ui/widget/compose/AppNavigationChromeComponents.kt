@@ -1,0 +1,400 @@
+package io.legado.app.ui.widget.compose
+
+import android.os.Build
+import android.animation.ValueAnimator
+import android.provider.Settings
+import androidx.annotation.DrawableRes
+import androidx.compose.animation.core.FiniteAnimationSpec
+import androidx.compose.animation.core.snap
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import io.legado.app.R
+import io.legado.app.help.config.AppConfig
+import io.legado.app.lib.theme.UiDesignEngine
+import io.legado.app.lib.theme.rememberUiDesignSettings
+import top.yukonga.miuix.kmp.anim.folmeSpring
+import top.yukonga.miuix.kmp.basic.IconButton as MiuixIconButton
+import top.yukonga.miuix.kmp.basic.ListPopupColumn
+import top.yukonga.miuix.kmp.basic.HorizontalDivider as MiuixHorizontalDivider
+import top.yukonga.miuix.kmp.basic.NavigationBar as MiuixNavigationBar
+import top.yukonga.miuix.kmp.basic.SmallTopAppBar as MiuixSmallTopAppBar
+import top.yukonga.miuix.kmp.basic.TextField as MiuixTextField
+import top.yukonga.miuix.kmp.extra.WindowListPopup
+
+@Composable
+internal fun useMiuixChrome(): Boolean =
+    AppConfig.isEInkMode || rememberUiDesignSettings().engine == UiDesignEngine.MIUIX
+
+@Composable
+internal fun reducedChromeMotion(): Boolean {
+    val context = LocalContext.current
+    val scale = if (Build.VERSION.SDK_INT >= 26) {
+        if (ValueAnimator.areAnimatorsEnabled()) 1f else 0f
+    } else {
+        runCatching {
+            Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+        }.getOrDefault(1f)
+    }
+    return AppMotionPolicy.reduced(AppConfig.isEInkMode, scale)
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+internal fun <T> chromeSpatialSpec(fast: Boolean = false): FiniteAnimationSpec<T> = when {
+    reducedChromeMotion() -> snap()
+    useMiuixChrome() -> folmeSpring(damping = 1f, response = if (fast) 0.25f else 0.38f)
+    fast -> MaterialTheme.motionScheme.fastSpatialSpec()
+    else -> MaterialTheme.motionScheme.defaultSpatialSpec()
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+internal fun <T> chromeEffectsSpec(): FiniteAnimationSpec<T> = when {
+    reducedChromeMotion() -> snap()
+    useMiuixChrome() -> folmeSpring(damping = 1f, response = 0.26f)
+    else -> MaterialTheme.motionScheme.fastEffectsSpec()
+}
+
+/** Adapted from GPL-3.0 Legado Vox AppNavigationBar.kt:111–149, commit
+ * 5e560860d82d9aba3568922229cbb8e3280700e8. Native RowScope; no synthetic
+ * ShortNavigationBarRowScope. Existing host owns glass and insets.
+ */
+@Composable
+internal fun AppChromeNavigationSurface(standard: Boolean, content: @Composable RowScope.() -> Unit) {
+    val modifier = Modifier.fillMaxWidth().fillMaxHeight().selectableGroup()
+    if (useMiuixChrome()) {
+        MiuixNavigationBar(modifier = modifier, color = Color.Transparent, showDivider = false,
+            defaultWindowInsetsPadding = false) { content() }
+    } else if (standard) {
+        NavigationBar(modifier = modifier, containerColor = Color.Transparent,
+            tonalElevation = 0.dp, windowInsets = WindowInsets(0, 0, 0, 0)) { content() }
+    } else Row(modifier, verticalAlignment = Alignment.CenterVertically, content = content)
+}
+
+/** Chrome must supply its own stable contrast surface even above wallpaper/glass. */
+internal fun opaqueChromeSurface(surface: Color, page: Color, night: Boolean): Color {
+    val base = if (page.alpha == 1f) page else page.compositeOver(if (night) Color.Black else Color.White)
+    return if (surface.alpha == 1f) surface else surface.compositeOver(base)
+}
+
+/** Preserve a supplied foreground where it is legible; otherwise choose the better neutral. */
+internal fun readableChromeColor(color: Color, surface: Color): Color {
+    val background = if (surface.alpha == 1f) surface else surface.compositeOver(Color.White)
+    val bg = background.luminance()
+    val fg = color.compositeOver(background).luminance()
+    val ratio = (maxOf(bg, fg) + 0.05f) / (minOf(bg, fg) + 0.05f)
+    return if (ratio >= 4.5f) color else if (bg > 0.179f) Color.Black else Color.White
+}
+
+/** Same font/theme roles, genuine native toolbar in each engine; inset belongs to the parent. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun AppChromeTopBar(
+    title: String,
+    color: Color,
+    contentColor: Color,
+    palette: AppManagementPalette,
+    onBack: (() -> Unit)?,
+    actions: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit
+) {
+    val navigation: @Composable () -> Unit = {
+        onBack?.let {
+            AppChromeIconAction(
+                iconRes = R.drawable.ic_arrow_back,
+                label = stringResource(R.string.back),
+                tint = contentColor,
+                onClick = it
+            )
+        }
+    }
+    if (useMiuixChrome()) {
+        MiuixSmallTopAppBar(
+            title = title,
+            color = color,
+            titleColor = contentColor,
+            navigationIcon = navigation,
+            actions = actions,
+            defaultWindowInsetsPadding = false
+        )
+    } else {
+        TopAppBar(
+            title = {
+                Text(
+                    text = title,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = palette.settings.titleFontFamily,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
+            navigationIcon = navigation,
+            actions = actions,
+            windowInsets = WindowInsets(0, 0, 0, 0),
+            colors = TopAppBarDefaults.topAppBarColors(
+                containerColor = color,
+                navigationIconContentColor = contentColor,
+                titleContentColor = contentColor,
+                actionIconContentColor = contentColor
+            )
+        )
+    }
+}
+
+@Composable
+internal fun AppChromeIconAction(
+    @DrawableRes iconRes: Int,
+    label: String,
+    tint: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    primary: Boolean = false,
+    container: Color = Color.Transparent
+) {
+    val icon: @Composable () -> Unit = {
+        Icon(
+            painter = painterResource(iconRes),
+            contentDescription = label,
+            tint = if (enabled) tint else tint.copy(alpha = 0.38f),
+            modifier = Modifier.size(AppChromeSpacing.IconSize)
+        )
+    }
+    val target = modifier.size(AppChromeSpacing.TouchTarget)
+    if (useMiuixChrome()) {
+        MiuixIconButton(
+            onClick = onClick,
+            modifier = target,
+            enabled = enabled,
+            backgroundColor = if (primary) container else Color.Transparent,
+            minWidth = AppChromeSpacing.TouchTarget,
+            minHeight = AppChromeSpacing.TouchTarget,
+            content = icon
+        )
+    } else if (primary) {
+        FilledIconButton(
+            onClick = onClick, modifier = target, enabled = enabled,
+            colors = IconButtonDefaults.filledIconButtonColors(containerColor = container, contentColor = tint),
+            content = icon
+        )
+    } else {
+        IconButton(onClick = onClick, modifier = target, enabled = enabled, content = icon)
+    }
+}
+
+@Composable
+internal fun AppChromeSearch(
+    query: String,
+    hint: String,
+    palette: AppManagementPalette,
+    onQueryChange: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = palette.settings
+    val background = opaqueChromeSurface(Color(colors.row), colors.page, AppConfig.isNightTheme)
+    val foreground = readableChromeColor(colors.primaryText, background)
+    val muted = readableChromeColor(colors.secondaryText, background)
+    val leading: @Composable () -> Unit = {
+        Icon(painterResource(R.drawable.ic_search), contentDescription = null,
+            tint = muted, modifier = Modifier.size(AppChromeSpacing.IconSize))
+    }
+    val trailing: @Composable () -> Unit = {
+        if (query.isNotEmpty()) AppChromeIconAction(
+            iconRes = R.drawable.ic_baseline_close,
+            label = stringResource(R.string.clear),
+            tint = muted,
+            onClick = { onQueryChange("") }
+        )
+    }
+    if (useMiuixChrome()) {
+        MiuixTextField(
+            value = query,
+            onValueChange = onQueryChange,
+            modifier = modifier.fillMaxWidth().heightIn(min = AppChromeSpacing.TouchTarget),
+            backgroundColor = background,
+            cornerRadius = palette.miuix.actionRadius ?: AppChromeSpacing.SearchRadius,
+            label = hint,
+            labelColor = muted,
+            borderColor = colors.accent,
+            useLabelAsPlaceholder = true,
+            textStyle = TextStyle(color = foreground, fontFamily = colors.bodyFontFamily, fontSize = 15.sp),
+            leadingIcon = leading,
+            trailingIcon = trailing,
+            singleLine = true
+        )
+    } else {
+        TextField(
+            value = query,
+            onValueChange = onQueryChange,
+            modifier = modifier.fillMaxWidth(),
+            singleLine = true,
+            textStyle = TextStyle(color = foreground, fontFamily = colors.bodyFontFamily, fontSize = 15.sp),
+            placeholder = { Text(hint, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            leadingIcon = leading,
+            trailingIcon = trailing,
+            shape = RoundedCornerShape(palette.miuix.actionRadius ?: AppChromeSpacing.SearchRadius),
+            colors = TextFieldDefaults.colors(
+                focusedContainerColor = background, unfocusedContainerColor = background,
+                focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
+                cursorColor = colors.accent
+            )
+        )
+    }
+}
+
+@Composable
+internal fun AppChromeOverflow(
+    actionsProvider: () -> List<AppManagementMenuAction>,
+    palette: AppManagementPalette,
+    modifier: Modifier = Modifier,
+    @DrawableRes iconRes: Int = R.drawable.ic_more_vert,
+    label: String = stringResource(R.string.more_menu),
+    tint: Color = palette.settings.primaryText,
+    enabled: Boolean = true
+) {
+    var show by remember { mutableStateOf(false) }
+    var snapshot by remember { mutableStateOf<List<AppManagementMenuAction>>(emptyList()) }
+    var pending by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val currentEnabled by rememberUpdatedState(enabled)
+    val colors = palette.settings
+    val miuix = useMiuixChrome()
+    // E-ink uses the existing theme-aware, snap-opening anchored popup. Do not layer native
+    // animated window popups over it. Ordinary Miuix and M3 use their own native menus.
+    if (miuix && reducedChromeMotion()) {
+        if (enabled) {
+            AppManagementMoreActionButton(actionsProvider = actionsProvider, palette = palette,
+                modifier = modifier.size(AppChromeSpacing.TouchTarget), iconRes = iconRes, contentDescription = label, tint = tint)
+        } else {
+            AppChromeIconAction(iconRes, label, tint, {}, modifier, enabled = false)
+        }
+        return
+    }
+    LaunchedEffect(enabled) {
+        if (!enabled) {
+            pending = null
+            show = false
+        }
+    }
+    // Evaluate provider exactly once per open, preserving dynamic enabled/checked actions.
+    Box(modifier) {
+        AppChromeIconAction(
+            iconRes, label, tint, enabled = enabled && pending == null,
+            onClick = {
+                val items = actionsProvider().filter { it.text.isNotBlank() }
+                if (items.isNotEmpty()) {
+                    snapshot = items.filterNot { it.danger } + items.filter { it.danger }
+                    show = true
+                }
+            }
+        )
+        if (miuix) {
+            WindowListPopup(
+                show = show && enabled,
+                enableWindowDim = false,
+                onDismissRequest = { show = false; pending = null },
+                onDismissFinished = {
+                    val action = pending
+                    pending = null
+                    if (currentEnabled) action?.invoke()
+                }
+            ) {
+                ListPopupColumn {
+                    snapshot.forEachIndexed { index, action ->
+                        if (action.danger && index > 0 && !snapshot[index - 1].danger) MiuixHorizontalDivider()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = AppChromeSpacing.TouchTarget)
+                                .clickable(enabled = show && enabled && action.enabled, role = Role.Button) {
+                                    if (show && currentEnabled && action.enabled) {
+                                        pending = action.onClick
+                                        show = false
+                                    }
+                                }
+                                .semantics { selected = action.checked }
+                                .padding(horizontal = AppChromeSpacing.Horizontal, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                action.text.toString(),
+                                color = if (!action.enabled) colors.disabledText else if (action.danger) colors.danger else colors.primaryText,
+                                fontFamily = colors.bodyFontFamily,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (action.checked) Icon(painterResource(R.drawable.ic_check), contentDescription = null, tint = colors.accent)
+                        }
+                    }
+                }
+            }
+        } else {
+            DropdownMenu(expanded = show && enabled, onDismissRequest = { show = false }) {
+                snapshot.forEachIndexed { index, action ->
+                    if (action.danger && index > 0 && !snapshot[index - 1].danger) HorizontalDivider()
+                    DropdownMenuItem(
+                        text = { Text(action.text.toString(), color = if (!action.enabled) colors.disabledText
+                            else if (action.danger) colors.danger else colors.primaryText, fontFamily = colors.bodyFontFamily) },
+                        trailingIcon = if (action.checked) ({ Icon(painterResource(R.drawable.ic_check), null, tint = colors.accent) }) else null,
+                        enabled = enabled && action.enabled,
+                        modifier = Modifier.semantics { selected = action.checked },
+                        onClick = {
+                            if (show && currentEnabled && action.enabled) {
+                                show = false
+                                action.onClick()
+                            }
+                        }
+                    )
+                }
+            }
+        }
+    }
+}

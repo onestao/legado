@@ -1,0 +1,174 @@
+{
+  "description": "Exact public static D8 companion ABI produced from published TTS plugin API v1.1.0 sources with D8 min-api 21; preserve for independently compiled APKs.",
+  "origin": "SDK build-tools 36.0.0 D8, min-api 21; API module unchanged from afe6d85bdff3d78036390b00fc4654fc234d6566.",
+  "classes": {
+    "Lio/legado/tts/plugin/api/TtsAudioStreamSink$-CC;": [
+      {
+        "name": "onAudioChunk$default",
+        "descriptor": "(Lio/legado/tts/plugin/api/TtsAudioStreamSink;[BIIILjava/lang/Object;)V"
+      },
+      {
+        "name": "onAudioHeader$default",
+        "descriptor": "(Lio/legado/tts/plugin/api/TtsAudioStreamSink;Ljava/lang/String;IZILjava/lang/Object;)V"
+      }
+    ],
+    "Lio/legado/tts/plugin/api/TtsEngineProvider$-CC;": [
+      {
+        "name": "$default$builtInSpeakers",
+        "descriptor": "(Lio/legado/tts/plugin/api/TtsEngineProvider;)Ljava/util/List;"
+      },
+      {
+        "name": "$default$cancel",
+        "descriptor": "(Lio/legado/tts/plugin/api/TtsEngineProvider;Ljava/lang/String;)V"
+      },
+      {
+        "name": "$default$release",
+        "descriptor": "(Lio/legado/tts/plugin/api/TtsEngineProvider;)V"
+      },
+      {
+        "name": "$default$supportsEngine",
+        "descriptor": "(Lio/legado/tts/plugin/api/TtsEngineProvider;Ljava/lang/String;)Z"
+      },
+      {
+        "name": "$default$validatePack",
+        "descriptor": "(Lio/legado/tts/plugin/api/TtsEngineProvider;Ljava/io/File;)Z"
+      },
+      {
+        "name": "access$builtInSpeakers$jd",
+        "descriptor": "(Lio/legado/tts/plugin/api/TtsEngineProvider;)Ljava/util/List;"
+      },
+      {
+        "name": "access$cancel$jd",
+        "descriptor": "(Lio/legado/tts/plugin/api/TtsEngineProvider;Ljava/lang/String;)V"
+      },
+      {
+        "name": "access$release$jd",
+        "descriptor": "(Lio/legado/tts/plugin/api/TtsEngineProvider;)V"
+      },
+      {
+        "name": "access$supportsEngine$jd",
+        "descriptor": "(Lio/legado/tts/plugin/api/TtsEngineProvider;Ljava/lang/String;)Z"
+      },
+      {
+        "name": "access$validatePack$jd",
+        "descriptor": "(Lio/legado/tts/plugin/api/TtsEngineProvider;Ljava/io/File;)Z"
+      }
+    ],
+    "Lio/legado/tts/plugin/api/TtsHttpBridge$-CC;": [
+      {
+        "name": "$default$executeDetailed",
+        "descriptor": "(Lio/legado/tts/plugin/api/TtsHttpBridge;Lio/legado/tts/plugin/api/TtsHttpRequest;Lio/legado/tts/plugin/api/TtsHttpOptions;Lio/legado/tts/plugin/api/TtsCancellationSignal;)Lio/legado/tts/plugin/api/TtsHttpMultiResponse;"
+      },
+      {
+        "name": "access$executeDetailed$jd",
+        "descriptor": "(Lio/legado/tts/plugin/api/TtsHttpBridge;Lio/legado/tts/plugin/api/TtsHttpRequest;Lio/legado/tts/plugin/api/TtsHttpOptions;Lio/legado/tts/plugin/api/TtsCancellationSignal;)Lio/legado/tts/plugin/api/TtsHttpMultiResponse;"
+      },
+      {
+        "name": "execute$default",
+        "descriptor": "(Lio/legado/tts/plugin/api/TtsHttpBridge;Lio/legado/tts/plugin/api/TtsHttpRequest;Lio/legado/tts/plugin/api/TtsCancellationSignal;ILjava/lang/Object;)Lio/legado/tts/plugin/api/TtsHttpResponse;"
+      },
+      {
+        "name": "executeDetailed$default",
+        "descriptor": "(Lio/legado/tts/plugin/api/TtsHttpBridge;Lio/legado/tts/plugin/api/TtsHttpRequest;Lio/legado/tts/plugin/api/TtsHttpOptions;Lio/legado/tts/plugin/api/TtsCancellationSignal;ILjava/lang/Object;)Lio/legado/tts/plugin/api/TtsHttpMultiResponse;"
+      }
+    ],
+    "Lio/legado/tts/plugin/api/TtsPluginFactory$-CC;": [
+      {
+        "name": "$default$createPackImporters",
+        "descriptor": "(Lio/legado/tts/plugin/api/TtsPluginFactory;Lio/legado/tts/plugin/api/TtsPluginHost;)Ljava/util/List;"
+      },
+      {
+        "name": "$default$getApiVersion",
+        "descriptor": "(Lio/legado/tts/plugin/api/TtsPluginFactory;)I"
+      },
+      {
+        "name": "access$createPackImporters$jd",
+        "descriptor": "(Lio/legado/tts/plugin/api/TtsPluginFactory;Lio/legado/tts/plugin/api/TtsPluginHost;)Ljava/util/List;"
+      },
+      {
+        "name": "access$getApiVersion$jd",
+        "descriptor": "(Lio/legado/tts/plugin/api/TtsPluginFactory;)I"
+      }
+    ],
+    "Lio/legado/tts/plugin/api/TtsPluginHost$-CC;": [
+      {
+        "name": "$default$getApiMinorVersion",
+        "descriptor": "(Lio/legado/tts/plugin/api/TtsPluginHost;)I"
+      },
+      {
+        "name": "$default$getCapabilities",
+        "descriptor": "(Lio/legado/tts/plugin/api/TtsPluginHost;)Ljava/util/Set;"
+      },
+      {
+        "name": "$default$getPackDir",
+        "descriptor": "(Lio/legado/tts/plugin/api/TtsPluginHost;Ljava/lang/String;)Ljava/io/File;"
+      },
+      {
+        "name": "access$getApiMinorVersion$jd",
+        "descriptor": "(Lio/legado/tts/plugin/api/TtsPluginHost;)I"
+      },
+      {
+        "name": "access$getCapabilities$jd",
+        "descriptor": "(Lio/legado/tts/plugin/api/TtsPluginHost;)Ljava/util/Set;"
+      },
+      {
+        "name": "access$getPackDir$jd",
+        "descriptor": "(Lio/legado/tts/plugin/api/TtsPluginHost;Ljava/lang/String;)Ljava/io/File;"
+      },
+      {
+        "name": "log$default",
+        "descriptor": "(Lio/legado/tts/plugin/api/TtsPluginHost;ILjava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;ILjava/lang/Object;)V"
+      }
+    ],
+    "Lio/legado/tts/plugin/api/TtsWebSocketBridge$-CC;": [
+      {
+        "name": "connect$default",
+        "descriptor": "(Lio/legado/tts/plugin/api/TtsWebSocketBridge;Lio/legado/tts/plugin/api/TtsWebSocketRequest;Lio/legado/tts/plugin/api/TtsWebSocketListener;Lio/legado/tts/plugin/api/TtsCancellationSignal;ILjava/lang/Object;)Lio/legado/tts/plugin/api/TtsWebSocketSession;"
+      }
+    ],
+    "Lio/legado/tts/plugin/api/TtsWebSocketListener$-CC;": [
+      {
+        "name": "$default$onBinaryMessage",
+        "descriptor": "(Lio/legado/tts/plugin/api/TtsWebSocketListener;Lio/legado/tts/plugin/api/TtsWebSocketSession;[B)V"
+      },
+      {
+        "name": "$default$onClosed",
+        "descriptor": "(Lio/legado/tts/plugin/api/TtsWebSocketListener;Lio/legado/tts/plugin/api/TtsWebSocketSession;ILjava/lang/String;)V"
+      },
+      {
+        "name": "$default$onClosing",
+        "descriptor": "(Lio/legado/tts/plugin/api/TtsWebSocketListener;Lio/legado/tts/plugin/api/TtsWebSocketSession;ILjava/lang/String;)V"
+      },
+      {
+        "name": "$default$onTextMessage",
+        "descriptor": "(Lio/legado/tts/plugin/api/TtsWebSocketListener;Lio/legado/tts/plugin/api/TtsWebSocketSession;Ljava/lang/String;)V"
+      },
+      {
+        "name": "access$onBinaryMessage$jd",
+        "descriptor": "(Lio/legado/tts/plugin/api/TtsWebSocketListener;Lio/legado/tts/plugin/api/TtsWebSocketSession;[B)V"
+      },
+      {
+        "name": "access$onClosed$jd",
+        "descriptor": "(Lio/legado/tts/plugin/api/TtsWebSocketListener;Lio/legado/tts/plugin/api/TtsWebSocketSession;ILjava/lang/String;)V"
+      },
+      {
+        "name": "access$onClosing$jd",
+        "descriptor": "(Lio/legado/tts/plugin/api/TtsWebSocketListener;Lio/legado/tts/plugin/api/TtsWebSocketSession;ILjava/lang/String;)V"
+      },
+      {
+        "name": "access$onTextMessage$jd",
+        "descriptor": "(Lio/legado/tts/plugin/api/TtsWebSocketListener;Lio/legado/tts/plugin/api/TtsWebSocketSession;Ljava/lang/String;)V"
+      },
+      {
+        "name": "onFailure$default",
+        "descriptor": "(Lio/legado/tts/plugin/api/TtsWebSocketListener;Lio/legado/tts/plugin/api/TtsWebSocketSession;Ljava/lang/Throwable;Ljava/lang/Integer;Ljava/lang/String;ILjava/lang/Object;)V"
+      }
+    ],
+    "Lio/legado/tts/plugin/api/TtsWebSocketSession$-CC;": [
+      {
+        "name": "close$default",
+        "descriptor": "(Lio/legado/tts/plugin/api/TtsWebSocketSession;ILjava/lang/String;ILjava/lang/Object;)Z"
+      }
+    ]
+  }
+}

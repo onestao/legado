@@ -8,6 +8,7 @@ import android.view.View
 import androidx.activity.viewModels
 import androidx.lifecycle.lifecycleScope
 import io.legado.app.R
+import io.legado.app.ui.ruleedit.RuleEditChrome
 import io.legado.app.base.VMBaseActivity
 import io.legado.app.databinding.ActivityRssSourceDebugBinding
 import io.legado.app.help.source.sortUrls
@@ -38,6 +39,7 @@ class RssSourceDebugActivity : VMBaseActivity<ActivityRssSourceDebugBinding, Rss
     override fun onActivityCreated(savedInstanceState: Bundle?) {
         initRecyclerView()
         initSearchView()
+        RuleEditChrome.debug(binding.help,searchView,binding.recyclerView,binding.textMy,binding.textXt,binding.textFl,binding.textContent)
         viewModel.initData(intent.getStringExtra("key")) {
             initHelpView()
         }
@@ -75,6 +77,7 @@ class RssSourceDebugActivity : VMBaseActivity<ActivityRssSourceDebugBinding, Rss
         openOrCloseHelp(true)
         searchView.onActionViewExpanded()
         searchView.isSubmitButtonEnabled = true
+        searchView.queryHint = getString(R.string.rss_search_hint)
         searchView.setOnQueryTextListener(object : androidx.appcompat.widget.SearchView.OnQueryTextListener {
             override fun onQueryTextSubmit(query: String?): Boolean {
                 searchView.clearFocus()

@@ -2,6 +2,9 @@ package io.legado.app.ui.main.rss
 
 import android.content.Context
 import android.view.View
+import androidx.recyclerview.widget.RecyclerView
+import io.legado.app.lib.theme.primaryTextColor
+import io.legado.app.lib.theme.secondaryTextColor
 import android.view.ViewGroup
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.Lifecycle
@@ -41,6 +44,11 @@ class RssAdapter(
     ) {
         binding.apply {
             tvName.text = item.sourceName
+            tvName.setTextColor(context.primaryTextColor)
+            tvGroup.text = item.sourceGroup.orEmpty()
+            tvGroup.setTextColor(context.secondaryTextColor)
+            tvGroup.visibility = if (item.sourceGroup.isNullOrBlank()) View.GONE else View.VISIBLE
+            ivMore.setColorFilter(context.secondaryTextColor)
             val options = RequestOptions()
                 .set(OkHttpModelLoader.sourceOriginOption, item.sourceUrl)
             ImageLoader.load(fragment, lifecycle, item.sourceIcon)
@@ -54,16 +62,14 @@ class RssAdapter(
 
     override fun registerListener(holder: ItemViewHolder, binding: ItemRssBinding) {
         binding.apply {
-            root.setOnClickListener {
-                getItemByLayoutPosition(holder.layoutPosition)?.let {
-                    callBack.openRss(it)
-                }
+            fun currentSource(): RssSource? {
+                val position = holder.bindingAdapterPosition
+                return if (position == RecyclerView.NO_POSITION) null else getItemByLayoutPosition(position)
             }
-            root.onLongClick {
-                getItemByLayoutPosition(holder.layoutPosition)?.let {
-                    showMenu(ivIcon, it)
-                }
-            }
+            root.setOnClickListener { currentSource()?.let(callBack::openRss) }
+            // A visible management target supplements the existing long-press entrance.
+            ivMore.setOnClickListener { currentSource()?.let { showMenu(ivMore, it) } }
+            root.onLongClick { currentSource()?.let { showMenu(ivMore, it) } }
         }
     }
 

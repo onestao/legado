@@ -2,6 +2,19 @@ package io.legado.app.ui.book.search
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import io.legado.app.R
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.LazyColumn
@@ -63,10 +76,31 @@ fun SearchResultScreen(
             if (shouldLoadMore) onLoadMore()
         }
         LaunchedEffect(scrollToTopSignal) {
-            if (scrollToTopSignal > 0) listState.scrollToItem(0)
+            if (scrollToTopSignal > 0 && books.isNotEmpty()) listState.scrollToItem(0)
         }
 
-        Box(modifier = modifier.fillMaxSize()) {
+        Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        if (books.isEmpty()) {
+            Column(Modifier.align(Alignment.Center).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (isLoading && !AppConfig.isEInkMode) CircularProgressIndicator(Modifier.size(32.dp), strokeWidth = 3.dp)
+                if (!isLoading) Icon(painterResource(R.drawable.ic_search), contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(32.dp))
+                Text(stringResource(if (isLoading) R.string.p4_searching_books else R.string.p4_no_books_found),
+                    color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium)
+            }
+        } else Column(Modifier.widthIn(max = 840.dp).fillMaxSize()) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(stringResource(R.string.p4_search_results_count, books.size), color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+                if (isLoading) {
+                    if (!AppConfig.isEInkMode) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Text(stringResource(R.string.p4_searching_books), color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.labelMedium)
+                }
+            }
+            Box(Modifier.weight(1f)) {
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
@@ -108,6 +142,8 @@ fun SearchResultScreen(
                 },
                 modifier = Modifier.fillMaxSize()
             )
+            } // result list and fast-scroller
+        } // result status + list
         }
     }
 }

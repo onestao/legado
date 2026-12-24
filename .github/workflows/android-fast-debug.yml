@@ -98,6 +98,10 @@ jobs:
           echo "path=$APK_PATH" >> "$GITHUB_OUTPUT"
           echo "name=$APK_NAME" >> "$GITHUB_OUTPUT"
 
+      - name: Verify legacy TTS plugin binary ABI
+        shell: bash
+        run: python3 scripts/verify-legacy-tts-abi.py app/build/outputs/apk/app/debug/*.apk
+
       - name: Publish debug release
         env:
           GH_TOKEN: ${{ github.token }}

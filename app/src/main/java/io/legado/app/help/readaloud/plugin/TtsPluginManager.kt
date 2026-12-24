@@ -473,6 +473,25 @@ object TtsPluginManager {
         return runCatching { provider.validatePack(packDir) }.getOrDefault(false)
     }
 
+    /** The provider's supportsEngine is a dispatch rule, not evidence an instance/pack was restored. */
+    internal fun playbackResourceFailure(engineCode: String): String? {
+        val resolved = resolveLoadedEngine(engineCode)
+            ?: return "对应插件未安装或未启用"
+        val engine = runCatching { appDb.ttsPluginDao.getEngine(engineCode) }
+            .getOrElse { return "无法读取本机插件引擎配置" }
+        return resourceFailure(engineCode, resolved, engine)
+    }
+
+    private fun resourceFailure(
+        engineCode: String, resolved: ResolvedPluginEngine, engine: TtsVoicePackEngine?
+    ): String? = PluginRouteResources.failure(
+        engineCode, resolved.canonicalEngineCode, engine,
+        resolvePackDir(engineCode, engine),
+        resolved.provider.descriptor.mode == TtsEngineMode.OFFLINE,
+        resolved.provider::validatePack
+    )
+
+
     fun getEngineConfig(engineCode: String): Map<String, String> {
         val engine = runCatching { appDb.ttsPluginDao.getEngine(engineCode) }.getOrNull()
         val stored = parseConfigJson(engine?.configJson)
@@ -672,6 +691,8 @@ object TtsPluginManager {
         }
         val config = getEngineConfig(engineCode)
         val engine = runCatching { appDb.ttsPluginDao.getEngine(engineCode) }.getOrNull()
+        val targetCode = engine?.engineCode ?: provider.descriptor.engineCode.ifBlank { engineCode }
+        val startingTarget = appDb.ttsPluginDao.getEngine(targetCode)
         val packDir = resolvePackDir(engineCode, engine)
         val signal = TtsCancellationSignal()
         val handle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
@@ -689,12 +710,17 @@ object TtsPluginManager {
         if (fetched.isEmpty()) {
             throw TtsPluginException("插件未返回任何音色")
         }
-        val targetCode = engine?.engineCode ?: provider.descriptor.engineCode.ifBlank { engineCode }
         val now = System.currentTimeMillis()
         withContext(Dispatchers.IO) {
+            if (findProvider(engineCode, includeDisabled = true) !== provider) {
+                throw TtsPluginException("插件在刷新期间发生变更，请重新刷新。")
+            }
             appDb.runInTransaction(Callable {
                 val dao = appDb.ttsPluginDao
                 val existingEngine = dao.getEngine(targetCode)
+                if (existingEngine != startingTarget) {
+                    throw TtsPluginException("音源在刷新期间发生变更，已保留现有配置，请重新刷新。")
+                }
                 val existingByCode = dao.speakersByEngine(targetCode).associateBy { it.code }
                 dao.upsertEngine(
                     TtsVoicePackEngine(
@@ -795,9 +821,10 @@ object TtsPluginManager {
         scope: String = SCOPE_READ_ALOUD,
         speedOverride: Float? = null,
         pitchOverride: Float? = null,
-        volumeOverride: Float? = null
+        volumeOverride: Float? = null,
+        resolvedSpeed: Float? = null
     ): ByteArray {
-        val prepared = prepareSynthesis(route, text, speechRate, speedOverride, pitchOverride, volumeOverride)
+        val prepared = prepareSynthesis(route, text, speechRate, speedOverride, pitchOverride, volumeOverride, resolvedSpeed)
         val signal = externalCancellation ?: TtsCancellationSignal()
         val requestId = prepared.request.requestId
         val provider = prepared.provider
@@ -825,7 +852,8 @@ object TtsPluginManager {
         scope: String = SCOPE_READ_ALOUD,
         speedOverride: Float? = null,
         pitchOverride: Float? = null,
-        volumeOverride: Float? = null
+        volumeOverride: Float? = null,
+        resolvedSpeed: Float? = null
     ): Boolean {
         val bytes = synthesizeToBytes(
             route = route,
@@ -835,7 +863,8 @@ object TtsPluginManager {
             scope = scope,
             speedOverride = speedOverride,
             pitchOverride = pitchOverride,
-            volumeOverride = volumeOverride
+            volumeOverride = volumeOverride,
+            resolvedSpeed = resolvedSpeed
         )
         if (bytes.isEmpty()) return false
         val parent = targetFile.parentFile?.apply { mkdirs() }
@@ -858,12 +887,13 @@ object TtsPluginManager {
         text: String,
         speechRate: Int,
         externalCancellation: TtsCancellationSignal? = null,
-        scope: String = SCOPE_READ_ALOUD
+        scope: String = SCOPE_READ_ALOUD,
+        resolvedSpeed: Float? = null
     ): InputStream {
-        val prepared = prepareSynthesis(route, text, speechRate, null, null, null)
+        val prepared = prepareSynthesis(route, text, speechRate, null, null, null, resolvedSpeed)
         val provider = prepared.provider
         if (provider !is TtsStreamingEngineProvider) {
-            val bytes = synthesizeToBytes(route, text, speechRate, externalCancellation, scope)
+            val bytes = synthesizeToBytes(route, text, speechRate, externalCancellation, scope, resolvedSpeed = resolvedSpeed)
             return ByteArrayInputStream(bytes)
         }
         val signal = externalCancellation ?: TtsCancellationSignal()
@@ -920,7 +950,8 @@ object TtsPluginManager {
         scope: String = SCOPE_READ_ALOUD,
         speedOverride: Float? = null,
         pitchOverride: Float? = null,
-        volumeOverride: Float? = null
+        volumeOverride: Float? = null,
+        resolvedSpeed: Float? = null
     ): Boolean {
         val signal = TtsCancellationSignal()
         val handle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
@@ -937,7 +968,8 @@ object TtsPluginManager {
                     scope = scope,
                     speedOverride = speedOverride,
                     pitchOverride = pitchOverride,
-                    volumeOverride = volumeOverride
+                    volumeOverride = volumeOverride,
+                    resolvedSpeed = resolvedSpeed
                 )
             }
         } finally {
@@ -949,7 +981,8 @@ object TtsPluginManager {
         route: SpeechRoute,
         text: String,
         speechRate: Int,
-        scope: String = SCOPE_READ_ALOUD
+        scope: String = SCOPE_READ_ALOUD,
+        resolvedSpeed: Float? = null
     ): InputStream {
         val signal = TtsCancellationSignal()
         val handle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
@@ -962,7 +995,8 @@ object TtsPluginManager {
                     text = text,
                     speechRate = speechRate,
                     externalCancellation = signal,
-                    scope = scope
+                    scope = scope,
+                    resolvedSpeed = resolvedSpeed
                 )
             }
         } finally {
@@ -976,6 +1010,13 @@ object TtsPluginManager {
 
     fun cancelScope(scope: String) {
         cancelMatching { it.scope == scope }
+    }
+
+    internal fun hasActiveReadAloudSynthesis(engineCode: String): Boolean =
+        activeSyntheses.values.any { it.scope == SCOPE_READ_ALOUD && it.engineCodeLower == engineCode.lowercase() }
+
+    internal fun cancelExactEngine(engineCode: String) {
+        cancelMatching { it.engineCodeLower == engineCode.lowercase() }
     }
 
     fun cancelEngine(engineCode: String) {
@@ -1047,13 +1088,22 @@ object TtsPluginManager {
         }
     }
 
+    internal fun synthesisBaseSpeed(route: SpeechRoute): Float {
+        if (route.toneID.isBlank()) return 1f
+        val stored = appDb.ttsPluginDao.getSpeaker(route.engineValue, route.toneID)
+        return stored?.speed ?: runCatching {
+            findProvider(route.engineValue)?.builtInSpeakers()?.firstOrNull { it.code == route.toneID }?.defaultSpeed
+        }.getOrNull() ?: 1f
+    }
+
     private fun prepareSynthesis(
         route: SpeechRoute,
         text: String,
         speechRate: Int,
         speedOverride: Float?,
         pitchOverride: Float?,
-        volumeOverride: Float?
+        volumeOverride: Float?,
+        resolvedSpeed: Float?
     ): PreparedSynthesis {
         val engineCode = route.engineValue
         val resolved = resolveLoadedEngine(engineCode)
@@ -1066,7 +1116,13 @@ object TtsPluginManager {
             throw NoStackTraceException("插件引擎已停用：$engineCode")
         }
         val provider = resolved.provider
-        val engineEntity = runCatching { appDb.ttsPluginDao.getEngine(engineCode) }.getOrNull()
+        val engineEntity = runCatching { appDb.ttsPluginDao.getEngine(engineCode) }
+            .getOrElse { throw NoStackTraceException("无法读取本机插件引擎配置：$engineCode") }
+        resourceFailure(engineCode, resolved, engineEntity)?.let { detail ->
+            throw NoStackTraceException(detail)
+        }
+        val missing = missingRequiredConfigFields(engineCode)
+        if (missing.isNotEmpty()) throw NoStackTraceException("引擎缺少必填配置：$engineCode")
         val speakerEntity = runCatching {
             if (route.toneID.isNotBlank()) appDb.ttsPluginDao.getSpeaker(engineCode, route.toneID) else null
         }.getOrNull()
@@ -1089,7 +1145,8 @@ object TtsPluginManager {
             emotionName = route.emotionName,
             extendParams = extendParams,
             text = text,
-            speed = (rateFactor * speakerSpeed).coerceIn(0.25f, 3.0f),
+            speed = resolvedSpeed?.takeIf { it.isFinite() }?.coerceIn(0.25f, 3.0f)
+                ?: (rateFactor * speakerSpeed).coerceIn(0.25f, 3.0f),
             pitch = (pitchOverride ?: speakerEntity?.pitch ?: builtInSpeaker?.defaultPitch ?: 1.0f)
                 .coerceIn(0.25f, 3.0f),
             volume = (volumeOverride ?: speakerEntity?.volume ?: builtInSpeaker?.defaultVolume ?: 1.0f)

@@ -24,7 +24,7 @@ import io.legado.app.utils.toastOnUi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
-import org.json.JSONObject
+import io.legado.app.help.readaloud.speech.resolveSystemSpeechEnginePackage
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -99,13 +99,8 @@ class TTSReadAloudService : BaseReadAloudService(), TextToSpeech.OnInitListener 
         upSpeechRate()
     }
 
-    private fun resolveSystemTtsEngine(engineValue: String): String? {
-        val value = engineValue.trim()
-        if (value.isBlank()) return null
-        return runCatching {
-            JSONObject(value).optString("value").takeIf { it.isNotBlank() }
-        }.getOrNull() ?: value
-    }
+    private fun resolveSystemTtsEngine(engineValue: String): String? =
+        resolveSystemSpeechEnginePackage(engineValue)
 
     @Synchronized
     fun clearTTS() {

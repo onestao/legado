@@ -33,52 +33,10 @@
         android:paddingEnd="14dp"
         android:paddingBottom="12dp">
 
-        <LinearLayout
+        <androidx.compose.ui.platform.ComposeView
             android:id="@+id/detail_tabs"
             android:layout_width="match_parent"
-            android:layout_height="38dp"
-            android:background="@android:color/transparent"
-            android:gravity="center"
-            android:orientation="horizontal"
-            android:padding="3dp">
-
-            <TextView
-                android:id="@+id/tab_intro"
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_weight="1"
-                android:background="@drawable/bg_bookshelf_tag_item"
-                android:gravity="center"
-                android:includeFontPadding="false"
-                android:text="@string/book_info_tab_intro"
-                android:textColor="@color/primaryText"
-                android:textSize="14sp" />
-
-            <TextView
-                android:id="@+id/tab_toc"
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_weight="1"
-                android:background="@drawable/bg_bookshelf_tag_item"
-                android:gravity="center"
-                android:includeFontPadding="false"
-                android:text="@string/chapter_list"
-                android:textColor="@color/tv_text_summary"
-                android:textSize="14sp" />
-
-            <TextView
-                android:id="@+id/tab_info"
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_weight="1"
-                android:background="@drawable/bg_bookshelf_tag_item"
-                android:gravity="center"
-                android:includeFontPadding="false"
-                android:text="@string/book_info_tab_info"
-                android:textColor="@color/tv_text_summary"
-                android:textSize="14sp" />
-
-        </LinearLayout>
+            android:layout_height="wrap_content" />
 
         <LinearLayout
             android:id="@+id/panel_intro"
@@ -172,7 +130,7 @@
                 <io.legado.app.ui.widget.image.ImageButton
                     android:id="@+id/iv_chapter"
                     android:layout_width="match_parent"
-                    android:layout_height="42dp"
+                    android:layout_height="48dp"
                     android:background="@drawable/bg_more_icon_button_clear"
                     android:contentDescription="@string/chapter_list"
                     android:padding="8dp"
@@ -223,6 +181,8 @@
                     android:id="@+id/btn_change_source"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
+                    android:minHeight="48dp"
+                    android:gravity="center"
                     android:layout_marginStart="10dp"
                     android:paddingStart="10dp"
                     android:paddingTop="4dp"
@@ -271,6 +231,8 @@
                     android:id="@+id/btn_edit_source"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
+                    android:minHeight="48dp"
+                    android:gravity="center"
                     android:layout_marginStart="10dp"
                     android:paddingStart="10dp"
                     android:paddingTop="4dp"
@@ -319,6 +281,8 @@
                     android:id="@+id/btn_login_source"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
+                    android:minHeight="48dp"
+                    android:gravity="center"
                     android:layout_marginStart="10dp"
                     android:paddingStart="10dp"
                     android:paddingTop="4dp"

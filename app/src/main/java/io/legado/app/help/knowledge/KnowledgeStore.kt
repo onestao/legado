@@ -270,7 +270,7 @@ class KnowledgeStore(
         }
     }
 
-    fun commit(preview: Plan): Result {
+    fun commit(preview: Plan, explicitRouteGuard: () -> Unit = {}): Result {
         val checked = plan(preview.title, preview.scope, preview.changes)
         if (preview.token != checked.token || checked.changes.isEmpty())
             return Result(false, reason = "预览已变化或没有可应用内容")
@@ -278,6 +278,7 @@ class KnowledgeStore(
             db.runInTransaction(Callable {
                 if (checked.changes.any { !equivalent(it.target, snapshot(it.target), it.before) })
                     return@Callable Result(false, reason = "资料已发生变化，请重新预览")
+                explicitRouteGuard()
                 checked.changes.forEach { write(it.target, it.after) }
                 // Ensure the persisted snapshot truly reflects what was written.
                 check(checked.changes.all { equivalent(it.target, snapshot(it.target), it.after) })

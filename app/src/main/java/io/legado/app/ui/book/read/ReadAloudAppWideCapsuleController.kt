@@ -1,5 +1,8 @@
 package io.legado.app.ui.book.read
 
+import androidx.activity.OnBackPressedCallback
+import io.legado.app.ui.widget.compose.LegadoComposeTheme
+
 import android.app.Activity
 import android.app.Application
 import android.graphics.Color as AndroidColor
@@ -190,6 +193,7 @@ object ReadAloudAppWideCapsuleController : Application.ActivityLifecycleCallback
             activeActivityRef = WeakReference(activity)
             activeOverlay = overlay
         }.onFailure {
+            overlay.dispose()
             LogUtils.d(TAG, "attach app-wide capsule failed: ${it.localizedMessage}")
             activeActivityRef = null
             activeOverlay = null
@@ -233,16 +237,21 @@ private class ReadAloudAppWideOverlayView(
     private var folded by mutableStateOf(AppConfig.readAloudCapsuleAutoFold)
     private var interactionVersion by mutableIntStateOf(0)
     private var quickPopoverVisible by mutableStateOf(false)
+    private val popoverBack = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() { dismissQuickPopover() }
+    }
     private var surfaceBgArgb by mutableIntStateOf(resolveAppSurfaceColor())
 
     init {
         setBackgroundColor(AndroidColor.TRANSPARENT)
+        activity.onBackPressedDispatcher.addCallback(activity, popoverBack)
         composeView.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
         addView(
             composeView,
             LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
         )
         composeView.setContent {
+            LegadoComposeTheme {
             ReadAloudInReaderCapsuleOverlay(
                 state = uiState,
                 style = style,
@@ -273,6 +282,7 @@ private class ReadAloudAppWideOverlayView(
                 onCycleTimer = ::cycleTimer,
                 bottomMarginDp = bottomMarginDp.dp
             )
+            }
         }
     }
 
@@ -296,6 +306,7 @@ private class ReadAloudAppWideOverlayView(
 
     fun dispose() {
         dismissQuickPopover()
+        popoverBack.remove()
         capsuleBounds.setEmpty()
         composeView.disposeComposition()
     }
@@ -393,11 +404,13 @@ private class ReadAloudAppWideOverlayView(
             dismissQuickPopover()
         } else {
             quickPopoverVisible = true
+            popoverBack.isEnabled = true
         }
     }
 
     private fun dismissQuickPopover() {
         quickPopoverVisible = false
+        popoverBack.isEnabled = false
         quickPopoverBounds.setEmpty()
     }
 

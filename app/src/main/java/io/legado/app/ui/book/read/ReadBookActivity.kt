@@ -789,7 +789,7 @@ class ReadBookActivity : BaseReadBookActivity(),
     }
 
     private fun handleBackPressedAfterEpubAnnotation() {
-        if (binding.readAloudPlayerPanel.isExpanded()) {
+        if (binding.readAloudPlayerPanel.isFullPanelActive()) {
             binding.readAloudPlayerPanel.close()
             return
         }
@@ -4933,6 +4933,9 @@ class ReadBookActivity : BaseReadBookActivity(),
 
     @Suppress("DEPRECATION")
     private fun applyReadAloudPlayerSystemBars() {
+        val darkIcons = ReaderChromeContrast.prefersDarkIcons(
+            binding.readAloudPlayerPanel.statusBarReferenceColor()
+        )
         WindowCompat.setDecorFitsSystemWindows(window, false)
         binding.navigationBar.visibility = View.GONE
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -4947,8 +4950,8 @@ class ReadBookActivity : BaseReadBookActivity(),
                 } else {
                     show(WindowInsetsCompat.Type.statusBars())
                 }
-                isAppearanceLightStatusBars = false
-                isAppearanceLightNavigationBars = false
+                isAppearanceLightStatusBars = darkIcons
+                isAppearanceLightNavigationBars = darkIcons
             }
         }
         var flag = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
@@ -4963,8 +4966,12 @@ class ReadBookActivity : BaseReadBookActivity(),
         }
         window.decorView.systemUiVisibility = flag
         window.statusBarColor = Color.TRANSPARENT
-        window.navigationBarColor = Color.TRANSPARENT
-        setLightStatusBar(false)
+        // API 24–25 cannot draw dark navigation icons. Use a dark solid fallback there.
+        window.navigationBarColor = if (darkIcons && Build.VERSION.SDK_INT < Build.VERSION_CODES.O)
+            Color.BLACK else Color.TRANSPARENT
+        setLightStatusBar(darkIcons)
+        // Apply after legacy visibility flags, which can otherwise overwrite the icon appearance.
+        WindowCompat.getInsetsController(window, binding.root).isAppearanceLightNavigationBars = darkIcons
     }
 
     override fun onNightThemeChanged() = binding.run {
@@ -4993,6 +5000,7 @@ class ReadBookActivity : BaseReadBookActivity(),
             isShowingSearchResult = false
             binding.searchMenu.invalidate()
             binding.searchMenu.invisible()
+            binding.searchMenu.clearSearchResults()
             ReadBook.clearSearchResult()
             binding.readView.cancelSelect(true)
         }
@@ -5842,6 +5850,14 @@ class ReadBookActivity : BaseReadBookActivity(),
             !binding.epubReadView.isSelectionBlockingPageTurn
         ) {
             epubDirectAutoPager.resume()
+        }
+    }
+
+    override fun onReadMenuBoundsChanged() {
+        syncReadMenuAvoidBounds()
+        // Composed menu geometry and palette may settle after its initial show callback.
+        if (binding.readMenu.isVisible && !binding.readAloudPlayerPanel.isFullPanelActive()) {
+            setLightStatusBar(ReaderChromeContrast.prefersDarkIcons(binding.readMenu.menuChromeBackgroundColor()))
         }
     }
 

@@ -1,0 +1,324 @@
+package io.legado.app.ui.main
+
+import android.app.Application
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.os.Looper
+import android.os.SystemClock
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import androidx.activity.ComponentActivity
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.material3.Text
+import io.legado.app.ui.widget.compose.LegadoComposeTheme
+import io.legado.app.lib.theme.rememberUiDesignSettings
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getAllSemanticsNodes
+import androidx.compose.ui.semantics.getOrNull
+import androidx.core.content.ContextCompat
+import io.legado.app.R
+import io.legado.app.constant.PreferKey
+import io.legado.app.lib.theme.UiDesignColorMode
+import io.legado.app.lib.theme.UiDesignEngine
+import io.legado.app.lib.theme.UiDesignPreferences
+import io.legado.app.utils.defaultSharedPreferences
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.Before
+import org.junit.Assume.assumeTrue
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RuntimeEnvironment
+import splitties.init.injectAsAppCtx
+import io.legado.app.help.config.AppConfig
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.annotation.LooperMode
+import java.io.File
+import java.time.Duration
+
+/** Real MainNativeChrome composable embedded in an Android ComposeView, no browser or reimplementation. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28], application = Application::class, manifest = Config.NONE)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@LooperMode(LooperMode.Mode.PAUSED)
+class NativeMainChromeInteractionTest {
+    @Before fun requireRealNativeResources() {
+        assumeTrue("Native QA requires -PnativeQaResources=true",
+            System.getProperty("native.qa.resources.enabled") == "true")
+    }
+    @Test fun miuixCompactNavigationDispatchesRealMenuIds() = verifyNavigation(UiDesignEngine.MIUIX, false, false)
+    @Test fun miuixStandardNavigationDispatchesRealMenuIds() = verifyNavigation(UiDesignEngine.MIUIX, true, false)
+    @Test fun materialStandardNavigationDispatchesRealMenuIds() = verifyNavigation(UiDesignEngine.MATERIAL_EXPRESSIVE, true, false)
+    @Test fun materialCompactDarkNavigationDispatchesRealMenuIds() = verifyNavigation(UiDesignEngine.MATERIAL_EXPRESSIVE, false, true)
+
+    @Test fun themeRepeatedUpdatesAndEngineSwitchKeepOneLiveSubtree() {
+        RuntimeEnvironment.getApplication().injectAsAppCtx()
+        val owner=Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val activity=owner.get()
+        val prefs=activity.defaultSharedPreferences
+        val oldPrefs=prefs.all.filterKeys { it in UiDesignPreferences.keys }
+        val originalDesign=UiDesignPreferences.read(activity)
+        val root=FrameLayout(activity)
+        val host=ComposeView(activity)
+        root.addView(host,FrameLayout.LayoutParams(360,160))
+        activity.setContentView(root)
+        val tick=mutableIntStateOf(0)
+        var committedTick=-1
+        var committedEngine:UiDesignEngine?=null
+        var mounts=0
+        var disposals=0
+        var live=0
+        try {
+            UiDesignPreferences.write(activity,originalDesign.copy(engine=UiDesignEngine.MIUIX))
+            host.setContent {
+                val serial=tick.intValue
+                // A nested real root, as occurs when a native surface hosts themed controls.
+                LegadoComposeTheme {
+                    LegadoComposeTheme {
+                        val engine=rememberUiDesignSettings().engine
+                        DisposableEffect(Unit) {
+                            mounts++
+                            live++
+                            onDispose { disposals++;live-- }
+                        }
+                        SideEffect { committedTick=serial;committedEngine=engine }
+                        Text("Theme fixture $serial")
+                    }
+                }
+            }
+            fun settle() {
+                repeat(8) {
+                    Snapshot.sendApplyNotifications()
+                    shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
+                    root.measure(View.MeasureSpec.makeMeasureSpec(360, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(160, View.MeasureSpec.EXACTLY))
+                    root.layout(0,0,360,160)
+                }
+            }
+            fun checkCommitted(engine:UiDesignEngine) {
+                assertEquals("One active mounted subtree",1,live)
+                assertEquals("Latest input committed",tick.intValue,committedTick)
+                assertEquals("Actually supplied engine",engine,committedEngine)
+                assertEquals(mounts-disposals,live)
+            }
+            settle()
+            checkCommitted(UiDesignEngine.MIUIX)
+            for(engine in listOf(UiDesignEngine.MIUIX,UiDesignEngine.MATERIAL_EXPRESSIVE,UiDesignEngine.MIUIX)) {
+                UiDesignPreferences.write(activity,originalDesign.copy(engine=engine))
+                settle()
+                checkCommitted(engine)
+                val stableMounts=mounts
+                repeat(24) {
+                    tick.intValue++
+                    settle()
+                    checkCommitted(engine)
+                    assertEquals("Ordinary content changes must not remount theme subtree",stableMounts,mounts)
+                }
+            }
+            println("native theme stress updates=72 mounts=$mounts disposals=$disposals live=$live")
+        } finally {
+            host.disposeComposition()
+            owner.pause().stop().destroy()
+            prefs.edit().also { editor ->
+                UiDesignPreferences.keys.forEach { editor.remove(it) }
+                oldPrefs.forEach { (key,value) -> when(value) {
+                    is String -> editor.putString(key,value)
+                    is Int -> editor.putInt(key,value)
+                    is Boolean -> editor.putBoolean(key,value)
+                    is Float -> editor.putFloat(key,value)
+                    is Long -> editor.putLong(key,value)
+                    is Set<*> -> editor.putStringSet(key,value.filterIsInstance<String>().toSet())
+                    else -> Unit
+                } }
+            }.commit()
+        }
+        assertEquals("Host disposal must release its mounted subtree",0,live)
+        assertEquals(mounts,disposals)
+    }
+
+    private fun verifyNavigation(engine: UiDesignEngine, standard: Boolean, night: Boolean) {
+        RuntimeEnvironment.getApplication().injectAsAppCtx()
+        val owner = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val activity = owner.get()
+        val prefs=activity.defaultSharedPreferences
+        val keys=UiDesignPreferences.keys+PreferKey.themeMode
+        val saved=prefs.all.filterKeys { it in keys }
+        val oldThemeMode=AppConfig.themeMode
+        val oldEInk=AppConfig.isEInkMode
+        try {
+        // Activate the real preference/theme path with a controlled fixture, not a fake theme.
+        val theme=if(night)"2" else "1"
+        prefs.edit().putString(PreferKey.themeMode,theme).commit()
+        // Plain Application intentionally omits Legado's production preference listener.
+        AppConfig.themeMode=theme
+        AppConfig.isEInkMode=false
+        assertEquals(night,AppConfig.isNightTheme)
+        UiDesignPreferences.write(activity, UiDesignPreferences.read(activity).copy(
+            engine = engine, colorMode = UiDesignColorMode.SEED, seedArgb = 0xff6750a4.toInt(), glass = false))
+        assertEquals(engine,UiDesignPreferences.read(activity).engine)
+        val ids = listOf(R.id.menu_bookshelf, R.id.menu_discovery, R.id.menu_rss, R.id.menu_my_config)
+        val titles = listOf(R.string.bookshelf, R.string.discovery, R.string.rss, R.string.my)
+        val icons = listOf(R.drawable.ic_bottom_books, R.drawable.ic_bottom_explore, R.drawable.ic_bottom_rss_feed, R.drawable.ic_bottom_person)
+        val selected = mutableStateOf(ids.first())
+        val clicked = mutableListOf<Int>()
+        val tabs = ids.indices.map { i -> MainChromeTab(ids[i], activity.getString(titles[i]),
+            ContextCompat.getDrawable(activity, icons[i]), null, enabled = i != 2) }
+        val root = FrameLayout(activity)
+        val bar = ComposeView(activity)
+        val dp = activity.resources.displayMetrics.density
+        val width = (360 * dp).toInt().coerceAtLeast(360)
+        val height = ((if (standard && engine == UiDesignEngine.MATERIAL_EXPRESSIVE) 80 else if (standard) 66 else 48) * dp).toInt().coerceAtLeast(48)
+        root.addView(bar, FrameLayout.LayoutParams(width, height))
+        activity.setContentView(root)
+        bar.setContent {
+            MainNativeChrome(MainChromeSnapshot(tabs, selected.value, standard, animate = false),
+                onClick = { clicked += it; selected.value = it }, onLongClick = {})
+        }
+        try {
+            fun settle() {
+                repeat(12) {
+                    shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
+                    root.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+                    root.layout(0, 0, width, height)
+                }
+            }
+            settle()
+            val composeRoot = checkNotNull(findComposeRoot(bar)) { "Compose owner not attached" }
+            val frameName = "chrome-${engine.name}-${if (standard) "standard" else "compact"}-${if (night) "dark" else "light"}"
+            fun assertSelected(index: Int) {
+                tabs.forEachIndexed { i, tab ->
+                    val node = findTabNode(composeRoot, tab.title)
+                    val bounds = node.boundsInRoot
+                    assertTrue("All four tabs must be visible in the wide test host: ${tab.title} $bounds",
+                        bounds.width >= 48 * dp - 1f && bounds.height >= 48 * dp - 1f)
+                    assertEquals("Actual selected semantics for ${tab.title}", i == index,
+                        node.config.getOrNull(SemanticsProperties.Selected))
+                }
+            }
+            fun tapTab(index: Int) {
+                val tab = tabs[index]
+                val node = findTabNode(composeRoot, tab.title)
+                val bounds = node.boundsInRoot
+                val point = bounds.center
+                val view = composeRoot.view
+                assertTrue("Visible tab ${tab.title} must have nonempty real bounds: $bounds",
+                    bounds.width > 0f && bounds.height > 0f)
+                assertTrue("Tab ${tab.title} lies outside Compose owner ${view.width}x${view.height}: $bounds",
+                    point.x >= 0f && point.x < view.width && point.y >= 0f && point.y < view.height)
+                println("native chrome $engine standard=$standard tab=${tab.title} id=${tab.menuId} bounds=$bounds owner=${view.width}x${view.height}")
+                // Use actual layout coordinates, not a guessed division of the host width.
+                // Dispatch real Android touch events to the Compose owner, not semantics performClick.
+                tap(view, point.x, point.y)
+            }
+            val before = render(root, width, height, night)
+            try {
+                saveFrame(before, "$frameName-before")
+                assertSelected(0)
+                tapTab(1)
+                settle()
+                assertEquals(listOf(ids[1]), clicked)
+                assertEquals(ids[1], selected.value)
+                assertSelected(1)
+                // Disabled RSS tab must not dispatch. Then choose final My tab.
+                assertTrue("RSS must expose disabled semantics", SemanticsProperties.Disabled in findTabNode(composeRoot, tabs[2].title).config)
+                tapTab(2)
+                settle()
+                assertEquals(listOf(ids[1]), clicked)
+                tapTab(3)
+                settle()
+                assertEquals(listOf(ids[1], ids[3]), clicked)
+                assertEquals(ids[3], selected.value)
+                val after = render(root, width, height, night)
+                try {
+                    // Preserve both original test frames even on a subsequent visual failure.
+                    saveFrame(after, frameName)
+                    assertSelected(3)
+                    // Actual Android Canvas frame must contain more than its opaque background.
+                    assertTrue("Native chrome must render visible pixels", after.hasVisiblePixel(night))
+                    assertTrue("Selected route must change the rendered frame", !before.sameAs(after))
+                } finally { after.recycle() }
+            } finally { before.recycle() }
+        } finally {
+            bar.disposeComposition()
+        }
+        } finally {
+            prefs.edit().also { editor ->
+                keys.forEach { editor.remove(it) }
+                saved.forEach { (key,value) -> when(value) {
+                    is String -> editor.putString(key,value)
+                    is Int -> editor.putInt(key,value)
+                    is Boolean -> editor.putBoolean(key,value)
+                    is Float -> editor.putFloat(key,value)
+                    is Long -> editor.putLong(key,value)
+                    is Set<*> -> editor.putStringSet(key,value.filterIsInstance<String>().toSet())
+                    else -> Unit
+                } }
+            }.commit()
+            AppConfig.themeMode=oldThemeMode
+            AppConfig.isEInkMode=oldEInk
+            owner.pause().stop().destroy()
+        }
+    }
+
+    private fun findComposeRoot(view: View): ViewRootForTest? {
+        if (view is ViewRootForTest) return view
+        if (view is ViewGroup) for (i in 0 until view.childCount) {
+            findComposeRoot(view.getChildAt(i))?.let { return it }
+        }
+        return null
+    }
+
+    private fun findTabNode(root: ViewRootForTest, title: String): SemanticsNode {
+        val nodes = root.semanticsOwner.getAllSemanticsNodes(true)
+        val matches = nodes.filter { node ->
+            node.config.getOrNull(SemanticsProperties.Selected) != null &&
+                (node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == title } == true ||
+                    node.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(title) == true)
+        }
+        assertEquals("Expected exactly one real tab semantics node for $title; all candidates: ${nodes.filter { it.config.getOrNull(SemanticsProperties.Selected) != null }.map { it.config.toString() }}", 1, matches.size)
+        return matches.single()
+    }
+
+    private fun saveFrame(bitmap: Bitmap, name: String) {
+        val output = System.getProperty("native.qa.preview.dir")?.let(::File) ?: return
+        output.mkdirs()
+        File(output, "$name.png").outputStream().use { stream ->
+            assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream))
+        }
+    }
+
+    private fun tap(view: View, x: Float, y: Float) {
+        val t = SystemClock.uptimeMillis()
+        for ((action, offset) in listOf(MotionEvent.ACTION_DOWN to 0L, MotionEvent.ACTION_UP to 50L)) {
+            val event = MotionEvent.obtain(t, t + offset, action, x, y, 0)
+            try { view.dispatchTouchEvent(event) } finally { event.recycle() }
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(60))
+        }
+    }
+
+    private fun render(view: View, w: Int, h: Int, night: Boolean): Bitmap =
+        Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { bitmap ->
+            Canvas(bitmap).apply { drawColor(if (night) Color.BLACK else Color.WHITE); view.draw(this) }
+        }
+
+    private fun Bitmap.hasVisiblePixel(night: Boolean): Boolean {
+        val bg = if (night) Color.BLACK else Color.WHITE
+        for (y in 0 until height step 2) for (x in 0 until width step 2) if (getPixel(x, y) != bg) return true
+        return false
+    }
+}

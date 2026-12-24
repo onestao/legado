@@ -1,5 +1,14 @@
 package io.legado.app.ui.config
 
+import androidx.compose.foundation.layout.imePadding
+import io.legado.app.ui.widget.compose.LegadoComposeTheme
+import io.legado.app.ui.widget.compose.AppChromeTopBar
+import io.legado.app.ui.widget.compose.rememberAppManagementPalette
+import io.legado.app.ui.widget.compose.LegadoMiuixSwitch
+import io.legado.app.lib.theme.UiDesignEngine
+import io.legado.app.lib.theme.rememberUiDesignSettings
+import top.yukonga.miuix.kmp.basic.TextField as MiuixTextField
+
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -83,6 +92,7 @@ internal fun AiImageProviderEditScreen(
     onSave: () -> Unit,
     onBack: () -> Unit
 ) {
+    LegadoComposeTheme {
     val context = LocalContext.current
     val style = rememberAppDialogStyle()
     val palette = style.toMiuixPalette()
@@ -98,9 +108,12 @@ internal fun AiImageProviderEditScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .statusBarsPadding()
-                    .navigationBarsPadding()
+                    .navigationBarsPadding().imePadding()
             ) {
-                AiImageProviderEditTopBar(onBack = onBack)
+                AppChromeTopBar(
+                    stringResource(R.string.ai_image_provider_manage), Color(context.backgroundColor), style.primaryText,
+                    rememberAppManagementPalette(), onBack
+                ) {}
                 Column(
                     modifier = Modifier
                         .weight(1f)
@@ -183,14 +196,8 @@ internal fun AiImageProviderEditScreen(
                             .padding(vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Checkbox(
-                            checked = enabled,
-                            onCheckedChange = onEnabledChange,
-                            colors = CheckboxDefaults.colors(
-                                checkedColor = palette.accent,
-                                uncheckedColor = palette.secondaryText,
-                                checkmarkColor = palette.surface
-                            )
+                        LegadoMiuixSwitch(
+                            checked = enabled, onCheckedChange = onEnabledChange, palette = palette
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
@@ -250,50 +257,6 @@ internal fun AiImageProviderEditScreen(
     }
 }
 
-@Composable
-private fun AiImageProviderEditTopBar(onBack: () -> Unit) {
-    val style = rememberAppDialogStyle()
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(54.dp)
-            .padding(horizontal = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Surface(
-            modifier = Modifier
-                .size(42.dp)
-                .clickable(onClick = onBack),
-            shape = RoundedCornerShape(style.actionRadius),
-            color = Color.Transparent,
-            contentColor = style.primaryText,
-            tonalElevation = 0.dp,
-            shadowElevation = 0.dp
-        ) {
-            Row(
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_arrow_back),
-                    contentDescription = null,
-                    tint = style.primaryText,
-                    modifier = Modifier.size(22.dp)
-                )
-            }
-        }
-        Text(
-            text = stringResource(R.string.ai_image_provider_manage),
-            color = style.primaryText,
-            fontSize = 20.sp,
-            fontWeight = FontWeight.SemiBold,
-            fontFamily = style.titleFontFamily,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
-        )
-        Spacer(modifier = Modifier.width(42.dp))
-    }
 }
 
 @Composable
@@ -319,6 +282,17 @@ private fun EditTextField(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
+        if (rememberUiDesignSettings().engine == UiDesignEngine.MIUIX) {
+            MiuixTextField(
+                value = value, onValueChange = onValueChange, modifier = Modifier.fillMaxWidth(),
+                label = label, singleLine = maxLines == 1, minLines = minLines, maxLines = maxLines,
+                keyboardOptions = KeyboardOptions(keyboardType = if (isPassword) KeyboardType.Password else keyboardType),
+                visualTransformation = if (isPassword) PasswordVisualTransformation() else VisualTransformation.None,
+                backgroundColor = style.fieldSurface, labelColor = style.secondaryText,
+                borderColor = style.accent, cornerRadius = style.actionRadius,
+                textStyle = LocalTextStyle.current.copy(color = style.primaryText)
+            )
+        } else {
         OutlinedTextField(
             value = value,
             onValueChange = onValueChange,
@@ -327,7 +301,7 @@ private fun EditTextField(
             minLines = minLines,
             maxLines = maxLines,
             visualTransformation = if (isPassword) PasswordVisualTransformation() else VisualTransformation.None,
-            keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+            keyboardOptions = KeyboardOptions(keyboardType = if (isPassword) KeyboardType.Password else keyboardType),
             shape = RoundedCornerShape(style.actionRadius),
             colors = OutlinedTextFieldDefaults.colors(
                 focusedTextColor = style.primaryText,
@@ -348,6 +322,7 @@ private fun EditTextField(
                 fontFamily = style.bodyFontFamily
             )
         )
+        }
     }
 }
 
@@ -370,7 +345,7 @@ private fun EditCodeButton(
             text = label,
             color = style.primaryText,
             fontSize = 14.sp,
-            maxLines = 1,
+            maxLines = 3,
             overflow = TextOverflow.Ellipsis
         )
     }

@@ -7,17 +7,19 @@
     android:gravity="center"
     android:orientation="vertical"
     android:focusable="true"
-    android:background="@drawable/bg_item_focused_on_tv">
+    android:foreground="@drawable/bg_item_focused_on_tv">
 
     <LinearLayout
         android:id="@+id/ll_title"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:paddingLeft="10dp"
-        android:paddingRight="10dp"
-        android:paddingTop="6dp"
-        android:paddingBottom="6dp"
-        android:background="@drawable/bg_find_book_group"
+        android:minHeight="64dp"
+        android:focusable="true"
+        android:paddingStart="16dp"
+        android:paddingEnd="16dp"
+        android:paddingTop="12dp"
+        android:paddingBottom="12dp"
+        android:background="?attr/selectableItemBackground"
         android:orientation="horizontal"
         android:gravity="center_vertical">
 
@@ -27,6 +29,10 @@
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:textColor="@color/primaryText"
+            android:textSize="16sp"
+            android:maxLines="3"
+            android:ellipsize="end"
+            android:fontFamily="sans-serif-medium"
             tools:text="起点中文" />
 
         <io.legado.app.ui.widget.anima.RotateLoading
@@ -35,12 +41,13 @@
             android:layout_height="20dp"
             android:visibility="gone"
             android:layout_gravity="center"
-            android:layout_marginRight="4dp"
+            android:layout_marginEnd="8dp"
             app:loading_width="1dp"
             tools:ignore="RtlHardcoded" />
 
         <ImageView
             android:id="@+id/iv_status"
+            android:importantForAccessibility="no"
             android:layout_width="20dp"
             android:layout_height="20dp"
             android:src="@drawable/ic_arrow_right"
@@ -49,11 +56,24 @@
 
     </LinearLayout>
 
+    <TextView
+        android:id="@+id/tv_explore_state"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:paddingStart="14dp"
+        android:paddingEnd="14dp"
+        android:paddingTop="8dp"
+        android:paddingBottom="8dp"
+        android:textColor="@color/secondaryText"
+        android:textSize="13sp"
+        android:accessibilityLiveRegion="polite"
+        android:visibility="gone" />
+
     <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:paddingLeft="8dp"
-        android:paddingRight="8dp"
+        android:paddingStart="8dp"
+        android:paddingEnd="8dp"
         android:layout_gravity="center">
 
         <com.google.android.flexbox.FlexboxLayout

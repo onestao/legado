@@ -4,7 +4,6 @@ import android.animation.LayoutTransition
 import android.content.Context
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
-import android.os.Build
 import android.text.TextUtils
 import android.util.AttributeSet
 import android.view.Gravity
@@ -26,6 +25,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.isVisible
 import io.legado.app.R
 import io.legado.app.help.config.AppConfig
+import io.legado.app.lib.theme.UiGlassPolicy
 import io.legado.app.help.config.TopBarConfig
 import io.legado.app.lib.theme.TopBarSearchStyle
 import io.legado.app.lib.theme.UiCorner
@@ -217,7 +217,7 @@ class MainTopBarView @JvmOverloads constructor(
 
     /** 设备是否支持背景毛玻璃(液态玻璃着色器需 API 33+);宿主据此决定覆盖式 or 非覆盖兜底。 */
     fun supportsBackdropBlur(): Boolean {
-        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+        return UiGlassPolicy.allowed(context)
     }
 
     /**

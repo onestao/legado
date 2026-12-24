@@ -1,5 +1,8 @@
 package io.legado.app.ui.book.character
 
+import io.legado.app.help.readaloud.speech.SpeechSelection
+
+import io.legado.app.ui.widget.compose.LegadoComposeTheme
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -25,7 +28,6 @@ import io.legado.app.lib.dialogs.alert
 import io.legado.app.lib.dialogs.selector
 import io.legado.app.ui.book.character.compose.*
 import io.legado.app.ui.book.character.compose.KnowledgeVoiceMatch as UiVoiceMatch
-import io.legado.app.ui.widget.compose.setLegadoContent
 import io.legado.app.ui.book.read.config.VoiceSamplePlayer
 import io.legado.app.ui.config.AiProviderManageActivity
 import io.legado.app.ui.main.ai.AiModelConfig
@@ -92,7 +94,7 @@ class KnowledgeImportActivity : BaseActivity<ViewBinding>(fullScreen = false, im
         state = state.copy(mode = mode)
         refreshModelLabel()
         composeView.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-        composeView.setLegadoContent { KnowledgeImportScreen(state, ::action) }
+        composeView.setContent { LegadoComposeTheme { KnowledgeImportScreen(state, ::action) } }
         onBackPressedDispatcher.addCallback(this) { back() }
         runWork("正在读取当前资料", true) {
             val data = withContext(IO) {
@@ -551,7 +553,8 @@ class KnowledgeImportActivity : BaseActivity<ViewBinding>(fullScreen = false, im
             val result=withContext(IO) {
                 val plan=KnowledgeWorkflow.preview(operationTitle.ifBlank { state.mode.title },scope,rows,selected)
                 requireRoutesAvailable(plan.changes,undo=false)
-                store.commit(plan)
+                val guards = preparedExplicitPluginGuards(plan.changes)
+                store.commit(plan) { guards.forEach { it() } }
             }
             require(result.applied) { result.reason }
             rows=emptyList();selected=emptySet()
@@ -559,6 +562,29 @@ class KnowledgeImportActivity : BaseActivity<ViewBinding>(fullScreen = false, im
                 resultSummary=listOf("已保存 ${result.count} 项修改。","可在操作记录查看或撤销这批修改。"))
         }
     }
+
+    private fun preparedExplicitPluginGuards(changes: List<KnowledgeStore.Change>): List<() -> Unit> =
+        changes.flatMap { change ->
+            when (change.target.kind) {
+                KnowledgeStore.ROLE -> {
+                    val now=change.after?.let { io.legado.app.utils.GSON.fromJson(it,io.legado.app.data.entities.BookCharacter::class.java) }
+                    val old=change.before?.let { io.legado.app.utils.GSON.fromJson(it,io.legado.app.data.entities.BookCharacter::class.java) }
+                    if (now==null) emptyList() else listOf(SpeechSelection.preparePluginReferenceWrite(
+                        SpeechRoute.fromJson(now.speechRouteJson), old?.let { SpeechRoute.fromJson(it.speechRouteJson) }))
+                }
+                KnowledgeStore.GROUP -> {
+                    val now=change.after?.let { io.legado.app.utils.GSON.fromJson(it,KnowledgeStore.VoiceGroupSnapshot::class.java) }
+                    val old=change.before?.let { io.legado.app.utils.GSON.fromJson(it,KnowledgeStore.VoiceGroupSnapshot::class.java) }
+                    val prior=old?.items.orEmpty().map { SpeechVoiceGroupRepository.itemKey(it) }.toSet()
+                    if (now==null || SpeechVoiceGroupRepository.isInvalidGroup(now.group)) emptyList()
+                    else now.items.filter { SpeechVoiceGroupRepository.itemKey(it) !in prior }.map { item ->
+                        SpeechSelection.preparePluginReferenceWrite(SpeechRoute(engineType=item.engineType,
+                            engineValue=item.engineValue,toneID=item.toneID,speakerName=item.speakerName))
+                    }
+                }
+                else -> emptyList()
+            }
+        }
 
     private fun requireRoutesAvailable(changes: List<KnowledgeStore.Change>, undo: Boolean) {
         val verified=KnowledgeVoiceCatalog.load(this).filter { it.voice.available }.associateBy { it.voice.key }

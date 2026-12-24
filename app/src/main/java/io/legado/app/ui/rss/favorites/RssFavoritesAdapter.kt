@@ -3,6 +3,10 @@ package io.legado.app.ui.rss.favorites
 import android.content.Context
 import android.graphics.drawable.Drawable
 import android.view.ViewGroup
+import androidx.recyclerview.widget.RecyclerView
+import io.legado.app.lib.theme.primaryTextColor
+import io.legado.app.lib.theme.secondaryTextColor
+import io.legado.app.lib.theme.accentColor
 import com.bumptech.glide.load.DataSource
 import com.bumptech.glide.load.engine.GlideException
 import com.bumptech.glide.request.RequestListener
@@ -33,7 +37,12 @@ class RssFavoritesAdapter(context: Context, val callBack: CallBack) :
     ) {
         binding.run {
             tvTitle.text = item.title
+            tvTitle.setTextColor(context.primaryTextColor)
             tvPubDate.text = item.pubDate
+            tvPubDate.setTextColor(context.secondaryTextColor)
+            ivFavoriteRemove.visible()
+            ivFavoriteRemove.setColorFilter(context.accentColor)
+            imageView.gone() // Never display a previous row's image while the next request is loading.
             if (item.image.isNullOrBlank()) {
                 imageView.gone()
             } else {
@@ -48,7 +57,8 @@ class RssFavoritesAdapter(context: Context, val callBack: CallBack) :
                             target: Target<Drawable>,
                             isFirstResource: Boolean
                         ): Boolean {
-                            imageView.gone()
+                            val current = getItem(holder.bindingAdapterPosition)
+                            if (current != null && current.origin == item.origin && current.link == item.link) imageView.gone()
                             return false
                         }
 
@@ -59,7 +69,8 @@ class RssFavoritesAdapter(context: Context, val callBack: CallBack) :
                             dataSource: DataSource,
                             isFirstResource: Boolean
                         ): Boolean {
-                            imageView.visible()
+                            val current = getItem(holder.bindingAdapterPosition)
+                            if (current != null && current.origin == item.origin && current.link == item.link) imageView.visible()
                             return false
                         }
 
@@ -70,17 +81,10 @@ class RssFavoritesAdapter(context: Context, val callBack: CallBack) :
     }
 
     override fun registerListener(holder: ItemViewHolder, binding: ItemRssArticleBinding) {
-        holder.itemView.setOnClickListener {
-            getItem(holder.layoutPosition)?.let {
-                callBack.readRss(it)
-            }
-        }
-        holder.itemView.setOnLongClickListener {
-            getItem(holder.layoutPosition)?.let {
-                callBack.delStar(it)
-            }
-            true
-        }
+        fun current(): RssStar? = holder.bindingAdapterPosition.takeIf { it != RecyclerView.NO_POSITION }?.let(::getItem)
+        holder.itemView.setOnClickListener { current()?.let(callBack::readRss) }
+        holder.itemView.setOnLongClickListener { current()?.let(callBack::delStar); true }
+        binding.ivFavoriteRemove.setOnClickListener { current()?.let(callBack::delStar) }
     }
 
     interface CallBack {

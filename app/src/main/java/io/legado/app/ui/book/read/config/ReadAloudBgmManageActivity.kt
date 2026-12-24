@@ -3,6 +3,14 @@ package io.legado.app.ui.book.read.config
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Bundle
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.padding
+import io.legado.app.ui.management.SecondaryListEpoch
+import io.legado.app.ui.widget.compose.LegadoComposeTheme
+import io.legado.app.ui.widget.compose.AppManagementListRow
+import io.legado.app.ui.widget.compose.rememberAppManagementPalette
 import android.provider.OpenableColumns
 import android.view.Gravity
 import android.view.Menu
@@ -59,6 +67,7 @@ class ReadAloudBgmManageActivity : BaseActivity<ActivityThemeManageBinding>() {
     private val selectedIds = linkedSetOf<Long>()
     private val expandedGroupIds = linkedSetOf<Long>()
     private var expandedGroupsInitialized = false
+    private val listGeneration = SecondaryListEpoch()
     private var currentAssetType: String = ReadAloudBgmTrack.TYPE_BGM
     private var pendingPackageAssetType: String = ReadAloudBgmTrack.TYPE_SFX
     private var pendingExportPackageFile: File? = null
@@ -145,6 +154,12 @@ class ReadAloudBgmManageActivity : BaseActivity<ActivityThemeManageBinding>() {
     private fun initView() = binding.run {
         titleBar.title = "智能音频"
         tabBar.visibility = View.VISIBLE
+        tabBar.layoutParams = tabBar.layoutParams.apply { height = ViewGroup.LayoutParams.WRAP_CONTENT }
+        tabBar.minimumHeight = 56.dpToPx()
+        listOf(btnDay, btnNight).forEach { button ->
+            button.layoutParams = button.layoutParams.apply { height = ViewGroup.LayoutParams.WRAP_CONTENT }
+            button.minimumHeight = 48.dpToPx()
+        }
         tabBar.background = UiCorner.opaqueRounded(
             themeCardColorOrDefault(),
             UiCorner.actionRadius(this@ReadAloudBgmManageActivity)
@@ -198,7 +213,7 @@ class ReadAloudBgmManageActivity : BaseActivity<ActivityThemeManageBinding>() {
             batchActionBar,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                56.dpToPx()
+                ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply {
                 leftMargin = 16.dpToPx()
                 rightMargin = 16.dpToPx()
@@ -220,7 +235,9 @@ class ReadAloudBgmManageActivity : BaseActivity<ActivityThemeManageBinding>() {
                 UiCorner.actionRadius(this@ReadAloudBgmManageActivity)
             )
             setOnClickListener { action() }
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
+            minHeight = 48.dpToPx()
+            setPadding(6.dpToPx(), 10.dpToPx(), 6.dpToPx(), 10.dpToPx())
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                 leftMargin = 4.dpToPx()
                 rightMargin = 4.dpToPx()
             }
@@ -334,10 +351,13 @@ class ReadAloudBgmManageActivity : BaseActivity<ActivityThemeManageBinding>() {
     }
 
     private fun load() {
+        val generation = listGeneration.begin()
+        val assetType = currentAssetType
         lifecycleScope.launch {
             val data = withContext(Dispatchers.IO) {
-                appDb.readAloudBgmDao.groupsByType(currentAssetType) to appDb.readAloudBgmDao.enabledTracksByType(currentAssetType)
+                appDb.readAloudBgmDao.groupsByType(assetType) to appDb.readAloudBgmDao.enabledTracksByType(assetType)
             }
+            if (!listGeneration.accepts(generation) || assetType != currentAssetType) return@launch
             groups = data.first
             tracks = data.second
             selectedIds.retainAll(tracks.map { it.id }.toSet())
@@ -361,6 +381,8 @@ class ReadAloudBgmManageActivity : BaseActivity<ActivityThemeManageBinding>() {
         val normalized = ReadAloudBgmTrack.normalizeAssetType(assetType)
         if (currentAssetType == normalized) return
         currentAssetType = normalized
+        adapter.submit(emptyList())
+        binding.tvSummary.setText(R.string.loading)
         selectedIds.clear()
         expandedGroupIds.clear()
         expandedGroupsInitialized = false
@@ -472,9 +494,11 @@ class ReadAloudBgmManageActivity : BaseActivity<ActivityThemeManageBinding>() {
                 lifecycleScope.launch(Dispatchers.IO) {
                     appDb.readAloudBgmDao.resetTrackGroup(group.id, currentAssetType)
                     appDb.readAloudBgmDao.deleteGroup(group.id, currentAssetType)
-                    selectedIds.clear()
                     notifyAudioChanged()
-                    launch(Dispatchers.Main) { load() }
+                    withContext(Dispatchers.Main) {
+                        selectedIds.clear()
+                        load()
+                    }
                 }
             }
             cancelButton()
@@ -869,9 +893,11 @@ class ReadAloudBgmManageActivity : BaseActivity<ActivityThemeManageBinding>() {
             val groupId = options[index].id
             lifecycleScope.launch(Dispatchers.IO) {
                 appDb.readAloudBgmDao.moveTracks(ids, groupId)
-                selectedIds.clear()
                 notifyAudioChanged()
-                launch(Dispatchers.Main) { load() }
+                withContext(Dispatchers.Main) {
+                    selectedIds.clear()
+                    load()
+                }
             }
         }
     }
@@ -894,9 +920,11 @@ class ReadAloudBgmManageActivity : BaseActivity<ActivityThemeManageBinding>() {
                         runCatching { File(track.filePath).delete() }
                     }
                     appDb.readAloudBgmDao.deleteTracks(ids)
-                    selectedIds.clear()
                     notifyAudioChanged()
-                    launch(Dispatchers.Main) { load() }
+                    withContext(Dispatchers.Main) {
+                        selectedIds.clear()
+                        load()
+                    }
                 }
             }
             cancelButton()
@@ -1030,7 +1058,7 @@ class ReadAloudBgmManageActivity : BaseActivity<ActivityThemeManageBinding>() {
         data class TrackItem(val track: ReadAloudBgmTrack) : AudioRow()
     }
 
-    private inner class BgmAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+    private inner class BgmAdapter : RecyclerView.Adapter<AudioHolder>() {
         private var items: List<AudioRow> = emptyList()
 
         fun submit(value: List<AudioRow>) {
@@ -1038,145 +1066,77 @@ class ReadAloudBgmManageActivity : BaseActivity<ActivityThemeManageBinding>() {
             notifyDataSetChanged()
         }
 
-        override fun getItemViewType(position: Int): Int {
-            return when (items[position]) {
-                is AudioRow.GroupHeader -> VIEW_TYPE_GROUP
-                is AudioRow.TrackItem -> VIEW_TYPE_TRACK
-            }
-        }
-
-        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
-            if (viewType == VIEW_TYPE_GROUP) {
-                val root = LinearLayout(parent.context).apply {
-                    orientation = LinearLayout.VERTICAL
-                    setPadding(10.dpToPx(), 10.dpToPx(), 10.dpToPx(), 10.dpToPx())
-                    background = UiCorner.actionSelector(
-                        parent.context.themeMutedColorOrDefault(),
-                        parent.context.themeCardColorOrDefault(),
-                        UiCorner.actionRadius(parent.context)
-                    )
-                }
-                val title = TextView(parent.context).apply {
-                    textSize = 14f
-                    setTextColor(primaryTextColor)
-                    typeface = uiTypeface()
-                }
-                val sub = TextView(parent.context).apply {
-                    textSize = 12f
-                    setTextColor(secondaryTextColor)
-                    typeface = uiTypeface()
-                }
-                root.addView(title, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-                root.addView(sub, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    topMargin = 3.dpToPx()
-                })
-                root.layoutParams = RecyclerView.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    bottomMargin = 8.dpToPx()
-                }
-                return GroupHolder(root, title, sub)
-            }
-            val root = LinearLayout(parent.context).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(18.dpToPx(), 12.dpToPx(), 14.dpToPx(), 12.dpToPx())
-                background = UiCorner.actionSelector(
-                    parent.context.themeCardColorOrDefault(),
-                    parent.context.themeMutedColorOrDefault(),
-                    UiCorner.panelRadius(parent.context)
-                )
-            }
-            val title = TextView(parent.context).apply {
-                textSize = 15f
-                setTextColor(primaryTextColor)
-                typeface = uiTypeface()
-            }
-            val sub = TextView(parent.context).apply {
-                textSize = 12f
-                setTextColor(secondaryTextColor)
-                typeface = uiTypeface()
-                gravity = Gravity.START
-            }
-            root.addView(title, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-            root.addView(sub, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = 4.dpToPx()
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): AudioHolder =
+            AudioHolder(ComposeView(parent.context).apply {
+                layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             })
-            root.layoutParams = RecyclerView.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply {
-                leftMargin = 16.dpToPx()
-                bottomMargin = 10.dpToPx()
-            }
-            return TrackHolder(root, title, sub)
-        }
 
         override fun getItemCount(): Int = items.size
 
-        override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
-            when (val row = items[position]) {
-                is AudioRow.GroupHeader -> (holder as GroupHolder).bind(row)
-                is AudioRow.TrackItem -> (holder as TrackHolder).bind(row.track)
-            }
-        }
-    }
-
-    private inner class GroupHolder(
-        itemView: View,
-        private val title: TextView,
-        private val sub: TextView
-    ) : RecyclerView.ViewHolder(itemView) {
-
-        fun bind(row: AudioRow.GroupHeader) {
-            val arrow = if (row.expanded) "▼" else "▶"
-            title.text = "$arrow ${row.group.displayName()}"
-            sub.text = buildList {
-                add("${row.count} 个${currentAssetLabel}")
-                if (row.selectedCount > 0) add("已选 ${row.selectedCount}")
-            }.joinToString(" · ")
-            itemView.setOnClickListener { toggleGroup(row.group.id) }
-            itemView.setOnLongClickListener {
-                toggleGroupSelection(row.group.id)
-                true
-            }
-        }
-    }
-
-    private inner class TrackHolder(
-        itemView: View,
-        private val title: TextView,
-        private val sub: TextView
-    ) : RecyclerView.ViewHolder(itemView) {
-
-        fun bind(track: ReadAloudBgmTrack) {
-            val selected = track.id in selectedIds
-            title.text = if (selected) "✓ ${track.displayName()}" else track.displayName()
-            sub.text = buildList {
-                add(groupName(track.groupId))
-                add(track.assetTypeLabel())
-                if (track.tags.isNotBlank()) add(track.tags)
-                add("音量 ${(track.defaultVolume * 100).toInt().coerceIn(0, 100)}%")
-                if (track.durationMs > 0) add("${track.durationMs / 1000}s")
-            }.joinToString(" · ")
-            itemView.setOnClickListener {
-                if (selectedIds.isNotEmpty()) {
-                    toggle(track.id)
-                } else {
-                    showTrackActions(track)
+        override fun onBindViewHolder(holder: AudioHolder, position: Int) {
+            val row = items[position]
+            val assetType = currentAssetType
+            fun stillBound(): Boolean {
+                if (assetType != currentAssetType) return false
+                val current = items.getOrNull(holder.bindingAdapterPosition)
+                return when (row) {
+                    is AudioRow.GroupHeader -> current is AudioRow.GroupHeader && current.group.id == row.group.id
+                    is AudioRow.TrackItem -> current is AudioRow.TrackItem && current.track.id == row.track.id
                 }
             }
-            itemView.setOnLongClickListener {
-                toggle(track.id)
-                true
+            holder.content.setContent {
+                LegadoComposeTheme {
+                    val palette = rememberAppManagementPalette()
+                    when (row) {
+                        is AudioRow.GroupHeader -> AppManagementListRow(
+                            title = (if (row.expanded) "▼ " else "▶ ") + row.group.displayName(),
+                            subtitle = buildList {
+                                add("${row.count} 个${currentAssetLabel}")
+                                if (row.selectedCount > 0) add("已选 ${row.selectedCount}")
+                            }.joinToString(" · "),
+                            palette = palette, modifier = Modifier.padding(bottom = 8.dp),
+                            selectionVisible = false, titleMaxLines = 3, subtitleMaxLines = 2,
+                            minHeight = 56.dp, drawPanelImage = false,
+                            onClick = { if (stillBound()) toggleGroup(row.group.id) },
+                            onLongClick = { if (stillBound()) toggleGroupSelection(row.group.id) }
+                        )
+                        is AudioRow.TrackItem -> {
+                            val track = row.track
+                            val selected = track.id in selectedIds
+                            val toggle: () -> Unit = {
+                                if (stillBound()) {
+                                    if (!selectedIds.add(track.id)) selectedIds.remove(track.id)
+                                    load()
+                                }
+                            }
+                            AppManagementListRow(
+                                title = track.displayName(),
+                                subtitle = buildList {
+                                    add(groupName(track.groupId))
+                                    add(track.assetTypeLabel())
+                                    if (track.tags.isNotBlank()) add(track.tags)
+                                    add("音量 ${(track.defaultVolume * 100).toInt().coerceIn(0, 100)}%")
+                                    if (track.durationMs > 0) add("${track.durationMs / 1000}s")
+                                }.joinToString(" · "),
+                                palette = palette, modifier = Modifier.padding(start = 12.dp, bottom = 8.dp),
+                                selected = selected, selectionVisible = selectedIds.isNotEmpty(),
+                                onToggleSelection = toggle, titleMaxLines = 3, subtitleMaxLines = Int.MAX_VALUE,
+                                minHeight = 64.dp, drawPanelImage = false,
+                                onClick = {
+                                    if (stillBound()) {
+                                        if (selectedIds.isNotEmpty()) toggle() else showTrackActions(track)
+                                    }
+                                },
+                                onLongClick = toggle
+                            )
+                        }
+                    }
+                }
             }
         }
-
-        private fun toggle(id: Long) {
-            if (!selectedIds.add(id)) selectedIds.remove(id)
-            load()
-        }
     }
+
+    private class AudioHolder(val content: ComposeView) : RecyclerView.ViewHolder(content)
 
     companion object {
         private const val MENU_IMPORT = 1

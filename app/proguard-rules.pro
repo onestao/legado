@@ -170,3 +170,7 @@ cn.hutool.core.util.**{*;}
     public <init>(android.content.Context, android.util.AttributeSet);
     public <init>(android.content.Context, android.util.AttributeSet, int);
 }
+
+# Binary API consumed by independently compiled pre-API-24 TTS plugin APKs.
+# No app-side references exist for these symbols, so keep them on release builds.
+-keep class io.legado.tts.plugin.api.**$-CC { *; }

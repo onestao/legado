@@ -2,8 +2,21 @@ package io.legado.app.ui.about
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.ui.platform.LocalDensity
+import io.legado.app.lib.theme.composePanelRadius
+import io.legado.app.lib.theme.UiDesignEngine
+import io.legado.app.lib.theme.rememberUiDesignSettings
+import io.legado.app.help.config.AppConfig
+import top.yukonga.miuix.kmp.basic.LinearProgressIndicator as MiuixLinearProgress
+import top.yukonga.miuix.kmp.basic.ProgressIndicatorDefaults
+import io.legado.app.ui.main.bookshelf.compose.DailyPageLayoutPolicy
+import io.legado.app.ui.widget.compose.LegadoMiuixCard
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -137,43 +150,20 @@ fun ReadRecordOverviewCard(
     modifier: Modifier = Modifier
 ) {
     val colors = rememberReadRecordThemeColors()
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            ReadRecordOverviewMetric(
-                value = ui.todayValue,
-                label = ui.todayLabel,
-                colors = colors,
-                modifier = Modifier.weight(1f)
-            )
-            ReadRecordOverviewMetric(
-                value = ui.monthValue,
-                label = ui.monthLabel,
-                colors = colors,
-                modifier = Modifier.weight(1f)
-            )
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            ReadRecordOverviewMetric(
-                value = ui.totalValue,
-                label = ui.totalLabel,
-                colors = colors,
-                modifier = Modifier.weight(1f)
-            )
-            ReadRecordOverviewMetric(
-                value = ui.activeDaysValue,
-                label = ui.activeDaysLabel,
-                colors = colors,
-                modifier = Modifier.weight(1f)
-            )
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val singleColumn = DailyPageLayoutPolicy.singleMetricColumn(maxWidth.value, LocalDensity.current.fontScale)
+        val metrics = listOf(
+            ui.todayValue to ui.todayLabel, ui.monthValue to ui.monthLabel,
+            ui.totalValue to ui.totalLabel, ui.activeDaysValue to ui.activeDaysLabel
+        )
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            metrics.chunked(if (singleColumn) 1 else 2).forEach { row ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    row.forEach { (value, label) ->
+                        ReadRecordOverviewMetric(value, label, colors, Modifier.weight(1f))
+                    }
+                }
+            }
         }
     }
 }
@@ -375,9 +365,9 @@ fun ReadRecordGoalCardContent(
                     Text(
                         text = ui.userName,
                         color = secondaryText,
-                        fontSize = 12.sp,
+                        fontSize = 13.sp,
                         fontFamily = bodyFont,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -387,7 +377,7 @@ fun ReadRecordGoalCardContent(
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Bold,
                     fontFamily = titleFont,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = if (ui.userName.isBlank()) 0.dp else 4.dp)
                 )
@@ -396,20 +386,26 @@ fun ReadRecordGoalCardContent(
                     color = secondaryText,
                     fontSize = 13.sp,
                     fontFamily = bodyFont,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = 6.dp)
                 )
-                androidx.compose.material3.LinearProgressIndicator(
-                    progress = { ui.progressPercent.coerceIn(0, 100) / 100f },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 10.dp)
-                        .height(8.dp),
-                    color = accent,
-                    trackColor = secondaryText.copy(alpha = 0.18f),
-                    strokeCap = StrokeCap.Round
-                )
+                val progress = ui.progressPercent.coerceIn(0, 100) / 100f
+                if (AppConfig.isEInkMode || rememberUiDesignSettings().engine == UiDesignEngine.MIUIX) {
+                    MiuixLinearProgress(
+                        progress = progress,
+                        modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                        height = 8.dp,
+                        colors = ProgressIndicatorDefaults.progressIndicatorColors(
+                            foregroundColor = accent, backgroundColor = secondaryText.copy(alpha = 0.18f))
+                    )
+                } else {
+                    androidx.compose.material3.LinearProgressIndicator(
+                        progress = { progress },
+                        modifier = Modifier.fillMaxWidth().padding(top = 10.dp).height(8.dp),
+                        color = accent, trackColor = secondaryText.copy(alpha = 0.18f), strokeCap = StrokeCap.Round
+                    )
+                }
             }
         }
         Row(
@@ -423,7 +419,7 @@ fun ReadRecordGoalCardContent(
                 color = secondaryText,
                 fontSize = 13.sp,
                 fontFamily = bodyFont,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
@@ -433,7 +429,7 @@ fun ReadRecordGoalCardContent(
                 color = secondaryText,
                 fontSize = 13.sp,
                 fontFamily = bodyFont,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         }
@@ -451,54 +447,67 @@ private fun ReadRecordRecentBookRow(
     val context = LocalContext.current
     val titleFont = FontFamily(context.titleTypeface())
     val bodyFont = FontFamily(context.uiTypeface())
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 68.dp)
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-            .padding(horizontal = 4.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val stackDuration = DailyPageLayoutPolicy.stackStatus(maxWidth.value, LocalDensity.current.fontScale)
+        Row(
             modifier = Modifier
-                .width(3.dp)
-                .height(38.dp)
-                .background(Color(context.accentColor))
-        )
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .padding(start = 12.dp)
+                .fillMaxWidth()
+                .heightIn(min = 68.dp)
+                .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+                .padding(horizontal = 4.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = item.name,
-                color = colors.primaryText,
-                fontSize = 15.sp,
-                fontFamily = titleFont,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+            Box(
+                modifier = Modifier
+                    .width(3.dp)
+                    .height(38.dp)
+                    .background(Color(context.accentColor))
             )
-            Text(
-                text = item.meta,
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(start = 12.dp)
+            ) {
+                Text(
+                    text = item.name,
+                    color = colors.primaryText,
+                    fontSize = 15.sp,
+                    fontFamily = titleFont,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = item.meta,
+                    color = colors.secondaryText,
+                    fontSize = 13.sp,
+                    fontFamily = bodyFont,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+                if (stackDuration) Text(
+                    text = item.readTime,
+                    color = colors.secondaryText,
+                    fontSize = 13.sp,
+                    fontFamily = bodyFont,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+            }
+            if (!stackDuration) Text(
+                text = item.readTime,
                 color = colors.secondaryText,
-                fontSize = 12.sp,
+                fontSize = 13.sp,
                 fontFamily = bodyFont,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 4.dp)
+                modifier = Modifier.padding(start = 12.dp)
             )
         }
-        Text(
-            text = item.readTime,
-            color = colors.secondaryText,
-            fontSize = 12.sp,
-            fontFamily = bodyFont,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(start = 12.dp)
-        )
     }
 }
+
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
@@ -510,43 +519,56 @@ private fun ReadRecordDayRow(
     val context = LocalContext.current
     val titleFont = FontFamily(context.titleTypeface())
     val bodyFont = FontFamily(context.uiTypeface())
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 62.dp)
-            .combinedClickable(onClick = {}, onLongClick = onLongClick)
-            .padding(vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = item.title,
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val stackDuration = DailyPageLayoutPolicy.stackStatus(maxWidth.value, LocalDensity.current.fontScale)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 62.dp)
+                .combinedClickable(onClick = {}, onLongClick = onLongClick)
+                .padding(vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = item.title,
+                    color = colors.primaryText,
+                    fontSize = 15.sp,
+                    fontFamily = titleFont,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = item.subtitle,
+                    color = colors.secondaryText,
+                    fontSize = 13.sp,
+                    fontFamily = bodyFont,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+                if (stackDuration) Text(
+                    text = item.readTime,
+                    color = colors.primaryText,
+                    fontSize = 14.sp,
+                    fontFamily = bodyFont,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+            }
+            if (!stackDuration) Text(
+                text = item.readTime,
                 color = colors.primaryText,
-                fontSize = 15.sp,
-                fontFamily = titleFont,
-                maxLines = 1,
+                fontSize = 14.sp,
+                fontFamily = bodyFont,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
-            Text(
-                text = item.subtitle,
-                color = colors.secondaryText,
-                fontSize = 12.sp,
-                fontFamily = bodyFont,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 4.dp)
-            )
         }
-        Text(
-            text = item.readTime,
-            color = colors.primaryText,
-            fontSize = 14.sp,
-            fontFamily = bodyFont,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
     }
 }
+
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
@@ -560,58 +582,71 @@ private fun ReadRecordRankRow(
     val titleFont = FontFamily(context.titleTypeface())
     val bodyFont = FontFamily(context.uiTypeface())
     val alpha = if (item.dimmed) 0.72f else 1f
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 78.dp)
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-            .padding(vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        ReadRecordBookCoverImage(
-            book = item.book,
-            snapshot = item.snapshot,
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val stackDuration = DailyPageLayoutPolicy.stackStatus(maxWidth.value, LocalDensity.current.fontScale)
+        Row(
             modifier = Modifier
-                .width(54.dp)
-                .height(72.dp)
-                .graphicsLayer { this.alpha = alpha },
-            style = CoverImageView.CoverStyle.COMPACT
-        )
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .padding(start = 12.dp)
+                .fillMaxWidth()
+                .heightIn(min = 78.dp)
+                .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+                .padding(vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = item.name,
-                color = colors.primaryText.copy(alpha = alpha),
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Bold,
-                fontFamily = titleFont,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+            ReadRecordBookCoverImage(
+                book = item.book,
+                snapshot = item.snapshot,
+                modifier = Modifier
+                    .width(54.dp)
+                    .height(72.dp)
+                    .graphicsLayer { this.alpha = alpha },
+                style = CoverImageView.CoverStyle.COMPACT
             )
-            Text(
-                text = item.meta,
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(start = 12.dp)
+            ) {
+                Text(
+                    text = item.name,
+                    color = colors.primaryText.copy(alpha = alpha),
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = titleFont,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = item.meta,
+                    color = colors.secondaryText.copy(alpha = alpha),
+                    fontSize = 13.sp,
+                    fontFamily = bodyFont,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+                if (stackDuration) Text(
+                    text = item.readTime,
+                    color = colors.secondaryText.copy(alpha = alpha),
+                    fontSize = 13.sp,
+                    fontFamily = bodyFont,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+            }
+            if (!stackDuration) Text(
+                text = item.readTime,
                 color = colors.secondaryText.copy(alpha = alpha),
-                fontSize = 12.sp,
+                fontSize = 13.sp,
                 fontFamily = bodyFont,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 4.dp)
+                modifier = Modifier.padding(start = 12.dp)
             )
         }
-        Text(
-            text = item.readTime,
-            color = colors.secondaryText.copy(alpha = alpha),
-            fontSize = 12.sp,
-            fontFamily = bodyFont,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(start = 12.dp)
-        )
     }
 }
+
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
@@ -705,34 +740,26 @@ private fun ReadRecordOverviewMetric(
     }
     val titleFont = FontFamily(context.titleTypeface())
     val bodyFont = FontFamily(context.uiTypeface())
-    Column(
-        modifier = modifier
-            .heightIn(min = 88.dp)
-            .appSettingPanelBackground(
-                normalColor = surfaceColor,
-                panelImage = panelImage,
-                borderColor = borderColor,
-                radiusPx = radiusPx
-            )
-            .padding(16.dp)
-    ) {
-        Text(
-            text = value,
-            color = colors.primaryText,
-            fontSize = 18.sp,
-            fontWeight = FontWeight.Bold,
-            fontFamily = titleFont,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        Text(
-            text = label,
-            color = colors.secondaryText,
-            fontSize = 12.sp,
-            fontFamily = bodyFont,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(top = 8.dp)
-        )
+    val metricContent: @Composable () -> Unit = {
+        Column(Modifier.fillMaxWidth().heightIn(min = 88.dp).padding(16.dp)) {
+            Text(value, color = colors.primaryText, fontSize = 22.sp,
+                fontWeight = FontWeight.Bold, fontFamily = titleFont, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(label, color = colors.secondaryText, fontSize = 13.sp,
+                fontFamily = bodyFont, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 8.dp))
+        }
+    }
+    if (panelImage == null) {
+        LegadoMiuixCard(
+            modifier = modifier.then(borderColor?.let {
+                Modifier.border(1.dp, Color(it), RoundedCornerShape(context.composePanelRadius()))
+            } ?: Modifier),
+            color = Color(surfaceColor), contentColor = colors.primaryText,
+            cornerRadius = context.composePanelRadius(), insidePadding = PaddingValues(0.dp)
+        ) { metricContent() }
+    } else {
+        Box(modifier.appSettingPanelBackground(normalColor = surfaceColor, panelImage = panelImage, borderColor = borderColor, radiusPx = radiusPx)) {
+            metricContent()
+        }
     }
 }

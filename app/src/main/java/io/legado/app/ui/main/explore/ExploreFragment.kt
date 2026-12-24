@@ -203,6 +203,8 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
     private val discoverBooks = linkedSetOf<SearchBook>()
     private val composeDiscoverBooks = mutableStateListOf<SearchBook>()
     private val composeDiscoverLoading = mutableStateOf(false)
+    private val composeDiscoverEmptyMessage = mutableStateOf<String?>(null)
+    private val composeDiscoverCanRetry = mutableStateOf(false)
     private val composeDiscoverHasMore = mutableStateOf(true)
     private val composeDiscoverBookshelfVersion = mutableIntStateOf(0)
     private val composeDiscoverTopPadding = mutableIntStateOf(0)
@@ -241,6 +243,7 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
     private var discoverSourceVersion = 0L
     private var discoveryModeLoaded = false
     private var modernTopOverlaySpace = -1
+    private var modernTopOverlayCanBlur: Boolean? = null
     private var discoverDefaultFiltersAppliedKey: String? = null
 
     override fun onFragmentCreated(view: View, savedInstanceState: Bundle?) {
@@ -298,6 +301,8 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
                     scrollToTopSignal = composeDiscoverScrollToTopSignal.intValue,
                     isLoading = composeDiscoverLoading.value,
                     hasMore = composeDiscoverHasMore.value,
+                    emptyMessage = composeDiscoverEmptyMessage.value,
+                    onRetry = if (composeDiscoverCanRetry.value) ({ loadDiscoverBooks(reset = true) }) else null,
                     isInBookshelf = { book ->
                         composeDiscoverBookshelfVersion.intValue
                         isInBookshelf(book)
@@ -1717,8 +1722,9 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
         val topSpace = binding.topBar.height
         // API>=33:顶栏背景毛玻璃,列表滚到栏下被磨砂;低版本:compose 列表内边距下移并裁剪,不滚到栏下。
         val canBlur = binding.topBar.supportsBackdropBlur()
-        if (modernTopOverlaySpace != topSpace) {
+        if (modernTopOverlaySpace != topSpace || modernTopOverlayCanBlur != canBlur) {
             modernTopOverlaySpace = topSpace
+            modernTopOverlayCanBlur = canBlur
             composeDiscoverTopPadding.intValue = if (canBlur) topSpace else 0
             binding.composeDiscoverBooks.setPadding(
                 binding.composeDiscoverBooks.paddingLeft,
@@ -1845,7 +1851,7 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
         discoverHasMore = cache.hasMore
         syncDiscoverComposeState(forceBooks = true)
         discoverBookAdapter?.setItems(discoverBooks.toList())
-        binding.tvDiscoverEmpty.gone()
+        clearDiscoverEmptyMessage()
     }
 
     private fun readModernDiscoverCache(
@@ -2777,7 +2783,7 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
             sourceVersion = currentSourceVersion,
             clearOnMiss = false
         )
-        binding.tvDiscoverEmpty.gone()
+        clearDiscoverEmptyMessage()
         discoverAllTagItems.clear()
         discoverMajorGroups.clear()
         discoverSelectItems.clear()
@@ -3415,6 +3421,18 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
         }
     }
 
+    private fun clearDiscoverEmptyMessage() {
+        composeDiscoverEmptyMessage.value = null
+        composeDiscoverCanRetry.value = false
+        binding.tvDiscoverEmpty.gone()
+    }
+
+    private fun showDiscoverEmptyMessage(message: String, canRetry: Boolean = false) {
+        composeDiscoverEmptyMessage.value = message
+        composeDiscoverCanRetry.value = canRetry
+        binding.tvDiscoverEmpty.gone()
+    }
+
     private fun clearDiscoverBooksToEmpty(message: String) {
         discoverRequestVersion += 1
         discoverLoadJob?.cancel()
@@ -3428,8 +3446,7 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
         discoverBooks.clear()
         syncDiscoverComposeState()
         discoverBookAdapter?.clearItems()
-        binding.tvDiscoverEmpty.text = message
-        binding.tvDiscoverEmpty.visible()
+        showDiscoverEmptyMessage(message)
     }
 
     private fun loadDiscoverBooks(reset: Boolean) {
@@ -3466,12 +3483,13 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
                     syncDiscoverComposeState(forceBooks = true)
                     discoverBookAdapter?.clearItems()
                 }
-                binding.tvDiscoverEmpty.gone()
+                clearDiscoverEmptyMessage()
             }
             val pageToLoad = if (reset) 1 else discoverPage
             discoverLoading = true
             syncDiscoverComposeState()
-            binding.pbDiscoverLoading.visible()
+            // Modern Compose list/grid owns the book request progress; avoid two indicators.
+            binding.pbDiscoverLoading.gone()
             try {
                 val newBooks = withContext(IO) {
                     WebBook.exploreBookAwait(
@@ -3487,8 +3505,7 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
                 if (newBooks.isEmpty()) {
                     discoverHasMore = false
                     if (discoverBooks.isEmpty()) {
-                        binding.tvDiscoverEmpty.text = getString(R.string.explore_empty)
-                        binding.tvDiscoverEmpty.visible()
+                        showDiscoverEmptyMessage(getString(R.string.explore_empty))
                     }
                 } else {
                     val oldSize = discoverBooks.size
@@ -3507,7 +3524,7 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
                     }
                     syncDiscoverComposeState()
                     discoverBookAdapter?.setItems(discoverBooks.toList())
-                    binding.tvDiscoverEmpty.gone()
+                    clearDiscoverEmptyMessage()
                     saveModernDiscoverCacheAsync(
                         sourceUrl = sourceUrl,
                         tagUrl = url,
@@ -3532,8 +3549,7 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
                 }
                 AppLog.put("发现页面加载失败", e)
                 if (discoverBooks.isEmpty()) {
-                    binding.tvDiscoverEmpty.text = e.localizedMessage ?: getString(R.string.unknown_error)
-                    binding.tvDiscoverEmpty.visible()
+                    showDiscoverEmptyMessage(e.localizedMessage ?: getString(R.string.unknown_error), canRetry = true)
                 }
             } finally {
                 if (isAdded && requestVersion == discoverRequestVersion && url == discoverCurrentUrl) {
@@ -3619,6 +3635,7 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
         } else if (usingModernDiscovery) {
             applyDiscoverBookLayout()
             syncDiscoverComposeState()
+            updateModernTopBarOverlay()
         } else if (usingSuiteDiscovery) {
             refreshSuiteConfig()
         }

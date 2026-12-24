@@ -19,6 +19,7 @@ import io.legado.app.help.readaloud.role.ReadAloudRoleUnit
 import io.legado.app.help.readaloud.speech.SpeechRoute
 import io.legado.app.help.readaloud.speech.SpeechRouteSanitizer
 import io.legado.app.help.readaloud.speech.SpeechVoiceAssigner
+import io.legado.app.help.readaloud.speech.PreparedCastingCatalog
 import io.legado.app.ui.book.read.page.entities.TextChapter
 import io.legado.app.ui.main.ai.AiChatMessage
 import io.legado.app.utils.MD5Utils
@@ -3130,11 +3131,15 @@ object AiReadAloudRoleService {
             return resolveSegmentCharacters(segments, characters) to emptyList()
         }
         val now = System.currentTimeMillis()
-        val assignRoute by lazy(LazyThreadSafetyMode.NONE) {
-            SpeechVoiceAssigner.forCatalog(appDb.httpTTSDao.all)
-        }
-        val existing = appDb.bookCharacterDao.characters(characterBookKey).toMutableList()
+        val prepared = try { PreparedCastingCatalog.prepare() }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { null } // Profile discovery is independent of voice availability.
+        val persisted = appDb.runInTransaction(Callable {
+        val eligibleGroups = prepared?.validGroupsAtCommit().orEmpty()
+        val existing = appDb.bookCharacterDao.characters(characterBookKey)
         val byName = existing.associateBy { it.name }.toMutableMap()
+        fun assignRoute(character: BookCharacter): SpeechRoute =
+            SpeechVoiceAssigner.selectRoute(character, eligibleGroups, byName.values)
         val createdIds = mutableListOf<Long>()
         var characterChanged = false
         val segmentEvidenceByName = segmentEvidenceByName(segments, paragraphs)
@@ -3176,7 +3181,6 @@ object AiReadAloudRoleService {
                     }
                     val saved = draft.copy(id = id)
                     byName[saved.name] = saved
-                    existing += saved
                     createdIds += id
                     characterChanged = true
                 } else {
@@ -3222,11 +3226,13 @@ object AiReadAloudRoleService {
                     characterChanged = true
                 }
             }
-        if (characterChanged) {
+        Triple(byName.values.toList(), createdIds.toList(), characterChanged)
+        })
+        if (persisted.third) {
             ReadAloudConfigChangeNotifier.notifySpeech()
         }
-        queueAutoCharacterAvatars(characterBookKey, sourceBookUrl, createdIds)
-        return resolveSegmentCharacters(segments, byName.values.toList()) to createdIds
+        queueAutoCharacterAvatars(characterBookKey, sourceBookUrl, persisted.second)
+        return resolveSegmentCharacters(segments, persisted.first) to persisted.second
     }
 
     private fun buildAutoCreateCandidateMap(

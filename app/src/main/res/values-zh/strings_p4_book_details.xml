@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="p4_toc_loading">正在读取目录与书签…</string>
+    <string name="p4_toc_no_matches">没有匹配项，请清空或更换搜索词。</string>
+    <string name="p4_bookmarks_empty">还没有书签</string>
+    <string name="p4_current_chapter">当前阅读章节</string>
+    <string name="p4_searching_books">正在搜索…</string>
+    <string name="p4_no_books_found">没有找到书籍，试试更换书名或书源。</string>
+    <string name="p4_search_results_count">%1$d 条结果</string>
+    <string name="p4_search_in_book_hint">输入关键词，搜索本书内容。</string>
+    <string name="p4_search_stopped">已停止搜索</string>
+    <string name="p4_chapter_match">本章第 %1$d 处匹配</string>
+    <string name="p4_current_chapter_match">当前阅读章节 · 第 %1$d 处匹配</string>
+    <string name="p4_search_failed">搜索失败，请重试。</string>
+    <string name="p4_search_failed_count">%1$d 处匹配 · 搜索异常中断</string>
+    <string name="p4_search_stopped_count">%1$d 处匹配 · 已停止</string>
+</resources>

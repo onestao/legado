@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="settings_fullpage_header_compose" type="id" />
+    <item name="settings_fullpage_content_compose" type="id" />
+    <item name="settings_overview_content_compose" type="id" />
+</resources>

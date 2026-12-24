@@ -7,10 +7,35 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import top.yukonga.miuix.kmp.basic.SmallTopAppBar as MiTopBar
+import top.yukonga.miuix.kmp.basic.IconButton as MiIconButton
+import kotlinx.coroutines.launch
+
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -35,15 +60,14 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
@@ -62,6 +86,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -93,6 +118,9 @@ import io.legado.app.lib.theme.accentColor
 import io.legado.app.lib.theme.composeActionRadius
 import io.legado.app.lib.theme.composePanelRadius
 import io.legado.app.lib.theme.primaryTextColor
+import io.legado.app.lib.theme.rememberThemeUiPalette
+import io.legado.app.lib.theme.rememberUiDesignSettings
+import io.legado.app.lib.theme.uiDesignColorSchemeOrNull
 import io.legado.app.lib.theme.secondaryTextColor
 import io.legado.app.ui.book.read.config.SpeechVoiceRoutePickerDialog
 import io.legado.app.ui.book.read.config.speechRouteSummary
@@ -133,6 +161,26 @@ data class CharacterStyle(
 fun rememberCharacterStyle(): CharacterStyle {
     val context = LocalContext.current
     val night = AppConfig.isNightTheme
+    // Observe preferences in both current and newly selected themes.
+    val design = rememberUiDesignSettings()
+    val palette = rememberThemeUiPalette()
+    val designColors = context.uiDesignColorSchemeOrNull(design, night)
+    if (designColors != null) {
+        return CharacterStyle(
+            colors = CharacterColors(
+                accent = designColors.primary,
+                page = designColors.background,
+                card = designColors.surfaceContainerLow,
+                cardAlt = designColors.surfaceVariant,
+                text = designColors.onSurface,
+                subText = designColors.onSurfaceVariant,
+                stroke = Color(palette.dividerColor),
+                danger = designColors.error
+            ),
+            radius = context.composePanelRadius(),
+            smallRadius = context.composeActionRadius()
+        )
+    }
     val accent = context.accentColor
     val page = ContextCompat.getColor(context, if (night) R.color.md_grey_900 else R.color.white)
     val card = if (night) 0xff202329.toInt() else 0xfff7f8fb.toInt()
@@ -156,7 +204,7 @@ fun rememberCharacterStyle(): CharacterStyle {
     )
 }
 
-private fun CharacterStyle.toCharacterMiuixPalette(): LegadoMiuixPalette {
+internal fun CharacterStyle.toCharacterMiuixPalette(): LegadoMiuixPalette {
     return LegadoMiuixPalette(
         accent = colors.accent,
         surface = colors.page,
@@ -164,7 +212,9 @@ private fun CharacterStyle.toCharacterMiuixPalette(): LegadoMiuixPalette {
         primaryText = colors.text,
         secondaryText = colors.subText,
         danger = colors.danger,
-        onAccent = readableForeground(colors.accent, colors.text)
+        onAccent = readableForeground(colors.accent, colors.text),
+        panelRadius = radius,
+        actionRadius = smallRadius
     )
 }
 
@@ -231,6 +281,7 @@ fun BookCharacter.summaryText(): String = listOf(
     .joinToString(" · ")
     .ifBlank { "点击查看角色卡片" }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CharacterScaffold(
     title: String,
@@ -240,43 +291,33 @@ fun CharacterScaffold(
     content: @Composable () -> Unit
 ) {
     val style = rememberCharacterStyle()
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(style.colors.page)
-            .statusBarsPadding()
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            TextButton(onClick = onBack) {
-                Text("返回", color = style.colors.text)
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    color = style.colors.text,
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (subtitle.isNotBlank()) {
-                    Text(
-                        text = subtitle,
-                        color = style.colors.subText,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+    Column(Modifier.fillMaxSize().background(style.colors.page)) {
+        Column(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(
+            WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
+            val backIcon: @Composable () -> Unit = {
+                val icon: @Composable () -> Unit = {
+                    Icon(painterResource(R.drawable.ic_arrow_back), stringResource(R.string.back), tint = style.colors.text)
                 }
+                if (knowledgeUsesMiuix()) MiIconButton(onClick = onBack, modifier = Modifier.size(48.dp),
+                    minWidth = 48.dp, minHeight = 48.dp, content = icon)
+                else IconButton(onClick = onBack, modifier = Modifier.size(48.dp), content = icon)
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), content = actions)
+            if (knowledgeUsesMiuix()) {
+                MiTopBar(title = title, color = style.colors.page, titleColor = style.colors.text,
+                    navigationIcon = backIcon, actions = actions, defaultWindowInsetsPadding = false)
+            } else {
+                TopAppBar(title = { Text(title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    navigationIcon = backIcon, actions = actions, windowInsets = WindowInsets(0,0,0,0),
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = style.colors.page, titleContentColor = style.colors.text,
+                        navigationIconContentColor = style.colors.text, actionIconContentColor = style.colors.accent))
+            }
+            if (subtitle.isNotBlank()) Text(
+                subtitle, color = style.colors.subText, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 8.dp)
+            )
         }
-        content()
+        Box(Modifier.weight(1f).fillMaxWidth()) { content() }
     }
 }
 
@@ -295,67 +336,53 @@ fun CharacterManageScreen(
 ) {
     val style = rememberCharacterStyle()
     val roleSections = remember(characters) { characterRoleSections(characters) }
-    var selectedRoleLevel by remember(characters) {
-        mutableStateOf(
-            roleSections.firstOrNull { it.items.isNotEmpty() }?.roleLevel
-                ?: BookCharacter.ROLE_MAIN
-        )
-    }
-    val selectedSection = roleSections.firstOrNull { it.roleLevel == selectedRoleLevel }
-        ?: roleSections.first()
-    CharacterScaffold(
-        title = "角色资料",
-        subtitle = bookName,
-        onBack = onBack,
-        actions = {
-            TextButton(onClick = onOpenRelations) { Text("关系网", color = style.colors.accent) }
-            TextButton(onClick = onBatchCasting) { Text("批量配音", color = style.colors.accent) }
+    val pagerState = rememberPagerState(initialPage = roleSections.indexOfFirst { it.items.isNotEmpty() }.coerceAtLeast(0),
+        pageCount = { roleSections.size })
+    val scope = rememberCoroutineScope()
+    var initialCategorySet by rememberSaveable { mutableStateOf(characters.isNotEmpty()) }
+    LaunchedEffect(characters.isNotEmpty()) {
+        if (!initialCategorySet && characters.isNotEmpty()) {
+            if (pagerState.currentPage == 0) {
+                pagerState.scrollToPage(roleSections.indexOfFirst { it.items.isNotEmpty() }.coerceAtLeast(0))
+            }
+            initialCategorySet = true
         }
-    ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(18.dp, 10.dp, 18.dp, 112.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                item {
-                    CharacterSummaryHeader(
-                        count = characters.size,
-                        onAdd = onAdd
-                    )
-                }
-                item {
-                    TextButton(onClick = onImportKnowledge, modifier = Modifier.fillMaxWidth()) {
-                        Text("导入／分享角色资料", color = style.colors.accent)
+    }
+    val listStates = listOf(rememberLazyListState(), rememberLazyListState(), rememberLazyListState())
+    CharacterScaffold(title = "角色资料", subtitle = bookName, onBack = onBack) {
+        Column(Modifier.fillMaxSize().navigationBarsPadding()) {
+            KnowledgeNativeTabs(
+                labels = roleSections.map { "${it.title} ${it.items.size}" }, selected = pagerState.currentPage,
+                onSelect = { index -> initialCategorySet = true; scope.launch {
+                    if (AppConfig.isEInkMode) pagerState.scrollToPage(index) else pagerState.animateScrollToPage(index)
+                } }
+            )
+            HorizontalPager(state = pagerState, modifier = Modifier.weight(1f).fillMaxWidth()) { index ->
+                val section = roleSections[index]
+                LazyColumn(
+                    state = listStates[index], modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    item(key = "character-actions") {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            CharacterSummaryHeader(characters.size, onAdd)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                KnowledgeOutlineAction(onClick = onOpenRelations, modifier = Modifier.weight(1f)) { Text("关系网") }
+                                KnowledgeOutlineAction(onClick = onBatchCasting, modifier = Modifier.weight(1f)) { Text("批量配音") }
+                            }
+                            KnowledgeTextAction(onClick = onImportKnowledge, modifier = Modifier.fillMaxWidth()) {
+                                Text("导入／分享角色资料", color = style.colors.accent)
+                            }
+                        }
                     }
-                }
-                if (characters.isEmpty()) {
-                    item { EmptyCharacterCard("还没有角色，先添加主角或重要角色。") }
-                } else if (selectedSection.items.isEmpty()) {
-                    item(key = "section_${selectedSection.roleLevel}") {
-                        CharacterRoleSectionHeader(selectedSection.title, 0)
-                    }
-                    item { EmptyCharacterCard("这个分类还没有角色。") }
-                } else {
-                    item(key = "section_${selectedSection.roleLevel}") {
-                        CharacterRoleSectionHeader(selectedSection.title, selectedSection.items.size)
-                    }
-                    items(selectedSection.items, key = { it.id }) { character ->
-                        CharacterListCard(
-                            character = character,
-                            onClick = { onOpenCard(character) },
-                            onEdit = { onEdit(character) },
-                            onDelete = { onDelete(character) }
-                        )
+                    if (characters.isEmpty()) item { EmptyCharacterCard("还没有角色，先添加主角或重要角色。") }
+                    else if (section.items.isEmpty()) item { EmptyCharacterCard("这个分类还没有角色。") }
+                    else items(section.items, key = { it.id }) { character ->
+                        CharacterListCard(character, { onOpenCard(character) }, { onEdit(character) }, { onDelete(character) })
                     }
                 }
             }
-            CharacterRoleBottomTabs(
-                sections = roleSections,
-                selectedRoleLevel = selectedRoleLevel,
-                onSelect = { selectedRoleLevel = it },
-                modifier = Modifier.align(Alignment.BottomCenter)
-            )
         }
     }
 }
@@ -387,112 +414,18 @@ private fun characterRoleSections(characters: List<BookCharacter>): List<Charact
 }
 
 @Composable
-private fun CharacterRoleBottomTabs(
-    sections: List<CharacterRoleSection>,
-    selectedRoleLevel: Int,
-    onSelect: (Int) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val style = rememberCharacterStyle()
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .navigationBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 12.dp)
-            .shadow(12.dp, RoundedCornerShape(style.radius), clip = false),
-        color = style.colors.card,
-        shape = RoundedCornerShape(style.radius)
-    ) {
-        Row(
-            modifier = Modifier.padding(6.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            sections.forEach { section ->
-                val selected = section.roleLevel == selectedRoleLevel
-                Surface(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(44.dp)
-                        .clip(RoundedCornerShape(style.smallRadius))
-                        .clickable { onSelect(section.roleLevel) },
-                    color = if (selected) style.colors.accent.copy(alpha = 0.16f) else Color.Transparent,
-                    shape = RoundedCornerShape(style.smallRadius)
-                ) {
-                    Column(
-                        modifier = Modifier.fillMaxSize(),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        Text(
-                            text = section.title,
-                            color = if (selected) style.colors.accent else style.colors.text,
-                            fontSize = 13.sp,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "${section.items.size}",
-                            color = style.colors.subText,
-                            fontSize = 10.sp,
-                            maxLines = 1
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun CharacterRoleSectionHeader(title: String, count: Int) {
-    val style = rememberCharacterStyle()
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 2.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            text = title,
-            color = style.colors.text,
-            fontSize = 15.sp,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.weight(1f)
-        )
-        Text("$count 个", color = style.colors.subText, fontSize = 12.sp)
-    }
-}
-
-@Composable
 private fun CharacterSummaryHeader(count: Int, onAdd: () -> Unit) {
     val style = rememberCharacterStyle()
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .shadow(10.dp, RoundedCornerShape(style.radius), clip = false),
-        color = style.colors.cardAlt,
-        shape = RoundedCornerShape(style.radius)
-    ) {
-        Row(
-            modifier = Modifier.padding(18.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
+    LegadoMiuixCard(Modifier.fillMaxWidth(), color = style.colors.cardAlt, contentColor = style.colors.text,
+        cornerRadius = style.radius, insidePadding = PaddingValues(16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.weight(1f)) {
                 Text("本书角色库", color = style.colors.text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-                Text(
-                    text = if (count == 0) "角色卡会只绑定当前书籍" else "已记录 $count 个角色",
-                    color = style.colors.subText,
-                    fontSize = 13.sp,
-                    modifier = Modifier.padding(top = 4.dp)
-                )
+                Text(if (count == 0) "角色卡会只绑定当前书籍" else "已记录 $count 个角色",
+                    color = style.colors.subText, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
             }
-            Button(
-                onClick = onAdd,
-                colors = ButtonDefaults.buttonColors(containerColor = style.colors.accent)
-            ) {
-                Text("添加")
-            }
+            LegadoMiuixActionButton("添加", style.toCharacterMiuixPalette(), onAdd, primary = true,
+                minHeight = 48.dp, minWidth = 0.dp, insidePadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp))
         }
     }
 }
@@ -505,14 +438,9 @@ fun CharacterListCard(
     onDelete: () -> Unit
 ) {
     val style = rememberCharacterStyle()
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(style.radius))
-            .clickable(onClick = onClick),
-        color = style.colors.card,
-        shape = RoundedCornerShape(style.radius),
-        tonalElevation = 0.dp
+    LegadoMiuixCard(
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
+        color = style.colors.card, contentColor = style.colors.text, cornerRadius = style.radius
     ) {
         Row(
             modifier = Modifier.padding(14.dp),
@@ -530,7 +458,7 @@ fun CharacterListCard(
                         color = style.colors.text,
                         fontSize = 17.sp,
                         fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
@@ -560,9 +488,7 @@ fun CharacterListCard(
                 }
             }
             var expanded by remember { mutableStateOf(false) }
-            TextButton(onClick = { expanded = true }) {
-                Text("更多", color = style.colors.subText)
-            }
+            KnowledgeTextAction(onClick = { expanded = true }) { Text("更多", color = style.colors.subText) }
             if (expanded) {
                 CharacterMoreDialog(
                     character = character,
@@ -600,7 +526,7 @@ private fun CharacterMoreDialog(
                 MoreActionRow("删除角色", "同时删除与此角色相关的关系", onDelete, danger = true)
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭", color = style.colors.accent) } }
+        confirmButton = { KnowledgeTextAction(onClick = onDismiss) { Text("关闭", color = style.colors.accent) } }
     )
 }
 
@@ -641,7 +567,7 @@ fun CharacterCardScreen(
         subtitle = character?.displayName().orEmpty(),
         onBack = onBack,
         actions = {
-            TextButton(onClick = onEdit, enabled = character != null) {
+            KnowledgeTextAction(onClick = onEdit, enabled = character != null) {
                 Text("编辑", color = if (character == null) style.colors.subText else style.colors.accent)
             }
         }
@@ -668,6 +594,7 @@ fun CharacterCardScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CharacterHeroCard(
     character: BookCharacter,
@@ -713,10 +640,10 @@ private fun CharacterHeroCard(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Row(
+                    FlowRow(
                         modifier = Modifier.padding(top = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         RolePill(character.roleLabel(), compact = false)
                         InfoPill(character.genderLabel(), maxWidth = 72.dp)
@@ -737,14 +664,14 @@ private fun CharacterHeroCard(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(96.dp),
+                        .heightIn(min = 96.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     highlights.forEach { (label, value) ->
                         Surface(
                             modifier = Modifier
                                 .weight(1f)
-                                .fillMaxHeight(),
+                                .heightIn(min = 96.dp),
                             color = style.colors.page.copy(alpha = 0.58f),
                             shape = RoundedCornerShape(style.smallRadius),
                             border = androidx.compose.foundation.BorderStroke(1.dp, style.colors.stroke)
@@ -802,8 +729,8 @@ private fun CharacterSpeechRouteQuickSwitch(
                 Text(
                     text = speechRouteSummary(route, groups, defaultText = "使用默认朗读引擎", allCatalogGroups = allGroups),
                     color = style.colors.text,
-                    fontSize = 13.sp,
-                    maxLines = 1,
+                    fontSize = 14.sp,
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = 3.dp)
                 )
@@ -872,6 +799,7 @@ private fun CharacterSection(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CharacterEditScreen(
     title: String,
@@ -892,7 +820,7 @@ fun CharacterEditScreen(
         title = title,
         onBack = onBack,
         actions = {
-            TextButton(onClick = onSave) { Text("保存", color = style.colors.accent) }
+            KnowledgeTextAction(onClick = onSave) { Text("保存", color = style.colors.accent) }
         }
     ) {
         LazyColumn(
@@ -910,13 +838,12 @@ fun CharacterEditScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         CharacterAvatar(draft.avatar, draft.name, 82)
-                        Column(modifier = Modifier.padding(start = 14.dp)) {
+                        Column(modifier = Modifier.weight(1f).padding(start = 14.dp)) {
                             Text("角色头像", color = style.colors.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                            Row(
-                                modifier = Modifier
-                                    .padding(top = 8.dp)
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            FlowRow(
+                                modifier = Modifier.padding(top = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 SmallAction("本地", onPickLocalAvatar)
                                 SmallAction("在线", onPickOnlineAvatar)
@@ -1009,45 +936,14 @@ private fun CharacterSpeechRouteEditor(
 private fun GenderSelector(gender: String, onGenderChange: (String) -> Unit) {
     val style = rememberCharacterStyle()
     val current = BookCharacter.normalizeGender(gender)
-    Surface(color = style.colors.card, shape = RoundedCornerShape(style.radius)) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Text("角色性别", color = style.colors.subText, fontSize = 13.sp)
-            Row(
-                modifier = Modifier.padding(top = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                listOf(
-                    BookCharacter.GENDER_UNKNOWN to "未知",
-                    BookCharacter.GENDER_MALE to "男",
-                    BookCharacter.GENDER_FEMALE to "女"
-                ).forEach { (value, label) ->
-                    val selected = current == value
-                    Surface(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(style.smallRadius))
-                            .clickable { onGenderChange(value) },
-                        color = if (selected) style.colors.accent.copy(alpha = 0.16f) else style.colors.page,
-                        shape = RoundedCornerShape(style.smallRadius),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, if (selected) style.colors.accent else style.colors.stroke)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(38.dp)
-                                .padding(horizontal = 4.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = label,
-                                color = if (selected) style.colors.accent else style.colors.text,
-                                fontSize = 13.sp,
-                                textAlign = TextAlign.Center,
-                                maxLines = 1
-                            )
-                        }
-                    }
-                }
+    val choices = listOf(BookCharacter.GENDER_UNKNOWN to "未知", BookCharacter.GENDER_MALE to "男", BookCharacter.GENDER_FEMALE to "女")
+    KnowledgeCardSurface(style) {
+        Text("角色性别", color = style.colors.text, fontWeight = FontWeight.SemiBold)
+        choices.forEach { (value, label) ->
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(selected = current == value, role = Role.RadioButton, onClick = { onGenderChange(value) }),
+                verticalAlignment = Alignment.CenterVertically) {
+                KnowledgeRadio(selected = current == value, onClick = null)
+                Text(label, color = style.colors.text, modifier = Modifier.padding(start = 12.dp))
             }
         }
     }
@@ -1056,47 +952,14 @@ private fun GenderSelector(gender: String, onGenderChange: (String) -> Unit) {
 @Composable
 private fun RoleSelector(role: Int, onRoleChange: (Int) -> Unit) {
     val style = rememberCharacterStyle()
-    Surface(color = style.colors.card, shape = RoundedCornerShape(style.radius)) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Text("角色类型", color = style.colors.subText, fontSize = 13.sp)
-            Row(
-                modifier = Modifier.padding(top = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                listOf(
-                    BookCharacter.ROLE_NORMAL to "普通角色",
-                    BookCharacter.ROLE_IMPORTANT to "重要角色",
-                    BookCharacter.ROLE_MAIN to "主角"
-                ).forEach { (value, label) ->
-                    val selected = role == value
-                    Surface(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(style.smallRadius))
-                            .clickable { onRoleChange(value) },
-                        color = if (selected) style.colors.accent.copy(alpha = 0.16f) else style.colors.page,
-                        shape = RoundedCornerShape(style.smallRadius),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, if (selected) style.colors.accent else style.colors.stroke)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(38.dp)
-                                .padding(horizontal = 4.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = label,
-                                color = if (selected) style.colors.accent else style.colors.text,
-                                fontSize = 13.sp,
-                                lineHeight = 18.sp,
-                                textAlign = TextAlign.Center,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
+    val choices = listOf(BookCharacter.ROLE_NORMAL to "普通角色", BookCharacter.ROLE_IMPORTANT to "重要角色", BookCharacter.ROLE_MAIN to "主角")
+    KnowledgeCardSurface(style) {
+        Text("角色类型", color = style.colors.text, fontWeight = FontWeight.SemiBold)
+        choices.forEach { (value, label) ->
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(selected = role == value, role = Role.RadioButton, onClick = { onRoleChange(value) }),
+                verticalAlignment = Alignment.CenterVertically) {
+                KnowledgeRadio(selected = role == value, onClick = null)
+                Text(label, color = style.colors.text, modifier = Modifier.padding(start = 12.dp))
             }
         }
     }
@@ -1104,22 +967,11 @@ private fun RoleSelector(role: Int, onRoleChange: (Int) -> Unit) {
 
 @Composable
 private fun CharacterTextField(
-    label: String,
-    value: String,
-    onChange: (String) -> Unit,
-    singleLine: Boolean = false,
-    minLines: Int = 2
+    label: String, value: String, onChange: (String) -> Unit,
+    singleLine: Boolean = false, minLines: Int = 2
 ) {
-    val style = rememberCharacterStyle()
-    OutlinedTextField(
-        value = value,
-        onValueChange = onChange,
-        label = { Text(label) },
-        singleLine = singleLine,
-        minLines = if (singleLine) 1 else minLines,
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(style.smallRadius)
-    )
+    KnowledgeField(value, onChange, Modifier.fillMaxWidth(), singleLine = singleLine,
+        minLines = if (singleLine) 1 else minLines, label = label)
 }
 
 @Composable
@@ -1162,46 +1014,48 @@ fun CharacterRelationScreen(
     val centerRelations = remember(relations, graphCenterId) {
         directRelationsForCenter(relations, graphCenterId)
     }
+    var relationTab by rememberSaveable { mutableStateOf(0) }
+    val relationStateHolder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     CharacterScaffold(
         title = "角色关系网",
-        subtitle = "主角视角 · ${graphCharacters.size} 个角色 · ${relations.size} 条关系",
-        onBack = onBack,
-        actions = {
-            TextButton(onClick = onAiCompleteRelations) { Text("AI 完善", color = style.colors.accent) }
-            TextButton(onClick = onAddRelation) { Text("添加关系", color = style.colors.accent) }
-        }
+        subtitle = "${graphCharacters.size} 个角色 · ${relations.size} 条关系",
+        onBack = onBack
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .navigationBarsPadding()
         ) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                KnowledgeOutlineAction(onClick = onAddRelation, modifier = Modifier.weight(1f)) { Text("添加关系") }
+                KnowledgeOutlineAction(onClick = onAiCompleteRelations, modifier = Modifier.weight(1f)) { Text("AI 完善") }
+            }
             if (graphCharacters.isEmpty()) {
-                EmptyCharacterCard("暂无关系，点击右上角添加角色关系。")
+                EmptyCharacterCard("暂无关系，可手动添加或使用 AI 完善。")
                 Spacer(modifier = Modifier.weight(1f))
             } else {
+                Text("当前视角", color = style.colors.subText, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 18.dp))
                 CharacterCenterSelector(graphCharacters, graphCenterId, onSelectCenter)
-                CharacterGraph(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .padding(start = 14.dp, end = 14.dp),
-                    characters = graphCharacters,
-                    relations = centerRelations,
-                    selectedCenterId = graphCenterId,
-                    onCharacterClick = onOpenCard,
-                    onRelationClick = onSelectRelation
+                KnowledgeNativeTabs(
+                    labels = listOf("关系图", "直接关系 ${centerRelations.size}"),
+                    selected = relationTab, onSelect = { relationTab = it }
                 )
+                // Graph owns horizontal pan/zoom; do not put a competing swiping pager over it.
+                Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp)) {
+                    relationStateHolder.SaveableStateProvider("relation:$relationTab") {
+                        if (relationTab == 0) CharacterGraph(
+                            modifier = Modifier.fillMaxSize(), characters = graphCharacters,
+                            relations = centerRelations, selectedCenterId = graphCenterId,
+                            onCharacterClick = onOpenCard, onRelationClick = onSelectRelation
+                        ) else RelationListPanel(
+                            modifier = Modifier.fillMaxSize(), relations = centerRelations, characters = characters,
+                            onEdit = onEditRelation, onDelete = onDeleteRelation,
+                            onOpen = onSelectRelation
+                        )
+                    }
+                }
             }
-            RelationListPanel(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 10.dp),
-                relations = centerRelations,
-                characters = characters,
-                onEdit = onEditRelation,
-                onDelete = onDeleteRelation
-            )
         }
     }
     selectedRelation?.let {
@@ -1276,8 +1130,10 @@ private fun CharacterGraph(
 ) {
     val style = rememberCharacterStyle()
     val density = LocalDensity.current
-    var scale by remember { mutableFloatStateOf(1f) }
-    var pan by remember { mutableStateOf(Offset.Zero) }
+    var scale by rememberSaveable { mutableFloatStateOf(1f) }
+    var panX by rememberSaveable { mutableFloatStateOf(0f) }
+    var panY by rememberSaveable { mutableFloatStateOf(0f) }
+    val pan = Offset(panX, panY)
     val visibleCharacters = remember(characters, relations, selectedCenterId) {
         buildVisibleCharacters(characters, relations, selectedCenterId)
     }
@@ -1291,10 +1147,9 @@ private fun CharacterGraph(
     val visibleKey = remember(visibleCharacters) {
         visibleCharacters.joinToString("|") { it.id.toString() }
     }
-    Surface(
-        modifier = modifier.shadow(8.dp, RoundedCornerShape(style.radius), clip = false),
-        color = style.colors.card,
-        shape = RoundedCornerShape(style.radius)
+    LegadoMiuixCard(
+        modifier = modifier, color = style.colors.card, contentColor = style.colors.text,
+        cornerRadius = style.radius, insidePadding = PaddingValues(0.dp)
     ) {
         BoxWithConstraints(
             modifier = Modifier.fillMaxSize()
@@ -1310,9 +1165,15 @@ private fun CharacterGraph(
             val minScale = remember(fitScale) {
                 graphMinScale(fitScale)
             }
-            LaunchedEffect(visibleKey, selectedCenterId, layout.canvasWidth, layout.canvasHeight) {
-                scale = fitScale
-                pan = Offset.Zero
+            val layoutKey = "$visibleKey:$selectedCenterId:${layout.canvasWidth}:${layout.canvasHeight}:$widthPx:$heightPx"
+            var savedLayoutKey by rememberSaveable { mutableStateOf("") }
+            LaunchedEffect(layoutKey) {
+                if (savedLayoutKey != layoutKey) {
+                    scale = fitScale
+                    panX = 0f
+                    panY = 0f
+                    savedLayoutKey = layoutKey
+                }
             }
             Box(
                 modifier = Modifier
@@ -1322,15 +1183,18 @@ private fun CharacterGraph(
                             val oldScale = scale.coerceAtLeast(0.01f)
                             val nextScale = (scale * zoom).coerceIn(minScale, 2.4f)
                             val viewportCenter = Offset(size.width / 2f, size.height / 2f)
-                            val zoomPan = (centroid - viewportCenter - pan) * (1f - nextScale / oldScale)
+                            val currentPan = Offset(panX, panY)
+                            val zoomPan = (centroid - viewportCenter - currentPan) * (1f - nextScale / oldScale)
                             scale = nextScale
-                            pan = constrainGraphPan(
-                                pan = pan + p + zoomPan,
+                            val nextPan = constrainGraphPan(
+                                pan = currentPan + p + zoomPan,
                                 width = size.width.toFloat(),
                                 height = size.height.toFloat(),
                                 layout = layout,
                                 scale = nextScale
                             )
+                            panX = nextPan.x
+                            panY = nextPan.y
                         }
                     }
             ) {
@@ -1803,66 +1667,35 @@ private fun RelationListPanel(
     relations: List<BookCharacterRelation>,
     characters: List<BookCharacter>,
     onEdit: (BookCharacterRelation) -> Unit,
-    onDelete: (BookCharacterRelation) -> Unit
+    onDelete: (BookCharacterRelation) -> Unit,
+    onOpen: (BookCharacterRelation) -> Unit
 ) {
     val style = rememberCharacterStyle()
-    var expanded by remember { mutableStateOf(false) }
-    val panelHeight = if (expanded) 280.dp else 118.dp
-    Surface(
-        color = style.colors.page.copy(alpha = 0.96f),
-        shape = RoundedCornerShape(style.radius),
-        shadowElevation = 10.dp,
-        modifier = modifier
-            .fillMaxWidth()
-            .height(panelHeight)
-    ) {
-        Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp)) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { expanded = !expanded },
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("关系列表", color = style.colors.text, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                Text("${relations.size} 条", color = style.colors.subText, fontSize = 12.sp, modifier = Modifier.padding(end = 12.dp))
-                Text(if (expanded) "收起" else "展开", color = style.colors.accent, fontSize = 13.sp)
-            }
-            if (!expanded) {
-                val first = relations.firstOrNull()
-                val summary = first?.let { relation ->
-                    val from = characters.firstOrNull { it.id == relation.fromCharacterId }?.displayName().orEmpty()
-                    val to = characters.firstOrNull { it.id == relation.toCharacterId }?.displayName().orEmpty()
-                    "$from → $to · ${relation.displayName()}"
-                } ?: "暂无关系，点击右上角添加"
-                Text(
-                    text = summary,
-                    color = style.colors.subText,
-                    fontSize = 12.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 12.dp)
-                )
-            } else {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .padding(top = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(relations.take(12), key = { it.id }) { relation ->
-                        val from = characters.firstOrNull { it.id == relation.fromCharacterId }?.displayName().orEmpty()
-                        val to = characters.firstOrNull { it.id == relation.toCharacterId }?.displayName().orEmpty()
-                        Surface(color = style.colors.card, shape = RoundedCornerShape(style.smallRadius)) {
-                            Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text("$from → $to", color = style.colors.text, fontSize = 14.sp, maxLines = 1)
-                                    Text(relation.displayName(), color = style.colors.subText, fontSize = 12.sp, maxLines = 1)
-                                }
-                                TextButton(onClick = { onEdit(relation) }) { Text("编辑", color = style.colors.accent) }
-                                TextButton(onClick = { onDelete(relation) }) { Text("删除", color = style.colors.danger) }
-                            }
-                        }
+    var query by rememberSaveable { mutableStateOf("") }
+    val names = remember(characters) { characters.associate { it.id to it.displayName() } }
+    val visible = relations.filter { relation ->
+        query.isBlank() || listOf(names[relation.fromCharacterId].orEmpty(), names[relation.toCharacterId].orEmpty(),
+            relation.displayName(), relation.description, relation.relationType).any { it.contains(query.trim(), ignoreCase = true) }
+    }
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        KnowledgeField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true, label = "搜索当前直接关系")
+        Text("显示 ${visible.size} / ${relations.size} 条", color = style.colors.subText, fontSize = 13.sp)
+        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (visible.isEmpty()) item { EmptyCharacterCard("没有符合条件的直接关系。") }
+            items(visible, key = { it.id }) { relation ->
+                val from = names[relation.fromCharacterId].orEmpty()
+                val to = names[relation.toCharacterId].orEmpty()
+                KnowledgeCardSurface(style) {
+                    Column(Modifier.fillMaxWidth().clickable { onOpen(relation) }) {
+                        Text("$from → $to", color = style.colors.text, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
+                        Text(relation.displayName(), color = style.colors.accent, fontSize = 14.sp)
+                        if (relation.description.isNotBlank()) Text(relation.description, color = style.colors.subText,
+                            maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        KnowledgeOutlineAction(onClick = { onOpen(relation) }, modifier = Modifier.weight(1f)) { Text("查看详情") }
+                        KnowledgeTextAction(onClick = { onEdit(relation) }) { Text("编辑") }
+                        KnowledgeTextAction(onClick = { onDelete(relation) }) { Text("删除", color = style.colors.danger) }
                     }
                 }
             }
@@ -1886,7 +1719,7 @@ private fun RelationDetailDialog(
         containerColor = style.colors.card,
         title = { Text(relation.displayName()) },
         text = {
-            Column {
+            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("$from → $to")
                 Text("属性：${relation.relationType.ifBlank { "未填写" }}")
                 Text("强度：${relation.strength}")
@@ -1896,8 +1729,8 @@ private fun RelationDetailDialog(
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onEdit) { Text("编辑") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("关闭") } }
+        confirmButton = { KnowledgeTextAction(onClick = onEdit) { Text("编辑") } },
+        dismissButton = { KnowledgeTextAction(onClick = onDismiss) { Text("关闭") } }
     )
 }
 
@@ -1910,13 +1743,15 @@ private fun RelationEditSheet(
 ) {
     var editing by remember(draft) { mutableStateOf(draft) }
     var selectingTarget by remember { mutableStateOf<RelationSelectTarget?>(null) }
+    var discard by remember(draft) { mutableStateOf(false) }
+    val requestDismiss: () -> Unit = { if (editing != draft) discard = true else onDismiss() }
     val style = rememberCharacterStyle()
     val palette = style.toCharacterMiuixPalette()
     CharacterBackHandler {
         if (selectingTarget != null) {
             selectingTarget = null
         } else {
-            onDismiss()
+            requestDismiss()
         }
     }
     Box(
@@ -1926,7 +1761,7 @@ private fun RelationEditSheet(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = if (AppConfig.isNightTheme) 0.34f else 0.22f))
-                .clickable(onClick = onDismiss)
+                .clickable(onClick = requestDismiss)
         )
         LegadoMiuixCard(
             modifier = Modifier
@@ -1983,7 +1818,7 @@ private fun RelationEditSheet(
                         LegadoMiuixActionButton(
                             text = "取消",
                             palette = palette,
-                            onClick = onDismiss,
+                            onClick = requestDismiss,
                             modifier = Modifier.weight(1f),
                             cornerRadius = style.smallRadius
                         )
@@ -2000,6 +1835,12 @@ private fun RelationEditSheet(
             }
         }
     }
+    if (discard) AlertDialog(
+        onDismissRequest = { discard = false },
+        title = { Text("放弃未保存的关系修改？") },
+        confirmButton = { KnowledgeTextAction(onClick = { discard = false; onDismiss() }) { Text("放弃") } },
+        dismissButton = { KnowledgeTextAction(onClick = { discard = false }) { Text("继续编辑") } }
+    )
     selectingTarget?.let { target ->
         CharacterSelectDialog(
             title = if (target == RelationSelectTarget.FROM) "选择角色 A" else "选择角色 B",
@@ -2019,7 +1860,7 @@ private fun RelationEditSheet(
 }
 
 @Composable
-private fun CharacterBackHandler(onBack: () -> Unit) {
+internal fun CharacterBackHandler(onBack: () -> Unit) {
     val activity = LocalContext.current as? AppCompatActivity ?: return
     val currentOnBack by rememberUpdatedState(onBack)
     DisposableEffect(activity) {
@@ -2096,64 +1937,68 @@ private fun CharacterSelectDialog(
     onSelect: (Long) -> Unit
 ) {
     val style = rememberCharacterStyle()
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(style.radius),
-        containerColor = style.colors.card,
-        title = { Text(title, color = style.colors.text) },
-        text = {
-            LazyColumn(
-                modifier = Modifier.heightIn(max = 420.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(characters, key = { it.id }) { character ->
-                    val selected = character.id == selectedId
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onSelect(character.id) },
-                        color = if (selected) style.colors.accent.copy(alpha = 0.14f) else style.colors.page,
-                        shape = RoundedCornerShape(style.smallRadius),
-                        border = androidx.compose.foundation.BorderStroke(
-                            1.dp,
-                            if (selected) style.colors.accent else style.colors.stroke
-                        )
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
+    var query by rememberSaveable { mutableStateOf("") }
+    val keyword = query.trim()
+    val visible = characters.filter { character ->
+        keyword.isEmpty() || listOf(character.displayName(), character.identity, character.roleLabel(),
+            character.genderLabel()).any { it.contains(keyword, ignoreCase = true) }
+    }
+    val palette = style.toCharacterMiuixPalette()
+    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
+        LegadoMiuixCard(
+            modifier = Modifier.fillMaxWidth().imePadding().heightIn(max = 580.dp),
+            color = style.colors.card, contentColor = style.colors.text,
+            cornerRadius = style.radius, insidePadding = PaddingValues(14.dp)
+        ) {
+            Text(title, color = style.colors.text, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(8.dp))
+            KnowledgeField(query, { query = it }, Modifier.fillMaxWidth(),
+                singleLine = true, placeholder = "搜索角色姓名、身份")
+            Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("显示 ${visible.size} / ${characters.size} 位角色", color = style.colors.subText,
+                    fontSize = 13.sp, modifier = Modifier.weight(1f))
+                if (query.isNotEmpty()) KnowledgeTextAction(onClick = { query = "" }) { Text("清空") }
+            }
+            if (visible.isEmpty()) {
+                Text(if (characters.isEmpty()) "暂无角色" else "没有匹配的角色",
+                    color = style.colors.subText, modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
+                    textAlign = TextAlign.Center)
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 350.dp).weight(1f, fill = false),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(visible, key = { it.id }) { character ->
+                        val selected = character.id == selectedId
+                        LegadoMiuixCard(
+                            modifier = Modifier.fillMaxWidth().selectable(
+                                selected = selected, role = Role.RadioButton,
+                                onClick = { onSelect(character.id) }
+                            ),
+                            color = if (selected) style.colors.accent.copy(alpha = 0.14f) else style.colors.page,
+                            contentColor = style.colors.text, cornerRadius = style.smallRadius,
+                            insidePadding = PaddingValues(10.dp)
                         ) {
-                            CharacterAvatar(character.avatar, character.displayName(), 44)
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(start = 12.dp)
-                            ) {
-                                Text(
-                                    character.displayName(),
-                                    color = style.colors.text,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    character.identity.ifBlank { character.roleLabel() },
-                                    color = style.colors.subText,
-                                    fontSize = 12.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            if (selected) {
-                                Text("已选", color = style.colors.accent, fontSize = 12.sp)
+                            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                                CharacterAvatar(character.avatar, character.displayName(), 44)
+                                Column(Modifier.weight(1f).padding(start = 10.dp)) {
+                                    Text(character.displayName(), color = style.colors.text,
+                                        fontWeight = FontWeight.SemiBold, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                                    Text(listOfNotNull(character.identity.takeIf { it.isNotBlank() },
+                                        character.roleLabel(), character.genderLabel()).joinToString(" · "),
+                                        color = style.colors.subText, fontSize = 13.sp, maxLines = 3,
+                                        overflow = TextOverflow.Ellipsis)
+                                }
+                                KnowledgeRadio(selected = selected, onClick = null)
                             }
                         }
                     }
                 }
             }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭", color = style.colors.accent) } }
-    )
+            Spacer(Modifier.height(8.dp))
+            LegadoMiuixActionButton("取消", palette, onDismiss, Modifier.fillMaxWidth(), minHeight = 48.dp)
+        }
+    }
 }
 
 @Composable
@@ -2177,18 +2022,11 @@ private fun RolePill(text: String, compact: Boolean, modifier: Modifier = Modifi
 @Composable
 private fun SmallAction(text: String, onClick: () -> Unit, danger: Boolean = false) {
     val style = rememberCharacterStyle()
-    Surface(
-        modifier = Modifier.clickable(onClick = onClick),
-        color = if (danger) style.colors.danger.copy(alpha = 0.10f) else style.colors.accent.copy(alpha = 0.12f),
-        shape = RoundedCornerShape(style.smallRadius)
-    ) {
-        Text(
-            text = text,
-            color = if (danger) style.colors.danger else style.colors.accent,
-            fontSize = 12.sp,
-            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
-        )
-    }
+    LegadoMiuixActionButton(
+        text = text, palette = style.toCharacterMiuixPalette(), onClick = onClick,
+        danger = danger, minHeight = 48.dp, minWidth = 0.dp,
+        insidePadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+    )
 }
 
 @Composable

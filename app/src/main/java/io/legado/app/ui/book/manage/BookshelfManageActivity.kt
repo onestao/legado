@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.os.Bundle
 import android.view.Menu
 import android.view.MenuItem
+import android.view.View
 import android.widget.CheckBox
 import android.widget.LinearLayout
 import androidx.activity.viewModels
@@ -181,7 +182,6 @@ class BookshelfManageActivity :
     private fun initRecyclerView() {
         binding.recyclerView.setEdgeEffectColor(primaryColor)
         binding.recyclerView.layoutManager = LinearLayoutManager(this)
-        binding.recyclerView.addItemDecoration(VerticalDivider(this))
         binding.recyclerView.adapter = adapter
         itemTouchCallback.isCanDrag = AppConfig.bookshelfSort == 3
         val dragSelectTouchHelper: DragSelectTouchHelper =
@@ -449,7 +449,11 @@ class BookshelfManageActivity :
     }
 
     override fun upSelectCount() {
-        binding.selectActionBar.upCountView(adapter.selection.size, adapter.getItems().size)
+        val total = adapter.getItems().size
+        val selected = adapter.selection.size
+        binding.selectActionBar.upCountView(selected, total)
+        binding.tvSummary.text = getString(R.string.p8b_selected_books, total, selected)
+        binding.tvEmpty.visibility = if (total == 0) View.VISIBLE else View.GONE
     }
 
     override fun updateBook(vararg book: Book) {

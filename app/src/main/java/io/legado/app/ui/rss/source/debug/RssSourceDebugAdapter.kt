@@ -4,6 +4,7 @@ import android.content.Context
 import android.view.View
 import android.view.ViewGroup
 import io.legado.app.R
+import io.legado.app.ui.ruleedit.RuleEditChrome
 import io.legado.app.base.adapter.ItemViewHolder
 import io.legado.app.base.adapter.RecyclerAdapter
 import io.legado.app.databinding.ItemLogBinding
@@ -12,7 +13,7 @@ class RssSourceDebugAdapter(context: Context) :
     RecyclerAdapter<String, ItemLogBinding>(context) {
 
     override fun getViewBinding(parent: ViewGroup): ItemLogBinding {
-        return ItemLogBinding.inflate(inflater, parent, false)
+        return ItemLogBinding.inflate(inflater, parent, false).also { RuleEditChrome.log(it.textView) }
     }
 
     override fun convert(

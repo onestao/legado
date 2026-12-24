@@ -1,5 +1,6 @@
 package io.legado.app.ui.main.my
 
+import android.content.Context
 import android.content.SharedPreferences
 import android.content.res.XmlResourceParser
 import android.os.Bundle
@@ -26,7 +27,7 @@ import io.legado.app.ui.about.AboutActivity
 import io.legado.app.ui.about.ReadRecordActivity
 import io.legado.app.ui.book.bookmark.AllBookmarkActivity
 import io.legado.app.ui.book.cache.CacheManageActivity
-import io.legado.app.ui.book.read.config.SpeakEngineDialog
+import io.legado.app.ui.book.read.config.AudioResourceManagementActivity
 import io.legado.app.ui.book.source.manage.BookSourceActivity
 import io.legado.app.ui.book.toc.rule.TxtTocRuleActivity
 import io.legado.app.ui.config.ConfigActivity
@@ -40,6 +41,8 @@ import io.legado.app.ui.autoTask.AutoTaskActivity
 import io.legado.app.ui.replace.ReplaceRuleActivity
 import io.legado.app.ui.rss.source.manage.RssSourceActivity
 import io.legado.app.ui.widget.compose.ComposeActionListDialog
+import io.legado.app.ui.widget.compose.LegadoComposeTheme
+import io.legado.app.ui.config.compose.SETTINGS_SEARCH_ORIGIN_EXTRA
 import io.legado.app.utils.defaultSharedPreferences
 import io.legado.app.utils.getPrefBoolean
 import io.legado.app.utils.getPrefString
@@ -55,6 +58,17 @@ import io.legado.app.utils.viewbindingdelegate.viewBinding
 import io.legado.app.utils.LogUtils
 import org.xmlpull.v1.XmlPullParser
 
+// The sole global audio-resource entry; keep the legacy key for search aliases and callbacks.
+internal fun audioManagementMyRow(context: Context) = MySettingsRowModel(
+    key = "speakEngineManage",
+    title = context.getString(R.string.audio_resource_management),
+    summary = context.getString(R.string.audio_resource_management_summary),
+    searchAliases = listOf("朗读", "引擎", "TTS", "语音", "声音", "发言人", "音频", "插件", "语音包", "音色", "配乐", "音效", "多角色", "朗读引擎管理")
+)
+
+internal fun openMyAudioResources(context: Context) =
+    AudioResourceManagementActivity.start(context, AudioResourceManagementActivity.Section.HOME)
+
 class MyFragment() : BaseFragment(R.layout.fragment_my_config),
     MainFragmentInterface,
     SharedPreferences.OnSharedPreferenceChangeListener {
@@ -68,9 +82,8 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config),
     override val position: Int? get() = arguments?.getInt("position")
 
     private val binding by viewBinding(FragmentMyConfigBinding::bind)
-    private val settingsSearchView by lazy(LazyThreadSafetyMode.NONE) {
-        binding.root.findViewById<SearchView>(R.id.search_view)
-    }
+    private val settingsSearchView: SearchView
+        get() = binding.root.findViewById(R.id.search_view)
     private val searchQueryState = mutableStateOf("")
     private val themeModeState = mutableStateOf("0")
     private val webServiceState = mutableStateOf(
@@ -86,10 +99,17 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config),
     override fun onFragmentCreated(view: View, savedInstanceState: Bundle?) {
         setSupportToolbar(binding.titleBar.toolbar)
         requireContext().putPrefBoolean(PreferKey.webService, WebService.isRun)
+        searchQueryState.value = savedInstanceState?.getString("mySettingsSearchQuery") ?: searchQueryState.value
         initSearchView()
+        if (searchQueryState.value.isNotBlank()) settingsSearchView.setQuery(searchQueryState.value, false)
         applySearchBarStyle()
         installComposeContent()
         updateSettingsState()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("mySettingsSearchQuery", searchQueryState.value)
+        super.onSaveInstanceState(outState)
     }
 
     override fun observeLiveBus() {
@@ -146,12 +166,14 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config),
     private fun installComposeContent() {
         binding.preFragment.removeAllViews()
         val composeView = ComposeView(requireContext()).apply {
+            id = R.id.settings_overview_content_compose
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
+                LegadoComposeTheme {
                 MySettingsScreen(
                     sections = sections,
                     subSearchItems = subSearchItems,
@@ -166,6 +188,7 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config),
                     onAutoTaskServiceClick = ::handleAutoTaskServiceClick,
                     onRowClick = ::handleRowClick
                 )
+                }
             }
         }
         binding.preFragment.addView(composeView)
@@ -314,15 +337,14 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config),
             startActivity<ConfigActivity> {
                 putExtra("configTag", searchTarget.ownerConfigTag)
                 putExtra("targetKey", searchTarget.key)
+                putExtra(SETTINGS_SEARCH_ORIGIN_EXTRA, true)
             }
             return
         }
         when (key) {
             "bookSourceManage" -> startActivity<BookSourceActivity>()
             "rssSourceManage" -> startActivity<RssSourceActivity>()
-            "speakEngineManage" -> showDialogFragment(
-                SpeakEngineDialog.newInstance(SpeakEngineDialog.ENTRY_MY_GLOBAL)
-            )
+            "speakEngineManage" -> openMyAudioResources(requireContext())
             "replaceManage" -> startActivity<ReplaceRuleActivity>()
             "dictRuleManage" -> startActivity<DictRuleActivity>()
             "txtTocRuleManage" -> startActivity<TxtTocRuleActivity>()
@@ -363,12 +385,7 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config),
                 rows = listOf(
                     actionRow("bookSourceManage", R.string.book_source_manage, R.string.book_source_manage_desc),
                     actionRow("rssSourceManage", R.string.rss_source_manage, R.string.rss_source_manage_summary),
-                    actionRow(
-                        key = "speakEngineManage",
-                        titleRes = R.string.speak_engine_manage,
-                        summaryRes = R.string.speak_engine_manage_summary,
-                        searchAliases = listOf("朗读", "引擎", "TTS", "语音", "朗读引擎管理")
-                    ),
+                    audioManagementMyRow(requireContext()),
                     actionRow("txtTocRuleManage", R.string.txt_toc_rule, R.string.config_txt_toc_rule),
                     actionRow("replaceManage", R.string.replace_purify, R.string.replace_purify_desc),
                     actionRow("dictRuleManage", R.string.dict_rule, R.string.config_dict_rule)

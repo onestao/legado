@@ -24,7 +24,7 @@ import io.legado.app.utils.*
 import io.legado.app.utils.viewbindingdelegate.viewBinding
 
 
-class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud) {
+class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud), VoiceSpeedCorrectionDialogFragment.CallBack {
     private val callBack: CallBack? get() = activity as? CallBack
     private val binding by viewBinding(DialogReadAloudBinding::bind)
 
@@ -117,10 +117,12 @@ class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud) {
         llCatalog.setOnClickListener { callBack?.openChapterList() }
         llToBackstage.setOnClickListener { callBack?.finish() }
         cbTtsFollowSys.setOnCheckedChangeListener { _, isChecked ->
-            AppConfig.ttsFlowSys = isChecked
+            val changed = AppConfig.ttsFlowSys != isChecked
+            if (changed) AppConfig.ttsFlowSys = isChecked
             upTtsSpeechRateEnabled(!isChecked)
             upVoiceSpeedCorrectionChip()
-            upTtsSpeechRate()
+            // A child popup may reflect an already-applied state in this checkbox: no second service command.
+            if (changed) upTtsSpeechRate()
         }
         tvVoiceSpeedCorrection.setOnClickListener {
             val route = ReadAloud.speechRoute
@@ -188,6 +190,13 @@ class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud) {
                 ReadAloud.setTimer(requireContext(), seekTimer.progress)
             }
         })
+    }
+
+    override fun onVoiceSpeedCorrectionChanged() {
+        if (!isAdded || view == null) return
+        binding.cbTtsFollowSys.isChecked = AppConfig.ttsFlowSys
+        upTtsSpeechRateEnabled(!AppConfig.ttsFlowSys)
+        upVoiceSpeedCorrectionChip()
     }
 
     private fun upTtsSpeechRateEnabled(enabled: Boolean) {

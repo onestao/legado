@@ -1,6 +1,16 @@
 package io.legado.app.ui.book.read.config
 
-import io.legado.app.ui.widget.compose.setLegadoContent
+import io.legado.app.ui.widget.compose.AppChromeTopBar
+import io.legado.app.ui.widget.compose.rememberAppManagementPalette
+import io.legado.app.ui.widget.compose.LegadoMiuixCard
+import io.legado.app.ui.widget.compose.LegadoMiuixActionButton
+import io.legado.app.lib.theme.UiDesignEngine
+import top.yukonga.miuix.kmp.basic.TextField as MiuixTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
+
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
@@ -25,7 +35,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -39,6 +48,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.ViewCompositionStrategy
@@ -69,11 +79,16 @@ import io.legado.app.help.readaloud.speech.SpeechRoute
 import io.legado.app.help.readaloud.speech.SpeechVoiceCatalogParser
 import io.legado.app.help.readaloud.speech.TtsEngineMetadataStore
 import io.legado.app.lib.theme.accentColor
+import io.legado.app.lib.theme.uiDesignColorSchemeOrNull
+import io.legado.app.lib.theme.rememberUiDesignSettings
 import io.legado.app.lib.theme.composeActionRadius
 import io.legado.app.lib.theme.composePanelRadius
 import io.legado.app.lib.theme.primaryTextColor
 import io.legado.app.lib.theme.secondaryTextColor
 import io.legado.app.lib.theme.uiTypeface
+import io.legado.app.ui.widget.compose.LegadoMiuixSwitch
+import io.legado.app.ui.widget.compose.LegadoMiuixPalette
+import io.legado.app.ui.widget.compose.LegadoComposeTheme
 import io.legado.app.ui.widget.compose.showComposeConfirmDialog
 import io.legado.app.utils.ColorUtils
 import io.legado.app.utils.GSON
@@ -118,24 +133,26 @@ class HttpTtsGatewayDialog() : BaseDialogFragment(0) {
     ): View {
         return ComposeView(requireContext()).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-            setLegadoContent {
-                HttpTtsGatewayScreen(
-                    isEditing = isEditing,
-                    config = config,
-                    fetchingVoices = fetchingVoices,
-                    fetchStatus = fetchStatus,
-                    fetchIsError = fetchIsError,
-                    streamEnabled = streamEnabled,
-                    onConfigChange = { config = it },
-                    onToggleStream = { enabled ->
-                        streamEnabled = enabled
-                        requireContext().putPrefBoolean(PreferKey.streamReadAloudAudio, enabled)
-                    },
-                    onFetchVoices = ::fetchVoices,
-                    onOpenAdvanced = ::switchToAdvanced,
-                    onSave = ::save,
-                    onClose = { dismiss() }
-                )
+            setContent {
+                LegadoComposeTheme {
+                    HttpTtsGatewayScreen(
+                        isEditing = isEditing,
+                        config = config,
+                        fetchingVoices = fetchingVoices,
+                        fetchStatus = fetchStatus,
+                        fetchIsError = fetchIsError,
+                        streamEnabled = streamEnabled,
+                        onConfigChange = { config = it },
+                        onToggleStream = { enabled ->
+                            streamEnabled = enabled
+                            requireContext().putPrefBoolean(PreferKey.streamReadAloudAudio, enabled)
+                        },
+                        onFetchVoices = ::fetchVoices,
+                        onOpenAdvanced = ::switchToAdvanced,
+                        onSave = ::save,
+                        onClose = { dismiss() }
+                    )
+                }
             }
         }
     }
@@ -362,31 +379,11 @@ private fun HttpTtsGatewayScreen(
             color = colors.page,
             shape = RoundedCornerShape(context.composePanelRadius())
         ) {
-            Column(modifier = Modifier.fillMaxSize().padding(16.dp).imePadding()) {
-                // Header
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = if (isEditing) "编辑语音服务" else "添加语音服务",
-                        color = colors.text,
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.weight(1f)
-                    )
-                    TextButton(onClick = onOpenAdvanced) {
-                        Text("高级规则", color = colors.subText, fontSize = 13.sp)
-                    }
-                    TextButton(onClick = onSave) {
-                        Text("保存", color = colors.accent, fontWeight = FontWeight.SemiBold)
-                    }
-                    TextButton(onClick = onClose) {
-                        Text("关闭", color = colors.subText)
-                    }
-                }
-
+            Column(modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(16.dp).imePadding()) {
+                AppChromeTopBar(if (isEditing) "编辑语音服务" else "添加语音服务",
+                    colors.page, colors.text, rememberAppManagementPalette(), onClose) {}
                 Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState()),
+                    modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     // Preset switcher
@@ -452,18 +449,18 @@ private fun HttpTtsGatewayScreen(
 
                     // Basic Connection Card
                     SectionCard("基础连接", colors) {
-                        OutlinedTextField(
+                        GatewayField(
                             value = config.name,
                             onValueChange = { onConfigChange(config.copy(name = it)) },
-                            label = { Text("服务名称 *") },
+                            label = "服务名称 *",
                             placeholder = { Text("例如：本地焰TTS / 我的克隆音色") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
-                        OutlinedTextField(
+                        GatewayField(
                             value = config.endpoint,
                             onValueChange = { onConfigChange(config.copy(endpoint = it)) },
-                            label = { Text("服务地址 *") },
+                            label = "服务地址 *",
                             placeholder = {
                                 Text(
                                     when (config.preset) {
@@ -481,10 +478,10 @@ private fun HttpTtsGatewayScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            OutlinedTextField(
+                            GatewayField(
                                 value = config.apiKey,
                                 onValueChange = { onConfigChange(config.copy(apiKey = it)) },
-                                label = { Text("API 密钥（可选）") },
+                                label = "API 密钥（可选）",
                                 singleLine = true,
                                 visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
                                 modifier = Modifier.weight(1f)
@@ -496,25 +493,25 @@ private fun HttpTtsGatewayScreen(
 
                         when (config.preset) {
                             HttpTtsGatewayPreset.OPENAI -> {
-                                Row(
+                                Column(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    OutlinedTextField(
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                    GatewayField(
                                         value = config.model,
                                         onValueChange = { onConfigChange(config.copy(model = it)) },
-                                        label = { Text("模型名称") },
+                                        label = "模型名称",
                                         placeholder = { Text("tts-1") },
                                         singleLine = true,
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier.fillMaxWidth()
                                     )
-                                    OutlinedTextField(
+                                    GatewayField(
                                         value = config.defaultVoice,
                                         onValueChange = { onConfigChange(config.copy(defaultVoice = it)) },
-                                        label = { Text("默认音色") },
+                                        label = "默认音色",
                                         placeholder = { Text("alloy") },
                                         singleLine = true,
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier.fillMaxWidth()
                                     )
                                 }
                                 Text("音频格式", color = colors.subText, fontSize = 12.sp)
@@ -535,102 +532,102 @@ private fun HttpTtsGatewayScreen(
                             }
 
                             HttpTtsGatewayPreset.GET_QUERY -> {
-                                Row(
+                                Column(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    OutlinedTextField(
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                    GatewayField(
                                         value = config.textParam,
                                         onValueChange = { onConfigChange(config.copy(textParam = it)) },
-                                        label = { Text("文本参数名 *") },
+                                        label = "文本参数名 *",
                                         singleLine = true,
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier.fillMaxWidth()
                                     )
-                                    OutlinedTextField(
+                                    GatewayField(
                                         value = config.voiceParam,
                                         onValueChange = { onConfigChange(config.copy(voiceParam = it)) },
-                                        label = { Text("音色参数名") },
+                                        label = "音色参数名",
                                         singleLine = true,
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier.fillMaxWidth()
                                     )
                                 }
-                                Row(
+                                Column(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    OutlinedTextField(
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                    GatewayField(
                                         value = config.speedParam,
                                         onValueChange = { onConfigChange(config.copy(speedParam = it)) },
-                                        label = { Text("语速参数名（可选）") },
+                                        label = "语速参数名（可选）",
                                         singleLine = true,
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier.fillMaxWidth()
                                     )
-                                    OutlinedTextField(
+                                    GatewayField(
                                         value = config.defaultVoice,
                                         onValueChange = { onConfigChange(config.copy(defaultVoice = it)) },
-                                        label = { Text("默认音色（可选）") },
+                                        label = "默认音色（可选）",
                                         singleLine = true,
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier.fillMaxWidth()
                                     )
                                 }
                             }
 
                             HttpTtsGatewayPreset.POST_JSON -> {
-                                Row(
+                                Column(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    OutlinedTextField(
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                    GatewayField(
                                         value = config.textParam,
                                         onValueChange = { onConfigChange(config.copy(textParam = it)) },
-                                        label = { Text("文本字段名 *") },
+                                        label = "文本字段名 *",
                                         singleLine = true,
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier.fillMaxWidth()
                                     )
-                                    OutlinedTextField(
+                                    GatewayField(
                                         value = config.voiceParam,
                                         onValueChange = { onConfigChange(config.copy(voiceParam = it)) },
-                                        label = { Text("音色字段名") },
+                                        label = "音色字段名",
                                         singleLine = true,
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier.fillMaxWidth()
                                     )
                                 }
-                                Row(
+                                Column(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    OutlinedTextField(
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                    GatewayField(
                                         value = config.speedParam,
                                         onValueChange = { onConfigChange(config.copy(speedParam = it)) },
-                                        label = { Text("语速字段名（可选）") },
+                                        label = "语速字段名（可选）",
                                         singleLine = true,
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier.fillMaxWidth()
                                     )
-                                    OutlinedTextField(
+                                    GatewayField(
                                         value = config.defaultVoice,
                                         onValueChange = { onConfigChange(config.copy(defaultVoice = it)) },
-                                        label = { Text("默认音色（可选）") },
+                                        label = "默认音色（可选）",
                                         singleLine = true,
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier.fillMaxWidth()
                                     )
                                 }
-                                Row(
+                                Column(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    OutlinedTextField(
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                    GatewayField(
                                         value = config.modelParam,
                                         onValueChange = { onConfigChange(config.copy(modelParam = it)) },
-                                        label = { Text("模型字段名（可选）") },
+                                        label = "模型字段名（可选）",
                                         singleLine = true,
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier.fillMaxWidth()
                                     )
-                                    OutlinedTextField(
+                                    GatewayField(
                                         value = config.model,
                                         onValueChange = { onConfigChange(config.copy(model = it)) },
-                                        label = { Text("模型值（可选）") },
+                                        label = "模型值（可选）",
                                         singleLine = true,
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier.fillMaxWidth()
                                     )
                                 }
                             }
@@ -644,10 +641,10 @@ private fun HttpTtsGatewayScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            OutlinedTextField(
+                            GatewayField(
                                 value = config.voiceListUrl,
                                 onValueChange = { onConfigChange(config.copy(voiceListUrl = it)) },
-                                label = { Text("音色列表地址（可选）") },
+                                label = "音色列表地址（可选）",
                                 placeholder = {
                                     Text(
                                         if (config.preset == HttpTtsGatewayPreset.OPENAI) {
@@ -668,7 +665,7 @@ private fun HttpTtsGatewayScreen(
                             ) {
                                 Text(
                                     text = if (fetchingVoices) "拉取中…" else "拉取音色",
-                                    color = Color.White,
+                                    color = if (ColorUtils.prefersDarkForeground(colors.accent.toArgb())) Color.Black else Color.White,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Medium,
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp)
@@ -684,7 +681,7 @@ private fun HttpTtsGatewayScreen(
                             )
                         }
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             ChipButton(
                                 label = "+ 添加音色",
                                 selected = false,
@@ -716,46 +713,46 @@ private fun HttpTtsGatewayScreen(
                                 color = colors.subText,
                                 fontSize = 11.sp
                             )
-                            Row(
+                            Column(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                OutlinedTextField(
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                GatewayField(
                                     value = config.voiceListPath,
                                     onValueChange = { onConfigChange(config.copy(voiceListPath = it)) },
-                                    label = { Text("列表路径") },
+                                    label = "列表路径",
                                     placeholder = { Text("voices / data.items") },
                                     singleLine = true,
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier.fillMaxWidth()
                                 )
-                                OutlinedTextField(
+                                GatewayField(
                                     value = config.voiceIdField,
                                     onValueChange = { onConfigChange(config.copy(voiceIdField = it)) },
-                                    label = { Text("ID 字段") },
+                                    label = "ID 字段",
                                     placeholder = { Text("id / code") },
                                     singleLine = true,
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier.fillMaxWidth()
                                 )
                             }
-                            Row(
+                            Column(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                OutlinedTextField(
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                GatewayField(
                                     value = config.voiceNameField,
                                     onValueChange = { onConfigChange(config.copy(voiceNameField = it)) },
-                                    label = { Text("名称字段") },
+                                    label = "名称字段",
                                     placeholder = { Text("name / label") },
                                     singleLine = true,
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier.fillMaxWidth()
                                 )
-                                OutlinedTextField(
+                                GatewayField(
                                     value = config.voiceGroupField,
                                     onValueChange = { onConfigChange(config.copy(voiceGroupField = it)) },
-                                    label = { Text("分组字段") },
+                                    label = "分组字段",
                                     placeholder = { Text("可选") },
                                     singleLine = true,
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier.fillMaxWidth()
                                 )
                             }
                         }
@@ -826,7 +823,7 @@ private fun HttpTtsGatewayScreen(
                             ) {
                                 Text(
                                     text = if (previewPhase != null) "停止试听" else "试听测试",
-                                    color = Color.White,
+                                    color = if (ColorUtils.prefersDarkForeground((if (previewPhase != null) colors.danger else colors.accent).toArgb())) Color.Black else Color.White,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Medium,
                                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
@@ -852,7 +849,15 @@ private fun HttpTtsGatewayScreen(
                                     fontSize = 11.sp
                                 )
                             }
-                            Switch(checked = streamEnabled, onCheckedChange = onToggleStream)
+                            LegadoMiuixSwitch(
+                                checked = streamEnabled,
+                                onCheckedChange = onToggleStream,
+                                palette = LegadoMiuixPalette(
+                                    accent = colors.accent, surface = colors.page, surfaceVariant = colors.card,
+                                    primaryText = colors.text, secondaryText = colors.subText, danger = colors.danger,
+                                    onAccent = if (ColorUtils.prefersDarkForeground(colors.accent.toArgb())) Color.Black else Color.White
+                                )
+                            )
                         }
                     }
 
@@ -896,23 +901,23 @@ private fun HttpTtsGatewayScreen(
                                     )
                                 }
                             }
-                            Row(
+                            Column(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                OutlinedTextField(
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                GatewayField(
                                     value = config.authHeaderName,
                                     onValueChange = { onConfigChange(config.copy(authHeaderName = it)) },
-                                    label = { Text("认证头名称") },
+                                    label = "认证头名称",
                                     singleLine = true,
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier.fillMaxWidth()
                                 )
-                                OutlinedTextField(
+                                GatewayField(
                                     value = config.authHeaderPrefix,
                                     onValueChange = { onConfigChange(config.copy(authHeaderPrefix = it)) },
-                                    label = { Text("密钥前缀") },
+                                    label = "密钥前缀",
                                     singleLine = true,
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier.fillMaxWidth()
                                 )
                             }
                             KeyValueListEditor(
@@ -934,6 +939,9 @@ private fun HttpTtsGatewayScreen(
 
                     Spacer(modifier = Modifier.height(24.dp))
                 }
+                LegadoMiuixActionButton("保存", rememberAppManagementPalette().miuix, onClick = onSave,
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp), primary = true, minHeight = 48.dp)
+                TextButton(onClick = onOpenAdvanced, modifier = Modifier.fillMaxWidth()) { Text("高级规则") }
             }
         }
     }
@@ -985,11 +993,9 @@ private fun SectionCard(
     colors: GatewayColors,
     content: @Composable () -> Unit
 ) {
-    Surface(
-        color = colors.card,
-        shape = RoundedCornerShape(LocalContext.current.composeActionRadius()),
-        border = BorderStroke(1.dp, colors.stroke),
-        modifier = Modifier.fillMaxWidth()
+    LegadoMiuixCard(
+        color = colors.card, contentColor = colors.text,
+        cornerRadius = LocalContext.current.composeActionRadius(), modifier = Modifier.fillMaxWidth()
     ) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(12.dp),
@@ -1044,28 +1050,27 @@ private fun KeyValueListEditor(
             }
         }
         items.forEachIndexed { index, pair ->
-            Row(
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                OutlinedTextField(
+                GatewayField(
                     value = pair.key,
                     onValueChange = { nextKey ->
                         onChange(items.toMutableList().apply { this[index] = pair.copy(key = nextKey) })
                     },
-                    label = { Text("键") },
+                    label = "键",
                     singleLine = true,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
+                GatewayField(
                     value = pair.value,
                     onValueChange = { nextVal ->
                         onChange(items.toMutableList().apply { this[index] = pair.copy(value = nextVal) })
                     },
-                    label = { Text("值") },
+                    label = "值",
                     singleLine = true,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.fillMaxWidth()
                 )
                 TextButton(onClick = {
                     onChange(items.toMutableList().apply { removeAt(index) })
@@ -1097,24 +1102,24 @@ private fun AddSpeakerDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text("添加音色", color = colors.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                OutlinedTextField(
+                GatewayField(
                     value = id,
                     onValueChange = { id = it },
-                    label = { Text("音色 ID / 别名 *") },
+                    label = "音色 ID / 别名 *",
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
+                GatewayField(
                     value = name,
                     onValueChange = { name = it },
-                    label = { Text("显示名称（可选）") },
+                    label = "显示名称（可选）",
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
+                GatewayField(
                     value = group,
                     onValueChange = { group = it },
-                    label = { Text("分组（可选）") },
+                    label = "分组（可选）",
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -1163,7 +1168,7 @@ private fun PasteSpeakersDialog(
                     fontSize = 12.sp,
                     lineHeight = 17.sp
                 )
-                OutlinedTextField(
+                GatewayField(
                     value = raw,
                     onValueChange = { raw = it },
                     minLines = 5,
@@ -1197,13 +1202,50 @@ private data class GatewayColors(
 private fun rememberGatewayColors(): GatewayColors {
     val context = LocalContext.current
     val night = AppConfig.isNightTheme
+    val scheme = context.uiDesignColorSchemeOrNull(rememberUiDesignSettings())
     return GatewayColors(
-        page = Color(if (night) 0xff15171b.toInt() else 0xffffffff.toInt()),
-        card = Color(if (night) 0xff20242a.toInt() else 0xfff6f7fa.toInt()),
+        page = scheme?.background ?: Color(if (night) 0xff15171b.toInt() else 0xffffffff.toInt()),
+        card = scheme?.surfaceContainerLow ?: Color(if (night) 0xff20242a.toInt() else 0xfff6f7fa.toInt()),
         text = Color(context.primaryTextColor),
         subText = Color(context.secondaryTextColor),
-        stroke = Color(if (night) 0x26ffffff else 0x18000000),
-        accent = Color(ColorUtils.blendColors(context.accentColor, if (night) 0xffffffff.toInt() else 0xff000000.toInt(), 0.04f)),
-        danger = Color(if (night) 0xffef6c6c.toInt() else 0xffc62828.toInt())
+        stroke = scheme?.outlineVariant ?: Color(if (night) 0x26ffffff else 0x18000000),
+        accent = scheme?.primary ?: Color(ColorUtils.blendColors(context.accentColor, if (night) 0xffffffff.toInt() else 0xff000000.toInt(), 0.04f)),
+        danger = scheme?.error ?: Color(if (night) 0xffef6c6c.toInt() else 0xffc62828.toInt())
     )
+}
+
+@Composable
+private fun GatewayField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    label: String = "",
+    placeholder: (@Composable () -> Unit)? = null,
+    singleLine: Boolean = false,
+    minLines: Int = 1,
+    maxLines: Int = if (singleLine) 1 else Int.MAX_VALUE,
+    visualTransformation: VisualTransformation = VisualTransformation.None
+) {
+    val colors = rememberGatewayColors()
+    val password = visualTransformation is PasswordVisualTransformation
+    val keyboard = if (password || label == "API 密钥（可选）") KeyboardType.Password else KeyboardType.Text
+    if (rememberUiDesignSettings().engine == UiDesignEngine.MIUIX) {
+        Column(modifier) {
+            MiuixTextField(value, onValueChange, modifier = Modifier.fillMaxWidth(),
+                label = label, backgroundColor = colors.page, labelColor = colors.subText,
+                borderColor = colors.accent, cornerRadius = LocalContext.current.composeActionRadius(),
+                singleLine = singleLine, minLines = minLines, maxLines = maxLines,
+                visualTransformation = visualTransformation, keyboardOptions = KeyboardOptions(keyboardType = keyboard),
+                textStyle = LocalTextStyle.current.copy(color = colors.text))
+            if (value.isEmpty()) placeholder?.let { content ->
+                CompositionLocalProvider(LocalTextStyle provides LocalTextStyle.current.copy(color = colors.subText, fontSize = 12.sp)) { content() }
+            }
+        }
+    } else {
+        val labelContent: (@Composable () -> Unit)? = if (label.isBlank()) null else ({ Text(label) })
+        OutlinedTextField(value, onValueChange, modifier = modifier,
+            label = labelContent, placeholder = placeholder,
+            singleLine = singleLine, minLines = minLines, maxLines = maxLines,
+            visualTransformation = visualTransformation, keyboardOptions = KeyboardOptions(keyboardType = keyboard))
+    }
 }

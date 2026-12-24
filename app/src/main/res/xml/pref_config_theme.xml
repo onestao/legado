@@ -2,6 +2,37 @@
 <androidx.preference.PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto">
 
+    <!-- Search index for the real Compose appearance settings. -->
+    <io.legado.app.lib.prefs.Preference
+        android:key="uiDesignEngine"
+        android:summary="@string/ui_design_engine_summary"
+        android:title="@string/ui_design_engine"
+        app:iconSpaceReserved="false" />
+
+    <io.legado.app.lib.prefs.Preference
+        android:key="uiDesignColorMode"
+        android:summary="@string/ui_design_color_mode_summary"
+        android:title="@string/ui_design_color_mode"
+        app:iconSpaceReserved="false" />
+
+    <io.legado.app.lib.prefs.Preference
+        android:key="uiDesignSeedArgb"
+        android:summary="@string/ui_design_color_seed_summary"
+        android:title="@string/ui_design_seed"
+        app:iconSpaceReserved="false" />
+
+    <io.legado.app.lib.prefs.Preference
+        android:key="uiDesignPaletteStyle"
+        android:summary="@string/ui_design_palette_summary"
+        android:title="@string/ui_design_palette"
+        app:iconSpaceReserved="false" />
+
+    <io.legado.app.lib.prefs.Preference
+        android:key="uiDesignGlass"
+        android:summary="@string/ui_design_glass_summary"
+        android:title="@string/ui_design_glass"
+        app:iconSpaceReserved="false" />
+
     <io.legado.app.lib.prefs.IconListPreference
         android:defaultValue="ic_launcher"
         android:entries="@array/icon_names"

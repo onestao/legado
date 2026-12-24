@@ -1,0 +1,4 @@
+<resources>
+    <string name="p8c_rss_read">已读</string>
+    <string name="p8c_rss_unread">未读</string>
+</resources>

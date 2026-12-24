@@ -1,6 +1,6 @@
 package io.legado.app.ui.book.character
 
-import io.legado.app.ui.widget.compose.setLegadoContent
+import io.legado.app.ui.widget.compose.LegadoComposeTheme
 import android.app.Activity
 import android.os.Bundle
 import androidx.compose.runtime.getValue
@@ -49,19 +49,21 @@ class BookCharacterManageActivity : BaseActivity<ViewBinding>(
             ?: ""
         book = appDb.bookDao.getBook(bookUrl)
         composeView.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-        composeView.setLegadoContent {
-            CharacterManageScreen(
-                bookName = book?.name.orEmpty(),
-                characters = characters,
-                onBack = ::finish,
-                onAdd = { openEdit() },
-                onOpenCard = { openCard(it.id) },
-                onEdit = { openEdit(it.id) },
-                onDelete = ::delete,
-                onOpenRelations = ::openRelations,
-                onBatchCasting = { openKnowledge("CASTING") },
-                onImportKnowledge = { openKnowledge("ROLES") }
-            )
+        composeView.setContent {
+            LegadoComposeTheme {
+                CharacterManageScreen(
+                    bookName = book?.name.orEmpty(),
+                    characters = characters,
+                    onBack = ::finish,
+                    onAdd = { openEdit() },
+                    onOpenCard = { openCard(it.id) },
+                    onEdit = { openEdit(it.id) },
+                    onDelete = ::delete,
+                    onOpenRelations = ::openRelations,
+                    onBatchCasting = { openKnowledge("CASTING") },
+                    onImportKnowledge = { openKnowledge("ROLES") }
+                )
+            }
         }
         load()
     }

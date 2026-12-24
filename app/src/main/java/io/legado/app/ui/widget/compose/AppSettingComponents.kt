@@ -129,11 +129,12 @@ fun rememberAppSettingPalette(): AppSettingPalette {
     // 文字/强调前景色按实际背景明暗推导，避免随 night 标志产生深底深字/浅底白字
     val customUiText = AppConfig.uiFontColor.toThemeTextColorOrNull()
     val customTitleText = AppConfig.titleFontColor.toThemeTextColorOrNull()
-    val secondaryText = if (customUiText != null) {
-        Color(customUiText).copy(alpha = 0.72f)
+    val rawSecondaryText = if (customUiText != null) {
+        ColorUtils.withAlpha(customUiText, 0.72f)
     } else {
-        Color(context.secondaryTextColor)
+        context.secondaryTextColor
     }
+    val secondaryText = Color(ColorUtils.readableForeground(rawSecondaryText, rowBaseColor))
     val page = Color(context.backgroundColor)
     val row = UiCorner.surfaceColor(rowBaseColor)
     val rowPressed = UiCorner.surfaceColor(rowBaseColor, pressed = true)
@@ -143,12 +144,12 @@ fun rememberAppSettingPalette(): AppSettingPalette {
     } else {
         context.bottomBackground
     }
-    val bottomBarText = Color(customUiText ?: context.primaryTextColor)
+    val bottomBarText = Color(ColorUtils.readableForeground(customUiText ?: context.primaryTextColor, bottomBarBase))
     val border = UiCorner.panelBorderColor(context)
-    val primaryText = Color(customTitleText ?: customUiText ?: context.titleTextColor)
+    val primaryText = Color(ColorUtils.readableForeground(customTitleText ?: customUiText ?: context.titleTextColor, rowBaseColor))
     val accentArgb = context.accentColor
     val accent = Color(accentArgb)
-    val onAccent = if (ColorUtils.isColorLight(accentArgb)) Color.Black else Color.White
+    val onAccent = if (ColorUtils.prefersDarkForeground(accentArgb)) Color.Black else Color.White
     val panelRadiusPx = UiCorner.panelRadius(context)
     return remember(
         page,

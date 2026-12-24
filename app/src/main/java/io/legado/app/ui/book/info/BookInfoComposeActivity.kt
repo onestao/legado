@@ -202,10 +202,9 @@ class BookInfoComposeActivity :
         )
         composeView.setContent {
             val actions = remember { composeActions() }
-            BookInfoComposeRoute(
-                state = uiState,
-                actions = actions
-            )
+            io.legado.app.ui.widget.compose.LegadoComposeTheme {
+                BookInfoComposeRoute(state = uiState, actions = actions)
+            }
         }
         viewModel.bookData.observe(this) { book ->
             showBook(book)

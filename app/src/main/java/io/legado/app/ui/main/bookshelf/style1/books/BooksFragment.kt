@@ -54,6 +54,7 @@ import io.legado.app.help.config.AppConfig
 import io.legado.app.lib.theme.accentColor
 import io.legado.app.lib.theme.primaryColor
 import io.legado.app.ui.book.info.BookInfoNavigator
+import io.legado.app.ui.book.search.SearchActivity
 import io.legado.app.ui.main.MainViewModel
 import io.legado.app.ui.main.bookshelf.compose.BookshelfBookItemUi
 import io.legado.app.ui.main.bookshelf.compose.BookshelfGridItem
@@ -65,6 +66,9 @@ import io.legado.app.ui.main.bookshelf.compose.rememberBookshelfListRenderConfig
 import io.legado.app.ui.main.bookshelf.compose.updateBookshelfItemUpdating
 import io.legado.app.ui.widget.compose.ComposeLazyGridFastScroller
 import io.legado.app.ui.widget.compose.ComposeLazyListFastScroller
+import io.legado.app.ui.widget.compose.LegadoComposeTheme
+import io.legado.app.ui.main.bookshelf.compose.BookshelfContentState
+import io.legado.app.ui.main.bookshelf.compose.DailyPageLayoutPolicy
 import io.legado.app.utils.cnCompare
 import io.legado.app.utils.applyMainBottomBarPadding
 import io.legado.app.utils.dpToPx
@@ -126,6 +130,8 @@ class BooksFragment() : BaseFragment(R.layout.fragment_books) {
     private val useComposeGrid get() = bookshelfLayout >= 2
     private val useComposeBookshelf get() = useComposeList || useComposeGrid
     private var composeItems by mutableStateOf<List<BookshelfItemUi>>(emptyList())
+    private var composeQueryLoaded by mutableStateOf(false)
+    private var composeQueryFailed by mutableStateOf(false)
     private var shelfDisplays: List<BookShelfDisplay> = emptyList()
     private var composeCanScrollBackward by mutableStateOf(false)
     private var composeScrollToTopTick by mutableStateOf(0)
@@ -268,10 +274,12 @@ class BooksFragment() : BaseFragment(R.layout.fragment_books) {
             ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed
         )
         binding.composeBookshelf.setContent {
-            if (useComposeGrid) {
-                BookshelfGridContent()
-            } else {
-                BookshelfListContent()
+            LegadoComposeTheme {
+                if (useComposeGrid) {
+                    BookshelfGridContent()
+                } else {
+                    BookshelfListContent()
+                }
             }
         }
     }
@@ -346,7 +354,7 @@ class BooksFragment() : BaseFragment(R.layout.fragment_books) {
                 ) { item ->
                     BookshelfGridItem(
                         item = item,
-                        modifier = Modifier.padding(marginDp.coerceAtLeast(2.dp)),
+                        modifier = (if (AppConfig.isEInkMode) Modifier else Modifier.animateItem()).padding(marginDp.coerceAtLeast(2.dp)),
                         fragment = this@BooksFragment,
                         lifecycle = viewLifecycleOwner.lifecycle,
                         onClick = ::onComposeItemClick,
@@ -358,6 +366,13 @@ class BooksFragment() : BaseFragment(R.layout.fragment_books) {
                 state = gridState,
                 enabled = AppConfig.showBookshelfFastScroller,
                 modifier = Modifier.align(Alignment.CenterEnd)
+            )
+            BookshelfContentState(
+                state = DailyPageLayoutPolicy.contentState(composeItems.size, composeQueryLoaded, composeQueryFailed),
+                filtered = bookTagFilter.isNotBlank(),
+                onSearch = { SearchActivity.start(requireContext(), key = null) },
+                onRetry = ::upRecyclerData,
+                modifier = Modifier.align(Alignment.Center).padding(top = topExtraDp, bottom = bottomBarPadding)
             )
         }
     }
@@ -436,7 +451,7 @@ class BooksFragment() : BaseFragment(R.layout.fragment_books) {
                         cardStyle = composeListItemStyle,
                         introMaxLines = composeListIntroLines,
                         renderConfig = renderConfig,
-                        modifier = Modifier.padding(vertical = marginDp.coerceAtLeast(2.dp)),
+                        modifier = (if (AppConfig.isEInkMode) Modifier else Modifier.animateItem()).padding(vertical = marginDp.coerceAtLeast(2.dp)),
                         fragment = this@BooksFragment,
                         lifecycle = viewLifecycleOwner.lifecycle,
                         onClick = ::onComposeItemClick,
@@ -448,6 +463,13 @@ class BooksFragment() : BaseFragment(R.layout.fragment_books) {
                 state = listState,
                 enabled = AppConfig.showBookshelfFastScroller,
                 modifier = Modifier.align(Alignment.CenterEnd)
+            )
+            BookshelfContentState(
+                state = DailyPageLayoutPolicy.contentState(composeItems.size, composeQueryLoaded, composeQueryFailed),
+                filtered = bookTagFilter.isNotBlank(),
+                onSearch = { SearchActivity.start(requireContext(), key = null) },
+                onRetry = ::upRecyclerData,
+                modifier = Modifier.align(Alignment.Center).padding(top = topExtraDp, bottom = bottomBarPadding)
             )
         }
     }
@@ -537,6 +559,14 @@ class BooksFragment() : BaseFragment(R.layout.fragment_books) {
         val normalized = tag.trim()
         if (bookTagFilter == normalized) return
         bookTagFilter = normalized
+        // A snapshot for the previous tag is not a result for the new tag. Do not allow
+        // a stale book tap/refresh during this UI filter transition.
+        if (useComposeBookshelf) {
+            composeItems = emptyList()
+            shelfDisplays = emptyList()
+            itemCount = 0
+            binding.refreshLayout.isEnabled = false
+        }
         upRecyclerData()
     }
 
@@ -545,6 +575,8 @@ class BooksFragment() : BaseFragment(R.layout.fragment_books) {
      */
     private fun upRecyclerData() {
         booksFlowJob?.cancel()
+        composeQueryLoaded = false
+        composeQueryFailed = false
         booksFlowJob = viewLifecycleOwner.lifecycleScope.launch {
             if (useComposeBookshelf) {
                 val snapshotKey = currentComposeSnapshotKey()
@@ -573,6 +605,9 @@ class BooksFragment() : BaseFragment(R.layout.fragment_books) {
                     AppDatabase.BOOK_TABLE_NAME
                 ).catch {
                     AppLog.put("涔︽灦鏇存柊鍑洪敊", it)
+                    withContext(Dispatchers.Main) {
+                        if (currentComposeSnapshotKey() == snapshotKey) composeQueryFailed = true
+                    }
                 }.conflate().flowOn(Dispatchers.Default).collect { (allBooks, list, items) ->
                     shelfDisplays = list
                     (parentFragment as? io.legado.app.ui.main.bookshelf.style1.BookshelfFragment1)
@@ -582,9 +617,11 @@ class BooksFragment() : BaseFragment(R.layout.fragment_books) {
                     if (spanCount >= 2) {
                         totalRows = if (itemCount % spanCount == 0) itemCount / spanCount else itemCount / spanCount + 1
                     }
-                    binding.tvEmptyMsg.isGone = itemCount > 0
+                    binding.tvEmptyMsg.isGone = useComposeBookshelf || itemCount > 0
                     binding.refreshLayout.isEnabled = enableRefresh && itemCount > 0
                     composeItems = items
+                    composeQueryLoaded = true
+                    composeQueryFailed = false
                     saveComposeSnapshot(snapshotKey, items)
                     delay(100)
                 }
@@ -632,7 +669,7 @@ class BooksFragment() : BaseFragment(R.layout.fragment_books) {
                 if (spanCount >= 2) {
                     totalRows = if (itemCount % spanCount == 0) itemCount / spanCount else itemCount / spanCount + 1
                 }
-                binding.tvEmptyMsg.isGone = itemCount > 0
+                binding.tvEmptyMsg.isGone = useComposeBookshelf || itemCount > 0
                 binding.refreshLayout.isEnabled = enableRefresh && itemCount > 0
                 updateComposeItems(list.map { it.toShelfDisplay() })
                 delay(100)
@@ -695,6 +732,8 @@ class BooksFragment() : BaseFragment(R.layout.fragment_books) {
         super.onDestroyView()
         if (useComposeBookshelf) {
             composeItems = emptyList()
+            composeQueryLoaded = false
+            composeQueryFailed = false
             composeCanScrollBackward = false
             return
         }
@@ -772,7 +811,7 @@ class BooksFragment() : BaseFragment(R.layout.fragment_books) {
                 itemCount / spanCount + 1
             }
         }
-        binding.tvEmptyMsg.isGone = itemCount > 0
+        binding.tvEmptyMsg.isGone = useComposeBookshelf || itemCount > 0
         binding.refreshLayout.isEnabled = enableRefresh && itemCount > 0
     }
 

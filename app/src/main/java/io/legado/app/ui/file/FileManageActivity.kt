@@ -30,7 +30,7 @@ class FileManageActivity : io.legado.app.base.VMBaseActivity<ActivityFileManageB
         intent.getStringExtra(EXTRA_TITLE).orEmpty().ifBlank { getString(io.legado.app.R.string.file_manage) }
     }
 
-    private val filesState = mutableStateOf<List<File>>(emptyList())
+    private val browseState = mutableStateOf<FileBrowseState>(FileBrowseState.Loading)
     private val subDocsState = mutableStateOf<List<File>>(emptyList())
     private val searchQueryState = mutableStateOf("")
 
@@ -59,7 +59,10 @@ class FileManageActivity : io.legado.app.base.VMBaseActivity<ActivityFileManageB
             setContent {
                 FileManageScreen(
                     title = pageTitle,
-                    currentFiles = filesState.value,
+                    currentFiles = (browseState.value as? FileBrowseState.Ready)?.files.orEmpty(),
+                    loading = browseState.value is FileBrowseState.Loading,
+                    loadError = (browseState.value as? FileBrowseState.Failed)?.message,
+                    onRetry = { viewModel.upFiles(viewModel.lastDir) },
                     subDocs = subDocsState.value,
                     searchQuery = searchQueryState.value,
                     onSearchQueryChange = { searchQueryState.value = it },
@@ -83,6 +86,7 @@ class FileManageActivity : io.legado.app.base.VMBaseActivity<ActivityFileManageB
     }
 
     private fun onFileClick(file: File) {
+        if (!viewModel.isCurrentVisibleFile(file)) return
         if (file.name == dirParent) {
             gotoLastDir()
         } else if (file.isDirectory && !file.isHiddenWorkspaceBackupDir()) {
@@ -103,7 +107,7 @@ class FileManageActivity : io.legado.app.base.VMBaseActivity<ActivityFileManageB
     }
 
     private fun onFileLongClick(file: File) {
-        if (file.name == dirParent) return
+        if (file.name == dirParent || !viewModel.isCurrentVisibleFile(file)) return
         showDialogFragment(
             ComposeConfirmDialog.create(
                 title = file.name,
@@ -117,6 +121,7 @@ class FileManageActivity : io.legado.app.base.VMBaseActivity<ActivityFileManageB
     }
 
     private fun onBreadcrumbClick(index: Int) {
+        if (index !in viewModel.subDocs.indices) return
         viewModel.subDocs = viewModel.subDocs.subList(0, index + 1).toMutableList()
         subDocsState.value = viewModel.subDocs.toList()
         viewModel.upFiles(viewModel.subDocs.lastOrNull())
@@ -135,8 +140,8 @@ class FileManageActivity : io.legado.app.base.VMBaseActivity<ActivityFileManageB
     }
 
     override fun observeLiveBus() {
-        viewModel.filesLiveData.observe(this) {
-            filesState.value = it
+        viewModel.browseState.observe(this) {
+            browseState.value = it
             subDocsState.value = viewModel.subDocs.toList()
         }
     }

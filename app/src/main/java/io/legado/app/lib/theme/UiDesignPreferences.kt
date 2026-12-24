@@ -1,0 +1,91 @@
+package io.legado.app.lib.theme
+
+import android.content.Context
+import android.content.SharedPreferences
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import io.legado.app.utils.defaultSharedPreferences
+
+enum class UiDesignEngine { MIUIX, MATERIAL_EXPRESSIVE }
+enum class UiDesignColorMode { EXISTING, SYSTEM, SEED }
+
+data class UiDesignSettings(
+    val engine: UiDesignEngine = UiDesignEngine.MIUIX,
+    val colorMode: UiDesignColorMode = UiDesignColorMode.EXISTING,
+    val seedArgb: Int = 0xff6750a4.toInt(),
+    val paletteStyle: String = "TONAL_SPOT",
+    // Permission for existing individual glass effects, not a request to enable them.
+    val glass: Boolean = true,
+)
+
+/** These preferences use the regular config backup/restore path; original theme values are untouched. */
+object UiDesignPreferences {
+    const val ENGINE = "uiDesignEngine"
+    const val COLOR_MODE = "uiDesignColorMode"
+    const val SEED_ARGB = "uiDesignSeedArgb"
+    const val PALETTE_STYLE = "uiDesignPaletteStyle"
+    const val GLASS = "uiDesignGlass"
+    val keys: Set<String> = setOf(ENGINE, COLOR_MODE, SEED_ARGB, PALETTE_STYLE, GLASS)
+    val paletteStyles: Set<String> = setOf("TONAL_SPOT", "NEUTRAL", "VIBRANT", "EXPRESSIVE")
+
+    fun read(context: Context): UiDesignSettings {
+        val prefs = context.defaultSharedPreferences
+        // Do not copy the entire preferences map in legacy View color getters.
+        return decode(mapOf(
+            ENGINE to runCatching { prefs.getString(ENGINE, null) }.getOrNull(),
+            COLOR_MODE to runCatching { prefs.getString(COLOR_MODE, null) }.getOrNull(),
+            SEED_ARGB to runCatching { prefs.getInt(SEED_ARGB, UiDesignSettings().seedArgb) }.getOrNull(),
+            PALETTE_STYLE to runCatching { prefs.getString(PALETTE_STYLE, null) }.getOrNull(),
+            GLASS to runCatching { prefs.getBoolean(GLASS, true) }.getOrNull(),
+        ))
+    }
+
+    internal fun decode(values: Map<String, *>): UiDesignSettings = UiDesignSettings(
+        engine = enumValues<UiDesignEngine>().firstOrNull { it.name == values[ENGINE] } ?: UiDesignEngine.MIUIX,
+        colorMode = enumValues<UiDesignColorMode>().firstOrNull { it.name == values[COLOR_MODE] } ?: UiDesignColorMode.EXISTING,
+        seedArgb = opaqueSeed(values[SEED_ARGB] as? Int ?: UiDesignSettings().seedArgb),
+        paletteStyle = normalizedStyle(values[PALETTE_STYLE] as? String),
+        glass = values[GLASS] as? Boolean ?: true,
+    )
+
+    fun write(context: Context, settings: UiDesignSettings) {
+        context.defaultSharedPreferences.edit()
+            .putString(ENGINE, settings.engine.name)
+            .putString(COLOR_MODE, settings.colorMode.name)
+            .putInt(SEED_ARGB, opaqueSeed(settings.seedArgb))
+            .putString(PALETTE_STYLE, normalizedStyle(settings.paletteStyle))
+            .putBoolean(GLASS, settings.glass)
+            .apply()
+    }
+
+    internal fun opaqueSeed(value: Int): Int = value or 0xff000000.toInt()
+    internal fun normalizedStyle(value: String?): String = value?.takeIf { it in paletteStyles } ?: "TONAL_SPOT"
+}
+
+/** Theme roots provide a single observed snapshot for every descendant. */
+val LocalUiDesignSettings = staticCompositionLocalOf<UiDesignSettings?> { null }
+
+@Composable
+fun rememberUiDesignSettings(): UiDesignSettings = LocalUiDesignSettings.current ?: observeUiDesignSettings()
+
+@Composable
+private fun observeUiDesignSettings(): UiDesignSettings {
+    val context = LocalContext.current
+    var settings by remember(context) { mutableStateOf(UiDesignPreferences.read(context)) }
+    DisposableEffect(context) {
+        val prefs = context.defaultSharedPreferences
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == null || key in UiDesignPreferences.keys) settings = UiDesignPreferences.read(context)
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        settings = UiDesignPreferences.read(context)
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    return settings
+}

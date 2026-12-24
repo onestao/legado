@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.FlowRowScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -22,6 +23,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -34,6 +36,8 @@ import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.SearchKeyword
 import io.legado.app.ui.widget.compose.AppManagementPalette
 import io.legado.app.ui.widget.compose.LegadoComposeTheme
+import io.legado.app.ui.widget.compose.LegadoMiuixCard
+import androidx.compose.foundation.layout.widthIn
 import io.legado.app.ui.widget.compose.appSettingPanelBackground
 import io.legado.app.ui.widget.compose.rememberAppManagementPalette
 
@@ -54,9 +58,9 @@ fun SearchInputHelpScreen(
 ) {
     LegadoComposeTheme {
         val palette = rememberAppManagementPalette()
+        Box(modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(
-            modifier = modifier
-                .fillMaxSize()
+            modifier = Modifier.widthIn(max = 840.dp).fillMaxSize().verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 12.dp)
         ) {
             if (bookshelfBooks.isNotEmpty()) {
@@ -79,7 +83,6 @@ fun SearchInputHelpScreen(
             SearchHelpCard(
                 palette = palette,
                 title = stringResource(R.string.searchHistory),
-                modifier = Modifier.weight(1f),
                 headerAction = {
                     if (historyKeywords.isNotEmpty()) {
                         SearchChip(
@@ -106,9 +109,7 @@ fun SearchInputHelpScreen(
                     }
                 } else {
                     SearchChipFlow(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .verticalScroll(rememberScrollState())
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         historyKeywords.forEach { keyword ->
                             SearchChip(
@@ -122,6 +123,7 @@ fun SearchInputHelpScreen(
                 }
             }
         }
+        } // input assistance scrolls as one surface, even while IME is visible
     }
 }
 
@@ -184,28 +186,13 @@ private fun SearchChip(
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null
 ) {
-    val chipRadiusPx = with(LocalDensity.current) { 14.dp.toPx() }
-    Box(
-        modifier = Modifier
-            .heightIn(min = 30.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .appSettingPanelBackground(
-                normalColor = palette.settings.rowPressed,
-                panelImage = null,
-                borderColor = palette.settings.border,
-                radiusPx = chipRadiusPx
-            )
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-            .padding(horizontal = 14.dp, vertical = 6.dp),
-        contentAlignment = Alignment.Center
+    LegadoMiuixCard(
+        modifier = Modifier.heightIn(min = 48.dp).combinedClickable(onClick = onClick, onLongClick = onLongClick),
+        color = Color(palette.settings.rowPressed), contentColor = palette.settings.primaryText,
+        cornerRadius = palette.miuix.actionRadius ?: 14.dp,
+        insidePadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
     ) {
-        Text(
-            text = text,
-            color = palette.settings.primaryText,
-            fontSize = 12.sp,
-            fontFamily = palette.settings.bodyFontFamily,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        Text(text = text, color = palette.settings.primaryText, fontSize = 14.sp,
+            fontFamily = palette.settings.bodyFontFamily, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }

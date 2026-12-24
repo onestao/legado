@@ -89,10 +89,21 @@ class EpubDirectPageAnimationOverlayTest {
     fun missingTargetNeverRevealsEmptyPixelsWhileDragging() = onMain {
         for (style in Style.entries.filter { it != Style.None }) {
             for (action in TurnAction.entries) {
-                withOverlay(action, 1, style, preparedTarget = false) { overlay, source, _ ->
-                    for (step in 0..10) assertFrameMatches(source, render(overlay, step / 10f))
-                    assertFalse(overlay.canAnimate)
-                    assertFalse(overlay.finishAnimation())
+                for (direction in listOf(-1, 1)) {
+                    withOverlay(action, direction, style, preparedTarget = false) { overlay, source, _ ->
+                        for (step in 0..10) {
+                            val actual = render(overlay, step / 10f)
+                            try {
+                                val detail = "missing target: $style/$action/$direction step=$step"
+                                assertTrue("$detail: progressed without target", overlay.progress == 0f)
+                                assertTrue("$detail: source snapshot changed", source.sameAs(actual))
+                            } finally {
+                                actual.recycle()
+                            }
+                        }
+                        assertFalse(overlay.canAnimate)
+                        assertFalse(overlay.finishAnimation())
+                    }
                 }
             }
         }

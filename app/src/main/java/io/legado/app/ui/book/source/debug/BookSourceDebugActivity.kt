@@ -9,6 +9,7 @@ import androidx.activity.viewModels
 import androidx.appcompat.widget.SearchView
 import androidx.lifecycle.lifecycleScope
 import io.legado.app.R
+import io.legado.app.ui.ruleedit.RuleEditChrome
 import io.legado.app.base.VMBaseActivity
 import io.legado.app.databinding.ActivitySourceDebugBinding
 import io.legado.app.help.source.clearExploreKindsCache
@@ -47,6 +48,7 @@ class BookSourceDebugActivity : VMBaseActivity<ActivitySourceDebugBinding, BookS
     override fun onActivityCreated(savedInstanceState: Bundle?) {
         initRecyclerView()
         initSearchView()
+        RuleEditChrome.debug(binding.help,searchView,binding.recyclerView,binding.textMy,binding.textXt,binding.textFx,binding.textInfo,binding.textToc,binding.textContent)
         viewModel.init(intent.getStringExtra("key")) {
             initHelpView()
         }
@@ -150,16 +152,8 @@ class BookSourceDebugActivity : VMBaseActivity<ActivitySourceDebugBinding, BookS
     }
 
     private fun prefixAutoComplete(prefix: String) {
-        val query = searchView.query
-        if (query.isNullOrBlank() || query.length <= 2) {
-            searchView.setQuery(prefix, false)
-        } else {
-            if (!query.startsWith(prefix)) {
-                searchView.setQuery("$prefix$query", true)
-            } else {
-                searchView.setQuery(query, true)
-            }
-        }
+        val (query,submit)=io.legado.app.ui.ruleedit.debugPrefixCompletion(prefix,searchView.query?.toString())
+        searchView.setQuery(query,submit)
     }
 
     /**
@@ -184,6 +178,7 @@ class BookSourceDebugActivity : VMBaseActivity<ActivitySourceDebugBinding, BookS
 
     override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
         menuInflater.inflate(R.menu.book_source_debug, menu)
+        menu.findItem(R.id.menu_scan)?.setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
         return super.onCompatCreateOptionsMenu(menu)
     }
 

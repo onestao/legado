@@ -1,0 +1,13 @@
+<resources>
+    <string name="p8d_debug_search">搜索调试：输入关键词</string>
+    <string name="p8d_debug_category">分类调试：输入分类 URL</string>
+    <string name="p8d_debug_discover">发现调试：输入发现 URL</string>
+    <string name="p8d_debug_info">详情调试：输入详情 URL</string>
+    <string name="p8d_debug_toc">目录调试：输入目录 URL</string>
+    <string name="p8d_debug_content">正文调试：输入正文 URL</string>
+    <string name="p8d_replace_details">规则信息</string>
+    <string name="p8d_replace_pattern">匹配与替换</string>
+    <string name="p8d_replace_scope">适用范围</string>
+    <string name="p8d_replace_advanced">高级设置</string>
+    <string name="p8d_webview">WebView</string>
+</resources>

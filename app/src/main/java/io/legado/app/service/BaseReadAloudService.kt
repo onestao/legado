@@ -119,6 +119,9 @@ abstract class BaseReadAloudService : BaseService(),
         val activeBookUrl: String
             get() = activeInstance?.playbackBookUrl.orEmpty()
 
+        internal fun activeSpeechRoutesSnapshot(): List<SpeechRoute> =
+            if (isRun) activeInstance?.speechRoutes.orEmpty().filterNotNull() else emptyList()
+
         /** Snapshot owned by the audio session, not the reader's current chapter. */
         fun activeReadAloudProgress(): ReadAloudProgressState? {
             val service = activeInstance ?: return null
@@ -212,6 +215,7 @@ abstract class BaseReadAloudService : BaseService(),
     }
     internal var contentList = emptyList<String>()
     internal var readAloudCues = emptyList<ReadAloudCue>()
+    @Volatile
     internal var speechRoutes = emptyList<SpeechRoute?>()
     internal var speechItems = emptyList<ReadAloudSpeechPlanItem>()
     internal var readAloudPlanKey = ""
@@ -407,6 +411,7 @@ abstract class BaseReadAloudService : BaseService(),
                     bgmPlayer.refreshConfig()
                     onReadAloudAudioConfigChanged()
                 }
+                EventBus.READ_ALOUD_CONFIG_SCOPE_RATE -> onReadAloudRateConfigChanged()
                 EventBus.READ_ALOUD_CONFIG_SCOPE_ENGINE -> restartOrRebuildReadAloud()
                 EventBus.READ_ALOUD_CONFIG_SCOPE_SPEECH -> rebuildCurrentReadAloud()
                 EventBus.READ_ALOUD_CONFIG_SCOPE_AVAILABILITY -> onEngineAvailabilityChanged()
@@ -437,6 +442,8 @@ abstract class BaseReadAloudService : BaseService(),
     }
 
     protected open fun onReadAloudAudioConfigChanged() = Unit
+
+    protected open fun onReadAloudRateConfigChanged() = onReadAloudAudioConfigChanged()
 
     protected open fun onEngineAvailabilityChanged() {
         restartOrRebuildReadAloud()

@@ -60,14 +60,14 @@ class CacheChapterAdapter(
 
     override fun registerListener(holder: ItemViewHolder, binding: ItemCacheChapterBinding) {
         binding.root.setOnClickListener {
-            getItem(holder.layoutPosition)?.let(callback::onChapterClick)
+            getItem(holder.bindingAdapterPosition)?.let(callback::onChapterClick)
         }
         binding.root.setOnLongClickListener {
-            getItem(holder.layoutPosition)?.let(callback::onChapterLongClick)
+            getItem(holder.bindingAdapterPosition)?.let(callback::onChapterLongClick)
             true
         }
         binding.cbSelect.setOnClickListener {
-            getItem(holder.layoutPosition)?.let(callback::onChapterClick)
+            getItem(holder.bindingAdapterPosition)?.let(callback::onChapterClick)
         }
     }
 

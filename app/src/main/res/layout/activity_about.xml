@@ -11,7 +11,7 @@
         android:id="@+id/title_bar"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        app:title="@string/about">
+        app:title="@string/about" />
 
         <LinearLayout
             android:id="@+id/ll_about"
@@ -19,8 +19,8 @@
             android:layout_height="wrap_content"
             android:background="@drawable/shape_card_view"
             android:orientation="vertical"
-            android:layout_margin="6dp"
-            android:padding="10dp">
+            android:layout_margin="12dp"
+            android:padding="16dp">
 
             <TextView
                 android:layout_width="wrap_content"
@@ -37,11 +37,10 @@
                 android:text="@string/about_description_sigma" />
         </LinearLayout>
 
-    </io.legado.app.ui.widget.TitleBar>
-
     <FrameLayout
         android:id="@+id/fl_fragment"
         android:layout_width="match_parent"
-        android:layout_height="match_parent" />
+        android:layout_height="0dp"
+        android:layout_weight="1" />
 
 </LinearLayout>

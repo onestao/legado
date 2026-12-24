@@ -1,11 +1,13 @@
 package io.legado.app.ui.book.cache
 
 import android.os.Bundle
-import android.graphics.Color
 import android.view.Menu
 import android.view.MenuItem
 import android.view.View
 import androidx.activity.viewModels
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import io.legado.app.ui.widget.compose.LegadoComposeTheme
 import androidx.appcompat.R as AppCompatR
 import androidx.appcompat.widget.SearchView
 import androidx.lifecycle.lifecycleScope
@@ -22,11 +24,7 @@ import io.legado.app.lib.cloud.CloudStorageType
 import io.legado.app.lib.cloud.S3ContainerScope
 import io.legado.app.lib.dialogs.AndroidAlertBuilder
 import io.legado.app.lib.dialogs.selector
-import io.legado.app.lib.theme.UiCorner
-import io.legado.app.lib.theme.accentColor
 import io.legado.app.lib.theme.primaryTextColor
-import io.legado.app.lib.theme.themeCardColorOrDefault
-import io.legado.app.lib.theme.themeMutedColorOrDefault
 import io.legado.app.utils.gone
 import io.legado.app.utils.cnCompare
 import io.legado.app.utils.applyTint
@@ -54,7 +52,16 @@ class CacheManageActivity :
     override val binding by viewBinding(ActivityCacheManageBinding::inflate)
     override val viewModel by viewModels<CacheManageViewModel>()
 
-    private val adapter by lazy { CacheManageAdapter(this, this) }
+    private val adapter by lazy { CacheManageAdapter(this, this, ::isDisplayedItem) }
+    private val selectedCacheMode = mutableStateOf(CacheManageMode.BOOK)
+    private var displayedItems: List<CacheBookItem> = emptyList()
+    private var cacheLoading = true
+
+    private fun isDisplayedItem(item: CacheBookItem): Boolean =
+        CacheShelfUiPolicy.isVisibleCacheIdentity(selectedCacheMode.value.name, item.uiIdentity(), displayedItems.map { it.uiIdentity() })
+
+    private fun currentItem(item: CacheBookItem): CacheBookItem? =
+        displayedItems.firstOrNull { it.uiIdentity() == item.uiIdentity() && it.mode == selectedCacheMode.value }
     private var audioTaskReloadJob: Job? = null
     private var lastMissingTaskReloadAt = 0L
     private val handledTerminalTaskReloads = hashSetOf<String>()
@@ -83,23 +90,13 @@ class CacheManageActivity :
     }
 
     private fun initView() = binding.run {
-        tabBar.background = UiCorner.opaqueRounded(
-            themeMutedColorOrDefault(),
-            UiCorner.panelRadius(this@CacheManageActivity)
-        )
-        listOf(btnBooks, btnAudio, btnManga).forEach {
-            it.background = UiCorner.actionSelector(
-                Color.TRANSPARENT,
-                themeCardColorOrDefault(),
-                UiCorner.actionRadius(this@CacheManageActivity)
-            )
+        nativeTabs.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        nativeTabs.setContent {
+            LegadoComposeTheme { CacheModeTabs(selectedCacheMode.value, ::switchMode) }
         }
         recyclerView.layoutManager = LinearLayoutManager(this@CacheManageActivity)
         recyclerView.adapter = adapter
         (recyclerView.itemAnimator as? SimpleItemAnimator)?.supportsChangeAnimations = false
-        btnBooks.setOnClickListener { switchMode(CacheManageMode.BOOK) }
-        btnAudio.setOnClickListener { switchMode(CacheManageMode.AUDIO) }
-        btnManga.setOnClickListener { switchMode(CacheManageMode.MANGA) }
         btnUploadAll.setOnClickListener { uploadAll() }
         btnDeleteAll.setOnClickListener { deleteAll() }
         updateTabs(CacheManageMode.BOOK)
@@ -213,10 +210,14 @@ class CacheManageActivity :
 
     private fun observeData() {
         viewModel.itemsLiveData.observe(this) { items ->
-            rawItems = items
+            val currentItems = items.filter { it.mode == selectedCacheMode.value }
+            // Ignore old nonempty mode results, without blanking a current accepted list.
+            if (items.isNotEmpty() && currentItems.isEmpty()) return@observe
+            rawItems = currentItems
             applyFilters()
         }
         viewModel.summaryLiveData.observe(this) { summary ->
+            if (summary.mode != selectedCacheMode.value) return@observe
             binding.tvSummary.text = getString(
                 R.string.cache_manage_summary_state,
                 summary.bookCount,
@@ -224,7 +225,9 @@ class CacheManageActivity :
             )
         }
         viewModel.loadingLiveData.observe(this) { loading ->
+            cacheLoading = loading
             if (loading) binding.rotateLoading.visible() else binding.rotateLoading.gone()
+            showEmptyState()
         }
     }
 
@@ -253,18 +256,19 @@ class CacheManageActivity :
     private fun applyFilters() {
         val items = rawItems
             .asSequence()
-            .filter { it.matchesSearch(searchKey) }
+            .filter { it.mode == selectedCacheMode.value && it.matchesSearch(searchKey) }
             .sortedWith(sortMode.comparator())
             .toList()
+        displayedItems = items
         adapter.setItems(items)
-        binding.tvEmpty.run {
-            if (items.isEmpty()) {
-                text = getString(R.string.cache_manage_empty, getString(viewModel.mode.titleRes))
-                visible()
-            } else {
-                gone()
-            }
-        }
+        showEmptyState()
+    }
+
+    private fun showEmptyState() = binding.tvEmpty.run {
+        if (displayedItems.isEmpty() && !cacheLoading) {
+            text = getString(R.string.cache_manage_empty, getString(selectedCacheMode.value.titleRes))
+            visible()
+        } else gone()
     }
 
     private fun observeTasks() {
@@ -339,20 +343,18 @@ class CacheManageActivity :
     }
 
     private fun switchMode(mode: CacheManageMode) {
-        if (viewModel.mode == mode) return
+        if (selectedCacheMode.value == mode) return
         updateTabs(mode)
+        cacheLoading = true
+        binding.rotateLoading.visible()
+        binding.tvSummary.setText(R.string.loading)
         rawItems = emptyList()
         applyFilters()
         viewModel.load(mode)
     }
 
-    private fun updateTabs(mode: CacheManageMode) = binding.run {
-        btnBooks.isSelected = mode == CacheManageMode.BOOK
-        btnAudio.isSelected = mode == CacheManageMode.AUDIO
-        btnManga.isSelected = mode == CacheManageMode.MANGA
-        btnBooks.setTextColor(if (mode == CacheManageMode.BOOK) accentColor else primaryTextColor)
-        btnAudio.setTextColor(if (mode == CacheManageMode.AUDIO) accentColor else primaryTextColor)
-        btnManga.setTextColor(if (mode == CacheManageMode.MANGA) accentColor else primaryTextColor)
+    private fun updateTabs(mode: CacheManageMode) {
+        selectedCacheMode.value = mode
     }
 
     override fun openChapters(item: CacheBookItem) {
@@ -412,13 +414,27 @@ class CacheManageActivity :
     }
 
     override fun deleteBookCache(item: CacheBookItem) {
+        val expectedStorage = viewModel.displayedStorageIdentity
+        if (!CacheShelfUiPolicy.isSameStorage(expectedStorage, currentCacheStorageIdentity()) || expectedStorage == null) {
+            toastOnUi(R.string.p8b_cache_storage_changed)
+            return
+        }
         selectDeleteTarget(
             item = item,
             localAvailable = item.localCachedCount > 0,
             remoteAvailable = item.hasRemoteCache()
         ) { target ->
             confirmDeleteTarget(target, 1) {
-                viewModel.deleteBookCache(item, target) { result ->
+                if (!CacheShelfUiPolicy.isSameStorage(expectedStorage, currentCacheStorageIdentity())) {
+                    toastOnUi(R.string.p8b_cache_storage_changed)
+                    return@confirmDeleteTarget
+                }
+                val current = currentItem(item)?.takeIf { !it.hasLockedCacheTask() && target.canDelete(it) }
+                if (current == null) {
+                    toastOnUi(R.string.p8b_cache_item_changed)
+                    return@confirmDeleteTarget
+                }
+                viewModel.deleteBookCache(current, target, expectedStorage) { result ->
                     toastDeleteResult(result)
                 }
             }
@@ -447,12 +463,17 @@ class CacheManageActivity :
         }
         selector(getString(R.string.cache_manage_select_source), labels) { _, index ->
             val variant = variants.getOrNull(index) ?: return@selector
-            viewModel.selectSource(item.groupKey, variant.sourceKey)
+            val current = currentItem(item)
+            if (current == null || current.sourceVariants.none { it.sourceKey == variant.sourceKey }) {
+                toastOnUi(R.string.p8b_cache_item_changed)
+                return@selector
+            }
+            viewModel.selectSource(current.groupKey, variant.sourceKey)
         }
     }
 
     private fun uploadAll() {
-        val items = adapter.getItems().filter { it.cachedCount > 0 && !it.hasLockedCacheTask() }
+        val items = displayedItems.filter { it.cachedCount > 0 && !it.hasLockedCacheTask() }
         if (items.isEmpty()) {
             toastOnUi(R.string.cache_manage_batch_empty)
             return
@@ -466,7 +487,12 @@ class CacheManageActivity :
     }
 
     private fun deleteAll() {
-        val items = adapter.getItems().filter {
+        val expectedStorage = viewModel.displayedStorageIdentity
+        if (!CacheShelfUiPolicy.isSameStorage(expectedStorage, currentCacheStorageIdentity()) || expectedStorage == null) {
+            toastOnUi(R.string.p8b_cache_storage_changed)
+            return
+        }
+        val items = displayedItems.filter {
             !it.hasLockedCacheTask() && (it.localCachedCount > 0 || it.hasRemoteCache())
         }
         if (items.isEmpty()) {
@@ -482,7 +508,16 @@ class CacheManageActivity :
                 return@selectDeleteTarget
             }
             confirmDeleteTarget(target, targets.size) {
-                viewModel.deleteBookCaches(targets, target) { result ->
+                if (!CacheShelfUiPolicy.isSameStorage(expectedStorage, currentCacheStorageIdentity())) {
+                    toastOnUi(R.string.p8b_cache_storage_changed)
+                    return@confirmDeleteTarget
+                }
+                val current = targets.mapNotNull { currentItem(it) }.filter { !it.hasLockedCacheTask() && target.canDelete(it) }
+                if (current.size != targets.size) {
+                    toastOnUi(R.string.p8b_cache_item_changed)
+                    return@confirmDeleteTarget
+                }
+                viewModel.deleteBookCaches(current, target, expectedStorage) { result ->
                     toastDeleteResult(result)
                 }
             }

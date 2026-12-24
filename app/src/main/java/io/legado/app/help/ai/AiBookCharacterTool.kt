@@ -1,5 +1,9 @@
 package io.legado.app.help.ai
 
+import io.legado.app.help.readaloud.speech.SpeechSelection
+import kotlinx.coroutines.CancellationException
+import java.util.concurrent.Callable
+
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.AiGeneratedImage
 import io.legado.app.data.entities.Book
@@ -16,6 +20,7 @@ import io.legado.app.help.readaloud.speech.CharacterCastingBatch
 import io.legado.app.help.readaloud.speech.SpeechRoute
 import io.legado.app.help.readaloud.speech.SpeechRouteSanitizer
 import io.legado.app.help.readaloud.speech.SpeechVoiceAssigner
+import io.legado.app.help.readaloud.speech.PreparedCastingCatalog
 import io.legado.app.help.readaloud.speech.SpeechVoiceCatalogParser
 import io.legado.app.help.readaloud.speech.SpeechVoiceGroupRepository
 import kotlinx.coroutines.Dispatchers.IO
@@ -313,14 +318,18 @@ object AiBookCharacterTool {
             updatedAt = now
         )
         val savedId = try {
-            if (character.id > 0) {
-                appDb.bookCharacterDao.updateCharacter(character)
-                character.id
-            } else {
-                appDb.bookCharacterDao.insertCharacter(character)
+            SpeechSelection.commitCharacterReference(old, character) {
+                if (character.id > 0) {
+                    appDb.bookCharacterDao.updateCharacter(character)
+                    character.id
+                } else appDb.bookCharacterDao.insertCharacter(character)
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: android.database.sqlite.SQLiteConstraintException) {
             return@withContext errorJson("角色身份或同名资料已变化，请重新查询后确认")
+        } catch (e: Exception) {
+            return@withContext errorJson(e.localizedMessage ?: "插件音色已变化，请重新选择")
         }
         if (old?.speechRouteJson.orEmpty() != character.speechRouteJson) {
             ReadAloudConfigChangeNotifier.notifySpeech()
@@ -500,6 +509,9 @@ object AiBookCharacterTool {
         val name = optText(args, "name") ?: old?.name.orEmpty()
         if (name.isBlank()) return@withContext errorJson("name 不能为空")
         val invalidGroup = SpeechVoiceGroupRepository.isInvalidGroupName(name)
+        if (old != null && SpeechVoiceGroupRepository.isInvalidGroup(old) != invalidGroup) {
+            return@withContext errorJson("失效历史分组不能通过重命名变为普通配音分组")
+        }
         val group = (old ?: ReadAloudSpeakerGroup()).copy(
             name = name,
             enabled = if (invalidGroup) {
@@ -513,31 +525,57 @@ object AiBookCharacterTool {
             createdAt = old?.createdAt?.takeIf { it > 0L } ?: now,
             updatedAt = now
         )
-        val savedId = if (group.id > 0L) {
-            appDb.readAloudSpeakerGroupDao.updateGroup(group)
-            group.id
-        } else {
-            appDb.readAloudSpeakerGroupDao.insertGroup(group)
-        }
+        val dao = appDb.readAloudSpeakerGroupDao
+        val oldItems = old?.let { dao.itemsByGroup(it.id) }.orEmpty()
+        val priorKeys = oldItems.mapTo(HashSet()) { SpeechVoiceGroupRepository.itemKey(it) }
         val replaceItems = args?.optBoolean("replaceItems", true) ?: true
-        if (replaceItems) {
-            appDb.readAloudSpeakerGroupDao.deleteItemsByGroup(savedId)
-        }
-        val startOrder = (appDb.readAloudSpeakerGroupDao.maxItemOrder(savedId) ?: -1) + 1
         val httpTtsList = appDb.httpTTSDao.all
-        val items = parseSpeechVoiceGroupItems(args, savedId, startOrder, now)
-            .asSequence()
-            .filter { SpeechVoiceGroupRepository.isValidItem(it, httpTtsList) }
-            .distinctBy { "${it.engineType}|${it.engineValue}|${it.toneID}|${it.speakerName}" }
-            .toList()
-        if (items.isNotEmpty()) {
-            appDb.readAloudSpeakerGroupDao.insertItems(items)
+        val requestedItems = parseSpeechVoiceGroupItems(args, group.id, 0, now)
+        val newReferenceItems = requestedItems.filter {
+            !invalidGroup && it.engineType==SpeechRoute.ENGINE_PLUGIN &&
+                SpeechVoiceGroupRepository.itemKey(it) !in priorKeys
         }
+        val guards = try {
+            newReferenceItems.map { item -> SpeechSelection.preparePluginReferenceWrite(
+                SpeechRoute(engineType=item.engineType,engineValue=item.engineValue,toneID=item.toneID,speakerName=item.speakerName))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return@withContext errorJson(e.localizedMessage ?: "插件音色已变化，请重新选择")
+        }
+        val filtered = requestedItems.filter {
+            SpeechVoiceGroupRepository.itemKey(it) in priorKeys ||
+                SpeechVoiceGroupRepository.isValidItem(it, httpTtsList)
+        }.distinctBy { "${it.engineType}|${it.engineValue}|${it.toneID}|${it.speakerName}" }
+        val saved = try {
+            appDb.runInTransaction(Callable {
+                if (old != null) {
+                    check(dao.groups().firstOrNull { it.id==old.id }==old &&
+                        dao.itemsByGroup(old.id)==oldItems) { "配音分组已变化，请重新读取" }
+                }
+                guards.forEach { it() }
+                val id = if(group.id>0L) {
+                    dao.updateGroup(group)
+                    group.id
+                } else dao.insertGroup(group)
+                if(replaceItems)dao.deleteItemsByGroup(id)
+                val startOrder=(dao.maxItemOrder(id) ?: -1)+1
+                val added=filtered.map{ item -> item.copy(groupId=id,sortOrder=startOrder+item.sortOrder) }
+                if(added.isNotEmpty())dao.insertItems(added)
+                id to added
+            })
+        } catch(e:CancellationException) {throw e}
+        catch(e:Exception) {
+            return@withContext errorJson(e.localizedMessage ?: "配音分组已变化，请重新选择")
+        }
+        val (savedId,items)=saved
+
         JSONObject().apply {
             put("ok", true)
             put("group", speechVoiceGroupJson(group.copy(id = savedId), includeItems = true))
             put("insertedItems", items.size)
-            put("skippedInvalidItems", parseSpeechVoiceGroupItems(args, savedId, startOrder, now).size - items.size)
+            put("skippedInvalidItems", requestedItems.size - items.size)
         }.toString()
     }
 
@@ -578,6 +616,9 @@ object AiBookCharacterTool {
                         val groupId = op.optLong("groupId", 0L)
                         val group = appDb.readAloudSpeakerGroupDao.groups().firstOrNull { it.id == groupId }
                             ?: return@runCatching errorJsonObject("groupId 不存在")
+                        if (action == "enable" && SpeechVoiceGroupRepository.isInvalidGroup(group)) {
+                            return@runCatching errorJsonObject("失效历史分组不能启用")
+                        }
                         appDb.readAloudSpeakerGroupDao.updateGroup(
                             group.copy(enabled = action == "enable", updatedAt = System.currentTimeMillis())
                         )
@@ -615,29 +656,37 @@ object AiBookCharacterTool {
             .filter { it > 0L && it != targetGroupId }
             .distinct()
         if (sourceIds.isEmpty()) return errorJsonObject("sourceGroupIds 不能为空")
-        val now = System.currentTimeMillis()
-        val existingKeys = appDb.readAloudSpeakerGroupDao.itemsByGroup(targetGroupId)
-            .mapTo(hashSetOf()) { SpeechVoiceGroupRepository.itemKey(it) }
-        var sortOrder = (appDb.readAloudSpeakerGroupDao.maxItemOrder(targetGroupId) ?: -1) + 1
-        val movingItems = sourceIds
-            .flatMap { appDb.readAloudSpeakerGroupDao.itemsByGroup(it) }
-            .mapNotNull { item ->
-                if (!existingKeys.add(SpeechVoiceGroupRepository.itemKey(item))) null
-                else item.copy(id = 0L, groupId = targetGroupId, sortOrder = sortOrder++, updatedAt = now)
+        return appDb.runInTransaction(Callable {
+            val allGroups=appDb.readAloudSpeakerGroupDao.groups()
+            if (allGroups.none { it.id==targetGroupId } || !allGroups.map { it.id }.containsAll(sourceIds))
+                return@Callable errorJsonObject("合并分组已变化，请重新读取")
+            if (allGroups.any {
+                (it.id in sourceIds || it.id == targetGroupId) && SpeechVoiceGroupRepository.isInvalidGroup(it)
+            }) return@Callable errorJsonObject("不能合并失效历史分组")
+            val now = System.currentTimeMillis()
+            val existingKeys = appDb.readAloudSpeakerGroupDao.itemsByGroup(targetGroupId)
+                .mapTo(hashSetOf()) { SpeechVoiceGroupRepository.itemKey(it) }
+            var sortOrder = (appDb.readAloudSpeakerGroupDao.maxItemOrder(targetGroupId) ?: -1) + 1
+            val movingItems = sourceIds
+                .flatMap { appDb.readAloudSpeakerGroupDao.itemsByGroup(it) }
+                .mapNotNull { item ->
+                    if (!existingKeys.add(SpeechVoiceGroupRepository.itemKey(item))) null
+                    else item.copy(id = 0L, groupId = targetGroupId, sortOrder = sortOrder++, updatedAt = now)
+                }
+            if (movingItems.isNotEmpty()) {
+                appDb.readAloudSpeakerGroupDao.insertItems(movingItems)
             }
-        if (movingItems.isNotEmpty()) {
-            appDb.readAloudSpeakerGroupDao.insertItems(movingItems)
-        }
-        sourceIds.forEach { sourceId ->
-            appDb.readAloudSpeakerGroupDao.deleteItemsByGroup(sourceId)
-            appDb.readAloudSpeakerGroupDao.deleteGroup(sourceId)
-        }
-        return JSONObject().apply {
-            put("ok", true)
-            put("targetGroupId", targetGroupId)
-            put("mergedGroupIds", JSONArray(sourceIds))
-            put("insertedItems", movingItems.size)
-        }
+            sourceIds.forEach { sourceId ->
+                appDb.readAloudSpeakerGroupDao.deleteItemsByGroup(sourceId)
+                appDb.readAloudSpeakerGroupDao.deleteGroup(sourceId)
+            }
+            JSONObject().apply {
+                put("ok", true)
+                put("targetGroupId", targetGroupId)
+                put("mergedGroupIds", JSONArray(sourceIds))
+                put("insertedItems", movingItems.size)
+            }
+        })
     }
 
     private suspend fun assignCharacterSpeechRoute(args: JSONObject?): String = withContext(IO) {
@@ -653,17 +702,35 @@ object AiBookCharacterTool {
                 put("character", characterJson(character))
             }.toString()
         }
-        val route = if (args?.optBoolean("autoAssign", false) == true) {
-            SpeechVoiceAssigner.assignRoute(character, appDb.httpTTSDao.all)
-        } else {
-            routeFromArgs(args, SpeechRoute.SOURCE_MANUAL)
+        val updated = try {
+            if (args?.optBoolean("autoAssign", false) == true) {
+                val prepared = PreparedCastingCatalog.prepare()
+                appDb.runInTransaction(Callable {
+                    val fresh = appDb.bookCharacterDao.getCharacter(character.id)
+                    check(fresh != null && fresh.bookUrl == character.bookUrl &&
+                        fresh.entityUuid == character.entityUuid &&
+                        fresh.speechRouteJson == character.speechRouteJson) { "角色配音已变化，请重新编辑。" }
+                    val route = SpeechVoiceAssigner.selectRoute(fresh, prepared.validGroupsAtCommit(),
+                        appDb.bookCharacterDao.characters(fresh.bookUrl))
+                    require(route.isConfigured) { "没有可用发言人或配音参数为空" }
+                    fresh.copy(speechRouteJson = route.toJson(), updatedAt = System.currentTimeMillis()).also {
+                        appDb.bookCharacterDao.updateCharacter(it)
+                    }
+                })
+            } else {
+                val route = routeFromArgs(args, SpeechRoute.SOURCE_MANUAL)
+                require(route.isConfigured) { "没有可用发言人或配音参数为空" }
+                character.copy(speechRouteJson = route.toJson(), updatedAt = System.currentTimeMillis()).also { next ->
+                    SpeechSelection.commitCharacterReference(character, next) {
+                        appDb.bookCharacterDao.updateCharacter(next)
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return@withContext errorJson(e.localizedMessage ?: "插件音色已变化，请重新选择")
         }
-        if (!route.isConfigured) return@withContext errorJson("没有可用发言人或配音参数为空")
-        val updated = character.copy(
-            speechRouteJson = route.toJson(),
-            updatedAt = System.currentTimeMillis()
-        )
-        appDb.bookCharacterDao.updateCharacter(updated)
         if (updated.speechRouteJson != character.speechRouteJson) {
             ReadAloudConfigChangeNotifier.notifySpeech()
         }

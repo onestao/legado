@@ -16,6 +16,8 @@ import io.legado.app.constant.PreferKey
 import io.legado.app.constant.Theme
 import io.legado.app.help.DefaultData
 import io.legado.app.lib.theme.ThemeStore
+import io.legado.app.lib.theme.uiDesignColorSchemeOrNull
+import androidx.compose.ui.graphics.toArgb
 import io.legado.app.lib.theme.ThemeRuntimeKeys
 import io.legado.app.lib.theme.UiCorner
 import io.legado.app.lib.theme.defaultThemeTextColor
@@ -207,6 +209,7 @@ object ThemeConfig {
     }
 
     fun getFallbackBackgroundColor(context: Context): Int {
+        context.uiDesignColorSchemeOrNull()?.let { return it.background.toArgb() }
         return when {
             AppConfig.isEInkMode -> Color.WHITE
             AppConfig.isNightTheme -> context.getPrefInt(

@@ -11,8 +11,9 @@ import android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
 import android.widget.FrameLayout
 import android.widget.SeekBar
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
@@ -22,9 +23,13 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -35,9 +40,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -47,8 +58,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.platform.ComposeView
-import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.toColorInt
 import io.legado.app.R
@@ -73,6 +82,10 @@ import io.legado.app.lib.theme.rememberThemeUiPalette
 import io.legado.app.lib.theme.titleTypeface
 import io.legado.app.lib.theme.uiTypeface
 import io.legado.app.ui.book.read.config.rememberReaderMenuDialogStyle
+import io.legado.app.ui.book.read.config.ReaderSheetStyle
+import io.legado.app.ui.widget.compose.LegadoComposeTheme
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import io.legado.app.model.ReadBook
 import io.legado.app.model.SourceCallBack
 import io.legado.app.ui.browser.WebViewActivity
@@ -163,35 +176,56 @@ class ReadMenu @JvmOverloads constructor(
     }
 
     fun runMenuIn(anim: Boolean = !AppConfig.isEInkMode) {
+        if (!mayReopenReaderMenu(closeEpoch != null, onMenuOutEnd != null)) return
+        menuEpoch.advance()
+        closeEpoch = null
+        onMenuOutEnd = null
+        menuAnimationEnabled = readerMotionEnabled(context, anim)
         callBack.onMenuShow()
         this.visibility = VISIBLE
+        menuComposition.mount()
         callBack.upSystemUiVisibility()
-        isTopBarVisible = true
-        isBottomMenuVisible = true
-        if (!LocalConfig.readMenuHelpVersionIsLast) {
-            callBack.showHelp()
-        }
+        topMenuVisibility.targetState = true
+        bottomMenuVisibility.targetState = true
+        if (!LocalConfig.readMenuHelpVersionIsLast) callBack.showHelp()
     }
 
     fun runMenuOut(anim: Boolean = !AppConfig.isEInkMode, onMenuOutEnd: (() -> Unit)? = null) {
-        if (isMenuOutAnimating) return
-        isMenuOutAnimating = true
-        callBack.onMenuHide()
+        if (closeEpoch != null) {
+            if (this.onMenuOutEnd == null) this.onMenuOutEnd = onMenuOutEnd
+            return
+        }
+        val token = menuEpoch.advance()
+        closeEpoch = token
         this.onMenuOutEnd = onMenuOutEnd
-        isTopBarVisible = false
-        isBottomMenuVisible = false
-        // 延迟清理状态（等待动画结束）
-        postDelayed({
-            this.visibility = INVISIBLE
-            callBack.onMenuHidden()
-            canShowMenu = false
-            isMenuOutAnimating = false
-            onMenuOutEnd?.invoke()
-            callBack.upSystemUiVisibility()
-        }, if (anim) 300L else 0L)
+        menuAnimationEnabled = readerMotionEnabled(context, anim)
+        callBack.onMenuHide()
+        topMenuVisibility.targetState = false
+        bottomMenuVisibility.targetState = false
+        if (!menuAnimationEnabled || visibility != VISIBLE ||
+            (topMenuVisibility.isIdle && bottomMenuVisibility.isIdle &&
+                !topMenuVisibility.currentState && !bottomMenuVisibility.currentState)) post { finishMenuOut(token) }
+    }
+
+    private fun finishMenuOut(token: Long) {
+        if (closeEpoch != token || !menuEpoch.consume(token)) return
+        val completion = onMenuOutEnd
+        visibility = INVISIBLE
+        menuComposition.unmount()
+        topMenuVisibility = MutableTransitionState(false)
+        bottomMenuVisibility = MutableTransitionState(false)
+        bottomMenuBounds = null
+        callBack.onReadMenuBoundsChanged()
+        callBack.onMenuHidden()
+        canShowMenu = false
+        closeEpoch = null
+        onMenuOutEnd = null
+        completion?.invoke()
+        callBack.upSystemUiVisibility()
     }
 
     fun bottomMenuBoundsIn(target: android.view.View): RectF? {
+        if (visibility != VISIBLE) return null
         val bounds = bottomMenuBounds ?: return null
         if (bounds.width() <= 0 || bounds.height() <= 0) return null
         if (target.width <= 0 || target.height <= 0) return null
@@ -278,9 +312,11 @@ class ReadMenu @JvmOverloads constructor(
 
     // region Private state
     private val callBack: CallBack get() = activity as CallBack
-    private var composeView: ComposeView? = null
+    private val menuComposition = ReaderMenuComposition(this) { LegadoComposeTheme { ReadMenuContent() } }
     private var confirmSkipToChapter: Boolean = false
-    private var isMenuOutAnimating = false
+    private val menuEpoch = ReaderPresentationEpoch()
+    private var closeEpoch by mutableStateOf<Long?>(null)
+    private var menuAnimationEnabled by mutableStateOf(!AppConfig.isEInkMode)
     private var onMenuOutEnd: (() -> Unit)? = null
     private var contentObserver: ContentObserver? = null
 
@@ -291,8 +327,8 @@ class ReadMenu @JvmOverloads constructor(
         get() = context.getPrefBoolean(PreferKey.showBrightnessView, true)
 
     // Compose state
-    private var isTopBarVisible by mutableStateOf(false)
-    private var isBottomMenuVisible by mutableStateOf(false)
+    private var topMenuVisibility = MutableTransitionState(false)
+    private var bottomMenuVisibility = MutableTransitionState(false)
     private var seekProgress by mutableIntStateOf(0)
     private var seekMax by mutableIntStateOf(0)
     private var canGoPrev by mutableStateOf(false)
@@ -315,17 +351,23 @@ class ReadMenu @JvmOverloads constructor(
     init {
         // 设置 FrameLayout 背景透明，避免退出时闪白屏
         setBackgroundColor(android.graphics.Color.TRANSPARENT)
-        composeView = ComposeView(context).apply {
-            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-            setContent { ReadMenuContent() }
-        }
-        addView(composeView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         upBrightnessState()
         updateButtonLayout()
     }
 
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
+        menuEpoch.advance()
+        closeEpoch = null
+        onMenuOutEnd = null
+        topMenuVisibility.targetState = false
+        bottomMenuVisibility.targetState = false
+        visibility = INVISIBLE
+        menuComposition.unmount()
+        topMenuVisibility = MutableTransitionState(false)
+        bottomMenuVisibility = MutableTransitionState(false)
+        bottomMenuBounds = null
+        canShowMenu = false
         contentObserver?.let {
             context.contentResolver.unregisterContentObserver(it)
             contentObserver = null
@@ -338,6 +380,15 @@ class ReadMenu @JvmOverloads constructor(
         colorTick
         val themeSignature = rememberThemeUiPalette().signature
         val style = rememberReadMenuStyle()
+        val spatial = readerSpatialMotion(menuAnimationEnabled, fast = true)
+        val effects = readerEffectsMotion(menuAnimationEnabled)
+        LaunchedEffect(closeEpoch, topMenuVisibility.isIdle, bottomMenuVisibility.isIdle,
+            topMenuVisibility.currentState, bottomMenuVisibility.currentState) {
+            val token = closeEpoch ?: return@LaunchedEffect
+            if (topMenuVisibility.isIdle && bottomMenuVisibility.isIdle &&
+                !topMenuVisibility.currentState && !bottomMenuVisibility.currentState &&
+                !topMenuVisibility.targetState && !bottomMenuVisibility.targetState) post { finishMenuOut(token) }
+        }
         val bodyFontFamily = remember(context, themeSignature) {
             androidx.compose.ui.text.font.FontFamily(context.uiTypeface())
         }
@@ -350,33 +401,21 @@ class ReadMenu @JvmOverloads constructor(
                 androidx.compose.material3.LocalTextStyle.current.copy(fontFamily = bodyFontFamily)
         ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            // 点击空白区域关闭菜单（只响应 tap，不干扰拖拽）
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .pointerInput(Unit) {
-                        detectTapGestures { runMenuOut() }
-                    }
-            )
+            ReaderMenuDismissLayer(topMenuVisibility.targetState || bottomMenuVisibility.targetState) { runMenuOut() }
 
             // 顶栏（带状态栏 padding）
             AnimatedVisibility(
-                visible = isTopBarVisible,
+                visibleState = topMenuVisibility,
                 modifier = Modifier.align(Alignment.TopCenter),
-                enter = slideInVertically(
-                    initialOffsetY = { -it },
-                    animationSpec = if (AppConfig.isEInkMode) snap() else tween(150)
-                ),
-                exit = slideOutVertically(
-                    targetOffsetY = { -it },
-                    animationSpec = if (AppConfig.isEInkMode) snap() else tween(150)
-                )
+                enter = slideInVertically(animationSpec = spatial) { -it } + fadeIn(effects),
+                exit = slideOutVertically(animationSpec = spatial) { -it } + fadeOut(effects)
             ) {
                 val statusBarHeight = WindowInsets.statusBars
                     .asPaddingValues()
                     .calculateTopPadding()
                 Column(
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().background(style.surface)
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                 ) {
                     // 状态栏占位（带背景色，衔接顶栏）
                     Spacer(
@@ -466,16 +505,10 @@ class ReadMenu @JvmOverloads constructor(
 
             // 底部菜单
             AnimatedVisibility(
-                visible = isBottomMenuVisible,
+                visibleState = bottomMenuVisibility,
                 modifier = Modifier.align(Alignment.BottomCenter),
-                enter = slideInVertically(
-                    initialOffsetY = { it },
-                    animationSpec = if (AppConfig.isEInkMode) snap() else tween(150)
-                ),
-                exit = slideOutVertically(
-                    targetOffsetY = { it },
-                    animationSpec = if (AppConfig.isEInkMode) snap() else tween(150)
-                )
+                enter = slideInVertically(animationSpec = spatial) { it } + fadeIn(effects),
+                exit = slideOutVertically(animationSpec = spatial) { it } + fadeOut(effects)
             ) {
                 ReadMenuBottomPanel(style = style)
             }
@@ -500,38 +533,29 @@ class ReadMenu @JvmOverloads constructor(
             .asPaddingValues()
             .calculateBottomPadding()
 
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .onGloballyPositioned { coordinates ->
-                    val pos = coordinates.localToWindow(androidx.compose.ui.geometry.Offset.Zero)
-                    val size = coordinates.size
-                    bottomMenuBounds = RectF(
-                        pos.x, pos.y,
-                        pos.x + size.width, pos.y + size.height
-                    )
-                },
-            shape = RoundedCornerShape(topStart = style.panelRadius, topEnd = style.panelRadius),
-            color = style.surface,
-            contentColor = style.primaryText,
-            tonalElevation = 0.dp,
-            shadowElevation = 8.dp
+        BoxWithConstraints(Modifier.fillMaxWidth()
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+            .padding(start = 16.dp, end = 16.dp, bottom = 12.dp + navigationBarBottom),
+            contentAlignment = Alignment.BottomCenter) {
+        ReaderFloatingMenuSurface(
+            style = style,
+            modifier = Modifier.heightIn(max = maxHeight * 0.66f),
+            onBounds = { coordinates ->
+                val pos = coordinates.localToWindow(androidx.compose.ui.geometry.Offset.Zero)
+                val size = coordinates.size
+                val newBounds = RectF(pos.x, pos.y, pos.x + size.width, pos.y + size.height)
+                if (bottomMenuBounds != newBounds) {
+                    bottomMenuBounds = newBounds
+                    post { if (isAttachedToWindow) callBack.onReadMenuBoundsChanged() }
+                }
+            }
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(
-                        start = 14.dp,
-                        top = 10.dp,
-                        end = 14.dp,
-                        bottom = 10.dp + navigationBarBottom
-                    ),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
+            ReaderMenuScrollableBody(PaddingValues(horizontal=12.dp,vertical=10.dp),6.dp) {
                 // SeekBar 区域
                 ReadMenuSeekBarRow(
                     seekProgress = seekProgress,
                     seekMax = seekMax,
+                    isPageProgress = AppConfig.progressBarBehavior == "page",
                     canGoPrev = canGoPrev,
                     canGoNext = canGoNext,
                     style = style,
@@ -579,6 +603,7 @@ class ReadMenu @JvmOverloads constructor(
 
                 // 亮度区
                 if (showBrightness) {
+                    ReadMenuDivider(style)
                     ReadMenuBrightnessRow(
                         brightness = AppConfig.readBrightness,
                         isAuto = brightnessAuto,
@@ -595,6 +620,7 @@ class ReadMenu @JvmOverloads constructor(
 
                 // 按钮区
                 if (hasButtons) {
+                    ReadMenuDivider(style)
                     ReadMenuButtonGrid(
                         firstRow = layout.firstRow,
                         secondRow = layout.secondRow,
@@ -608,18 +634,26 @@ class ReadMenu @JvmOverloads constructor(
                 }
             }
         }
+        } // BoxWithConstraints: compact-height screens can scroll all actions.
     }
 
-    @Composable
-    private fun rememberReadMenuStyle(): AppDialogStyle {
-        val bgColor = if (immersiveMenu && !ReadBook.usesPageTemplate()) {
+    private fun menuBaseColor(): Int = if (immersiveMenu && !ReadBook.usesPageTemplate()) {
             runCatching {
                 ReadBookConfig.durConfig.curBgStr().toColorInt()
             }.getOrDefault(context.bottomBackground)
         } else {
             context.bottomBackground
         }
-        return rememberReaderMenuDialogStyle(bgColor)
+
+    /** Exact same source as the Compose-rendered title/status and bottom chrome. */
+    fun menuChromeBackgroundColor(): Int = ReaderSheetStyle.resolve(context, menuBaseColor()).surface
+
+    @Composable
+    private fun rememberReadMenuStyle(): AppDialogStyle {
+        val style = rememberReaderMenuDialogStyle(menuBaseColor())
+        return style.copy(onAccent = Color(ReaderSheetStyle.readableColor(
+            style.onAccent.toArgb(), intArrayOf(style.accent.toArgb()),
+        )))
     }
     // endregion
 
@@ -814,6 +848,8 @@ class ReadMenu @JvmOverloads constructor(
         fun skipToChapter(index: Int)
         fun onMenuShow()
         fun onMenuHide()
+        /** Real measured bounds changed after Compose layout. */
+        fun onReadMenuBoundsChanged() = Unit
         /** Called after the menu exit animation has made the host view invisible. */
         fun onMenuHidden() = Unit
         fun epubCorePageCount(): Int = 0

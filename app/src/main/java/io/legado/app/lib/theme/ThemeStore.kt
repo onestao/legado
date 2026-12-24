@@ -12,6 +12,7 @@ import io.legado.app.utils.ColorUtils
 import splitties.init.appCtx
 import androidx.core.graphics.toColorInt
 import androidx.core.content.edit
+import androidx.compose.ui.graphics.toArgb
 
 /**
  * @author Aidan Follestad (afollestad), Karim Abou Zeid (kabouzeid)
@@ -194,12 +195,21 @@ private constructor(private val mContext: Context) : ThemeStoreInterface {
 
         @CheckResult
         fun valuesChanged(context: Context = appCtx): Long {
-            return prefs(context).getLong(ThemeStorePrefKeys.VALUES_CHANGED, 0L)
+            val legacyStamp = prefs(context).getLong(ThemeStorePrefKeys.VALUES_CHANGED, 0L)
+            val settings = UiDesignPreferences.read(context)
+            // The caller compares equality, not timestamps. Detect changed/restored design preferences
+            // and a changed native system palette without rewriting the legacy theme store.
+            return legacyStamp * 31 + settings.hashCode() * 31L + context.uiDesignSystemPaletteFingerprint(settings)
         }
 
         @CheckResult
         @ColorInt
         fun primaryColor(context: Context = appCtx): Int {
+            return context.uiDesignColorSchemeOrNull()?.surfaceContainer?.toArgb() ?: originalPrimaryColor(context)
+        }
+
+        /** Raw legacy theme value for editing/exporting without dynamic-theme feedback. */
+        fun originalPrimaryColor(context: Context = appCtx): Int {
             return prefs(context).getInt(
                 ThemeStorePrefKeys.KEY_PRIMARY_COLOR,
                 ThemeUtils.resolveColor(
@@ -213,6 +223,11 @@ private constructor(private val mContext: Context) : ThemeStoreInterface {
         @CheckResult
         @ColorInt
         fun primaryColorDark(context: Context): Int {
+            return context.uiDesignColorSchemeOrNull()?.surfaceContainerHigh?.toArgb() ?: originalPrimaryColorDark(context)
+        }
+
+        /** Raw legacy theme value for editing/exporting without dynamic-theme feedback. */
+        fun originalPrimaryColorDark(context: Context): Int {
             return prefs(context).getInt(
                 ThemeStorePrefKeys.KEY_PRIMARY_COLOR_DARK,
                 ThemeUtils.resolveColor(
@@ -226,6 +241,11 @@ private constructor(private val mContext: Context) : ThemeStoreInterface {
         @CheckResult
         @ColorInt
         fun accentColor(context: Context = appCtx): Int {
+            return context.uiDesignColorSchemeOrNull()?.primary?.toArgb() ?: originalAccentColor(context)
+        }
+
+        /** Raw legacy theme value for editing/exporting without dynamic-theme feedback. */
+        fun originalAccentColor(context: Context = appCtx): Int {
             return prefs(context).getInt(
                 ThemeStorePrefKeys.KEY_ACCENT_COLOR,
                 ThemeUtils.resolveColor(
@@ -239,6 +259,7 @@ private constructor(private val mContext: Context) : ThemeStoreInterface {
         @CheckResult
         @ColorInt
         fun statusBarColor(context: Context, transparent: Boolean): Int {
+            context.uiDesignColorSchemeOrNull()?.let { return (if (transparent) it.surfaceContainer else it.surfaceContainerHigh).toArgb() }
             return if (transparent) {
                 prefs(context).getInt(
                     ThemeStorePrefKeys.KEY_STATUS_BAR_COLOR,
@@ -255,6 +276,7 @@ private constructor(private val mContext: Context) : ThemeStoreInterface {
         @CheckResult
         @ColorInt
         fun navigationBarColor(context: Context): Int {
+            context.uiDesignColorSchemeOrNull()?.let { return it.surfaceContainer.toArgb() }
             return prefs(context).getInt(
                 ThemeStorePrefKeys.KEY_NAVIGATION_BAR_COLOR,
                 bottomBackground(context)
@@ -264,6 +286,11 @@ private constructor(private val mContext: Context) : ThemeStoreInterface {
         @CheckResult
         @ColorInt
         fun textColorPrimary(context: Context): Int {
+            return context.uiDesignColorSchemeOrNull()?.onSurface?.toArgb() ?: originalTextColorPrimary(context)
+        }
+
+        /** Raw legacy theme value for editing/exporting without dynamic-theme feedback. */
+        fun originalTextColorPrimary(context: Context): Int {
             return prefs(context).getInt(
                 ThemeStorePrefKeys.KEY_TEXT_COLOR_PRIMARY,
                 ThemeUtils.resolveColor(context, android.R.attr.textColorPrimary)
@@ -273,6 +300,11 @@ private constructor(private val mContext: Context) : ThemeStoreInterface {
         @CheckResult
         @ColorInt
         fun textColorPrimaryInverse(context: Context): Int {
+            return context.uiDesignColorSchemeOrNull()?.inverseOnSurface?.toArgb() ?: originalTextColorPrimaryInverse(context)
+        }
+
+        /** Raw legacy theme value for editing/exporting without dynamic-theme feedback. */
+        fun originalTextColorPrimaryInverse(context: Context): Int {
             return prefs(context).getInt(
                 ThemeStorePrefKeys.KEY_TEXT_COLOR_PRIMARY_INVERSE,
                 ThemeUtils.resolveColor(context, android.R.attr.textColorPrimaryInverse)
@@ -282,6 +314,11 @@ private constructor(private val mContext: Context) : ThemeStoreInterface {
         @CheckResult
         @ColorInt
         fun textColorSecondary(context: Context): Int {
+            return context.uiDesignColorSchemeOrNull()?.onSurfaceVariant?.toArgb() ?: originalTextColorSecondary(context)
+        }
+
+        /** Raw legacy theme value for editing/exporting without dynamic-theme feedback. */
+        fun originalTextColorSecondary(context: Context): Int {
             return prefs(context).getInt(
                 ThemeStorePrefKeys.KEY_TEXT_COLOR_SECONDARY,
                 ThemeUtils.resolveColor(context, android.R.attr.textColorSecondary)
@@ -291,6 +328,11 @@ private constructor(private val mContext: Context) : ThemeStoreInterface {
         @CheckResult
         @ColorInt
         fun textColorSecondaryInverse(context: Context): Int {
+            return context.uiDesignColorSchemeOrNull()?.inverseOnSurface?.toArgb() ?: originalTextColorSecondaryInverse(context)
+        }
+
+        /** Raw legacy theme value for editing/exporting without dynamic-theme feedback. */
+        fun originalTextColorSecondaryInverse(context: Context): Int {
             return prefs(context).getInt(
                 ThemeStorePrefKeys.KEY_TEXT_COLOR_SECONDARY_INVERSE,
                 ThemeUtils.resolveColor(context, android.R.attr.textColorSecondaryInverse)
@@ -300,6 +342,11 @@ private constructor(private val mContext: Context) : ThemeStoreInterface {
         @CheckResult
         @ColorInt
         fun backgroundColor(context: Context = appCtx): Int {
+            return context.uiDesignColorSchemeOrNull()?.background?.toArgb() ?: originalBackgroundColor(context)
+        }
+
+        /** Raw legacy theme value for editing/exporting without dynamic-theme feedback. */
+        fun originalBackgroundColor(context: Context = appCtx): Int {
             return prefs(context).getInt(
                 ThemeStorePrefKeys.KEY_BACKGROUND_COLOR,
                 ThemeUtils.resolveColor(context, android.R.attr.colorBackground)
@@ -309,6 +356,11 @@ private constructor(private val mContext: Context) : ThemeStoreInterface {
         @CheckResult
         @ColorInt
         fun bottomBackground(context: Context = appCtx): Int {
+            return context.uiDesignColorSchemeOrNull()?.surfaceContainer?.toArgb() ?: originalBottomBackground(context)
+        }
+
+        /** Raw legacy theme value for editing/exporting without dynamic-theme feedback. */
+        fun originalBottomBackground(context: Context = appCtx): Int {
             return prefs(context).getInt(
                 ThemeStorePrefKeys.KEY_BOTTOM_BACKGROUND,
                 ThemeUtils.resolveColor(context, android.R.attr.colorBackground)

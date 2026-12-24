@@ -2,6 +2,11 @@ package io.legado.app.ui.book.source.manage
 
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.widthIn
+import io.legado.app.ui.management.RemainingPageSummary
+import io.legado.app.ui.management.RemainingPageEmpty
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -106,7 +111,13 @@ internal fun BookSourceScreen(
         )
     }
 
-    AppManagementLazyColumn(
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+    Column(Modifier.widthIn(max = 840.dp).fillMaxSize()) {
+    RemainingPageSummary(sources.size, sources.count { it.enabled }, palette)
+    if (sources.isEmpty()) {
+        RemainingPageEmpty(palette, stringResource(R.string.p8a_empty_book_sources))
+    } else AppManagementLazyColumn(
+        modifier = Modifier.weight(1f),
         palette = palette,
         state = lazyListState,
         contentPadding = PaddingValues(bottom = 24.dp)
@@ -120,17 +131,13 @@ internal fun BookSourceScreen(
             ) { source ->
                 ReorderableItem(reorderState, key = source.bookSourceUrl) {
                     itemRow(source) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_drag_handle),
-                            contentDescription = stringResource(R.string.sort),
-                            tint = palette.settings.secondaryText,
-                            modifier = Modifier
-                                .padding(end = 6.dp)
-                                .size(22.dp)
-                                .draggableHandle(
-                                    onDragStopped = { onReorder(orderedSources) }
-                                )
-                        )
+                        Box(Modifier.size(48.dp).draggableHandle(
+                            onDragStopped = { onReorder(orderedSources) }
+                        ), contentAlignment = Alignment.Center) {
+                            Icon(painterResource(R.drawable.ic_drag_handle),
+                                contentDescription = stringResource(R.string.sort),
+                                tint = palette.settings.secondaryText, modifier = Modifier.size(22.dp))
+                        }
                     }
                 }
             }
@@ -157,6 +164,8 @@ internal fun BookSourceScreen(
             }
         }
     }
+    }
+    }
 }
 
 @Composable
@@ -169,7 +178,7 @@ private fun BookSourceHostHeader(
         color = palette.settings.accent,
         fontSize = 13.sp,
         fontWeight = FontWeight.Medium,
-        maxLines = 1,
+        maxLines = 2,
         overflow = TextOverflow.Ellipsis,
         modifier = Modifier
             .fillMaxWidth()
@@ -194,10 +203,13 @@ private fun BookSourceItemRow(
     moreActions: List<AppManagementMenuAction>,
     dragHandle: (@Composable () -> Unit)? = null
 ) {
+    val discoveryState = if (hasExploreUrl) stringResource(
+        if (enabledExplore) R.string.p8a_discovery_on else R.string.p8a_discovery_off
+    ) else null
     AppManagementListRow(
         title = title,
         palette = palette,
-        subtitle = debugMessage,
+        subtitle = listOfNotNull(discoveryState, debugMessage.takeIf { it.isNotBlank() }).joinToString("\n"),
         selected = isSelected,
         selectionVisible = isSelectMode,
         animatedSelection = true,
@@ -205,9 +217,9 @@ private fun BookSourceItemRow(
         onToggleSelection = onToggleSelect,
         switchChecked = enabled,
         onSwitchChange = onToggleEnabled,
-        titleMaxLines = 1,
-        subtitleMaxLines = 1,
-        minHeight = 56.dp,
+        titleMaxLines = 2,
+        subtitleMaxLines = 3,
+        minHeight = 64.dp,
         drawPanelImage = false,
         onClick = {
             if (isSelectMode) onToggleSelect() else onEdit()
@@ -222,11 +234,11 @@ private fun BookSourceItemRow(
         },
         leadingContent = dragHandle,
         trailingBeforeSwitch = {
-            Box(
-                modifier = Modifier.width(30.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                if (debugInProgress) {
+            if (debugInProgress) {
+                Box(
+                    modifier = Modifier.width(30.dp),
+                    contentAlignment = Alignment.Center
+                ) {
                     CircularProgressIndicator(
                         color = palette.settings.accent,
                         strokeWidth = 2.dp,

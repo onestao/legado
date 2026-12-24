@@ -5,7 +5,33 @@ Legado 提供了一套开源、零第三方依赖、同进程加载的 TTS 插�
 - **无桌面图标、无外部后台进程**：由宿主通过 `PackageManager` 发现占位 `Service` 后，使用 `PathClassLoader` 直接在 Legado 进程内加载 DEX 与原生 `.so`。
 - **原生接入完整听书管线**：支持在线/离线/混合合成、流式播放、多角色配音、音色目录与情感风格、试听、响度均衡、语速校正、缓存指纹与失败降级。
 - **零网络库冗余**：宿主注入 HTTP（多值响应头）与 WebSocket 桥，插件无需自行打包 OkHttp、Gson 或 Coroutines。
-- **版本兼容**：`API_VERSION = 1`、`API_MINOR_VERSION = 1`。v1.0 插件 APK 无需重新编译即可正常加载运行；新插件通过 `host.apiMinorVersion` 与 `host.capabilities` 按需探测 v1.1 能力。
+- **版本兼容**：`API_VERSION = 1`、`API_MINOR_VERSION = 1`。旧插件 APK 的既有公开 v1 接口与宿主兼容；新插件通过 `host.apiMinorVersion` 与 `host.capabilities` 按需探测 v1.1 能力。
+
+---
+
+
+## 从旧版插件向新工具链迁移（Android 7.0+）
+
+宿主升级最低系统版本不会自动升级 TTS 插件业务协议：当前公开 SDK 仍为 API major 1 / minor 1（制品版本 `1.1.0`）。新插件应遵循以下规则：
+
+1. 新建插件或下次正常更新时，将 `minSdk` 设为 24 或更高，并继续使用 `compileOnly` 引用公开 SDK。使用 `TtsPluginFactory`、`TtsEngineProvider` 等公开接口；依照 Kotlin/Java 的正常接口默认实现编写，不手工引用诸如 `TtsPluginFactory$-CC`、`$default$...`、`access$...$jd` 的编译器生成符号。
+2. 不在插件 APK 内打包 SDK 实现、宿主内部兼容类或自行复制这些合成符号。插件能力仍由 `host.apiMinorVersion` / `host.capabilities` 判断，而不是通过反射检查编译器生成类。
+3. 旧的独立 APK（包括以 minSdk 21 编译的插件）保留原安装、版本、签名和能力配置，无需强制重新安装或重新编译。旧版 D8 曾将接口默认方法拆成 `$-CC` 合成类；宿主升到 minSdk 24 后 D8 不再自动生成这些类，故仅宿主包含相应的二进制兼容桥。它们不是新的公开 API，也不进入 SDK 制品。
+4. 本项目在构建 APK 后校验实际 DEX 的 8 个旧合成类及 38 条方法签名，防止误删、重命名或混淆导致仍在使用的旧插件加载失败。相关回归测试还覆盖默认方法直接语义、默认参数及避免旧插件转发方法递归。若未来确需删除兼容桥，应先公布弃用范围、审计存量插件和迁移路径、进行真实旧/新独立 APK 验证并由项目明确决定；不能仅因新的 `minSdk` 或 SDK 版本而删除。
+
+### 当前迁移策略：只保证新版宿主向后兼容老插件
+
+项目仍处于活跃开发阶段。新插件以 Android 7.0（API24）及新版宿主为目标，**不要求新插件反向兼容旧 minSdk21 宿主**。新版宿主在过渡阶段保留旧 ABI 兼容桥，以支持尚未重新构建的旧插件；新版宿主与插件稳定后协同迁移，确认存量旧插件完成更新，再明确废弃兼容桥并同步更新文档、CI ABI 基线与最低兼容版本。不要因更换工具链而提前删除旧桥。
+
+实际 D8 对照：minSdk21 输出中的 `TtsPluginFactory.getApiVersion`、`createPackImporters` 是抽象方法；minSdk24 输出包含默认方法体。以 API24 编译的新插件不一定在旧 minSdk21 宿主中成功加载；不应为这种反向兼容增加额外实现。只有某个插件单独明确要求支持旧宿主时，才暂时采用 minSdk21 构建并在两个真实宿主上验证。更早仅提供 API minor 0 的宿主不自动获得 v1.1 新能力；公开 SDK 的主要业务契约依然是 API major 1 / minor 1，不需要因合成辅助类变化而随意更换公开接口名称。
+
+本地可对实际生成的宿主 APK 运行守门检查（无需安装 APK）：
+
+```bash
+python3 scripts/verify-legacy-tts-abi.py app/build/outputs/apk/app/debug/*.apk
+```
+
+检查失败意味着旧插件 ABI 不完整，该 APK 不应发布。通过此静态检查不代表所有插件业务或原生库已通过实机运行测试；仍需分别测试旧插件发现、加载、音色枚举、合成、取消及新插件编译接入。
 
 ---
 
@@ -83,6 +109,8 @@ my-legado-tts-plugin/
 
 ### 1.3 `app/build.gradle` 模板
 
+> **新插件建议使用 `minSdk = 24`（Android 7.0）。** 新版 Legado 宿主最低 Android 7.0，插件与宿主在同一进程执行。插件仍可根据自身依赖选择更高的最低版本，但不能假设不同最低系统版本的独立 APK 具有相同的 DEX 接口默认方法实现。
+
 ```gradle
 plugins {
     id 'com.android.application'
@@ -95,7 +123,7 @@ android {
 
     defaultConfig {
         applicationId = 'com.example.tts'
-        minSdk = 21
+        minSdk = 24
         targetSdk = 36
         versionCode = 1
         versionName = '1.0.0'

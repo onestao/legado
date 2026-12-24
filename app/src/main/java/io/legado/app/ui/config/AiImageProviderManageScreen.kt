@@ -1,5 +1,14 @@
 package io.legado.app.ui.config
 
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import io.legado.app.ui.widget.compose.AppChromeTopBar
+import io.legado.app.ui.widget.compose.AppChromeIconAction
+import io.legado.app.ui.widget.compose.AppChromeSearch
+import io.legado.app.ui.widget.compose.LegadoComposeTheme
+
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -53,7 +62,12 @@ internal fun AiImageProviderManageScreen(
     onOpenProvider: (AiImageProviderConfig) -> Unit,
     providerActions: (AiImageProviderConfig) -> List<AppManagementMenuAction>
 ) {
+    LegadoComposeTheme {
     val palette = rememberAppManagementPalette()
+    var query by rememberSaveable { mutableStateOf("") }
+    val filtered = providers.filter { provider ->
+        providerSearchMatches(query, provider.name, provider.baseUrl, provider.model)
+    }
     CompositionLocalProvider(
         LocalTextStyle provides LocalTextStyle.current.copy(fontFamily = palette.settings.bodyFontFamily)
     ) {
@@ -68,11 +82,16 @@ internal fun AiImageProviderManageScreen(
                     .statusBarsPadding()
                     .navigationBarsPadding()
             ) {
-                AiImageProviderTopBar(
-                    onBack = onBack,
-                    onImportRules = onImportRules,
-                    onExportRules = onExportRules
-                )
+                AppChromeTopBar(
+                    title = stringResource(R.string.ai_image_provider_manage),
+                    color = palette.settings.page, contentColor = palette.settings.primaryText,
+                    palette = palette, onBack = onBack
+                ) {
+                    AppChromeIconAction(R.drawable.ic_import, stringResource(R.string.import_str), palette.settings.primaryText, onImportRules)
+                    AppChromeIconAction(R.drawable.ic_export, stringResource(R.string.export_str), palette.settings.primaryText, onExportRules)
+                }
+                AppChromeSearch(query, "搜索名称 / 服务地址", palette, { query = it },
+                    Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
                 Text(
                     text = stringResource(R.string.ai_image_provider_manage_summary),
                     color = palette.settings.secondaryText,
@@ -93,8 +112,11 @@ internal fun AiImageProviderManageScreen(
                         item {
                             AiImageProviderEmptyCard()
                         }
+                    } else if (filtered.isEmpty()) {
+                        item { Text("没有匹配的服务商", color = palette.settings.secondaryText,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 24.dp)) }
                     } else {
-                        items(providers, key = { it.id }) { provider ->
+                        items(filtered, key = { it.id }) { provider ->
                             AiImageProviderCard(
                                 provider = provider,
                                 current = provider.id == currentProviderId,
@@ -120,97 +142,6 @@ internal fun AiImageProviderManageScreen(
     }
 }
 
-@Composable
-private fun AiImageProviderTopBar(
-    onBack: () -> Unit,
-    onImportRules: () -> Unit,
-    onExportRules: () -> Unit
-) {
-    val palette = rememberAppManagementPalette()
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(54.dp)
-            .padding(horizontal = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Surface(
-            modifier = Modifier
-                .size(42.dp)
-                .clickable(onClick = onBack),
-            shape = RoundedCornerShape(palette.miuix.actionRadius ?: 12.dp),
-            color = Color.Transparent,
-            contentColor = palette.settings.primaryText,
-            tonalElevation = 0.dp,
-            shadowElevation = 0.dp
-        ) {
-            Row(
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_arrow_back),
-                    contentDescription = null,
-                    tint = palette.settings.primaryText,
-                    modifier = Modifier.size(22.dp)
-                )
-            }
-        }
-        Text(
-            text = stringResource(R.string.ai_image_provider_manage),
-            color = palette.settings.primaryText,
-            fontSize = 20.sp,
-            fontWeight = FontWeight.SemiBold,
-            fontFamily = palette.settings.titleFontFamily,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
-        )
-        AiImageProviderTopBarButton(
-            iconRes = R.drawable.ic_import,
-            contentDescription = stringResource(R.string.import_str),
-            palette = palette,
-            onClick = onImportRules
-        )
-        Spacer(modifier = Modifier.width(4.dp))
-        AiImageProviderTopBarButton(
-            iconRes = R.drawable.ic_export,
-            contentDescription = stringResource(R.string.export_str),
-            palette = palette,
-            onClick = onExportRules
-        )
-    }
-}
-
-@Composable
-private fun AiImageProviderTopBarButton(
-    iconRes: Int,
-    contentDescription: String,
-    palette: AppManagementPalette,
-    onClick: () -> Unit
-) {
-    Surface(
-        modifier = Modifier
-            .size(42.dp)
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(palette.miuix.actionRadius ?: 12.dp),
-        color = Color.Transparent,
-        contentColor = palette.settings.primaryText,
-        tonalElevation = 0.dp,
-        shadowElevation = 0.dp
-    ) {
-        Row(
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                painter = painterResource(iconRes),
-                contentDescription = contentDescription,
-                tint = palette.settings.primaryText,
-                modifier = Modifier.size(22.dp)
-            )
-        }
-    }
 }
 
 @Composable
@@ -236,13 +167,13 @@ private fun AiImageProviderCard(
                         color = palette.settings.primaryText,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
+                        maxLines = 3,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
-                    if (current) {
-                        AiImageProviderCurrentBadge(palette)
-                    }
+                }
+                if (current) {
+                    AiImageProviderCurrentBadge(palette)
                 }
                 Spacer(modifier = Modifier.height(5.dp))
                 Text(

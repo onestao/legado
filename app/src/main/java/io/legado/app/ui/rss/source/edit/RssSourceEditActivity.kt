@@ -10,11 +10,17 @@ import android.view.View
 import android.widget.EditText
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import io.legado.app.ui.ruleedit.RuleEditChrome
+import io.legado.app.ui.ruleedit.RuleEditorTabs
+import io.legado.app.ui.widget.compose.LegadoComposeTheme
 import androidx.annotation.RequiresApi
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
-import com.google.android.material.tabs.TabLayout
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import io.legado.app.R
 import io.legado.app.base.VMBaseActivity
@@ -23,8 +29,6 @@ import io.legado.app.databinding.ActivityRssSourceEditBinding
 import io.legado.app.help.config.LocalConfig
 import io.legado.app.lib.dialogs.SelectItem
 import io.legado.app.lib.dialogs.alert
-import io.legado.app.lib.theme.accentColor
-import io.legado.app.lib.theme.backgroundColor
 import io.legado.app.lib.theme.primaryColor
 import io.legado.app.ui.about.AppLogDialog
 import io.legado.app.ui.code.CodeEditActivity
@@ -69,6 +73,7 @@ class RssSourceEditActivity :
         KeyboardToolPop(this, lifecycleScope, binding.root, this)
     }
     private val adapter by lazy { RssSourceEditAdapter() }
+    private var ruleTab by mutableIntStateOf(0)
     private val sourceEntities: ArrayList<EditEntity> = ArrayList()
     private val listEntities: ArrayList<EditEntity> = ArrayList()
     private val webViewEntities: ArrayList<EditEntity> = ArrayList()
@@ -127,6 +132,9 @@ class RssSourceEditActivity :
 
     override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
         menuInflater.inflate(R.menu.source_edit, menu)
+        // Save remains visible; the existing operations remain available in overflow on small screens.
+        menu.findItem(R.id.menu_fullscreen_edit)?.setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+        menu.findItem(R.id.menu_debug_source)?.setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
         return super.onCompatCreateOptionsMenu(menu)
     }
 
@@ -210,18 +218,19 @@ class RssSourceEditActivity :
     }
 
     private fun initView() {
-        binding.tabLayout.addTab(binding.tabLayout.newTab().apply {
-            setText(R.string.source_tab_base)
-        })
-        binding.tabLayout.addTab(binding.tabLayout.newTab().apply {
-            setText(R.string.source_tab_start)
-        })
-        binding.tabLayout.addTab(binding.tabLayout.newTab().apply {
-            setText(R.string.source_tab_list)
-        })
-        binding.tabLayout.addTab(binding.tabLayout.newTab().apply {
-            text = "WEB_VIEW"
-        })
+        binding.tabLayout.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        binding.tabLayout.setContent {
+            LegadoComposeTheme {
+                RuleEditorTabs(ruleTab) { index ->
+                    if(index!=ruleTab) {
+                        ruleTab=index
+                        setEditEntities(index)
+                    }
+                }
+            }
+        }
+        RuleEditChrome.sourceForm(binding.root,binding.cbIsEnable,binding.cbSingleUrl,binding.cbIsEnableCookie,
+            binding.cbIsEnablePreload,binding.spType,binding.lyType)
         binding.recyclerView.setEdgeEffectColor(primaryColor)
         val createSpanSizeLookup = object : GridLayoutManager.SpanSizeLookup() {
             override fun getSpanSize(position: Int): Int = when (adapter.getItemViewType(position)) {
@@ -249,21 +258,6 @@ class RssSourceEditActivity :
                 newFocus.postDelayed({ sendText("") }, 120)
             }
         }
-        binding.tabLayout.setBackgroundColor(backgroundColor)
-        binding.tabLayout.setSelectedTabIndicatorColor(accentColor)
-        binding.tabLayout.addOnTabSelectedListener(object : TabLayout.OnTabSelectedListener {
-            override fun onTabReselected(tab: TabLayout.Tab?) {
-
-            }
-
-            override fun onTabUnselected(tab: TabLayout.Tab?) {
-
-            }
-
-            override fun onTabSelected(tab: TabLayout.Tab?) {
-                setEditEntities(tab?.position)
-            }
-        })
         binding.recyclerView.setOnApplyWindowInsetsListenerCompat { view, windowInsets ->
             val navigationBarHeight = windowInsets.navigationBarHeight
             val imeHeight = windowInsets.imeHeight
@@ -382,7 +376,7 @@ class RssSourceEditActivity :
                 )
             )
         }
-        binding.tabLayout.selectTab(binding.tabLayout.getTabAt(0))
+        ruleTab = 0
         setEditEntities(0)
     }
 

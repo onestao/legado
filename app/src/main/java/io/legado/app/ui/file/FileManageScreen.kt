@@ -8,6 +8,9 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -30,8 +33,15 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import io.legado.app.ui.widget.compose.LegadoComposeTheme
+import io.legado.app.ui.widget.compose.LegadoMiuixActionButton
+import io.legado.app.ui.widget.compose.toMiuixPalette
+import io.legado.app.help.config.AppConfig
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,6 +66,9 @@ import java.io.File
 internal fun FileManageScreen(
     title: String,
     currentFiles: List<File>,
+    loading: Boolean,
+    loadError: String?,
+    onRetry: () -> Unit,
     subDocs: List<File>,
     searchQuery: String,
     onSearchQueryChange: (String) -> Unit,
@@ -65,11 +78,12 @@ internal fun FileManageScreen(
     onRootBreadcrumbClick: () -> Unit,
     onBackClick: () -> Unit
 ) {
+    LegadoComposeTheme {
     val context = LocalContext.current
     val palette = rememberAppSettingPalette()
     val dialogStyle = rememberAppDialogStyle()
-    val headerBg = Color(context.backgroundColor)
-    val headerTextColor = Color(context.accentColor)
+    val headerBg = Color(palette.row)
+    val headerTextColor = palette.accent
 
     val filteredFiles = remember(currentFiles, searchQuery) {
         if (searchQuery.isNotEmpty()) {
@@ -81,10 +95,11 @@ internal fun FileManageScreen(
         }
     }
 
+    Box(Modifier.fillMaxSize().background(palette.page), contentAlignment = Alignment.TopCenter) {
     Column(
-        modifier = Modifier
+        modifier = Modifier.widthIn(max = 840.dp)
             .fillMaxSize()
-            .background(palette.page)
+            .background(palette.page).imePadding()
     ) {
         FileTopBar(
             title = title,
@@ -112,20 +127,26 @@ internal fun FileManageScreen(
 
         // File list
         val listState = rememberLazyListState()
-        if (filteredFiles.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = stringResource(R.string.empty),
-                    color = palette.secondaryText,
-                    fontSize = 14.sp
-                )
+        if (loading || loadError != null || filteredFiles.isEmpty()) {
+            Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (loading && !AppConfig.isEInkMode) CircularProgressIndicator(color = palette.accent, modifier = Modifier.size(28.dp))
+                    Text(when {
+                        loading -> stringResource(R.string.p7b_file_loading)
+                        loadError != null -> stringResource(R.string.p7b_file_read_failed)
+                        searchQuery.isNotBlank() -> stringResource(R.string.p7b_file_no_matches)
+                        else -> stringResource(R.string.p7b_file_empty)
+                    }, color = palette.primaryText, fontSize = 15.sp)
+                    if (loadError != null && !loading) {
+                        Text(loadError, color = palette.secondaryText, fontSize = 13.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                        LegadoMiuixActionButton(stringResource(R.string.p7b_file_retry), dialogStyle.toMiuixPalette(), onRetry, minHeight = 48.dp, primary = true)
+                    }
+                }
             }
         } else {
+            Text(stringResource(R.string.p7_visible_items, filteredFiles.size), color = palette.secondaryText,
+                fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -150,6 +171,8 @@ internal fun FileManageScreen(
             }
         }
     }
+    }
+    }
 }
 
 @Composable
@@ -173,6 +196,10 @@ private fun SearchBar(
             )
         },
         singleLine = true,
+        leadingIcon = { Icon(painterResource(R.drawable.ic_search), contentDescription = null, tint = palette.secondaryText) },
+        trailingIcon = if (query.isNotBlank()) ({ IconButton(onClick = { onQueryChange("") }) {
+            Icon(painterResource(R.drawable.ic_clear), contentDescription = stringResource(R.string.clear), tint = palette.primaryText)
+        } }) else null,
         shape = RoundedCornerShape(dialogStyle.actionRadius),
         colors = OutlinedTextFieldDefaults.colors(
             focusedTextColor = palette.primaryText,
@@ -208,7 +235,7 @@ private fun FileTopBar(
             contentDescription = stringResource(R.string.back),
             tint = palette.accent,
             modifier = Modifier
-                .size(40.dp)
+                .size(48.dp)
                 .clickable(onClick = onBackClick)
                 .padding(8.dp)
         )
@@ -233,18 +260,18 @@ private fun BreadcrumbBar(
     onRootClick: () -> Unit,
     onBreadcrumbClick: (Int) -> Unit
 ) {
+    val breadcrumbScroll = rememberScrollState()
+    LaunchedEffect(subDocs.size, breadcrumbScroll.maxValue) { breadcrumbScroll.scrollTo(breadcrumbScroll.maxValue) }
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(headerBg)
-            .horizontalScroll(rememberScrollState())
+        modifier = Modifier.fillMaxWidth().background(headerBg)
+            .horizontalScroll(breadcrumbScroll)
             .padding(horizontal = 10.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         // Root "root" item
         BreadcrumbItem(
-            text = "root",
+            text = stringResource(R.string.p7b_file_root),
             selected = subDocs.isEmpty(),
             palette = palette,
             headerTextColor = headerTextColor,
@@ -276,6 +303,7 @@ private fun BreadcrumbItem(
     headerTextColor: Color,
     onClick: () -> Unit
 ) {
+    Box(Modifier.heightIn(min = 48.dp).clickable(onClick = onClick).padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
     Text(
         text = text,
         color = if (selected) headerTextColor else palette.secondaryText,
@@ -283,10 +311,8 @@ private fun BreadcrumbItem(
         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
-        modifier = Modifier
-            .clickable(onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 2.dp)
     )
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -300,20 +326,20 @@ private fun FileItemRow(
     val isUpDir = file.name == ".."
     val isDir = file.isDirectory
 
-    val iconLabel = when {
-        isUpDir -> "↑"   // up arrow Unicode
-        isDir -> "📁" // folder emoji
-        else -> "📄"  // file emoji
+    val icon = when {
+        isUpDir -> R.drawable.ic_arrow_drop_up
+        isDir -> R.drawable.ic_folder_outline
+        else -> R.drawable.ic_p7b_file_document
     }
-
-    val displayName = when {
-        isUpDir -> ".."
-        isDir -> file.name
-        else -> file.name
+    val displayName = if (isUpDir) stringResource(R.string.p7b_file_parent) else file.name
+    val type = when {
+        isUpDir -> stringResource(R.string.p7b_file_parent)
+        isDir -> stringResource(R.string.p7b_file_folder)
+        else -> file.extension.uppercase().takeIf { it.isNotBlank() } ?: stringResource(R.string.p7b_file_document)
     }
-
     val modifier = Modifier
         .fillMaxWidth()
+        .heightIn(min = 64.dp)
         .background(Color(palette.row))
         .then(
             if (onLongClick != null) {
@@ -331,19 +357,18 @@ private fun FileItemRow(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
-            text = iconLabel,
-            fontSize = 18.sp,
-            modifier = Modifier.size(24.dp)
-        )
-        Spacer(modifier = Modifier.width(12.dp))
-        Text(
-            text = displayName,
-            color = if (isDir) palette.accent else palette.primaryText,
-            fontSize = 15.sp,
-            fontWeight = if (isDir) FontWeight.Medium else FontWeight.Normal,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        Icon(painterResource(icon), contentDescription = null,
+            tint = if (isDir) palette.accent else palette.secondaryText, modifier = Modifier.size(28.dp))
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(displayName, color = palette.primaryText, fontSize = 15.sp,
+                fontWeight = if (isDir) FontWeight.Medium else FontWeight.Normal,
+                maxLines = 3, overflow = TextOverflow.Ellipsis)
+            if (!isUpDir) Text(type, color = palette.secondaryText, fontSize = 12.sp, maxLines = 2)
+        }
+        // The existing destructive action remains behind its original explicit confirmation.
+        if (onLongClick != null) IconButton(onClick = onLongClick) {
+            Icon(painterResource(R.drawable.ic_more_vert), contentDescription = stringResource(R.string.p7b_file_actions), tint = palette.secondaryText)
+        }
     }
 }

@@ -25,6 +25,7 @@ internal object CharacterCastingBatch {
         characters: List<BookCharacter>,
         limit: Int,
         catalogRevision: String = "",
+        onSelected: (BookCharacter, SpeechRoute) -> Unit = { _, _ -> },
         assign: (BookCharacter) -> SpeechRoute
     ): Plan {
         val eligible = characters.filter { it.speechRouteJson.isBlank() }
@@ -36,7 +37,10 @@ internal object CharacterCastingBatch {
             when {
                 !route.isConfigured -> unmatched++
                 entries.size >= limit -> remaining++
-                else -> entries += Entry(character, route)
+                else -> {
+                    entries += Entry(character, route)
+                    onSelected(character, route)
+                }
             }
         }
         // Length-prefix fields so field contents cannot change the framing of the preview.
@@ -71,6 +75,18 @@ internal object CharacterCastingBatch {
         return Plan(entries, characters.size - eligible.size, unmatched, remaining, token)
     }
 
+    // Include every bound role in the preview token, even if autoCreatedOnly excludes it.
+    internal fun occupancyFingerprint(characters: List<BookCharacter>): String {
+        val raw = buildString {
+            fun field(value: String) { append(value.length).append(':').append(value) }
+            characters.filter { it.speechRouteJson.isNotBlank() }.sortedBy { it.id }.forEach {
+                field(it.id.toString()); field(it.speechRouteJson)
+            }
+        }
+        return MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+    }
+
     /** Call on the IO dispatcher. Rebuild the proposed changes and apply atomically. */
     fun execute(
         bookKey: String,
@@ -79,17 +95,26 @@ internal object CharacterCastingBatch {
         previewToken: String? = null
     ): Result {
         require(bookKey.isNotBlank())
+        val prepared = PreparedCastingCatalog.prepare()
         val result = appDb.runInTransaction(Callable {
-            val characters = appDb.bookCharacterDao.characters(bookKey)
-                .filter { !autoCreatedOnly || it.autoCreated }
+            val allCharacters = appDb.bookCharacterDao.characters(bookKey)
+            val characters = allCharacters.filter { !autoCreatedOnly || it.autoCreated }
+            val occupied = allCharacters.toMutableList()
+            val eligibleGroups = prepared.validGroupsAtCommit()
             val engines = appDb.httpTTSDao.all
             val revision = engines.sortedBy { it.id }.joinToString(",") { "${it.id}:${it.lastUpdateTime}" } +
                 "|plugin:${io.legado.app.help.readaloud.plugin.TtsPluginManager.catalogVersion.value}" +
-                "|meta:${TtsEngineMetadataStore.version.value}"
+                "|meta:${TtsEngineMetadataStore.version.value}" +
+                "|occupied:" + occupancyFingerprint(allCharacters)
             val plan = plan(
                 bookKey, characters, limit.coerceIn(1, 500), revision,
-                SpeechVoiceAssigner.forCatalog(engines)
-            )
+                onSelected = { character, route ->
+                    occupied.removeAll { it.id == character.id }
+                    occupied += character.copy(speechRouteJson = route.toJson())
+                }
+            ) { character ->
+                SpeechVoiceAssigner.selectRoute(character, eligibleGroups, occupied)
+            }
             val apply = previewToken != null && previewToken == plan.token
             if (apply) {
                 val now = System.currentTimeMillis()

@@ -1,7 +1,9 @@
 package io.legado.app.ui.widget.compose
 
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.MaterialExpressiveTheme
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -10,15 +12,27 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import io.legado.app.help.config.AppConfig
-import io.legado.app.lib.theme.bottomBackground
+import io.legado.app.lib.theme.LocalUiDesignSettings
+import io.legado.app.lib.theme.ThemeStore
+import io.legado.app.lib.theme.UiDesignEngine
+import io.legado.app.lib.theme.primaryTextColor
+import io.legado.app.lib.theme.secondaryTextColor
 import io.legado.app.lib.theme.rememberThemeUiPalette
+import io.legado.app.lib.theme.rememberUiDesignSettings
 import io.legado.app.lib.theme.titleTypeface
+import io.legado.app.lib.theme.uiDesignColorSchemeOrNull
 import io.legado.app.lib.theme.uiTypeface
+import top.yukonga.miuix.kmp.theme.Colors
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.theme.TextStyles
+import top.yukonga.miuix.kmp.theme.darkColorScheme as miuixDarkColorScheme
+import top.yukonga.miuix.kmp.theme.lightColorScheme as miuixLightColorScheme
 
 /** Preserve the chosen foreground whenever it meets readable contrast against its actual surface. */
 internal fun readableForeground(background: Color, preferred: Color, minimum: Float = 4.5f): Color {
@@ -32,72 +46,80 @@ internal fun readableForeground(background: Color, preferred: Color, minimum: Fl
     return if (contrast(Color.White) >= contrast(Color.Black)) Color.White else Color.Black
 }
 
-/** Compose does not inherit its Material3 colors from the XML Activity theme automatically. */
+/** Both UI engines inherit the same color roles and existing user font choices. */
 @Composable
 fun LegadoComposeTheme(content: @Composable () -> Unit) {
     val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val settings = rememberUiDesignSettings()
+    val palette = rememberThemeUiPalette()
     val night = AppConfig.isNightTheme
-    val style = rememberAppDialogStyle()
-    val fallback = if (night) Color(0xff121212) else Color.White
-    val background = Color(context.bottomBackground).compositeOver(fallback)
-    val surface = style.surface.compositeOver(background)
-    val variant = style.fieldSurface.compositeOver(surface)
-    val onBackground = readableForeground(background, style.primaryText)
-    val onSurface = readableForeground(surface, style.primaryText)
-    val onVariant = readableForeground(variant, style.secondaryText)
-    val primary = readableAccent(style.accent, surface, onSurface)
-    val error = readableAccent(style.danger, surface, onSurface)
-    val inverse = if (night) Color(0xffeeeeee) else Color(0xff303030)
-    val outline = readableForeground(surface, style.stroke, 3f)
-    val colors = if (night) darkColorScheme(
-        primary = primary, onPrimary = readableForeground(primary, style.onAccent),
-        primaryContainer = variant, onPrimaryContainer = onVariant,
-        secondary = primary, onSecondary = readableForeground(primary, style.onAccent),
-        secondaryContainer = variant, onSecondaryContainer = onVariant,
-        tertiary = primary, onTertiary = readableForeground(primary, style.onAccent),
-        tertiaryContainer = variant, onTertiaryContainer = onVariant,
-        background = background, onBackground = onBackground,
-        surface = surface, onSurface = onSurface,
-        surfaceDim = surface, surfaceBright = surface,
-        surfaceContainerLowest = surface, surfaceContainerLow = surface, surfaceContainer = surface,
-        surfaceContainerHigh = surface, surfaceContainerHighest = surface,
-        surfaceVariant = variant, onSurfaceVariant = onVariant,
-        inverseSurface = inverse, inverseOnSurface = readableForeground(inverse, onBackground),
-        inversePrimary = readableAccent(style.accent, inverse, readableForeground(inverse, onBackground)),
-        error = error, onError = readableForeground(error, Color.White),
-        errorContainer = variant, onErrorContainer = onVariant,
-        outline = outline, outlineVariant = outline,
-        surfaceTint = Color.Transparent
-    ) else lightColorScheme(
-        primary = primary, onPrimary = readableForeground(primary, style.onAccent),
-        primaryContainer = variant, onPrimaryContainer = onVariant,
-        secondary = primary, onSecondary = readableForeground(primary, style.onAccent),
-        secondaryContainer = variant, onSecondaryContainer = onVariant,
-        tertiary = primary, onTertiary = readableForeground(primary, style.onAccent),
-        tertiaryContainer = variant, onTertiaryContainer = onVariant,
-        background = background, onBackground = onBackground,
-        surface = surface, onSurface = onSurface,
-        surfaceDim = surface, surfaceBright = surface,
-        surfaceContainerLowest = surface, surfaceContainerLow = surface, surfaceContainer = surface,
-        surfaceContainerHigh = surface, surfaceContainerHighest = surface,
-        surfaceVariant = variant, onSurfaceVariant = onVariant,
-        inverseSurface = inverse, inverseOnSurface = readableForeground(inverse, onBackground),
-        inversePrimary = readableAccent(style.accent, inverse, readableForeground(inverse, onBackground)),
-        error = error, onError = readableForeground(error, Color.White),
-        errorContainer = variant, onErrorContainer = onVariant,
-        outline = outline, outlineVariant = outline,
-        surfaceTint = Color.Transparent
+    val eInk = AppConfig.isEInkMode
+    val bodyFamily = remember(context, palette.signature) { FontFamily(context.uiTypeface()) }
+    val titleFamily = remember(context, palette.signature) { FontFamily(context.titleTypeface()) }
+    val scheme = remember(context, configuration, settings, palette.signature, night, eInk) {
+        context.uiDesignColorSchemeOrNull(settings, night, eInk) ?: run {
+            val base = if (night) darkColorScheme() else lightColorScheme()
+            val background = Color(ThemeStore.originalBackgroundColor(context)).let { if (it.alpha == 1f) it else base.background }
+            val surface = Color(palette.cardColor).compositeOver(background)
+            val variant = Color(palette.mutedColor).compositeOver(surface)
+            val preferred = Color(context.primaryTextColor)
+            val onSurface = readableForeground(surface, preferred)
+            val muted = readableForeground(variant, Color(context.secondaryTextColor))
+            val accent = readableAccent(Color(ThemeStore.originalAccentColor(context)), surface, onSurface)
+            base.copy(
+                primary = accent, onPrimary = readableForeground(accent, Color.White),
+                background = background, onBackground = readableForeground(background, preferred),
+                surface = surface, onSurface = onSurface,
+                surfaceVariant = variant, onSurfaceVariant = muted,
+                surfaceContainer = Color(palette.tabBackgroundColor),
+                surfaceContainerLow = Color(palette.cardColor),
+                surfaceContainerHigh = Color(palette.searchFieldBackgroundColor),
+                surfaceContainerHighest = Color(palette.searchFieldBackgroundColor),
+                surfaceContainerLowest = background,
+                outline = Color(palette.dividerColor), outlineVariant = Color(palette.dividerColor),
+            )
+        }
+    }
+    val miuixColors = remember(scheme, night) { scheme.toMiuixColors(night) }
+    // TextStyles stores mutable snapshot state for individual styles. Observe the source
+    // values as well as its identity; a parent theme may update the same instance in place.
+    // Reuse the adapted styles when only the screen content changes.
+    val sourceMiuixFonts = MiuixTheme.textStyles
+    val sourceMiuixValues = listOf(
+        sourceMiuixFonts.main, sourceMiuixFonts.paragraph, sourceMiuixFonts.body1,
+        sourceMiuixFonts.body2, sourceMiuixFonts.button, sourceMiuixFonts.footnote1,
+        sourceMiuixFonts.footnote2, sourceMiuixFonts.headline1, sourceMiuixFonts.headline2,
+        sourceMiuixFonts.subtitle, sourceMiuixFonts.title1, sourceMiuixFonts.title2,
+        sourceMiuixFonts.title3, sourceMiuixFonts.title4
     )
-    val themeSignature = rememberThemeUiPalette().signature
-    val bodyFamily = remember(context, themeSignature) { FontFamily(context.uiTypeface()) }
-    val titleFamily = remember(context, themeSignature) { FontFamily(context.titleTypeface()) }
-    MaterialTheme(
-        colorScheme = colors,
-        shapes = MaterialTheme.shapes,
-        typography = MaterialTheme.typography.withUiFontFamilies(bodyFamily, titleFamily)
-    ) {
-        CompositionLocalProvider(LocalTextStyle provides LocalTextStyle.current.copy(fontFamily = bodyFamily)) {
-            content()
+    val miuixFonts = remember(sourceMiuixFonts, sourceMiuixValues, bodyFamily, titleFamily) {
+        sourceMiuixFonts.withUiFontFamilies(bodyFamily, titleFamily)
+    }
+    val sourceTypography = MaterialTheme.typography
+    val typography = remember(sourceTypography, bodyFamily, titleFamily) {
+        sourceTypography.withUiFontFamilies(bodyFamily, titleFamily)
+    }
+    // Keep ordinary composition under the selected native provider. Moving a wrapped
+    // content lambda between theme roots is unnecessary for routine recomposition and
+    // can enqueue additional movable-content insertions in nested ComposeView hosts.
+    // A real engine switch rebuilds this provider subtree; external state remains owned
+    // by the caller.
+    CompositionLocalProvider(LocalUiDesignSettings provides settings) {
+        MiuixTheme(colors = miuixColors, textStyles = miuixFonts, smoothRounding = !eInk) {
+            if (settings.engine == UiDesignEngine.MATERIAL_EXPRESSIVE && !eInk) {
+                MaterialExpressiveTheme(colorScheme = scheme, typography = typography) {
+                    CompositionLocalProvider(LocalTextStyle provides LocalTextStyle.current.copy(fontFamily = bodyFamily)) {
+                        content()
+                    }
+                }
+            } else {
+                MaterialTheme(colorScheme = scheme, shapes = MaterialTheme.shapes, typography = typography) {
+                    CompositionLocalProvider(LocalTextStyle provides LocalTextStyle.current.copy(fontFamily = bodyFamily)) {
+                        content()
+                    }
+                }
+            }
         }
     }
 }
@@ -125,6 +147,39 @@ private fun readableAccent(accent: Color, background: Color, fallback: Color): C
 fun ComposeView.setLegadoContent(content: @Composable () -> Unit) {
     setContent { LegadoComposeTheme(content) }
 }
+
+private fun ColorScheme.toMiuixColors(night: Boolean): Colors {
+    val base = if (night) miuixDarkColorScheme() else miuixLightColorScheme()
+    return base.copy(
+        primary = primary, onPrimary = onPrimary, primaryVariant = primary, onPrimaryVariant = onPrimary,
+        primaryContainer = primaryContainer, onPrimaryContainer = onPrimaryContainer,
+        secondary = secondary, onSecondary = onSecondary,
+        secondaryVariant = secondaryContainer, onSecondaryVariant = onSecondaryContainer,
+        secondaryContainer = secondaryContainer, onSecondaryContainer = onSecondaryContainer,
+        secondaryContainerVariant = secondaryContainer, onSecondaryContainerVariant = onSecondaryContainer,
+        tertiaryContainer = tertiaryContainer, onTertiaryContainer = onTertiaryContainer,
+        tertiaryContainerVariant = tertiaryContainer,
+        background = background, onBackground = onBackground, onBackgroundVariant = onSurfaceVariant,
+        surface = surface, onSurface = onSurface, surfaceVariant = surfaceVariant,
+        onSurfaceSecondary = onSurfaceVariant, onSurfaceVariantSummary = onSurfaceVariant,
+        onSurfaceVariantActions = onSurfaceVariant,
+        surfaceContainer = surfaceContainer, onSurfaceContainer = onSurface,
+        onSurfaceContainerVariant = onSurfaceVariant, surfaceContainerHigh = surfaceContainerHigh,
+        onSurfaceContainerHigh = onSurface, surfaceContainerHighest = surfaceContainerHighest,
+        onSurfaceContainerHighest = onSurface, outline = outline, dividerLine = outlineVariant,
+        error = error, onError = onError, errorContainer = errorContainer, onErrorContainer = onErrorContainer,
+    )
+}
+
+private fun TextStyles.withUiFontFamilies(body: FontFamily, title: FontFamily): TextStyles = copy(
+    main = main.copy(fontFamily = body), paragraph = paragraph.copy(fontFamily = body),
+    body1 = body1.copy(fontFamily = body), body2 = body2.copy(fontFamily = body),
+    button = button.copy(fontFamily = body), footnote1 = footnote1.copy(fontFamily = body),
+    footnote2 = footnote2.copy(fontFamily = body), headline1 = headline1.copy(fontFamily = title),
+    headline2 = headline2.copy(fontFamily = title), subtitle = subtitle.copy(fontFamily = title),
+    title1 = title1.copy(fontFamily = title), title2 = title2.copy(fontFamily = title),
+    title3 = title3.copy(fontFamily = title), title4 = title4.copy(fontFamily = title),
+)
 
 /** 把界面字体设为正文/标签默认，标题字体设为 display/headline/titleLarge。 */
 private fun Typography.withUiFontFamilies(body: FontFamily, title: FontFamily): Typography = copy(

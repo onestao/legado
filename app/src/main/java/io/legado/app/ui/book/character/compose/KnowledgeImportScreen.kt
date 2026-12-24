@@ -9,11 +9,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import io.legado.app.ui.widget.compose.readableForeground
 
 enum class KnowledgeUiMode(val title: String) {
     ROLES("导入角色资料"), RELATIONS("分析角色关系"), VOICE_REVIEWS("导入音色资料"), CASTING("适配角色配音")
@@ -119,7 +122,8 @@ internal fun filterKnowledgeRows(rows: List<KnowledgeUiRow>, query: String, stat
     val term = query.trim()
     return rows.filter { row ->
         (status == null || row.status == status) &&
-            (term.isEmpty() || (listOf(row.title, row.subtitle) + row.details + row.alternatives.map { it.title })
+            (term.isEmpty() || (listOf(row.title, row.subtitle) + row.details + row.evidence + row.editable.map { it.value } +
+                row.alternatives.flatMap { listOf(it.title, it.subtitle) })
                 .any { it.contains(term, ignoreCase = true) })
     }
 }
@@ -130,8 +134,14 @@ internal fun selectableKnowledgeIds(rows: List<KnowledgeUiRow>): List<String> =
 fun KnowledgeImportScreen(state: KnowledgeImportUiState, onAction: (KnowledgeUiAction) -> Unit) {
     val style = rememberCharacterStyle()
     var paste by remember { mutableStateOf(false) }
-    var editId by remember(state.stage) { mutableStateOf<String?>(null) }
+    var editId by rememberSaveable(state.stage.name) { mutableStateOf<String?>(null) }
     var confirm by remember(state.stage) { mutableStateOf(false) }
+    val stateHolder = key(state.stage.name, state.mode.name) { rememberSaveableStateHolder() }
+    val editRow = state.rows.firstOrNull { it.id == editId }
+    if (editRow != null && !state.busy) {
+        KnowledgeRowPage(editRow, style, state.error, onAction) { editId = null }
+        return
+    }
     val title = when (state.stage) {
         KnowledgeUiStage.SOURCE -> state.mode.title
         KnowledgeUiStage.PREVIEW -> "核对与确认"
@@ -145,7 +155,7 @@ fun KnowledgeImportScreen(state: KnowledgeImportUiState, onAction: (KnowledgeUiA
         onBack = { if (!state.busy) onAction(KnowledgeUiAction.Back) },
         actions = {
             if (state.stage == KnowledgeUiStage.SOURCE || state.stage == KnowledgeUiStage.RESULT) {
-                TextButton(onClick = { onAction(KnowledgeUiAction.OpenHistory) }, enabled = !state.busy) {
+                KnowledgeTextAction(onClick = { onAction(KnowledgeUiAction.OpenHistory) }, enabled = !state.busy) {
                     Text("操作记录", color = style.colors.accent)
                 }
             }
@@ -153,18 +163,33 @@ fun KnowledgeImportScreen(state: KnowledgeImportUiState, onAction: (KnowledgeUiA
     ) {
         Column(Modifier.fillMaxSize().navigationBarsPadding().imePadding().padding(horizontal = 16.dp)) {
             if (state.busy) {
-                LinearProgressIndicator(Modifier.fillMaxWidth(), color = style.colors.accent)
-                Text(state.progressText.ifBlank { "处理中…" }, modifier = Modifier.padding(vertical = 8.dp), color = style.colors.subText)
-                if (state.cancellable) TextButton(onClick = { onAction(KnowledgeUiAction.CancelWork) }) { Text("取消操作") }
+                KnowledgeProgress(style)
+                Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(state.progressText.ifBlank { "处理中…" }, color = style.colors.subText, modifier = Modifier.weight(1f))
+                    if (state.cancellable) KnowledgeTextAction(onClick = { onAction(KnowledgeUiAction.CancelWork) }) { Text("取消操作") }
+                }
             }
             if (state.error.isNotBlank()) {
-                KnowledgeCard(style) { Text(state.error, color = style.colors.danger) }
+                KnowledgeCard(style) {
+                    Text("操作未完成", color = style.colors.danger, fontWeight = FontWeight.SemiBold)
+                    Text(state.error, color = style.colors.text,
+                        modifier = Modifier.heightIn(max = 140.dp).verticalScroll(rememberScrollState()))
+                }
+            }
+            // Progress is descriptive only, never advances the workflow or changes selected data.
+            if (state.stage in setOf(KnowledgeUiStage.SOURCE, KnowledgeUiStage.PREVIEW, KnowledgeUiStage.RESULT)) {
+                Text(when (state.stage) {
+                    KnowledgeUiStage.SOURCE -> "1 / 3 · 准备资料"
+                    KnowledgeUiStage.PREVIEW -> "2 / 3 · 核对预览"
+                    else -> "3 / 3 · 操作结果"
+                }, color = style.colors.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(vertical = 8.dp))
             }
             when (state.stage) {
                 KnowledgeUiStage.SOURCE -> {
                     Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         KnowledgeSource(state, style, onAction) { paste = true }
-                        TextButton(onClick = { onAction(KnowledgeUiAction.Export) }, enabled = !state.busy) {
+                        KnowledgeTextAction(onClick = { onAction(KnowledgeUiAction.Export) }, enabled = !state.busy) {
                             Text("导出现有资料", color = style.colors.accent)
                         }
                     }
@@ -178,17 +203,21 @@ fun KnowledgeImportScreen(state: KnowledgeImportUiState, onAction: (KnowledgeUiA
                         }
                     } else {
                         KnowledgePrimary("识别并预览", state.canParse && !state.busy, style) { onAction(KnowledgeUiAction.ParseSource) }
-                        TextButton(onClick = { onAction(KnowledgeUiAction.AnalyzeAi) }, enabled = state.canAnalyze && !state.busy,
+                        KnowledgeTextAction(onClick = { onAction(KnowledgeUiAction.AnalyzeAi) }, enabled = state.canAnalyze && !state.busy,
                             modifier = Modifier.fillMaxWidth()) { Text("使用 AI 识别", color = style.colors.accent) }
                     }
                 }
                 KnowledgeUiStage.PREVIEW, KnowledgeUiStage.UNDO_PREVIEW -> {
-                    KnowledgePreview(state, style, onAction, { editId = it }, Modifier.weight(1f))
-                    val count = state.rows.count { it.selected && (it.selectable || state.stage == KnowledgeUiStage.UNDO_PREVIEW) }
-                    Text("已选择 ${count} 项", color = style.colors.subText, modifier = Modifier.padding(vertical = 6.dp))
-                    KnowledgePrimary(if (state.stage == KnowledgeUiStage.UNDO_PREVIEW) "确认撤销" else "确认应用",
-                        state.canConfirm && !state.busy && count > 0, style) { confirm = true }
-                    TextButton(onClick = { onAction(KnowledgeUiAction.Back) }, enabled = !state.busy,
+                    stateHolder.SaveableStateProvider("review:${state.stage.name}") {
+                        KnowledgePreview(state, style, onAction, { editId = it }, Modifier.weight(1f))
+                    }
+                    val undo = state.stage == KnowledgeUiStage.UNDO_PREVIEW
+                    val count = KnowledgePresentationPolicy.selectedCount(state.rows.map { it.selected to it.selectable }, undo)
+                    Text(if (undo) "本批可撤销 $count / ${state.rows.size} 项" else "共选择 $count 项",
+                        color = style.colors.text, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(vertical = 6.dp))
+                    KnowledgePrimary(if (undo) "确认撤销整批" else "确认应用",
+                        KnowledgePresentationPolicy.canConfirm(state.busy, state.canConfirm, count), style) { confirm = true }
+                    KnowledgeTextAction(onClick = { onAction(KnowledgeUiAction.Back) }, enabled = !state.busy,
                         modifier = Modifier.fillMaxWidth()) { Text("取消，返回上一步", color = style.colors.subText) }
                 }
                 KnowledgeUiStage.RESULT -> {
@@ -199,10 +228,10 @@ fun KnowledgeImportScreen(state: KnowledgeImportUiState, onAction: (KnowledgeUiA
                             state.warnings.forEach { Text(it, color = style.colors.danger) }
                             Text("可在操作记录中查看撤销选项。", color = style.colors.subText)
                         }
-                        TextButton(onClick = { onAction(KnowledgeUiAction.Export) }, enabled = !state.busy) {
+                        KnowledgeTextAction(onClick = { onAction(KnowledgeUiAction.Export) }, enabled = !state.busy) {
                             Text("导出本次结果", color = style.colors.accent)
                         }
-                        if (state.lastBatchId.isNotBlank()) TextButton(onClick = {
+                        if (state.lastBatchId.isNotBlank()) KnowledgeTextAction(onClick = {
                             onAction(KnowledgeUiAction.OpenUndo(state.lastBatchId))
                         }, enabled = !state.busy) { Text("撤销本次操作", color = style.colors.accent) }
                     }
@@ -217,7 +246,7 @@ fun KnowledgeImportScreen(state: KnowledgeImportUiState, onAction: (KnowledgeUiA
                                 Text(entry.title, color = style.colors.text, fontWeight = FontWeight.Bold)
                                 Text(entry.subtitle, color = style.colors.subText)
                                 if (entry.reason.isNotBlank()) Text(entry.reason, color = style.colors.danger)
-                                TextButton(onClick = { onAction(KnowledgeUiAction.OpenUndo(entry.id)) },
+                                KnowledgeTextAction(onClick = { onAction(KnowledgeUiAction.OpenUndo(entry.id)) },
                                     enabled = entry.undoable && !state.busy) { Text("查看撤销预览") }
                             }
                         }
@@ -230,26 +259,25 @@ fun KnowledgeImportScreen(state: KnowledgeImportUiState, onAction: (KnowledgeUiA
         var input by remember { mutableStateOf("") }
         AlertDialog(onDismissRequest = { paste = false }, title = { Text("粘贴资料") },
             text = {
-                OutlinedTextField(input, { input = it }, Modifier.fillMaxWidth().heightIn(max = 300.dp),
-                    label = { Text("JSON、YAML 或任意文本") }, minLines = 4)
+                KnowledgeField(input, { input = it }, Modifier.fillMaxWidth().heightIn(max = 300.dp),
+                    label = "JSON、YAML 或任意文本", minLines = 4)
             },
-            confirmButton = { TextButton(onClick = { onAction(KnowledgeUiAction.PasteSource(input)); paste = false },
+            confirmButton = { KnowledgeTextAction(onClick = { onAction(KnowledgeUiAction.PasteSource(input)); paste = false },
                 enabled = input.isNotBlank()) { Text("使用此资料") } },
-            dismissButton = { TextButton(onClick = { paste = false }) { Text("取消") } })
-    }
-    val editRow = state.rows.firstOrNull { it.id == editId }
-    if (editRow != null && !state.busy) {
-        KnowledgeRowDialog(editRow, style, onAction) { editId = null }
+            dismissButton = { KnowledgeTextAction(onClick = { paste = false }) { Text("取消") } })
     }
     if (confirm && !state.busy) {
         val undo = state.stage == KnowledgeUiStage.UNDO_PREVIEW
         AlertDialog(onDismissRequest = { confirm = false },
-            title = { Text(if (undo) "撤销所选变更？" else "应用所选变更？") },
-            text = { Text(if (undo) "有后续修改的资料不会被直接覆盖，请核对冲突项。" else
-                "仅应用本次选择的项目。未选择的角色与音色不应受到影响。") },
-            confirmButton = { TextButton(onClick = { confirm = false; onAction(KnowledgeUiAction.Confirm) },
-                enabled = state.canConfirm) { Text(if (undo) "确认撤销" else "确认应用") } },
-            dismissButton = { TextButton(onClick = { confirm = false }) { Text("再检查一下") } })
+            title = { Text(if (undo) "撤销整批变更？" else "应用所选变更？") },
+            text = { Text(if (undo) "撤销整个操作批次，不支持部分撤销。若有后续修改或音色已不可用，本批不会覆盖。"
+                else "仅应用本次明确选择的 ${state.rows.count { it.selected && it.selectable }} 项。未选择的角色与音色不应受到影响。") },
+            confirmButton = { KnowledgeTextAction(onClick = { confirm = false; onAction(KnowledgeUiAction.Confirm) },
+                enabled = KnowledgePresentationPolicy.canConfirm(state.busy, state.canConfirm,
+                    KnowledgePresentationPolicy.selectedCount(state.rows.map { it.selected to it.selectable }, undo))) {
+                Text(if (undo) "确认撤销" else "确认应用")
+            } },
+            dismissButton = { KnowledgeTextAction(onClick = { confirm = false }) { Text("再检查一下") } })
     }
 }
 
@@ -263,9 +291,9 @@ private fun KnowledgeSource(state: KnowledgeImportUiState, style: CharacterStyle
             Text(state.sourceName.ifBlank { "选择文件或粘贴别人分享的资料" }, color = style.colors.subText)
             if (state.sourceSummary.isNotBlank()) Text(state.sourceSummary, color = style.colors.text)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { action(KnowledgeUiAction.ChooseFile) }, enabled = enabled,
+                KnowledgeOutlineAction(onClick = { action(KnowledgeUiAction.ChooseFile) }, enabled = enabled,
                     modifier = Modifier.weight(1f)) { Text("选择文件") }
-                OutlinedButton(onClick = onPaste, enabled = enabled, modifier = Modifier.weight(1f)) { Text("粘贴文本") }
+                KnowledgeOutlineAction(onClick = onPaste, enabled = enabled, modifier = Modifier.weight(1f)) { Text("粘贴文本") }
             }
             Text("直接识别支持的格式；非标准资料可使用 AI 辅助识别。", color = style.colors.subText)
         }
@@ -273,9 +301,9 @@ private fun KnowledgeSource(state: KnowledgeImportUiState, style: CharacterStyle
     if (state.mode == KnowledgeUiMode.VOICE_REVIEWS) KnowledgeCard(style) {
         Text("已关联音色", fontWeight = FontWeight.Bold, color = style.colors.text)
         Text("查看外部测评来源、指标和已关联音色；也可生成停用的推荐分组。", color = style.colors.subText)
-        OutlinedButton(onClick = { action(KnowledgeUiAction.BrowseReviews) }, enabled = enabled,
+        KnowledgeOutlineAction(onClick = { action(KnowledgeUiAction.BrowseReviews) }, enabled = enabled,
             modifier = Modifier.fillMaxWidth()) { Text("查看和管理已关联音色") }
-        OutlinedButton(onClick = { action(KnowledgeUiAction.SuggestGroups) }, enabled = enabled,
+        KnowledgeOutlineAction(onClick = { action(KnowledgeUiAction.SuggestGroups) }, enabled = enabled,
             modifier = Modifier.fillMaxWidth()) { Text("按音色资料推荐分组") }
     }
     if (state.mode == KnowledgeUiMode.RELATIONS) KnowledgeCard(style) {
@@ -285,10 +313,10 @@ private fun KnowledgeSource(state: KnowledgeImportUiState, style: CharacterStyle
         }
         if (state.relationScope == KnowledgeRelationScope.CUSTOM) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(state.chapterStart, { action(KnowledgeUiAction.ChapterRangeChanged(it, state.chapterEnd)) },
-                    Modifier.weight(1f), enabled = enabled, singleLine = true, label = { Text("起始章") })
-                OutlinedTextField(state.chapterEnd, { action(KnowledgeUiAction.ChapterRangeChanged(state.chapterStart, it)) },
-                    Modifier.weight(1f), enabled = enabled, singleLine = true, label = { Text("结束章") })
+                KnowledgeField(state.chapterStart, { action(KnowledgeUiAction.ChapterRangeChanged(it, state.chapterEnd)) },
+                    Modifier.weight(1f), enabled = enabled, singleLine = true, label = "起始章")
+                KnowledgeField(state.chapterEnd, { action(KnowledgeUiAction.ChapterRangeChanged(state.chapterStart, it)) },
+                    Modifier.weight(1f), enabled = enabled, singleLine = true, label = "结束章")
             }
         }
         if (state.relationScope == KnowledgeRelationScope.FULL) Text("可能包含未读章节的剧透。", color = style.colors.danger)
@@ -297,7 +325,7 @@ private fun KnowledgeSource(state: KnowledgeImportUiState, style: CharacterStyle
                 Text("允许联网补充资料", color = style.colors.text)
                 Text("可能获得书外信息或剧透", color = style.colors.subText)
             }
-            Switch(state.allowWeb, { action(KnowledgeUiAction.AllowWebChanged(it)) }, enabled = enabled)
+            KnowledgeSwitch(state.allowWeb, { action(KnowledgeUiAction.AllowWebChanged(it)) }, enabled = enabled)
         }
     }
     if (state.mode == KnowledgeUiMode.CASTING) KnowledgeCard(style) {
@@ -309,37 +337,38 @@ private fun KnowledgeSource(state: KnowledgeImportUiState, style: CharacterStyle
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("允许不同角色共用音色", color = style.colors.text, modifier = Modifier.weight(1f))
-            Switch(state.allowReuse, { action(KnowledgeUiAction.AllowReuseChanged(it)) }, enabled = enabled)
+            KnowledgeSwitch(state.allowReuse, { action(KnowledgeUiAction.AllowReuseChanged(it)) }, enabled = enabled)
         }
         if (state.groups.isNotEmpty()) {
             Text("使用的音色分组", fontWeight = FontWeight.Bold, color = style.colors.text)
             state.groups.forEach { group ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(group.selected, { action(KnowledgeUiAction.GroupChanged(group.id, it)) }, enabled = enabled)
+                    KnowledgeCheck(group.selected, { action(KnowledgeUiAction.GroupChanged(group.id, it)) }, enabled = enabled)
                     Text(group.label, color = style.colors.text)
                 }
             }
         }
     }
-    KnowledgeCard(style) {
-        Text("附加要求（可选）", color = style.colors.text, fontWeight = FontWeight.Bold)
-        if (state.mode != KnowledgeUiMode.CASTING) {
+    if (state.mode != KnowledgeUiMode.CASTING) KnowledgeCard(style) {
+
             Text("本功能的 AI 模型", color = style.colors.text, fontWeight = FontWeight.Medium)
             Text(state.modelLabel.ifBlank { "未选择可用模型" }, color = style.colors.subText)
-            OutlinedButton(onClick = { action(KnowledgeUiAction.SelectAiModel) }, enabled = enabled,
+            KnowledgeOutlineAction(onClick = { action(KnowledgeUiAction.SelectAiModel) }, enabled = enabled,
                 modifier = Modifier.fillMaxWidth()) {
                 Text(if (state.modelConfigured) "更换 AI 模型" else "选择或配置 AI 模型")
             }
             Text("只影响本功能，不改变聊天或朗读模型。", color = style.colors.subText)
-        }
-        OutlinedTextField(state.additionalConditions, { action(KnowledgeUiAction.ConditionsChanged(it)) },
+    }
+    KnowledgeCard(style) {
+        Text("附加要求（可选）", color = style.colors.text, fontWeight = FontWeight.Bold)
+        KnowledgeField(state.additionalConditions, { action(KnowledgeUiAction.ConditionsChanged(it)) },
             Modifier.fillMaxWidth(), enabled = enabled, minLines = 2,
-            placeholder = { Text("例如：保留已有配音，避免未读剧情剧透。") })
+            placeholder = "例如：保留已有配音，避免未读剧情剧透。")
         Text("默认只用于本次分析。", color = style.colors.subText)
         if (state.savedConditions.isNotBlank()) Text("已保存默认要求", color = style.colors.subText)
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            TextButton(onClick = { action(KnowledgeUiAction.SaveConditions) }, enabled = enabled) { Text("保存为默认") }
-            TextButton(onClick = { action(KnowledgeUiAction.ClearConditions) }, enabled = enabled) { Text("清除") }
+            KnowledgeTextAction(onClick = { action(KnowledgeUiAction.SaveConditions) }, enabled = enabled) { Text("保存为默认") }
+            KnowledgeTextAction(onClick = { action(KnowledgeUiAction.ClearConditions) }, enabled = enabled) { Text("清除") }
         }
     }
     state.warnings.forEach { Text(it, color = style.colors.danger) }
@@ -348,57 +377,68 @@ private fun KnowledgeSource(state: KnowledgeImportUiState, style: CharacterStyle
 @Composable
 private fun KnowledgePreview(state: KnowledgeImportUiState, style: CharacterStyle, action: (KnowledgeUiAction) -> Unit,
                              open: (String) -> Unit, modifier: Modifier) {
-    var query by remember(state.stage) { mutableStateOf("") }
-    var status by remember(state.stage) { mutableStateOf<KnowledgeRowStatus?>(null) }
-    var filterOpen by remember { mutableStateOf(false) }
+    var query by rememberSaveable(state.stage.name) { mutableStateOf("") }
+    var statusName by rememberSaveable(state.stage.name) { mutableStateOf<String?>(null) }
+    val status = KnowledgeRowStatus.entries.firstOrNull { it.name == statusName }
     val visible = filterKnowledgeRows(state.rows, query, status)
     val selectable = selectableKnowledgeIds(visible)
     val enabled = !state.busy
+    val undo = state.stage == KnowledgeUiStage.UNDO_PREVIEW
+    val globalSelected = KnowledgePresentationPolicy.selectedCount(state.rows.map { it.selected to it.selectable }, undo)
+    val shownSelected = KnowledgePresentationPolicy.selectedCount(visible.map { it.selected to it.selectable }, undo)
+    val hiddenSelected = KnowledgePresentationPolicy.hiddenSelectedCount(globalSelected, shownSelected)
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true,
-            label = { Text("搜索角色、关系或音色") })
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box {
-                OutlinedButton(onClick = { filterOpen = true }) { Text(status?.label ?: "全部类型") }
-                DropdownMenu(expanded = filterOpen, onDismissRequest = { filterOpen = false }) {
-                    DropdownMenuItem(text = { Text("全部（${state.rows.size}）") }, onClick = { status = null; filterOpen = false })
-                    KnowledgeRowStatus.entries.forEach { type ->
-                        DropdownMenuItem(text = { Text("${type.label}（${state.rows.count { it.status == type }}）") },
-                            onClick = { status = type; filterOpen = false })
-                    }
-                }
+        KnowledgeField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true,
+            label = "搜索角色、关系、音色或依据")
+        val filters = listOf<KnowledgeRowStatus?>(null) + KnowledgeRowStatus.entries
+        KnowledgeNativeTabs(
+            labels = filters.map { type -> if (type == null) "全部 ${state.rows.size}" else
+                "${type.label} ${state.rows.count { it.status == type }}" },
+            selected = filters.indexOf(status).coerceAtLeast(0),
+            onSelect = { statusName = filters[it]?.name },
+            scrollable = true
+        )
+        if (undo) {
+            Text("撤销为整批操作，筛选仅用于查看。", color = style.colors.subText, fontSize = 13.sp)
+        } else {
+            Text("当前显示 ${visible.size} 项 · 已选 $shownSelected" +
+                (if (hiddenSelected > 0) " · 另有 $hiddenSelected 项在筛选之外" else ""),
+                color = style.colors.subText, fontSize = 13.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                KnowledgeOutlineAction(onClick = { action(KnowledgeUiAction.SelectRows(selectable, true)) },
+                    enabled = enabled && selectable.isNotEmpty(), modifier = Modifier.weight(1f)) { Text("全选当前") }
+                KnowledgeOutlineAction(onClick = { action(KnowledgeUiAction.SelectRows(selectable, false)) },
+                    enabled = enabled && selectable.isNotEmpty(), modifier = Modifier.weight(1f)) { Text("取消当前选择") }
             }
-            Spacer(Modifier.weight(1f))
-            TextButton(onClick = { action(KnowledgeUiAction.SelectRows(selectable, true)) },
-                enabled = enabled && selectable.isNotEmpty()) { Text("全选当前") }
-            TextButton(onClick = { action(KnowledgeUiAction.SelectRows(selectable, false)) },
-                enabled = enabled && selectable.isNotEmpty()) { Text("取消选择") }
         }
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp),
             contentPadding = PaddingValues(bottom = 8.dp)) {
             items(state.warnings) { Text(it, color = style.colors.danger) }
             if (state.stage == KnowledgeUiStage.UNDO_PREVIEW) item {
-                Text("核对可撤销项。后续改动或冲突项应保留现状。", color = style.colors.subText)
+                Text("核对本批可撤销项；发现任一后续改动或冲突，本批不能撤销。", color = style.colors.subText)
             }
             if (visible.isEmpty()) item { Text("没有符合条件的项目", color = style.colors.subText) }
             items(visible, key = { it.id }) { row ->
                 KnowledgeCard(style) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(row.selected, { action(KnowledgeUiAction.SelectRow(row.id, it)) },
+                        KnowledgeCheck(row.selected, { action(KnowledgeUiAction.SelectRow(row.id, it)) },
                             enabled = enabled && row.selectable)
                         Column(Modifier.weight(1f)) {
                             Text(row.title, fontWeight = FontWeight.Bold, color = style.colors.text)
                             Text(row.status.label, color = if (row.status == KnowledgeRowStatus.CONFLICT ||
-                                row.status == KnowledgeRowStatus.MISSING) style.colors.danger else style.colors.accent)
+                                row.status == KnowledgeRowStatus.MISSING) style.colors.danger else style.colors.accent,
+                                fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                             if (row.subtitle.isNotBlank()) Text(row.subtitle, color = style.colors.subText)
+                            if (!row.selectable && !undo) Text("暂不可应用", color = style.colors.subText, fontSize = 12.sp)
                         }
                     }
-                    row.details.take(2).forEach { Text(it, color = style.colors.subText) }
+                    row.details.take(2).forEach { Text(it, color = style.colors.subText, maxLines = 3, overflow = TextOverflow.Ellipsis) }
+                    if (row.evidence.isNotEmpty()) Text("依据 ${row.evidence.size} 条", color = style.colors.subText, fontSize = 13.sp)
                     row.alternatives.firstOrNull { it.selected }?.let { chosen ->
                         Text("${chosen.match.label}：${chosen.title}", color = style.colors.accent)
                     }
                     if (row.details.isNotEmpty() || row.evidence.isNotEmpty() || row.editable.isNotEmpty() || row.alternatives.isNotEmpty()) {
-                        TextButton(onClick = { open(row.id) }, enabled = enabled) {
+                        KnowledgeTextAction(onClick = { open(row.id) }, enabled = enabled) {
                             Text(if (row.editable.isNotEmpty() || row.alternatives.isNotEmpty()) "查看与调整" else "查看详情")
                         }
                     }
@@ -409,73 +449,114 @@ private fun KnowledgePreview(state: KnowledgeImportUiState, style: CharacterStyl
 }
 
 @Composable
-private fun KnowledgeRowDialog(row: KnowledgeUiRow, style: CharacterStyle, action: (KnowledgeUiAction) -> Unit, close: () -> Unit) {
-    var fields by remember(row.id, row.editable) { mutableStateOf(row.editable.associate { it.key to it.value }) }
-    var candidateQuery by remember(row.id) { mutableStateOf("") }
-    var candidate by remember(row.id) { mutableStateOf(row.alternatives.firstOrNull { it.selected }?.key) }
-    AlertDialog(onDismissRequest = close, title = { Text(row.title) }, text = {
-        Column(Modifier.fillMaxWidth().heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(row.status.label, color = style.colors.subText)
-            row.details.forEach { Text(it) }
-            if (row.evidence.isNotEmpty()) {
-                Text("依据", fontWeight = FontWeight.Bold)
-                row.evidence.forEach { Text(it, color = style.colors.subText) }
-            }
-            row.editable.forEach { field ->
-                OutlinedTextField(fields[field.key].orEmpty(), { fields = fields + (field.key to it) },
-                    Modifier.fillMaxWidth(), label = { Text(field.label) })
-            }
-            if (row.alternatives.isNotEmpty()) {
-                Text("选择本地音色", fontWeight = FontWeight.Bold)
-                OutlinedTextField(candidateQuery, { candidateQuery = it }, Modifier.fillMaxWidth(),
-                    label = { Text("查找音色") }, singleLine = true)
-                val matches = row.alternatives.filter { (it.title + " " + it.subtitle).contains(candidateQuery.trim(), ignoreCase = true) }
-                if (matches.isEmpty()) Text("没有匹配的本地音色", color = style.colors.subText)
-                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 220.dp)) {
-                    items(matches, key = { it.key }) { option ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            RadioButton(selected = candidate == option.key, onClick = { candidate = option.key })
-                            Column(Modifier.weight(1f).clickable { candidate = option.key }) {
-                                Text(option.title, fontWeight = FontWeight.Medium)
-                                Text(option.match.label, color = style.colors.accent)
-                                if (option.subtitle.isNotBlank()) Text(option.subtitle, color = style.colors.subText)
+private fun KnowledgeRowPage(
+    row: KnowledgeUiRow, style: CharacterStyle, error: String,
+    action: (KnowledgeUiAction) -> Unit, close: () -> Unit
+) {
+    val originalFields = remember(row.id, row.editable) { row.editable.associate { it.key to it.value } }
+    val originalCandidate = remember(row.id) { row.alternatives.firstOrNull { it.selected }?.key }
+    var fields by remember(row.id, row.editable) { mutableStateOf(originalFields) }
+    var candidateQuery by rememberSaveable(row.id) { mutableStateOf("") }
+    var candidate by rememberSaveable(row.id) { mutableStateOf(originalCandidate) }
+    var discard by remember(row.id) { mutableStateOf(false) }
+    val dirty = KnowledgePresentationPolicy.hasDraftChanges(originalFields, fields, originalCandidate, candidate)
+    val requestClose: () -> Unit = { if (dirty) discard = true else close() }
+    CharacterBackHandler { if (!discard) requestClose() }
+    val matches = remember(row.alternatives, candidateQuery) {
+        row.alternatives.filter { KnowledgePresentationPolicy.nameMatches(it.title, it.subtitle, candidateQuery) }
+    }
+    CharacterScaffold(title = if (row.editable.isEmpty() && row.alternatives.isEmpty()) "项目详情" else "查看与调整",
+        subtitle = row.title, onBack = requestClose) {
+        Column(Modifier.fillMaxSize().navigationBarsPadding().imePadding().padding(horizontal = 16.dp)) {
+            LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp),
+                contentPadding = PaddingValues(vertical = 12.dp)) {
+                item {
+                    KnowledgeCard(style) {
+                        Text(row.title, color = style.colors.text, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                        Text(row.status.label, color = if (row.status in setOf(KnowledgeRowStatus.CONFLICT, KnowledgeRowStatus.MISSING))
+                            style.colors.danger else style.colors.accent, fontWeight = FontWeight.SemiBold)
+                        if (row.subtitle.isNotBlank()) Text(row.subtitle, color = style.colors.subText)
+                        row.details.forEach { Text(it, color = style.colors.text) }
+                    }
+                }
+                if (error.isNotBlank()) item {
+                    KnowledgeCard(style) { Text(error, color = style.colors.danger) }
+                }
+                if (row.evidence.isNotEmpty()) {
+                    item { Text("依据（${row.evidence.size}）", color = style.colors.text, fontWeight = FontWeight.SemiBold) }
+                    items(row.evidence.size, key = { "evidence:$it" }) { index ->
+                        KnowledgeCard(style) { Text(row.evidence[index], color = style.colors.text) }
+                    }
+                }
+                if (row.editable.isNotEmpty()) {
+                    item { Text("修改预览资料", fontWeight = FontWeight.SemiBold, color = style.colors.text) }
+                    items(row.editable, key = { "field:${it.key}" }) { field ->
+                        KnowledgeField(fields[field.key].orEmpty(), { fields = fields + (field.key to it) },
+                            Modifier.fillMaxWidth(), label = field.label)
+                    }
+                }
+                if (row.alternatives.isNotEmpty()) {
+                    item {
+                        Text("选择本地音色", fontWeight = FontWeight.SemiBold, color = style.colors.text)
+                        row.alternatives.firstOrNull { it.key == candidate }?.let {
+                            Text("当前选择：${it.title} · ${it.match.label}", color = style.colors.accent,
+                                modifier = Modifier.padding(vertical = 6.dp))
+                        }
+                        KnowledgeField(candidateQuery, { candidateQuery = it }, Modifier.fillMaxWidth(),
+                            label = "查找音色", singleLine = true)
+                        Text("显示 ${matches.size} / ${row.alternatives.size} 个候选", color = style.colors.subText,
+                            modifier = Modifier.padding(top = 8.dp))
+                    }
+                    if (matches.isEmpty()) item { Text("没有匹配的本地音色", color = style.colors.subText) }
+                    // Preserve exact candidate order provided by the existing workflow; no AI score re-ranking.
+                    items(matches, key = { "voice:${it.key}" }) { option ->
+                        KnowledgeCard(style) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                KnowledgeRadio(selected = candidate == option.key, onClick = { candidate = option.key })
+                                Column(Modifier.weight(1f).clickable { candidate = option.key }.padding(vertical = 8.dp)) {
+                                    Text(option.title, fontWeight = FontWeight.Medium, color = style.colors.text)
+                                    Text(option.match.label, color = style.colors.accent)
+                                    if (option.subtitle.isNotBlank()) Text(option.subtitle, color = style.colors.subText)
+                                }
+                                KnowledgeTextAction(onClick = { action(KnowledgeUiAction.Audition(option.key)) },
+                                    enabled = option.playable) { Text("试听") }
                             }
-                            TextButton(onClick = { action(KnowledgeUiAction.Audition(option.key)) }, enabled = option.playable) { Text("试听") }
                         }
                     }
                 }
             }
+            val editable = row.editable.isNotEmpty() || row.alternatives.isNotEmpty()
+            KnowledgePrimary(if (editable) "保存本次调整" else "关闭", true, style) {
+                val edited = fields.takeIf { it != originalFields }
+                val more = candidate?.takeIf { key -> row.alternatives.none { entry -> entry.selected && entry.key == key } }
+                if (edited != null || more != null) action(KnowledgeUiAction.ApplyRowEdits(row.id, edited, more))
+                close()
+            }
+            if (editable) KnowledgeTextAction(onClick = requestClose, modifier = Modifier.fillMaxWidth()) { Text("取消") }
         }
-    }, confirmButton = {
-        TextButton(onClick = {
-            val edited = fields.takeIf { it != row.editable.associate { field -> field.key to field.value } }
-            val more = candidate?.takeIf { key -> row.alternatives.none { entry -> entry.selected && entry.key == key } }
-            if (edited != null || more != null) action(KnowledgeUiAction.ApplyRowEdits(row.id, edited, more))
-            close()
-        }) { Text(if (row.editable.isEmpty() && row.alternatives.isEmpty()) "关闭" else "保存本次调整") }
-    }, dismissButton = { TextButton(onClick = close) { Text("取消") } })
+    }
+    if (discard) AlertDialog(
+        onDismissRequest = { discard = false }, title = { Text("放弃本次调整？") },
+        text = { Text("尚未保存到预览的调整将丢弃，之前确认的数据不会改变。") },
+        confirmButton = { KnowledgeTextAction(onClick = { discard = false; close() }) { Text("放弃调整") } },
+        dismissButton = { KnowledgeTextAction(onClick = { discard = false }) { Text("继续编辑") } }
+    )
 }
 
 @Composable
 private fun KnowledgeCard(style: CharacterStyle, content: @Composable ColumnScope.() -> Unit) {
-    Surface(color = style.colors.card, contentColor = style.colors.text,
-        shape = RoundedCornerShape(style.radius), modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
-    }
+    KnowledgeCardSurface(style, content)
 }
 @Composable
 private fun KnowledgeChoice(label: String, selected: Boolean, enabled: Boolean, style: CharacterStyle, choose: () -> Unit) {
     Row(Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = choose).heightIn(min = 48.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        RadioButton(selected, null, enabled = enabled)
+        KnowledgeRadio(selected, null, enabled = enabled)
         Spacer(Modifier.width(12.dp))
         Text(label, color = style.colors.text)
     }
 }
 @Composable
 private fun KnowledgePrimary(text: String, enabled: Boolean, style: CharacterStyle, onClick: () -> Unit) {
-    Button(onClick = onClick, enabled = enabled,
-        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-        colors = ButtonDefaults.buttonColors(containerColor = style.colors.accent,
-            contentColor = readableForeground(style.colors.accent, style.colors.text))) { Text(text) }
+    KnowledgeMainAction(text, enabled, style, onClick)
 }

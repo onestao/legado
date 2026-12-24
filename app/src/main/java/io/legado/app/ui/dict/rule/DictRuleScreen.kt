@@ -1,6 +1,12 @@
 package io.legado.app.ui.dict.rule
 
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.Alignment
+import io.legado.app.ui.management.RemainingPageSummary
+import io.legado.app.ui.management.RemainingPageEmpty
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -49,15 +55,19 @@ internal fun DictRuleScreen(
         orderedRules = rulesSnapshot
     }
     val reorderState = rememberReorderableLazyListState(lazyListState) { from, to ->
-        orderedRules = orderedRules.toMutableList().apply {
-            add(to.index, removeAt(from.index))
+        if (from.index in orderedRules.indices && to.index in orderedRules.indices) {
+            orderedRules = orderedRules.toMutableList().apply { add(to.index, removeAt(from.index)) }
         }
     }
 
-    AppManagementLazyColumn(
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+    Column(Modifier.widthIn(max = 840.dp).fillMaxSize()) {
+        RemainingPageSummary(rules.size, rules.count { it.enabled }, palette)
+        if (rules.isEmpty()) RemainingPageEmpty(palette, stringResource(R.string.p7b_dict_empty))
+        else AppManagementLazyColumn(
         palette = palette,
         state = lazyListState,
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.weight(1f).fillMaxSize(),
         contentPadding = PaddingValues(bottom = 24.dp)
     ) {
         items(
@@ -68,6 +78,9 @@ internal fun DictRuleScreen(
             ReorderableItem(reorderState, key = rule.name) {
                 DictRuleItemRow(
                     name = rule.name,
+                    // Never display provider URLs, embedded credentials or rule script contents.
+                    subtitle = stringResource(if (rule.urlRule.isBlank()) R.string.p7b_dict_no_lookup
+                        else if (rule.showRule.isBlank()) R.string.p7b_dict_raw_result else R.string.p7b_dict_parsed_result),
                     enabled = rule.enabled,
                     isSelected = rule.name in selectedNames,
                     isSelectMode = isSelectMode,
@@ -77,25 +90,24 @@ internal fun DictRuleScreen(
                     onEdit = { onEdit(rule) },
                     onDelete = { onDelete(rule) },
                     dragHandle = {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_drag_handle),
-                            contentDescription = stringResource(R.string.sort),
-                            tint = palette.settings.secondaryText,
-                            modifier = Modifier
-                                .padding(end = 6.dp)
-                                .size(22.dp)
-                                .draggableHandle(onDragStopped = { onReorder(orderedRules) })
-                        )
+                        Box(Modifier.size(48.dp).draggableHandle(onDragStopped = { onReorder(orderedRules) }),
+                            contentAlignment = Alignment.Center) {
+                            Icon(painterResource(R.drawable.ic_drag_handle), stringResource(R.string.sort),
+                                tint = palette.settings.secondaryText, modifier = Modifier.size(22.dp))
+                        }
                     }
                 )
             }
         }
+    }
+    }
     }
 }
 
 @Composable
 private fun DictRuleItemRow(
     name: String,
+    subtitle: String,
     enabled: Boolean,
     isSelected: Boolean,
     isSelectMode: Boolean,
@@ -108,6 +120,7 @@ private fun DictRuleItemRow(
 ) {
     AppManagementListRow(
         title = name,
+        subtitle = subtitle,
         palette = palette,
         selected = isSelected,
         selectionVisible = isSelectMode,
@@ -116,8 +129,9 @@ private fun DictRuleItemRow(
         onToggleSelection = onToggleSelection,
         switchChecked = enabled,
         onSwitchChange = onToggleEnabled,
-        titleMaxLines = 1,
-        minHeight = 56.dp,
+        titleMaxLines = 2,
+        subtitleMaxLines = 2,
+        minHeight = 64.dp,
         drawPanelImage = false,
         onClick = {
             if (isSelectMode) onToggleSelection() else onEdit()

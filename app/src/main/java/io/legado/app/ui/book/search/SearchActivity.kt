@@ -15,6 +15,7 @@ import android.widget.LinearLayout
 import androidx.activity.viewModels
 import androidx.appcompat.widget.SearchView
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.core.content.ContextCompat
@@ -86,6 +87,8 @@ class SearchActivity : VMBaseActivity<ActivityBookSearchBinding, SearchViewModel
 
     // 搜索结果列表已 Compose 化(SearchResultScreen)，用快照状态驱动，替代原 SearchAdapter。
     private val searchResults = mutableStateListOf<SearchBook>()
+    private val searchLoading = mutableStateOf(false)
+    private val searchHasMore = mutableStateOf(false)
     private val bookshelfTick = mutableIntStateOf(0)
     private val resultScrollToTopSignal = mutableIntStateOf(0)
     // 输入帮助区(书架命中 + 搜索历史)已 Compose 化，用快照状态驱动，替代原 BookAdapter/HistoryKeyAdapter。
@@ -272,8 +275,8 @@ class SearchActivity : VMBaseActivity<ActivityBookSearchBinding, SearchViewModel
         binding.composeResults.setContent {
             SearchResultScreen(
                 books = searchResults,
-                isLoading = viewModel.isSearchLiveData.value == true,
-                hasMore = viewModel.hasMore,
+                isLoading = searchLoading.value,
+                hasMore = searchHasMore.value,
                 scrollToTopSignal = resultScrollToTopSignal.intValue,
                 bookshelfTick = bookshelfTick.intValue,
                 isInBookshelf = { isInBookshelf(it) },
@@ -350,6 +353,8 @@ class SearchActivity : VMBaseActivity<ActivityBookSearchBinding, SearchViewModel
             updateKeyboardGroupBarVisible()
         }
         viewModel.isSearchLiveData.observe(this) {
+            searchLoading.value = it
+            searchHasMore.value = viewModel.hasMore && !isManualStopSearch
             if (it) {
                 startSearch()
             } else {
@@ -357,6 +362,7 @@ class SearchActivity : VMBaseActivity<ActivityBookSearchBinding, SearchViewModel
             }
         }
         viewModel.searchBookLiveData.observe(this) {
+            searchHasMore.value = viewModel.hasMore && !isManualStopSearch
             // 新搜索会以更短的列表重置(流式追加则只增长)，据此判断是否需要回到顶部。
             val isFreshSearch = it.size < searchResults.size ||
                 (it.isNotEmpty() && searchResults.isNotEmpty() && it.first().bookUrl != searchResults.first().bookUrl)

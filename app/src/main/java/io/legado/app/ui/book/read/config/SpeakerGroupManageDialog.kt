@@ -1,6 +1,25 @@
 package io.legado.app.ui.book.read.config
 
-import io.legado.app.ui.widget.compose.setLegadoContent
+import io.legado.app.help.readaloud.speech.SpeechSelection
+
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.ui.platform.LocalDensity
+import io.legado.app.ui.widget.compose.LegadoComposeTheme
+import io.legado.app.ui.widget.compose.LegadoMiuixCard
+import io.legado.app.ui.widget.compose.LegadoMiuixActionButton
+import io.legado.app.ui.widget.compose.AppChromeTopBar
+import io.legado.app.ui.widget.compose.AppChromeSearch
+import io.legado.app.ui.widget.compose.rememberAppManagementPalette
+import io.legado.app.lib.theme.UiDesignEngine
+import io.legado.app.lib.theme.rememberUiDesignSettings
+import top.yukonga.miuix.kmp.basic.Button as MiuixButton
+import top.yukonga.miuix.kmp.basic.ButtonDefaults as MiuixButtonDefaults
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+
 import android.content.Context
 import android.os.Bundle
 import android.view.LayoutInflater
@@ -171,22 +190,26 @@ private fun addSpeakersToGroupValidatedInternal(
     options: List<SpeechVoiceOption>
 ): Result<Int> {
     return runCatching {
+        val liveCatalog = SpeechVoiceCatalogRepository.allGroups(
+            context = context,
+            httpTtsList = appDb.httpTTSDao.all,
+            includeSystem = true,
+            includeArchived = false,
+            includeDisabledPlugins = false
+        )
+        val liveByKey = liveCatalog
+            .flatMap { it.options }
+            .associateBy { SpeechVoiceGroupRepository.optionKey(it) }
+        val validated = validateAndDeduplicateSpeakerSelection(options, liveByKey.keys).getOrThrow()
+        val gates = validated.map { picked ->
+            SpeechSelection.prepareCatalogMemberWrite(liveByKey.getValue(SpeechVoiceGroupRepository.optionKey(picked)).toRoute())
+        }
         val addedCount = appDb.runInTransaction(Callable {
             val dao = appDb.readAloudSpeakerGroupDao
             require(dao.groups().any { it.id == group.id && !SpeechVoiceGroupRepository.isInvalidGroup(it) }) {
                 "目标发言人分组已不存在"
             }
-            val liveCatalog = SpeechVoiceCatalogRepository.allGroups(
-                context = context,
-                httpTtsList = appDb.httpTTSDao.all,
-                includeSystem = true,
-                includeArchived = false,
-                includeDisabledPlugins = false
-            )
-            val liveByKey = liveCatalog
-                .flatMap { it.options }
-                .associateBy { SpeechVoiceGroupRepository.optionKey(it) }
-            val validated = validateAndDeduplicateSpeakerSelection(options, liveByKey.keys).getOrThrow()
+            gates.forEach { it() }
             val now = System.currentTimeMillis()
             val existingKeys = dao.itemsByGroup(group.id)
                 .map { SpeechVoiceGroupRepository.itemKey(it) }
@@ -233,10 +256,11 @@ class SpeakerGroupManageActivity : BaseActivity<ViewBinding>(
     private var editingNew by mutableStateOf(false)
     private var pickerTarget by mutableStateOf<ReadAloudSpeakerGroup?>(null)
     private var deleteTarget by mutableStateOf<ReadAloudSpeakerGroup?>(null)
+    private var submitting by mutableStateOf(false)
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
         composeView.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-        composeView.setLegadoContent {
+        composeView.setContent {
             SpeakerGroupManageScreen(
                 groups = groups,
                 speakerItems = items,
@@ -245,6 +269,7 @@ class SpeakerGroupManageActivity : BaseActivity<ViewBinding>(
                 editingNew = editingNew,
                 pickerTarget = pickerTarget,
                 deleteTarget = deleteTarget,
+                submitting = submitting,
                 actions = this@SpeakerGroupManageActivity
             )
         }
@@ -282,13 +307,16 @@ class SpeakerGroupManageActivity : BaseActivity<ViewBinding>(
     }
 
     override fun saveGroup(group: ReadAloudSpeakerGroup?, name: String, enabled: Boolean, castingGender: String) {
+        if (submitting) return
         if (name.trim().isBlank()) {
             toastOnUi("分组名称不能为空")
             return
         }
+        submitting = true
         lifecycleScope.launch(IO) {
             val result = saveSpeakerGroupInternal(group, name, enabled, castingGender)
             launch(Dispatchers.Main) {
+                submitting = false
                 result.onSuccess { closeGroupEditor() }
                     .onFailure { toastOnUi(it.message ?: "保存分组失败") }
             }
@@ -329,14 +357,17 @@ class SpeakerGroupManageActivity : BaseActivity<ViewBinding>(
     }
 
     override fun addSpeakers(group: ReadAloudSpeakerGroup, options: List<SpeechVoiceOption>) {
+        if (submitting) return
         if (options.isEmpty()) {
             toastOnUi("请先选择发言人")
             return
         }
         val appContext = applicationContext
+        submitting = true
         lifecycleScope.launch(IO) {
             val result = addSpeakersToGroupValidatedInternal(appContext, group, options)
             launch(Dispatchers.Main) {
+                submitting = false
                 result.onSuccess { added ->
                     closeSpeakerPicker()
                     toastOnUi(if (added > 0) "已添加 $added 个发言人" else "所选发言人已在分组中")
@@ -368,10 +399,11 @@ class SpeakerGroupManageDialog : BaseDialogFragment(0), SpeakerGroupManageAction
     private var editingNew by mutableStateOf(false)
     private var pickerTarget by mutableStateOf<ReadAloudSpeakerGroup?>(null)
     private var deleteTarget by mutableStateOf<ReadAloudSpeakerGroup?>(null)
+    private var submitting by mutableStateOf(false)
 
     override fun onStart() {
         super.onStart()
-        setLayout(ViewGroup.LayoutParams.MATCH_PARENT, 0.88f)
+        setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
     }
 
     override fun onCreateView(
@@ -381,7 +413,7 @@ class SpeakerGroupManageDialog : BaseDialogFragment(0), SpeakerGroupManageAction
     ): View {
         return ComposeView(requireContext()).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-            setLegadoContent {
+            setContent {
                 SpeakerGroupManageScreen(
                     groups = groups,
                     speakerItems = items,
@@ -390,6 +422,7 @@ class SpeakerGroupManageDialog : BaseDialogFragment(0), SpeakerGroupManageAction
                     editingNew = editingNew,
                     pickerTarget = pickerTarget,
                     deleteTarget = deleteTarget,
+                submitting = submitting,
                     actions = this@SpeakerGroupManageDialog
                 )
             }
@@ -431,13 +464,16 @@ class SpeakerGroupManageDialog : BaseDialogFragment(0), SpeakerGroupManageAction
     }
 
     override fun saveGroup(group: ReadAloudSpeakerGroup?, name: String, enabled: Boolean, castingGender: String) {
+        if (submitting) return
         if (name.trim().isBlank()) {
             requireContext().toastOnUi("分组名称不能为空")
             return
         }
+        submitting = true
         lifecycleScope.launch(IO) {
             val result = saveSpeakerGroupInternal(group, name, enabled, castingGender)
             launch(Dispatchers.Main) {
+                submitting = false
                 result.onSuccess { closeGroupEditor() }
                     .onFailure { requireContext().toastOnUi(it.message ?: "保存分组失败") }
             }
@@ -478,14 +514,17 @@ class SpeakerGroupManageDialog : BaseDialogFragment(0), SpeakerGroupManageAction
     }
 
     override fun addSpeakers(group: ReadAloudSpeakerGroup, options: List<SpeechVoiceOption>) {
+        if (submitting) return
         if (options.isEmpty()) {
             requireContext().toastOnUi("请先选择发言人")
             return
         }
         val appContext = requireContext().applicationContext
+        submitting = true
         lifecycleScope.launch(IO) {
             val result = addSpeakersToGroupValidatedInternal(appContext, group, options)
             launch(Dispatchers.Main) {
+                submitting = false
                 result.onSuccess { added ->
                     closeSpeakerPicker()
                     requireContext().toastOnUi(if (added > 0) "已添加 $added 个发言人" else "所选发言人已在分组中")
@@ -524,6 +563,7 @@ private interface SpeakerGroupManageActions {
     fun close()
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SpeakerGroupManageScreen(
     groups: List<ReadAloudSpeakerGroup>,
@@ -533,8 +573,10 @@ private fun SpeakerGroupManageScreen(
     editingNew: Boolean,
     pickerTarget: ReadAloudSpeakerGroup?,
     deleteTarget: ReadAloudSpeakerGroup?,
+    submitting: Boolean,
     actions: SpeakerGroupManageActions
 ) {
+    LegadoComposeTheme {
     val colors = rememberSpeakerManageColors()
     val context = LocalContext.current
     val pluginCatalogVersion by TtsPluginManager.catalogVersion.collectAsState()
@@ -575,20 +617,10 @@ private fun SpeakerGroupManageScreen(
             color = colors.page,
             shape = RoundedCornerShape(0.dp)
         ) {
-            Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("发言人管理", color = colors.text, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-                        Text(
-                            "多角色自动分配会优先使用这里启用的发言人",
-                            color = colors.subText,
-                            fontSize = 12.sp,
-                            modifier = Modifier.padding(top = 4.dp)
-                        )
-                    }
-                    TextButton(onClick = actions::close) { Text("关闭", color = colors.subText) }
-                }
-
+            Column(modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(horizontal = 16.dp)) {
+                AppChromeTopBar("发言人管理", colors.page, colors.text, rememberAppManagementPalette(), actions::close) {}
+                Text("多角色自动分配会优先使用这里启用的发言人", color = colors.subText,
+                    fontSize = 13.sp, modifier = Modifier.padding(bottom = 6.dp))
                 TextButton(onClick = {
                     context.startActivity(android.content.Intent(context,
                         io.legado.app.ui.book.character.KnowledgeImportActivity::class.java)
@@ -597,37 +629,20 @@ private fun SpeakerGroupManageScreen(
                     Text("导入音色评测", color = colors.accent)
                 }
 
-                // Top toolbar: 新建分组 / 全部折叠 / 全部展开
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                SpeakerActionButton("新建分组", colors, Modifier.fillMaxWidth(), onClick = actions::openNewGroupEditor)
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    SpeakerActionButton(
-                        text = "新建分组",
-                        colors = colors,
-                        modifier = Modifier.weight(1.2f),
-                        onClick = actions::openNewGroupEditor
-                    )
-                    SpeakerSubActionButton(
-                        text = "全部折叠",
-                        colors = colors,
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            TtsEngineMetadataStore.setAllSpeakerGroupsExpanded(groups.map { it.id }, false)
-                            shownCountByGroup.clear()
-                        }
-                    )
-                    SpeakerSubActionButton(
-                        text = "全部展开",
-                        colors = colors,
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            TtsEngineMetadataStore.setAllSpeakerGroupsExpanded(groups.map { it.id }, true)
-                        }
-                    )
+                    SpeakerSubActionButton("全部折叠", colors, onClick = {
+                        TtsEngineMetadataStore.setAllSpeakerGroupsExpanded(groups.map { it.id }, false)
+                        shownCountByGroup.clear()
+                    })
+                    SpeakerSubActionButton("全部展开", colors, onClick = {
+                        TtsEngineMetadataStore.setAllSpeakerGroupsExpanded(groups.map { it.id }, true)
+                    })
                 }
-
                 if (groups.isEmpty()) {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Text("暂无发言人分组", color = colors.subText, fontSize = 14.sp)
@@ -645,11 +660,10 @@ private fun SpeakerGroupManageScreen(
                             val castingLabel = SpeakerCastingGender.effective(group.castingGender, group.name)?.label ?: "未指定性别"
 
                             item(key = "group_header:${group.id}") {
-                                Surface(
+                                LegadoMiuixCard(
                                     modifier = Modifier.fillMaxWidth(),
-                                    color = colors.card,
-                                    shape = RoundedCornerShape(context.composePanelRadius()),
-                                    border = BorderStroke(1.dp, colors.stroke)
+                                    color = colors.card, contentColor = colors.text,
+                                    cornerRadius = context.composePanelRadius()
                                 ) {
                                     Row(
                                         modifier = Modifier
@@ -711,21 +725,22 @@ private fun SpeakerGroupManageScreen(
                             // When collapsed, 0 member rows and 0 action rows are composed!
                             if (isExpanded) {
                                 item(key = "group_actions:${group.id}") {
-                                    Row(
+                                    FlowRow(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .padding(horizontal = 4.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
                                         if (!invalidGroup) {
-                                            SpeakerActionButton("添加发言人", colors, Modifier.weight(1f)) {
+                                            SpeakerActionButton("添加发言人", colors, Modifier) {
                                                 actions.openSpeakerPicker(group)
                                             }
-                                            SpeakerSubActionButton("编辑分组", colors, Modifier.weight(1f)) {
+                                            SpeakerSubActionButton("编辑分组", colors, Modifier) {
                                                 actions.openGroupEditor(group)
                                             }
                                         }
-                                        SpeakerSubActionButton("删除", colors, Modifier.weight(1f), danger = true) {
+                                        SpeakerSubActionButton("删除", colors, Modifier, danger = true) {
                                             actions.requestDeleteGroup(group)
                                         }
                                     }
@@ -802,6 +817,7 @@ private fun SpeakerGroupManageScreen(
             if (editingNew || editorTarget != null) {
                 GroupEditorDialog(
                     group = editorTarget,
+                    submitting = submitting,
                     colors = colors,
                     onDismiss = actions::closeGroupEditor,
                     onSave = { name, enabled, gender ->
@@ -812,6 +828,7 @@ private fun SpeakerGroupManageScreen(
             pickerTarget?.let { group ->
                 SpeakerMultiSelectDialog(
                     targetGroup = group,
+                    submitting = submitting,
                     engineGroups = engineGroups,
                     existingItems = itemsByGroup[group.id].orEmpty(),
                     colors = colors,
@@ -829,6 +846,8 @@ private fun SpeakerGroupManageScreen(
             }
         }
     }
+}
+
 }
 
 @Composable
@@ -854,7 +873,7 @@ private fun SpeakerItemRow(
                     text = item.displayName(),
                     color = colors.text,
                     fontSize = 13.sp,
-                    maxLines = 1,
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
@@ -866,7 +885,7 @@ private fun SpeakerItemRow(
                     ).joinToString(" · "),
                     color = if (blocked || statusBadge != null) colors.danger else colors.subText,
                     fontSize = 11.sp,
-                    maxLines = 1,
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -875,9 +894,11 @@ private fun SpeakerItemRow(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun GroupEditorDialog(
     group: ReadAloudSpeakerGroup?,
+    submitting: Boolean,
     colors: SpeakerManageColors,
     onDismiss: () -> Unit,
     onSave: (String, Boolean, SpeakerCastingGender) -> Unit
@@ -886,36 +907,36 @@ private fun GroupEditorDialog(
     var enabled by remember(group?.id) { mutableStateOf(group?.enabled ?: true) }
     var castingGender by remember(group?.id) { mutableStateOf(SpeakerCastingGender.fromStorage(group?.castingGender)) }
     val switchPalette = rememberAppDialogStyle().toMiuixPalette()
-    Dialog(onDismissRequest = onDismiss) {
+    val dirty = name != group?.name.orEmpty() || enabled != (group?.enabled ?: true) ||
+        castingGender != SpeakerCastingGender.fromStorage(group?.castingGender)
+    var askDiscard by remember { mutableStateOf(false) }
+    val close = { if (!submitting) { if (dirty) askDiscard = true else onDismiss() } }
+    Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
-            modifier = Modifier.fillMaxWidth().widthIn(max = 420.dp),
+            modifier = Modifier.fillMaxSize(),
             color = colors.page,
             shape = RoundedCornerShape(LocalContext.current.composePanelRadius()),
             border = BorderStroke(1.dp, colors.stroke)
         ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(
-                    if (group == null) "新建分组" else "编辑分组",
-                    color = colors.text,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("分组名称") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+            Column(modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding().padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                AppChromeTopBar(if (group == null) "新建分组" else "编辑分组", colors.page, colors.text,
+                    rememberAppManagementPalette(), close) {}
+                Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                AudioRuleTextField(value = name, onValueChange = { if (!submitting) name = it }, label = "分组名称",
+                    surface = colors.card, textColor = colors.text, subTextColor = colors.subText, accent = colors.accent,
+                    singleLine = true, modifier = Modifier.fillMaxWidth())
                 Text("自动配音性别", color = colors.text, fontSize = 14.sp)
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     SpeakerCastingGender.entries.forEach { option ->
                         androidx.compose.material3.FilterChip(
                             selected = castingGender == option,
-                            onClick = { castingGender = option },
+                            onClick = { if (!submitting) castingGender = option },
                             label = { Text(option.label) }
                         )
                     }
@@ -933,16 +954,22 @@ private fun GroupEditorDialog(
                     Text("启用分组", color = colors.text, fontSize = 14.sp, modifier = Modifier.weight(1f))
                     LegadoMiuixSwitch(
                         checked = enabled,
-                        onCheckedChange = { enabled = it },
+                        onCheckedChange = { if (!submitting) enabled = it },
                         palette = switchPalette
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SpeakerSubActionButton("取消", colors, Modifier.weight(1f), onClick = onDismiss)
-                    SpeakerActionButton("保存", colors, Modifier.weight(1f)) { onSave(name, enabled, castingGender) }
+                }
+                SpeakerActionButton(if (submitting) "保存中…" else "保存分组", colors, Modifier.fillMaxWidth().padding(bottom = 12.dp), enabled = name.isNotBlank() && !submitting) {
+                    onSave(name, enabled, castingGender)
                 }
             }
         }
+    }
+    if (askDiscard) {
+        AlertDialog(onDismissRequest = { askDiscard = false },
+            title = { Text("放弃未保存的修改？") },
+            confirmButton = { TextButton(onClick = { askDiscard = false; onDismiss() }) { Text("放弃") } },
+            dismissButton = { TextButton(onClick = { askDiscard = false }) { Text("继续编辑") } })
     }
 }
 
@@ -955,6 +982,7 @@ private fun GroupEditorDialog(
 @Composable
 private fun SpeakerMultiSelectDialog(
     targetGroup: ReadAloudSpeakerGroup,
+    submitting: Boolean,
     engineGroups: List<SpeechVoiceEngineGroup>,
     existingItems: List<ReadAloudSpeakerGroupItem>,
     colors: SpeakerManageColors,
@@ -996,7 +1024,7 @@ private fun SpeakerMultiSelectDialog(
 
     fun toggleOption(option: SpeechVoiceOption) {
         val key = SpeechVoiceGroupRepository.optionKey(option)
-        if (key in existingKeys) return
+        if (submitting || key in existingKeys) return
         if (key in selectedKeys) {
             selectedKeyList = selectedKeyList.filterNot { it == key }
             selectedOptionCache.remove(key)
@@ -1007,6 +1035,7 @@ private fun SpeakerMultiSelectDialog(
     }
 
     fun setKeysSelected(keys: Collection<String>, select: Boolean, optionsLookup: Map<String, SpeechVoiceOption>) {
+        if (submitting) return
         if (select) {
             val toAdd = keys.filter { it !in existingKeys && it !in selectedKeys }
             selectedKeyList = (selectedKeyList + toAdd).distinct()
@@ -1043,18 +1072,20 @@ private fun SpeakerMultiSelectDialog(
         }
     }
 
+    var askDiscard by remember { mutableStateOf(false) }
+    val close = { if (!submitting) { if (selectedKeys.isNotEmpty()) askDiscard = true else onDismiss() } }
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val isWideScreen = maxWidth >= 600.dp
+        val isWideScreen = useVoicePickerDualPane(maxWidth.value, LocalDensity.current.fontScale)
         val resolvedEngine = remember(activeEngineKey, engineGroups, isWideScreen) {
             activeEngineKey?.let { key -> engineGroups.firstOrNull { it.key == key } }
                 ?: if (isWideScreen) engineGroups.firstOrNull() else null
         }
 
         val handleBack: () -> Unit = {
-            if (!isWideScreen && activeEngineKey != null) {
+            if (submitting) Unit else if (!isWideScreen && activeEngineKey != null) {
                 activeEngineKey = null
             } else {
-                onDismiss()
+                close()
             }
         }
 
@@ -1067,9 +1098,8 @@ private fun SpeakerMultiSelectDialog(
         ) {
             Surface(
                 modifier = Modifier
-                    .fillMaxWidth(0.95f)
-                    .fillMaxHeight(0.90f)
-                    .widthIn(max = if (isWideScreen) 860.dp else 560.dp)
+                    .fillMaxSize()
+                    .statusBarsPadding()
                     .navigationBarsPadding()
                     .imePadding(),
                 color = colors.page,
@@ -1077,28 +1107,9 @@ private fun SpeakerMultiSelectDialog(
                 border = BorderStroke(1.dp, colors.stroke)
             ) {
                 Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
-                    // Header
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "添加发言人",
-                                color = colors.text,
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                text = "目标分组：${targetGroup.displayName()}",
-                                color = colors.subText,
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        TextButton(onClick = onDismiss) {
-                            Text("关闭", color = colors.subText)
-                        }
-                    }
-
+                    AppChromeTopBar("添加发言人", colors.page, colors.text, rememberAppManagementPalette(), handleBack) {}
+                    Text("目标分组：${targetGroup.displayName()} · 已选 ${selectedKeys.size} 人", color = colors.subText,
+                        fontSize = 13.sp, modifier = Modifier.padding(bottom = 6.dp))
                     // Unavailable selection warning (engine disabled/archived/refreshed while dialog open)
                     if (unavailableKeys.isNotEmpty()) {
                         Surface(
@@ -1136,13 +1147,8 @@ private fun SpeakerMultiSelectDialog(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                OutlinedTextField(
-                                    value = engineQuery,
-                                    onValueChange = { engineQuery = it },
-                                    label = { Text("搜索引擎名称或代码") },
-                                    singleLine = true,
-                                    modifier = Modifier.weight(1f)
-                                )
+                                AppChromeSearch(engineQuery, "搜索引擎名称或代码", rememberAppManagementPalette(),
+                                    { engineQuery = it }, Modifier.weight(1f))
                                 if (httpCustomGroups.isNotEmpty() || httpGroupFilter != PICKER_HTTP_ALL) {
                                     val filterLabel = when (httpGroupFilter) {
                                         PICKER_HTTP_ALL -> "全部引擎"
@@ -1160,7 +1166,7 @@ private fun SpeakerMultiSelectDialog(
                                                 text = "$filterLabel ▼",
                                                 color = if (httpGroupFilter != PICKER_HTTP_ALL) colors.accent else colors.text,
                                                 fontSize = 12.sp,
-                                                maxLines = 1,
+                                                maxLines = 3,
                                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 14.dp)
                                             )
                                         }
@@ -1249,7 +1255,7 @@ private fun SpeakerMultiSelectDialog(
                                                         color = colors.text,
                                                         fontSize = 14.sp,
                                                         fontWeight = FontWeight.SemiBold,
-                                                        maxLines = 1,
+                                                        maxLines = 3,
                                                         overflow = TextOverflow.Ellipsis
                                                     )
                                                     FlowRow(
@@ -1315,18 +1321,13 @@ private fun SpeakerMultiSelectDialog(
                                         color = colors.text,
                                         fontSize = 14.sp,
                                         fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
+                                        maxLines = 3,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f).padding(start = 4.dp)
                                     )
                                 }
-                                OutlinedTextField(
-                                    value = speakerQuery,
-                                    onValueChange = { speakerQuery = it },
-                                    label = { Text("搜索发言人 / 来源分组 / toneID") },
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
-                                )
+                                AppChromeSearch(speakerQuery, "搜索发言人 / 来源分组 / toneID",
+                                    rememberAppManagementPalette(), { speakerQuery = it }, Modifier.padding(top = 6.dp))
                                 LazyColumn(
                                     modifier = Modifier.fillMaxWidth().weight(1f).padding(top = 10.dp),
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -1417,12 +1418,12 @@ private fun SpeakerMultiSelectDialog(
                             text = "取消",
                             colors = colors,
                             modifier = Modifier.weight(1f),
-                            onClick = onDismiss
+                            onClick = close
                         )
                         SpeakerActionButton(
-                            text = "添加 ${selectedKeys.size} 人",
+                            text = if (submitting) "添加中…" else "添加 ${selectedKeys.size} 人",
                             colors = colors,
-                            enabled = selectedKeys.isNotEmpty() && unavailableKeys.isEmpty(),
+                            enabled = !submitting && selectedKeys.isNotEmpty() && unavailableKeys.isEmpty(),
                             modifier = Modifier.weight(1f),
                             onClick = {
                                 val picked = selectedKeyList.mapNotNull { key ->
@@ -1435,6 +1436,13 @@ private fun SpeakerMultiSelectDialog(
                 }
             }
         }
+    }
+    if (askDiscard) {
+        AlertDialog(onDismissRequest = { askDiscard = false },
+            title = { Text("放弃已选的发言人？") },
+            text = { Text("还没有将这 ${selectedKeys.size} 个发言人加入分组。") },
+            confirmButton = { TextButton(onClick = { askDiscard = false; onDismiss() }) { Text("放弃") } },
+            dismissButton = { TextButton(onClick = { askDiscard = false }) { Text("继续选择") } })
     }
 }
 
@@ -1482,7 +1490,7 @@ private fun SpeakerSourceGroupHeaderRow(
                     color = colors.text,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
@@ -1493,7 +1501,7 @@ private fun SpeakerSourceGroupHeaderRow(
                     }.filter { it.isNotBlank() }.joinToString(" · "),
                     color = colors.subText,
                     fontSize = 11.sp,
-                    maxLines = 1,
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = 2.dp)
                 )
@@ -1538,7 +1546,7 @@ private fun SpeakerOptionSelectRow(
         ) {
             Checkbox(checked = selected || exists, onCheckedChange = { onClick() }, enabled = !exists)
             Column(modifier = Modifier.weight(1f).padding(start = 4.dp)) {
-                Text(option.speakerName, color = colors.text, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(option.speakerName, color = colors.text, fontSize = 14.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 Text(
                     buildList {
                         add(option.engineName)
@@ -1548,7 +1556,7 @@ private fun SpeakerOptionSelectRow(
                     }.distinct().joinToString(" · "),
                     color = colors.subText,
                     fontSize = 11.sp,
-                    maxLines = 1,
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -1587,52 +1595,28 @@ private fun ConfirmDeleteGroupDialog(
 
 @Composable
 private fun SpeakerActionButton(
-    text: String,
-    colors: SpeakerManageColors,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-    onClick: () -> Unit
+    text: String, colors: SpeakerManageColors, modifier: Modifier = Modifier,
+    enabled: Boolean = true, onClick: () -> Unit
 ) {
-    Surface(
-        onClick = onClick,
-        enabled = enabled,
-        modifier = modifier.height(42.dp),
-        color = if (enabled) colors.accent else colors.card,
-        shape = RoundedCornerShape(LocalContext.current.composeActionRadius())
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Text(
-                text = text,
-                color = if (enabled) Color.White else colors.subText,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
+    val palette = rememberAppDialogStyle().toMiuixPalette()
+    if (enabled) {
+        LegadoMiuixActionButton(text, palette, onClick, modifier, primary = true,
+            minWidth = 0.dp, minHeight = 48.dp)
+    } else if (rememberUiDesignSettings().engine == UiDesignEngine.MIUIX) {
+        MiuixButton(onClick = onClick, enabled = false, modifier = modifier,
+            minHeight = 48.dp, minWidth = 0.dp) { Text(text) }
+    } else {
+        Button(onClick = onClick, enabled = false, modifier = modifier.heightIn(min = 48.dp)) { Text(text) }
     }
 }
 
 @Composable
 private fun SpeakerSubActionButton(
-    text: String,
-    colors: SpeakerManageColors,
-    modifier: Modifier = Modifier,
-    danger: Boolean = false,
-    onClick: () -> Unit
+    text: String, colors: SpeakerManageColors, modifier: Modifier = Modifier,
+    danger: Boolean = false, onClick: () -> Unit
 ) {
-    val tint = if (danger) colors.danger else colors.text
-    Surface(
-        onClick = onClick,
-        modifier = modifier.height(42.dp),
-        color = if (danger) colors.danger.copy(alpha = 0.10f) else colors.card,
-        shape = RoundedCornerShape(LocalContext.current.composeActionRadius()),
-        border = BorderStroke(1.dp, if (danger) colors.danger.copy(alpha = 0.28f) else colors.stroke)
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Text(text, color = tint, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-        }
-    }
+    LegadoMiuixActionButton(text, rememberAppDialogStyle().toMiuixPalette(), onClick,
+        modifier, danger = danger, minWidth = 0.dp, minHeight = 48.dp)
 }
 
 private data class SpeakerManageColors(

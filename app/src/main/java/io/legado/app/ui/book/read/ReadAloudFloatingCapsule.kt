@@ -2,7 +2,6 @@ package io.legado.app.ui.book.read
 
 import android.graphics.Color as AndroidColor
 import android.graphics.RectF
-import android.os.Build
 import android.view.MotionEvent
 import android.view.ViewGroup
 import androidx.compose.animation.AnimatedVisibility
@@ -93,6 +92,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import io.legado.app.R
 import io.legado.app.help.config.AppConfig
+import io.legado.app.lib.theme.UiGlassPolicy
+import io.legado.app.lib.theme.rememberUiDesignSettings
 import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.lib.theme.ThemeStore
 import io.legado.app.ui.book.read.config.ReaderSheetStyle
@@ -737,9 +738,7 @@ internal fun canUseLiquidGlass(
     glassSampleSource: ViewGroup?,
     @Suppress("UNUSED_PARAMETER") effectMode: String
 ): Boolean {
-    return !eInk &&
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-        glassSampleSource != null
+    return !eInk && glassSampleSource?.context?.let(UiGlassPolicy::allowed) == true
 }
 
 @Composable
@@ -754,7 +753,8 @@ private fun CapsuleGlassShell(
     content: @Composable BoxScope.() -> Unit
 ) {
     val effectMode = AppConfig.bottomBarEffectMode
-    val glassEnabled = canUseLiquidGlass(palette.eInk, isEpubMode, glassSampleSource, effectMode)
+    val glassEnabled = rememberUiDesignSettings().glass &&
+        canUseLiquidGlass(palette.eInk, isEpubMode, glassSampleSource, effectMode)
     val shape = RoundedCornerShape(cornerRadius)
     val frostedMode = effectMode == "frosted"
     val rawLevel = if (frostedMode) AppConfig.frostedGlassLevel else AppConfig.liquidGlassLevel
@@ -1609,7 +1609,8 @@ internal fun ReadAloudInReaderCapsuleOverlay(
     bottomMarginDp: Dp = 26.dp
 ) {
     val effectMode = AppConfig.bottomBarEffectMode
-    val glassActive = canUseLiquidGlass(AppConfig.isEInkMode, isEpubMode, glassSampleSource, effectMode)
+    val glassActive = rememberUiDesignSettings().glass &&
+        canUseLiquidGlass(AppConfig.isEInkMode, isEpubMode, glassSampleSource, effectMode)
     val palette = rememberCapsulePalette(
         readerBgArgb = readerBgArgb,
         primaryTone = primaryTone,

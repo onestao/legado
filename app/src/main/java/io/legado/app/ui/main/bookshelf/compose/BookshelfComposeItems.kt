@@ -2,6 +2,8 @@ package io.legado.app.ui.main.bookshelf.compose
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,7 +13,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -19,6 +20,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.toArgb
+import io.legado.app.utils.ColorUtils
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -150,17 +154,20 @@ fun BookshelfGridItem(
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerLow)
             .combinedClickable(
+                role = Role.Button,
                 onClick = { onClick(item) },
                 onLongClick = { onLongClick(item) }
             )
-            .padding(4.dp),
+            .padding(8.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(4.dp)),
+                .clip(RoundedCornerShape(12.dp)),
             contentAlignment = Alignment.TopEnd
         ) {
             BookshelfCover(
@@ -178,7 +185,8 @@ fun BookshelfGridItem(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .fillMaxWidth()
-                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                        .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.86f))))
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
                     color = Color.White,
                     fontSize = 12.sp,
                     fontFamily = titleFontFamily,
@@ -195,14 +203,20 @@ fun BookshelfGridItem(
                     .fillMaxWidth()
                     .padding(top = 6.dp),
                 color = titleColor,
-                fontSize = 12.sp,
+                fontSize = 13.sp,
                 fontFamily = titleFontFamily,
                 fontWeight = FontWeight.Medium,
-                textAlign = TextAlign.Center,
+                textAlign = TextAlign.Start,
                 maxLines = 2,
                 minLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
+            if (item is BookshelfBookItemUi && item.display.author.isNotBlank()) {
+                Text(item.display.author, modifier = Modifier.fillMaxWidth().padding(top = 3.dp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelSmall, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis)
+            }
         }
     }
 }
@@ -225,13 +239,9 @@ private fun BookshelfCover(
 @Composable
 private fun BookshelfStatusBadge(item: BookshelfBookItemUi) {
     if (item.isUpdating) {
-        CircularProgressIndicator(
-            modifier = Modifier
-                .padding(5.dp)
-                .size(20.dp),
-            strokeWidth = 2.dp,
-            color = Color(LocalContext.current.accentColor)
-        )
+        Box(Modifier.padding(5.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.64f)).padding(4.dp)) {
+            DailyPageProgress(Color.White, size = 18.dp)
+        }
         return
     }
     if (!AppConfig.showUnread || item.unreadCount <= 0) return
@@ -248,8 +258,8 @@ private fun BookshelfStatusBadge(item: BookshelfBookItemUi) {
             .background(badgeColor)
             .widthIn(min = 20.dp)
             .padding(horizontal = 6.dp, vertical = 2.dp),
-        color = Color.White,
-        fontSize = 10.sp,
+        color = if (item.hasNewChapter && ColorUtils.prefersDarkForeground(badgeColor.toArgb())) Color.Black else Color.White,
+        fontSize = 11.sp,
         fontWeight = FontWeight.SemiBold,
         textAlign = TextAlign.Center,
         maxLines = 1

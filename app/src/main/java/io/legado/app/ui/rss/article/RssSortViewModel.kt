@@ -20,7 +20,10 @@ class RssSortViewModel(application: Application) : BaseViewModel(application) {
 
     fun initData(intent: Intent, finally: () -> Unit) {
         execute {
-            url = intent.getStringExtra("sourceUrl")
+            val incomingSource = intent.getStringExtra("sourceUrl")
+            val incomingSort = intent.getStringExtra("sortUrl")
+            sortUrl = rssRetainedSortUrl(url,incomingSource,sortUrl,incomingSort)
+            url = incomingSource
             url?.let { url ->
                 rssSource = appDb.rssSourceDao.getByKey(url)
                 rssSource?.let {
@@ -29,7 +32,6 @@ class RssSortViewModel(application: Application) : BaseViewModel(application) {
                     rssSource = RssSource(sourceUrl = url)
                 }
             }
-            sortUrl = intent.getStringExtra("sortUrl") ?: sortUrl
             searchKey = intent.getStringExtra("key")
         }.onFinally {
             finally()
@@ -93,3 +95,5 @@ class RssSortViewModel(application: Application) : BaseViewModel(application) {
     }
 
 }
+internal fun rssRetainedSortUrl(previousSource:String?,incomingSource:String?,previousSort:String?,incomingSort:String?):String? =
+    incomingSort ?: previousSort.takeIf { previousSource==incomingSource }

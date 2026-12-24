@@ -10,6 +10,7 @@ import android.graphics.drawable.Drawable
 import androidx.annotation.ColorInt
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.toColorInt
+import androidx.compose.ui.graphics.toArgb
 import androidx.fragment.app.Fragment
 import io.legado.app.R
 import io.legado.app.constant.PreferKey
@@ -83,18 +84,21 @@ val Context.bottomBackground: Int
     get() = ThemeStore.bottomBackground(this)
 
 val Context.primaryTextColor: Int
-    get() = AppConfig.uiFontColor.toThemeTextColorOrNull()
+    get() = uiDesignColorSchemeOrNull()?.onSurface?.toArgb()
+        ?: AppConfig.uiFontColor.toThemeTextColorOrNull()
         ?: defaultThemeTextColor(AppConfig.isNightTheme)
 
 val Context.titleTextColor: Int
-    get() = AppConfig.titleFontColor.toThemeTextColorOrNull()
+    get() = uiDesignColorSchemeOrNull()?.onSurface?.toArgb()
+        ?: AppConfig.titleFontColor.toThemeTextColorOrNull()
         ?: defaultThemeTextColor(AppConfig.isNightTheme)
 
 val Context.transparentNavBar: Boolean
     get() = ThemeStore.transparentNavBar(this)
 
 val Context.secondaryTextColor: Int
-    get() = AppConfig.uiFontColor.toThemeTextColorOrNull()
+    get() = uiDesignColorSchemeOrNull()?.onSurfaceVariant?.toArgb()
+        ?: AppConfig.uiFontColor.toThemeTextColorOrNull()
         ?.let { ColorUtils.withAlpha(it, 0.72f) }
         ?: ColorUtils.withAlpha(defaultThemeTextColor(AppConfig.isNightTheme), 0.72f)
 
@@ -120,13 +124,10 @@ val Fragment.bottomBackground: Int
     get() = ThemeStore.bottomBackground(requireContext())
 
 val Fragment.primaryTextColor: Int
-    get() = AppConfig.uiFontColor.toThemeTextColorOrNull()
-        ?: defaultThemeTextColor(AppConfig.isNightTheme)
+    get() = requireContext().primaryTextColor
 
 val Fragment.secondaryTextColor: Int
-    get() = AppConfig.uiFontColor.toThemeTextColorOrNull()
-        ?.let { ColorUtils.withAlpha(it, 0.72f) }
-        ?: ColorUtils.withAlpha(defaultThemeTextColor(AppConfig.isNightTheme), 0.72f)
+    get() = requireContext().secondaryTextColor
 
 val Fragment.primaryDisabledTextColor: Int
     get() = requireContext().getPrimaryDisabledTextColor(!AppConfig.isNightTheme)

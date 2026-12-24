@@ -1,6 +1,13 @@
 package io.legado.app.ui.replace
 
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.Alignment
+import io.legado.app.ui.management.RemainingPageSummary
+import io.legado.app.ui.management.RemainingPageEmpty
+import io.legado.app.ui.management.RemainingPageUiPolicy
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -60,6 +67,7 @@ internal fun ReplaceRuleScreen(
     fun itemRow(rule: ReplaceRule, dragHandle: (@Composable () -> Unit)? = null) {
         ReplaceRuleItemRow(
             title = rule.getDisplayNameGroup(),
+            subtitle = ruleSubtitle(rule),
             enabled = rule.isEnabled,
             isSelected = rule.id in selected,
             isSelectMode = isSelectMode,
@@ -72,10 +80,15 @@ internal fun ReplaceRuleScreen(
         )
     }
 
-    AppManagementLazyColumn(
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+    Column(Modifier.widthIn(max = 840.dp).fillMaxSize()) {
+        RemainingPageSummary(rules.size, rules.count { it.isEnabled }, palette)
+        if (rules.isEmpty()) {
+            RemainingPageEmpty(palette, stringResource(R.string.p7_empty_replace_rules))
+        } else AppManagementLazyColumn(
         palette = palette,
         state = lazyListState,
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.weight(1f).fillMaxSize(),
         contentPadding = PaddingValues(bottom = 24.dp)
     ) {
         val displayedRules = if (reorderEnabled) orderedRules else rulesSnapshot
@@ -87,15 +100,12 @@ internal fun ReplaceRuleScreen(
             if (reorderEnabled) {
                 ReorderableItem(reorderState, key = rule.id) {
                     itemRow(rule) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_drag_handle),
-                            contentDescription = stringResource(R.string.sort),
-                            tint = palette.settings.secondaryText,
-                            modifier = Modifier
-                                .padding(end = 6.dp)
-                                .size(22.dp)
-                                .draggableHandle(onDragStopped = { onReorder(orderedRules) })
-                        )
+                        Box(Modifier.size(48.dp).draggableHandle(onDragStopped = { onReorder(orderedRules) }),
+                            contentAlignment = Alignment.Center) {
+                            Icon(painter = painterResource(R.drawable.ic_drag_handle),
+                                contentDescription = stringResource(R.string.sort), tint = palette.settings.secondaryText,
+                                modifier = Modifier.size(22.dp))
+                        }
                     }
                 }
             } else {
@@ -103,11 +113,14 @@ internal fun ReplaceRuleScreen(
             }
         }
     }
+    }
+    }
 }
 
 @Composable
 private fun ReplaceRuleItemRow(
     title: String,
+    subtitle: String,
     enabled: Boolean,
     isSelected: Boolean,
     isSelectMode: Boolean,
@@ -120,6 +133,7 @@ private fun ReplaceRuleItemRow(
 ) {
     AppManagementListRow(
         title = title,
+        subtitle = subtitle,
         palette = palette,
         selected = isSelected,
         selectionVisible = isSelectMode,
@@ -128,8 +142,9 @@ private fun ReplaceRuleItemRow(
         onToggleSelection = onSelectToggle,
         switchChecked = enabled,
         onSwitchChange = onToggleEnabled,
-        titleMaxLines = 1,
-        minHeight = 56.dp,
+        titleMaxLines = 2,
+        subtitleMaxLines = 3,
+        minHeight = 64.dp,
         drawPanelImage = false,
         onClick = {
             if (isSelectMode) onSelectToggle() else onEdit()
@@ -139,4 +154,20 @@ private fun ReplaceRuleItemRow(
         moreActions = moreActions,
         leadingContent = dragHandle
     )
+}
+
+@Composable
+private fun ruleSubtitle(rule: ReplaceRule): String {
+    val format = stringResource(if (rule.isRegex) R.string.p7_rule_regex else R.string.p7_rule_literal)
+    val title = stringResource(R.string.p7_rule_title)
+    val body = stringResource(R.string.p7_rule_body)
+    val limited = stringResource(R.string.p7_rule_limited)
+    val locations = buildList {
+        if (rule.scopeTitle) add(title)
+        if (rule.scopeContent) add(body)
+        if (!rule.scope.isNullOrBlank() || !rule.excludeScope.isNullOrBlank()) add(limited)
+    }.joinToString(" · ")
+    val preview = RemainingPageUiPolicy.preview(rule.pattern, 72)
+    val replacement = if (rule.replacement.isEmpty()) stringResource(R.string.p7_rule_remove) else RemainingPageUiPolicy.preview(rule.replacement, 72)
+    return listOf(format, locations, "$preview → $replacement").filter { it.isNotBlank() }.joinToString("\n")
 }

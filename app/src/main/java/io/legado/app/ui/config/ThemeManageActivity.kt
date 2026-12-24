@@ -520,28 +520,28 @@ class ThemeManageActivity : BaseActivity<ActivityThemeManageBinding>(),
                 R.string.theme_color_primary,
                 current.primaryColor,
                 colorPrimary,
-                ThemeStore.primaryColor(this@ThemeManageActivity)
+                ThemeStore.originalPrimaryColor(this@ThemeManageActivity)
             )
             setupColorRow(
                 rowAccent,
                 R.string.theme_color_accent,
                 current.accentColor,
                 colorAccent,
-                ThemeStore.accentColor(this@ThemeManageActivity)
+                ThemeStore.originalAccentColor(this@ThemeManageActivity)
             )
             setupColorRow(
                 rowBackground,
                 R.string.theme_color_background,
                 current.backgroundColor,
                 colorBackground,
-                ThemeStore.backgroundColor(this@ThemeManageActivity)
+                ThemeStore.originalBackgroundColor(this@ThemeManageActivity)
             )
             setupColorRow(
                 rowBottomBackground,
                 R.string.theme_color_bottom_background,
                 current.bottomBackground,
                 colorBottomBackground,
-                ThemeStore.bottomBackground(this@ThemeManageActivity)
+                ThemeStore.originalBottomBackground(this@ThemeManageActivity)
             )
             setupOptionalColorRow(rowCardColor, R.string.theme_color_card, pendingCardColor, colorCard)
             setupOptionalColorRow(rowMutedColor, R.string.theme_color_muted, pendingMutedColor, colorMuted)
@@ -1225,19 +1225,19 @@ class ThemeManageActivity : BaseActivity<ActivityThemeManageBinding>(),
                 isNightTheme = isNightTheme,
                 primaryColor = normalizeColor(
                     dialogBinding.rowPrimary.tvValue.text?.toString(),
-                    ThemeStore.primaryColor(this)
+                    ThemeStore.originalPrimaryColor(this)
                 ),
                 accentColor = normalizeColor(
                     dialogBinding.rowAccent.tvValue.text?.toString(),
-                    ThemeStore.accentColor(this)
+                    ThemeStore.originalAccentColor(this)
                 ),
                 backgroundColor = normalizeColor(
                     dialogBinding.rowBackground.tvValue.text?.toString(),
-                    ThemeStore.backgroundColor(this)
+                    ThemeStore.originalBackgroundColor(this)
                 ),
                 bottomBackground = normalizeColor(
                     dialogBinding.rowBottomBackground.tvValue.text?.toString(),
-                    ThemeStore.bottomBackground(this)
+                    ThemeStore.originalBottomBackground(this)
                 ),
                 transparentNavBar = true,
                 backgroundImgPath = pendingMainBackgroundPath,

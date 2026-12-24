@@ -61,6 +61,9 @@ import io.legado.app.ui.main.bookshelf.compose.rememberBookshelfListRenderConfig
 import io.legado.app.ui.main.bookshelf.compose.updateBookshelfItemUpdating
 import io.legado.app.ui.widget.compose.ComposeLazyGridFastScroller
 import io.legado.app.ui.widget.compose.ComposeLazyListFastScroller
+import io.legado.app.ui.widget.compose.LegadoComposeTheme
+import io.legado.app.ui.main.bookshelf.compose.BookshelfContentState
+import io.legado.app.ui.main.bookshelf.compose.DailyPageLayoutPolicy
 import io.legado.app.utils.applyMainBottomBarPadding
 import io.legado.app.utils.cnCompare
 import io.legado.app.utils.dpToPx
@@ -113,6 +116,8 @@ class BookshelfFragment2() : BaseBookshelfFragment(R.layout.fragment_bookshelf2)
     private data class ComposeScrollPosition(val index: Int, val offset: Int)
     private val composeScrollPositions = mutableMapOf<Long, ComposeScrollPosition>()
     private var composeItems by mutableStateOf<List<BookshelfItemUi>>(emptyList())
+    private var composeQueryLoaded by mutableStateOf(false)
+    private var composeQueryFailed by mutableStateOf(false)
     private var composeGroupId by mutableStateOf(BookGroup.IdRoot)
     private var composeDataVersion by mutableStateOf(0)
     private var composeCanScrollBackward by mutableStateOf(false)
@@ -159,10 +164,12 @@ class BookshelfFragment2() : BaseBookshelfFragment(R.layout.fragment_bookshelf2)
             ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed
         )
         binding.composeBookshelf.setContent {
-            if (useComposeGrid) {
-                BookshelfGridContent()
-            } else {
-                BookshelfListContent()
+            LegadoComposeTheme {
+                if (useComposeGrid) {
+                    BookshelfGridContent()
+                } else {
+                    BookshelfListContent()
+                }
             }
         }
     }
@@ -238,7 +245,7 @@ class BookshelfFragment2() : BaseBookshelfFragment(R.layout.fragment_bookshelf2)
                 ) { item ->
                     BookshelfGridItem(
                         item = item,
-                        modifier = Modifier,
+                        modifier = if (AppConfig.isEInkMode) Modifier else Modifier.animateItem(),
                         fragment = this@BookshelfFragment2,
                         lifecycle = viewLifecycleOwner.lifecycle,
                         onClick = ::onComposeItemClick,
@@ -250,6 +257,13 @@ class BookshelfFragment2() : BaseBookshelfFragment(R.layout.fragment_bookshelf2)
                 state = gridState,
                 enabled = AppConfig.showBookshelfFastScroller,
                 modifier = Modifier.align(Alignment.CenterEnd)
+            )
+            BookshelfContentState(
+                state = DailyPageLayoutPolicy.contentState(composeItems.size, composeQueryLoaded, composeQueryFailed),
+                filtered = groupId != BookGroup.IdRoot,
+                onSearch = { SearchActivity.start(requireContext(), key = null) },
+                onRetry = ::initBooksData,
+                modifier = Modifier.align(Alignment.Center).padding(bottom = bottomBarPadding)
             )
         }
     }
@@ -329,7 +343,7 @@ class BookshelfFragment2() : BaseBookshelfFragment(R.layout.fragment_bookshelf2)
                         cardStyle = composeListItemStyle,
                         introMaxLines = composeListIntroLines,
                         renderConfig = renderConfig,
-                        modifier = Modifier.padding(vertical = marginDp.coerceAtLeast(2.dp)),
+                        modifier = (if (AppConfig.isEInkMode) Modifier else Modifier.animateItem()).padding(vertical = marginDp.coerceAtLeast(2.dp)),
                         fragment = this@BookshelfFragment2,
                         lifecycle = viewLifecycleOwner.lifecycle,
                         onClick = ::onComposeItemClick,
@@ -341,6 +355,13 @@ class BookshelfFragment2() : BaseBookshelfFragment(R.layout.fragment_bookshelf2)
                 state = listState,
                 enabled = AppConfig.showBookshelfFastScroller,
                 modifier = Modifier.align(Alignment.CenterEnd)
+            )
+            BookshelfContentState(
+                state = DailyPageLayoutPolicy.contentState(composeItems.size, composeQueryLoaded, composeQueryFailed),
+                filtered = groupId != BookGroup.IdRoot,
+                onSearch = { SearchActivity.start(requireContext(), key = null) },
+                onRetry = ::initBooksData,
+                modifier = Modifier.align(Alignment.Center).padding(bottom = bottomBarPadding)
             )
         }
     }
@@ -355,7 +376,7 @@ class BookshelfFragment2() : BaseBookshelfFragment(R.layout.fragment_bookshelf2)
                 saveComposeSnapshot(currentComposeSnapshotKey(), composeItems)
             }
             itemCount = getItemCount()
-            binding.tvEmptyMsg.isGone = itemCount > 0
+            binding.tvEmptyMsg.isGone = useComposeBookshelf || itemCount > 0
             binding.refreshLayout.isEnabled = enableRefresh && itemCount > 0
         }
     }
@@ -383,6 +404,8 @@ class BookshelfFragment2() : BaseBookshelfFragment(R.layout.fragment_bookshelf2)
             }
         }
         booksFlowJob?.cancel()
+        composeQueryLoaded = false
+        composeQueryFailed = false
         booksFlowJob = viewLifecycleOwner.lifecycleScope.launch {
             if (useComposeBookshelf) {
                 val snapshotKey = currentComposeSnapshotKey()
@@ -403,13 +426,18 @@ class BookshelfFragment2() : BaseBookshelfFragment(R.layout.fragment_bookshelf2)
                     AppDatabase.BOOK_TABLE_NAME
                 ).catch {
                     AppLog.put("涔︽灦鏇存柊鍑洪敊", it)
+                    withContext(Dispatchers.Main) {
+                        if (currentComposeSnapshotKey() == snapshotKey) composeQueryFailed = true
+                    }
                 }.conflate().flowOn(Dispatchers.Default).collect { (list, items) ->
                     shelfDisplays = list
                     books = list.map { it.toMinimalBook() }
                     composeItems = items
+                    composeQueryLoaded = true
+                    composeQueryFailed = false
                     composeDataVersion++
                     itemCount = getItemCount()
-                    binding.tvEmptyMsg.isGone = itemCount > 0
+                    binding.tvEmptyMsg.isGone = useComposeBookshelf || itemCount > 0
                     binding.refreshLayout.isEnabled = enableRefresh && itemCount > 0
                     saveComposeSnapshot(snapshotKey, items)
                     delay(100)
@@ -453,7 +481,7 @@ class BookshelfFragment2() : BaseBookshelfFragment(R.layout.fragment_bookshelf2)
                 if (!useComposeBookshelf && spanCount >= 2) {
                     totalRows = if (itemCount % spanCount == 0) itemCount / spanCount else itemCount / spanCount + 1
                 }
-                binding.tvEmptyMsg.isGone = itemCount > 0
+                binding.tvEmptyMsg.isGone = useComposeBookshelf || itemCount > 0
                 binding.refreshLayout.isEnabled = enableRefresh && itemCount > 0
                 delay(100)
             }
@@ -542,7 +570,7 @@ class BookshelfFragment2() : BaseBookshelfFragment(R.layout.fragment_bookshelf2)
         books = shelfDisplays.map { it.toMinimalBook() }
         composeDataVersion++
         itemCount = items.size
-        binding.tvEmptyMsg.isGone = itemCount > 0
+        binding.tvEmptyMsg.isGone = useComposeBookshelf || itemCount > 0
         binding.refreshLayout.isEnabled = enableRefresh && itemCount > 0
     }
 
@@ -573,6 +601,8 @@ class BookshelfFragment2() : BaseBookshelfFragment(R.layout.fragment_bookshelf2)
             composeGroupId = targetGroupId
             composePendingScrollRestoreGroupId = targetGroupId
             composeItems = emptyList()
+            composeQueryLoaded = false
+            composeQueryFailed = false
             composeDataVersion = 0
             composeCanScrollBackward = false
             binding.tvEmptyMsg.isGone = true

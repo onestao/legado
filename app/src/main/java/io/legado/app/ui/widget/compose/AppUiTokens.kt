@@ -21,3 +21,13 @@ object AppListSpacing {
     val Normal = 8.dp
     val Section = 12.dp
 }
+
+/** Public sizes for real navigation and management surfaces. */
+object AppChromeSpacing {
+    val TouchTarget = 48.dp
+    val IconSize = 22.dp
+    val Horizontal = 16.dp
+    val Between = 8.dp
+    val Section = 12.dp
+    val SearchRadius = 16.dp
+}

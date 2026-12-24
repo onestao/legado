@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="p4_import_folder">文件夹 · 打开</string>
+    <string name="p4_import_existing">已在书架 · 阅读</string>
+    <string name="p4_import_selected">已选中待导入</string>
+    <string name="p4_import_available">可导入</string>
+</resources>

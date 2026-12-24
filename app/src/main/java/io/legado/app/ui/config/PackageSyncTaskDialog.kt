@@ -1,140 +1,124 @@
 package io.legado.app.ui.config
 
-import android.content.Context
-import android.graphics.Color
-import android.view.Gravity
+import android.os.Bundle
+import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
-import android.widget.LinearLayout
-import android.widget.ProgressBar
-import android.widget.ScrollView
-import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
-import androidx.lifecycle.lifecycleScope
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.ui.Alignment
+import io.legado.app.help.config.AppConfig
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.Text
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import io.legado.app.R
-import io.legado.app.lib.dialogs.AndroidAlertBuilder
-import io.legado.app.lib.theme.UiCorner
-import io.legado.app.lib.theme.accentColor
-import io.legado.app.lib.theme.primaryTextColor
-import io.legado.app.lib.theme.secondaryTextColor
-import io.legado.app.lib.theme.themeCardColorOrDefault
-import io.legado.app.lib.theme.uiTypeface
 import io.legado.app.ui.book.cache.WebDavTaskManager
 import io.legado.app.ui.book.cache.WebDavTaskState
 import io.legado.app.ui.book.cache.WebDavTaskStatus
 import io.legado.app.ui.book.cache.WebDavTaskType
-import io.legado.app.utils.applyTint
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.launch
+import io.legado.app.ui.widget.compose.AppDialogFrame
+import io.legado.app.ui.widget.compose.AppDialogSize
+import io.legado.app.ui.widget.compose.ComposeDialogFragment
+import io.legado.app.ui.widget.compose.LegadoComposeTheme
+import io.legado.app.ui.widget.compose.LegadoMiuixActionButton
+import io.legado.app.ui.widget.compose.LegadoMiuixCard
+import io.legado.app.ui.widget.compose.rememberAppDialogStyle
+import io.legado.app.ui.widget.compose.toMiuixPalette
+import io.legado.app.utils.showDialogFragment
 
 fun AppCompatActivity.showPackageSyncTaskDialog(types: Set<WebDavTaskType>) {
-    val content = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        setPadding(4.dp(this@showPackageSyncTaskDialog), 4.dp(this@showPackageSyncTaskDialog), 4.dp(this@showPackageSyncTaskDialog), 4.dp(this@showPackageSyncTaskDialog))
-    }
-    val scrollView = ScrollView(this).apply {
-        addView(
-            content,
-            ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        )
-    }
-    val dialog = AndroidAlertBuilder(this).apply {
-        setTitle(R.string.package_sync_task_title)
-        customView { scrollView }
-        positiveButton(android.R.string.ok, null)
-    }.show().applyTint()
-    var job: Job? = lifecycleScope.launch {
-        WebDavTaskManager.states.collectLatest { states ->
-            val tasks = states.values
-                .filter { it.type in types }
-                .sortedWith(compareBy<WebDavTaskState> { it.status.sortOrder() }.thenBy { it.bookName })
-            content.renderPackageSyncTasks(tasks)
-        }
-    }
-    dialog.setOnDismissListener {
-        job?.cancel()
-        job = null
-    }
+    showDialogFragment(PackageSyncTasksDialog.create(types))
 }
 
-private fun LinearLayout.renderPackageSyncTasks(tasks: List<WebDavTaskState>) {
-    removeAllViews()
-    if (tasks.isEmpty()) {
-        addView(emptyTaskView(context))
-        return
-    }
-    tasks.forEach { task ->
-        addView(taskRow(context, task))
-    }
-}
+/** The real task StateFlow drives keyed rows; no task actions are introduced. */
+class PackageSyncTasksDialog : ComposeDialogFragment() {
+    override val dialogSize = AppDialogSize.Management
 
-private fun emptyTaskView(context: Context): View {
-    return TextView(context).apply {
-        text = context.getString(R.string.package_sync_task_empty)
-        textSize = 14f
-        gravity = Gravity.CENTER
-        setTextColor(context.secondaryTextColor)
-        typeface = context.uiTypeface()
-        setPadding(12.dp(context), 24.dp(context), 12.dp(context), 24.dp(context))
-        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-    }
-}
-
-private fun taskRow(context: Context, task: WebDavTaskState): View {
-    return LinearLayout(context).apply {
-        orientation = LinearLayout.VERTICAL
-        setPadding(14.dp(context), 12.dp(context), 14.dp(context), 12.dp(context))
-        background = UiCorner.opaqueRounded(
-            context.themeCardColorOrDefault(),
-            UiCorner.actionRadius(context)
-        )
-        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            bottomMargin = 8.dp(context)
-        }
-        addView(LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            addView(TextView(context).apply {
-                text = task.bookName
-                textSize = 15f
-                setTextColor(context.primaryTextColor)
-                typeface = context.uiTypeface()
-                maxLines = 1
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            })
-            addView(TextView(context).apply {
-                text = context.getString(task.type.titleRes())
-                textSize = 12f
-                setTextColor(context.accentColor)
-                typeface = context.uiTypeface()
-                background = UiCorner.opaqueRounded(
-                    context.accentColor.withAlpha(24),
-                    UiCorner.actionRadius(context)
-                )
-                setPadding(8.dp(context), 3.dp(context), 8.dp(context), 3.dp(context))
-            })
-        })
-        addView(LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 7.dp(context), 0, 0)
-            if (task.active) {
-                addView(ProgressBar(context, null, android.R.attr.progressBarStyleSmall).apply {
-                    isIndeterminate = true
-                    layoutParams = LinearLayout.LayoutParams(22.dp(context), 22.dp(context)).apply {
-                        marginEnd = 6.dp(context)
+    override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
+        val types = arguments?.getStringArrayList("types").orEmpty().toSet()
+        return ComposeView(requireContext()).apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setContent {
+                LegadoComposeTheme {
+                    val states by WebDavTaskManager.states.collectAsState()
+                    val tasks = remember(states, types) {
+                        states.values.filter { it.type.name in types }
+                            .sortedWith(compareBy<WebDavTaskState> { it.status.sortOrder() }.thenBy { it.bookName })
                     }
-                })
+                    val style = rememberAppDialogStyle()
+                    val palette = style.toMiuixPalette()
+                    AppDialogFrame(
+                        title = stringResource(R.string.package_sync_task_title),
+                        scrollContent = false,
+                        content = {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(stringResource(R.string.p9b_sync_task_count, tasks.size, tasks.count { it.active }),
+                                    color = style.secondaryText, fontSize = 13.sp)
+                                if (tasks.isEmpty()) {
+                                    Text(stringResource(R.string.package_sync_task_empty),
+                                        color = style.secondaryText, fontSize = 14.sp, textAlign = TextAlign.Center,
+                                        modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp))
+                                } else LazyColumn(Modifier.fillMaxWidth().heightIn(max = 400.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    items(tasks, key = { it.key }) { task ->
+                                        LegadoMiuixCard(Modifier.fillMaxWidth(), color = palette.surfaceVariant,
+                                            contentColor = style.primaryText, cornerRadius = style.actionRadius,
+                                            insidePadding = PaddingValues(12.dp)) {
+                                            Text(task.bookName, color = style.primaryText, fontWeight = FontWeight.SemiBold,
+                                                fontSize = 16.sp)
+                                            Text(stringResource(task.type.titleRes()), color = style.secondaryText,
+                                                fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
+                                            Row(Modifier.fillMaxWidth().padding(top = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                if (task.active && !AppConfig.isEInkMode) {
+                                                    CircularProgressIndicator(Modifier.size(18.dp),
+                                                        color = palette.accent, strokeWidth = 2.dp)
+                                                }
+                                                Text(stringResource(R.string.package_sync_task_line,
+                                                    stringResource(task.status.titleRes()), task.message),
+                                                    color = if (task.status == WebDavTaskStatus.FAILED) palette.danger
+                                                    else if (task.active) palette.accent else style.secondaryText,
+                                                    fontSize = 14.sp, modifier = Modifier.weight(1f))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        actions = {
+                            LegadoMiuixActionButton(stringResource(android.R.string.ok), palette,
+                                onClick = { dismissAllowingStateLoss() }, minHeight = 48.dp)
+                        }
+                    )
+                }
             }
-            addView(TextView(context).apply {
-                text = context.getString(R.string.package_sync_task_line, context.getString(task.status.titleRes()), task.message)
-                textSize = 13f
-                setTextColor(task.status.textColor(context))
-                typeface = context.uiTypeface()
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            })
-        })
+        }
+    }
+
+    companion object {
+        fun create(types: Set<WebDavTaskType>) = PackageSyncTasksDialog().apply {
+            arguments = Bundle().apply { putStringArrayList("types", ArrayList(types.map { it.name })) }
+        }
     }
 }
 
@@ -169,16 +153,3 @@ private fun WebDavTaskStatus.sortOrder(): Int {
     }
 }
 
-private fun WebDavTaskStatus.textColor(context: Context): Int {
-    return when (this) {
-        WebDavTaskStatus.FAILED -> Color.rgb(196, 54, 54)
-        WebDavTaskStatus.RUNNING -> context.accentColor
-        else -> context.secondaryTextColor
-    }
-}
-
-private fun Int.withAlpha(alpha: Int): Int {
-    return Color.argb(alpha.coerceIn(0, 255), Color.red(this), Color.green(this), Color.blue(this))
-}
-
-private fun Int.dp(context: Context): Int = (this * context.resources.displayMetrics.density).toInt()

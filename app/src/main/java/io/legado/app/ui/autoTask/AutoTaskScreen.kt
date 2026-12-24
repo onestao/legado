@@ -2,6 +2,11 @@ package io.legado.app.ui.autoTask
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.widthIn
+import io.legado.app.ui.management.RemainingPageSummary
+import io.legado.app.ui.management.RemainingPageEmpty
+import io.legado.app.ui.management.RemainingPageUiPolicy
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -60,7 +65,7 @@ internal fun AutoTaskScreen(
     val listState = rememberLazyListState()
     val snapshot = rules.toList()
     val signature = snapshot.joinToString("\u001F") {
-        listOf(it.id, it.name, it.enable, it.cron, it.lastRunAt, it.lastError, it.sortOrder)
+        listOf(it.id, it.name, it.enable, it.cron, it.lastRunAt, it.lastError, it.comment, it.lastResult, it.sortOrder)
             .joinToString("\u001E")
     }
     var orderedRules by remember {
@@ -77,10 +82,14 @@ internal fun AutoTaskScreen(
         }
     }
 
-    AppManagementLazyColumn(
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+    Column(Modifier.widthIn(max = 840.dp).fillMaxSize()) {
+        RemainingPageSummary(rules.size, rules.count { it.enable }, palette)
+        if (rules.isEmpty()) RemainingPageEmpty(palette, emptyText)
+        else AppManagementLazyColumn(
         palette = palette,
         state = listState,
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.weight(1f).fillMaxSize(),
         contentPadding = PaddingValues(bottom = 24.dp)
     ) {
         val displayed = if (reorderEnabled) orderedRules else snapshot
@@ -116,17 +125,11 @@ internal fun AutoTaskScreen(
                 if (reorderEnabled) {
                     ReorderableItem(reorderState, key = rule.id) {
                         row {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_drag_handle),
-                                contentDescription = stringResource(R.string.sort),
-                                tint = palette.settings.secondaryText,
-                                modifier = Modifier
-                                    .padding(end = 6.dp)
-                                    .size(22.dp)
-                                    .draggableHandle(
-                                        onDragStopped = { onReorder(orderedRules) }
-                                    )
-                            )
+                            Box(Modifier.size(48.dp).draggableHandle(onDragStopped = { onReorder(orderedRules) }),
+                                contentAlignment = Alignment.Center) {
+                                Icon(painterResource(R.drawable.ic_drag_handle), stringResource(R.string.sort),
+                                    tint = palette.settings.secondaryText, modifier = Modifier.size(22.dp))
+                            }
                         }
                     }
                 } else {
@@ -134,6 +137,8 @@ internal fun AutoTaskScreen(
                 }
             }
         }
+    }
+    }
     }
 }
 
@@ -173,11 +178,10 @@ private fun AutoTaskItemRow(
 ) {
     AppManagementListRow(
         title = rule.name.ifBlank { rule.id },
-        subtitle = stringResource(
-            R.string.auto_task_item_summary,
-            rule.cron?.trim().orEmpty().ifBlank { "-" },
-            taskStatus(rule)
-        ),
+        subtitle = listOfNotNull(
+            stringResource(R.string.auto_task_item_summary, rule.cron?.trim().orEmpty().ifBlank { "-" }, taskStatus(rule)),
+            rule.comment?.takeIf { it.isNotBlank() }?.let { RemainingPageUiPolicy.preview(it, 100) },
+        ).joinToString("\n"),
         palette = palette,
         selected = selected,
         selectionVisible = isSelectMode,
@@ -185,9 +189,9 @@ private fun AutoTaskItemRow(
         onToggleSelection = onToggleSelection,
         switchChecked = rule.enable,
         onSwitchChange = onToggleEnabled,
-        titleMaxLines = 1,
-        subtitleMaxLines = 2,
-        minHeight = 56.dp,
+        titleMaxLines = 2,
+        subtitleMaxLines = 4,
+        minHeight = 64.dp,
         drawPanelImage = false,
         onClick = { if (isSelectMode) onToggleSelection() else onEdit() },
         onLongClick = onToggleSelection,
@@ -228,11 +232,11 @@ private fun taskStatus(rule: AutoTaskRule): String {
     return when {
         !rule.lastError.isNullOrBlank() -> stringResource(
             R.string.auto_task_last_error,
-            rule.lastError.orEmpty()
+            RemainingPageUiPolicy.preview(rule.lastError, 140)
         )
         rule.lastRunAt > 0L -> stringResource(
             R.string.auto_task_last_run,
-            SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(rule.lastRunAt))
+            SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(rule.lastRunAt))
         )
         else -> stringResource(R.string.auto_task_not_run)
     }

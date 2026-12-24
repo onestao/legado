@@ -50,6 +50,52 @@ class KnowledgeStoreTest {
         assertFalse(reopened.undo(result.batchId, book).applied)
     }
 
+    @Test fun explicitReferenceGuardOrdersDeletionAndImportWithoutChangingAnotherBook() {
+        val dao = db.ttsPluginDao
+        val roleDao = db.bookCharacterDao
+        val wanted = io.legado.app.data.entities.TtsVoicePackEngine(engineCode="pack-a", name="Same")
+        val sibling = wanted.copy(engineCode="pack-b")
+        dao.upsertEngine(wanted)
+        dao.upsertEngine(sibling)
+        val binding = io.legado.app.help.readaloud.speech.SpeechRoute(engineType="plugin",engineValue="pack-a",toneID="same").toJson()
+        val other = io.legado.app.help.readaloud.speech.SpeechRoute(engineType="plugin",engineValue="pack-b",toneID="same").toJson()
+        val bookB="book-b"
+        roleDao.insertKnowledgeCharacter(BookCharacter(bookUrl=bookB,name="Role",speechRouteJson=other))
+        val role=BookCharacter(bookUrl=book,name="Role",speechRouteJson=binding)
+        val plan=store.plan("add",book,listOf(store.roleChange(book,role)))
+        val snapshot=dao.getEngine(wanted.engineCode)
+        val snapshotSpeakers=dao.speakersByEngine(wanted.engineCode)
+        val guard={ check(io.legado.app.help.readaloud.speech.SpeechSelection.pluginRowsUnchangedAtCommit(
+            db,wanted.engineCode,snapshot,snapshotSpeakers)) }
+        // Delete won the transaction ordering. The confirmed plan's new reference must not be published.
+        db.runInTransaction{dao.deleteEngine(wanted.engineCode)}
+        assertFalse(store.commit(plan,guard).applied)
+        assertNull(roleDao.getCharacter(book,"Role"))
+        assertTrue(store.history(book).isEmpty())
+        assertEquals(other,roleDao.getCharacter(bookB,"Role")!!.speechRouteJson)
+        // Selection-first ordering. Real policy refuses the subsequent deletion.
+        dao.upsertEngine(wanted)
+        val applied=store.commit(plan,guard)
+        assertTrue(applied.applied)
+        val error=runCatching {
+            db.runInTransaction {
+                io.legado.app.help.readaloud.plugin.PluginEngineReferencePolicy.deleteIfUnreferenced({
+                    io.legado.app.help.readaloud.plugin.PluginEngineReferencePolicy.inspect(
+                        wanted.engineCode, roleDao.allCharacters().asSequence().map{
+                            io.legado.app.help.readaloud.speech.SpeechRoute.fromJson(it.speechRouteJson)
+                        },emptySequence(), emptySequence(),
+                        io.legado.app.help.readaloud.speech.SpeechRoute(),
+                        io.legado.app.help.readaloud.speech.SpeechRoute(),null
+                    )
+                }) { dao.deleteEngine(wanted.engineCode) }
+            }
+        }.exceptionOrNull()
+        assertTrue(error is io.legado.app.help.readaloud.plugin.PluginEngineInUseException)
+        assertNotNull(dao.getEngine(wanted.engineCode))
+        assertEquals(binding,roleDao.getCharacter(book,"Role")!!.speechRouteJson)
+        assertEquals(other,roleDao.getCharacter(bookB,"Role")!!.speechRouteJson)
+    }
+
     @Test fun concurrentEditRejectsPlanWithNoHistory() {
         db.bookCharacterDao.insertKnowledgeCharacter(BookCharacter(bookUrl = book, name = "A"))
         val current = db.bookCharacterDao.getCharacter(book, "A")!!

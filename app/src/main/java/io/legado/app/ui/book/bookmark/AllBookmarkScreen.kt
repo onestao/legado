@@ -3,6 +3,9 @@ package io.legado.app.ui.book.bookmark
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -23,7 +26,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import io.legado.app.R
+import io.legado.app.ui.widget.compose.LegadoComposeTheme
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -39,20 +45,21 @@ internal fun AllBookmarkScreen(
     onItemClick: (Bookmark, Int) -> Unit,
     onItemLongClick: (Bookmark, Int) -> Unit
 ) {
-    val context = LocalContext.current
+    LegadoComposeTheme {
     val palette = rememberAppSettingPalette()
-    val headerBg = Color(context.backgroundColor)
-    val headerTextColor = Color(context.accentColor)
+    val headerBg = Color(palette.row)
+    val headerTextColor = palette.primaryText
 
     val grouped = remember(bookmarks) {
-        bookmarks.groupBy { "${it.bookName}\u0000${it.bookAuthor}" }
-    }
-    val indexMap = remember(bookmarks) {
-        bookmarks.withIndex().associate { (index, item) -> item.time to index }
+        bookmarks.withIndex().groupBy { "${it.value.bookName}\u0000${it.value.bookAuthor}" }
     }
 
-    LazyColumn(
-        modifier = Modifier
+    Box(Modifier.fillMaxSize().background(palette.page), contentAlignment = Alignment.TopCenter) {
+    if (bookmarks.isEmpty()) {
+        Text(stringResource(R.string.p4_bookmarks_empty), color = palette.secondaryText,
+            modifier = Modifier.align(Alignment.Center).padding(24.dp))
+    } else LazyColumn(
+        modifier = Modifier.widthIn(max = 840.dp)
             .fillMaxSize()
             .background(palette.page)
             .windowInsetsPadding(WindowInsets.navigationBars),
@@ -60,10 +67,10 @@ internal fun AllBookmarkScreen(
     ) {
         grouped.forEach { (_, items) ->
             val headerText = items.firstOrNull()
-                ?.let { "${it.bookName}(${it.bookAuthor})" }
+                ?.value?.let { "${it.bookName}(${it.bookAuthor})" }
                 .orEmpty()
             val groupKey = items.firstOrNull()
-                ?.let { "${it.bookName}\u0000${it.bookAuthor}" }
+                ?.value?.let { "${it.bookName}\u0000${it.bookAuthor}" }
                 .orEmpty()
 
             stickyHeader(key = "header_$groupKey") {
@@ -71,31 +78,33 @@ internal fun AllBookmarkScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(headerBg)
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = headerText,
+                        text = "$headerText · ${items.size}",
                         color = headerTextColor,
                         fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
             }
 
             itemsIndexed(items, key = { _, item ->
-                "${item.time}_${item.bookName}_${item.chapterIndex}_${item.chapterPos}"
-            }) { _, bookmark ->
-                val globalIndex = indexMap[bookmark.time] ?: 0
+                "${item.index}_${item.value.time}_${item.value.bookName}_${item.value.chapterIndex}_${item.value.chapterPos}"
+            }) { _, indexedBookmark ->
+                val bookmark = indexedBookmark.value
                 BookmarkItemRow(
                     bookmark = bookmark,
-                    onClick = { onItemClick(bookmark, globalIndex) },
-                    onLongClick = { onItemLongClick(bookmark, globalIndex) }
+                    onClick = { onItemClick(bookmark, indexedBookmark.index) },
+                    onLongClick = { onItemLongClick(bookmark, indexedBookmark.index) }
                 )
             }
         }
+    }
+    }
     }
 }
 
@@ -109,6 +118,7 @@ private fun BookmarkItemRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 56.dp)
             .background(Color(palette.row))
             .combinedClickable(
                 onClick = onClick,
@@ -120,7 +130,7 @@ private fun BookmarkItemRow(
             text = bookmark.chapterName,
             color = palette.primaryText,
             fontSize = 15.sp,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
         if (bookmark.bookText.isNotBlank()) {
@@ -128,8 +138,8 @@ private fun BookmarkItemRow(
             Text(
                 text = bookmark.bookText,
                 color = palette.secondaryText,
-                fontSize = 12.sp,
-                maxLines = 1,
+                fontSize = 13.sp,
+                maxLines = 3,
                 overflow = TextOverflow.Ellipsis
             )
         }
@@ -138,8 +148,8 @@ private fun BookmarkItemRow(
             Text(
                 text = bookmark.content,
                 color = palette.secondaryText,
-                fontSize = 12.sp,
-                maxLines = 1,
+                fontSize = 13.sp,
+                maxLines = 3,
                 overflow = TextOverflow.Ellipsis
             )
         }

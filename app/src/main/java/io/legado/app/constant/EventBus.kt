@@ -46,6 +46,7 @@ object EventBus {
     const val READ_ALOUD_CONFIG_CHANGED = "readAloudConfigChanged"
     const val READ_ALOUD_CONFIG_SCOPE = "scope"
     const val READ_ALOUD_CONFIG_SCOPE_AUDIO = "audio"
+    const val READ_ALOUD_CONFIG_SCOPE_RATE = "rate"
     const val READ_ALOUD_CONFIG_SCOPE_SPEECH = "speech"
     const val READ_ALOUD_CONFIG_SCOPE_ENGINE = "engine"
     const val READ_ALOUD_CONFIG_SCOPE_AVAILABILITY = "availability"

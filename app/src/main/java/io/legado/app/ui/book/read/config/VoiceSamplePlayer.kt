@@ -20,6 +20,8 @@ import io.legado.app.help.readaloud.speech.HttpTtsRequestOptions
 import io.legado.app.help.readaloud.speech.HttpTtsSingleRequestExecutor
 import io.legado.app.help.readaloud.speech.SpeechRoute
 import io.legado.app.help.readaloud.speech.SpeechSpeedManager
+import io.legado.app.help.readaloud.speech.CueRatePlan
+import io.legado.app.help.readaloud.speech.CueRatePlanner
 import io.legado.app.help.readaloud.speech.TtsEngineMetadataStore
 import io.legado.app.service.BaseReadAloudService
 import io.legado.tts.plugin.api.TtsCancellationSignal
@@ -292,12 +294,13 @@ internal object VoiceSamplePlayer {
         var httpSource: HttpTTS? = null
         var recordedAvailable = false
         val speakSpeed = runCatching { speechRateProvider() }.getOrDefault(10).coerceIn(1, 50)
-        val playbackCorrection = SpeechSpeedManager.resolve(route).effectiveMultiplier
+        var plan = CueRatePlan(speakSpeed, mode = "preview-pending")
 
         try {
             if (isCurrentGeneration()) onPhase(PreviewPhase.SYNTHESIZING)
             withTimeout(SYNTH_TIMEOUT_MS) {
                 if (route.engineType == SpeechRoute.ENGINE_PLUGIN) {
+                    plan = CueRatePlanner.resolve(route, null, speakSpeed, false, speedOverride)
                     val signal = TtsCancellationSignal()
                     val handle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
                         if (cause != null) signal.cancel()
@@ -307,7 +310,8 @@ internal object VoiceSamplePlayer {
                             TtsPluginManager.synthesizeToBytes(
                                 route = route,
                                 text = SAMPLE,
-                                speechRate = speakSpeed,
+                                speechRate = plan.speechRate,
+                                resolvedSpeed = plan.pluginRate,
                                 externalCancellation = signal,
                                 scope = TtsPluginManager.SCOPE_SAMPLE,
                                 speedOverride = speedOverride,
@@ -327,12 +331,13 @@ internal object VoiceSamplePlayer {
                         handle?.dispose()
                     }
                 } else if (httpSourceOverride != null) {
+                    plan = CueRatePlanner.resolve(route, httpSourceOverride, speakSpeed, false)
                     withContext(Dispatchers.IO) {
                         httpFetcher.fetchToFile(
                             httpTts = httpSourceOverride,
                             route = route,
                             speakText = SAMPLE,
-                            speakSpeed = speakSpeed,
+                            speakSpeed = plan.speechRate,
                             targetFile = file,
                             maxBytes = LIMIT
                         )
@@ -355,12 +360,13 @@ internal object VoiceSamplePlayer {
                             "该音源已归档，请从失效归档中复测"
                         )
                     }
+                    plan = CueRatePlanner.resolve(route, source, speakSpeed, false)
                     withContext(Dispatchers.IO) {
                         httpFetcher.fetchToFile(
                             httpTts = source,
                             route = route,
                             speakText = SAMPLE,
-                            speakSpeed = speakSpeed,
+                            speakSpeed = plan.speechRate,
                             targetFile = file,
                             maxBytes = LIMIT
                         )
@@ -374,7 +380,7 @@ internal object VoiceSamplePlayer {
             playbackBackend.playAudioFile(
                 context = context,
                 file = file,
-                playbackSpeed = playbackCorrection,
+                playbackSpeed = plan.residual,
                 onPlaying = {
                     if (isCurrentGeneration()) {
                         onPhase(PreviewPhase.PLAYING)

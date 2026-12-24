@@ -11,10 +11,19 @@
         android:layout_height="wrap_content"
         app:title="@string/offline_cache" />
 
+    <TextView android:id="@+id/tv_summary" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:paddingHorizontal="16dp" android:paddingVertical="8dp"
+        android:textSize="13sp" android:textColor="@color/secondaryText" />
+    <FrameLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
     <androidx.recyclerview.widget.RecyclerView
         android:id="@+id/recycler_view"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:clipToPadding="false" />
 
+    <TextView android:id="@+id/tv_empty" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:layout_gravity="center" android:gravity="center"
+        android:padding="24dp" android:visibility="gone" android:text="@string/p8b_no_books"
+        android:textColor="@color/secondaryText" />
+    </FrameLayout>
 </LinearLayout>

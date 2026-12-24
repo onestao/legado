@@ -71,6 +71,10 @@ object SpeechRouteAvailability {
             }
             SpeechRoute.ENGINE_PLUGIN -> {
                 val code = route.engineValue
+                val resourceFailure by lazy {
+                    runCatching { TtsPluginManager.playbackResourceFailure(code) }
+                        .getOrElse { "无法读取本机插件引擎配置或语音包" }
+                }
                 when {
                     TtsPluginManager.isEngineManuallyDisabled(code) -> RouteAvailability(
                         status = RouteAvailabilityStatus.PLUGIN_ENGINE_DISABLED,
@@ -82,16 +86,16 @@ object SpeechRouteAvailability {
                         badgeLabel = "未启用",
                         detail = "对应插件未安装或未启用"
                     )
+                    resourceFailure != null -> RouteAvailability(
+                        status = RouteAvailabilityStatus.PLUGIN_UNAVAILABLE,
+                        badgeLabel = "引擎或语音包不可用",
+                        detail = resourceFailure.orEmpty()
+                    )
                     runCatching { TtsPluginManager.missingRequiredConfigFields(code).isNotEmpty() }
                         .getOrDefault(false) -> RouteAvailability(
                         status = RouteAvailabilityStatus.PLUGIN_UNAVAILABLE,
                         badgeLabel = "缺少配置",
                         detail = "引擎缺少必填配置"
-                    )
-                    runCatching { !TtsPluginManager.isPackValid(code) }.getOrDefault(false) -> RouteAvailability(
-                        status = RouteAvailabilityStatus.PLUGIN_UNAVAILABLE,
-                        badgeLabel = "语音包无效",
-                        detail = "离线语音包缺失或校验未通过"
                     )
                     checkBlocked && safeIsBlocked(route) -> RouteAvailability(
                         status = RouteAvailabilityStatus.SPEAKER_BLOCKED,

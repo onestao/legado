@@ -1,6 +1,5 @@
 package io.legado.app.ui.widget.compose
 
-import android.os.Build
 import android.widget.ImageView
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -30,6 +29,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -72,6 +76,9 @@ import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.material3.Text
 import io.legado.app.R
+import io.legado.app.help.config.AppConfig
+import io.legado.app.lib.theme.UiDesignEngine
+import io.legado.app.lib.theme.rememberUiDesignSettings
 import io.legado.app.lib.theme.composeActionRadius
 import io.legado.app.lib.theme.composePanelRadius
 import kotlinx.coroutines.delay
@@ -143,9 +150,9 @@ fun LegadoResourceIcon(
     )
 }
 
-private fun canUseRealMiuix(): Boolean {
-    return Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
-}
+@Composable
+private fun canUseRealMiuix(): Boolean =
+    AppConfig.isEInkMode || rememberUiDesignSettings().engine == UiDesignEngine.MIUIX
 
 @Composable
 fun LegadoMiuixCard(
@@ -169,18 +176,17 @@ fun LegadoMiuixCard(
         )
         return
     }
-    Surface(
+    Card(
         modifier = modifier,
         shape = RoundedCornerShape(cornerRadius),
-        color = color,
-        contentColor = contentColor,
-        tonalElevation = 0.dp,
-        shadowElevation = 0.dp
+        colors = CardDefaults.cardColors(containerColor = color, contentColor = contentColor),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
         Column(modifier = Modifier.padding(insidePadding), content = content)
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun LegadoMiuixActionButton(
     text: String,
@@ -234,34 +240,27 @@ fun LegadoMiuixActionButton(
         }
         return
     }
-    Surface(
-        modifier = modifier
-            .defaultMinSize(minWidth = minWidth, minHeight = effectiveMinHeight)
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(resolvedCornerRadius),
-        color = background,
-        contentColor = content,
-        tonalElevation = 0.dp,
-        shadowElevation = 0.dp
+    // Use the genuine expressive shape-morphing button in this mode. The existing
+    // palette and caller sizes are retained; callbacks and screen structure do not change.
+    Button(
+        onClick = onClick,
+        modifier = modifier.defaultMinSize(minWidth = minWidth, minHeight = effectiveMinHeight),
+        shapes = ButtonDefaults.shapes(
+            shape = RoundedCornerShape(resolvedCornerRadius),
+            pressedShape = RoundedCornerShape((resolvedCornerRadius * 0.65f).coerceAtLeast(0.dp))
+        ),
+        colors = ButtonDefaults.buttonColors(containerColor = background, contentColor = content),
+        contentPadding = insidePadding
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = effectiveMinHeight)
-                .padding(insidePadding),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center
-        ) {
-            Text(
-                text = text,
-                color = content,
-                fontSize = 14.sp,
-                lineHeight = 20.sp,
-                fontWeight = if (primary) FontWeight.SemiBold else FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
+        Text(
+            text = text,
+            color = content,
+            fontSize = 14.sp,
+            lineHeight = 20.sp,
+            fontWeight = if (primary) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -301,7 +300,7 @@ fun LegadoMiuixSwitch(
         checked = checked,
         onCheckedChange = onCheckedChange,
         enabled = enabled,
-        modifier = switchModifier,
+        modifier = modifier,
         colors = SwitchDefaults.colors(
             checkedThumbColor = palette.onAccent,
             uncheckedThumbColor = palette.secondaryText.copy(alpha = 0.72f),
@@ -693,7 +692,7 @@ fun LegadoMiuixChoiceRow(
                             modifier = Modifier
                                 .size(7.dp)
                                 .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.94f))
+                                .background(palette.onAccent.copy(alpha = 0.94f))
                         )
                     }
                 }

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="p8b_selected_books">共 %1$d 本 · 已选 %2$d 本</string>
+    <string name="p8b_cache_list_count">共 %1$d 本可缓存或导出</string>
+    <string name="p8b_no_books">没有匹配的书籍</string>
+    <string name="p8b_export_unavailable">所选书籍列表已变动，请重新选择后导出。</string>
+    <string name="p8b_export_pending">请先完成当前文件夹选择。</string>
+    <string name="p8b_cache_item_changed">缓存列表已变动，请重新选择。</string>
+    <string name="p8b_cache_storage_changed">云缓存位置已变动，请刷新列表并重新选择后删除。</string>
+</resources>

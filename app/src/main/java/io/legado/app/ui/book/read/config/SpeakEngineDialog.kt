@@ -1,7 +1,18 @@
 package io.legado.app.ui.book.read.config
 
-import io.legado.app.ui.widget.compose.setLegadoContent
+import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -9,13 +20,13 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -24,7 +35,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import io.legado.app.ui.widget.compose.LegadoMiuixCard
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
@@ -49,6 +63,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.ViewCompositionStrategy
@@ -81,6 +96,8 @@ import io.legado.app.help.readaloud.speech.HttpTtsCustomGroup
 import io.legado.app.help.readaloud.speech.HttpTtsProbeRecord
 import io.legado.app.help.readaloud.speech.HttpTtsProbeStatus
 import io.legado.app.help.readaloud.speech.SpeechRoute
+import io.legado.app.help.readaloud.speech.SpeechSelection
+import io.legado.app.help.readaloud.speech.SpeechSelectionScope
 import io.legado.app.help.readaloud.speech.SpeechRouteAvailability
 import io.legado.app.help.readaloud.speech.SpeechSpeedManager
 import io.legado.app.help.readaloud.speech.SpeechVoiceCatalogRepository
@@ -89,6 +106,8 @@ import io.legado.app.help.readaloud.speech.SpeechVoiceGroupRepository
 import io.legado.app.help.readaloud.speech.TtsEngineMetadataStore
 import io.legado.app.lib.dialogs.alert
 import io.legado.app.lib.theme.accentColor
+import io.legado.app.lib.theme.uiDesignColorSchemeOrNull
+import io.legado.app.lib.theme.rememberUiDesignSettings
 import io.legado.app.lib.theme.composeActionRadius
 import io.legado.app.lib.theme.composePanelRadius
 import io.legado.app.lib.theme.primaryTextColor
@@ -101,6 +120,9 @@ import io.legado.app.ui.association.ImportHttpTtsDialog
 import io.legado.app.ui.association.showShibbolethDialog
 import io.legado.app.ui.file.HandleFileContract
 import io.legado.app.ui.login.SourceLoginActivity
+import io.legado.app.ui.widget.compose.LegadoMiuixActionButton
+import io.legado.app.ui.widget.compose.LegadoMiuixPalette
+import io.legado.app.ui.widget.compose.LegadoComposeTheme
 import io.legado.app.ui.widget.compose.showComposeConfirmDialog
 import io.legado.app.ui.widget.compose.showComposeTextInputDialog
 import io.legado.app.utils.ACache
@@ -140,7 +162,7 @@ private const val HTTP_FILTER_UNGROUPED = "__UNGROUPED__"
 /**
  * TTS 引擎管理。
  */
-class SpeakEngineDialog : BaseDialogFragment(0), SpeakEngineDialogActions {
+internal class SpeakEngineDialog : BaseDialogFragment(0), SpeakEngineDialogActions {
 
     private val viewModel: SpeakEngineViewModel by viewModels()
     private val ttsUrlKey = "ttsUrlKey"
@@ -148,7 +170,12 @@ class SpeakEngineDialog : BaseDialogFragment(0), SpeakEngineDialogActions {
     private val entryMode: String
         get() = arguments?.getString(ARG_ENTRY_MODE) ?: ENTRY_READER
     private val isGlobalEntry: Boolean
-        get() = entryMode == ENTRY_MY_GLOBAL
+        get() = entryMode != ENTRY_READER
+    private var expectedBookUrl: String? = null
+    private var selectionScope by mutableStateOf(SpeechSelectionScope.CURRENT_BOOK)
+    private var pickerAllowsSelection by mutableStateOf(false)
+    private var selectingRoute by mutableStateOf(false)
+    private var hasBookOverride by mutableStateOf(false)
 
     private var ttsEngine by mutableStateOf<String?>(null)
     private var httpTtsList by mutableStateOf<List<HttpTTS>>(emptyList())
@@ -156,37 +183,10 @@ class SpeakEngineDialog : BaseDialogFragment(0), SpeakEngineDialogActions {
     private var pluginSpeakers by mutableStateOf<List<TtsVoicePackSpeaker>>(emptyList())
     private var pickerGroupKey by mutableStateOf<String?>(null)
     private var pendingBatchExport: List<HttpTTS>? = null
-    private var pendingConfigEngineCode by mutableStateOf<String?>(null)
     private var lastLoginHttpTtsId: Long? = null
 
     private val importDocResult = registerForActivityResult(HandleFileContract()) {
         it.uri?.let { uri -> showDialogFragment(ImportHttpTtsDialog(uri.toString())) }
-    }
-
-    private val importVoicePackResult = registerForActivityResult(
-        ActivityResultContracts.OpenMultipleDocuments()
-    ) { uris ->
-        if (uris.isNullOrEmpty()) return@registerForActivityResult
-        val context = requireContext().applicationContext
-        lifecycleScope.launch {
-            try {
-                val summary = withContext(IO) {
-                    TtsVoicePackRepository.importFromUris(context, uris)
-                }
-                val baseMsg = "已导入 ${summary.engineCount} 个引擎、${summary.speakerCount} 个发言人（${summary.importerName}）"
-                val warnMsg = if (summary.packWarnings.isNotEmpty()) {
-                    "\n提示：${summary.packWarnings.joinToString("；")}"
-                } else {
-                    ""
-                }
-                toastOnUi(baseMsg + warnMsg)
-            } catch (canceled: CancellationException) {
-                throw canceled
-            } catch (e: Throwable) {
-                AppLog.put("导入语音包失败: ${e.localizedMessage}", e)
-                toastOnUi("导入语音包失败：${e.message ?: e.javaClass.simpleName}")
-            }
-        }
     }
 
     private val exportDirResult = registerForActivityResult(HandleFileContract()) {
@@ -233,9 +233,32 @@ class SpeakEngineDialog : BaseDialogFragment(0), SpeakEngineDialogActions {
         }
     }
 
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setStyle(STYLE_NO_TITLE, R.style.Theme_Legado_FullPageManagement)
+        expectedBookUrl = if (savedInstanceState != null) savedInstanceState.getString("audioBookUrl")
+            else ReadBook.book?.bookUrl
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("audioBookUrl", expectedBookUrl)
+        super.onSaveInstanceState(outState)
+    }
+
     override fun onStart() {
         super.onStart()
-        setLayout(ViewGroup.LayoutParams.MATCH_PARENT, 0.9f)
+        dialog?.setCanceledOnTouchOutside(false)
+        dialog?.window?.let { window ->
+            window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND or
+                WindowManager.LayoutParams.FLAG_FULLSCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS)
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+            window.statusBarColor = android.graphics.Color.TRANSPARENT
+            window.navigationBarColor = android.graphics.Color.TRANSPARENT
+            window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+            window.setWindowAnimations(0)
+            WindowCompat.getInsetsController(window, window.decorView).show(WindowInsetsCompat.Type.systemBars())
+            window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        }
     }
 
     override fun onResume() {
@@ -253,23 +276,47 @@ class SpeakEngineDialog : BaseDialogFragment(0), SpeakEngineDialogActions {
         savedInstanceState: Bundle?
     ): View {
         ttsEngine = if (isGlobalEntry) AppConfig.ttsEngine else ReadAloud.ttsEngine
+        hasBookOverride = !ReadBook.book?.getTtsEngine().isNullOrBlank()
         return ComposeView(requireContext()).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-            setLegadoContent {
-                SpeakEngineScreen(
-                    isGlobalEntry = isGlobalEntry,
-                    hasBookOverride = !ReadBook.book?.getTtsEngine().isNullOrBlank(),
-                    ttsEngine = ttsEngine,
-                    httpTtsList = httpTtsList,
-                    pluginEngines = pluginEngines,
-                    pluginSpeakers = pluginSpeakers,
-                    pickerGroupKey = pickerGroupKey,
-                    pendingConfigEngineCode = pendingConfigEngineCode,
-                    onConsumePendingConfig = { pendingConfigEngineCode = null },
-                    actions = this@SpeakEngineDialog
-                )
+            setContent {
+                LegadoComposeTheme {
+                    val pageColor = rememberSpeakEngineColors().page.toArgb()
+                    SideEffect {
+                        (dialog?.window ?: activity?.window)?.let { window ->
+                            window.decorView.setBackgroundColor(pageColor)
+                            val darkIcons = ColorUtils.prefersDarkForeground(pageColor)
+                            window.navigationBarColor = if (darkIcons && Build.VERSION.SDK_INT < Build.VERSION_CODES.O)
+                                android.graphics.Color.BLACK else android.graphics.Color.TRANSPARENT
+                            WindowCompat.getInsetsController(window, window.decorView).apply {
+                                isAppearanceLightStatusBars = darkIcons
+                                isAppearanceLightNavigationBars = darkIcons
+                            }
+                        }
+                    }
+                    SpeakEngineScreen(
+                        isGlobalEntry = isGlobalEntry,
+                        selectionScope = selectionScope,
+                        pickerAllowsSelection = pickerAllowsSelection,
+                        selectingRoute = selectingRoute,
+                        hasBookOverride = hasBookOverride,
+                        ttsEngine = ttsEngine,
+                        httpTtsList = httpTtsList,
+                        pluginEngines = pluginEngines,
+                        pluginSpeakers = pluginSpeakers,
+                        pickerGroupKey = pickerGroupKey,
+                        actions = this@SpeakEngineDialog
+                    )
+                }
             }
         }
+    }
+
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        super.onViewCreated(view, savedInstanceState)
+        // Full-page Surface, not the rounded legacy dialog drawable, owns the screen.
+        view.clipToOutline = false
+        view.background = null
     }
 
     override fun onFragmentCreated(view: View, savedInstanceState: Bundle?) {
@@ -303,63 +350,79 @@ class SpeakEngineDialog : BaseDialogFragment(0), SpeakEngineDialogActions {
     }
 
     override fun openSpeakerPicker(group: SpeechVoiceEngineGroup) {
+        pickerAllowsSelection = !isGlobalEntry
         pickerGroupKey = group.key
+    }
+
+    override fun chooseGlobalDefault() {
+        if (selectingRoute) return
+        selectionScope = SpeechSelectionScope.GLOBAL_DEFAULT
+        pickerAllowsSelection = true
+        pickerGroupKey = ALL_ENGINES_PICKER
+    }
+
+    override fun setReaderScope(scope: SpeechSelectionScope) {
+        if (isGlobalEntry || selectingRoute) return
+        if (scope == SpeechSelectionScope.FOLLOW_GLOBAL) {
+            showComposeConfirmDialog(
+                title = "恢复跟随全局默认",
+                message = "清除本书独立音色，改为使用全局默认。其他书籍不受影响。",
+                positiveText = "恢复跟随", negativeText = getString(R.string.cancel),
+                onPositive = { applySelection(SpeechSelectionScope.FOLLOW_GLOBAL, null) }
+            )
+        } else selectionScope = scope
     }
 
     override fun closeSpeakerPicker() {
         pickerGroupKey = null
+        pickerAllowsSelection = false
     }
 
     override fun selectRoute(route: SpeechRoute) {
-        if (route.engineType == SpeechRoute.ENGINE_PLUGIN) {
-            if (TtsPluginManager.isEngineManuallyDisabled(route.engineValue)) {
-                toastOnUi("该引擎已在插件管理中停用，请先重新开启")
-                return
-            }
-            if (TtsPluginManager.findProvider(route.engineValue) == null) {
-                toastOnUi("该语音包对应的插件未安装或未启用，请先在「插件管理」中启用")
-            } else if (TtsPluginManager.missingRequiredConfigFields(route.engineValue).isNotEmpty()) {
-                toastOnUi("请先完成该引擎的必填参数配置")
-                pendingConfigEngineCode = route.engineValue
-                pickerGroupKey = null
-                return
-            }
-        }
-        if (route.engineType == SpeechRoute.ENGINE_HTTP) {
-            val id = route.engineValue.toLongOrNull()
-            if (id != null && TtsEngineMetadataStore.isHttpArchived(id)) {
-                toastOnUi("该音源已在失效归档中，请先恢复使用")
-                return
-            }
-        }
-        val json = route.toJson()
-        ttsEngine = json
-        pickerGroupKey = null
-        if (isGlobalEntry) {
-            // Only update global default; never clear an open book's override and never start playback.
-            AppConfig.ttsEngine = json
-            ReadAloud.refreshReadAloudClass()
-            if (ReadBook.book?.getTtsEngine().isNullOrBlank()) {
-                notifyReadAloudEngineChanged()
-            }
-            toastOnUi("已设为全局默认引擎")
-        } else {
-            ReadBook.book?.setTtsEngine(null)
-            AppConfig.ttsEngine = json
-            callBack?.upSpeakEngineSummary()
-            notifyReadAloudEngineChanged()
-        }
-        if (route.engineType == SpeechRoute.ENGINE_HTTP) {
-            route.engineValue.toLongOrNull()
-                ?.let { appDb.httpTTSDao.get(it) }
-                ?.takeIf { !it.loginUrl.isNullOrBlank() && it.getLoginInfo().isNullOrBlank() }
-                ?.let { loginKey ->
-                    lastLoginHttpTtsId = loginKey.id
-                    startActivity<SourceLoginActivity> {
-                        putExtra("type", "httpTts")
-                        putExtra("key", loginKey.id.toString())
+        if (!pickerAllowsSelection) return
+        applySelection(if (isGlobalEntry) SpeechSelectionScope.GLOBAL_DEFAULT else selectionScope, route)
+    }
+
+    private fun applySelection(scope: SpeechSelectionScope, route: SpeechRoute?) {
+        if (selectingRoute || (isGlobalEntry && scope != SpeechSelectionScope.GLOBAL_DEFAULT)) return
+        if (isGlobalEntry && !pickerAllowsSelection) return
+        selectingRoute = true
+        lifecycleScope.launch {
+            try {
+                val result = SpeechSelection.apply(scope, route, expectedBookUrl)
+                if (!result.applied) {
+                    toastOnUi(result.message)
+                    result.loginSourceId?.let { id ->
+                        lastLoginHttpTtsId = id
+                        startActivity<SourceLoginActivity> {
+                            putExtra("type", "httpTts")
+                            putExtra("key", id.toString())
+                        }
+                    }
+                    return@launch
+                }
+                ttsEngine = if (isGlobalEntry) AppConfig.ttsEngine else ReadAloud.ttsEngine
+                hasBookOverride = !ReadBook.book?.getTtsEngine().isNullOrBlank()
+                closeSpeakerPicker()
+                if (!isGlobalEntry) {
+                    callBack?.upSpeakEngineSummary()
+                    // Service already owns restart/rebuild preserving pause and text position
+                    // (BaseReadAloudService.restartOrRebuildReadAloud); no duplicate start logic.
+                    if (result.effectiveChanged && result.bookUrl == expectedBookUrl &&
+                        SpeechSelection.mayResync(result.bookUrl, ReadBook.book?.bookUrl,
+                            BaseReadAloudService.isRun, BaseReadAloudService.activeBookUrl)) {
+                        notifyReadAloudEngineChanged()
                     }
                 }
+                toastOnUi(result.message)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                toastOnUi(e.localizedMessage ?: "未能保存朗读音色")
+            } finally {
+                selectingRoute = false
+                if (scope == SpeechSelectionScope.FOLLOW_GLOBAL) selectionScope = SpeechSelectionScope.CURRENT_BOOK
+            }
         }
     }
 
@@ -564,66 +627,6 @@ class SpeakEngineDialog : BaseDialogFragment(0), SpeakEngineDialogActions {
         }
     }
 
-    override fun importVoicePack() {
-        importVoicePackResult.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
-    }
-
-    override fun openPluginManager() {
-        showDialogFragment(TtsPluginManageDialogFragment())
-    }
-
-    override fun openSpeakerManager() {
-        startActivity<SpeakerGroupManageActivity>()
-    }
-
-    override fun onPluginConfigSaved() {
-        callBack?.upSpeakEngineSummary()
-        notifyReadAloudEngineChanged()
-    }
-
-    override fun diagnosePlugin(engineCode: String, engineName: String) {
-        lifecycleScope.launch {
-            val health = TtsPluginManager.checkEngineHealth(engineCode)
-            val msg = buildString {
-                append(if (health.ok) "诊断通过：$engineName · " else "诊断失败：$engineName · ")
-                append(health.message)
-                if (health.latencyMs >= 0L) append(" (${health.latencyMs}ms)")
-            }
-            toastOnUi(msg)
-        }
-    }
-
-    override fun refreshPluginSpeakers(engineCode: String, engineName: String) {
-        lifecycleScope.launch {
-            runCatching {
-                TtsPluginManager.refreshDynamicSpeakers(engineCode)
-            }.onSuccess { count ->
-                toastOnUi("已刷新「$engineName」$count 个音色")
-            }.onFailure { err ->
-                toastOnUi("刷新音色失败：${err.message ?: err.javaClass.simpleName}")
-            }
-        }
-    }
-
-    override fun deletePluginPack(engineCode: String, engineName: String) {
-        showComposeConfirmDialog(
-            title = "删除语音包",
-            message = "确定删除「$engineName」及其发音人数据吗？已引用该引擎的角色/书籍将被重置。",
-            positiveText = "确认删除",
-            negativeText = getString(R.string.cancel),
-            onPositive = {
-                val context = requireContext().applicationContext
-                lifecycleScope.launch {
-                    withContext(IO) {
-                        TtsVoicePackRepository.deletePack(engineCode, context)
-                    }
-                    notifyReadAloudEngineChanged()
-                    toastOnUi("已删除语音包：$engineName")
-                }
-            }
-        )
-    }
-
     override fun importOnline() {
         val aCache = ACache.get(cacheDir = false)
         val cacheUrls = aCache.getAsString(ttsUrlKey)
@@ -707,7 +710,7 @@ class SpeakEngineDialog : BaseDialogFragment(0), SpeakEngineDialogActions {
 
     override fun clearCache() {
         execute {
-            notifyReadAloudEngineChanged()
+            if (!isGlobalEntry) notifyReadAloudEngineChanged()
             val cacheRoot = requireContext().cacheDir
             val ttsFolderPath = "${cacheRoot.absolutePath}${File.separator}httpTTS${File.separator}"
             FileUtils.listDirsAndFiles(ttsFolderPath)?.forEach {
@@ -723,7 +726,7 @@ class SpeakEngineDialog : BaseDialogFragment(0), SpeakEngineDialogActions {
 
     override fun close() {
         VoiceSamplePlayer.stopCurrent()
-        dismissAllowingStateLoss()
+        (activity as? AudioResourceManagementActivity)?.returnFromSection(this) ?: dismissAllowingStateLoss()
     }
 
     interface CallBack {
@@ -734,6 +737,7 @@ class SpeakEngineDialog : BaseDialogFragment(0), SpeakEngineDialogActions {
         const val ARG_ENTRY_MODE = "entryMode"
         const val ENTRY_READER = "reader"
         const val ENTRY_MY_GLOBAL = "my_global"
+        private const val ALL_ENGINES_PICKER = "__audio_pick_all__"
 
         fun newInstance(entryMode: String = ENTRY_READER): SpeakEngineDialog {
             return SpeakEngineDialog().apply {
@@ -749,6 +753,8 @@ private interface SpeakEngineDialogActions {
     fun openSpeakerPicker(group: SpeechVoiceEngineGroup)
     fun closeSpeakerPicker()
     fun selectRoute(route: SpeechRoute)
+    fun chooseGlobalDefault()
+    fun setReaderScope(scope: SpeechSelectionScope)
     fun addHttpTts()
     fun editHttpTts(id: Long)
     fun deleteHttpTts(httpTTS: HttpTTS)
@@ -769,14 +775,7 @@ private interface SpeakEngineDialogActions {
     fun login(group: SpeechVoiceEngineGroup)
     fun importDefault()
     fun importLocal()
-    fun importVoicePack()
-    fun openPluginManager()
-    fun openSpeakerManager()
-    fun onPluginConfigSaved()
-    fun diagnosePlugin(engineCode: String, engineName: String)
-    fun refreshPluginSpeakers(engineCode: String, engineName: String)
     fun importOnline()
-    fun deletePluginPack(engineCode: String, engineName: String)
     fun exportAll()
     fun exportSelected()
     fun exportHttpTts(httpTTS: HttpTTS)
@@ -818,14 +817,15 @@ internal fun selectPreviewRouteForHttpGroup(
 @OptIn(ExperimentalLayoutApi::class)
 private fun SpeakEngineScreen(
     isGlobalEntry: Boolean,
+    selectionScope: SpeechSelectionScope,
+    pickerAllowsSelection: Boolean,
+    selectingRoute: Boolean,
     hasBookOverride: Boolean,
     ttsEngine: String?,
     httpTtsList: List<HttpTTS>,
     pluginEngines: List<TtsVoicePackEngine>,
     pluginSpeakers: List<TtsVoicePackSpeaker>,
     pickerGroupKey: String?,
-    pendingConfigEngineCode: String?,
-    onConsumePendingConfig: () -> Unit,
     actions: SpeakEngineDialogActions
 ) {
     val context = LocalContext.current
@@ -844,11 +844,14 @@ private fun SpeakEngineScreen(
     val groupById = remember(customGroups) { customGroups.associateBy { it.id } }
 
     var importDialogVisible by remember { mutableStateOf(false) }
-    var configTargetGroup by remember { mutableStateOf<SpeechVoiceEngineGroup?>(null) }
     var query by remember { mutableStateOf("") }
     var batchMode by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf(emptySet<Long>()) }
-    var viewTab by remember { mutableIntStateOf(0) } // 0 = 全部可用, 1 = 失效归档
+    val pagerState = rememberPagerState(pageCount = { 2 })
+    val viewTab = pagerState.currentPage // 0 = 全部可用, 1 = 失效归档
+    val activeListState = rememberLazyListState()
+    val archivedListState = rememberLazyListState()
+    var previousTab by remember { mutableIntStateOf(viewTab) }
     var httpGroupFilter by remember { mutableStateOf(HTTP_FILTER_ALL) }
     var filterMenuExpanded by remember { mutableStateOf(false) }
     var showMoveGroupDialog by remember { mutableStateOf(false) }
@@ -899,23 +902,10 @@ private fun SpeakEngineScreen(
     val groupCounts = remember(activeHttpList, groupMembership) {
         activeHttpList.mapNotNull { groupMembership[it.id] }.groupingBy { it }.eachCount()
     }
-    val pluginPackCodes = remember(pluginEngines) { pluginEngines.map { it.engineCode.lowercase() }.toSet() }
-
-    LaunchedEffect(pendingConfigEngineCode, activeGroups) {
-        val code = pendingConfigEngineCode ?: return@LaunchedEffect
-        activeGroups.firstOrNull {
-            it.engineType == SpeechRoute.ENGINE_PLUGIN && it.engineValue.equals(code, ignoreCase = true)
-        }?.let { target ->
-            configTargetGroup = target
-        }
-        onConsumePendingConfig()
-    }
-
-    val shownGroups = remember(activeGroups, archivedGroups, viewTab, query, batchMode, httpGroupFilter, groupMembership, validCustomGroupIds) {
-        val base = if (viewTab == 1) archivedGroups else activeGroups
-        base.filter { group ->
-            if (viewTab == 0 && batchMode && group.engineType != SpeechRoute.ENGINE_HTTP) return@filter false
-            if (viewTab == 0 && httpGroupFilter != HTTP_FILTER_ALL) {
+    val shownActiveGroups = remember(activeGroups, query, batchMode, httpGroupFilter, groupMembership, validCustomGroupIds) {
+        activeGroups.filter { group ->
+            if (batchMode && group.engineType != SpeechRoute.ENGINE_HTTP) return@filter false
+            if (httpGroupFilter != HTTP_FILTER_ALL) {
                 if (group.engineType != SpeechRoute.ENGINE_HTTP) return@filter false
                 val id = group.loginKey.toLongOrNull() ?: return@filter false
                 val memberGroupId = groupMembership[id]?.takeIf { it in validCustomGroupIds }
@@ -928,9 +918,10 @@ private fun SpeakEngineScreen(
             group.matchesEngineSearch(query)
         }
     }
-    val shownIds = remember(shownGroups, httpById, archivedRecords, viewTab) {
+    val shownArchivedGroups = remember(archivedGroups, query) { archivedGroups.filter { it.matchesEngineSearch(query) } }
+    val shownIds = remember(shownActiveGroups, httpById, archivedRecords, viewTab) {
         if (viewTab != 0) emptySet()
-        else shownGroups.mapNotNull { group ->
+        else shownActiveGroups.mapNotNull { group ->
             group.loginKey.toLongOrNull()?.takeIf { it in httpById && it !in archivedRecords }
         }.toSet()
     }
@@ -947,16 +938,30 @@ private fun SpeakEngineScreen(
         selectedIds = if (id in selectedIds) selectedIds - id else selectedIds + id
     }
 
+    fun clearTabInteractions() {
+        previewGeneration++
+        previewJob?.cancel()
+        VoiceSamplePlayer.stopCurrent()
+        previewGroupKey = null
+        previewPhase = null
+        previewSpeakerLabel = ""
+        selectedIds = emptySet()
+        batchMode = false
+    }
     fun switchTab(nextTab: Int) {
         if (viewTab != nextTab) {
-            previewGeneration++
-            previewJob?.cancel()
-            VoiceSamplePlayer.stopCurrent()
-            previewGroupKey = null
-            previewPhase = null
-            selectedIds = emptySet()
-            batchMode = false
-            viewTab = nextTab
+            clearTabInteractions()
+            previousTab = nextTab
+            scope.launch {
+                if (AppConfig.isEInkMode) pagerState.scrollToPage(nextTab)
+                else pagerState.animateScrollToPage(nextTab)
+            }
+        }
+    }
+    LaunchedEffect(viewTab) {
+        if (previousTab != viewTab) {
+            clearTabInteractions()
+            previousTab = viewTab
         }
     }
 
@@ -1034,21 +1039,19 @@ private fun SpeakEngineScreen(
     CompositionLocalProvider(
         LocalTextStyle provides LocalTextStyle.current.copy(fontFamily = FontFamily(context.uiTypeface()))
     ) {
-        Surface(
-            modifier = Modifier.fillMaxSize(),
-            color = colors.page,
-            shape = RoundedCornerShape(context.composePanelRadius())
-        ) {
-            Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
+        Surface(modifier = Modifier.fillMaxSize(), color = colors.page) {
+            Column(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(16.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = actions::close) {
+                        Icon(painterResource(R.drawable.ic_arrow_back), contentDescription = stringResource(R.string.back), tint = colors.text)
+                    }
                     Text(
-                        text = if (isGlobalEntry) "朗读引擎管理" else "朗读引擎",
+                        text = if (isGlobalEntry) "音源与引擎" else "选择朗读音色",
                         color = colors.text,
                         fontSize = 20.sp,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.weight(1f)
                     )
-                    TextButton(onClick = actions::close) { Text("关闭", color = colors.subText) }
                 }
                 Text(
                     text = headerSummary,
@@ -1059,38 +1062,36 @@ private fun SpeakEngineScreen(
                     modifier = Modifier.padding(top = 4.dp)
                 )
 
-                // Active / Archived switcher (always reachable)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 10.dp)
-                        .background(colors.card, RoundedCornerShape(context.composeActionRadius()))
-                        .padding(3.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    EngineTabPill(
-                        text = "可用引擎 (${activeGroups.size})",
-                        selected = viewTab == 0,
-                        colors = colors,
-                        modifier = Modifier.weight(1f),
-                        onClick = { switchTab(0) }
-                    )
-                    EngineTabPill(
-                        text = "失效归档 (${archivedHttpList.size})",
-                        selected = viewTab == 1,
-                        colors = colors,
-                        modifier = Modifier.weight(1f),
-                        onClick = { switchTab(1) }
-                    )
+                when {
+                    isGlobalEntry -> TextButton(enabled = !selectingRoute, onClick = actions::chooseGlobalDefault) {
+                        Text("设置全局默认")
+                    }
+                    else -> Column {
+                        Text("音色应用范围", color = colors.subText, fontSize = 12.sp)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            TextButton(enabled = !selectingRoute, onClick = { actions.setReaderScope(SpeechSelectionScope.CURRENT_BOOK) }) {
+                                Text(if (selectionScope == SpeechSelectionScope.CURRENT_BOOK) "✓ 仅本书" else "仅本书")
+                            }
+                            TextButton(enabled = !selectingRoute, onClick = { actions.setReaderScope(SpeechSelectionScope.GLOBAL_DEFAULT) }) {
+                                Text(if (selectionScope == SpeechSelectionScope.GLOBAL_DEFAULT) "✓ 全局默认" else "全局默认")
+                            }
+                            TextButton(enabled = !selectingRoute && hasBookOverride,
+                                onClick = { actions.setReaderScope(SpeechSelectionScope.FOLLOW_GLOBAL) }) { Text("恢复跟随全局") }
+                        }
+                    }
                 }
+                AudioManagementTabs(
+                    labels = listOf("可用引擎 (${activeGroups.size})", "失效归档 (${archivedHttpList.size})"),
+                    selected = viewTab,
+                    palette = colors.toAudioPalette(),
+                    onSelect = ::switchTab
+                )
 
-                if (viewTab == 0 && !batchMode) {
+                if (isGlobalEntry && viewTab == 0 && !batchMode) {
                     EngineTopActions(
                         colors = colors,
                         onAdd = actions::addHttpTts,
                         onImport = { importDialogVisible = true },
-                        onPlugins = actions::openPluginManager,
-                        onSpeakers = actions::openSpeakerManager,
                         onBatch = { batchMode = true },
                         onExportAll = actions::exportAll,
                         onClearCache = actions::clearCache,
@@ -1104,10 +1105,14 @@ private fun SpeakEngineScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    OutlinedTextField(
+                    AudioRuleTextField(
                         value = query,
                         onValueChange = { query = it },
-                        label = { Text(if (viewTab == 1) "搜索归档音源" else "搜索引擎、音色或音色 ID") },
+                        label = if (viewTab == 1) "搜索归档音源" else "搜索引擎、音色或音色 ID",
+                        surface = colors.card,
+                        textColor = colors.text,
+                        subTextColor = colors.subText,
+                        accent = colors.accent,
                         singleLine = true,
                         modifier = Modifier.weight(1f)
                     )
@@ -1181,52 +1186,58 @@ private fun SpeakEngineScreen(
                         "已选 ${chosen.size} 个 HTTP 音源"
                     }
                     Text(summary, color = colors.subText, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier.fillMaxWidth()
+                    var batchMenu by remember { mutableStateOf(false) }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         val allVisibleSelected = shownIds.isNotEmpty() && selectedIds.containsAll(shownIds)
                         TextButton(
-                            onClick = {
-                                selectedIds = if (allVisibleSelected) selectedIds - shownIds else selectedIds + shownIds
-                            },
+                            onClick = { selectedIds = if (allVisibleSelected) selectedIds - shownIds else selectedIds + shownIds },
                             enabled = shownIds.isNotEmpty()
-                        ) { Text(if (allVisibleSelected) "取消选择当前结果" else "全选当前结果") }
-                        TextButton(onClick = { selectedIds = emptySet() }, enabled = chosen.isNotEmpty()) {
-                            Text("取消全选")
-                        }
-                        TextButton(
-                            onClick = { showMoveGroupDialog = true },
-                            enabled = chosen.isNotEmpty()
-                        ) { Text("移至分组", color = if (chosen.isNotEmpty()) colors.accent else colors.subText) }
-                        TextButton(
-                            onClick = {
-                                actions.archiveHttpTts(chosen) { ok ->
-                                    if (ok) selectedIds = selectedIds - chosen.map { it.id }.toSet()
-                                }
-                            },
-                            enabled = chosen.isNotEmpty()
-                        ) { Text("移入归档", color = if (chosen.isNotEmpty()) colors.danger else colors.subText) }
-                        TextButton(onClick = { actions.exportHttpTtsBatch(chosen) }, enabled = chosen.isNotEmpty()) {
-                            Text("导出选中")
-                        }
-                        TextButton(onClick = { actions.deleteHttpTtsBatch(chosen) }, enabled = chosen.isNotEmpty()) {
-                            Text("删除选中", color = if (chosen.isNotEmpty()) colors.danger else colors.subText)
+                        ) { Text(if (allVisibleSelected) "取消当前" else "全选当前") }
+                        Box(Modifier.weight(1f)) {
+                            TextButton(onClick = { batchMenu = true }, enabled = chosen.isNotEmpty()) {
+                                Text("处理已选", color = colors.accent)
+                            }
+                            DropdownMenu(expanded = batchMenu, onDismissRequest = { batchMenu = false }) {
+                                DropdownMenuItem(text = { Text("取消全选") }, onClick = { batchMenu = false; selectedIds = emptySet() })
+                                DropdownMenuItem(text = { Text("移至分组") }, onClick = { batchMenu = false; showMoveGroupDialog = true })
+                                DropdownMenuItem(text = { Text("导出选中") }, onClick = { batchMenu = false; actions.exportHttpTtsBatch(chosen) })
+                                HorizontalDivider()
+                                DropdownMenuItem(text = { Text("移入归档", color = colors.danger) }, onClick = {
+                                    batchMenu = false
+                                    actions.archiveHttpTts(chosen) { ok ->
+                                        if (ok) selectedIds = selectedIds - chosen.map { it.id }.toSet()
+                                    }
+                                })
+                                DropdownMenuItem(text = { Text("删除选中", color = colors.danger) }, onClick = {
+                                    batchMenu = false
+                                    actions.deleteHttpTtsBatch(chosen)
+                                })
+                            }
                         }
                         TextButton(onClick = { batchMode = false; selectedIds = emptySet() }) { Text("退出批量") }
                     }
                 }
 
+                HorizontalPager(
+                    state = pagerState,
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    userScrollEnabled = AudioManagementPresentationPolicy.canSwipe(batchSelection = batchMode)
+                ) { page ->
+                val shownGroups = if (page == 0) shownActiveGroups else shownArchivedGroups
+                val pageBatchMode = batchMode && page == 0
                 LazyColumn(
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(top = 10.dp),
+                    modifier = Modifier.fillMaxSize().padding(top = 10.dp),
+                    state = if (page == 0) activeListState else archivedListState,
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (shownGroups.isEmpty()) item {
                         Text(
                             when {
-                                viewTab == 1 && query.isBlank() -> "暂无失效归档音源"
+                                page == 1 && query.isBlank() -> "暂无失效归档音源"
                                 query.isNotBlank() -> "没有匹配的朗读引擎"
                                 else -> "当前筛选下没有可管理的引擎"
                             },
@@ -1237,14 +1248,7 @@ private fun SpeakEngineScreen(
                     items(shownGroups, key = { it.key }) { group ->
                         val httpTts = group.loginKey.toLongOrNull()?.let { httpById[it] }
                         val isHttp = group.engineType == SpeechRoute.ENGINE_HTTP && httpTts != null
-                        val isPlugin = group.engineType == SpeechRoute.ENGINE_PLUGIN
-                        val isArchivedRow = viewTab == 1 && httpTts != null
-                        val pluginProvider = remember(isPlugin, group.engineValue, pluginCatalogVersion) {
-                            if (isPlugin) TtsPluginManager.findProvider(group.engineValue) else null
-                        }
-                        val pluginConfigFields = remember(isPlugin, group.engineValue, pluginCatalogVersion) {
-                            if (isPlugin) TtsPluginManager.effectiveConfigFields(group.engineValue) else emptyList()
-                        }
+                        val isArchivedRow = page == 1 && httpTts != null
                         val probeRecord = remember(httpTts, metadataVersion) {
                             httpTts?.let(TtsEngineMetadataStore::probeRecordFor)
                         }
@@ -1286,16 +1290,14 @@ private fun SpeakEngineScreen(
                             speedLabel = if (hasCustomSpeed) "语速 ${SpeechSpeedManager.formatMultiplier(speedRes.effectiveMultiplier)}" else "语速",
                             speedHighlighted = hasCustomSpeed,
                             onClick = when {
-                                batchMode -> null
+                                pageBatchMode -> null
                                 isArchivedRow -> null
                                 else -> ({ actions.openSpeakerPicker(group) })
                             },
-                            batchChecked = if (batchMode && !isArchivedRow) httpTts?.id?.let { it in selectedIds } else null,
-                            onBatchToggle = if (batchMode && !isArchivedRow) httpTts?.let { tts -> { toggleId(tts.id) } } else null,
-                            onSetGlobalDefault = if (isGlobalEntry && !batchMode && !isArchivedRow && !hasExplicitSpeakers) {
-                                { actions.selectRoute(group.options.first().toRoute()) }
-                            } else null,
-                            onPreview = if (!batchMode && isHttp) {
+                            batchChecked = if (pageBatchMode && !isArchivedRow) httpTts?.id?.let { it in selectedIds } else null,
+                            onBatchToggle = if (pageBatchMode && !isArchivedRow) httpTts?.let { tts -> { toggleId(tts.id) } } else null,
+                            onSetGlobalDefault = null,
+                            onPreview = if (!pageBatchMode && isHttp) {
                                 { startOrStopPreview(group, isArchivedRow) }
                             } else null,
                             previewActionLabel = when {
@@ -1304,16 +1306,16 @@ private fun SpeakEngineScreen(
                                 probeFailed -> "重试"
                                 else -> "试听"
                             },
-                            onArchive = if (!batchMode && probeFailed && httpTts != null) {
+                            onArchive = if (isGlobalEntry && !pageBatchMode && probeFailed && httpTts != null) {
                                 { actions.archiveHttpTts(listOf(httpTts)) {} }
                             } else null,
-                            onRestore = if (!batchMode && isArchivedRow && httpTts != null) {
+                            onRestore = if (isGlobalEntry && !pageBatchMode && isArchivedRow && httpTts != null) {
                                 {
                                     archiveRetestSuccessIds = archiveRetestSuccessIds - httpTts.id
                                     actions.restoreArchivedHttpTts(httpTts)
                                 }
                             } else null,
-                            onSpeed = if (!batchMode && !isArchivedRow) {
+                            onSpeed = if (!pageBatchMode && !isArchivedRow) {
                                 {
                                     val baseSpd = group.options.firstOrNull()?.speed ?: 1.0f
                                     speedTarget = VoiceSpeedTarget(
@@ -1324,43 +1326,35 @@ private fun SpeakEngineScreen(
                                     )
                                 }
                             } else null,
-                            onDirectory = if (!batchMode && !isArchivedRow && hasExplicitSpeakers) {
+                            onDirectory = if (!pageBatchMode && !isArchivedRow && hasExplicitSpeakers) {
                                 { actions.openSpeakerPicker(group) }
                             } else null,
-                            onLogin = if (!batchMode && !group.loginUrl.isNullOrBlank()) {
+                            onLogin = if (!pageBatchMode && !group.loginUrl.isNullOrBlank()) {
                                 { actions.login(group) }
                             } else null,
-                            onConfig = if (!batchMode && pluginConfigFields.isNotEmpty()) {
-                                { configTargetGroup = group }
-                            } else null,
-                            onTest = if (!batchMode && pluginProvider != null) {
-                                { actions.diagnosePlugin(group.engineValue, group.title) }
-                            } else null,
-                            onRefreshSpeakers = if (!batchMode && pluginProvider is TtsDynamicSpeakerProvider) {
-                                { actions.refreshPluginSpeakers(group.engineValue, group.title) }
-                            } else null,
-                            onEdit = httpTts?.takeUnless { batchMode }?.let { { actions.editHttpTts(it.id) } },
-                            onExport = httpTts?.takeUnless { batchMode || isArchivedRow }?.let { { actions.exportHttpTts(it) } },
-                            onDelete = when {
-                                batchMode -> null
-                                httpTts != null -> { { actions.deleteHttpTts(httpTts) } }
-                                isPlugin && group.engineValue.lowercase() in pluginPackCodes -> {
-                                    { actions.deletePluginPack(group.engineValue, group.title) }
-                                }
-                                else -> null
-                            }
+                            onConfig = null,
+                            onTest = null,
+                            onRefreshSpeakers = null,
+                            onEdit = httpTts?.takeUnless { pageBatchMode || !isGlobalEntry }?.let { { actions.editHttpTts(it.id) } },
+                            onExport = httpTts?.takeUnless { pageBatchMode || isArchivedRow || !isGlobalEntry }?.let { { actions.exportHttpTts(it) } },
+                            onDelete = if (isGlobalEntry && !pageBatchMode && httpTts != null) {
+                                { actions.deleteHttpTts(httpTts) }
+                            } else null
                         )
                     }
+                }
                 }
             }
 
             pickerGroupKey?.let { key ->
                 SpeechVoiceRoutePickerDialog(
-                    title = if (isGlobalEntry) "选择全局默认音色" else "选择发言人",
+                    title = if (!pickerAllowsSelection) "音色目录" else "选择朗读音色",
                     groups = activeGroups,
                     currentRoute = currentRoute,
                     initialGroupKey = key,
-                    selectActionLabel = if (isGlobalEntry) "设为全局默认" else "选择",
+                    selectActionLabel = if (isGlobalEntry || selectionScope == SpeechSelectionScope.GLOBAL_DEFAULT)
+                        "设为全局默认" else "仅本书",
+                    allowSelection = pickerAllowsSelection && !selectingRoute,
                     onDismiss = actions::closeSpeakerPicker,
                     onRouteSelected = actions::selectRoute,
                     onLogin = actions::login
@@ -1378,10 +1372,6 @@ private fun SpeakEngineScreen(
                     onLocal = {
                         importDialogVisible = false
                         actions.importLocal()
-                    },
-                    onVoicePack = {
-                        importDialogVisible = false
-                        actions.importVoicePack()
                     },
                     onOnline = {
                         importDialogVisible = false
@@ -1425,26 +1415,6 @@ private fun SpeakEngineScreen(
                 )
             }
 
-            configTargetGroup?.let { group ->
-                val fields: List<TtsRichConfigField> = remember(group.engineValue, pluginCatalogVersion) {
-                    TtsPluginManager.effectiveConfigFields(group.engineValue)
-                }
-                if (fields.isNotEmpty()) {
-                    TtsPluginEngineConfigDialog(
-                        engineCode = group.engineValue,
-                        engineTitle = group.title,
-                        fields = fields,
-                        onDismiss = { configTargetGroup = null },
-                        onSaved = {
-                            configTargetGroup = null
-                            actions.onPluginConfigSaved()
-                            context.toastOnUi("已保存引擎配置")
-                        }
-                    )
-                } else {
-                    configTargetGroup = null
-                }
-            }
         }
     }
 }
@@ -1745,57 +1715,35 @@ internal fun requireUnreferencedHttpTtsBatch(
 }
 
 @Composable
-private fun EngineTabPill(
-    text: String,
-    selected: Boolean,
-    colors: SpeakEngineColors,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit
-) {
-    Surface(
-        onClick = onClick,
-        modifier = modifier.height(32.dp),
-        color = if (selected) colors.accent else Color.Transparent,
-        shape = RoundedCornerShape(LocalContext.current.composeActionRadius())
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Text(
-                text = text,
-                color = if (selected) Color.White else colors.subText,
-                fontSize = 12.sp,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
-}
-
-@Composable
 private fun EngineTopActions(
     colors: SpeakEngineColors,
     onAdd: () -> Unit,
     onImport: () -> Unit,
-    onPlugins: () -> Unit,
-    onSpeakers: () -> Unit,
     onBatch: () -> Unit,
     onExportAll: () -> Unit,
     onClearCache: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var showManagement by remember { mutableStateOf(false) }
     Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        SmallEngineAction("新增", onAdd, colors)
-        SmallEngineAction("导入", onImport, colors)
-        SmallEngineAction("插件管理", onPlugins, colors)
-        SmallEngineAction("发言人管理", onSpeakers, colors)
-        SmallEngineAction("批量管理", onBatch, colors)
-        SmallEngineAction("导出全部", onExportAll, colors)
-        SmallEngineAction("清缓存", onClearCache, colors)
+        LegadoMiuixActionButton("新增音源", colors.toAudioPalette(), onAdd, Modifier.weight(1f), primary = true,
+            minWidth = 0.dp, minHeight = 44.dp, insidePadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp))
+        LegadoMiuixActionButton("导入", colors.toAudioPalette(), onImport, Modifier.weight(1f),
+            minWidth = 0.dp, minHeight = 44.dp, insidePadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp))
+        Box {
+            TextButton(onClick = { showManagement = true }) { Text("管理", color = colors.accent) }
+            DropdownMenu(expanded = showManagement, onDismissRequest = { showManagement = false }) {
+                Text("资源管理", color = colors.subText, fontSize = 12.sp, modifier = Modifier.padding(12.dp))
+                DropdownMenuItem(text = { Text("批量管理") }, onClick = { showManagement = false; onBatch() })
+                HorizontalDivider()
+                DropdownMenuItem(text = { Text("导出全部") }, onClick = { showManagement = false; onExportAll() })
+                DropdownMenuItem(text = { Text("清缓存") }, onClick = { showManagement = false; onClearCache() })
+            }
+        }
     }
 }
 
@@ -1805,7 +1753,6 @@ private fun ImportChoiceDialog(
     onDismiss: () -> Unit,
     onDefault: () -> Unit,
     onLocal: () -> Unit,
-    onVoicePack: () -> Unit,
     onOnline: () -> Unit
 ) {
     Dialog(onDismissRequest = onDismiss) {
@@ -1828,7 +1775,6 @@ private fun ImportChoiceDialog(
                 }
                 ImportChoiceRow("默认规则", "导入内置 HTTP TTS 规则", colors, onDefault)
                 ImportChoiceRow("本地导入", "从本机 txt/json 文件导入", colors, onLocal)
-                ImportChoiceRow("导入语音包 (.zip)", "导入 MultiTTS 在线/离线语音包或插件语音包", colors, onVoicePack)
                 ImportChoiceRow("在线导入", "通过 URL 导入朗读规则", colors, onOnline)
             }
         }
@@ -1889,22 +1835,15 @@ private fun EngineGroupRow(
     onExport: (() -> Unit)?,
     onDelete: (() -> Unit)?
 ) {
-    Surface(
+    LegadoMiuixCard(
         modifier = Modifier.fillMaxWidth().then(
             onClick?.let { Modifier.clickable(onClick = it) } ?: Modifier
         ),
         color = if (selected) colors.accent.copy(alpha = 0.15f) else colors.card,
-        shape = RoundedCornerShape(LocalContext.current.composeActionRadius()),
-        border = BorderStroke(
-            1.dp,
-            when {
-                selected -> colors.accent
-                retestPassed -> colors.accent.copy(alpha = 0.65f)
-                else -> colors.stroke
-            }
-        )
+        contentColor = colors.text,
+        cornerRadius = LocalContext.current.composePanelRadius()
     ) {
-        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (batchChecked != null && onBatchToggle != null) {
                     Checkbox(
@@ -1914,8 +1853,8 @@ private fun EngineGroupRow(
                     )
                 }
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(group.title, color = colors.text, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(group.subtitle, color = colors.subText, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(group.title, color = colors.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(group.subtitle, color = colors.subText, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
                 if (selected) {
                     Text("当前", color = colors.accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
@@ -1993,33 +1932,62 @@ private fun EngineGroupRow(
                     }
                 }
             }
-            if (onSetGlobalDefault != null || onPreview != null || onArchive != null || onRestore != null ||
-                onSpeed != null || onDirectory != null || onLogin != null || onConfig != null ||
-                onTest != null || onRefreshSpeakers != null || onEdit != null || onExport != null || onDelete != null
-            ) {
+            if (speedHighlighted) {
+                Text(speedLabel, color = colors.accent, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
+            }
+            val mainAction = onRestore ?: onDirectory ?: onSetGlobalDefault ?: onClick
+            val mainLabel = when {
+                onRestore != null -> "恢复使用"
+                onDirectory != null -> "音色目录"
+                onSetGlobalDefault != null -> "设为全局默认"
+                else -> "选择"
+            }
+            val otherActions = buildList<Pair<String, () -> Unit>> {
+                onSpeed?.let { add(speedLabel to it) }
+                onLogin?.let { add("登录" to it) }
+                onConfig?.let { add("参数配置" to it) }
+                onTest?.let { add("诊断" to it) }
+                onRefreshSpeakers?.let { add("刷新音色" to it) }
+                onEdit?.let { add("编辑" to it) }
+                onExport?.let { add("导出" to it) }
+                if (onDirectory != null && onSetGlobalDefault != null) add("设为全局默认" to onSetGlobalDefault)
+            }
+            var menuExpanded by remember(group.key) { mutableStateOf(false) }
+            if (mainAction != null || onPreview != null || otherActions.isNotEmpty() || onArchive != null || onDelete != null) {
                 FlowRow(
-                    modifier = Modifier.padding(top = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    modifier = Modifier.padding(top = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    onPreview?.let { InlineEngineAction(previewActionLabel, colors.accent, it) }
-                    onRestore?.let {
-                        InlineEngineAction(
-                            "恢复使用",
-                            if (retestPassed) colors.accent else colors.text,
-                            it
-                        )
+                    mainAction?.let {
+                        LegadoMiuixActionButton(mainLabel, colors.toAudioPalette(), it, primary = selected || retestPassed,
+                            minHeight = 44.dp, minWidth = 0.dp,
+                            insidePadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp))
                     }
-                    onArchive?.let { InlineEngineAction("移入失效归档", colors.danger, it) }
-                    onSetGlobalDefault?.let { InlineEngineAction("设为全局默认", colors.accent, it) }
-                    onSpeed?.let { InlineEngineAction(speedLabel, if (speedHighlighted) colors.accent else colors.subText, it) }
-                    onDirectory?.let { InlineEngineAction("音色目录", colors.accent, it) }
-                    onLogin?.let { InlineEngineAction("登录", colors.accent, it) }
-                    onConfig?.let { InlineEngineAction("参数配置", colors.accent, it) }
-                    onTest?.let { InlineEngineAction("诊断", colors.accent, it) }
-                    onRefreshSpeakers?.let { InlineEngineAction("刷新音色", colors.accent, it) }
-                    onEdit?.let { InlineEngineAction("编辑", colors.accent, it) }
-                    onExport?.let { InlineEngineAction("导出", colors.accent, it) }
-                    onDelete?.let { InlineEngineAction("删除", colors.danger, it) }
+                    onPreview?.let {
+                        LegadoMiuixActionButton(previewActionLabel, colors.toAudioPalette(), it, primary = isPreviewing,
+                            minHeight = 44.dp, minWidth = 0.dp,
+                            insidePadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp))
+                    }
+                    if (otherActions.isNotEmpty() || onArchive != null || onDelete != null) {
+                        Box {
+                            TextButton(onClick = { menuExpanded = true }) { Text("更多", color = colors.subText) }
+                            DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                                otherActions.forEach { (label, action) ->
+                                    DropdownMenuItem(text = { Text(label) }, onClick = { menuExpanded = false; action() })
+                                }
+                                if (otherActions.isNotEmpty() && (onArchive != null || onDelete != null)) HorizontalDivider()
+                                onArchive?.let { action ->
+                                    DropdownMenuItem(text = { Text("移入失效归档", color = colors.danger) },
+                                        onClick = { menuExpanded = false; action() })
+                                }
+                                onDelete?.let { action ->
+                                    DropdownMenuItem(text = { Text("删除", color = colors.danger) },
+                                        onClick = { menuExpanded = false; action() })
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -2044,26 +2012,10 @@ private fun InfoPill(text: String, colors: SpeakEngineColors) {
     }
 }
 
-@Composable
-private fun InlineEngineAction(text: String, color: Color, onClick: () -> Unit) {
-    TextButton(onClick = onClick, modifier = Modifier.height(32.dp)) {
-        Text(text, color = color, fontSize = 12.sp)
-    }
-}
-
-@Composable
-private fun SmallEngineAction(text: String, onClick: () -> Unit, colors: SpeakEngineColors) {
-    Surface(
-        modifier = Modifier.height(34.dp).clickable(onClick = onClick),
-        color = colors.card,
-        shape = RoundedCornerShape(LocalContext.current.composeActionRadius()),
-        border = BorderStroke(1.dp, colors.stroke)
-    ) {
-        Box(modifier = Modifier.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
-            Text(text, color = colors.text, fontSize = 12.sp)
-        }
-    }
-}
+private fun SpeakEngineColors.toAudioPalette() = LegadoMiuixPalette(
+    accent = accent, surface = page, surfaceVariant = card, primaryText = text, secondaryText = subText,
+    danger = danger, onAccent = if (ColorUtils.prefersDarkForeground(accent.toArgb())) Color.Black else Color.White
+)
 
 private data class SpeakEngineColors(
     val page: Color,
@@ -2079,19 +2031,22 @@ private data class SpeakEngineColors(
 private fun rememberSpeakEngineColors(): SpeakEngineColors {
     val context = LocalContext.current
     val night = AppConfig.isNightTheme
+    val scheme = context.uiDesignColorSchemeOrNull(rememberUiDesignSettings())
     val accent = context.accentColor
-    val page = Color(if (night) 0xff15171b.toInt() else 0xffffffff.toInt())
-    val card = Color(if (night) 0xff20242a.toInt() else 0xfff6f7fa.toInt())
-    val text = Color(context.primaryTextColor)
-    val subText = Color(context.secondaryTextColor)
-    val stroke = Color(if (night) 0x26ffffff else 0x18000000)
+    val page = scheme?.background ?: Color(if (night) 0xff15171b.toInt() else 0xffffffff.toInt())
+    val card = scheme?.surfaceContainerLow ?: Color(if (night) 0xff20242a.toInt() else 0xfff6f7fa.toInt())
+    val backgrounds = intArrayOf(page.toArgb(), card.toArgb())
+    fun readable(color: Int) = Color(ReaderSheetStyle.readableColor(color, backgrounds))
+    val text = readable(context.primaryTextColor)
+    val subText = readable(context.secondaryTextColor)
+    val stroke = scheme?.outlineVariant ?: Color(if (night) 0x26ffffff else 0x18000000)
     return SpeakEngineColors(
         page = page,
         card = card,
         text = text,
         subText = subText,
         stroke = stroke,
-        accent = Color(accent),
-        danger = Color(ColorUtils.blendColors(0xffff4444.toInt(), accent, 0.08f))
+        accent = readable(scheme?.primary?.toArgb() ?: accent),
+        danger = readable(scheme?.error?.toArgb() ?: ColorUtils.blendColors(0xffff4444.toInt(), accent, 0.08f))
     )
 }

@@ -22,7 +22,8 @@ import io.legado.app.utils.visible
 
 class CacheManageAdapter(
     context: Context,
-    private val callback: Callback
+    private val callback: Callback,
+    private val isCurrent: (CacheBookItem) -> Boolean
 ) : DiffRecyclerAdapter<CacheBookItem, ItemCacheManageBookBinding>(context) {
 
     private var taskStates: Map<String, AudioCacheTaskState> = emptyMap()
@@ -65,6 +66,7 @@ class CacheManageAdapter(
         item: CacheBookItem,
         payloads: MutableList<Any>
     ) = binding.run {
+        root.tag = item.uiIdentity()
         if (payloads.any { it === PAYLOAD_TASK_STATE }) {
             updateTaskViews(this, item)
             return@run
@@ -93,6 +95,7 @@ class CacheManageAdapter(
         ivCover.setCoverStyle(CoverImageView.CoverStyle.LIST)
         ivCover.load(book, false)
         tvName.applyUiTitleTypeface(context)
+        tvName.setTextColor(context.primaryTextColor)
         tvCache.setTextColor(context.primaryTextColor)
         tvTask.setTextColor(context.secondaryTextColor)
         tvCacheState.setTextColor(context.secondaryTextColor)
@@ -162,13 +165,13 @@ class CacheManageAdapter(
 
     override fun registerListener(holder: ItemViewHolder, binding: ItemCacheManageBookBinding) {
         binding.root.setOnClickListener {
-            getItem(holder.layoutPosition)?.let(callback::openChapters)
+            getItem(holder.bindingAdapterPosition)?.takeIf { binding.root.tag == it.uiIdentity() && isCurrent(it) }?.let(callback::openChapters)
         }
         binding.btnChapters.setOnClickListener {
-            getItem(holder.layoutPosition)?.let(callback::openChapters)
+            getItem(holder.bindingAdapterPosition)?.takeIf { binding.root.tag == it.uiIdentity() && isCurrent(it) }?.let(callback::openChapters)
         }
         binding.btnUpload.setOnClickListener {
-            getItem(holder.layoutPosition)?.let {
+            getItem(holder.bindingAdapterPosition)?.takeIf { binding.root.tag == it.uiIdentity() && isCurrent(it) }?.let {
                 when {
                     it.hasLocalCache() && it.hasRemoteCache() -> callback.selectSyncAction(it)
                     it.hasRemoteCache() && !it.hasLocalCache() -> callback.download(it)
@@ -177,16 +180,16 @@ class CacheManageAdapter(
             }
         }
         binding.btnBookshelf.setOnClickListener {
-            getItem(holder.layoutPosition)?.let(callback::restoreToBookshelf)
+            getItem(holder.bindingAdapterPosition)?.takeIf { binding.root.tag == it.uiIdentity() && isCurrent(it) }?.let(callback::restoreToBookshelf)
         }
         binding.btnDelete.setOnClickListener {
-            getItem(holder.layoutPosition)?.let(callback::deleteBookCache)
+            getItem(holder.bindingAdapterPosition)?.takeIf { binding.root.tag == it.uiIdentity() && isCurrent(it) }?.let(callback::deleteBookCache)
         }
         binding.btnStop.setOnClickListener {
-            getItem(holder.layoutPosition)?.let(callback::stopAudioCache)
+            getItem(holder.bindingAdapterPosition)?.takeIf { binding.root.tag == it.uiIdentity() && isCurrent(it) }?.let(callback::stopAudioCache)
         }
         binding.btnSource.setOnClickListener {
-            getItem(holder.layoutPosition)?.let(callback::selectSource)
+            getItem(holder.bindingAdapterPosition)?.takeIf { binding.root.tag == it.uiIdentity() && isCurrent(it) }?.let(callback::selectSource)
         }
     }
 

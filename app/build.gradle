@@ -59,7 +59,9 @@ android {
     }
     defaultConfig {
         applicationId "io.legado.app"
-        minSdk 21
+        // Cloud-only validation: Material3 1.5.0 requires API 24.
+        // Material3 1.5.0 requires API 24; approved minimum for this candidate.
+        minSdk 24
         targetSdk 36
         multiDexEnabled true
         multiDexKeepFile file('multidex-config.txt')
@@ -165,7 +167,40 @@ android {
         androidTest.assets.srcDirs += files("$projectDir/schemas".toString())
     }
     testOptions {
+        // Opt in only for the dedicated native QA stage; keep normal unit tests unchanged.
+        def nativeQaResources = project.findProperty('nativeQaResources')?.toString()?.toBoolean() ?: false
+        unitTests.includeAndroidResources = nativeQaResources
         unitTests.all {
+            // Test JVM module encapsulation differs from Android's existing Gson ReadConfig converter.
+            jvmArgs '--add-opens=java.base/java.time=ALL-UNNAMED'
+            systemProperty 'native.qa.resources.enabled', nativeQaResources.toString()
+            if (nativeQaResources) {
+                // Miuix host classes use Java 21 bytecode. Only the native test JVM changes;
+                // application Kotlin/Java targets and ordinary regression remain Java 17.
+                def toolchains = project.extensions.getByType(org.gradle.jvm.toolchain.JavaToolchainService)
+                javaLauncher.set(toolchains.launcherFor {
+                    languageVersion.set(JavaLanguageVersion.of(21))
+                })
+            }
+            if (!nativeQaResources) {
+                exclude '**/NativeReaderPageAnimationGraphicsTest.class'
+                exclude '**/NativeReadingSearchScrollTest.class'
+                exclude '**/NativeMainChromeInteractionTest.class'
+                exclude '**/ReaderMenuCompositionLifecycleTest.class'
+                exclude '**/ReaderPanelCompositionLifecycleTest.class'
+                exclude '**/NativeMainPagerMotionTest.class'
+                exclude '**/NativeBookshelfGroupRailTest.class'
+                exclude '**/NativeMyExploreInteractionTest.class'
+                exclude '**/NativeAudioResourceHomeTest.class'
+                exclude '**/NativeAudioResourceHostRoutingTest.class'
+                exclude '**/NativeAudioResourceEntryTest.class'
+                exclude '**/NativeReaderFloatingChromeTest.class'
+                exclude '**/NativeReadAloudModePagerTest.class'
+                exclude '**/NativeUiDesignPlatformPaletteTest.class'
+                exclude '**/NativeSpeechRatePopupInteractionTest.class'
+            }
+            def previewDir = project.findProperty('nativeQaPreviewDir') ?: System.getProperty('native.qa.preview.dir')
+            if (previewDir != null) systemProperty 'native.qa.preview.dir', previewDir.toString()
             maxHeapSize = '1536m'
             systemProperty 'robolectric.dependency.repo.url',
                 System.getenv('ROBOLECTRIC_REPO_URL') ?: 'https://repo.maven.apache.org/maven2'
@@ -232,6 +267,7 @@ dependencies {
     implementation(libs.reorderable)
     implementation(libs.lazycolumnscrollbar)
     implementation(libs.miuix.android)
+    implementation("com.materialkolor:material-color-utilities-android:4.1.1")
 
     //google
     implementation(libs.material)

@@ -11,6 +11,7 @@ import androidx.appcompat.widget.SearchView
 import androidx.core.view.allViews
 import androidx.lifecycle.lifecycleScope
 import io.legado.app.R
+import io.legado.app.ui.book.BookSecondaryUiPolicy
 import io.legado.app.base.VMBaseActivity
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.EventBus
@@ -53,11 +54,13 @@ class SearchContentActivity :
     private var durChapterIndex = 0
     private var searchJob: Job? = null
     private var initJob: Job? = null
+    @Volatile private var searchGeneration = 0L
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
         binding.llSearchBaseInfo.setBackgroundResource(R.drawable.bg_search_glass_panel)
         binding.llSearchBaseInfo.applyNavigationBarMargin()
         binding.tvCurrentSearchInfo.setTextColor(primaryTextColor)
+        binding.tvSearchEmptyPrompt.setTextColor(primaryTextColor)
         binding.ivSearchContentTop.setColorFilter(primaryTextColor)
         binding.ivSearchContentBottom.setColorFilter(primaryTextColor)
         val searchResultList = IntentData.get<List<SearchResult>>("searchResultList")
@@ -100,6 +103,7 @@ class SearchContentActivity :
 
     private fun initSearchResultList(list: List<SearchResult>?, position: Int) {
         list ?: return
+        if (list.isNotEmpty()) binding.tvSearchEmptyPrompt.invisible()
         viewModel.searchResultList.addAll(list)
         viewModel.searchResultCounts = list.size
         adapter.setItems(list)
@@ -148,7 +152,15 @@ class SearchContentActivity :
             }
         }
         binding.fbStop.setOnClickListener {
+            searchGeneration++ // invalidate already queued UI callbacks from the stopped search
             searchJob?.cancel()
+            binding.fbStop.invisible()
+            binding.refreshProgressBar.isAutoLoading = false
+            binding.tvCurrentSearchInfo.text = getString(R.string.p4_search_stopped_count, viewModel.searchResultCounts)
+            if (adapter.itemCount == 0) {
+                binding.tvSearchEmptyPrompt.setText(R.string.p4_search_stopped)
+                binding.tvSearchEmptyPrompt.visible()
+            }
         }
     }
 
@@ -189,16 +201,20 @@ class SearchContentActivity :
     fun startContentSearch(query: String) {
         // 按章节搜索内容
         if (query.isBlank()) return
+        val generation = ++searchGeneration
         searchJob?.cancel()
         adapter.clearItems()
+        binding.tvSearchEmptyPrompt.setText(R.string.p4_searching_books)
+        binding.tvSearchEmptyPrompt.visible()
         viewModel.searchResultList.clear()
         viewModel.searchResultCounts = 0
+        binding.tvCurrentSearchInfo.text = getString(R.string.search_content_size) + ": 0"
         viewModel.lastQuery = query
         binding.refreshProgressBar.isAutoLoading = true
         binding.fbStop.visible()
         searchJob = lifecycleScope.launch(IO) {
             initJob?.join()
-            kotlin.runCatching {
+            val completed = kotlin.runCatching {
                 appDb.bookChapterDao.getChapterList(viewModel.bookUrl).forEach { bookChapter ->
                     ensureActive()
                     val searchResults = if (isLocalBook
@@ -213,26 +229,35 @@ class SearchContentActivity :
                     }
                     ensureActive()
                     if (searchResults.isNotEmpty()) {
-                        viewModel.searchResultList.addAll(searchResults)
                         binding.tvCurrentSearchInfo.post {
+                            // A single main-thread commit updates model, count and adapter together.
+                            if (!BookSecondaryUiPolicy.appendAcceptedResults(generation, searchGeneration,
+                                    viewModel.searchResultList, searchResults)) return@post
+                            viewModel.searchResultCounts = viewModel.searchResultList.size
+                            binding.tvSearchEmptyPrompt.invisible()
                             binding.tvCurrentSearchInfo.text =
                                 this@SearchContentActivity.getString(R.string.search_content_size) + ": ${viewModel.searchResultCounts}"
                             adapter.addItems(searchResults)
                         }
                     }
                 }
-                if (viewModel.searchResultCounts == 0) {
-                    val noSearchResult =
-                        SearchResult(resultText = getString(R.string.search_content_empty))
-                    binding.tvCurrentSearchInfo.post {
-                        adapter.addItem(noSearchResult)
+            }.onFailure {
+                if (it !is kotlinx.coroutines.CancellationException) AppLog.put("全文搜索出错\n${it.localizedMessage}", it)
+            }.isSuccess
+            // Posted on the same View after all result-batch callbacks; decide emptiness here.
+            binding.tvCurrentSearchInfo.post {
+                if (!BookSecondaryUiPolicy.isCurrentGeneration(generation, searchGeneration)) return@post
+                binding.fbStop.invisible()
+                if (completed && viewModel.searchResultList.isEmpty()) {
+                    binding.tvSearchEmptyPrompt.invisible()
+                    adapter.addItem(SearchResult(resultText = getString(R.string.search_content_empty)))
+                } else if (!completed) {
+                    binding.tvCurrentSearchInfo.text = getString(R.string.p4_search_failed_count, viewModel.searchResultCounts)
+                    if (adapter.itemCount == 0) {
+                        binding.tvSearchEmptyPrompt.setText(R.string.p4_search_failed)
+                        binding.tvSearchEmptyPrompt.visible()
                     }
                 }
-            }.onFailure {
-                AppLog.put("全文搜索出错\n${it.localizedMessage}", it)
-            }
-            binding.tvCurrentSearchInfo.post {
-                binding.fbStop.invisible()
                 binding.refreshProgressBar.isAutoLoading = false
             }
         }
@@ -242,12 +267,14 @@ class SearchContentActivity :
         get() = viewModel.book?.isLocal == true
 
     override fun openSearchResult(searchResult: SearchResult, index: Int) {
+        searchGeneration++
         searchJob?.cancel()
-        postEvent(EventBus.SEARCH_RESULT, viewModel.searchResultList as List<SearchResult>)
+        val acceptedResults = viewModel.searchResultList.toList()
+        postEvent(EventBus.SEARCH_RESULT, acceptedResults)
         val searchData = Intent()
         val key = System.currentTimeMillis()
         IntentData.put("searchResult$key", searchResult)
-        IntentData.put("searchResultList$key", viewModel.searchResultList)
+        IntentData.put("searchResultList$key", acceptedResults)
         searchData.putExtra("key", key)
         searchData.putExtra("index", index)
         setResult(RESULT_OK, searchData)

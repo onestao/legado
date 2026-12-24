@@ -1,6 +1,7 @@
 package io.legado.app.ui.rss.article
 
 import android.annotation.SuppressLint
+import com.bumptech.glide.Glide
 import android.content.Context
 import android.graphics.drawable.Drawable
 import android.view.ViewGroup
@@ -15,8 +16,6 @@ import io.legado.app.data.entities.RssArticle
 import io.legado.app.databinding.ItemRssArticle1Binding
 import io.legado.app.help.glide.ImageLoader
 import io.legado.app.help.glide.OkHttpModelLoader
-import io.legado.app.lib.theme.primaryTextColor
-import io.legado.app.lib.theme.secondaryTextColor
 import io.legado.app.utils.gone
 import io.legado.app.utils.visible
 
@@ -35,16 +34,11 @@ class RssArticlesAdapter1(context: Context, callBack: CallBack) :
         item: RssArticle,
         payloads: MutableList<Any>
     ) {
+        bindRssArticleVisual(binding.root,binding.tvTitle,binding.tvPubDate,binding.imageView,item,card=true)
         if (payloads.isNotEmpty()) {
             payloads.forEach { payload ->
                 when (payload) {
-                    "read" -> {
-                        if (item.read) {
-                            binding.tvTitle.setTextColor(context.secondaryTextColor)
-                        } else {
-                            binding.tvTitle.setTextColor(context.primaryTextColor)
-                        }
-                    }
+                    "read" -> Unit
                     "title" -> {
                         binding.tvTitle.text = item.title
                     }
@@ -54,15 +48,13 @@ class RssArticlesAdapter1(context: Context, callBack: CallBack) :
         }
         binding.run {
             tvTitle.text = item.title
-            if (item.read) {
-                tvTitle.setTextColor(context.secondaryTextColor)
-            } else {
-                tvTitle.setTextColor(context.primaryTextColor)
-            }
+
             tvPubDate.text = item.pubDate
             if (item.image.isNullOrBlank() && !callBack.isGridLayout) {
+                Glide.with(imageView).clear(imageView)
                 imageView.gone()
             } else {
+                imageView.visible()
                 val options =
                     RequestOptions().set(OkHttpModelLoader.sourceOriginOption, item.origin)
                 ImageLoader.load(context, item.image).apply(options).apply {
@@ -76,7 +68,7 @@ class RssArticlesAdapter1(context: Context, callBack: CallBack) :
                                 target: Target<Drawable>,
                                 isFirstResource: Boolean
                             ): Boolean {
-                                imageView.gone()
+                                if(isBoundArticle(holder,item)) imageView.gone()
                                 return false
                             }
 
@@ -87,7 +79,7 @@ class RssArticlesAdapter1(context: Context, callBack: CallBack) :
                                 dataSource: DataSource,
                                 isFirstResource: Boolean
                             ): Boolean {
-                                imageView.visible()
+                                if(isBoundArticle(holder,item)) imageView.visible()
                                 return false
                             }
 
@@ -100,9 +92,7 @@ class RssArticlesAdapter1(context: Context, callBack: CallBack) :
 
     override fun registerListener(holder: ItemViewHolder, binding: ItemRssArticle1Binding) {
         holder.itemView.setOnClickListener {
-            getItem(holder.layoutPosition)?.let {
-                callBack.readRss(it)
-            }
+            currentArticle(holder)?.let(callBack::readRss)
         }
     }
 

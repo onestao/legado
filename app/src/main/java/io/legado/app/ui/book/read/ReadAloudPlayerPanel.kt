@@ -14,6 +14,10 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.AppCompatImageView
 import androidx.core.view.ViewCompat
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.expandVertically
@@ -44,6 +48,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -75,10 +80,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.SliderState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -98,6 +105,8 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -108,20 +117,24 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import io.legado.app.ui.widget.compose.BookCoverImage
+import io.legado.app.ui.widget.compose.LegadoComposeTheme
+import io.legado.app.ui.widget.compose.LegadoMiuixCard
 import io.legado.app.ui.widget.compose.releaseComposeImage
 import androidx.lifecycle.LifecycleOwner
 import io.legado.app.R
@@ -147,6 +160,13 @@ import io.legado.app.help.readaloud.ReadAloudSpeechPlanItem
 import io.legado.app.help.readaloud.ReadAloudSpeechPlanner
 import io.legado.app.help.readaloud.ReadAloudPlaybackState
 import io.legado.app.help.readaloud.speech.SpeechRoute
+import io.legado.app.help.readaloud.speech.SpeechSelection
+import io.legado.app.help.readaloud.speech.SpeechSelectionScope
+import io.legado.app.help.readaloud.speech.SpeechSelectionRequest
+import io.legado.app.ui.book.read.config.AudioResourceManagementActivity
+import androidx.lifecycle.lifecycleScope
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import io.legado.app.help.readaloud.speech.SpeechSpeedManager
 import io.legado.app.help.readaloud.speech.SpeechVoiceCatalogRepository
 import io.legado.app.help.readaloud.speech.SpeechVoiceEngineGroup
@@ -166,6 +186,7 @@ import io.legado.app.ui.book.read.config.SpeakEngineDialog
 import io.legado.app.ui.book.read.config.SpeechVoiceRoutePickerDialog
 import io.legado.app.ui.book.read.config.TtsPluginManageDialogFragment
 import io.legado.app.ui.book.read.config.VoiceSpeedCorrectionDialog
+import io.legado.app.ui.book.read.config.GlobalSpeechRateDialog
 import io.legado.app.ui.book.read.config.VoiceSpeedTarget
 import io.legado.app.ui.book.read.config.routeMatchesGroup
 import io.legado.app.ui.book.read.page.entities.ReadAloudCue
@@ -335,6 +356,10 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
         val chapterPreview: List<ChapterPreviewUi> = emptyList(),
         val ttsEngines: List<TtsEngineUi> = emptyList(),
         val speechRoute: SpeechRoute = SpeechRoute(),
+        val voiceBookUrl: String? = null,
+        val hasBookVoiceOverride: Boolean = false,
+        val globalSpeechRoute: SpeechRoute = SpeechRoute(),
+        val voiceSelectionBusy: Boolean = false,
         val characterPreview: List<CharacterPreviewUi> = emptyList(),
         val audioInfo: AudioInfoUi = AudioInfoUi(),
         val nearbyParagraphs: List<ParagraphUi> = emptyList(),
@@ -378,7 +403,6 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
         val voiceSpeedFollowSystemBlocked: Boolean = false
     )
 
-    private val composeView = ComposeView(context)
     private var callBack: CallBack? = null
     private var dismissedForCurrentRun = false
     private var foregroundActive = true
@@ -416,6 +440,7 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
     private var readMenuVisible = false
     private var readMenuAvoidBounds: RectF? = null
     private var openToken = 0
+    private val panelRequestEpoch = ReaderPresentationEpoch()
     private val capsuleBounds = RectF()
     private val quickPopoverBounds = RectF()
     private var quickPopoverVisible by mutableStateOf(false)
@@ -435,79 +460,95 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
     private var isEpubModeProvider: () -> Boolean = { false }
     private var isEpubMode by mutableStateOf(false)
     private var switchingTtsEngine = false
+    private var voiceSelectionBusy = false
     private var pendingTtsEngineSwitch: PendingTtsEngineSwitch? = null
     private var chapterModelCache: PlayerChapterModel? = null
     private var ttsEngineOptionsCacheKey = ""
     private var ttsEngineOptionsCache: List<TtsEngineUi> = emptyList()
 
     private var uiState by mutableStateOf(PlayerUiState())
+    private var lastPlayerBarReferenceColor: Int? = null
+
+    private val panelComposition=ReaderPanelComposition(this,{ LayoutParams(LayoutParams.MATCH_PARENT,LayoutParams.MATCH_PARENT) }) {
+            LegadoComposeTheme {
+                ReadAloudPlayerContent(
+                    state = uiState,
+                    onClose = ::closeByUser,
+                    onExpand = { openFromBottom(force = true) },
+                    onStop = ::stopReadAloud,
+                    onPlayPause = { callBack?.onClickReadAloud() },
+                    onModeChange = ::setMode,
+                    onOpenChapterList = {
+                        callBack?.openChapterList()
+                    },
+                    onPreviousChapter = { moveChapterFromPanel(-1) },
+                    onNextChapter = { moveChapterFromPanel(1) },
+                    onChapterSelect = ::selectChapterFromPanel,
+                    onOpenSettings = ::openReadAloudSetting,
+                    onTimerChange = ::setTimer,
+                    onEngineSelect = ::selectTtsEngine,
+                    onEngineSheetOpen = ::refreshTtsEngineOptions,
+                    onProgressSeek = ::seekToParagraphProgress,
+                    onCueSelect = ::seekToChapterPosition,
+                    capsulePosition = capsulePosition,
+                    onCapsulePositionChange = ::updateCapsulePosition,
+                    onCapsuleBounds = ::updateCapsuleBounds,
+                    capsuleStyle = capsuleStyle,
+                    capsulePrimaryTone = capsulePrimaryTone,
+                    inReaderSide = inReaderSide,
+                    inReaderYPercent = inReaderYPercent,
+                    capsuleFolded = capsuleFolded,
+                    capsuleAutoFold = capsuleAutoFold,
+                    capsuleInteractionVersion = capsuleInteractionVersion,
+                    readerBgColor = readerBgColor,
+                    quickPopoverVisible = quickPopoverVisible,
+                    glassSampleSource = glassSampleSourceState,
+                    isEpubMode = isEpubMode,
+                    onCapsuleFoldedChange = ::updateCapsuleFolded,
+                    onCapsuleInteraction = ::noteCapsuleInteraction,
+                    onToggleQuickPopover = ::toggleQuickPopover,
+                    onDismissQuickPopover = ::dismissQuickPopover,
+                    onPersistCapsulePosition = ::persistInReaderPosition,
+                    onPopoverBounds = ::updateQuickPopoverBounds,
+                    onPrevParagraph = { ReadAloud.prevParagraph(context) },
+                    onNextParagraph = { ReadAloud.nextParagraph(context) },
+                    onStepSpeechRate = ::stepSpeechRate,
+                    onSetSpeechRate = ::setGlobalSpeechRate,
+                    onCycleTimer = ::cycleTimer,
+                    onOpenCharacters = { callBack?.openBookCharacters() },
+                    onHideRoleDetail = ::hideRoleDetail,
+                    onOpenRoleDetail = ::openRoleDetail,
+                    onDismissRoleStatus = ::dismissRoleStatus,
+                    onRetryRoleAssignment = ::retryRoleAssignment,
+                    onRoleSegmentAssign = ::updateRoleSegmentAssignment,
+                    onOpenRoleDetailFromSheet = ::openRoleDetailFromSheet,
+                    onVoiceSpeedChanged = { refresh() }
+                )
+            }
+    }
 
     init {
         setBackgroundColor(android.graphics.Color.TRANSPARENT)
-        addView(
-            composeView,
-            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
-        )
-        composeView.setContent {
-            ReadAloudPlayerContent(
-                state = uiState,
-                onClose = ::closeByUser,
-                onExpand = { openFromBottom(force = true) },
-                onStop = ::stopReadAloud,
-                onPlayPause = { callBack?.onClickReadAloud() },
-                onModeChange = ::setMode,
-                onOpenChapterList = {
-                    callBack?.openChapterList()
-                },
-                onPreviousChapter = { moveChapterFromPanel(-1) },
-                onNextChapter = { moveChapterFromPanel(1) },
-                onChapterSelect = ::selectChapterFromPanel,
-                onOpenSettings = ::openReadAloudSetting,
-                onTimerChange = ::setTimer,
-                onEngineSelect = ::selectTtsEngine,
-                onEngineSheetOpen = ::refreshTtsEngineOptions,
-                onProgressSeek = ::seekToParagraphProgress,
-                onCueSelect = ::seekToChapterPosition,
-                capsulePosition = capsulePosition,
-                onCapsulePositionChange = ::updateCapsulePosition,
-                onCapsuleBounds = ::updateCapsuleBounds,
-                capsuleStyle = capsuleStyle,
-                capsulePrimaryTone = capsulePrimaryTone,
-                inReaderSide = inReaderSide,
-                inReaderYPercent = inReaderYPercent,
-                capsuleFolded = capsuleFolded,
-                capsuleAutoFold = capsuleAutoFold,
-                capsuleInteractionVersion = capsuleInteractionVersion,
-                readerBgColor = readerBgColor,
-                quickPopoverVisible = quickPopoverVisible,
-                glassSampleSource = glassSampleSourceState,
-                isEpubMode = isEpubMode,
-                onCapsuleFoldedChange = ::updateCapsuleFolded,
-                onCapsuleInteraction = ::noteCapsuleInteraction,
-                onToggleQuickPopover = ::toggleQuickPopover,
-                onDismissQuickPopover = ::dismissQuickPopover,
-                onPersistCapsulePosition = ::persistInReaderPosition,
-                onPopoverBounds = ::updateQuickPopoverBounds,
-                onPrevParagraph = { ReadAloud.prevParagraph(context) },
-                onNextParagraph = { ReadAloud.nextParagraph(context) },
-                onStepSpeechRate = ::stepSpeechRate,
-                onCycleTimer = ::cycleTimer,
-                onOpenCharacters = { callBack?.openBookCharacters() },
-                onHideRoleDetail = ::hideRoleDetail,
-                onOpenRoleDetail = ::openRoleDetail,
-                onDismissRoleStatus = ::dismissRoleStatus,
-                onRetryRoleAssignment = ::retryRoleAssignment,
-                onRoleSegmentAssign = ::updateRoleSegmentAssignment,
-                onOpenRoleDetailFromSheet = ::openRoleDetailFromSheet,
-                onVoiceSpeedChanged = { refresh() }
-            )
+
+    }
+
+    @Suppress("UNUSED_PARAMETER")
+    fun attach(lifecycleOwner: LifecycleOwner, callBack: CallBack) {
+        this.callBack = callBack
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (visibility == VISIBLE && panelPhase != PanelPhase.Hidden) post {
+            if (isAttachedToWindow && visibility == VISIBLE && panelPhase != PanelPhase.Hidden) panelComposition.mount()
         }
     }
 
-    fun attach(lifecycleOwner: LifecycleOwner, callBack: CallBack) {
-        this.callBack = callBack
-        composeView.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+    override fun onDetachedFromWindow() {
+        panelComposition.unmount()
+        super.onDetachedFromWindow()
     }
+
 
     fun setGlassSampleSource(source: ViewGroup?) {
         glassSampleSourceState = source
@@ -607,11 +648,12 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
                         )
                 if (switchingTtsEngine) {
                     val pendingSwitch = pendingTtsEngineSwitch
-                    if (pendingSwitch?.wasPlaying == true) {
+                    if (pendingSwitch != null && ReadBook.book?.bookUrl == pendingSwitch.bookUrl &&
+                        ReadBook.durChapterIndex == pendingSwitch.chapterIndex) {
                         pendingTtsEngineSwitch = null
                         ReadAloud.play(
                             context = context,
-                            play = true,
+                            play = pendingSwitch.wasPlaying,
                             pageIndex = pendingSwitch.pageIndex,
                             startPos = pendingSwitch.startPos
                         )
@@ -1206,6 +1248,9 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
         )
     }
 
+    /** Same opaque base as the safe-area strips in CoverAtmosphereBackdrop. */
+    fun statusBarReferenceColor(): Int = playerBackdropBaseColor(ReaderSheetStyle.resolve(context))
+
     fun isExpanded(): Boolean = visibility == VISIBLE && expanded
 
     fun isFullPanelActive(): Boolean {
@@ -1229,6 +1274,14 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
     fun refresh() {
         refreshCapsulePreferences()
         uiState = buildState(uiState.mode)
+        if (isExpanded()) {
+            val reference = statusBarReferenceColor()
+            val previous = lastPlayerBarReferenceColor
+            lastPlayerBarReferenceColor = reference
+            if (previous != null && previous != reference) {
+                callBack?.onReadAloudPlayerVisibilityChanged(isAnyOverlayActive())
+            }
+        }
     }
 
     fun onReadAloudConfigChanged(scope: String?) {
@@ -1243,7 +1296,8 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
                 invalidateTtsEngineOptions()
                 chapterModelCache = null
             }
-            EventBus.READ_ALOUD_CONFIG_SCOPE_AUDIO -> {
+            EventBus.READ_ALOUD_CONFIG_SCOPE_AUDIO,
+            EventBus.READ_ALOUD_CONFIG_SCOPE_RATE -> {
                 chapterModelCache = null
             }
             else -> {
@@ -1255,11 +1309,15 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
     }
 
     private fun showPanel(expand: Boolean = true, animateFromBottom: Boolean = true) {
+        val request = panelRequestEpoch.advance()
         post {
+            if (!panelRequestEpoch.isCurrent(request) || !isAttachedToWindow) return@post
             val wasAnyOverlay = isAnyOverlayActive()
             val wasExpanded = expanded
+            val wasFullPanelActive = isFullPanelActive()
             refreshCapsulePreferences()
-            if (expand && animateFromBottom && !AppConfig.isEInkMode) {
+            val composeView = panelComposition.mount()
+            if (expand && readerMotionEnabled(context, animateFromBottom)) {
                 expanded = false
                 opening = true
                 panelPhase = PanelPhase.Opening
@@ -1278,6 +1336,7 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
                 ViewCompat.requestApplyInsets(this)
                 ViewCompat.requestApplyInsets(composeView)
                 postOnAnimation {
+                    if (!panelRequestEpoch.isCurrent(request) || !isAttachedToWindow || panelPhase != PanelPhase.Opening) return@postOnAnimation
                     expanded = true
                     opening = false
                     panelPhase = PanelPhase.Expanded
@@ -1290,6 +1349,7 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
                         readMenuAvoidBounds = readMenuAvoidBounds?.let(::RectF),
                         openToken = openToken
                     )
+                    lastPlayerBarReferenceColor = statusBarReferenceColor()
                     if (!wasAnyOverlay || !wasExpanded) {
                         callBack?.onReadAloudPlayerVisibilityChanged(isAnyOverlayActive())
                     }
@@ -1315,17 +1375,20 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
                 readMenuAvoidBounds = readMenuAvoidBounds?.let(::RectF),
                 openToken = openToken
             )
-            if (!wasAnyOverlay || wasExpanded != expanded) {
+            lastPlayerBarReferenceColor = if (expand) statusBarReferenceColor() else null
+            if (!wasAnyOverlay || wasExpanded != expanded || wasFullPanelActive != isFullPanelActive()) {
                 callBack?.onReadAloudPlayerVisibilityChanged(isAnyOverlayActive())
             }
         }
     }
 
     private fun hidePanel() {
+        panelRequestEpoch.advance()
         val wasAnyOverlay = isAnyOverlayActive()
         expanded = false
         opening = false
         panelPhase = PanelPhase.Hidden
+        lastPlayerBarReferenceColor = null
         visibility = GONE
         capsuleFolded = false
         swallowingDismissGesture = false
@@ -1337,6 +1400,7 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
             opening = false,
             panelPhase = PanelPhase.Hidden
         )
+        panelComposition.unmount()
         if (wasAnyOverlay) {
             callBack?.onReadAloudPlayerVisibilityChanged(false)
         }
@@ -1403,10 +1467,14 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
 
     private fun stepSpeechRate(delta: Int) {
         val baseRate = if (AppConfig.ttsFlowSys) AppConfig.defaultSpeechRate else AppConfig.ttsSpeechRate
-        if (AppConfig.ttsFlowSys) {
-            AppConfig.ttsFlowSys = false
-        }
-        AppConfig.ttsSpeechRate = ReadAloudCapsuleLogic.stepSpeechRate(baseRate, delta)
+        setGlobalSpeechRate(ReadAloudCapsuleLogic.stepSpeechRate(baseRate, delta), false)
+    }
+
+    private fun setGlobalSpeechRate(rate: Int, followSystem: Boolean) {
+        val safeRate = rate.coerceIn(0, 45)
+        if (AppConfig.ttsSpeechRate == safeRate && AppConfig.ttsFlowSys == followSystem) return
+        AppConfig.ttsSpeechRate = safeRate
+        AppConfig.ttsFlowSys = followSystem
         ReadAloud.upTtsSpeechRate(context)
         refresh()
     }
@@ -1468,53 +1536,62 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
         uiState = uiState.copy(timerMinute = minute)
     }
 
-    private fun selectTtsEngine(value: String) {
-        val route = SpeechRoute.fromTtsEngineValue(value)
-        val wasRunning = BaseReadAloudService.isRun
-        val wasPlaying = BaseReadAloudService.isPlay()
-        val pageIndex = ReadBook.durPageIndex
-        val startPos = ReadBook.curTextChapter
-            ?.getReadLength(pageIndex)
-            ?.let { (ReadBook.durChapterPos - it).coerceAtLeast(0) }
-            ?: 0
-        ReadBook.book?.setTtsEngine(null)
-        AppConfig.ttsEngine = value
-        invalidateTtsEngineOptions()
-        if (wasRunning) {
-            switchingTtsEngine = true
-            pendingTtsEngineSwitch = PendingTtsEngineSwitch(
-                wasPlaying = wasPlaying,
-                pageIndex = pageIndex,
-                startPos = startPos
-            )
-        } else {
-            switchingTtsEngine = false
-            pendingTtsEngineSwitch = null
-        }
-        ReadAloud.upReadAloudClass()
-        when (route.engineType) {
-            SpeechRoute.ENGINE_HTTP -> {
-                route.engineValue.toLongOrNull()
-                    ?.let { appDb.httpTTSDao.get(it) }
-                    ?.takeIf { !it.loginUrl.isNullOrBlank() && it.getLoginInfo().isNullOrBlank() }
-                    ?.let { httpTts ->
-                        context.startActivity<SourceLoginActivity> {
-                            putExtra("type", "httpTts")
-                            putExtra("key", httpTts.id.toString())
-                        }
+    private fun selectTtsEngine(request: SpeechSelectionRequest) {
+        if(voiceSelectionBusy || switchingTtsEngine) return
+        val owner = context as? AppCompatActivity ?: return
+        voiceSelectionBusy=true
+        uiState=uiState.copy(voiceSelectionBusy=true)
+        owner.lifecycleScope.launch {
+            try {
+                val result=SpeechSelection.apply(request.scope,request.route,request.expectedBookUrl)
+                if(!result.applied){
+                    context.toastOnUi(result.message)
+                    result.loginSourceId?.let { id ->
+                        context.startActivity<SourceLoginActivity> { putExtra("type","httpTts");putExtra("key",id.toString()) }
                     }
-            }
-            SpeechRoute.ENGINE_PLUGIN -> {
-                if (io.legado.app.help.readaloud.plugin.TtsPluginManager.findProvider(route.engineValue) == null) {
-                    context.toastOnUi("对应 TTS 插件未安装或未启用，请在引擎管理中启用")
-                } else if (io.legado.app.help.readaloud.plugin.TtsPluginManager.missingRequiredConfigFields(route.engineValue).isNotEmpty()) {
-                    context.toastOnUi("该插件引擎缺少必填参数，请在引擎管理中配置")
+                    return@launch
                 }
+                invalidateTtsEngineOptions()
+                chapterModelCache=null
+                context.toastOnUi(result.message)
+                // A global default change with a book override is deliberately inaudible.
+                if(!result.effectiveChanged)return@launch
+                val activeUrl=BaseReadAloudService.activeBookUrl
+                val wasRunning=BaseReadAloudService.isRun
+                if(!SpeechSelection.mayResync(result.bookUrl,ReadBook.book?.bookUrl,wasRunning,activeUrl))return@launch
+                if(!wasRunning) {
+                    try {ReadAloud.refreshReadAloudClass()}
+                    catch(e:Exception) {
+                        val restored=SpeechSelection.rollbackIfUnchanged(result)
+                        context.toastOnUi(if(restored) "无法应用音色，已恢复原设置" else "无法应用音色，请检查配置")
+                    }
+                    return@launch
+                }
+                // Preserve the actual active reading chapter and cue when it matches this reader.
+                val progress=BaseReadAloudService.activeReadAloudProgress()
+                if(progress!=null && (progress.bookUrl!=result.bookUrl || progress.chapterIndex!=ReadBook.durChapterIndex)){
+                    context.toastOnUi("当前朗读位置不同，音色将在下次启动时应用")
+                    return@launch
+                }
+                val chapter=ReadBook.curTextChapter
+                val chapterPosition=progress?.chapterPosition ?: ReadBook.durChapterPos
+                val pageIndex=chapter?.getPageIndexByCharIndex(chapterPosition)?.takeIf{it>=0} ?: ReadBook.durPageIndex
+                val startPos=chapter?.getReadLength(pageIndex)?.let{(chapterPosition-it).coerceAtLeast(0)} ?: 0
+                switchingTtsEngine=true
+                pendingTtsEngineSwitch=PendingTtsEngineSwitch(BaseReadAloudService.isPlay(),pageIndex,startPos,result.bookUrl,ReadBook.durChapterIndex)
+                try {ReadAloud.upReadAloudClass()}
+                catch(e:Exception){
+                    switchingTtsEngine=false;pendingTtsEngineSwitch=null
+                    val restored=SpeechSelection.rollbackIfUnchanged(result)
+                    runCatching {ReadAloud.refreshReadAloudClass()}
+                    context.toastOnUi(if(restored) "切换音色失败，已恢复原设置" else "切换音色失败，请检查配置")
+                }
+            }finally{
+                voiceSelectionBusy=false
+                uiState=buildState(uiState.mode)
             }
         }
-        uiState = buildState(uiState.mode)
     }
-
 
     private fun setMode(mode: DisplayMode) {
         val targetMode = if (!AppConfig.aiReadAloudRoleEnabled && mode == DisplayMode.Scene) {
@@ -1854,6 +1931,10 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
             chapterPreview = model?.chapterPreview.orEmpty(),
             ttsEngines = engineOptions,
             speechRoute = speechRoute,
+            voiceBookUrl = ReadBook.book?.bookUrl,
+            hasBookVoiceOverride = ReadBook.book?.readConfig?.ttsEngine != null,
+            globalSpeechRoute = SpeechRoute.fromTtsEngineValue(AppConfig.ttsEngine),
+            voiceSelectionBusy = voiceSelectionBusy,
             characterPreview = model?.characterPreview.orEmpty(),
             audioInfo = model?.audioInfo ?: AudioInfoUi(enabled = AppConfig.aiReadAloudBgmEnabled),
             nearbyParagraphs = nearby,
@@ -2233,7 +2314,7 @@ private fun ReadAloudPlayerContent(
     onChapterSelect: (Int) -> Unit,
     onOpenSettings: () -> Unit,
     onTimerChange: (Int) -> Unit,
-    onEngineSelect: (String) -> Unit,
+    onEngineSelect: (SpeechSelectionRequest) -> Unit,
     onEngineSheetOpen: () -> Unit,
     onProgressSeek: (Float) -> Unit,
     onCueSelect: (Int) -> Unit,
@@ -2260,6 +2341,7 @@ private fun ReadAloudPlayerContent(
     onPrevParagraph: () -> Unit,
     onNextParagraph: () -> Unit,
     onStepSpeechRate: (Int) -> Unit,
+    onSetSpeechRate: (Int, Boolean) -> Unit,
     onCycleTimer: () -> Unit,
     onOpenCharacters: () -> Unit,
     onHideRoleDetail: () -> Unit,
@@ -2270,17 +2352,21 @@ private fun ReadAloudPlayerContent(
     onOpenRoleDetailFromSheet: () -> Unit = {},
     onVoiceSpeedChanged: () -> Unit = {}
 ) {
-    val palette = ReaderSheetStyle.resolve(LocalContext.current)
+    val context = LocalContext.current
+    val palette = ReaderSheetStyle.resolve(context)
     val colors = rememberPlayerColors(palette)
     val density = LocalDensity.current
     var activeSheet by remember { mutableStateOf(PlayerSheet.None) }
     var sheetVisible by remember { mutableStateOf(false) }
     val animateTextChanges = !AppConfig.isEInkMode && state.foregroundActive
-    val animatePanelChanges = !AppConfig.isEInkMode && state.foregroundActive
+    val animatePanelChanges = readerMotionEnabled(LocalContext.current, state.foregroundActive)
+    val panelSpatial = readerSpatialMotion(animatePanelChanges)
+    val panelEffects = readerEffectsMotion(animatePanelChanges)
     var sceneFullscreen by remember { mutableStateOf(false) }
     var sceneFullscreenTopBarHeight by remember { mutableStateOf(0.dp) }
     var editingRoleSegment by remember { mutableStateOf<AiReadAloudRolePreviewSegment?>(null) }
     var voiceSpeedDialogTarget by remember { mutableStateOf<VoiceSpeedTarget?>(null) }
+    var globalSpeedDialogVisible by remember { mutableStateOf(false) }
     val sceneFullscreenActive = sceneFullscreen &&
             state.mode == ReadAloudPlayerPanel.DisplayMode.Scene &&
             state.panelPhase == ReadAloudPlayerPanel.PanelPhase.Expanded &&
@@ -2306,6 +2392,19 @@ private fun ReadAloudPlayerContent(
     PlayerBackHandler(enabled = sceneFullscreenActive) {
         sceneFullscreen = false
     }
+    LaunchedEffect(state.panelPhase) {
+        if (state.panelPhase != ReadAloudPlayerPanel.PanelPhase.Expanded) {
+            sheetVisible = false
+            activeSheet = PlayerSheet.None
+            globalSpeedDialogVisible = false
+            voiceSpeedDialogTarget = null
+        }
+    }
+    PlayerBackHandler(enabled = sheetVisible && activeSheet != PlayerSheet.None &&
+        state.panelPhase == ReadAloudPlayerPanel.PanelPhase.Expanded &&
+        !sceneFullscreenActive && !state.roleDetailVisible && !globalSpeedDialogVisible && voiceSpeedDialogTarget == null && editingRoleSegment == null) {
+        sheetVisible = false
+    }
     val sheetEnter = if (animatePanelChanges) {
         fadeIn(tween(180, easing = FastOutSlowInEasing)) +
                 slideInVertically(tween(240, easing = FastOutSlowInEasing)) { height -> height / 6 } +
@@ -2329,10 +2428,8 @@ private fun ReadAloudPlayerContent(
     Box(modifier = Modifier.fillMaxSize()) {
         AnimatedVisibility(
             visible = state.panelPhase == ReadAloudPlayerPanel.PanelPhase.Expanded,
-            enter = slideInVertically(tween(420, easing = FastOutSlowInEasing)) { it } +
-                    fadeIn(tween(260, easing = FastOutSlowInEasing)),
-            exit = slideOutVertically(tween(300, easing = FastOutSlowInEasing)) { it } +
-                    fadeOut(tween(180, easing = FastOutSlowInEasing))
+            enter = slideInVertically(animationSpec = panelSpatial) { it } + fadeIn(panelEffects),
+            exit = slideOutVertically(animationSpec = panelSpatial) { it } + fadeOut(panelEffects)
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
                 CoverAtmosphereBackdrop(
@@ -2340,22 +2437,72 @@ private fun ReadAloudPlayerContent(
                     colors = colors,
                     animateFluid = !sceneFullscreenActive
                 )
-        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-            val landscape = maxWidth > maxHeight
+        BoxWithConstraints(
+            modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)
+        ) {
+            val viewportWidth = maxWidth
+            val viewportHeight = maxHeight
+            val landscape = viewportWidth > viewportHeight
             val short = maxHeight < 660.dp
             val veryShort = maxHeight < 560.dp
-            val sidePadding = when {
-                landscape -> 34.dp
-                maxWidth < 360.dp -> 18.dp
-                else -> 24.dp
+            val sidePadding = if (landscape) 16.dp else if (maxWidth < 360.dp) 12.dp else 16.dp
+            val topPadding = if (veryShort) 6.dp else 8.dp
+            val bottomPadding = if (veryShort) 8.dp else 12.dp
+            var measuredControlsHeight by remember { mutableStateOf(0.dp) }
+
+            val controls: @Composable () -> Unit = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onGloballyPositioned { coordinates ->
+                            measuredControlsHeight = with(density) { coordinates.size.height.toDp() }
+                        },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    QuickSpeedStrip(
+                        state = state,
+                        colors = colors,
+                        onOpenGlobalSpeed = { voiceSpeedDialogTarget = null; globalSpeedDialogVisible = true },
+                        onOpenVoiceSpeed = {
+                            globalSpeedDialogVisible = false
+                            voiceSpeedDialogTarget = VoiceSpeedTarget(
+                                route = state.actualRoute,
+                                engineName = state.actualEngineName,
+                                speakerName = state.actualSpeakerName,
+                                isFallback = state.actualRouteFallback,
+                                isDirectSystemTts = state.actualRoute.engineType != SpeechRoute.ENGINE_HTTP &&
+                                    state.actualRoute.engineType != SpeechRoute.ENGINE_PLUGIN,
+                                pluginBaseSpeed = state.actualPluginBaseSpeed
+                            )
+                        }
+                    )
+                    MinimalProgress(state, colors, onProgressSeek)
+                    PlayerControlDock(
+                        state = state,
+                        colors = colors,
+                        compact = landscape || veryShort,
+                        activeSheet = if (sheetVisible) activeSheet else PlayerSheet.None,
+                        onSheetChange = { sheet ->
+                            if (sheetVisible && activeSheet == sheet) {
+                                sheetVisible = false
+                            } else {
+                                if (sheet == PlayerSheet.Engine) onEngineSheetOpen()
+                                activeSheet = sheet
+                                sheetVisible = true
+                            }
+                        },
+                        onPlayPause = onPlayPause,
+                        onPreviousChapter = onPreviousChapter,
+                        onNextChapter = onNextChapter,
+                        onOpenChapterList = onOpenChapterList
+                    )
+                }
             }
-            val topPadding = if (veryShort) 10.dp else 18.dp
-            val bottomPadding = if (veryShort) 16.dp else 26.dp
 
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .windowInsetsPadding(WindowInsets.safeDrawing)
                     .padding(start = sidePadding, end = sidePadding, top = topPadding, bottom = bottomPadding),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
@@ -2384,22 +2531,39 @@ private fun ReadAloudPlayerContent(
                             }
                         )
                         RoleAssignmentStatus(state = state, colors = colors, onOpen = onOpenRoleDetail)
-                        Spacer(modifier = Modifier.height(if (veryShort) 4.dp else 10.dp))
+                        Spacer(modifier = Modifier.height(4.dp))
                     }
                 }
                 if (landscape) {
-                    LandscapePlayerBody(
-                        state = state,
-                        colors = colors,
-                        short = short,
-                        sceneFullscreen = sceneFullscreenActive,
-                        sceneFullscreenTopInset = sceneFullscreenTopInset,
-                        animateTextChanges = animateTextChanges,
-                        onCueSelect = onCueSelect,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                    )
+                    // A separate control column frees vertical room for the text in split screen/landscape.
+                    Row(
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        LandscapePlayerBody(
+                            state = state,
+                            colors = colors,
+                            short = short,
+                            sceneFullscreen = sceneFullscreenActive,
+                            sceneFullscreenTopInset = sceneFullscreenTopInset,
+                            animateTextChanges = animateTextChanges,
+                            onCueSelect = onCueSelect,
+                            onSwipeModeChange = { mode -> sheetVisible=false; sceneFullscreen=false; onModeChange(mode) },
+                            swipeEnabled = !sheetVisible && !sceneFullscreenActive && !state.roleDetailVisible &&
+                                !globalSpeedDialogVisible && voiceSpeedDialogTarget == null && editingRoleSegment == null &&
+                                state.panelPhase == ReadAloudPlayerPanel.PanelPhase.Expanded && state.foregroundActive && !AppConfig.isEInkMode,
+                            modifier = Modifier.weight(1f).fillMaxHeight()
+                        )
+                        if (!sceneFullscreenActive) {
+                            val controlsWidth = (viewportWidth * 0.42f).coerceAtMost(320.dp)
+                            Box(
+                                modifier = Modifier.width(controlsWidth).fillMaxHeight()
+                                    .verticalScroll(rememberScrollState()),
+                                contentAlignment = Alignment.Center
+                            ) { controls() }
+                        }
+                    }
                 } else {
                     PortraitPlayerBody(
                         state = state,
@@ -2410,58 +2574,20 @@ private fun ReadAloudPlayerContent(
                         sceneFullscreenTopInset = sceneFullscreenTopInset,
                         animateTextChanges = animateTextChanges,
                         onCueSelect = onCueSelect,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
+                        onSwipeModeChange = { mode -> sheetVisible=false; sceneFullscreen=false; onModeChange(mode) },
+                        swipeEnabled = !sheetVisible && !sceneFullscreenActive && !state.roleDetailVisible &&
+                                !globalSpeedDialogVisible && voiceSpeedDialogTarget == null && editingRoleSegment == null &&
+                                state.panelPhase == ReadAloudPlayerPanel.PanelPhase.Expanded && state.foregroundActive && !AppConfig.isEInkMode,
+                        modifier = Modifier.fillMaxWidth().weight(1f)
                     )
-                }
-                AnimatedVisibility(
-                    visible = !sceneFullscreenActive,
-                    enter = fadeIn(tween(180, easing = FastOutSlowInEasing)) +
-                            expandVertically(tween(180, easing = FastOutSlowInEasing)),
-                    exit = shrinkVertically(tween(160, easing = FastOutSlowInEasing)) +
-                            fadeOut(tween(140, easing = FastOutSlowInEasing))
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Spacer(modifier = Modifier.height(if (veryShort) 8.dp else 14.dp))
-                        QuickSpeedStrip(
-                            state = state,
-                            colors = colors,
-                            onOpenVoiceSpeed = {
-                                voiceSpeedDialogTarget = VoiceSpeedTarget(
-                                    route = state.actualRoute,
-                                    engineName = state.actualEngineName,
-                                    speakerName = state.actualSpeakerName,
-                                    isFallback = state.actualRouteFallback,
-                                    isDirectSystemTts = state.actualRoute.engineType != SpeechRoute.ENGINE_HTTP &&
-                                        state.actualRoute.engineType != SpeechRoute.ENGINE_PLUGIN,
-                                    pluginBaseSpeed = state.actualPluginBaseSpeed
-                                )
-                            }
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        MinimalProgress(state, colors, onProgressSeek)
-                        Spacer(modifier = Modifier.height(if (veryShort) 8.dp else 12.dp))
-                        PlayerControlDock(
-                            state = state,
-                            colors = colors,
-                            activeSheet = if (sheetVisible) activeSheet else PlayerSheet.None,
-                            onSheetChange = { sheet ->
-                                if (sheetVisible && activeSheet == sheet) {
-                                    sheetVisible = false
-                                } else {
-                                    if (sheet == PlayerSheet.Engine) {
-                                        onEngineSheetOpen()
-                                    }
-                                    activeSheet = sheet
-                                    sheetVisible = true
-                                }
-                            },
-                            onPlayPause = onPlayPause,
-                            onPreviousChapter = onPreviousChapter,
-                            onNextChapter = onNextChapter,
-                            onOpenChapterList = onOpenChapterList
-                        )
+                    AnimatedVisibility(
+                        visible = !sceneFullscreenActive,
+                        enter = fadeIn(tween(180, easing = FastOutSlowInEasing)) +
+                                expandVertically(tween(180, easing = FastOutSlowInEasing)),
+                        exit = shrinkVertically(tween(160, easing = FastOutSlowInEasing)) +
+                                fadeOut(tween(140, easing = FastOutSlowInEasing))
+                    ) {
+                        controls()
                     }
                 }
             }
@@ -2479,13 +2605,17 @@ private fun ReadAloudPlayerContent(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .windowInsetsPadding(WindowInsets.safeDrawing)
                     .padding(
                         start = sidePadding,
                         end = sidePadding,
-                        bottom = bottomPadding + 138.dp
+                        bottom = ReadAloudPanelLayout.sheetBottomGap(
+                            viewportHeightDp = viewportHeight.value,
+                            controlsHeightDp = measuredControlsHeight.value,
+                            bottomPaddingDp = bottomPadding.value,
+                            landscape = landscape
+                        ).dp
                     ),
-                contentAlignment = Alignment.BottomCenter
+                contentAlignment = if (landscape) Alignment.BottomEnd else Alignment.BottomCenter
             ) {
                 AnimatedVisibility(
                     visible = sheetVisible && activeSheet != PlayerSheet.None,
@@ -2502,9 +2632,14 @@ private fun ReadAloudPlayerContent(
                         onChapterSelect = onChapterSelect,
                         onTimerChange = onTimerChange,
                         onEngineSelect = onEngineSelect,
+                        onOpenVoiceManagement = {
+                            sheetVisible = false
+                            AudioResourceManagementActivity.start(context, AudioResourceManagementActivity.Section.HOME)
+                        },
                         onOpenCharacters = onOpenCharacters,
                         onRetryRoleAssignment = onRetryRoleAssignment,
-                        onOpenRoleDetailFromSheet = onOpenRoleDetailFromSheet
+                        onOpenRoleDetailFromSheet = onOpenRoleDetailFromSheet,
+                        modifier = if (landscape) Modifier.widthIn(max = (viewportWidth * 0.60f).coerceAtMost(520.dp)) else Modifier
                     )
                 }
             }
@@ -2519,7 +2654,6 @@ private fun ReadAloudPlayerContent(
                     onExit = { sceneFullscreen = false },
                     modifier = Modifier
                         .align(Alignment.TopCenter)
-                        .windowInsetsPadding(WindowInsets.safeDrawing)
                         .padding(start = sidePadding, end = sidePadding, top = topPadding)
                         .onGloballyPositioned { coordinates ->
                             sceneFullscreenTopBarHeight = with(density) {
@@ -2585,6 +2719,12 @@ private fun ReadAloudPlayerContent(
             onRetry = onRetryRoleAssignment,
             onEditSegment = { editingRoleSegment = it }
         )
+        if (globalSpeedDialogVisible) {
+            GlobalSpeechRateDialog(
+                rate = state.speechRate, followSystem = state.followSystemSpeechRate,
+                onApply = onSetSpeechRate, onDismiss = { globalSpeedDialogVisible = false }
+            )
+        }
         voiceSpeedDialogTarget?.let { lockedTarget ->
             VoiceSpeedCorrectionDialog(
                 target = lockedTarget,
@@ -2648,7 +2788,9 @@ internal const val READ_ALOUD_CAPSULE_HEIGHT_DP = 54
 private data class PendingTtsEngineSwitch(
     val wasPlaying: Boolean,
     val pageIndex: Int,
-    val startPos: Int
+    val startPos: Int,
+    val bookUrl: String?,
+    val chapterIndex: Int
 )
 
 private data class PlayerChapterModel(
@@ -2681,10 +2823,19 @@ private data class PlayerChapterModel(
     val audioInfo: ReadAloudPlayerPanel.AudioInfoUi
 )
 
+private fun playerBackdropBaseColor(palette: ReaderSheetStyle.Palette): Int {
+    val light = ColorUtils.isColorLight(palette.surface)
+    return ColorUtils.blendColors(
+        palette.surface,
+        if (light) android.graphics.Color.WHITE else android.graphics.Color.BLACK,
+        if (light) 0.72f else 0.68f
+    ) or 0xff000000.toInt()
+}
+
 @Composable
 internal fun rememberPlayerColors(palette: ReaderSheetStyle.Palette): PlayerColors {
     val accent = Color(palette.accentColor)
-    val night = AppConfig.isNightTheme || !ColorUtils.isColorLight(palette.surface)
+    val night = !ColorUtils.isColorLight(playerBackdropBaseColor(palette))
     val panel = if (night) {
         Color(ColorUtils.blendColors(palette.panel, android.graphics.Color.BLACK, 0.50f))
     } else {
@@ -2697,19 +2848,15 @@ internal fun rememberPlayerColors(palette: ReaderSheetStyle.Palette): PlayerColo
     }
     return PlayerColors(
         night = night,
-        background = if (night) {
-            Color(ColorUtils.blendColors(palette.surface, android.graphics.Color.BLACK, 0.68f))
-        } else {
-            Color(ColorUtils.blendColors(palette.surface, android.graphics.Color.WHITE, 0.72f))
-        },
+        background = Color(playerBackdropBaseColor(palette)),
         panel = panel,
         panelStrong = panelStrong,
-        panelBorder = Color.Transparent,
+        panelBorder = Color(palette.stroke),
         primaryText = Color(palette.textColor).copy(alpha = 0.94f),
         secondaryText = Color(palette.secondaryTextColor).copy(alpha = 0.88f),
         subtleText = Color(palette.secondaryTextColor).copy(alpha = 0.66f),
         accent = accent,
-        accentText = if (ColorUtils.isColorLight(palette.accentColor)) Color.Black else Color.White,
+        accentText = if (ColorUtils.prefersDarkForeground(palette.accentColor)) Color.Black else Color.White,
         fluidA = accent,
         fluidB = Color(ColorUtils.blendColors(palette.accentColor, 0xFF9E5A2A.toInt(), 0.38f)),
         fluidC = Color(ColorUtils.blendColors(palette.primaryColor, 0xFF24505A.toInt(), 0.42f))
@@ -2756,6 +2903,12 @@ private fun CoverAtmosphereBackdrop(
                     )
                 )
         )
+        val density = LocalDensity.current
+        val topInset = with(density) { WindowInsets.safeDrawing.getTop(this).toDp() }
+        val bottomInset = with(density) { WindowInsets.safeDrawing.getBottom(this).toDp() }
+        // Cover and fluid animation must never alter contrast behind system icons.
+        Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(topInset).background(colors.background))
+        Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(bottomInset).background(colors.background))
     }
 }
 
@@ -3131,35 +3284,25 @@ private fun MinimalHeader(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(46.dp),
-        verticalAlignment = Alignment.CenterVertically
+            .heightIn(min = 44.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Box(
-            modifier = Modifier.weight(1f),
-            contentAlignment = Alignment.CenterStart
-        ) {
-            HeaderIconButton(
-                icon = R.drawable.ic_expand_more,
-                contentDescription = "收起",
-                colors = colors,
-                onClick = onClose
-            )
-        }
-        Box(contentAlignment = Alignment.Center) {
+        HeaderIconButton(
+            icon = R.drawable.ic_expand_more,
+            contentDescription = "收起",
+            colors = colors,
+            onClick = onClose
+        )
+        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
             ModeSwitch(mode, multiRoleEnabled, colors, onModeChange)
         }
-        Row(
-            modifier = Modifier.weight(1f),
-            horizontalArrangement = Arrangement.End,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            HeaderIconButton(
-                icon = R.drawable.ic_settings,
-                contentDescription = "设置",
-                colors = colors,
-                onClick = onOpenSettings
-            )
-        }
+        HeaderIconButton(
+            icon = R.drawable.ic_settings,
+            contentDescription = "设置",
+            colors = colors,
+            onClick = onOpenSettings
+        )
     }
 }
 
@@ -3237,11 +3380,11 @@ private fun RoleAssignmentStatus(
     ) {
         Row(
             modifier = Modifier
-                .padding(top = 8.dp)
+                .padding(top = 3.dp)
                 .widthIn(max = 520.dp)
                 .fillMaxWidth()
                 .clickable(onClick = onOpen)
-                .padding(horizontal = 14.dp, vertical = 9.dp),
+                .padding(horizontal = 8.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -3255,7 +3398,9 @@ private fun RoleAssignmentStatus(
             }
             Text(
                 text = state.roleStatusText,
-                color = if (state.roleStatusError) Color(0xFFFF8A9A) else colors.primaryText,
+                color = if (state.roleStatusError) {
+                    if (colors.night) Color(0xFFFF8A9A) else Color(0xFF9F263B)
+                } else colors.primaryText,
                 fontSize = 12.sp,
                 lineHeight = 17.sp,
                 maxLines = 2,
@@ -3374,9 +3519,10 @@ private fun RoleDialogAction(
 }
 
 @Composable
-private fun QuickSpeedStrip(
+internal fun QuickSpeedStrip(
     state: ReadAloudPlayerPanel.PlayerUiState,
     colors: PlayerColors,
+    onOpenGlobalSpeed: () -> Unit,
     onOpenVoiceSpeed: () -> Unit
 ) {
     val actionShape = LocalContext.current.composeActionShape()
@@ -3402,19 +3548,22 @@ private fun QuickSpeedStrip(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Surface(
+            onClick = onOpenGlobalSpeed,
+            modifier = Modifier.heightIn(min = 48.dp).testTag("player-speed-global"),
             shape = actionShape,
             color = colors.panel.copy(alpha = 0.72f),
             border = BorderStroke(1.dp, colors.panelBorder)
         ) {
             Text(
                 text = globalText,
-                color = colors.secondaryText,
-                fontSize = 11.sp,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                color = colors.primaryText,
+                fontSize = 12.sp,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp)
             )
         }
         Surface(
             onClick = onOpenVoiceSpeed,
+            modifier = Modifier.heightIn(min = 48.dp).testTag("player-speed-correction"),
             shape = actionShape,
             color = if (highlighted) colors.accent.copy(alpha = 0.22f) else colors.panel.copy(alpha = 0.85f),
             border = BorderStroke(1.dp, if (highlighted) colors.accent else colors.panelBorder)
@@ -3424,7 +3573,7 @@ private fun QuickSpeedStrip(
                 color = if (highlighted) colors.accent else colors.primaryText,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Medium,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp)
             )
         }
     }
@@ -4124,9 +4273,9 @@ private fun HeaderIconButton(
 ) {
     Surface(
         onClick = onClick,
-        modifier = Modifier.size(42.dp),
+        modifier = Modifier.size(48.dp),
         shape = CircleShape,
-        color = Color.White.copy(alpha = 0.12f),
+        color = colors.panel,
     ) {
         Box(contentAlignment = Alignment.Center) {
             Icon(
@@ -4140,7 +4289,7 @@ private fun HeaderIconButton(
 }
 
 @Composable
-private fun ModeSwitch(
+internal fun ModeSwitch(
     mode: ReadAloudPlayerPanel.DisplayMode,
     multiRoleEnabled: Boolean,
     colors: PlayerColors,
@@ -4156,16 +4305,18 @@ private fun ModeSwitch(
     }
     Row(
         modifier = Modifier
-            .width(if (multiRoleEnabled) 188.dp else 132.dp)
-            .height(32.dp)
+            .widthIn(max = if (multiRoleEnabled) 260.dp else 190.dp)
+            .fillMaxWidth()
+            .heightIn(min = 54.dp)
             .clip(actionShape)
-            .background(Color.White.copy(alpha = 0.13f))
+            .background(colors.panel)
             .padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(3.dp)
     ) {
         modes.forEach { (displayMode, text) ->
             ModeChip(
                 text = text,
+                modeKey = displayMode.name,
                 selected = mode == displayMode,
                 fullscreenHint = mode == ReadAloudPlayerPanel.DisplayMode.Scene &&
                         displayMode == ReadAloudPlayerPanel.DisplayMode.Scene,
@@ -4182,6 +4333,7 @@ private fun ModeSwitch(
 @Composable
 private fun ModeChip(
     text: String,
+    modeKey:String,
     selected: Boolean,
     fullscreenHint: Boolean,
     colors: PlayerColors,
@@ -4189,32 +4341,38 @@ private fun ModeChip(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
+    val animate=readerMotionEnabled(LocalContext.current,true)
+    val background by animateColorAsState(if(selected)colors.accent else Color.Transparent,
+        animationSpec=if(animate)tween(180) else snap(),label="playerMode")
     Box(
         modifier = modifier
-            .fillMaxHeight()
+            .heightIn(min=48.dp)
+            .testTag("player-mode:$modeKey")
             .clip(shape)
-            .background(if (selected) colors.accent else Color.Transparent)
+            .background(background)
+            .semantics { this.selected = selected }
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
         ) {
             Text(
                 text = text,
                 color = if (selected) colors.accentText else colors.secondaryText,
-                fontSize = 11.sp,
+                fontSize = 12.sp,
+                lineHeight = 14.sp,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                maxLines = 1
+                maxLines = 2
             )
             if (fullscreenHint) {
                 Text(
                     text = "全屏",
-                    color = colors.accentText.copy(alpha = 0.78f),
-                    fontSize = 8.sp,
-                    maxLines = 1,
-                    modifier = Modifier.padding(start = 3.dp)
+                    color = colors.accentText,
+                    fontSize = 9.sp,
+                    lineHeight = 11.sp,
+                    maxLines = 2
                 )
             }
         }
@@ -4231,42 +4389,48 @@ private fun PortraitPlayerBody(
     sceneFullscreenTopInset: Dp,
     animateTextChanges: Boolean,
     onCueSelect: (Int) -> Unit,
+    onSwipeModeChange:(ReadAloudPlayerPanel.DisplayMode)->Unit,
+    swipeEnabled:Boolean,
     modifier: Modifier = Modifier
 ) {
     if (state.roleBlockingCurrentContent) {
         RoleAssigningBody(state = state, colors = colors, modifier = modifier)
         return
     }
-    when (state.mode) {
+    ReadAloudModePager(state.mode,state.multiRoleEnabled,swipeEnabled,
+        readerMotionEnabled(LocalContext.current,state.foregroundActive),onSwipeModeChange,modifier) { pageMode ->
+        val pageState=state.copy(mode=pageMode)
+        when (pageMode) {
         ReadAloudPlayerPanel.DisplayMode.Immersive -> ImmersivePlayerStage(
-            state = state,
+            state = pageState,
             colors = colors,
             short = short,
             veryShort = veryShort,
             animateTextChanges = animateTextChanges,
-            modifier = modifier
+            modifier = Modifier.fillMaxSize()
         )
 
         ReadAloudPlayerPanel.DisplayMode.Scene -> ScenePlayerStage(
-            state = state,
+            state = pageState,
             colors = colors,
             compact = short,
-            fullscreen = sceneFullscreen,
+            fullscreen = sceneFullscreen && pageMode==state.mode,
             fullscreenTopInset = sceneFullscreenTopInset,
-            onCueSelect = onCueSelect,
-            modifier = modifier
+            onCueSelect = { index -> if(pageMode==state.mode)onCueSelect(index) },
+            modifier = Modifier.fillMaxSize()
         )
 
         ReadAloudPlayerPanel.DisplayMode.Text -> LyricsPlayerStage(
-            state = state,
+            state = pageState,
             colors = colors,
             compact = short,
             maxParagraphs = if (veryShort) 5 else 7,
             currentMaxLines = if (veryShort) 4 else 6,
             animateTextChanges = animateTextChanges,
-            onCueSelect = onCueSelect,
-            modifier = modifier
+            onCueSelect = { index -> if(pageMode==state.mode)onCueSelect(index) },
+            modifier = Modifier.fillMaxSize()
         )
+        }
     }
 }
 
@@ -4279,75 +4443,23 @@ private fun LandscapePlayerBody(
     sceneFullscreenTopInset: Dp,
     animateTextChanges: Boolean,
     onCueSelect: (Int) -> Unit,
+    onSwipeModeChange:(ReadAloudPlayerPanel.DisplayMode)->Unit,
+    swipeEnabled:Boolean,
     modifier: Modifier = Modifier
 ) {
-    if (state.roleBlockingCurrentContent) {
-        RoleAssigningBody(state = state, colors = colors, modifier = modifier)
-        return
-    }
-    val immersive = state.mode == ReadAloudPlayerPanel.DisplayMode.Immersive
-    Row(
-        modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(28.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        if (immersive) {
-            CoverArt(
-                state = state,
-                colors = colors,
-                width = if (short) 136.dp else 176.dp
-            )
-        }
-        Column(
-            modifier = Modifier.weight(1f),
-            horizontalAlignment = Alignment.Start,
-            verticalArrangement = Arrangement.Center
-        ) {
-            BookIdentity(
-                state = state,
-                colors = colors,
-                centered = false,
-                compact = short
-            )
-            Spacer(modifier = Modifier.height(if (short) 12.dp else 18.dp))
-            if (state.mode == ReadAloudPlayerPanel.DisplayMode.Immersive) {
-                FocusSentenceBody(
-                    state = state,
-                    colors = colors,
-                    compact = short,
-                    animateTextChanges = animateTextChanges,
-                    textAlign = TextAlign.Start,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            } else if (state.mode == ReadAloudPlayerPanel.DisplayMode.Scene) {
-                ScenePlayerStage(
-                    state = state,
-                    colors = colors,
-                    compact = short,
-                    fullscreen = sceneFullscreen,
-                    fullscreenTopInset = sceneFullscreenTopInset,
-                    onCueSelect = onCueSelect,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .fillMaxHeight()
-                )
-            } else {
-                LyricCueBody(
-                    state = state,
-                    colors = colors,
-                    compact = short,
-                    maxParagraphs = if (short) 5 else 7,
-                    currentMaxLines = if (short) 4 else 6,
-                    textAlign = TextAlign.Start,
-                    animateTextChanges = animateTextChanges,
-                    onCueSelect = onCueSelect,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .fillMaxHeight()
-                )
-            }
-        }
-    }
+    PortraitPlayerBody(
+        state = state,
+        colors = colors,
+        short = short,
+        veryShort = true,
+        sceneFullscreen = sceneFullscreen,
+        sceneFullscreenTopInset = sceneFullscreenTopInset,
+        animateTextChanges = animateTextChanges,
+        onCueSelect = onCueSelect,
+        onSwipeModeChange = onSwipeModeChange,
+        swipeEnabled = swipeEnabled,
+        modifier = modifier
+    )
 }
 
 @Composable
@@ -4401,37 +4513,62 @@ private fun ImmersivePlayerStage(
     animateTextChanges: Boolean,
     modifier: Modifier = Modifier
 ) {
-    Column(
-        modifier = modifier,
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
-    ) {
-        CoverArt(
-            state = state,
-            colors = colors,
-            width = when {
-                veryShort -> 128.dp
-                short -> 164.dp
-                else -> 210.dp
+    BoxWithConstraints(modifier = modifier) {
+        val fontScale = LocalDensity.current.fontScale
+        val bodyLayout = ReadAloudPanelLayout.immersiveLayout(
+            widthDp = maxWidth.value,
+            heightDp = maxHeight.value,
+            fontScale = fontScale
+        )
+        val inlineIdentity: @Composable () -> Unit = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                CoverArt(state = state, colors = colors, width = bodyLayout.coverWidthDp.dp)
+                Box(Modifier.weight(1f)) {
+                    BookIdentity(state = state, colors = colors, centered = false, compact = true)
+                }
             }
-        )
-        Spacer(modifier = Modifier.height(if (veryShort) 14.dp else 22.dp))
-        BookIdentity(
-            state = state,
-            colors = colors,
-            centered = true,
-            compact = veryShort
-        )
-        Spacer(modifier = Modifier.height(if (veryShort) 12.dp else 22.dp))
-        FocusSentenceBody(
-            state = state,
-            colors = colors,
-            compact = short,
-            animateTextChanges = animateTextChanges,
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = if (veryShort) 84.dp else 118.dp)
-        )
+        }
+        if (bodyLayout.textFirst) {
+            // At extreme height/font scale, text comes first and all content is vertically reachable.
+            // No nested, unbounded scroll containers.
+            val scroll = rememberScrollState()
+            LaunchedEffect(state.focusText.key) { scroll.scrollTo(0) }
+            Column(
+                Modifier.fillMaxSize().verticalScroll(scroll),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FocusSentenceBody(state, colors, true, animateTextChanges, Modifier.fillMaxWidth(),
+                    textAlign = TextAlign.Start, scrollable = false)
+                inlineIdentity()
+            }
+        } else {
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                if (bodyLayout.inlineIdentity) {
+                    inlineIdentity()
+                    Spacer(Modifier.height(8.dp))
+                } else {
+                    CoverArt(state = state, colors = colors, width = bodyLayout.coverWidthDp.dp)
+                    Spacer(Modifier.height(10.dp))
+                    BookIdentity(state = state, colors = colors, centered = true, compact = false)
+                    Spacer(Modifier.height(10.dp))
+                }
+                FocusSentenceBody(
+                    state = state,
+                    colors = colors,
+                    compact = short || veryShort || bodyLayout.inlineIdentity,
+                    animateTextChanges = animateTextChanges,
+                    textAlign = if (bodyLayout.inlineIdentity) TextAlign.Start else TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().weight(1f)
+                )
+            }
+        }
     }
 }
 
@@ -4972,7 +5109,8 @@ private fun FocusSentenceBody(
     compact: Boolean,
     animateTextChanges: Boolean,
     modifier: Modifier = Modifier,
-    textAlign: TextAlign = TextAlign.Center
+    textAlign: TextAlign = TextAlign.Center,
+    scrollable: Boolean = true
 ) {
     val focus = state.focusText.takeIf { it.text.isNotBlank() }
         ?: ReadAloudPlayerPanel.FocusTextUi(
@@ -4980,37 +5118,45 @@ private fun FocusSentenceBody(
             sequence = state.paragraphSequence,
             text = state.paragraphText.ifBlank { "暂无当前段落" }
         )
-    AnimatedContent(
-        targetState = focus,
-        transitionSpec = {
-            val direction = if (targetState.sequence >= initialState.sequence) 1 else -1
-            if (animateTextChanges) {
-                ((slideInVertically(tween(320)) { height -> height * direction / 3 } +
-                        fadeIn(tween(220)) +
-                        scaleIn(tween(320), initialScale = 0.98f)) togetherWith
-                        (slideOutVertically(tween(240)) { height -> -height * direction / 4 } +
-                                fadeOut(tween(160)) +
-                                scaleOut(tween(240), targetScale = 1.02f)))
-                    .using(SizeTransform(clip = false))
-            } else {
-                (fadeIn(tween(1)) togetherWith fadeOut(tween(1)))
-                    .using(SizeTransform(clip = false))
-            }
-        },
-        modifier = modifier,
-        label = "readAloudFocusText"
-    ) { target ->
-        Text(
-            text = target.text,
-            color = colors.primaryText,
-            fontSize = if (compact) 24.sp else 28.sp,
-            lineHeight = if (compact) 33.sp else 38.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = if (compact) 3 else 4,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = textAlign,
-            modifier = Modifier.fillMaxWidth()
-        )
+    val scroll = rememberScrollState()
+    LaunchedEffect(focus.key) { scroll.scrollTo(0) }
+    val content: @Composable () -> Unit = {
+        AnimatedContent(
+            targetState = focus,
+            transitionSpec = {
+                val direction = if (targetState.sequence >= initialState.sequence) 1 else -1
+                val transform = if (animateTextChanges) {
+                    (slideInVertically(tween(220)) { height -> height * direction / 5 } +
+                            fadeIn(tween(180))) togetherWith
+                            (slideOutVertically(tween(170)) { height -> -height * direction / 6 } +
+                                    fadeOut(tween(130)))
+                } else {
+                    fadeIn(tween(1)) togetherWith fadeOut(tween(1))
+                }
+                transform.using(SizeTransform(clip = true))
+            },
+            modifier = Modifier.fillMaxWidth(),
+            label = "readAloudFocusText"
+        ) { target ->
+            Text(
+                text = target.text,
+                color = colors.primaryText,
+                fontSize = if (compact) 20.sp else 23.sp,
+                lineHeight = if (compact) 29.sp else 32.sp,
+                fontWeight = FontWeight.Medium,
+                // The current spoken sentence must not be clipped or ellipsized.
+                textAlign = textAlign,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp)
+            )
+        }
+    }
+    if (scrollable) {
+        Column(
+            modifier = modifier.clipToBounds().verticalScroll(scroll),
+            verticalArrangement = Arrangement.Center
+        ) { content() }
+    } else {
+        Column(modifier = modifier) { content() }
     }
 }
 
@@ -5205,13 +5351,13 @@ private fun LyricParagraphLine(
     )
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun MinimalProgress(
     state: ReadAloudPlayerPanel.PlayerUiState,
     colors: PlayerColors,
     onProgressSeek: (Float) -> Unit
 ) {
-    val actionShape = LocalContext.current.composeActionShape()
     var draggingProgress by remember(state.chapterKey) { mutableStateOf<Float?>(null) }
     fun snapProgress(value: Float): Float {
         val maxIndex = state.paragraphCount - 1
@@ -5219,55 +5365,79 @@ private fun MinimalProgress(
         return ((value.coerceIn(0f, 1f) * maxIndex).roundToInt() / maxIndex.toFloat())
             .coerceIn(0f, 1f)
     }
-    val progress = draggingProgress ?: state.progress
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(32.dp)
-    ) {
+    val progress = (draggingProgress ?: state.progress).coerceIn(0f, 1f)
+    val enabled = state.paragraphCount > 1
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val chapterLabel = state.chapterIndexText.ifBlank { "章节" }
+    val paragraphLabel = draggingProgress?.let { value ->
+        if (state.paragraphCount > 0) {
+            "${(value * (state.paragraphCount - 1)).roundToInt() + 1}/${state.paragraphCount}"
+        } else state.progressText
+    } ?: state.progressText
+    // Mirror Material3's own controlled Float overload: preserve gesture state,
+    // synchronize its value with the chapter-keyed authoritative/dragged progress.
+    val sliderState = remember(state.chapterKey) { SliderState(progress) }
+    sliderState.value = progress
+    val slider: @Composable (Modifier) -> Unit = { modifier ->
         Slider(
-            value = progress.coerceIn(0f, 1f),
+            state = sliderState,
             onValueChange = { draggingProgress = snapProgress(it) },
             onValueChangeFinished = {
                 draggingProgress?.let(onProgressSeek)
                 draggingProgress = null
             },
-            enabled = state.paragraphCount > 1,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(28.dp)
-                .clip(actionShape),
-            colors = SliderDefaults.colors(
-                thumbColor = colors.primaryText,
-                activeTrackColor = colors.primaryText,
-                inactiveTrackColor = colors.panel,
-                disabledThumbColor = colors.subtleText,
-                disabledActiveTrackColor = colors.panel,
-                disabledInactiveTrackColor = colors.panel
-            )
+            enabled = enabled,
+            modifier = modifier.height(44.dp),
+            colors = SliderDefaults.colors(thumbColor = colors.accent, activeTrackColor = colors.accent),
+            thumb = {
+                Box(
+                    Modifier.size(14.dp).clip(CircleShape)
+                        .background(if (enabled) colors.accent else colors.subtleText)
+                )
+            },
+            track = {
+                Canvas(Modifier.fillMaxWidth().height(5.dp)) {
+                    val radius = CornerRadius(size.height / 2f)
+                    drawRoundRect(
+                        color = colors.secondaryText.copy(alpha = 0.2f),
+                        cornerRadius = radius
+                    )
+                    val activeWidth = size.width * progress
+                    if (activeWidth > 0f) {
+                        drawRoundRect(
+                            color = if (enabled) colors.accent else colors.subtleText,
+                            topLeft = Offset(if (rtl) size.width - activeWidth else 0f, 0f),
+                            size = Size(activeWidth, size.height),
+                            cornerRadius = radius
+                        )
+                    }
+                }
+            }
         )
-        if (false) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 7.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = state.chapterIndexText.ifBlank { "章节" },
-                color = colors.subtleText,
-                fontSize = 11.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            Text(
-                text = state.progressText,
-                color = colors.subtleText,
-                fontSize = 11.sp,
-                maxLines = 1
-            )
-        }
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val stackLabels = maxWidth < 280.dp || LocalDensity.current.fontScale > 1.3f
+        if (stackLabels) {
+            Column(Modifier.fillMaxWidth()) {
+                slider(Modifier.fillMaxWidth())
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(chapterLabel, color = colors.secondaryText, fontSize = 11.sp)
+                    Text(paragraphLabel, color = colors.secondaryText, fontSize = 11.sp)
+                }
+            }
+        } else {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(chapterLabel, color = colors.secondaryText, fontSize = 11.sp)
+                slider(Modifier.weight(1f))
+                Text(paragraphLabel, color = colors.secondaryText, fontSize = 11.sp)
+            }
         }
     }
 }
@@ -5276,6 +5446,7 @@ private fun MinimalProgress(
 private fun PlayerControlDock(
     state: ReadAloudPlayerPanel.PlayerUiState,
     colors: PlayerColors,
+    compact: Boolean,
     activeSheet: PlayerSheet,
     onSheetChange: (PlayerSheet) -> Unit,
     onPlayPause: () -> Unit,
@@ -5285,16 +5456,12 @@ private fun PlayerControlDock(
 ) {
     val context = LocalContext.current
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(126.dp),
+        modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp)
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .widthIn(max = 300.dp),
+            modifier = Modifier.widthIn(max = 280.dp).fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -5302,31 +5469,31 @@ private fun PlayerControlDock(
                 icon = R.drawable.ic_skip_previous,
                 contentDescription = "上一章",
                 colors = colors,
-                size = 50.dp,
-                iconSize = 25.dp,
+                size = 44.dp,
+                iconSize = 23.dp,
                 onClick = onPreviousChapter
             )
             Surface(
                 onClick = onPlayPause,
-                modifier = Modifier.size(68.dp),
+                modifier = Modifier.size(if (compact) 54.dp else 60.dp),
                 shape = CircleShape,
-                color = Color.White.copy(alpha = 0.92f),
-                shadowElevation = 16.dp
+                color = colors.accent,
+                shadowElevation = 3.dp
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     if (state.playbackBusy) {
                         CircularProgressIndicator(
-                            modifier = Modifier.size(28.dp),
-                            strokeWidth = 3.dp,
-                            color = Color.Black.copy(alpha = 0.72f),
-                            trackColor = Color.Black.copy(alpha = 0.12f)
+                            modifier = Modifier.size(25.dp),
+                            strokeWidth = 2.5.dp,
+                            color = colors.accentText,
+                            trackColor = colors.accentText.copy(alpha = 0.18f)
                         )
                     } else {
                         Icon(
                             painter = painterResource(if (state.playing) R.drawable.ic_pause_24dp else R.drawable.ic_play_24dp),
                             contentDescription = if (state.playing) context.getString(R.string.pause) else context.getString(R.string.audio_play),
-                            tint = Color.Black.copy(alpha = 0.88f),
-                            modifier = Modifier.size(32.dp)
+                            tint = colors.accentText,
+                            modifier = Modifier.size(28.dp)
                         )
                     }
                 }
@@ -5335,54 +5502,51 @@ private fun PlayerControlDock(
                 icon = R.drawable.ic_skip_next,
                 contentDescription = "下一章",
                 colors = colors,
-                size = 50.dp,
-                iconSize = 25.dp,
+                size = 44.dp,
+                iconSize = 23.dp,
                 onClick = onNextChapter
             )
         }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(40.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            FeaturePill(
-                icon = R.drawable.ic_toc,
-                text = context.getString(R.string.chapter_list),
-                selected = activeSheet == PlayerSheet.Chapter,
-                colors = colors,
-                modifier = Modifier.weight(1f)
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val minWidth = ReadAloudPanelLayout.featureMinWidth(LocalDensity.current.fontScale).dp
+            val scroll = maxWidth < minWidth * 4 + 18.dp
+            Row(
+                modifier = if (scroll) Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                    else Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                onSheetChange(PlayerSheet.Chapter)
-            }
-            FeaturePill(
-                icon = R.drawable.ic_time_add_24dp,
-                text = if (state.timerMinute > 0) context.getString(R.string.timer_m, state.timerMinute)
-                else context.getString(R.string.set_timer),
-                selected = activeSheet == PlayerSheet.Timer,
-                colors = colors,
-                modifier = Modifier.weight(1f)
-            ) {
-                onSheetChange(PlayerSheet.Timer)
-            }
-            FeaturePill(
-                icon = R.drawable.ic_settings,
-                text = "\u5f15\u64ce",
-                selected = activeSheet == PlayerSheet.Engine,
-                colors = colors,
-                modifier = Modifier.weight(1f)
-            ) {
-                onSheetChange(PlayerSheet.Engine)
-            }
-            FeaturePill(
-                icon = R.drawable.ic_bottom_person_e,
-                selectedIcon = R.drawable.ic_bottom_person_s,
-                text = "\u89d2\u8272",
-                selected = activeSheet == PlayerSheet.Characters,
-                colors = colors,
-                modifier = Modifier.weight(1f)
-            ) {
-                onSheetChange(PlayerSheet.Characters)
+                val featureModifier = if (scroll) Modifier.width(minWidth) else Modifier.weight(1f)
+                FeaturePill(
+                    icon = R.drawable.ic_toc,
+                    text = context.getString(R.string.chapter_list),
+                    selected = activeSheet == PlayerSheet.Chapter,
+                    colors = colors,
+                    modifier = featureModifier
+                ) { onSheetChange(PlayerSheet.Chapter) }
+                FeaturePill(
+                    icon = R.drawable.ic_time_add_24dp,
+                    text = if (state.timerMinute > 0) context.getString(R.string.timer_m, state.timerMinute)
+                        else context.getString(R.string.set_timer),
+                    selected = activeSheet == PlayerSheet.Timer,
+                    colors = colors,
+                    modifier = featureModifier
+                ) { onSheetChange(PlayerSheet.Timer) }
+                FeaturePill(
+                    icon = R.drawable.ic_settings,
+                    text = "引擎",
+                    selected = activeSheet == PlayerSheet.Engine,
+                    colors = colors,
+                    modifier = featureModifier
+                ) { onSheetChange(PlayerSheet.Engine) }
+                FeaturePill(
+                    icon = R.drawable.ic_bottom_person_e,
+                    selectedIcon = R.drawable.ic_bottom_person_s,
+                    text = "角色",
+                    selected = activeSheet == PlayerSheet.Characters,
+                    colors = colors,
+                    modifier = featureModifier
+                ) { onSheetChange(PlayerSheet.Characters) }
             }
         }
     }
@@ -5425,35 +5589,35 @@ private fun FeaturePill(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    val actionShape = LocalContext.current.composeActionShape()
-    Surface(
+    val contentColor = if (selected) colors.accentText else colors.primaryText
+    LegadoMiuixCard(
         modifier = modifier
-            .fillMaxHeight()
+            .semantics { this.selected = selected }
             .clickable(onClick = onClick),
-        shape = actionShape,
+        cornerRadius = LocalContext.current.composeActionRadius(),
         color = if (selected) colors.accent else colors.panel,
-        border = BorderStroke(1.dp, colors.panelBorder),
-        shadowElevation = if (selected) 8.dp else 0.dp
+        contentColor = contentColor
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center
+        Column(
+            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
+                .padding(horizontal = 4.dp, vertical = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
         ) {
             Icon(
                 painter = painterResource(if (selected) selectedIcon else icon),
-                contentDescription = text,
-                tint = if (selected) colors.accentText else colors.primaryText,
-                modifier = Modifier.size(17.dp)
+                contentDescription = null,
+                tint = contentColor,
+                modifier = Modifier.size(18.dp)
             )
-            Spacer(modifier = Modifier.width(5.dp))
+            Spacer(Modifier.height(3.dp))
             Text(
                 text = text,
-                color = if (selected) colors.accentText else colors.primaryText,
+                color = contentColor,
                 fontSize = 11.sp,
+                lineHeight = 15.sp,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                textAlign = TextAlign.Center
             )
         }
     }
@@ -5469,13 +5633,15 @@ private fun PlayerSheetPanel(
     onNextChapter: () -> Unit,
     onChapterSelect: (Int) -> Unit,
     onTimerChange: (Int) -> Unit,
-    onEngineSelect: (String) -> Unit,
+    onEngineSelect: (SpeechSelectionRequest) -> Unit,
+    onOpenVoiceManagement: () -> Unit,
     onOpenCharacters: () -> Unit,
     onRetryRoleAssignment: () -> Unit = {},
     onOpenRoleDetailFromSheet: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    val panelShape = LocalContext.current.composePanelShape()
+    val animate=readerMotionEnabled(LocalContext.current,state.foregroundActive)
+    val panelShape = if(AppConfig.isEInkMode) RoundedCornerShape(0.dp) else RoundedCornerShape(28.dp)
     val interactionSource = remember { MutableInteractionSource() }
     Surface(
         modifier = modifier
@@ -5484,7 +5650,7 @@ private fun PlayerSheetPanel(
         shape = panelShape,
         color = colors.panelStrong,
         border = BorderStroke(1.dp, colors.panelBorder),
-        shadowElevation = 12.dp
+        shadowElevation = if(AppConfig.isEInkMode) 0.dp else 8.dp
     ) {
         Box(
             modifier = Modifier.clickable(
@@ -5496,6 +5662,7 @@ private fun PlayerSheetPanel(
             AnimatedContent(
                 targetState = sheet,
                 transitionSpec = {
+                    if(!animate)(EnterTransition.None togetherWith ExitTransition.None).using(null) else
                     (fadeIn(tween(160, easing = FastOutSlowInEasing)) +
                             slideInVertically(tween(180, easing = FastOutSlowInEasing)) { it / 10 })
                         .togetherWith(
@@ -5516,7 +5683,7 @@ private fun PlayerSheetPanel(
                         onChapterSelect = onChapterSelect
                     )
                     PlayerSheet.Timer -> TimerSheet(state, colors, onTimerChange)
-                    PlayerSheet.Engine -> EngineSheet(state, colors, onEngineSelect)
+                    PlayerSheet.Engine -> EngineSheet(state, colors, onEngineSelect, onOpenVoiceManagement)
                     PlayerSheet.Characters -> CharactersSheet(
                         state = state,
                         colors = colors,
@@ -5749,96 +5916,81 @@ private fun TimerSheet(
     }
 }
 
+internal fun engineForSpeechScope(
+    engine: ReadAloudPlayerPanel.TtsEngineUi,
+    bookRoute: SpeechRoute,
+    globalRoute: SpeechRoute,
+    scope: SpeechSelectionScope
+): ReadAloudPlayerPanel.TtsEngineUi {
+    val route = if (scope == SpeechSelectionScope.CURRENT_BOOK) bookRoute else globalRoute
+    return engine.copy(selected = routeMatchesGroup(route, engine.group))
+}
+
 @Composable
 private fun EngineSheet(
     state: ReadAloudPlayerPanel.PlayerUiState,
     colors: PlayerColors,
-    onEngineSelect: (String) -> Unit
+    onEngineSelect: (SpeechSelectionRequest) -> Unit,
+    onOpenVoiceManagement: () -> Unit
 ) {
     val context = LocalContext.current
     val actionShape = context.composeActionShape()
-    var pickerGroupKey by remember { mutableStateOf<String?>(null) }
+    var scope by remember(state.voiceBookUrl) { mutableStateOf(if(state.voiceBookUrl.isNullOrBlank()) SpeechSelectionScope.GLOBAL_DEFAULT else SpeechSelectionScope.CURRENT_BOOK) }
+    var pickerGroupKey by remember(state.voiceBookUrl) { mutableStateOf<String?>(null) }
+    var restoreConfirm by remember(state.voiceBookUrl) { mutableStateOf(false) }
+    val bookUrl=state.voiceBookUrl
+    val canSelect=!state.voiceSelectionBusy
     LaunchedEffect(state.ttsEngines) {
-        val current = pickerGroupKey
-        if (current != null && state.ttsEngines.none { it.key == current }) {
-            pickerGroupKey = null
+        val current=pickerGroupKey
+        if(current!=null && state.ttsEngines.none{it.key==current})pickerGroupKey=null
+    }
+    // One bounded scroll owner: scope choices, restore action, and engines remain reachable
+    // in the very short landscape sheet. No nested 92dp minimum list competing for height.
+    LazyColumn(Modifier.fillMaxWidth().heightIn(max=480.dp),contentPadding=PaddingValues(16.dp),
+        verticalArrangement=Arrangement.spacedBy(10.dp)) {
+        item(key="voice-header"){
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+            Text("朗读音色", color=colors.primaryText,fontWeight=FontWeight.SemiBold,modifier=Modifier.weight(1f))
+            TextButton(onClick=onOpenVoiceManagement){Text("声音管理")}
+        }
+        }
+        item(key="voice-scope"){
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+            listOf(SpeechSelectionScope.CURRENT_BOOK to "仅本书",SpeechSelectionScope.GLOBAL_DEFAULT to "全局默认").forEach { (choice,label) ->
+                val enabled=canSelect && (choice!=SpeechSelectionScope.CURRENT_BOOK || !bookUrl.isNullOrBlank())
+                Surface(modifier=Modifier.weight(1f).heightIn(min=48.dp).semantics { selected=scope==choice }
+                    .clickable(enabled=enabled){scope=choice},shape=actionShape,
+                    color=if(scope==choice)colors.panelStrong else colors.panel,border=BorderStroke(1.dp,colors.panelBorder)){
+                    Box(Modifier.padding(10.dp),contentAlignment=Alignment.Center){Text(label,color=colors.primaryText,fontWeight=if(scope==choice)FontWeight.Bold else FontWeight.Normal)}
+                }
+            }
+        }
+        }
+        item(key="voice-scope-summary"){
+        Text(if(state.hasBookVoiceOverride) "本书使用独立音色；更改全局不会覆盖本书" else "本书当前跟随全局默认",
+            color=colors.secondaryText,fontSize=12.sp)
+        }
+        if(state.hasBookVoiceOverride) item(key="voice-restore"){
+            TextButton(enabled=canSelect,onClick={restoreConfirm=true}) {Text("恢复跟随全局默认")}
+        }
+        items(state.ttsEngines,key={"engine:"+it.key}){engine->
+            EngineRow(engineForSpeechScope(engine,state.speechRoute,state.globalSpeechRoute,scope),colors,actionShape){if(canSelect)pickerGroupKey=engine.key}
         }
     }
-    Column(
-        modifier = Modifier.padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text(
-                text = "\u6717\u8bfb\u5f15\u64ce",
-                color = colors.primaryText,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.weight(1f)
-            )
-            Surface(
-                shape = actionShape,
-                color = colors.panel,
-                border = BorderStroke(1.dp, colors.panelBorder),
-                modifier = Modifier.clickable {
-                    (context as? AppCompatActivity)?.showDialogFragment(TtsPluginManageDialogFragment())
-                }
-            ) {
-                Text(
-                    text = "插件",
-                    color = colors.primaryText,
-                    fontSize = 11.sp,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                )
-            }
-            Surface(
-                shape = actionShape,
-                color = colors.panel,
-                border = BorderStroke(1.dp, colors.panelBorder),
-                modifier = Modifier.clickable {
-                    (context as? AppCompatActivity)?.showDialogFragment(SpeakEngineDialog())
-                }
-            ) {
-                Text(
-                    text = "管理",
-                    color = colors.primaryText,
-                    fontSize = 11.sp,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                )
-            }
-        }
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 92.dp, max = 202.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            items(state.ttsEngines, key = { it.key }) { engine ->
-                EngineRow(
-                    engine = engine,
-                    colors = colors,
-                    shape = actionShape,
-                    onClick = { pickerGroupKey = engine.key }
-                )
-            }
-        }
-    }
+    if(restoreConfirm) AlertDialog(onDismissRequest={restoreConfirm=false},title={Text("恢复全局默认？")},
+        text={Text("仅清除本书独立音色，其他书籍及角色配音不会修改。")},
+        confirmButton={TextButton(onClick={restoreConfirm=false;onEngineSelect(SpeechSelectionRequest(SpeechSelectionScope.FOLLOW_GLOBAL,null,bookUrl))}){Text("恢复")}},
+        dismissButton={TextButton(onClick={restoreConfirm=false}){Text("取消")}})
     pickerGroupKey?.let { key ->
         SpeechVoiceRoutePickerDialog(
-            title = "选择发言人",
-            groups = state.ttsEngines.map { it.group },
-            currentRoute = state.speechRoute,
-            initialGroupKey = key,
-            onDismiss = { pickerGroupKey = null },
-            onRouteSelected = { route ->
-                pickerGroupKey = null
-                onEngineSelect(route.toJson())
-            }
-        )
+            title=if(scope==SpeechSelectionScope.CURRENT_BOOK)"选择本书音色" else "选择全局默认音色",
+            groups=state.ttsEngines.map{it.group},
+            currentRoute=if(scope==SpeechSelectionScope.CURRENT_BOOK)state.speechRoute else state.globalSpeechRoute,
+            initialGroupKey=key,selectActionLabel=if(scope==SpeechSelectionScope.CURRENT_BOOK)"应用到本书" else "设为全局默认",
+            onDismiss={pickerGroupKey=null},onRouteSelected={route->
+                pickerGroupKey=null
+                onEngineSelect(SpeechSelectionRequest(scope,route,bookUrl))
+            })
     }
 }
 
@@ -5852,14 +6004,15 @@ private fun EngineRow(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .height(42.dp)
+            .heightIn(min=52.dp)
+            .semantics { selected = engine.selected }
             .clickable(onClick = onClick),
         shape = shape,
         color = if (engine.selected) colors.accent else colors.panel,
         border = BorderStroke(1.dp, colors.panelBorder)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp),
+            modifier = Modifier.padding(horizontal = 12.dp,vertical=8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f)) {
@@ -5868,14 +6021,14 @@ private fun EngineRow(
                     color = if (engine.selected) colors.accentText else colors.primaryText,
                     fontSize = 13.sp,
                     fontWeight = if (engine.selected) FontWeight.SemiBold else FontWeight.Normal,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = engine.subtitle,
                     color = if (engine.selected) colors.accentText.copy(alpha = 0.72f) else colors.subtleText,
-                    fontSize = 10.sp,
-                    maxLines = 1,
+                    fontSize = 12.sp,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }

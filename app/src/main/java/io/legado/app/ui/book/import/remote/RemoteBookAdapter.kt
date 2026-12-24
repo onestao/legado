@@ -3,6 +3,13 @@ package io.legado.app.ui.book.import.remote
 import android.annotation.SuppressLint
 import android.content.Context
 import android.view.ViewGroup
+import androidx.core.view.ViewCompat
+import androidx.recyclerview.widget.RecyclerView
+import io.legado.app.ui.book.import.ImportFileRowState
+import io.legado.app.ui.book.import.ImportPageUiPolicy
+import io.legado.app.lib.theme.primaryTextColor
+import io.legado.app.lib.theme.secondaryTextColor
+import io.legado.app.lib.theme.accentColor
 import io.legado.app.R
 import io.legado.app.base.adapter.ItemViewHolder
 import io.legado.app.base.adapter.RecyclerAdapter
@@ -68,12 +75,29 @@ class RemoteBookAdapter(context: Context, val callBack: CallBack) :
             } else {
                 cbSelect.isChecked = selected.contains(item)
             }
+            val rowState = ImportPageUiPolicy.rowState(item.isDir, item.isOnBookShelf, selected.contains(item))
+            val stateText = context.getString(when (rowState) {
+                ImportFileRowState.DIRECTORY -> R.string.p4_import_folder
+                ImportFileRowState.IMPORTED -> R.string.p4_import_existing
+                ImportFileRowState.SELECTED -> R.string.p4_import_selected
+                ImportFileRowState.AVAILABLE -> R.string.p4_import_available
+            })
+            tvImportState.text = stateText
+            tvName.setTextColor(context.primaryTextColor)
+            tvImportState.setTextColor(if (rowState == ImportFileRowState.SELECTED) context.accentColor else context.secondaryTextColor)
+            tvSize.setTextColor(context.secondaryTextColor)
+            tvDate.setTextColor(context.secondaryTextColor)
+            root.isSelected = rowState == ImportFileRowState.SELECTED
+            ViewCompat.setScreenReaderFocusable(root, true)
+            ViewCompat.setStateDescription(root, stateText)
         }
     }
 
     override fun registerListener(holder: ItemViewHolder, binding: ItemImportBookBinding) {
         holder.itemView.setOnClickListener {
-            getItem(holder.layoutPosition)?.let {
+            val position = holder.bindingAdapterPosition
+            if (position == RecyclerView.NO_POSITION) return@setOnClickListener
+            getItem(position)?.let {
                 if (it.isDir) {
                     callBack.openDir(it)
                 } else if (!it.isOnBookShelf) {
@@ -82,7 +106,7 @@ class RemoteBookAdapter(context: Context, val callBack: CallBack) :
                     } else {
                         selected.remove(it)
                     }
-                    notifyItemChanged(holder.layoutPosition, true)
+                    notifyItemChanged(position, true)
                     callBack.upCountView()
                 } else {
                     /* 点击开始阅读 */
@@ -91,7 +115,9 @@ class RemoteBookAdapter(context: Context, val callBack: CallBack) :
             }
         }
         holder.itemView.setOnLongClickListener {
-            getItem(holder.layoutPosition)?.let { remoteBook ->
+            val position = holder.bindingAdapterPosition
+            if (position == RecyclerView.NO_POSITION) return@setOnLongClickListener false
+            getItem(position)?.let { remoteBook ->
                 if (remoteBook.isOnBookShelf) {
                     callBack.addToBookShelfAgain(remoteBook)
                 }

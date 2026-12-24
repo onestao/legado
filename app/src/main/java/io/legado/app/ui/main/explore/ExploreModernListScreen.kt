@@ -3,6 +3,11 @@ package io.legado.app.ui.main.explore
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
+import io.legado.app.ui.main.bookshelf.compose.DailyPageProgress
+import io.legado.app.ui.main.bookshelf.compose.nativeActions
+import io.legado.app.ui.widget.compose.LegadoMiuixActionButton
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -20,7 +25,6 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items as lazyColumnItems
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -70,7 +74,9 @@ fun ExploreModernListScreen(
     onCanScrollBackwardChanged: (Boolean) -> Unit,
     fragment: Fragment,
     lifecycle: Lifecycle,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    emptyMessage: String? = null,
+    onRetry: (() -> Unit)? = null
 ) {
     if (layoutMode == 3) {
         ExploreModernGridScreen(
@@ -84,7 +90,9 @@ fun ExploreModernListScreen(
             onCanScrollBackwardChanged = onCanScrollBackwardChanged,
             fragment = fragment,
             lifecycle = lifecycle,
-            modifier = modifier
+            modifier = modifier,
+            emptyMessage = emptyMessage,
+            onRetry = onRetry
         )
         return
     }
@@ -164,14 +172,13 @@ fun ExploreModernListScreen(
                             .padding(vertical = 18.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(24.dp),
-                            strokeWidth = 2.dp,
-                            color = renderConfig.palette.accent
-                        )
+                        DailyPageProgress(renderConfig.palette.accent)
                     }
                 }
             }
+        }
+        if (books.isEmpty() && (isLoading || emptyMessage != null)) {
+            DiscoverResultStatus(isLoading, emptyMessage, onRetry, renderConfig, Modifier.align(Alignment.Center))
         }
         ComposeLazyListFastScroller(
             state = listState,
@@ -204,7 +211,9 @@ private fun ExploreModernGridScreen(
     onCanScrollBackwardChanged: (Boolean) -> Unit,
     fragment: Fragment,
     lifecycle: Lifecycle,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    emptyMessage: String? = null,
+    onRetry: (() -> Unit)? = null
 ) {
     val gridState = rememberLazyGridState()
     val topPadding = with(LocalDensity.current) { topPaddingPx.toDp() }
@@ -282,14 +291,13 @@ private fun ExploreModernGridScreen(
                             .padding(vertical = 18.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(24.dp),
-                            strokeWidth = 2.dp,
-                            color = renderConfig.palette.accent
-                        )
+                        DailyPageProgress(renderConfig.palette.accent)
                     }
                 }
             }
+        }
+        if (books.isEmpty() && (isLoading || emptyMessage != null)) {
+            DiscoverResultStatus(isLoading, emptyMessage, onRetry, renderConfig, Modifier.align(Alignment.Center))
         }
         SearchBookPreviewOverlay(
             state = previewState,
@@ -303,6 +311,29 @@ private fun ExploreModernGridScreen(
             },
             modifier = Modifier.fillMaxSize()
         )
+    }
+}
+
+@Composable
+private fun DiscoverResultStatus(
+    loading: Boolean,
+    emptyMessage: String?,
+    onRetry: (() -> Unit)?,
+    renderConfig: BookshelfListRenderConfig,
+    modifier: Modifier = Modifier
+) {
+    val palette = renderConfig.palette
+    Column(modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (loading) DailyPageProgress(palette.accent, size = 30.dp)
+        Text(
+            if (loading) stringResource(R.string.loading) else emptyMessage.orEmpty(),
+            color = palette.primaryText, fontFamily = palette.bodyFontFamily, fontSize = 16.sp, textAlign = TextAlign.Center
+        )
+        if (!loading && onRetry != null) {
+            LegadoMiuixActionButton(stringResource(R.string.retry), palette.nativeActions(), onRetry,
+                primary = true, minHeight = 48.dp)
+        }
     }
 }
 

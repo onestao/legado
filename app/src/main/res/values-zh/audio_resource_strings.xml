@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="audio_resource_management">朗读与声音</string>
+    <string name="audio_resource_management_summary">管理音源、插件、发言人、配乐与音效和朗读偏好</string>
+    <string name="audio_resource_engines">音源与引擎</string>
+    <string name="audio_resource_engines_summary">系统与 HTTP · 默认音色 · 归档</string>
+    <string name="audio_resource_plugins">插件与扩展</string>
+    <string name="audio_resource_plugins_summary">插件 · ZIP 语音包 · 实例</string>
+    <string name="audio_resource_voices">音色与配音分组</string>
+    <string name="audio_resource_voices_summary">试听 · 调音 · 分组与测评</string>
+    <string name="audio_resource_bgm">配乐与音效</string>
+    <string name="audio_resource_bgm_summary">背景音乐 · 音效资源</string>
+    <string name="audio_resource_preferences">朗读偏好</string>
+    <string name="audio_resource_preferences_summary">播放 · 角色 · 音频偏好</string>
+</resources>

@@ -8,7 +8,12 @@ import io.legado.app.data.appDb
 import io.legado.app.data.entities.TtsVoicePackEngine
 import io.legado.app.data.entities.TtsVoicePackSpeaker
 import io.legado.app.help.readaloud.ReadAloudConfigChangeNotifier
-import io.legado.app.help.readaloud.speech.SpeechRouteSanitizer
+import io.legado.app.constant.AppLog
+import io.legado.app.help.config.AppConfig
+import io.legado.app.help.readaloud.speech.SpeechRoute
+import io.legado.app.help.readaloud.speech.SpeechVoiceGroupRepository
+import io.legado.app.model.ReadBook
+import io.legado.app.service.BaseReadAloudService
 import io.legado.app.model.ReadAloud
 import io.legado.tts.plugin.api.TtsPluginException
 import io.legado.tts.plugin.api.TtsVoiceStyle
@@ -20,6 +25,7 @@ import java.util.concurrent.Callable
 import java.util.zip.ZipFile
 
 object TtsVoicePackRepository {
+    private val packMutationLock = Any()
 
     fun packsRootDir(context: Context = appCtx): File {
         return File(context.filesDir, "tts_packs").apply { mkdirs() }
@@ -89,7 +95,10 @@ object TtsVoicePackRepository {
         )
     }
 
-    fun importFromUri(context: Context, uri: Uri): ImportPackSummary {
+    fun importFromUri(context: Context, uri: Uri): ImportPackSummary =
+        synchronized(packMutationLock) { importFromUriLocked(context, uri) }
+
+    private fun importFromUriLocked(context: Context, uri: Uri): ImportPackSummary {
         val tempDir = File(context.cacheDir, "tts_pack_import").apply { mkdirs() }
         val tempZip = File(tempDir, "pack-${UUID.randomUUID()}.zip")
         try {
@@ -231,22 +240,101 @@ object TtsVoicePackRepository {
         return updateSpeakerTuning(engineCode, speakerCode, speed = 1.0f, pitch = 1.0f, volume = 1.0f)
     }
 
+    fun pluginEngineReferences(engineCode: String): PluginEngineReferences {
+        val groupDao = appDb.readAloudSpeakerGroupDao
+        val historical = groupDao.groups()
+            .filter(SpeechVoiceGroupRepository::isInvalidGroup)
+            .mapTo(HashSet()) { it.id }
+        val activeBookUrl = BaseReadAloudService.activeBookUrl
+        val activeBook = if (BaseReadAloudService.isRun && activeBookUrl.isNotBlank()) {
+            ReadBook.book?.takeIf { it.bookUrl == activeBookUrl } ?: appDb.bookDao.getBook(activeBookUrl)
+        } else null
+        val activeRoute = if (BaseReadAloudService.isRun) {
+            (BaseReadAloudService.activeSpeechRoutesSnapshot() +
+                SpeechRoute.fromTtsEngineValue(activeBook?.getTtsEngine() ?: AppConfig.ttsEngine))
+                .firstOrNull { it.engineType == SpeechRoute.ENGINE_PLUGIN &&
+                    it.engineValue.equals(engineCode, ignoreCase = true) }
+        } else null
+        val synthesisRoute = if (TtsPluginManager.hasActiveReadAloudSynthesis(engineCode))
+            SpeechRoute(engineType = SpeechRoute.ENGINE_PLUGIN, engineValue = engineCode) else null
+        return PluginEngineReferencePolicy.inspect(
+            code = engineCode,
+            characters = appDb.bookCharacterDao.allCharacters().asSequence().map { SpeechRoute.fromJson(it.speechRouteJson) },
+            books = appDb.bookDao.all.asSequence().map { SpeechRoute.fromTtsEngineValue(it.getTtsEngine()) },
+            groups = groupDao.items().asSequence().map {
+                PluginEngineReferencePolicy.GroupMember(it.engineType, it.engineValue, it.groupId in historical)
+            },
+            globalDefault = SpeechRoute.fromTtsEngineValue(AppConfig.ttsEngine),
+            currentBook = SpeechRoute.fromTtsEngineValue(ReadBook.book?.getTtsEngine()),
+            activePlayback = activeRoute ?: synthesisRoute
+        )
+    }
+
     fun deletePack(engineCode: String, context: Context = appCtx) {
-        TtsPluginManager.cancelEngine(engineCode)
-        TtsPluginManager.clearPluginCache(engineCode, context)
-        val existing = appDb.ttsPluginDao.getEngine(engineCode)
-        appDb.runInTransaction(Callable {
-            appDb.ttsPluginDao.deleteSpeakersByEngine(engineCode)
-            appDb.ttsPluginDao.deleteEngine(engineCode)
-            SpeechRouteSanitizer.cleanDeletedPluginEngine(engineCode)
-        })
-        existing?.packPath?.takeIf { it.isNotBlank() }?.let { path ->
-            runCatching { File(path).deleteRecursively() }
+        synchronized(packMutationLock) {
+            val dao = appDb.ttsPluginDao
+            val removed = appDb.runInTransaction(Callable<TtsVoicePackEngine?> {
+                val candidates = dao.allEngines().filter { it.engineCode.equals(engineCode, ignoreCase = true) }
+                if (candidates.isEmpty()) return@Callable null
+                if (candidates.size != 1) throw TtsPluginException("音源标识不唯一，未删除。")
+                val engine = candidates.single()
+                PluginEngineReferencePolicy.deleteIfUnreferenced({ pluginEngineReferences(engine.engineCode) }) {
+                    dao.deleteSpeakersByEngine(engine.engineCode)
+                    dao.deleteEngine(engine.engineCode)
+                    engine
+                }
+            }) ?: return
+            val code = removed.engineCode
+            // Do not cancel a sibling instance sharing the same loaded provider.
+            runCatching { TtsPluginManager.cancelExactEngine(code) }
+            // The database deletion is committed; failed/unsafe residue cleanup must never
+            // delete another source or reconstruct/clear a newly written route.
+            runCatching {
+                val provenImporter = removed.sourcePluginId == MultiTtsPackImporter.IMPORTER_ID ||
+                    TtsPluginManager.allImporters().any { it.importerId == removed.sourcePluginId }
+                appDb.runInTransaction(Callable<Unit> {
+                    val remaining = dao.allEngines()
+                    if (remaining.any { it.engineCode.equals(code, ignoreCase = true) } ||
+                        pluginEngineReferences(code).hasReferences) return@Callable
+                    val root = packsRootDir(context).canonicalFile
+                    fun paths(engine: TtsVoicePackEngine): List<File> = listOfNotNull(
+                        enginePackDir(engine.engineCode, context),
+                        engine.packPath.takeIf { it.isNotBlank() }?.let(::File)
+                    )
+                    val ownedElsewhere = remaining.flatMap(::paths).map { it.canonicalFile }
+                    val pack = removed.packPath.takeIf { it.isNotBlank() && provenImporter }?.let(::File)
+                    val instance = enginePackDir(code, context)
+                        .takeIf { removed.engineType == TtsPluginManager.ENGINE_TYPE_PLUGIN_INSTANCE }
+                    listOfNotNull(pack, instance).distinctBy { it.absolutePath }.forEach { dir ->
+                        val actual = dir.canonicalFile
+                        val exclusivelyOwned = dir.parentFile?.canonicalFile == root &&
+                            actual == File(root, dir.name) && ownedElsewhere.none {
+                                it == actual || it.path.startsWith(actual.path + File.separator) ||
+                                    actual.path.startsWith(it.path + File.separator)
+                            }
+                        if (dir.exists() && (!exclusivelyOwned || !deleteOwnedTree(actual))) {
+                            AppLog.put("音源记录已删除，部分语音包文件仍保留：$code")
+                        }
+                    }
+                    if (removed.packPath.isNotBlank() && pack == null && removed.engineType != TtsPluginManager.ENGINE_TYPE_PLUGIN_INSTANCE) {
+                        AppLog.put("音源记录已删除，来源未确认的目录仍保留：$code")
+                    }
+                    // A sanitized cache name can be shared by two different engine codes.
+                    // Keep caches for explicit cache maintenance rather than risk clearing a sibling.
+                })
+            }.onFailure { AppLog.put("音源记录已删除，清理语音包残留失败：$code", it) }
+            TtsPluginManager.bumpCatalogVersion()
+            if (!BaseReadAloudService.isRun) ReadAloudConfigChangeNotifier.notifyEngine()
         }
-        runCatching { enginePackDir(engineCode, context).deleteRecursively() }
-        TtsPluginManager.bumpCatalogVersion()
-        ReadAloud.refreshReadAloudClass()
-        ReadAloudConfigChangeNotifier.notifyEngine()
+    }
+
+    private fun deleteOwnedTree(file: File): Boolean {
+        if (!file.exists()) return true
+        if (file.absoluteFile != file.canonicalFile) return false // Never traverse links.
+        val childrenRemoved = if (file.isDirectory) {
+            file.listFiles()?.map(::deleteOwnedTree)?.all { it } ?: false
+        } else true
+        return childrenRemoved && file.delete()
     }
 
     internal fun encodeStylesJson(styles: List<TtsVoiceStyle>): String {

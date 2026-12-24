@@ -19,6 +19,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import io.legado.app.ui.book.character.compose.KnowledgeNativeTabs
+import androidx.compose.runtime.saveable.rememberSaveable
+
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -99,41 +102,10 @@ fun AiProviderTabBar(
     selectedIndex: Int,
     onTabSelected: (Int) -> Unit
 ) {
-    val style = rememberAppDialogStyle()
-    val trackShape = RoundedCornerShape(style.panelRadius)
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 10.dp)
-            .clip(trackShape)
-            .background(style.fieldSurface)
-            .padding(4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        tabs.forEachIndexed { index, label ->
-            val isSelected = index == selectedIndex
-            val tabShape = RoundedCornerShape(style.actionRadius)
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(34.dp)
-                    .clip(tabShape)
-                    .background(if (isSelected) style.surface else style.fieldSurface)
-                    .clickable { onTabSelected(index) },
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = label,
-                    color = if (isSelected) style.accent else style.primaryText,
-                    fontSize = 14.sp,
-                    fontFamily = style.bodyFontFamily,
-                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-    }
+    KnowledgeNativeTabs(tabs, selectedIndex, onTabSelected, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+    // This provider route intentionally keeps explicit tab selection: existing switchTab saves
+    // and validates the provider before exposing model manage. A casual swipe must not initiate that.
+
 }
 
 // ── Provider Config Tab ──────────────────────────────────────────────────────
@@ -316,6 +288,11 @@ fun AiModelManageTab(
 ) {
     val style = rememberAppDialogStyle()
     val palette = style.toMiuixPalette()
+    var query by rememberSaveable(providerName) { mutableStateOf("") }
+    val shownModels = remember(models, query) {
+        models.filter { model -> query.isBlank() ||
+            model.modelId.contains(query.trim(), ignoreCase = true) }
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -331,6 +308,12 @@ fun AiModelManageTab(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
+        io.legado.app.ui.book.character.compose.KnowledgeField(
+            query, { query = it }, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+            singleLine = true, label = "搜索模型 ID"
+        )
+        Text("${shownModels.size} / ${models.size}", color = style.secondaryText,
+            fontSize = 13.sp, modifier = Modifier.padding(horizontal = 18.dp))
         // Model list
         LazyColumn(
             modifier = Modifier
@@ -339,7 +322,9 @@ fun AiModelManageTab(
                 .padding(top = 8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            items(models, key = { it.id }) { model ->
+            if (shownModels.isEmpty()) item { Text(if (models.isEmpty()) "尚未添加模型" else "没有匹配的模型",
+                color = style.secondaryText, modifier = Modifier.padding(vertical = 16.dp)) }
+            items(shownModels, key = { it.id }) { model ->
                 AiModelItem(
                     model = model,
                     isCurrent = model.id == currentModelId,
@@ -397,7 +382,7 @@ private fun AiModelItem(
                     fontSize = 16.sp,
                     fontWeight = FontWeight.SemiBold,
                     fontFamily = style.titleFontFamily,
-                    maxLines = 1,
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis
                 )
                 if (isCurrent) {
@@ -419,7 +404,7 @@ private fun AiModelItem(
                 onClick = onClick,
                 cornerRadius = style.actionRadius,
                 minWidth = 56.dp,
-                minHeight = 34.dp,
+                minHeight = 48.dp,
                 insidePadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
             )
         }

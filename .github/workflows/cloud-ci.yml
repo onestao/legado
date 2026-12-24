@@ -162,7 +162,7 @@ jobs:
           if [ -n "$TEST_FILTER" ]; then
             FILTERS=(--tests "$TEST_FILTER")
           else
-            FILTERS=(--tests '*HttpTtsSafeImportTest' --tests '*HttpTtsGatewayConfigTest' --tests '*SpeechVoiceCastingTest' --tests '*CharacterCastingBatchTest' --tests '*NextEdgeVoiceCatalogTest' --tests '*SpeakEngineBatchManagementTest' --tests '*ReadAloudFloatingCapsuleTest' --tests '*ReadAloudFloatingWindowLayoutTest' --tests '*ReadBookReadAloudContractTest' --tests '*TextChapterLayoutCompletionTest' --tests '*ReadAloudResumePolicyTest' --tests '*SpeechSpeedCorrectionTest' --tests '*SpeakerPickerAndFoldStateTest' --tests '*VoiceSampleAndArchiveTest' --tests '*AiReadAloudReidentifyTest' --tests 'io.legado.app.help.readaloud.plugin.*' --tests '*Knowledge*Test' --tests '*AiFreeWebSearchTest')
+            FILTERS=(--tests '*HttpTtsSafeImportTest' --tests '*HttpTtsGatewayConfigTest' --tests '*SpeechVoiceCastingTest' --tests '*CharacterCastingBatchTest' --tests '*NextEdgeVoiceCatalogTest' --tests '*SpeakEngineBatchManagementTest' --tests '*ReadAloudFloatingCapsuleTest' --tests '*ReadAloudFloatingWindowLayoutTest' --tests '*ReadBookReadAloudContractTest' --tests '*TextChapterLayoutCompletionTest' --tests '*ReadAloudResumePolicyTest' --tests '*SpeechSpeedCorrectionTest' --tests '*SpeakerPickerAndFoldStateTest' --tests '*VoiceSampleAndArchiveTest' --tests '*AiReadAloudReidentifyTest' --tests 'io.legado.app.help.readaloud.plugin.*' --tests 'io.legado.tts.plugin.api.LegacyTtsPluginAbiTest' --tests '*Knowledge*Test' --tests '*AiFreeWebSearchTest' --tests '*UiDesign*Test' --tests '*UiGlassPolicyTest' --tests '*ReaderChromeContrastTest' --tests '*UiForegroundContrastTest' --tests '*ReaderSheetStyleContrastTest' --tests '*ReadAloudPanelLayoutTest' --tests '*ReadAloudConfigDialogLayoutTest' --tests '*PluginManagementNavigationTest')
           fi
           ./gradlew :app:testAppDebugUnitTest "${FILTERS[@]}" \
             -Dorg.gradle.jvmargs="-XX:+UseParallelGC -Xmx4g -Xms256m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
@@ -238,6 +238,11 @@ jobs:
             BADGING=$("$AAPT" dump badging "$apk")
             grep -F "versionCode='${VERSION_CODE}'" <<< "$BADGING"
           done
+
+      - name: Verify legacy TTS plugin binary ABI in assembled APKs
+        if: ${{ steps.build_apk.outcome == 'success' }}
+        shell: bash
+        run: python3 scripts/verify-legacy-tts-abi.py dist/*.apk
 
       - name: Verify isolated TTS test package
         if: ${{ github.ref_name == 'fix/legado-tts' && (github.event_name == 'push' || inputs.mode == 'debug-apk') }}

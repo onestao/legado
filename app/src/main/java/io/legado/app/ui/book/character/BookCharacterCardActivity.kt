@@ -1,6 +1,9 @@
 package io.legado.app.ui.book.character
 
-import io.legado.app.ui.widget.compose.setLegadoContent
+import io.legado.app.help.readaloud.speech.SpeechSelection
+import kotlinx.coroutines.CancellationException
+
+import io.legado.app.ui.widget.compose.LegadoComposeTheme
 import android.os.Bundle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,15 +48,17 @@ class BookCharacterCardActivity : BaseActivity<ViewBinding>(
         characterBookKey = intent.getStringExtra(BookCharacterManageActivity.EXTRA_CHARACTER_BOOK_KEY).orEmpty()
         characterId = intent.getLongExtra(BookCharacterManageActivity.EXTRA_CHARACTER_ID, 0L)
         composeView.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-        composeView.setLegadoContent {
-            CharacterCardScreen(
-                character = character,
-                onBack = ::finish,
-                onEdit = ::openEdit,
-                speechEngines = speechEngines,
-                allCatalogSpeechEngines = allCatalogSpeechEngines,
-                onSpeechRouteChange = ::updateSpeechRoute
-            )
+        composeView.setContent {
+            LegadoComposeTheme {
+                CharacterCardScreen(
+                    character = character,
+                    onBack = ::finish,
+                    onEdit = ::openEdit,
+                    speechEngines = speechEngines,
+                    allCatalogSpeechEngines = allCatalogSpeechEngines,
+                    onSpeechRouteChange = ::updateSpeechRoute
+                )
+            }
         }
         load()
     }
@@ -99,8 +104,17 @@ class BookCharacterCardActivity : BaseActivity<ViewBinding>(
                 speechRouteJson = routeJson.trim(),
                 updatedAt = System.currentTimeMillis()
             )
-            withContext(IO) {
-                appDb.bookCharacterDao.updateCharacter(updated)
+            try {
+                withContext(IO) {
+                    SpeechSelection.commitCharacterReference(item, updated) {
+                        appDb.bookCharacterDao.updateCharacter(updated)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                toastOnUi(e.localizedMessage ?: "未能保存角色配音，请重新选择")
+                return@launch
             }
             ReadAloudConfigChangeNotifier.notifySpeech()
             character = updated

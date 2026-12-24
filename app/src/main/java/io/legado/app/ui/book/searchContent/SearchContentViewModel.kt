@@ -71,7 +71,8 @@ class SearchContentViewModel(application: Application) : BaseViewModel(applicati
             )
             searchResultsWithinChapter.add(result)
         }
-        searchResultCounts += searchResultsWithinChapter.size
+        // Caller publishes each complete chapter's matches on the main thread only after
+        // validating its search generation. A cancelled worker never owns the accepted count.
         return searchResultsWithinChapter
     }
 

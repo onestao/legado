@@ -40,6 +40,8 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -57,14 +59,18 @@ import io.legado.app.help.book.library.LibraryCloudState
 import io.legado.app.ui.book.read.ReadMenuButtonConfig
 import io.legado.app.ui.widget.ModernActionPopup
 import io.legado.app.ui.widget.compose.AppDialogStyle
-import io.legado.app.ui.widget.compose.AppThemedStepperSlider
+import io.legado.app.ui.widget.compose.LegadoMiuixSlider
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import kotlin.math.roundToInt
 import io.legado.app.ui.widget.compose.toMiuixPalette
 import io.legado.app.utils.dpToPx
 
 private const val MENU_BUTTONS_PER_PAGE = 4
 private val READ_MENU_BUTTON_MIN_HEIGHT = 52.dp
 private val READ_MENU_TITLE_ICON_SIZE = 22.dp
-private val READ_MENU_TITLE_TOUCH_SIZE = 44.dp
+private val READ_MENU_TITLE_TOUCH_SIZE = 48.dp
 private val READ_MENU_TITLE_ICON_SPACING = 2.dp
 
 data class ReadMenuTitleBarState(
@@ -445,6 +451,7 @@ fun ReadMenuActionBar(
 fun ReadMenuSeekBarRow(
     seekProgress: Int,
     seekMax: Int,
+    isPageProgress: Boolean,
     canGoPrev: Boolean,
     canGoNext: Boolean,
     style: AppDialogStyle,
@@ -454,60 +461,46 @@ fun ReadMenuSeekBarRow(
     onSeekStop: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        // 上一章图标
-        Icon(
-            painter = painterResource(R.drawable.ic_skip_previous),
-            contentDescription = "上一章",
-            tint = if (canGoPrev) style.primaryText else style.secondaryText.copy(alpha = 0.5f),
-            modifier = Modifier
-                .size(26.dp)
-                .clickable(
-                    interactionSource = null,
-                    indication = null,
-                    enabled = canGoPrev,
-                    onClick = onPrevClick
-                )
-        )
-
-        Spacer(modifier = Modifier.width(10.dp))
-
-        // 进度滑块
-        var localProgress by remember { mutableIntStateOf(seekProgress) }
-        LaunchedEffect(seekProgress) { localProgress = seekProgress }
-        AppThemedStepperSlider(
-            value = localProgress,
-            range = 0..seekMax.coerceAtLeast(1),
-            onValueChange = { localProgress = it },
-            onValueChangeFinished = { onSeekStop(localProgress) },
-            palette = style.toMiuixPalette(),
-            modifier = Modifier.weight(1f),
-            trackHeight = 28.dp,
-            thumbSize = 22.dp,
-            endpointWidth = 24.dp
-        )
-
-        Spacer(modifier = Modifier.width(10.dp))
-
-        // 下一章图标
-        Icon(
-            painter = painterResource(R.drawable.ic_skip_next),
-            contentDescription = "下一章",
-            tint = if (canGoNext) style.primaryText else style.secondaryText.copy(alpha = 0.5f),
-            modifier = Modifier
-                .size(26.dp)
-                .clickable(
-                    interactionSource = null,
-                    indication = null,
-                    enabled = canGoNext,
-                    onClick = onNextClick
-                )
-        )
+    val max = seekMax.coerceAtLeast(0)
+    var localProgress by remember { mutableIntStateOf(seekProgress.coerceIn(0, max)) }
+    LaunchedEffect(seekProgress, max) { localProgress = seekProgress.coerceIn(0, max) }
+    val unit = if (isPageProgress) "页" else "章"
+    val position = "${localProgress + 1} / ${max + 1} $unit"
+    fun step(delta: Int) {
+        val next = (localProgress + delta).coerceIn(0, max)
+        if (next != localProgress) {
+            onSeekStart()
+            localProgress = next
+            onSeekStop(next)
+        }
+    }
+    Column(modifier = modifier.fillMaxWidth()) {
+        // Actual chapter navigation is separate from the progress slider (which may represent pages).
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f).padding(start = 4.dp)) {
+                Text("阅读进度", color = style.primaryText, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                Text(position, color = style.secondaryText, fontSize = 12.sp, maxLines = 1)
+            }
+            ReadMenuControlButton(style, "上一章", enabled = canGoPrev, icon = R.drawable.ic_skip_previous, onClick = onPrevClick)
+            ReadMenuControlButton(style, "下一章", enabled = canGoNext, icon = R.drawable.ic_skip_next, onClick = onNextClick)
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            ReadMenuControlButton(style, "上一${unit}进度", label = "−", enabled = localProgress > 0, onClick = { step(-1) })
+            LegadoMiuixSlider(
+                value = localProgress.toFloat(), valueRange = 0f..max.coerceAtLeast(1).toFloat(),
+                onValueChange = { value ->
+                    val next = value.roundToInt().coerceIn(0, max)
+                    if (next != localProgress) { onSeekStart(); localProgress = next }
+                },
+                onValueChangeFinished = { onSeekStop(localProgress) },
+                palette = style.toMiuixPalette(), enabled = max > 0,
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp).semantics {
+                    contentDescription = "阅读进度"
+                    stateDescription = position
+                },
+            )
+            ReadMenuControlButton(style, "下一${unit}进度", label = "+", enabled = localProgress < max, onClick = { step(1) })
+        }
     }
 }
 
@@ -523,49 +516,71 @@ fun ReadMenuBrightnessRow(
     modifier: Modifier = Modifier
 ) {
     if (!showBrightnessView) return
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp),
-        verticalAlignment = Alignment.CenterVertically
+    var localBrightness by remember { mutableIntStateOf(brightness.coerceIn(0, 255)) }
+    LaunchedEffect(brightness) { localBrightness = brightness.coerceIn(0, 255) }
+    val percent = "${(localBrightness * 100f / 255f).roundToInt()}%"
+    fun step(delta: Int) {
+        val next = (localBrightness + delta).coerceIn(0, 255)
+        if (next != localBrightness) {
+            localBrightness = next
+            onBrightnessChange(next)
+            onBrightnessStop(next)
+        }
+    }
+    Column(modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth().padding(start = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("屏幕亮度", color = style.primaryText, fontSize = 13.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+            Text(if (isAuto) "系统自动" else percent, color = style.secondaryText, fontSize = 12.sp)
+        }
+        // Keep exact one-step adjustment and drag behavior; auto mode disables manual changes.
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            ReadMenuControlButton(
+                style = style, description = if (isAuto) "切换为手动亮度" else "切换为自动亮度",
+                icon = R.drawable.ic_brightness_auto, selected = isAuto, onClick = onAutoClick,
+            )
+            ReadMenuControlButton(style, "降低亮度", label = "−", enabled = !isAuto && localBrightness > 0, onClick = { step(-1) })
+            LegadoMiuixSlider(
+                value = localBrightness.toFloat(), valueRange = 0f..255f,
+                onValueChange = {
+                    localBrightness = it.roundToInt().coerceIn(0, 255)
+                    onBrightnessChange(localBrightness)
+                },
+                onValueChangeFinished = { onBrightnessStop(localBrightness) },
+                palette = style.toMiuixPalette(), enabled = !isAuto,
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp).semantics {
+                    contentDescription = "手动亮度"
+                    stateDescription = if (isAuto) "系统自动" else percent
+                },
+            )
+            ReadMenuControlButton(style, "提高亮度", label = "+", enabled = !isAuto && localBrightness < 255, onClick = { step(1) })
+        }
+    }
+}
+
+/** Full 48dp hit areas around compact glyphs; no tiny clickable icons or nested cards. */
+@Composable
+private fun ReadMenuControlButton(
+    style: AppDialogStyle,
+    description: String,
+    enabled: Boolean = true,
+    icon: Int? = null,
+    label: String? = null,
+    selected: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val tint = when {
+        !enabled -> style.secondaryText.copy(alpha = 0.55f)
+        selected -> style.accent
+        else -> style.primaryText
+    }
+    Box(
+        modifier = Modifier.size(48.dp).clip(RoundedCornerShape(style.actionRadius))
+            .clickable(enabled = enabled, onClick = onClick)
+            .semantics { contentDescription = description },
+        contentAlignment = Alignment.Center,
     ) {
-        // 自动按钮（左侧图标）
-        Icon(
-            painter = painterResource(R.drawable.ic_brightness_auto),
-            contentDescription = "自动亮度",
-            tint = if (isAuto) style.accent else style.secondaryText,
-            modifier = Modifier
-                .size(26.dp)
-                .clickable(
-                    interactionSource = null,
-                    indication = null,
-                    onClick = onAutoClick
-                )
-        )
-
-        Spacer(modifier = Modifier.width(10.dp))
-
-        // 亮度滑块
-        var localBrightness by remember { mutableIntStateOf(brightness) }
-        LaunchedEffect(brightness) { localBrightness = brightness }
-        AppThemedStepperSlider(
-            value = localBrightness,
-            range = 0..255,
-            onValueChange = {
-                localBrightness = it
-                onBrightnessChange(it)
-            },
-            onValueChangeFinished = { onBrightnessStop(localBrightness) },
-            palette = style.toMiuixPalette(),
-            enabled = !isAuto,
-            modifier = Modifier.weight(1f),
-            trackHeight = 28.dp,
-            thumbSize = 22.dp,
-            endpointWidth = 24.dp
-        )
-
-        // 右侧占位（和进度条的下一章图标等宽）
-        Spacer(modifier = Modifier.width(36.dp))
+        if (icon != null) Icon(painterResource(icon), contentDescription = null, tint = tint, modifier = Modifier.size(24.dp))
+        else Text(label.orEmpty(), color = tint, fontSize = 23.sp, maxLines = 1)
     }
 }
 
@@ -587,7 +602,7 @@ fun ReadMenuButtonGrid(
 
     Column(
         modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
         if (hasFirstRow) {
             ReadMenuButtonRow(
@@ -625,49 +640,38 @@ private fun ReadMenuButtonRow(
     onLongClick: (ReadMenuButtonConfig.ButtonRef) -> Boolean,
     modifier: Modifier = Modifier
 ) {
-    if (buttons.size <= MENU_BUTTONS_PER_PAGE) {
-        Row(
-            modifier = modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(0.dp)
-        ) {
-            buttons.forEach { ref ->
-                ReadMenuButton(
-                    ref = ref,
-                    customButtonMetadata = customButtonMetadata,
-                    autoPageActive = autoPageActive,
-                    isNightTheme = isNightTheme,
-                    style = style,
-                    onClick = { onClick(ref) },
-                    onLongClick = { onLongClick(ref) },
-                    modifier = Modifier.weight(1f)
-                )
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        // Preserve existing two configured rows. Only their viewport page capacity adapts.
+        val minimum = if (LocalDensity.current.fontScale > 1.3f) 88.dp else 64.dp
+        val perPage = (maxWidth / minimum).toInt().coerceIn(1, MENU_BUTTONS_PER_PAGE)
+        val pages = buttons.chunked(perPage)
+        val rowContent: @Composable (List<ReadMenuButtonConfig.ButtonRef>, Boolean) -> Unit = { page, pad ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                page.forEach { ref ->
+                    ReadMenuButton(ref, customButtonMetadata, autoPageActive, isNightTheme, style,
+                        { onClick(ref) }, { onLongClick(ref) }, Modifier.weight(1f))
+                }
+                if(pad)repeat(perPage-page.size){Spacer(Modifier.weight(1f))}
             }
         }
-    } else {
-        val pages = buttons.chunked(MENU_BUTTONS_PER_PAGE)
-        val pagerState = rememberPagerState(pageCount = { pages.size })
-        HorizontalPager(
-            state = pagerState,
-            modifier = modifier.fillMaxWidth()
-        ) { page ->
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(0.dp)
-            ) {
-                pages[page].forEach { ref ->
-                    ReadMenuButton(
-                        ref = ref,
-                        customButtonMetadata = customButtonMetadata,
-                        autoPageActive = autoPageActive,
-                        isNightTheme = isNightTheme,
-                        style = style,
-                        onClick = { onClick(ref) },
-                        onLongClick = { onLongClick(ref) },
-                        modifier = Modifier.weight(1f)
-                    )
+        if(pages.size<=1) rowContent(buttons,false)
+        else {
+            val pagerState=rememberPagerState(pageCount={pages.size})
+            LaunchedEffect(pages.size) {
+                if(pagerState.currentPage>=pages.size)pagerState.scrollToPage(pages.lastIndex)
+            }
+            Column {
+                HorizontalPager(state=pagerState, modifier=Modifier.fillMaxWidth().testTag("reader-menu-pager")) { page ->
+                    pages.getOrNull(page)?.let { rowContent(it,true) }
                 }
-                repeat(MENU_BUTTONS_PER_PAGE - pages[page].size) {
-                    Spacer(modifier = Modifier.weight(1f))
+                Row(Modifier.fillMaxWidth().padding(top=2.dp,bottom=2.dp),
+                    horizontalArrangement=Arrangement.Center,verticalAlignment=Alignment.CenterVertically) {
+                    repeat(pages.size) { index ->
+                        Box(Modifier.padding(horizontal=2.dp).size(if(index==pagerState.currentPage) 7.dp else 5.dp)
+                            .clip(CircleShape).background(if(index==pagerState.currentPage) style.accent else style.secondaryText.copy(alpha=.5f)))
+                    }
+                    Text(stringResource(R.string.p2_reader_menu_page,pagerState.currentPage.coerceIn(0,pages.lastIndex)+1,pages.size),
+                        color=style.secondaryText,fontSize=11.sp,modifier=Modifier.padding(start=6.dp))
                 }
             }
         }
@@ -694,6 +698,7 @@ private fun ReadMenuButton(
     Column(
         modifier = modifier
             .heightIn(min = READ_MENU_BUTTON_MIN_HEIGHT)
+            .testTag("reader-action:${ref.id}")
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = { onLongClick() }
@@ -725,7 +730,7 @@ private fun ReadMenuButton(
             text = title,
             color = style.primaryText,
             fontSize = 11.sp,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,
             modifier = Modifier

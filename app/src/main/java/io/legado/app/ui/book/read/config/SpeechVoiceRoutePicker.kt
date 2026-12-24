@@ -1,5 +1,23 @@
 package io.legado.app.ui.book.read.config
 
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.ui.window.DialogProperties
+import io.legado.app.ui.widget.compose.LegadoComposeTheme
+import io.legado.app.ui.widget.compose.AppChromeTopBar
+import io.legado.app.ui.widget.compose.AppChromeSearch
+import io.legado.app.ui.widget.compose.rememberAppManagementPalette
+import io.legado.app.ui.widget.compose.LegadoMiuixCard
+import androidx.compose.foundation.clickable
+import androidx.compose.material3.FilterChip
+import io.legado.app.lib.theme.UiDesignEngine
+import io.legado.app.lib.theme.rememberUiDesignSettings
+import androidx.compose.foundation.layout.heightIn
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -7,7 +25,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -66,6 +83,7 @@ fun SpeechVoiceRoutePickerDialog(
     currentRoute: SpeechRoute,
     initialGroupKey: String? = null,
     selectActionLabel: String = "选择",
+    allowSelection: Boolean = true,
     onDismiss: () -> Unit,
     onRouteSelected: (SpeechRoute) -> Unit,
     onLogin: ((SpeechVoiceEngineGroup) -> Unit)? = null
@@ -78,36 +96,23 @@ fun SpeechVoiceRoutePickerDialog(
     var selectedEmotion by remember(selectedGroupKey, currentRoute.emotionTag) {
         mutableStateOf(selectedGroup?.emotions?.firstOrNull { it.emotionTag == currentRoute.emotionTag })
     }
-    Dialog(onDismissRequest = onDismiss) {
+    val back = { if (selectedGroup != null && initialKey == null) selectedGroupKey = null else onDismiss() }
+    Dialog(onDismissRequest = back, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        LegadoComposeTheme {
         val context = LocalContext.current
         CompositionLocalProvider(
             LocalTextStyle provides LocalTextStyle.current.copy(fontFamily = FontFamily(context.uiTypeface()))
         ) {
             Surface(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 560.dp),
+                    .fillMaxSize(),
                 color = colors.page,
                 shape = RoundedCornerShape(context.composePanelRadius()),
                 border = BorderStroke(1.dp, colors.stroke)
             ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                if (selectedGroup == null) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = title,
-                            color = colors.text,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        TextButton(onClick = onDismiss) {
-                            Text("关闭", color = colors.subText)
-                        }
-                    }
-                }
+                Column(modifier = Modifier.fillMaxSize().systemBarsPadding().imePadding().padding(horizontal = 16.dp)) {
+                    AppChromeTopBar(selectedGroup?.title ?: title, colors.page, colors.text,
+                        rememberAppManagementPalette(), back) {}
                 if (selectedGroup == null) {
                     EnginePickerList(
                         groups = groups,
@@ -123,6 +128,7 @@ fun SpeechVoiceRoutePickerDialog(
                         onEmotionChange = { selectedEmotion = it },
                         colors = colors,
                         selectActionLabel = selectActionLabel,
+                        allowSelection = allowSelection,
                         onBack = if (initialKey == null) ({ selectedGroupKey = null }) else onDismiss,
                         onRouteSelected = onRouteSelected,
                         onLogin = onLogin
@@ -132,6 +138,7 @@ fun SpeechVoiceRoutePickerDialog(
             }
         }
     }
+}
 }
 
 fun speechRouteSummary(
@@ -214,7 +221,7 @@ private fun EnginePickerList(
     LazyColumn(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(max = 460.dp)
+            .fillMaxSize()
             .padding(top = 12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -232,6 +239,7 @@ private fun EnginePickerList(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SpeakerPickerList(
     group: SpeechVoiceEngineGroup,
@@ -240,6 +248,7 @@ private fun SpeakerPickerList(
     onEmotionChange: (SpeechEmotion?) -> Unit,
     colors: SpeechVoicePickerColors,
     selectActionLabel: String = "选择",
+    allowSelection: Boolean = true,
     onBack: () -> Unit,
     onRouteSelected: (SpeechRoute) -> Unit,
     onLogin: ((SpeechVoiceEngineGroup) -> Unit)?
@@ -344,13 +353,15 @@ private fun SpeakerPickerList(
         return option.styles.firstOrNull()
     }
 
-    Column(modifier = Modifier.padding(top = 10.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(group.title, Modifier.weight(1f), color = colors.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            TextButton(onClick = onBack) { Text("返回", color = colors.subText) }
-        }
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        contentPadding = PaddingValues(bottom = 16.dp)
+    ) {
+        item(key = "speaker_filters") {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (canManage) {
-            Row(Modifier.horizontalScroll(rememberScrollState())) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 TextButton(onClick = {
                     sampleGeneration++
                     sampleJob?.cancel()
@@ -370,17 +381,8 @@ private fun SpeakerPickerList(
             }
         }
         if (message.isNotBlank()) Text(message, color = colors.subText, fontSize = 12.sp)
-        OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 10.dp),
-            singleLine = true,
-            placeholder = {
-                Text("搜索发言人 / 分组 / 标签 / ID", color = colors.subText, fontSize = 13.sp)
-            }
-        )
+        AppChromeSearch(query, "搜索发言人 / 分组 / 标签 / ID", rememberAppManagementPalette(), { query = it })
+        if (multi) Text("已选 ${selected.size} 项（含其他筛选结果）", color = colors.subText, fontSize = 13.sp)
         if (group.warning.isNotBlank()) {
             Text(
                 text = group.warning,
@@ -460,12 +462,11 @@ private fun SpeakerPickerList(
                 }
             }
         }
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 150.dp, max = 420.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
+        }
+        }
+        if (filteredOptions.isEmpty()) item(key = "empty_speaker_results") {
+            Text("没有匹配的发言人", color = colors.subText, modifier = Modifier.padding(16.dp))
+        }
             items(filteredOptions, key = { it.key }) { option ->
                 val activeStyle = activeStyleFor(option)
                 val stylesExpanded = expandedStyleKeys[option.key] == true
@@ -475,8 +476,8 @@ private fun SpeakerPickerList(
                     if (option.description.isNotBlank()) add(option.description)
                 }.joinToString(" · ").ifBlank { group.title }
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.weight(1f)) {
+                    Column {
+                        Box(Modifier.fillMaxWidth()) {
                             PickerRow(
                                 title = option.speakerName,
                                 subtitle = metaSubtitle,
@@ -484,18 +485,19 @@ private fun SpeakerPickerList(
                                 avatarPath = option.avatarPath,
                                 selected = if (multi) option.key in selected else routeMatchesOption(currentRoute, option),
                                 colors = colors,
-                                trailing = if (option.explicitSpeaker) selectActionLabel else "默认",
+                                trailing = if (!allowSelection && !multi) "" else if (option.explicitSpeaker) selectActionLabel else "默认",
                                 selectedLabel = if (multi) "已选" else "当前",
-                                onClick = {
+                                onClick = if (allowSelection || multi) ({
                                     if (multi) {
                                         if (option.explicitSpeaker) {
                                             selected = if (option.key in selected) selected - option.key else selected + option.key
                                         }
-                                    } else onRouteSelected(option.toRoute(activeStyle))
-                                }
+                                    } else if (allowSelection) onRouteSelected(option.toRoute(activeStyle))
+                                }) else null
                             )
                         }
                         if (!multi && canPreview) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             val speedResolution = remember(option.key, metaVersion) {
                                 SpeechSpeedManager.resolve(option.toRoute(activeStyle))
                             }
@@ -575,6 +577,7 @@ private fun SpeakerPickerList(
                             }
                         }
                     }
+                    }
                     if (!multi && usePerSpeakerStyles && option.styles.isNotEmpty()) {
                         Row(
                             modifier = Modifier
@@ -605,7 +608,28 @@ private fun SpeakerPickerList(
                     }
                 }
             }
+        if (!group.loginUrl.isNullOrBlank() && onLogin != null) {
+            item(key = "speaker_login") {
+            Surface(
+                onClick = { onLogin(group) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 12.dp),
+                color = colors.accent.copy(alpha = 0.11f),
+                shape = RoundedCornerShape(LocalContext.current.composeActionRadius()),
+                border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.28f))
+            ) {
+                Text(
+                    text = "登录 / 刷新授权",
+                    color = colors.accent,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp)
+                )
+            }
         }
+            }
+    }
         if (showGroups) {
             VoiceCatalogGroupDialog(group, selected, onDismiss = { showGroups = false }) { count ->
                 message = if (count > 0) "已加入 $count 个发言人" else "选中的发言人已在分组中"
@@ -640,26 +664,7 @@ private fun SpeakerPickerList(
                 onSaved = { tuningOption = null }
             )
         }
-        if (!group.loginUrl.isNullOrBlank() && onLogin != null) {
-            Surface(
-                onClick = { onLogin(group) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 12.dp),
-                color = colors.accent.copy(alpha = 0.11f),
-                shape = RoundedCornerShape(LocalContext.current.composeActionRadius()),
-                border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.28f))
-            ) {
-                Text(
-                    text = "登录 / 刷新授权",
-                    color = colors.accent,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp)
-                )
-            }
-        }
-    }
+
 }
 
 private val PRIORITY_TAG_ORDER = listOf(
@@ -686,14 +691,13 @@ private fun PickerRow(
     selectedLabel: String = "当前",
     avatarPath: String = "",
     tags: List<String> = emptyList(),
-    onClick: () -> Unit
+    onClick: (() -> Unit)?
 ) {
-    Surface(
-        onClick = onClick,
-        modifier = Modifier.fillMaxWidth(),
+    LegadoMiuixCard(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
         color = if (selected) colors.accent.copy(alpha = 0.14f) else colors.card,
-        shape = RoundedCornerShape(LocalContext.current.composeActionRadius()),
-        border = BorderStroke(1.dp, if (selected) colors.accent else colors.stroke)
+        contentColor = colors.text,
+        cornerRadius = LocalContext.current.composeActionRadius()
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 13.dp, vertical = 11.dp),
@@ -709,7 +713,7 @@ private fun PickerRow(
                     color = colors.text,
                     fontSize = 14.sp,
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                    maxLines = 1,
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis
                 )
                 if (subtitle.isNotBlank()) {
@@ -717,7 +721,7 @@ private fun PickerRow(
                         text = subtitle,
                         color = colors.subText,
                         fontSize = 11.sp,
-                        maxLines = 1,
+                        maxLines = 3,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(top = 3.dp)
                     )

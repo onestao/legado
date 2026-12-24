@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui_design_section_title">界面风格与配色</string>
+    <string name="ui_design_engine">界面风格</string>
+    <string name="ui_design_engine_summary">切换组件风格，不改变阅读设置。</string>
+    <string name="ui_design_engine_miuix_summary">熟悉的 Miuix 界面。</string>
+    <string name="ui_design_engine_m3e_summary">采用 Material You 配色与 Material 3 Expressive 组件。</string>
+    <string name="ui_design_color_mode">应用配色方式</string>
+    <string name="ui_design_color_mode_summary">保留现有主题、跟随系统取色，或自选调色盘。</string>
+    <string name="ui_design_color_existing">沿用现有主题</string>
+    <string name="ui_design_color_existing_summary">保留已保存的主题及自定义颜色。</string>
+    <string name="ui_design_color_system">系统动态取色</string>
+    <string name="ui_design_color_system_summary">跟随系统壁纸配色。</string>
+    <string name="ui_design_color_seed">自定义调色盘</string>
+    <string name="ui_design_color_seed_summary">选择主题基色与调色盘风格。</string>
+    <string name="ui_design_color_system_unavailable">系统动态取色需要 Android 12 或更新版本；旧设备恢复此模式时沿用现有主题配色。</string>
+    <string name="ui_design_seed">调色盘基色</string>
+    <string name="ui_design_seed_summary">当前基色：%1$s。点击选择预设或自定义颜色。</string>
+    <string name="ui_design_seed_inactive">先在应用配色方式中选择自定义调色盘。</string>
+    <string name="ui_design_palette">调色盘风格</string>
+    <string name="ui_design_palette_summary">调整由基色生成的配色关系。</string>
+    <string name="ui_design_palette_tonal">柔和协调</string>
+    <string name="ui_design_palette_neutral">低饱和中性</string>
+    <string name="ui_design_palette_vibrant">鲜明活力</string>
+    <string name="ui_design_palette_expressive">丰富对比</string>
+    <string name="ui_design_glass">允许液态玻璃效果</string>
+    <string name="ui_design_glass_summary">允许各组件已开启的玻璃效果。关闭本项不会清除组件原有配置。</string>
+    <string name="ui_design_glass_unavailable">液态玻璃需要 Android 13 或更新版本；墨水屏模式及低内存设备暂不启用，已保存的选择不变。</string>
+    <string name="ui_design_color_eink">墨水屏模式暂时沿用现有主题配色，已保存的选择不变。</string>
+    <string name="ui_design_engine_eink">墨水屏模式暂用 Miuix，已保存的界面风格将在退出墨水屏模式后恢复。</string>
+</resources>

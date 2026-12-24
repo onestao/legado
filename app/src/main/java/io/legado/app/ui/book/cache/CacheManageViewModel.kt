@@ -60,6 +60,9 @@ class CacheManageViewModel(application: Application) : BaseViewModel(application
     val loadingLiveData = MutableLiveData<Boolean>()
 
     private var loadJob: Job? = null
+    private val displayGeneration = CacheShelfUiPolicy.DisplayGeneration()
+    internal var displayedStorageIdentity: CacheStorageIdentity? = null
+        private set
     private val selectedSourceKeys = loadSelectedSourceKeys()
     var mode: CacheManageMode = CacheManageMode.BOOK
         private set
@@ -67,7 +70,12 @@ class CacheManageViewModel(application: Application) : BaseViewModel(application
     fun isLoading(): Boolean = loadJob?.isActive == true
 
     fun clearDisplay() {
-        postItems(emptyList(), mode)
+        // Only the current main-thread publication may expose a new list.
+        viewModelScope.launch(Dispatchers.Main.immediate) {
+            displayGeneration.next()
+            loadJob?.cancel()
+            publishItems(emptyList(), mode, null)
+        }
     }
 
     suspend fun loadBookCloudBackupItems(book: Book): List<CacheBookItem> {
@@ -113,12 +121,19 @@ class CacheManageViewModel(application: Application) : BaseViewModel(application
         }
     }
 
-    fun load(mode: CacheManageMode = this.mode) {
+    fun load(mode: CacheManageMode? = null) {
+        viewModelScope.launch(Dispatchers.Main.immediate) {
+            startLoad(mode ?: this@CacheManageViewModel.mode)
+        }
+    }
+
+    private fun startLoad(mode: CacheManageMode) {
         this.mode = mode
+        val generation = displayGeneration.next()
+        val storageIdentity = currentCacheStorageIdentity()
         loadJob?.cancel()
-        lateinit var job: Job
-        job = viewModelScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
-            loadingLiveData.postValue(true)
+        loadingLiveData.value = true
+        val job = viewModelScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
             try {
                 val currentBooks = getBooks(mode)
                 val currentBookUrls = currentBooks.mapTo(hashSetOf()) { it.bookUrl }
@@ -145,20 +160,24 @@ class CacheManageViewModel(application: Application) : BaseViewModel(application
                     .toList()
                 val localItems = currentItems + manifestItems
                 ensureActive()
-                val storageKey = AppCloudStorage.cacheStorageKey()
+                val storageKey = storageIdentity.storageKey
                 val mirrorItems = mergeRemoteItems(localItems, CacheCloudIndexStore.readLocal(storageKey))
-                postItems(mirrorItems, mode)
-                if (AppCloudStorage.isOk && NetworkUtils.isAvailable()) {
+                postItems(mirrorItems, mode, generation, storageIdentity)
+                if (AppCloudStorage.isOk && NetworkUtils.isAvailable() &&
+                    canPublishDisplay(generation, storageIdentity)) {
                     val remoteIndex = AppCloudStorage.downloadCacheIndex().items
-                    CacheCloudIndexStore.writeLocal(remoteIndex, storageKey)
                     ensureActive()
-                    postItems(mergeRemoteItems(localItems, remoteIndex), mode)
+                    if (canPublishDisplay(generation, storageIdentity)) {
+                        ensureActive()
+                        CacheCloudIndexStore.writeLocal(remoteIndex, storageKey)
+                        postItems(mergeRemoteItems(localItems, remoteIndex), mode, generation, storageIdentity)
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
             } finally {
-                if (loadJob === job) {
-                    loadingLiveData.postValue(false)
+                withContext(Dispatchers.Main.immediate + kotlinx.coroutines.NonCancellable) {
+                    if (displayGeneration.accepts(generation)) loadingLiveData.value = false
                 }
             }
         }
@@ -166,14 +185,29 @@ class CacheManageViewModel(application: Application) : BaseViewModel(application
         job.start()
     }
 
-    private fun postItems(items: List<CacheBookItem>, mode: CacheManageMode) {
-        itemsLiveData.postValue(items)
-        summaryLiveData.postValue(
-            CacheSummary(
-                bookCount = items.size,
-                cachedChapterCount = items.sumOf { it.cachedCount },
-                mode = mode
-            )
+    private suspend fun canPublishDisplay(generation: Long, identity: CacheStorageIdentity): Boolean =
+        withContext(Dispatchers.Main.immediate) {
+            displayGeneration.accepts(generation) &&
+                CacheShelfUiPolicy.isSameStorage(identity, currentCacheStorageIdentity())
+        }
+
+    private suspend fun postItems(items: List<CacheBookItem>, mode: CacheManageMode, generation: Long,
+        storageIdentity: CacheStorageIdentity) {
+        withContext(Dispatchers.Main.immediate) {
+            if (displayGeneration.accepts(generation) &&
+                CacheShelfUiPolicy.isSameStorage(storageIdentity, currentCacheStorageIdentity())) {
+                publishItems(items, mode, storageIdentity)
+            }
+        }
+    }
+
+    private fun publishItems(items: List<CacheBookItem>, mode: CacheManageMode, storageIdentity: CacheStorageIdentity?) {
+        displayedStorageIdentity = storageIdentity
+        itemsLiveData.value = items
+        summaryLiveData.value = CacheSummary(
+            bookCount = items.size,
+            cachedChapterCount = items.sumOf { it.cachedCount },
+            mode = mode
         )
     }
 
@@ -303,9 +337,13 @@ class CacheManageViewModel(application: Application) : BaseViewModel(application
         )
     }
 
-    fun deleteBookCache(item: CacheBookItem, target: CacheDeleteTarget, onDone: (CacheDeleteResult) -> Unit) {
+    internal fun deleteBookCache(item: CacheBookItem, target: CacheDeleteTarget,
+        expectedStorage: CacheStorageIdentity, onDone: (CacheDeleteResult) -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {
             val result = runCatching {
+                check(CacheShelfUiPolicy.isSameStorage(expectedStorage, currentCacheStorageIdentity())) {
+                    context.getString(R.string.p8b_cache_storage_changed)
+                }
                 deleteCacheItem(item, target)
             }.getOrElse {
                 CacheDeleteResult(errorMessage = it.localizedMessage ?: context.getString(R.string.error))
@@ -313,21 +351,31 @@ class CacheManageViewModel(application: Application) : BaseViewModel(application
             withContext(Dispatchers.Main) {
                 onDone(result)
             }
-            load(mode)
+            load()
         }
     }
 
-    fun deleteBookCaches(items: List<CacheBookItem>, target: CacheDeleteTarget, onDone: (CacheDeleteResult) -> Unit) {
+    internal fun deleteBookCaches(items: List<CacheBookItem>, target: CacheDeleteTarget,
+        expectedStorage: CacheStorageIdentity, onDone: (CacheDeleteResult) -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {
             val result = runCatching {
+                check(CacheShelfUiPolicy.isSameStorage(expectedStorage, currentCacheStorageIdentity())) {
+                    context.getString(R.string.p8b_cache_storage_changed)
+                }
                 var deletedLocal = 0
                 var deletedRemote = 0
                 items.forEach { item ->
+                    check(CacheShelfUiPolicy.isSameStorage(expectedStorage, currentCacheStorageIdentity())) {
+                        context.getString(R.string.p8b_cache_storage_changed)
+                    }
                     val result = deleteCacheItem(item, target, reloadRemoteIndex = false)
                     deletedLocal += result.deletedLocal
                     deletedRemote += result.deletedRemote
                 }
                 if (target.deleteRemote) {
+                    check(CacheShelfUiPolicy.isSameStorage(expectedStorage, currentCacheStorageIdentity())) {
+                        context.getString(R.string.p8b_cache_storage_changed)
+                    }
                     refreshRemoteCacheIndexAfterDelete(items.map { it.cacheKey }.toSet())
                 }
                 CacheDeleteResult(deletedLocal, deletedRemote)
@@ -337,7 +385,7 @@ class CacheManageViewModel(application: Application) : BaseViewModel(application
             withContext(Dispatchers.Main) {
                 onDone(result)
             }
-            load(mode)
+            load()
         }
     }
 
@@ -489,12 +537,12 @@ class CacheManageViewModel(application: Application) : BaseViewModel(application
             onFinished = {
                 refreshManifest(book)
                 if (reloadOnFinished && mode == CacheManageMode.AUDIO) {
-                    load(mode)
+                    load()
                 }
             }
         )
         if (started && mode == CacheManageMode.AUDIO) {
-            load(mode)
+            load()
         }
         return if (started) targets.size else 0
     }

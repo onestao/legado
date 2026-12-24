@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="p8b_selected_books">%1$d books · %2$d selected</string>
+    <string name="p8b_cache_list_count">%1$d books available for caching or export</string>
+    <string name="p8b_no_books">No matching books</string>
+    <string name="p8b_export_unavailable">The selected book list has changed. Select the books again before exporting.</string>
+    <string name="p8b_export_pending">Finish the current folder selection first.</string>
+    <string name="p8b_cache_item_changed">The cache list has changed. Select the item again.</string>
+    <string name="p8b_cache_storage_changed">Cloud cache location has changed. Refresh the list and select again before deleting.</string>
+</resources>
