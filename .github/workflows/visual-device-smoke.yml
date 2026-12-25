@@ -73,9 +73,9 @@ jobs:
                    'EXPECTED_VERSION_CODE':'version_code','EXPECTED_VERSION_NAME':'version_name'}
           inst=pin.get('instrumentation')
           # G0 is only present at the explicitly reviewed Stage3 source head.
-          has_g0=pin['build_branch']=='compose' and pin['build_head']=='f5b1c2f7e244e31411b139a1a294a2af315b5b40'
+          has_g0=pin['build_branch']=='compose' and pin['build_head']=='c3d6152eb6e8d03957f162dd3958b184a9385e36'
           if has_g0:
-              assert pin['build_run']==51726391852 and previous==pin['build_head']
+              assert pin['build_run']==51729657372 and previous==pin['build_head']
               assert changed=={'.github/visual-device-pin.json','.github/workflows/visual-device-smoke.yml'}
           with pathlib.Path(env['GITHUB_ENV']).open('a') as fp:
               for k,v in mapping.items(): fp.write(f'{k}={pin[v]}\n')
@@ -407,6 +407,7 @@ jobs:
                   verify_files(tuple('g0/'+name for name in ('initial.png','down.png','drag-no-dispersion.png','drag-dispersion.png','released.png','cancel-before.png','cancel-after.png','source-inverted.png','off.png','metrics.txt')))
                   metrics=(out/'pixelcopy/g0/metrics.txt').read_text()
                   assert 'optical RGB pixels neutral=' in metrics and 'Shared raw source inversion pixel delta=' in metrics
+                  assert 'actual optical mode=false effects=' in metrics and 'actual optical mode=true effects=' in metrics, 'Missing real fresh A/B effect and draw evidence'
                   assert re.search(r'commits=1 cancels=1 PASS$',metrics.strip()),'G0 final actual metric missing'
               except (AssertionError,OSError,ValueError) as exc:
                   failures.append('G0 prototype: '+str(exc))
