@@ -45,7 +45,9 @@ internal sealed class BackupProtection : Closeable {
 
 /** Safe messages for old UI callers before explicit mode selection is wired. */
 internal class BackupProtectionRequired:Exception("完整备份已暂停，请设置至少15个字符的备份口令，或明确选择仅基础设置备份")
-internal class BackupAssetsPending:Exception("完整备份未完成：外观资源待核验，已保留此前完整备份")
+internal class BackupAssetsPending(audio:Boolean=false):Exception(
+    if(audio) "完整备份未完成：朗读配乐或音效资源待核验，已保留此前完整备份"
+    else "完整备份未完成：外观资源待核验，已保留此前完整备份")
 /** Bounded diagnostic codes only. Never attach the incoming exception/cause, message,
  * raw class name, archive name or any sensitive value. */
 internal enum class BackupGenerationStage {

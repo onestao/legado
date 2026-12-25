@@ -183,6 +183,46 @@ class ExtendedFeatureBackupTest {
         }
     }
 
+    /** The modern scope must not pre-populate legacy empty audio rows, even
+     * when its manifest fails validation. Authentication alone is not approval. */
+    @Test fun modernAudioMetadataIsQuarantinedWithoutLegacyPlaceholders(){
+        val source=newDb();val target=newDb()
+        val root=createTempDirectory("modern-audio-deferred").toFile()
+        val aes=newAes()
+        try {
+            val group=source.readAloudBgmDao.insertGroup(ReadAloudBgmGroup(name="Foreign fixture"))
+            source.readAloudBgmDao.insertTrack(ReadAloudBgmTrack(groupId=group,name="Foreign sound",
+                fileName="foreign.wav",checksum="a".repeat(32),enabled=true))
+            val keptGroup=ReadAloudBgmGroup(id=44,name="Local fixture")
+            val kept=ReadAloudBgmTrack(id=45,groupId=44,name="Local audio",checksum="b".repeat(32),enabled=true)
+            target.readAloudBgmDao.insertGroup(keptGroup);target.readAloudBgmDao.insertTrack(kept)
+            val assignment=ReadAloudBgmAssignmentCache(cacheKey="local",bookUrl="fixture",
+                assignmentsJson="""{"assignments":[{"trackId":45}],"soundEffects":[]}""")
+            target.readAloudBgmDao.upsertAssignmentCache(assignment)
+            val backup=File(root,"backup").apply{mkdir()}
+            val quarantine=File(root,"quarantine")
+            ExtendedFeatureBackup.exportAll(source,backup,aes::encryptBase64,aes::decryptStr)
+            val metadata=File(backup,ExtendedFeatureBackup.READ_ALOUD_BGM_FILE)
+            File(backup,ProtectedBgmAssets.DIRECTORY).mkdir()
+            val report=ExtendedFeatureBackup.restoreAll(target,backup,quarantine,aes::decryptStr,aes::encryptBase64)
+            assertFalse(report.complete)
+            val section=report.sections.single{it.name=="朗读 BGM 与音效"}
+            assertEquals(ExtendedFeatureBackup.Status.QUARANTINED,section.status)
+            assertEquals(0,section.applied)
+            assertEquals(listOf(keptGroup),target.readAloudBgmDao.groups())
+            assertEquals(listOf(kept),target.readAloudBgmDao.tracks())
+            assertEquals(listOf(assignment),target.readAloudBgmDao.allAssignmentCaches())
+            val encrypted=File(quarantine,metadata.name+".pending").readText()
+            assertEquals(metadata.readText(),aes.decryptStr(encrypted.split("\n",limit=3)[2]))
+            assertTrue(metadata.delete())
+            val broken=ExtendedFeatureBackup.restoreAll(target,backup,quarantine,aes::decryptStr,aes::encryptBase64)
+            assertFalse(broken.complete)
+            assertEquals(ExtendedFeatureBackup.Status.ERROR,broken.sections.single{it.name=="朗读 BGM 与音效"}.status)
+            assertEquals(listOf(kept),target.readAloudBgmDao.tracks())
+            assertEquals(listOf(assignment),target.readAloudBgmDao.allAssignmentCaches())
+        }finally{source.close();target.close();root.deleteRecursively()}
+    }
+
     @Test
     fun extendedTablesRoundTripIdempotentlyWithForeignKeyRemappingAndFts() {
         val sourceDb = newDb()

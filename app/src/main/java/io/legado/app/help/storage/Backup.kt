@@ -328,9 +328,20 @@ object Backup {
             RestoreKnowledgeReferences.exportGroupIdentity(File(backupPath),knowledgeSnapshot.third.second,
                 {aes.encrypt(it)},{aes.decrypt(it)})
             reached(BackupGenerationStage.EXTENDED)
+            val bgm=try {
+                BgmAssetOwnership.withOperation {
+                    ExtendedFeatureBackup.captureBgm(appDb).also {
+                        ProtectedBgmAssets.export(appCtx.filesDir,workspace.payload,it,checkActive)
+                    }
+                }
+            }catch(e:CancellationException){throw e}
+            catch(_:Exception){throw BackupAssetsPending(audio=true)}
             ExtendedFeatureBackup.exportAll(appDb, File(backupPath),
                 encrypt = { aes.encrypt(it) }, decrypt = { aes.decrypt(it) },
-                capturedRoleCache=knowledgeAndRoleCache.second)
+                capturedRoleCache=knowledgeAndRoleCache.second,capturedBgm=bgm)
+            try { ProtectedBgmAssets.verifySnapshot(workspace.payload,checkActive) }
+            catch(e:CancellationException){throw e}
+            catch(_:Exception){throw BackupAssetsPending(audio=true)}
         } catch (error: Throwable) {
             // No archive is created or published after an encryption failure.
             throw error
@@ -440,6 +451,7 @@ object Backup {
         File(backupPath, io.legado.app.help.reader.ReaderAssets.BACKUP_DIR)
             .takeIf { it.exists() }?.let { paths.add(it.absolutePath) }
         File(backupPath,ProtectedAppearanceAssets.DIRECTORY).takeIf { it.isDirectory }?.let {paths.add(it.absolutePath)}
+        File(backupPath,ProtectedBgmAssets.DIRECTORY).takeIf { it.isDirectory }?.let {paths.add(it.absolutePath)}
         val backupFileName=if(AppConfig.onlyLatestBackup) "backup.zip" else zipFileName
         val inner=File(workspace.directory,"inner.zip")
         check(!inner.exists())

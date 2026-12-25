@@ -135,4 +135,7 @@
     <string name="backup_pending_role_cache">Chapter role cache</string>
     <string name="backup_pending_role_cache_queue">Queue only. Chapter text and role identity must match before use; no immediate activation.</string>
     <string name="backup_pending_role_cache_queued_result">Queued role caches: %1$d. They are not yet active.</string>
+    <string name="backup_pending_bgm_assets">Read-aloud music and sound effects</string>
+    <string name="backup_pending_bgm_assets_help">Verify and save audio files as disabled copies only. Local settings and current playback assignments are not replaced or enabled.</string>
+    <string name="backup_pending_bgm_assets_result">Verified new audio files: %1$d. They remain disabled.</string>
 </resources>

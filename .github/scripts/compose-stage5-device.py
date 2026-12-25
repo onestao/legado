@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify exact same-build Stage5 migration and device-keystore instrumentation."""
+"""Verify exact same-build Stage5 migration, device-keystore and local-audio instrumentation."""
 import argparse
 import json
 import os
@@ -16,6 +16,8 @@ CASES={
     "protection":{"io.legado.app.help.storage.BackupProtectionKeystoreDeviceTest#realIndependentEncryptedCredentialAndMissingKeyFailClosed"},
     "pending":{"io.legado.app.help.storage.PendingArchiveKeystoreDeviceTest#exactLegacyArchiveRetainedEncryptedAndMissingKeyNeverRegenerated"},
     "legacy":{"io.legado.app.help.storage.PendingArchiveKeystoreDeviceTest#actualLegacyRestoreKeepsLocalDataAndRetainsOriginalWithDeviceKey"},
+    "bgm":{"io.legado.app.help.storage.ProtectedBgmAssetsDeviceTest#actualProtectedAudioBytesDormantNoAliasAndNoResurrection"},
+    "bgm-integration":{"io.legado.app.help.storage.ProtectedBgmAssetsDeviceTest#actualFullWriterAndExplicitRetainedContinuation"},
 }
 def require(ok,message):
     if not ok:raise ValueError(message)
@@ -61,8 +63,8 @@ def verify(root):
         require(re.search(rf"^OK \({len(expected)} tests?\)$",text,re.M) and
                 re.search(r"^INSTRUMENTATION_CODE: -1$",text,re.M),"missing successful instrumentation completion")
         require(not all_seen&expected,"duplicate Android method");all_seen|=expected
-    require(len(all_seen)==5,"expected exact five Android methods")
-    print("PASS stage5 actual Android migration/keystore 5/5 (not Stage4 optical acceptance)")
+    require(len(all_seen)==7,"expected exact seven Android methods")
+    print("PASS stage5 actual Android migration/keystore/protected audio 7/7 (not Stage4 optical acceptance)")
 if __name__=="__main__":
     p=argparse.ArgumentParser();p.add_argument("action",choices=("prepare","verify"))
     p.add_argument("directory",type=Path);a=p.parse_args()

@@ -26,7 +26,8 @@
         "corruptSectionReportsFailureWhileUnmappedSummaryStaysPending",
         "legacyBackupWithoutExtendedFilesIsNoOp",
         "restorePreferenceValuePreservesStringSet",
-        "mixedVersionedSectionReportsOneErrorRetainsBothAndNeverActivates"
+        "mixedVersionedSectionReportsOneErrorRetainsBothAndNeverActivates",
+        "modernAudioMetadataIsQuarantinedWithoutLegacyPlaceholders"
       ],
       "path": "app/src/test/java/io/legado/app/help/storage/ExtendedFeatureBackupTest.kt"
     },
@@ -240,6 +241,12 @@
       ],
       "path": "app/src/test/java/io/legado/app/ui/config/NativeBackupRestorePreviewTest.kt",
       "isolation": "method"
+    },
+    "io.legado.app.help.storage.NativeBgmBackupOwnershipTest": {
+      "methods": [
+        "fullWriterMissingAssetPreservesPreviousAndNoRestoreActivation"
+      ],
+      "path": "app/src/test/java/io/legado/app/help/storage/NativeBgmBackupOwnershipTest.kt"
     }
   },
   "three": {

@@ -153,16 +153,18 @@ internal object BackupRestoreFlow {
                     Restore.PendingSectionKind.APPEARANCE_SHARED_EPUB,Restore.PendingSectionKind.TYPOGRAPHY_SHARED_TEXT,
                     Restore.PendingSectionKind.TYPOGRAPHY_SHARED_EPUB)}+outcome.appearanceFieldsApplied+
                     (if(outcome.privateComplete)1 else 0)+(if(outcome.executableComplete)1 else 0)+(if(outcome.runtimeComplete)1 else 0)
-                val summary=if(completed>0||outcome.sourceApplied>0)context.getString(
+                val summary=if(completed>0||outcome.sourceApplied>0||outcome.bgmTracksApplied>0||outcome.roleCachesQueued>0)context.getString(
                     R.string.backup_pending_applied_result,outcome.sourceApplied,completed,outcome.pendingReasons.size)
                     else context.getString(R.string.backup_pending_no_changes)
                 val summaryWithQueue=if(outcome.roleCachesQueued>0)summary+"\n"+context.getString(
                     R.string.backup_pending_role_cache_queued_result,outcome.roleCachesQueued) else summary
+                val summaryWithAudio=if(outcome.bgmTracksApplied>0)summaryWithQueue+"\n"+context.getString(
+                    R.string.backup_pending_bgm_assets_result,outcome.bgmTracksApplied) else summaryWithQueue
                 // A outcome reasons are safe fixed status labels, never provider
                 // response text/credentials. Show unresolved reasons rather than
                 // reporting a count alone or claiming the whole archive is done.
-                if(outcome.pendingReasons.isEmpty())context.toastOnUi(summaryWithQueue)
-                else host.notice(R.string.backup_pending_review_title,summaryWithQueue+"\n\n"+
+                if(outcome.pendingReasons.isEmpty())context.toastOnUi(summaryWithAudio)
+                else host.notice(R.string.backup_pending_review_title,summaryWithAudio+"\n\n"+
                     outcome.pendingReasons.joinToString("\n"))
             }else{
                 val complete=working(R.string.restore){Restore.commitPrepared(value,selected)}

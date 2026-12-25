@@ -423,7 +423,8 @@ class ReadAloudBgmManageActivity : BaseActivity<ViewBinding>() {
         )
     }
 
-    private suspend fun importTrack(uri: Uri) {
+    private suspend fun importTrack(uri: Uri):Unit =
+        io.legado.app.help.storage.BgmAssetOwnership.withOperation {
         val groupId = ensureDefaultGroup(currentAssetType)
         val displayName = displayName(uri).ifBlank { "${currentAssetType}-${System.currentTimeMillis()}" }
         val extension = displayName.substringAfterLast('.', "mp3").lowercase()
@@ -449,21 +450,27 @@ class ReadAloudBgmManageActivity : BaseActivity<ViewBinding>() {
                 updatedAt = now
             )
         )
+        Unit
     }
 
     private suspend fun importAudioPackage(
         uri: Uri,
         assetType: String,
         replaceOld: Boolean
-    ): Int {
+    ): Int = io.legado.app.help.storage.BgmAssetOwnership.withOperation {
         val normalizedType = ReadAloudBgmTrack.normalizeAssetType(assetType)
         val metadata = readAudioPackageMetadata(uri)
         if (replaceOld) {
-            appDb.readAloudBgmDao.tracksByType(normalizedType).forEach { track ->
-                runCatching { File(track.filePath).delete() }
-            }
-            appDb.readAloudBgmDao.deleteTracksByType(normalizedType)
-            appDb.readAloudBgmDao.deleteGroupsByType(normalizedType)
+            // Commit explicit row deletion before removing bytes. A failed DB
+            // transaction must never delete still-owned local media.
+            val old=appDb.runInTransaction(java.util.concurrent.Callable{
+                appDb.readAloudBgmDao.tracksByType(normalizedType).also {
+                    appDb.readAloudBgmDao.deleteTracksByType(normalizedType)
+                    appDb.readAloudBgmDao.deleteGroupsByType(normalizedType)
+                }
+            })
+            val surviving=appDb.readAloudBgmDao.tracks()
+            old.forEach { track -> io.legado.app.help.storage.ProtectedBgmAssets.deleteManaged(filesDir,track,surviving) }
         }
         val folder = File(filesDir, "readAloudAudio/$normalizedType").apply { mkdirs() }
         val groupIds = mutableMapOf<String, Long>()
@@ -521,7 +528,7 @@ class ReadAloudBgmManageActivity : BaseActivity<ViewBinding>() {
             }
         } ?: error("无法读取音频包")
         if (imported == 0) error("音频包内没有可导入的音频")
-        return imported
+        imported
     }
 
     private fun buildAudioPackageZip(assetType: String): File {
@@ -836,10 +843,17 @@ class ReadAloudBgmManageActivity : BaseActivity<ViewBinding>() {
             dangerPositive = true,
             onPositive = {
                 lifecycleScope.launch(Dispatchers.IO) {
-                    ids.mapNotNull { appDb.readAloudBgmDao.track(it) }.forEach { track ->
-                        runCatching { File(track.filePath).delete() }
+                    io.legado.app.help.storage.BgmAssetOwnership.withOperation{
+                        val removed=appDb.runInTransaction(java.util.concurrent.Callable{
+                            ids.mapNotNull { appDb.readAloudBgmDao.track(it) }.also {
+                                appDb.readAloudBgmDao.deleteTracks(ids)
+                            }
+                        })
+                        val surviving=appDb.readAloudBgmDao.tracks()
+                        removed.forEach { track ->
+                            io.legado.app.help.storage.ProtectedBgmAssets.deleteManaged(filesDir,track,surviving)
+                        }
                     }
-                    appDb.readAloudBgmDao.deleteTracks(ids)
                     notifyAudioChanged()
                     withContext(Dispatchers.Main) {
                         selectedIds.clear()

@@ -58,11 +58,17 @@ interface ReadAloudBgmDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun insertGroup(group: ReadAloudBgmGroup): Long
 
+    @Insert(onConflict=OnConflictStrategy.ABORT)
+    fun insertRestoredGroup(group:ReadAloudBgmGroup):Long
+
     @Update
     fun updateGroup(group: ReadAloudBgmGroup)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun insertTrack(track: ReadAloudBgmTrack): Long
+
+    @Insert(onConflict=OnConflictStrategy.ABORT)
+    fun insertRestoredTrack(track:ReadAloudBgmTrack):Long
 
     @Update
     fun updateTrack(track: ReadAloudBgmTrack)

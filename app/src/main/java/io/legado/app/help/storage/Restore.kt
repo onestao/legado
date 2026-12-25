@@ -146,12 +146,12 @@ object Restore {
         internal val allowRemoteAssets:Boolean, val isContinuation:Boolean=false
     )
     internal class ArchivePasswordRejected:IOException("备份口令不正确或认证失败")
-    internal enum class PendingSectionKind { AI_CATALOGUE, AI_ROUTES, KNOWLEDGE_REFERENCES, ROLE_CACHE, SAFE_READER_LAYOUT, APPEARANCE_SHARED_TEXT, APPEARANCE_SHARED_EPUB, TYPOGRAPHY_SHARED_TEXT, TYPOGRAPHY_SHARED_EPUB }
+    internal enum class PendingSectionKind { AI_CATALOGUE, AI_ROUTES, KNOWLEDGE_REFERENCES, ROLE_CACHE, BGM_ASSETS, SAFE_READER_LAYOUT, APPEARANCE_SHARED_TEXT, APPEARANCE_SHARED_EPUB, TYPOGRAPHY_SHARED_TEXT, TYPOGRAPHY_SHARED_EPUB }
     internal data class PendingSection(val token:String,val kind:PendingSectionKind,val available:Boolean,
         val fieldName:String?=null,val sourceValue:String?=null,val currentValue:String?=null,val requiresOverwrite:Boolean=false)
     internal data class PendingSectionOutcome(val applied:Set<PendingSectionKind>,val sourceApplied:Int,
         val privateComplete:Boolean,val executableComplete:Boolean,val runtimeComplete:Boolean,val pendingReasons:Set<String>,
-        val appearanceFieldsApplied:Int=0,val roleCachesQueued:Int=0)
+        val appearanceFieldsApplied:Int=0,val roleCachesQueued:Int=0,val bgmTracksApplied:Int=0)
     internal data class PreparedRestore internal constructor(
         val token:String,internal val directory:File,internal val archive:File,
         internal val extracted:File,internal val extractedHash:String,val preview:RestoreSourceApproval.Preview,
@@ -217,7 +217,7 @@ object Restore {
     private data class ContinuationPreview(val ai:RestoreAiPrivateState.Preview,
         val exec:RestoreExecutableRules.Preview,val sections:List<PendingSection>,val changed:Set<String>,
         val provider:RestoreAiProviderConfiguration.Preview,val execPreviouslyComplete:Boolean,val runtimeNeedsDefinitions:Boolean,
-        val roleCache:RestoreRoleCacheReferences.Preview)
+        val roleCache:RestoreRoleCacheReferences.Preview,val bgm:ProtectedBgmAssets.Preview)
     private fun digestValue(value:Any?)=java.security.MessageDigest.getInstance("SHA-256")
         .digest(GSON.toJson(value).toByteArray(Charsets.UTF_8)).joinToString(""){"%02x".format(it)}
     /** Bounded actual current data proof. No loaded chapter content, remote or AI request. */
@@ -274,7 +274,7 @@ object Restore {
     }catch(_:Exception){false}
 
     private fun continuationPreview(dir:File,archive:String,local:BackupAES,decrypt:(String)->String,
-        protectedArchive:Boolean,sourceFingerprint:String):ContinuationPreview {
+        protectedArchive:Boolean,sourceFingerprint:String,checkpoint:()->Unit):ContinuationPreview {
         val prefs=appCtx.defaultSharedPreferences.all
         val ai=RestoreAiPrivateState.preview(dir,archive,decrypt)
         val exec=RestoreExecutableRules.preview(appDb,dir,archive,prefs,decrypt,io.legado.app.help.CacheManager::getFromMemory)
@@ -289,6 +289,7 @@ object Restore {
         flag(privateState,"私人AI");flag(execState,"脚本定义");flag(runtimeState,"运行期资料")
         flag(catalogueState,"AI供应商");flag(routeState,"AI模型分配")
         val roleCache=RestoreRoleCacheReferences.preview(dir,archive,decrypt,protectedArchive)
+        val bgm=ProtectedBgmAssets.preview(appDb,appCtx.filesDir,dir,archive,protectedArchive,{bgmReceipt(archive,local)},checkpoint)
         val sections=buildList{
             if(provider.cataloguePresent&&catalogueState!=Completion.COMPLETE)
                 add(PendingSection(provider.catalogueToken,PendingSectionKind.AI_CATALOGUE,provider.valid&&catalogueState==Completion.NONE))
@@ -299,16 +300,22 @@ object Restore {
                 PendingSectionKind.ROLE_CACHE,roleCache.valid&&roleCache.available>0,
                 "章节角色缓存","归档 ${roleCache.total} 项／具备核验证据 ${roleCache.available} 项，仅排队等待实际当前章节",
                 roleCache.pendingReason))
+            if(bgm.present&&!bgm.complete)add(PendingSection(
+                digestValue(listOf(archive,"bgm-assets",bgm.fingerprint)),PendingSectionKind.BGM_ASSETS,bgm.available,
+                sourceValue="归档音频 ${bgm.count} 项；仅保存停用副本",currentValue=bgm.blockedReason))
         }
         roleCache.pendingReason?.let{changed.add(it)}
+        bgm.blockedReason?.let{changed.add(it)}
         return ContinuationPreview(ai.copy(present=ai.present&&privateState!=Completion.COMPLETE,
             valid=ai.valid&&privateState!=Completion.CHANGED),
             exec.copy(executablePresent=exec.executablePresent&&execState!=Completion.COMPLETE,
                 executableValid=exec.executableValid&&execState!=Completion.CHANGED,
                 runtimePresent=exec.runtimePresent&&runtimeState!=Completion.COMPLETE,
                 runtimeValid=exec.runtimeValid&&runtimeState!=Completion.CHANGED),
-            sections,changed,provider,execState==Completion.COMPLETE,RestoreExecutableRules.runtimeNeedsDefinitions(dir,decrypt),roleCache)
+            sections,changed,provider,execState==Completion.COMPLETE,RestoreExecutableRules.runtimeNeedsDefinitions(dir,decrypt),roleCache,bgm)
     }
+    private fun bgmReceipt(archive:String,local:BackupAES)=RestoreIdentityReceipt(appDb,
+        File(appCtx.filesDir,"restore-quarantine"),archive,local::encryptBase64,local::decryptStr,"bgm-assets")
     private data class TypographyChoice(val owner:String,val source:String,val preview:ProtectedSharedStyle.Preview,
                                          val field:ProtectedSharedStyle.Field)
     private data class AppearanceChoices(val stage:File?,val plan:ProtectedAppearanceRestore.Result.Prepared?,
@@ -692,12 +699,15 @@ object Restore {
                     val aiPrivate=RestoreAiPrivateState.preview(extracted,value.digest,decrypt)
                     val executable=RestoreExecutableRules.preview(appDb,extracted,value.digest,appCtx.defaultSharedPreferences.all,
                         decrypt,io.legado.app.help.CacheManager::getFromMemory)
-                    val continued=if(value.isContinuation)continuationPreview(extracted,value.digest,local,decrypt,format==CompatibleProtectedBackupZip.Format.Protected,preview.fingerprint) else null
+                    val continued=if(value.isContinuation)continuationPreview(extracted,value.digest,local,decrypt,format==CompatibleProtectedBackupZip.Format.Protected,preview.fingerprint,checkpoint) else null
                     val appearance=prepareAppearance(value,extracted,local,checkpoint)
                     checkpoint()
                     PreparedRestore(value.token,value.directory,value.archive,extracted,manifest,preview,remote,playbackActive(),
                         continued?.ai?:aiPrivate,RestoreAiPrivateState.active(appDb),continued?.exec?:executable,format,
-                        pendingReview=pendingReview(extracted,format==CompatibleProtectedBackupZip.Format.Protected,decrypt)+continued?.changed.orEmpty()+appearance?.reasons.orEmpty(),
+                        pendingReview=pendingReview(extracted,format==CompatibleProtectedBackupZip.Format.Protected,decrypt)+
+                            (if(!value.isContinuation&&File(extracted,ProtectedBgmAssets.DIRECTORY).exists())
+                                setOf("朗读配乐与音效待单独核验，未激活") else emptySet())+
+                            continued?.changed.orEmpty()+appearance?.reasons.orEmpty(),
                         isContinuation=value.isContinuation,pendingSections=continued?.sections.orEmpty()+appearance?.sections.orEmpty(),
                         runtimeNeedsExecutableSelection=continued?.let{it.runtimeNeedsDefinitions&&!it.execPreviouslyComplete}==true).also {
                         localKeyProof=keyProof(local);compatibilityCipher=if(transfer==null)local else null
@@ -824,7 +834,7 @@ object Restore {
             val dir=value.extracted;val q=File(appCtx.filesDir,"restore-quarantine")
             val expected=appCtx.defaultSharedPreferences.all
             val current=RestoreSourceApproval.previewWithArchive(appDb,dir,q,archive,expected,decrypt,local::decryptStr)
-            val continued=continuationPreview(dir,archive,local,decrypt,value.format==CompatibleProtectedBackupZip.Format.Protected,current.fingerprint)
+            val continued=continuationPreview(dir,archive,local,decrypt,value.format==CompatibleProtectedBackupZip.Format.Protected,current.fingerprint,checkpoint)
             require(current.fingerprint==value.preview.fingerprint&&continued.ai==value.aiPrivate&&
                 continued.exec==value.executable&&continued.sections+appearanceChoices?.sections.orEmpty()==value.pendingSections){"恢复目标已变化，请重新预览"}
             val sourceTokens=current.rows.filter{it.state==RestoreSourceApproval.State.APPROVAL}.mapTo(hashSetOf()){it.token}
@@ -849,6 +859,7 @@ object Restore {
             var sourceApplied=0
             var appearanceFieldsApplied=0
             var roleCachesQueued=0
+            var bgmTracksApplied=0
             var privateComplete=false;var executableComplete=false;var runtimeComplete=false
             try{
                 val source=RestoreSourceApproval.applyWithArchive(appDb,dir,q,current,selectedSources,expected,
@@ -860,6 +871,17 @@ object Restore {
                     if(sourceApplied!=selectedSources.size)reasons.add("部分所选音源尚未核验完成")
                 }
                 if(source.pending.isNotEmpty())reasons.add("部分音源/书源仍待确认或需主动启用")
+                if(PendingSectionKind.BGM_ASSETS in extra){
+                    checkpoint()
+                    try{
+                        val result=ProtectedBgmAssets.apply(appDb,appCtx.filesDir,dir,archive,continued.bgm,
+                            {bgmReceipt(archive,local)},::busy,checkpoint)
+                        bgmTracksApplied=result.applied
+                        if(result.complete)applied+=PendingSectionKind.BGM_ASSETS
+                        if(result.pending)reasons.add("配乐与音效已核验资料仅停用保存；启用、冲突或历史播放映射待确认")
+                    }catch(e:kotlinx.coroutines.CancellationException){throw e}
+                    catch(_:Exception){reasons.add("部分音频文件或本机目录无法核验，保留原备份")}
+                }
                 val cat=PendingSectionKind.AI_CATALOGUE in extra
                 val routes=PendingSectionKind.AI_ROUTES in extra
                 if(cat||routes){
@@ -945,7 +967,7 @@ object Restore {
                     val result=applyAppearance(value,appearanceSelected,local,checkpoint)
                     applied+=result.first;appearanceFieldsApplied=result.second.first;reasons+=result.second.second
                 }
-                PendingSectionOutcome(applied,sourceApplied,privateComplete,executableComplete,runtimeComplete,reasons,appearanceFieldsApplied,roleCachesQueued)
+                PendingSectionOutcome(applied,sourceApplied,privateComplete,executableComplete,runtimeComplete,reasons,appearanceFieldsApplied,roleCachesQueued,bgmTracksApplied)
             }finally{clearOwnedPreview()} // exact retained archive remains until explicit user discard
         }}
 
@@ -1026,12 +1048,14 @@ object Restore {
             legacyIssues.add("插件本机签名核验")
             emptyMap()
         }
-        val extended = ExtendedFeatureBackup.restoreAllWithArchive(
-            db = appDb, backupDir = backupDir, quarantineDir = quarantineDir,
-            archiveDecrypt=archiveDecrypt, localEncrypt=aes::encryptBase64, localDecrypt=aes::decryptStr,
-            installedIdentities = installedIdentities,
-            localPreferences = localPreferences, deferPrivateAi=false, deferExecutable=false
-        )
+        val extended = BgmAssetOwnership.withOperation {
+            ExtendedFeatureBackup.restoreAllWithArchive(
+                db = appDb, backupDir = backupDir, quarantineDir = quarantineDir,
+                archiveDecrypt=archiveDecrypt, localEncrypt=aes::encryptBase64, localDecrypt=aes::decryptStr,
+                installedIdentities = installedIdentities,
+                localPreferences = localPreferences, deferPrivateAi=false, deferExecutable=false
+            )
+        }
         // No broad refresh: it may load plugins and notify/start a reader.
         if(extended.pluginsChanged || File(path,ExtendedFeatureBackup.TTS_PLUGINS_FILE).isFile) {
             runCatching {

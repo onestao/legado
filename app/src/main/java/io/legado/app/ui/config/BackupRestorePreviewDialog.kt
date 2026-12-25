@@ -235,6 +235,15 @@ internal class BackupRestorePreviewDialog : ComposeDialogFragment() {
                                             section.currentValue?.let{Text(it,color=style.secondaryText,fontSize=12.sp,
                                                 modifier=Modifier.padding(horizontal=13.dp,vertical=2.dp))}
                                         }
+                                        if(section.kind==Restore.PendingSectionKind.BGM_ASSETS){
+                                            Text(stringResource(R.string.backup_pending_bgm_assets_help),
+                                                color=style.secondaryText,fontSize=13.sp,
+                                                modifier=Modifier.padding(horizontal=13.dp,vertical=3.dp))
+                                            section.sourceValue?.let{Text(it,color=style.secondaryText,fontSize=12.sp,
+                                                modifier=Modifier.padding(horizontal=13.dp,vertical=2.dp))}
+                                            section.currentValue?.let{Text(it,color=style.secondaryText,fontSize=12.sp,
+                                                modifier=Modifier.padding(horizontal=13.dp,vertical=2.dp))}
+                                        }
                                         if(hasField||!canChoose)Text(status,color=style.secondaryText,fontSize=12.sp,
                                             modifier=Modifier.padding(horizontal=13.dp,vertical=2.dp))
                                     }
@@ -324,6 +333,7 @@ private fun pendingSectionLabel(kind:Restore.PendingSectionKind):Int?=when(kind)
     Restore.PendingSectionKind.AI_ROUTES->R.string.backup_pending_ai_routes
     Restore.PendingSectionKind.KNOWLEDGE_REFERENCES->R.string.backup_pending_knowledge
     Restore.PendingSectionKind.ROLE_CACHE->R.string.backup_pending_role_cache
+    Restore.PendingSectionKind.BGM_ASSETS->R.string.backup_pending_bgm_assets
     Restore.PendingSectionKind.SAFE_READER_LAYOUT->R.string.backup_pending_reader
     Restore.PendingSectionKind.APPEARANCE_SHARED_TEXT->R.string.backup_pending_appearance_text
     Restore.PendingSectionKind.APPEARANCE_SHARED_EPUB->R.string.backup_pending_appearance_epub

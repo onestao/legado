@@ -75,12 +75,20 @@ internal object ExtendedFeatureBackup {
         val vars: List<ParagraphRuleVar> = emptyList()
     )
 
+    fun captureBgm(db:AppDatabase):ReadAloudBgmBackupSnapshot = db.runInTransaction(Callable{
+        ReadAloudBgmBackupSnapshot(db.readAloudBgmDao.groups(),db.readAloudBgmDao.tracks(),
+            db.readAloudBgmDao.allAssignmentCaches().filter{
+                it.status!=ReadAloudBgmAssignmentCache.STATUS_RUNNING
+            })
+    })
+
     fun exportAll(
         db: AppDatabase,
         backupDir: File,
         encrypt: (String) -> String,
         decrypt: (String) -> String,
-        capturedRoleCache:RestoreRoleCacheReferences.BackupSnapshot?=null
+        capturedRoleCache:RestoreRoleCacheReferences.BackupSnapshot?=null,
+        capturedBgm:ReadAloudBgmBackupSnapshot?=null
     ) {
         val ttsSnapshot = db.runInTransaction(Callable {
             TtsPluginBackupSnapshot(
@@ -104,15 +112,7 @@ internal object ExtendedFeatureBackup {
             RestoreRoleCacheReferences.exportEvidence(backupDir,roleCache,encrypt,decrypt)
         }
 
-        val bgmSnapshot = db.runInTransaction(Callable {
-            ReadAloudBgmBackupSnapshot(
-                groups = db.readAloudBgmDao.groups(),
-                tracks = db.readAloudBgmDao.tracks(),
-                assignmentCaches = db.readAloudBgmDao.allAssignmentCaches().filter {
-                    it.status != ReadAloudBgmAssignmentCache.STATUS_RUNNING
-                }
-            )
-        })
+        val bgmSnapshot = capturedBgm?:captureBgm(db)
         if (bgmSnapshot.groups.isNotEmpty() || bgmSnapshot.tracks.isNotEmpty() || bgmSnapshot.assignmentCaches.isNotEmpty()) {
             writeText(backupDir, READ_ALOUD_BGM_FILE, GSON.toJson(bgmSnapshot))
         }
@@ -313,7 +313,14 @@ internal object ExtendedFeatureBackup {
         // Safe BGM metadata can be restored; the original snapshot (including
         // old track IDs and unavailable asset state) stays encrypted and inert.
         val bgmFile = File(backupDir, READ_ALOUD_BGM_FILE)
-        if (!bgmFile.exists()) sections.add(Section("朗读 BGM 与音效", Status.MISSING))
+        // The modern protected-asset scope owns every audio metadata row.
+        // Never generate legacy placeholders first: that would obstruct exact
+        // byte matching and could alias old assignments. Even a malformed or
+        // unauthenticated modern scope remains pending, not a legacy fallback.
+        if(File(backupDir,ProtectedBgmAssets.DIRECTORY).exists()){
+            if(bgmFile.isFile)defer("朗读 BGM 与音效",READ_ALOUD_BGM_FILE)
+            else sections.add(Section("朗读 BGM 与音效",Status.ERROR,notes=listOf("现代音频清单缺少资料，保留原备份；未激活")))
+        } else if (!bgmFile.exists()) sections.add(Section("朗读 BGM 与音效", Status.MISSING))
         else {
             try {
                 quarantine(bgmFile, quarantineDir, localEncrypt, localDecrypt)

@@ -18,7 +18,7 @@ internal class RestoreIdentityReceipt(val db:AppDatabase,val q:File,val archive:
         private val planned:Map<String,Receipt>
         private val added=linkedMapOf<String,Receipt>()
         init {
-            require(archive.matches(Regex("[0-9a-f]{64}")) && domain in setOf("knowledge","ai-state","ai-memory","ai-summary","executable","executable-layout","source-runtime","ai-provider","section-complete","role-cache"))
+            require(archive.matches(Regex("[0-9a-f]{64}")) && domain in setOf("knowledge","ai-state","ai-memory","ai-summary","executable","executable-layout","source-runtime","ai-provider","section-complete","role-cache","bgm-assets"))
             val marker=file.takeIf{it.isFile}?:File(q,".${file.name}.backup").takeIf{it.isFile}
             planned=if(marker==null)emptyMap()else {
                 val ledger=requireNotNull(GSON.fromJson(decrypt(RestoreIdentityPlan.readBounded(marker,24L*1024*1024)),ReceiptLedger::class.java))

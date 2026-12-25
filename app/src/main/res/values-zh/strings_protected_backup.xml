@@ -135,4 +135,7 @@
     <string name="backup_pending_role_cache">章节角色缓存</string>
     <string name="backup_pending_role_cache_queue">仅排队等待核验；实际当前章节及角色身份匹配后才可使用，不会立即激活。</string>
     <string name="backup_pending_role_cache_queued_result">已排队 %1$d 项角色缓存，尚未激活。</string>
+    <string name="backup_pending_bgm_assets">朗读配乐与音效</string>
+    <string name="backup_pending_bgm_assets_help">仅核验并保存停用音频副本。不覆盖本机设置，不启用历史或当前播放映射。</string>
+    <string name="backup_pending_bgm_assets_result">已核验保存 %1$d 项新音频，仍处于停用状态。</string>
 </resources>

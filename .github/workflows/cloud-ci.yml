@@ -111,6 +111,7 @@ jobs:
           set -euo pipefail
           python3 .github/scripts/test-compose-qa-gates.py
           python3 .github/scripts/test-compose-parallel-gate.py
+          python3 .github/scripts/test-compose-stage5-device.py
           python3 - <<'PY_VERIFY'
           import runpy
           qa = runpy.run_path(".github/scripts/compose-qa-verify.py")
@@ -1215,7 +1216,7 @@ jobs:
           adb shell dumpsys package "$PKG" > visual-device-results/installed-package.txt
           grep -F 'primaryCpuAbi=arm64-v8a' visual-device-results/installed-package.txt
           echo VISUAL_APP_INSTALLED=true >> "$GITHUB_ENV"
-      - name: Run exact Stage5 migration and real device-keystore methods (not optical acceptance)
+      - name: Run exact Stage5 migration, real device-keystore and protected audio methods (not optical acceptance)
         shell: bash
         run: |
           set -euo pipefail
@@ -1246,6 +1247,17 @@ jobs:
           timeout 15 adb shell am force-stop "$PKG"
           timeout 30 adb shell pm clear "$PKG" | grep -Fx Success
           run_group legacy 'io.legado.app.help.storage.PendingArchiveKeystoreDeviceTest#actualLegacyRestoreKeepsLocalDataAndRetainsOriginalWithDeviceKey'
+          run_group bgm 'io.legado.app.help.storage.ProtectedBgmAssetsDeviceTest#actualProtectedAudioBytesDormantNoAliasAndNoResurrection'
+          # Isolated actual writer/retained-archive integration requires fresh
+          # disposable target state. Never clear non-test package or online device.
+          test "$GITHUB_ACTIONS" = true && test "$PKG" = io.legado.app.tts.test
+          test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
+          test -z "$(adb shell ip -4 route show default | tr -d '\r')"
+          test -z "$(adb shell ip -6 route show default | tr -d '\r')"
+          timeout 15 adb shell am force-stop "$PKG.test"
+          timeout 15 adb shell am force-stop "$PKG"
+          timeout 30 adb shell pm clear "$PKG" | grep -Fx Success
+          run_group bgm-integration 'io.legado.app.help.storage.ProtectedBgmAssetsDeviceTest#actualFullWriterAndExplicitRetainedContinuation'
           python3 .github/scripts/compose-stage5-device.py verify visual-device-results
       - name: Capture bounded device and renderer diagnostics
         if: always()
