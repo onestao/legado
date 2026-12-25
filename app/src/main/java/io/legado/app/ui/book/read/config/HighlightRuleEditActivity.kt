@@ -2,20 +2,18 @@ package io.legado.app.ui.book.read.config
 
 import android.os.Bundle
 import android.content.Intent
-import android.view.Menu
-import android.view.MenuItem
-import android.view.ViewGroup
-import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
-import android.webkit.WebView
-import android.webkit.WebViewClient
+import android.view.View
+import androidx.viewbinding.ViewBinding
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.widget.doAfterTextChanged
 import com.google.gson.Gson
 import io.legado.app.R
 import io.legado.app.base.BaseActivity
-import io.legado.app.databinding.ActivityHighlightRuleEditBinding
 import io.legado.app.help.book.highlight.HighlightDocument
 import io.legado.app.help.book.highlight.HighlightMatcher
 import io.legado.app.help.book.highlight.HighlightRule
@@ -23,29 +21,33 @@ import io.legado.app.help.book.highlight.HighlightRules
 import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.help.reader.ReaderAssetReferences
 import io.legado.app.help.reader.ReaderAssets
-import io.legado.app.lib.theme.UiCorner
-import io.legado.app.lib.theme.accentColor
-import io.legado.app.lib.theme.applyUiBodyTypefaceDeep
-import io.legado.app.lib.theme.themeCardColorOrDefault
-import io.legado.app.lib.theme.themeMutedColorOrDefault
-import io.legado.app.lib.theme.uiTypeface
 import io.legado.app.ui.widget.compose.showComposeChoiceListDialog
 import io.legado.app.utils.toastOnUi
-import io.legado.app.utils.viewbindingdelegate.viewBinding
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jsoup.nodes.Document
-import java.io.ByteArrayInputStream
 
-class HighlightRuleEditActivity : BaseActivity<ActivityHighlightRuleEditBinding>() {
-    override val binding by viewBinding(ActivityHighlightRuleEditBinding::inflate)
-    private var rule = HighlightRule()
-    private var loaded = false
-    private var saving = false
-    private var selectingAsset = false
+class HighlightRuleEditActivity : BaseActivity<ViewBinding>() {
+    private lateinit var root: ComposeView
+    override val binding: ViewBinding by lazy {
+        root = ComposeView(this).apply {
+            id = R.id.compose_root
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        }
+        object : ViewBinding { override fun getRoot(): View = this@HighlightRuleEditActivity.root }
+    }
+    private var rule by mutableStateOf(HighlightRule())
+    private var sample by mutableStateOf("")
+    private var html by mutableStateOf<String?>(null)
+    private var fontLabel by mutableStateOf("")
+    private var imageLabel by mutableStateOf("")
+    private var loaded by mutableStateOf(false)
+    private var saving by mutableStateOf(false)
+    private var selectingAsset by mutableStateOf(false)
+    private val ready get() = loaded && !saving && !selectingAsset
     private var previewJob: Job? = null
     private var assetLabelJob: Job? = null
     private var pendingFont: String? = null
@@ -71,51 +73,40 @@ class HighlightRuleEditActivity : BaseActivity<ActivityHighlightRuleEditBinding>
     override fun onActivityCreated(savedInstanceState: Bundle?) {
         if (pendingFont == null) pendingFont = savedInstanceState?.getString("pendingFont")
         if (pendingImage == null) pendingImage = savedInstanceState?.getString("pendingImage")
-        binding.root.applyUiBodyTypefaceDeep(uiTypeface())
-        updateEnabled()
-        listOf(binding.btnType, binding.btnColor, binding.btnPreview, binding.btnFont, binding.btnImage).forEach {
-            it.background = UiCorner.actionSelector(themeCardColorOrDefault(), themeMutedColorOrDefault(), UiCorner.actionRadius(this))
-            it.setTextColor(accentColor)
-        }
-        binding.btnType.setOnClickListener {
-            if (loaded && !saving) showComposeChoiceListDialog(getString(R.string.highlight_rule_type), typeLabels) {
-                rule = rule.copy(styleType = types[it])
-                updateButtons()
-            }
-        }
-        binding.btnColor.setOnClickListener {
-            if (loaded && !saving) showComposeChoiceListDialog(getString(R.string.highlight_rule_color), colorLabels) {
-                rule = rule.copy(styleColorType = colors[it])
-                updateButtons()
-            }
-        }
-        binding.btnPreview.setOnClickListener { preview() }
-        binding.btnFont.setOnClickListener {
-            if (loaded && !saving) fontPicker.launch(Intent(this, ReaderAssetManageActivity::class.java)
-                .putExtra("pickKind", "font").putExtra("selectedId", ReaderAssetReferences.selectedFont(binding.etCss.text.toString())))
-        }
-        binding.btnImage.setOnClickListener {
-            if (loaded && !saving) imagePicker.launch(Intent(this, ReaderAssetManageActivity::class.java)
-                .putExtra("pickKind", "image").putExtra("selectedId", rule.asset))
-        }
-        binding.etCss.doAfterTextChanged { if (loaded) updateAssetLabels() }
-        binding.preview.settings.apply {
-            javaScriptEnabled = false
-            allowFileAccess = false
-            allowContentAccess = false
-            blockNetworkLoads = true
-        }
-        binding.preview.webViewClient = object : WebViewClient() {
-            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse {
-                val resource = runCatching {
-                    if (request.method != "GET" && request.method != "HEAD") null
-                    else if (request.url.host == "highlight-preview.epub.local")
-                        HighlightRules.resource(request.url.path.orEmpty().removePrefix("/"), request.method == "HEAD")
-                    else ReaderAssets.resource(request.url.toString(), request.method == "HEAD")
-                }.getOrNull()
-                return resource?.let { WebResourceResponse(it.mimeType, it.encoding, it.statusCode, it.reasonPhrase, it.headers, it.stream) }
-                    ?: WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(byteArrayOf()))
-            }
+        root.setContent {
+            HighlightRuleEditScreen(
+                rule = rule, sample = sample, ready = ready, html = html,
+                typeLabel = typeLabels.getOrNull(types.indexOf(rule.styleType)) ?: rule.styleType,
+                colorLabel = colorLabels.getOrNull(colors.indexOf(rule.styleColorType)) ?: rule.styleColorType,
+                fontLabel = fontLabel, imageLabel = imageLabel,
+                onChange = { edited ->
+                    if (ready) {
+                        val changedCss = edited.styleCssText != rule.styleCssText
+                        rule = edited
+                        if (changedCss) updateAssetLabels()
+                    }
+                },
+                onSampleChange = { if (ready) sample = it },
+                onType = {
+                    if (ready) showComposeChoiceListDialog(getString(R.string.highlight_rule_type), typeLabels) {
+                        if (ready) rule = rule.copy(styleType = types[it])
+                    }
+                },
+                onColor = {
+                    if (ready) showComposeChoiceListDialog(getString(R.string.highlight_rule_color), colorLabels) {
+                        if (ready) rule = rule.copy(styleColorType = colors[it])
+                    }
+                },
+                onFont = {
+                    if (ready) fontPicker.launch(Intent(this, ReaderAssetManageActivity::class.java)
+                        .putExtra("pickKind", "font").putExtra("selectedId", ReaderAssetReferences.selectedFont(rule.styleCssText)))
+                },
+                onImage = {
+                    if (ready) imagePicker.launch(Intent(this, ReaderAssetManageActivity::class.java)
+                        .putExtra("pickKind", "image").putExtra("selectedId", rule.asset))
+                },
+                onPreview = { preview() }, onSave = { save() }, onBack = { if (!saving) finish() }
+            )
         }
         lifecycleScope.launch {
             try {
@@ -127,22 +118,13 @@ class HighlightRuleEditActivity : BaseActivity<ActivityHighlightRuleEditBinding>
                             ?: error("此高亮规则已被删除，请返回管理页刷新")
                     }
                 }
-                binding.run {
-                    etName.setText(rule.name)
-                    etGroup.setText(rule.groupName)
-                    etKeyword.setText(rule.keyword)
-                    etCss.setText(rule.styleCssText)
-                    cbEnabled.isChecked = rule.enabled
-                    cbGlobal.isChecked = rule.global
-                    cbRegex.isChecked = rule.isRegex
-                    cbMultiline.isChecked = rule.isMultiline
-                    cbTitle.isChecked = rule.titleOnly
-                    cbStyled.isChecked = rule.applyToStyledBooks
-                    etSample.setText(savedInstanceState?.getString("sample") ?: getString(R.string.highlight_rule_sample_text))
-                }
+                rule = rule.copy(
+                    name = rule.name.take(512), groupName = rule.groupName.take(512),
+                    keyword = rule.keyword.take(16384), styleCssText = rule.styleCssText.take(32768)
+                )
+                sample = (savedInstanceState?.getString("sample") ?: getString(R.string.highlight_rule_sample_text)).take(4096)
                 loaded = true
-                updateEnabled()
-                updateButtons()
+                updateAssetLabels()
                 applyAssetSelection()
                 preview(showError = false)
             } catch (error: Exception) {
@@ -152,26 +134,9 @@ class HighlightRuleEditActivity : BaseActivity<ActivityHighlightRuleEditBinding>
         }
     }
 
-    private fun updateEnabled() {
-        if (isDestroyed) return
-        binding.run {
-            listOf(etName, etGroup, etKeyword, etCss, etSample, cbEnabled, cbGlobal,
-                cbRegex, cbMultiline, cbTitle, cbStyled, btnType, btnColor, btnPreview, btnFont, btnImage)
-                .forEach { it.isEnabled = loaded && !saving && !selectingAsset }
-        }
-    }
-
-    private fun updateButtons() {
-        binding.btnType.text = getString(R.string.highlight_rule_option_label,
-            getString(R.string.highlight_rule_type), typeLabels.getOrNull(types.indexOf(rule.styleType)) ?: rule.styleType)
-        binding.btnColor.text = getString(R.string.highlight_rule_option_label,
-            getString(R.string.highlight_rule_color), colorLabels.getOrNull(colors.indexOf(rule.styleColorType)) ?: rule.styleColorType)
-        updateAssetLabels()
-    }
-
     private fun updateAssetLabels() {
         assetLabelJob?.cancel()
-        val css = binding.etCss.text.toString()
+        val css = rule.styleCssText
         val fontId = ReaderAssetReferences.selectedFont(css)
         val imageId = rule.asset
         assetLabelJob = lifecycleScope.launch {
@@ -184,9 +149,8 @@ class HighlightRuleEditActivity : BaseActivity<ActivityHighlightRuleEditBinding>
                 Regex("(?i)font-family\\s*:").containsMatchIn(css) && !css.contains("reeden-font:", true) -> "自定义 CSS 字体"
                 else -> getString(R.string.reader_assets_follow_font)
             }
-            binding.btnFont.text = getString(R.string.reader_assets_picker_label, getString(R.string.reader_assets_font_label), font)
-            binding.btnImage.text = getString(R.string.reader_assets_picker_label, getString(R.string.reader_assets_background_label),
-                names.second ?: if (imageId == null) getString(R.string.reader_assets_no_image) else "原规则背景")
+            fontLabel = font
+            imageLabel = names.second ?: if (imageId == null) getString(R.string.reader_assets_no_image) else "原规则背景"
         }
     }
 
@@ -194,12 +158,11 @@ class HighlightRuleEditActivity : BaseActivity<ActivityHighlightRuleEditBinding>
         if (!loaded || saving || selectingAsset) return
         pendingFont?.let { id ->
             pendingFont = null
-            binding.etCss.setText(ReaderAssetReferences.withFont(binding.etCss.text.toString(), id.ifEmpty { null }))
+            rule = rule.copy(styleCssText = ReaderAssetReferences.withFont(rule.styleCssText, id.ifEmpty { null }).take(32768))
             updateAssetLabels(); preview(showError = false)
         }
         pendingImage?.let { id ->
             selectingAsset = true
-            updateEnabled()
             lifecycleScope.launch {
                 try {
                     val asset = withContext(Dispatchers.IO) { if (id.isEmpty()) null else
@@ -212,37 +175,17 @@ class HighlightRuleEditActivity : BaseActivity<ActivityHighlightRuleEditBinding>
                     toastOnUi(error.localizedMessage)
                 } finally {
                     selectingAsset = false
-                    updateEnabled()
                     if (!isDestroyed) preview(showError = false)
                 }
             }
         }
     }
 
-    private fun draft(): HighlightRule = binding.run {
-        rule.copy(name = etName.text.toString().trim(), groupName = etGroup.text.toString().trim(),
-            keyword = etKeyword.text.toString(), styleCssText = etCss.text.toString(),
-            styleMode = if (etCss.text.isNullOrBlank()) "" else "advanced",
-            enabled = cbEnabled.isChecked, global = cbGlobal.isChecked,
-            bookUrl = if (cbGlobal.isChecked) null else rule.bookUrl ?: intent.getStringExtra("bookUrl"),
-            isRegex = cbRegex.isChecked, isMultiline = cbMultiline.isChecked,
-            titleOnly = cbTitle.isChecked, applyToStyledBooks = cbStyled.isChecked)
-    }
-
-    override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
-        menu.add(0, 1, 0, R.string.action_save).setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
-        menu.add(0, 2, 1, R.string.highlight_rule_preview)
-        return super.onCompatCreateOptionsMenu(menu)
-    }
-
-    override fun onCompatOptionsItemSelected(item: MenuItem): Boolean {
-        when (item.itemId) {
-            1 -> save()
-            2 -> preview()
-            else -> return super.onCompatOptionsItemSelected(item)
-        }
-        return true
-    }
+    private fun draft(): HighlightRule = rule.copy(
+        name = rule.name.trim(), groupName = rule.groupName.trim(),
+        styleMode = if (rule.styleCssText.isBlank()) "" else "advanced",
+        bookUrl = if (rule.global) null else rule.bookUrl ?: intent.getStringExtra("bookUrl")
+    )
 
     private fun save() {
         if (!loaded || saving || selectingAsset) return
@@ -254,7 +197,6 @@ class HighlightRuleEditActivity : BaseActivity<ActivityHighlightRuleEditBinding>
             listOfNotNull(invalid?.let { "表达式不可用：" + it },
                 if (value.styleCssText.contains("reeden-font:", true)) "未附带 Reeden 字体，使用当前阅读字体" else null)
         saving = true
-        updateEnabled()
         lifecycleScope.launch {
             try {
                 withContext(Dispatchers.IO) {
@@ -270,8 +212,7 @@ class HighlightRuleEditActivity : BaseActivity<ActivityHighlightRuleEditBinding>
                 toastOnUi(error.localizedMessage)
             } finally {
                 saving = false
-                updateEnabled()
-            }
+                }
         }
     }
 
@@ -286,7 +227,7 @@ class HighlightRuleEditActivity : BaseActivity<ActivityHighlightRuleEditBinding>
         val palette = HighlightRules.palette()
         val alignment = if (ReadBookConfig.textFullJustify) "justify" else "start"
         val title = getString(R.string.highlight_rule_sample_title)
-        val sample = binding.etSample.text.toString()
+        val sample = sample
         previewJob = lifecycleScope.launch {
             try {
                 val html = withContext(Dispatchers.Default) {
@@ -303,7 +244,7 @@ class HighlightRuleEditActivity : BaseActivity<ActivityHighlightRuleEditBinding>
                         "https://highlight-preview.epub.local/highlight-asset/" + it
                     }
                 }
-                binding.preview.loadDataWithBaseURL("https://highlight-preview.epub.local/", html, "text/html", "UTF-8", null)
+                this@HighlightRuleEditActivity.html = html
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 if (showError) toastOnUi(error.localizedMessage)
@@ -316,16 +257,14 @@ class HighlightRuleEditActivity : BaseActivity<ActivityHighlightRuleEditBinding>
         pendingImage?.let { outState.putString("pendingImage", it) }
         if (loaded) {
             outState.putString("draft", Gson().toJson(draft()))
-            outState.putString("sample", binding.etSample.text.toString())
+            outState.putString("sample", sample)
         }
         super.onSaveInstanceState(outState)
     }
 
     override fun onDestroy() {
         previewJob?.cancel()
-        binding.preview.stopLoading()
-        (binding.preview.parent as? ViewGroup)?.removeView(binding.preview)
-        binding.preview.destroy()
+        assetLabelJob?.cancel()
         super.onDestroy()
     }
 }

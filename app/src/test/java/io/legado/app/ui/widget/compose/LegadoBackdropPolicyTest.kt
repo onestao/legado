@@ -6,6 +6,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
 import org.junit.Assert.*
+import io.legado.app.lib.theme.UiGlassBlurStrength
 import org.junit.Test
 
 class LegadoBackdropPolicyTest {
@@ -16,6 +17,26 @@ class LegadoBackdropPolicyTest {
         assertFalse(LegadoBackdropPolicy.enabled(36, false, false, true))
         assertFalse(LegadoBackdropPolicy.enabled(36, true, true, true))
         assertFalse(LegadoBackdropPolicy.enabled(36, true, false, false))
+    }
+
+    @Test fun blurStrengthAndLowMemoryBudgetsAreIndependentOfOpacity() {
+        val strengths=UiGlassBlurStrength.entries
+        assertEquals(0,LegadoBackdropPolicy.captureBudget(UiGlassBlurStrength.OFF,false))
+        assertNull(LegadoBackdropPolicy.plan(IntSize(1440,3168),Offset(12f,1200f),
+            IntSize(1400,900),84,0))
+        val enabled=strengths.filter { it!=UiGlassBlurStrength.OFF }
+        assertTrue(enabled.zipWithNext().all { (a,b)->a.blurDp<b.blurDp && a.intervalMs>b.intervalMs })
+        for (strength in enabled) {
+            val budget=LegadoBackdropPolicy.captureBudget(strength,true)
+            assertTrue(budget<=600_000)
+            assertTrue(LegadoBackdropPolicy.captureInterval(strength,true)>=100L)
+            val plan=checkNotNull(LegadoBackdropPolicy.plan(IntSize(1440,3168),
+                Offset(42f,2300f),IntSize(1356,820),84,budget))
+            assertTrue(plan.recorded.width.toLong()*plan.recorded.height<=budget)
+            assertTrue(plan.rect.height<3168)
+            assertTrue(LegadoBackdropPolicy.covers(42f-plan.rect.left,2300f,1356,820,
+                plan.rect.width,plan.rect.top,plan.rect.height))
+        }
     }
 
     @Test fun onlyBoundedSourcesAreDefaultAndStripNeverExceedsBudget() {

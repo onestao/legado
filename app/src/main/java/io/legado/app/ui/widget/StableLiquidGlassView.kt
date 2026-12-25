@@ -2,12 +2,21 @@ package io.legado.app.ui.widget
 
 import android.content.Context
 import android.graphics.Outline
+import android.graphics.Canvas
+import android.graphics.RenderNode
+import android.graphics.Rect
+import android.os.SystemClock
+import android.util.Log
 import android.util.AttributeSet
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.view.ViewTreeObserver
 import android.widget.FrameLayout
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.findViewTreeLifecycleOwner
 import com.qmdeve.liquidglass.Config
 import com.qmdeve.liquidglass.LiquidGlass
 import io.legado.app.utils.dpToPx
@@ -21,14 +30,237 @@ import io.legado.app.utils.dpToPx
  */
 internal interface StableGlassRenderer {
     val view: View
+    val isReady: Boolean get() = true
+    val captureCount: Int get() = 0
+    val capturePixels: Int get() = 0
     fun init(source: ViewGroup)
     fun updateParameters()
+    fun configureCapture(intervalMs: Long, pixelBudget: Int) = Unit
+    fun onReadyChanged(listener: ((Boolean) -> Unit)?) = Unit
+    fun release() = Unit
 }
+
+/**
+ * Real, attached, consumer-sized target for the existing LiquidGlass library.
+ * Core 1.0.3 calls target.draw() directly into a RenderNode sized to target.width/
+ * height. The invisible proxy participates in ordinary layout but is not drawn
+ * by its parent, so there is no second visible copy or fake window position.
+ * Only the actual library-driven draw records the real, clipped sibling source.
+ */
+private class BoundedNativeGlassSource(
+    context: Context,
+    private val lens: View
+) : FrameLayout(context) {
+    private var source: ViewGroup? = null
+    private val layer = RenderNode("LegadoBoundedNativeSource")
+    private val sourcePosition = IntArray(2)
+    private val proxyPosition = IntArray(2)
+    private val lensPosition = IntArray(2)
+    private var lastRect: Rect? = null
+    private var lastCaptureMs = 0L
+    private var intervalMs = 67L
+    private var pixelBudget = 600_000
+    private var pending = false
+    private var refreshRequested = false
+    private var ownReadyRefreshUntil = 0L
+    private var lastSourceDirty = false
+    private var ready = false
+    private var failedRect: Rect? = null
+    var onReady: ((Boolean) -> Unit)? = null
+    val isReady: Boolean get() = ready
+    var captureCount = 0
+        private set
+    var capturePixels = 0
+        private set
+
+    private val trailingRefresh = Runnable {
+        pending = false
+        if (isAttachedToWindow && source?.isAttachedToWindow == true) {
+            refreshRequested = true
+            // A single trailing update captures the final scrolling frame.
+            // No callback schedules itself after a successful recording.
+            lens.invalidate()
+        }
+    }
+
+    init {
+        visibility = View.INVISIBLE
+        isClickable = false
+        isFocusable = false
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+
+    fun bindSource(value: ViewGroup) {
+        if (source === value) return
+        release()
+        source = value
+    }
+
+    fun configureCapture(interval: Long, budget: Int) {
+        val nextInterval = interval.coerceIn(50L, 200L)
+        val nextBudget = budget.coerceIn(1, 600_000)
+        if (nextInterval == intervalMs && nextBudget == pixelBudget) return
+        intervalMs = nextInterval
+        pixelBudget = nextBudget
+        failedRect = null
+        refreshRequested = true
+        if (capturePixels > pixelBudget) clearCapture()
+    }
+
+    private fun setReady(value: Boolean) {
+        if (ready == value) return
+        ready = value
+        // Suppress the one pre-draw caused by our own readiness notification,
+        // not future explicit source invalidations.
+        if (value) ownReadyRefreshUntil = SystemClock.uptimeMillis() + 32L
+        // Deliver once after the actual capture draw, outside Android's draw stack.
+        post { if (ready == value && isAttachedToWindow) onReady?.invoke(value) }
+    }
+
+    private fun cancelTrailing() {
+        if (pending) removeCallbacks(trailingRefresh)
+        pending = false
+    }
+
+    private fun clearCapture() {
+        cancelTrailing()
+        if (layer.hasDisplayList()) layer.discardDisplayList()
+        setReady(false)
+        lastRect = null
+        capturePixels = 0
+        refreshRequested = false
+        ownReadyRefreshUntil = 0L
+        lastSourceDirty = false
+    }
+
+    private fun sourceIsDirty(content: ViewGroup): Boolean {
+        // Hardware ViewGroup invalidation is normally propagated to the root.
+        // Inspect only a bounded direct-child prefix as a fallback; never walk
+        // the whole page tree or treat a lens-only pre-draw as content change.
+        if (content.isDirty) return true
+        for (i in 0 until minOf(8, content.childCount)) {
+            if (content.getChildAt(i).isDirty) return true
+        }
+        return false
+    }
+
+    fun release() {
+        clearCapture()
+        source = null
+        failedRect = null
+    }
+
+    override fun onDetachedFromWindow() {
+        clearCapture()
+        super.onDetachedFromWindow()
+    }
+
+    /** Library calls this directly (even when INVISIBLE). Normal hierarchy
+     * intentionally does not draw this proxy. No source content enters onDraw
+     * from the consumer/lens itself. */
+    override fun draw(canvas: Canvas) {
+        val content = source ?: return
+        if (!canvas.isHardwareAccelerated || !isAttachedToWindow || !content.isAttachedToWindow ||
+            !content.isShown || !lens.isShown || windowToken != content.windowToken ||
+            width <= 0 || height <= 0 || width.toLong() * height > pixelBudget) {
+            if (ready) clearCapture()
+            return
+        }
+        var ancestor: android.view.ViewParent? = parent
+        while (ancestor != null) {
+            if (ancestor === content) { clearCapture(); return }
+            ancestor = ancestor.parent
+        }
+        getLocationInWindow(proxyPosition)
+        lens.getLocationInWindow(lensPosition)
+        content.getLocationInWindow(sourcePosition)
+        val x = proxyPosition[0] - sourcePosition[0]
+        val y = proxyPosition[1] - sourcePosition[1]
+        // This is a genuinely attached matching region, not a fake coordinate
+        // offset or sampling from content outside the real source bounds.
+        if (!proxyPosition.contentEquals(lensPosition) || width != lens.width || height != lens.height ||
+            x < 0 || y < 0 || x.toLong() + width > content.width || y.toLong() + height > content.height) {
+            if (ready) clearCapture()
+            return
+        }
+        val rect = Rect(x, y, x + width, y + height)
+        if (failedRect == rect) return
+        val geometryChanged = lastRect != rect
+        val now = SystemClock.uptimeMillis()
+        val remaining = intervalMs - (now - lastCaptureMs)
+        val dirty = sourceIsDirty(content)
+        val ownReadyRefresh = now <= ownReadyRefreshUntil && ownReadyRefreshUntil != 0L
+        ownReadyRefreshUntil = 0L
+        val realSourceChange = dirty && (!ownReadyRefresh || !lastSourceDirty)
+        lastSourceDirty = dirty
+        val needsRecord = !ready || geometryChanged || refreshRequested || realSourceChange
+        if (needsRecord && (!ready || geometryChanged || refreshRequested || remaining <= 0)) {
+            cancelTrailing()
+            refreshRequested = false
+            // Native GPU offscreen storage is bounded to *consumer* dimensions.
+            // View.draw may still traverse page draw commands on CPU; clipping
+            // and throttling reduce work but do not claim full-page CPU traversal is zero.
+            val success = runCatching {
+                layer.setPosition(0, 0, width, height)
+                val recording = layer.beginRecording(width, height)
+                try {
+                    val saved = recording.save()
+                    recording.clipRect(0, 0, width, height)
+                    recording.translate(-x.toFloat(), -y.toFloat())
+                    content.draw(recording)
+                    recording.restoreToCount(saved)
+                } finally {
+                    layer.endRecording()
+                }
+            }.isSuccess
+            if (!success) {
+                failedRect = Rect(rect)
+                clearCapture()
+                Log.d("LegadoBackdrop", "native bounded source record failed ${width}x${height}")
+                return
+            }
+            lastRect = Rect(rect)
+            lastCaptureMs = now
+            captureCount++
+            capturePixels = width * height
+            if (!ready || geometryChanged) Log.d("LegadoBackdrop",
+                "native source local ${width}x${height} of ${content.width}x${content.height}; intervalMs=$intervalMs")
+            setReady(true)
+        } else if (needsRecord && !pending) {
+            pending = true
+            postDelayed(trailingRefresh, remaining.coerceAtLeast(1L))
+        }
+        if (ready && layer.hasDisplayList()) canvas.drawRenderNode(layer)
+    }
+}
+
 private class NativeStableGlassRenderer(context: Context, config: Config) : StableGlassRenderer {
     private val native = LiquidGlass(context, config)
-    override val view: View get() = native
-    override fun init(source: ViewGroup) = native.init(source)
+    private val proxy = BoundedNativeGlassSource(context, native)
+    private val container = FrameLayout(context).apply {
+        clipChildren = false
+        clipToPadding = false
+        addView(proxy, FrameLayout.LayoutParams(-1, -1))
+        addView(native, FrameLayout.LayoutParams(-1, -1))
+    }
+    override val view: View get() = container
+    override val isReady get() = proxy.isReady
+    override val captureCount get() = proxy.captureCount
+    override val capturePixels get() = proxy.capturePixels
+    override fun init(source: ViewGroup) {
+        proxy.bindSource(source)
+        // Preserve the *actual* library lens/blur shader, but its own target's
+        // render node is now consumer-sized instead of the entire content page.
+        native.init(proxy)
+    }
     override fun updateParameters() = native.updateParameters()
+    override fun configureCapture(intervalMs: Long, pixelBudget: Int) =
+        proxy.configureCapture(intervalMs, pixelBudget)
+    override fun onReadyChanged(listener: ((Boolean) -> Unit)?) { proxy.onReady = listener }
+    override fun release() {
+        proxy.onReady = null
+        proxy.release()
+    }
 }
 
 class StableLiquidGlassView @JvmOverloads constructor(
@@ -50,6 +282,22 @@ class StableLiquidGlassView @JvmOverloads constructor(
     private var failedForSource = false
     private var creating = false
     private var hostWindowVisible = true
+    private var hostForeground = true
+    private var owner: LifecycleOwner? = null
+    private val lifecycleObserver = LifecycleEventObserver { source, _ ->
+        hostForeground = source.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        if (!hostForeground) {
+            stopObservingSource()
+            removeGlass()
+        } else if (sampleSource != null) {
+            failedForSource = false
+            observeSource()
+            ensureGlass()
+        }
+    }
+    private var captureIntervalMs = 67L
+    private var capturePixelBudget = 600_000
+    private var reportedReady = false
     private var observedSource: ViewGroup? = null
     private var sourceObserver: ViewTreeObserver? = null
     internal val observingSourceLayout: Boolean get() = sourceObserver?.isAlive == true
@@ -81,7 +329,25 @@ class StableLiquidGlassView @JvmOverloads constructor(
         applyConfigNow()
     }
     var onGlassReadyChanged: ((Boolean) -> Unit)? = null
-    val glassReady: Boolean get() = glass != null && boundSource === sampleSource
+    val glassReady: Boolean get() = glass?.isReady == true && boundSource === sampleSource
+    internal val nativeCaptureCount: Int get() = glass?.captureCount ?: 0
+    internal val nativeCapturePixels: Int get() = glass?.capturePixels ?: 0
+
+    fun setCapturePolicy(intervalMs: Long, pixelBudget: Int) {
+        val nextInterval = intervalMs.coerceIn(50L, 200L)
+        val nextBudget = pixelBudget.coerceIn(1, 600_000)
+        if (nextInterval == captureIntervalMs && nextBudget == capturePixelBudget) return
+        captureIntervalMs = nextInterval
+        capturePixelBudget = nextBudget
+        glass?.configureCapture(nextInterval, nextBudget)
+    }
+
+    private fun reportReady() {
+        val value = glassReady
+        if (reportedReady == value) return
+        reportedReady = value
+        onGlassReadyChanged?.invoke(value)
+    }
 
     private var cornerRadius = 40f.dpToPx()
     private var refractionHeight = 20f.dpToPx()
@@ -179,7 +445,7 @@ class StableLiquidGlassView @JvmOverloads constructor(
     }
 
     fun setBlurRadius(value: Float) {
-        val next = value.coerceIn(0.01f, 50f)
+        val next = value.coerceIn(0.01f, 96f)
         if (blurRadius == next) return
         blurRadius = next
         applyConfig()
@@ -201,12 +467,18 @@ class StableLiquidGlassView @JvmOverloads constructor(
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         hostWindowVisible = windowVisibility == View.VISIBLE
+        owner = findViewTreeLifecycleOwner()
+        hostForeground = owner?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.RESUMED) ?: true
+        owner?.lifecycle?.addObserver(lifecycleObserver)
         failedForSource = false
         observeSource()
         ensureGlass()
     }
 
     override fun onDetachedFromWindow() {
+        owner?.lifecycle?.removeObserver(lifecycleObserver)
+        owner = null
+        hostForeground = false
         stopObservingSource()
         removeGlass()
         super.onDetachedFromWindow()
@@ -258,7 +530,7 @@ class StableLiquidGlassView @JvmOverloads constructor(
 
     private fun observeSource() {
         val source = sampleSource ?: return
-        if (!isAttachedToWindow || !isShown || !hostWindowVisible ||
+        if (!isAttachedToWindow || !isShown || !hostWindowVisible || !hostForeground ||
             windowVisibility != View.VISIBLE || observedSource === source) return
         observedSource = source
         source.addOnAttachStateChangeListener(sourceAttachment)
@@ -286,7 +558,7 @@ class StableLiquidGlassView @JvmOverloads constructor(
 
     private fun validSource(source: ViewGroup): Boolean {
         if (android.os.Build.VERSION.SDK_INT < 33 || !isAttachedToWindow ||
-            !source.isAttachedToWindow || !source.isShown || !isShown || !hostWindowVisible ||
+            !source.isAttachedToWindow || !source.isShown || !isShown || !hostWindowVisible || !hostForeground ||
             source.alpha <= 0f || windowVisibility != View.VISIBLE || source.windowVisibility != View.VISIBLE ||
             windowToken != source.windowToken || source.width <= 0 || source.height <= 0 ||
             !hardwareAvailable(this) || !hardwareAvailable(source)) return false
@@ -302,13 +574,17 @@ class StableLiquidGlassView @JvmOverloads constructor(
     private fun ensureGlass() {
         val source = sampleSource ?: return
         if (creating || failedForSource || !validSource(source) || width <= 0 || height <= 0) return
-        if (glassReady) return
+        if (glass != null && boundSource === source) return
         creating = true
         val created = runCatching {
             val nextConfig = createConfig()
             val nextGlass = rendererFactory(context, nextConfig)
             config = nextConfig
             glass = nextGlass
+            nextGlass.configureCapture(captureIntervalMs, capturePixelBudget)
+            nextGlass.onReadyChanged {
+                if (glass === nextGlass && boundSource === sampleSource) reportReady()
+            }
             addView(nextGlass.view, 0, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
             nextGlass.init(source)
             boundSource = source
@@ -318,7 +594,7 @@ class StableLiquidGlassView @JvmOverloads constructor(
             failedForSource = true
             removeGlass()
         } else {
-            onGlassReadyChanged?.invoke(true)
+            reportReady()
             invalidate()
         }
     }
@@ -341,7 +617,7 @@ class StableLiquidGlassView @JvmOverloads constructor(
 
     private fun applyConfigNow() {
         val source = sampleSource ?: return
-        if (!validSource(source) || !glassReady || failedForSource) return
+        if (!validSource(source) || glass == null || failedForSource) return
         val updated = runCatching {
             config?.configure(overrides())
             glass?.updateParameters()
@@ -357,13 +633,14 @@ class StableLiquidGlassView @JvmOverloads constructor(
     private fun removeGlass() {
         removeCallbacks(configureFrame)
         configScheduled = false
-        val wasReady = glassReady
         val child = glass
         glass = null
         config = null
         boundSource = null
-        child?.let { runCatching { removeView(it.view) } }
-        if (wasReady) onGlassReadyChanged?.invoke(false)
+        child?.let {
+            runCatching { it.onReadyChanged(null); it.release(); removeView(it.view) }
+        }
+        reportReady()
     }
 
     private fun createConfig(): Config {

@@ -1686,11 +1686,10 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
                 else -> bottomBarOpacityLevel(AppConfig.liquidGlassLevel)
             }
             val frostedMode = effectMode == "frosted"
-            val blurRadius = if (frostedMode) {
-                (12f + glassLevel * 18f).dpToPx()
-            } else {
-                (9f + glassLevel * 7f).dpToPx()
-            }
+            // Background blur strength is independent of the existing bar
+            // transparency/opacity and frosted-vs-liquid material choice.
+            val blurStrength = UiDesignPreferences.readGlassBlur(this@MainActivity)
+            val blurRadius = (blurStrength.blurDp * if (frostedMode) 1.35f else 1f).dpToPx()
             val tintAlpha = if (frostedMode) {
                 0.05f + glassLevel * 0.10f
             } else {
@@ -2149,6 +2148,8 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         touchEffectEnabled: Boolean,
         pixelSafePill: Boolean = false,
     ) {
+        val captureStrength = UiDesignPreferences.readGlassBlur(this)
+        liquidGlassView.setCapturePolicy(captureStrength.intervalMs, captureStrength.capturePixels)
         liquidGlassView.bind(binding.contentContainer)
         liquidGlassView.setCornerRadius(cornerRadius)
         liquidGlassView.setRefractionHeight(refractionHeight)

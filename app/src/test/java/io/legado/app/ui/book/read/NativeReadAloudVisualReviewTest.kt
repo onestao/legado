@@ -275,19 +275,13 @@ class NativeReadAloudVisualReviewTest {
                 settle(root)
             }
             bind(ReadAloudPlayerPanel.DisplayMode.Immersive)
-            // Foreground BookCoverImage is actual Compose CustomTarget<Bitmap>,
-            // not an ImageView; verify its real drawn fixture fingerprint.
-            // The background remains the original BookCover.loadBlur/Toolkit,
-            // whose Android JNI may not load in Robolectric's host JVM.
-            fun descendants(view:View):List<View> = listOf(view) +
-                if(view is ViewGroup) (0 until view.childCount).flatMap { descendants(view.getChildAt(it)) }
-                else emptyList()
-            fun backdropView():android.widget.ImageView? =
-                descendants(root).filterIsInstance<android.widget.ImageView>()
-                    .firstOrNull { (it.tag as? String)?.startsWith(cover.absolutePath)==true &&
-                        kotlin.math.abs(it.alpha-.30f)<.01f }
-            fun backdropRequest()=backdropView()?.getTag(com.bumptech.glide.R.id.glide_custom_view_target_tag)
-                as? com.bumptech.glide.request.Request
+            // Both the foreground and the actual native BookCover.loadBlur result
+            // now draw in Compose; the latter is the actual CustomTarget<Drawable>
+            // and no longer an independent interop AndroidView. The renderer tag
+            // reports ready only when Glide returned a real usable bitmap.
+            fun blurState():String? = nodes().mapNotNull {
+                it.config.getOrNull(SemanticsProperties.TestTag)
+            }.firstOrNull { it.startsWith("player-cover-blur:") }
             fun toolkitFailureForActualCover():Boolean {
                 val logs=org.robolectric.shadows.ShadowLog.getLogsForTag("Glide")
                 return logs.any { it.msg.contains(cover.absolutePath) &&
@@ -317,21 +311,20 @@ class NativeReadAloudVisualReviewTest {
                     settle(root,4)
                     val frame=drawFrame()
                     try { frontReady=foregroundFingerprint(frame) } finally { frame.recycle() }
-                    val request=backdropRequest()
-                    actualBlurReady=request?.isComplete==true && backdropView()?.drawable!=null
-                    knownNativeBlurLimit=!actualBlurReady&&request?.isRunning==false&&toolkitFailureForActualCover()
+                    actualBlurReady=blurState()=="player-cover-blur:ready"
+                    knownNativeBlurLimit=blurState()=="player-cover-blur:unavailable"&&toolkitFailureForActualCover()
                 }
             }
             assertTrue("Actual Compose foreground cover matches both fixture pixel fingerprints",frontReady)
-            assertNotNull("Actual BookCover.loadBlur ImageView with fixture path and .30 alpha",backdropView())
+            val actualTag=checkNotNull(blurState()) { "Actual BookCover.loadBlur Compose drawable state" }
+            assertEquals("Actual blurred cover layer fills original atmosphere",
+                tag("player-cover-atmosphere").boundsInRoot,tag(actualTag).boundsInRoot)
             if(actualBlurReady) {
-                settle(root,24) // actual drawable crossfade (300ms)
-                println("VISUAL actual full blurred-background Glide request completed")
+                println("VISUAL actual native BookCover.loadBlur CustomTarget bitmap ready, drawn in Compose")
             } else {
                 // Keep the precise platform JNI dependency failure visible, not
                 // a generic pass on missing image or a substitute blur algorithm.
-                val req=backdropRequest()
-                println("VISUAL actual cover blur request=${req?.javaClass?.simpleName} completed=${req?.isComplete} running=${req?.isRunning} anyResource=${req?.isAnyResourceSet} drawable=${backdropView()?.drawable?.javaClass?.name}")
+                println("VISUAL actual BookCover.loadBlur CustomTarget state=${blurState()}")
                 org.robolectric.shadows.ShadowLog.getLogsForTag("Glide").takeLast(8).forEach {
                     println("VISUAL glide diagnostic: ${it.msg} ${it.throwable}")
                 }

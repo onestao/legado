@@ -1,6 +1,8 @@
 package io.legado.app.ui.widget.compose
 
 import android.os.Build
+import android.os.SystemClock
+import android.app.ActivityManager
 import android.view.View
 import android.util.Log
 import androidx.compose.foundation.background
@@ -17,6 +19,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -44,6 +47,10 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.IntRect
@@ -59,6 +66,8 @@ import com.kyant.backdrop.highlight.Highlight
 import com.kyant.backdrop.highlight.HighlightStyle
 import io.legado.app.help.config.AppConfig
 import io.legado.app.lib.theme.rememberUiDesignSettings
+import io.legado.app.lib.theme.rememberUiGlassBlurStrength
+import io.legado.app.lib.theme.UiGlassBlurStrength
 import kotlin.math.min
 import kotlin.math.floor
 import kotlin.math.ceil
@@ -82,9 +91,15 @@ internal object LegadoBackdropPolicy {
         return if (abs(delta) >= 1f) previous + delta else previous
     }
 
-    fun direct(width: Int, height: Int, maxHeight: Int): Boolean =
+    fun captureBudget(strength: UiGlassBlurStrength, lowRam: Boolean): Int =
+        if (lowRam) minOf(strength.capturePixels, 600_000) else strength.capturePixels
+
+    fun captureInterval(strength: UiGlassBlurStrength, lowRam: Boolean): Long =
+        if (lowRam) maxOf(100L, strength.intervalMs) else strength.intervalMs
+
+    fun direct(width: Int, height: Int, maxHeight: Int, maxPixels: Int = MAX_CAPTURE_PIXELS): Boolean =
         width > 0 && height > 0 && height <= maxHeight &&
-            width.toLong() * height <= MAX_CAPTURE_PIXELS
+            width.toLong() * height <= maxPixels
 
     fun stripHeight(width: Int, height: Int, maxHeight: Int): Int =
         if (width <= 0 || height <= 0 || maxHeight <= 0) 0
@@ -95,8 +110,10 @@ internal object LegadoBackdropPolicy {
     // Use the actual consumer bounds, not a guessed full-width strip. Include a blur margin;
     // for high-density/large modals capture a lower-resolution *real* region instead of silently
     // falling back opaque. The renderer scales it back to original coordinates before blur.
-    fun plan(source: IntSize, offset: Offset, consumer: IntSize, padding: Int): CapturePlan? {
-        if (source.width <= 0 || source.height <= 0 || consumer.width <= 0 || consumer.height <= 0 ||
+    fun plan(source: IntSize, offset: Offset, consumer: IntSize, padding: Int,
+        maxPixels: Int = MAX_CAPTURE_PIXELS): CapturePlan? {
+        val budget = maxPixels.coerceAtMost(MAX_CAPTURE_PIXELS)
+        if (budget <= 0 || source.width <= 0 || source.height <= 0 || consumer.width <= 0 || consumer.height <= 0 ||
             !offset.x.isFinite() || !offset.y.isFinite() || !covers(offset.x, offset.y, consumer.width,
                 consumer.height, source.width, 0, source.height)) return null
         val margin = padding.coerceAtLeast(0)
@@ -107,9 +124,9 @@ internal object LegadoBackdropPolicy {
         val rect = IntRect(left, top, right, bottom)
         if (rect.width <= 0 || rect.height <= 0) return null
         val area = rect.width.toDouble() * rect.height
-        val ratio = minOf(1.0, sqrt(MAX_CAPTURE_PIXELS / area), 2048.0 / rect.width, 2048.0 / rect.height)
+        val ratio = minOf(1.0, sqrt(budget / area), 2048.0 / rect.width, 2048.0 / rect.height)
         val recorded = IntSize((rect.width * ratio).toInt().coerceAtLeast(1), (rect.height * ratio).toInt().coerceAtLeast(1))
-        if (recorded.width.toLong() * recorded.height > MAX_CAPTURE_PIXELS) return null
+        if (recorded.width.toLong() * recorded.height > budget) return null
         return CapturePlan(rect, recorded)
     }
 
@@ -132,8 +149,56 @@ internal class LegadoBackdrop(
     private val direct: LayerBackdrop,
     private val strip: GraphicsLayer,
     val allowBoundedStripCapture: Boolean,
-    private val captureRegion: LegadoBackdropRegion
+    private val captureRegion: LegadoBackdropRegion,
+    val strength: UiGlassBlurStrength,
+    private val lowRam: Boolean,
+    private val host: View
 ) : Backdrop {
+    val capturePixelBudget = LegadoBackdropPolicy.captureBudget(strength, lowRam)
+    private val intervalMs = LegadoBackdropPolicy.captureInterval(strength, lowRam)
+    // Only drawing scopes read these revisions. Geometry and content changes do
+    // NOT recompose the entire page. A consumer-only refresh never dirties the
+    // source; an unchanged static source is not recorded again.
+    private var sourceRevision by mutableIntStateOf(0)
+    private var consumerRevision by mutableIntStateOf(0)
+    private var capturedRevision = -1
+    private var sourceKey: Any? = null
+    private var sourceConfigured = false
+    private var sourceDynamic = false
+    private var sourceFrozen = false
+    private var lastCaptureMs = 0L
+    private var pendingRefresh = false
+    internal var captureCount = 0
+        private set
+    internal var consumerDrawCount = 0
+        private set
+    private val deferredCapture = Runnable {
+        pendingRefresh = false
+        if (host.isAttachedToWindow && !sourceFrozen && sourceCoordinates?.isAttached == true)
+            sourceRevision++
+    }
+    private fun cancelDeferredCapture() {
+        if (pendingRefresh) host.removeCallbacks(deferredCapture)
+        pendingRefresh = false
+    }
+    private fun deferCapture(delayMs: Long) {
+        if (pendingRefresh || !host.isAttachedToWindow) return
+        pendingRefresh = true
+        host.postDelayed(deferredCapture, delayMs.coerceAtLeast(1))
+    }
+    internal fun configureSource(key: Any?, dynamic: Boolean, frozen: Boolean) {
+        val changed = !sourceConfigured || key != sourceKey ||
+            dynamic != sourceDynamic || sourceFrozen && !frozen
+        sourceConfigured = true
+        sourceKey = key
+        sourceDynamic = dynamic
+        sourceFrozen = frozen
+        if (frozen) cancelDeferredCapture()
+        if (changed) {
+            stripFailed = false
+            sourceRevision++
+        }
+    }
     internal var sourceCoordinates: LayoutCoordinates? = null
     internal var sourceSize by mutableStateOf(IntSize.Zero)
     internal var directMode by mutableStateOf(false)
@@ -146,6 +211,16 @@ internal class LegadoBackdrop(
     internal var renderedThisPass = false
     internal var stripFailed = false
     internal var lightDirection by mutableFloatStateOf(45f)
+    /** Draw-stage readiness also gates the separate Kyant rim. A blank or
+     * unavailable capture is an ordinary surface, not a decorative fake glass edge. */
+    internal fun hasRecordedSource(): Boolean {
+        val revision = consumerRevision
+        if (revision < 0) return false
+        return if (directMode) sourceCoordinates?.isAttached == true &&
+            direct.graphicsLayer.size == sourceSize && sourceSize != IntSize.Zero
+        else stripMode && sourceCoordinates?.isAttached == true &&
+            recordedPlan != null && recordedPlan == capturePlan
+    }
     private var lastStatus: String? = null
     // Report a real capability or geometry fallback once per status transition, never per frame.
     internal fun status(value: String) {
@@ -168,9 +243,16 @@ internal class LegadoBackdrop(
 
     override fun DrawScope.drawBackdrop(density: Density, coordinates: LayoutCoordinates?,
         layerBlock: (GraphicsLayerScope.() -> Unit)?) {
+        // Read this state during the real Kyant draw pass (not composition).
+        // A first or updated capture invalidates the consumer even if it already
+        // drew an opaque fallback before the source was available.
+        val revision = consumerRevision
+        consumerDrawCount++
         renderedThisPass = false
-        val source = sourceCoordinates?.takeIf { it.isAttached } ?: return
-        val consumer = coordinates?.takeIf { it.isAttached } ?: return
+        val source = sourceCoordinates?.takeIf { it.isAttached }
+            ?: run { status("source not attached; revision=$revision"); return }
+        val consumer = coordinates?.takeIf { it.isAttached }
+            ?: run { status("consumer not attached; revision=$revision"); return }
         if (!distinctSource(source, consumer)) { status("rejected recursive source"); return }
         // Neither our consumer nor the approved controller applies a transforming layerBlock.
         // In a future transformed caller, fail closed rather than misaligning the real contents.
@@ -203,6 +285,13 @@ internal class LegadoBackdrop(
     }
 
     internal fun clearSource() {
+        cancelDeferredCapture()
+        sourceConfigured = false
+        sourceKey = null
+        sourceFrozen = false
+        sourceDynamic = false
+        capturedRevision = -1
+        lastCaptureMs = 0L
         sourceCoordinates = null
         sourceSize = IntSize.Zero
         directMode = false
@@ -222,34 +311,45 @@ internal class LegadoBackdrop(
         val offset = if (src != null && dst != null && distinctSource(src, dst))
             runCatching { src.localPositionOf(dst) }.getOrNull() else null
         val next = if (src != null && dst != null && offset != null)
-            LegadoBackdropPolicy.plan(src.size, offset, dst.size, marginPx) else null
+            LegadoBackdropPolicy.plan(src.size, offset, dst.size, marginPx, capturePixelBudget) else null
         if (capturePlan != next) {
             capturePlan = next
             // Genuine changed layout/target can recover one transient record failure.
             // Identical failed geometry does not retry every frame.
             stripFailed = false
-            if (next == null) recordedPlan = null
+            if (next == null) {
+                if (recordedPlan != null) consumerRevision++
+                recordedPlan = null
+            }
         }
     }
 
     internal fun directSource(): Modifier = Modifier.layerBackdrop(direct)
-    internal fun stripSource(freeze: Boolean): Modifier = Modifier.drawWithContent {
-        // Original source remains on screen, with just one extra actual consumer-local
-        // region recorded. Do not record an unbounded full-screen GraphicsLayer or bitmap.
+    internal fun stripSource(): Modifier = Modifier.drawWithContent {
+        // The real source draws once; a clipped, bounded recording is only made
+        // for a new source version/geometry or an active, rate-limited motion frame.
+        val requestedRevision = sourceRevision
         drawContent()
-        // A hardware-accelerated host may still be asked to draw a software bitmap
-        // (screenshot/print/transition). Never record or invalidate its valid GPU layer
-        // during that incapable pass.
         if (!drawContext.canvas.nativeCanvas.isHardwareAccelerated) return@drawWithContent
         val plan = capturePlan
-        // Modal obscures the dock; keep its last real refracted source, but do not
-        // record it each frame while the center modal's source is active.
-        if (freeze && plan != null && recordedPlan == plan) return@drawWithContent
+        if (sourceFrozen && plan != null && recordedPlan == plan) return@drawWithContent
         if (!stripMode || stripFailed || plan == null) {
+            if (recordedPlan != null) consumerRevision++
             recordedPlan = null
             return@drawWithContent
         }
-        recordedPlan = null
+        val geometryChanged = recordedPlan != plan
+        val contentChanged = capturedRevision != requestedRevision
+        if (!geometryChanged && !contentChanged && !sourceDynamic) return@drawWithContent
+        val now = SystemClock.uptimeMillis()
+        val remaining = intervalMs - (now - lastCaptureMs)
+        if (!geometryChanged && remaining > 0) {
+            // Dynamic content naturally supplies another actual draw. A discrete
+            // cover/cue/page change is guaranteed ONE deferred capture if idle.
+            if (contentChanged) deferCapture(remaining)
+            return@drawWithContent
+        }
+        cancelDeferredCapture()
         val rect = plan.rect
         val capture = plan.recorded
         val recorded = runCatching {
@@ -264,7 +364,15 @@ internal class LegadoBackdrop(
                 }
             }
         }.isSuccess
-        if (recorded) recordedPlan = plan else {
+        if (recorded) {
+            recordedPlan = plan
+            capturedRevision = requestedRevision
+            lastCaptureMs = now
+            captureCount++
+            consumerRevision++
+        } else {
+            if (recordedPlan != null) consumerRevision++
+            recordedPlan = null
             stripFailed = true
             status("bounded capture failed at ${capture.width}x${capture.height}")
         }
@@ -280,35 +388,64 @@ internal fun rememberLegadoBackdrop(allowBoundedStripCapture: Boolean = false): 
 internal fun rememberLegadoBackdrop(allowBoundedStripCapture: Boolean = false,
     captureRegion: LegadoBackdropRegion): LegadoBackdrop? {
     val view = LocalView.current
-    // Composition can start before its Android view is attached. Observe attachment instead
-    // of snapshotting a false isHardwareAccelerated value forever.
+    val owner = LocalLifecycleOwner.current
+    val context = LocalContext.current
+    val strength = rememberUiGlassBlurStrength()
+    val lowRam = remember(context) {
+        context.getSystemService(ActivityManager::class.java)?.isLowRamDevice == true
+    }
     var hardware by remember(view) { mutableStateOf(view.isAttachedToWindow && view.isHardwareAccelerated) }
-    DisposableEffect(view) {
+    var foreground by remember(owner) {
+        mutableStateOf(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+    DisposableEffect(view, owner) {
         val listener = object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(v: View) { hardware = v.isHardwareAccelerated }
             override fun onViewDetachedFromWindow(v: View) { hardware = false }
         }
+        val lifecycleListener = LifecycleEventObserver { _, _ ->
+            foreground = owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        }
         view.addOnAttachStateChangeListener(listener)
+        owner.lifecycle.addObserver(lifecycleListener)
         hardware = view.isAttachedToWindow && view.isHardwareAccelerated
-        onDispose { view.removeOnAttachStateChangeListener(listener) }
+        foreground = owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        onDispose {
+            view.removeOnAttachStateChangeListener(listener)
+            owner.lifecycle.removeObserver(lifecycleListener)
+        }
     }
+    val permission = rememberUiDesignSettings().glass
     val enabled = LegadoBackdropPolicy.enabled(Build.VERSION.SDK_INT,
-        rememberUiDesignSettings().glass, AppConfig.isEInkMode, hardware)
-    if (!enabled) return null
+        permission, AppConfig.isEInkMode, hardware) && foreground && strength != UiGlassBlurStrength.OFF
+    if (!enabled) {
+        LaunchedEffect(permission, AppConfig.isEInkMode, hardware, foreground, strength) {
+            Log.d("LegadoBackdrop", "disabled sdk=${Build.VERSION.SDK_INT} permission=$permission eInk=${AppConfig.isEInkMode} hardware=$hardware foreground=$foreground strength=$strength")
+        }
+        return null
+    }
     val layer = rememberLayerBackdrop()
     val strip = rememberGraphicsLayer()
-    return remember(layer, strip, allowBoundedStripCapture, captureRegion) {
-        LegadoBackdrop(layer, strip, allowBoundedStripCapture, captureRegion)
+    val result = remember(layer, strip, allowBoundedStripCapture, captureRegion, strength, lowRam, view) {
+        LegadoBackdrop(layer, strip, allowBoundedStripCapture, captureRegion, strength, lowRam, view)
     }
+    DisposableEffect(result) { onDispose { result.clearSource() } }
+    return result
 }
 
 /** Source must be a distinct real sibling of the effect. Never register a parent containing it. */
 internal fun Modifier.legadoBackdropSource(backdrop: LegadoBackdrop?): Modifier = legadoBackdropSource(backdrop, false)
 
 internal fun Modifier.legadoBackdropSource(backdrop: LegadoBackdrop?, freeze: Boolean): Modifier =
+    legadoBackdropSource(backdrop, freeze, sourceVersion = Unit, animated = false)
+
+/** Source contentVersion is meaningful source state, never a material/consumer revision. */
+internal fun Modifier.legadoBackdropSource(backdrop: LegadoBackdrop?, freeze: Boolean = false,
+    sourceVersion: Any?, animated: Boolean = false): Modifier =
     if (backdrop == null) this else composed {
         val maxHeight = with(LocalDensity.current) { 280.dp.roundToPx() }
-        val margin = with(LocalDensity.current) { 24.dp.roundToPx() }
+        val margin = with(LocalDensity.current) { (backdrop.strength.blurDp + backdrop.strength.lensDp + 4f).dp.roundToPx() }
+        SideEffect { backdrop.configureSource(sourceVersion, animated, freeze) }
         DisposableEffect(backdrop) { onDispose { backdrop.clearSource() } }
         val source = Modifier.onSizeChanged {
             if (backdrop.sourceSize != it) {
@@ -318,7 +455,7 @@ internal fun Modifier.legadoBackdropSource(backdrop: LegadoBackdrop?, freeze: Bo
             backdrop.sourceSize = it
             // Explicit player/modal source always uses consumer-local recording, even
             // in a short split-screen, so freeze never secretly becomes full-source record.
-            backdrop.directMode = !backdrop.allowBoundedStripCapture && LegadoBackdropPolicy.direct(it.width, it.height, maxHeight)
+            backdrop.directMode = !backdrop.allowBoundedStripCapture && LegadoBackdropPolicy.direct(it.width, it.height, maxHeight, backdrop.capturePixelBudget)
             backdrop.stripMode = !backdrop.directMode && backdrop.allowBoundedStripCapture && it.width > 0 && it.height > 0
             if (!backdrop.stripMode) backdrop.recordedPlan = null
         }.onGloballyPositioned {
@@ -328,7 +465,7 @@ internal fun Modifier.legadoBackdropSource(backdrop: LegadoBackdrop?, freeze: Bo
         }
         this.then(source).then(when {
             backdrop.directMode -> backdrop.directSource()
-            backdrop.stripMode -> backdrop.stripSource(freeze)
+            backdrop.stripMode -> backdrop.stripSource()
             else -> Modifier
         })
     }
@@ -442,15 +579,19 @@ internal fun Modifier.legadoBackdropMaterial(backdrop: LegadoBackdrop?, shape: S
     return geometry.drawBackdrop(backdrop = backdrop, shape = { shape },
         effects = {
             if (pass.hardware) {
-                blur(13.dp.toPx())
+                blur(backdrop.strength.blurDp.dp.toPx())
                 if (Build.VERSION.SDK_INT >= 33 && lensEnabled &&
                     (shape is RoundedCornerShape || shape is AbsoluteRoundedCornerShape)) {
-                    lens(14.dp.toPx(), 22.dp.toPx(), depthEffect = true, chromaticAberration = true)
+                    lens(backdrop.strength.lensDp.dp.toPx(),
+                        (backdrop.strength.lensDp * 1.5f).dp.toPx(), depthEffect = true,
+                        chromaticAberration = backdrop.strength != UiGlassBlurStrength.LOW)
                 }
             }
         }, highlight = {
-            if (pass.hardware) Highlight(width = 1.2.dp, blurRadius = .7.dp,
-                alpha = .9f, style = HighlightStyle.Default(color = Color.White.copy(alpha = .76f), angle = animatedAngle)) else null
+            if (pass.hardware && backdrop.hasRecordedSource()) Highlight(
+                width = if (backdrop.strength == UiGlassBlurStrength.HIGH) 1.dp else .75.dp,
+                blurRadius = .7.dp, alpha = .72f,
+                style = HighlightStyle.Default(color = Color.White.copy(alpha = .60f), angle = animatedAngle)) else null
         }, shadow = null,
         onDrawBehind = { backdrop.renderedThisPass = false },
         onDrawBackdrop = { drawSource -> if (pass.hardware) drawSource() },

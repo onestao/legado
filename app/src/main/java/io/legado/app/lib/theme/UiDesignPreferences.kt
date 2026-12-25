@@ -15,6 +15,21 @@ import io.legado.app.utils.defaultSharedPreferences
 enum class UiDesignEngine { MIUIX, MATERIAL_EXPRESSIVE }
 enum class UiDesignColorMode { EXISTING, SYSTEM, SEED }
 
+/** The blur radius is independent of the existing permission, colors and
+ * navigation opacity. OFF means ordinary native surfaces, not fake blur. */
+enum class UiGlassBlurStrength(val blurDp: Float, val lensDp: Float,
+    val intervalMs: Long, val capturePixels: Int) {
+    OFF(0f, 0f, 0L, 0),
+    LOW(8f, 7f, 100L, 800_000),
+    MEDIUM(16f, 12f, 67L, 1_200_000),
+    HIGH(24f, 16f, 50L, 1_600_000);
+
+    companion object {
+        fun fromPref(value: String?): UiGlassBlurStrength =
+            entries.firstOrNull { it.name == value } ?: MEDIUM
+    }
+}
+
 data class UiDesignSettings(
     val engine: UiDesignEngine = UiDesignEngine.MIUIX,
     val colorMode: UiDesignColorMode = UiDesignColorMode.EXISTING,
@@ -34,6 +49,16 @@ object UiDesignPreferences {
     const val PALETTE_STYLE = "uiDesignPaletteStyle"
     const val GLASS = "uiDesignGlass"
     const val FONT_SCALE = "uiDesignFontScale"
+    const val GLASS_BLUR = "uiDesignGlassBlurStrength"
+    // Blur is independently observed by renderer roots; it is not a palette key,
+    // so adjusting it must not rebuild every application theme or font wrapper.
+    fun readGlassBlur(context: Context): UiGlassBlurStrength =
+        UiGlassBlurStrength.fromPref(runCatching {
+            context.defaultSharedPreferences.getString(GLASS_BLUR, null)
+        }.getOrNull())
+    fun writeGlassBlur(context: Context, value: UiGlassBlurStrength) {
+        context.defaultSharedPreferences.edit().putString(GLASS_BLUR, value.name).apply()
+    }
     val keys: Set<String> = setOf(ENGINE, COLOR_MODE, SEED_ARGB, PALETTE_STYLE, GLASS, FONT_SCALE)
     val paletteStyles: Set<String> = setOf("TONAL_SPOT", "NEUTRAL", "VIBRANT", "EXPRESSIVE")
 
@@ -96,4 +121,23 @@ private fun observeUiDesignSettings(): UiDesignSettings {
         onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
     return settings
+}
+
+
+/** Lightweight per-renderer subscription, disposed with the active glass surface. */
+@Composable
+fun rememberUiGlassBlurStrength(): UiGlassBlurStrength {
+    val context = LocalContext.current
+    var strength by remember(context) { mutableStateOf(UiDesignPreferences.readGlassBlur(context)) }
+    DisposableEffect(context) {
+        val prefs = context.defaultSharedPreferences
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == null || key == UiDesignPreferences.GLASS_BLUR)
+                strength = UiDesignPreferences.readGlassBlur(context)
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        strength = UiDesignPreferences.readGlassBlur(context)
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    return strength
 }

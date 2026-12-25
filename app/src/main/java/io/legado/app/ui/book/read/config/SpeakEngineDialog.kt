@@ -88,7 +88,6 @@ import io.legado.app.data.appDb
 import io.legado.app.data.entities.HttpTTS
 import io.legado.app.data.entities.TtsVoicePackEngine
 import io.legado.app.data.entities.TtsVoicePackSpeaker
-import io.legado.app.databinding.DialogEditTextBinding
 import io.legado.app.help.DirectLinkUpload
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.readaloud.ReadAloudConfigChangeNotifier
@@ -109,7 +108,6 @@ import io.legado.app.help.readaloud.speech.SpeechVoiceCatalogRepository
 import io.legado.app.help.readaloud.speech.SpeechVoiceEngineGroup
 import io.legado.app.help.readaloud.speech.SpeechVoiceGroupRepository
 import io.legado.app.help.readaloud.speech.TtsEngineMetadataStore
-import io.legado.app.lib.dialogs.alert
 import io.legado.app.lib.theme.accentColor
 import io.legado.app.lib.theme.uiDesignColorSchemeOrNull
 import io.legado.app.lib.theme.rememberUiDesignSettings
@@ -140,6 +138,7 @@ import io.legado.app.ui.widget.compose.LegadoMiuixActionButton
 import io.legado.app.ui.widget.compose.LegadoMiuixPalette
 import io.legado.app.ui.widget.compose.LegadoComposeTheme
 import io.legado.app.ui.widget.compose.showComposeConfirmDialog
+import io.legado.app.ui.widget.compose.ComposeSuggestionTextInputDialog
 import io.legado.app.ui.widget.compose.showComposeTextInputDialog
 import io.legado.app.utils.ACache
 import io.legado.app.utils.ColorUtils
@@ -668,26 +667,24 @@ internal class SpeakEngineDialog : BaseDialogFragment(0), SpeakEngineDialogActio
             ?.splitNotBlank(",")
             ?.toMutableList()
             ?: mutableListOf()
-        alert(R.string.import_on_line) {
-            val alertBinding = DialogEditTextBinding.inflate(layoutInflater).apply {
-                editView.hint = "url"
-                editView.setFilterValues(cacheUrls)
-                editView.delCallBack = {
-                    cacheUrls.remove(it)
+        showDialogFragment(ComposeSuggestionTextInputDialog.createFiltered(
+            title = getString(R.string.import_on_line),
+            hint = "url",
+            suggestions = cacheUrls.toList(),
+            positiveText = getString(android.R.string.ok),
+            negativeText = getString(android.R.string.cancel),
+            onSuggestionDeleted = { url ->
+                cacheUrls.remove(url)
+                aCache.put(ttsUrlKey, cacheUrls.joinToString(","))
+            },
+            onPositive = { url ->
+                if (url.isAbsUrl() && !cacheUrls.contains(url)) {
+                    cacheUrls.add(0, url)
                     aCache.put(ttsUrlKey, cacheUrls.joinToString(","))
                 }
+                showDialogFragment(ImportHttpTtsDialog(url))
             }
-            customView { alertBinding.root }
-            okButton {
-                alertBinding.editView.text?.toString()?.let { url ->
-                    if (url.isAbsUrl() && !cacheUrls.contains(url)) {
-                        cacheUrls.add(0, url)
-                        aCache.put(ttsUrlKey, cacheUrls.joinToString(","))
-                    }
-                    showDialogFragment(ImportHttpTtsDialog(url))
-                }
-            }
-        }
+        ))
     }
 
     override fun exportAll() {

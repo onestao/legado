@@ -2,17 +2,19 @@ package io.legado.app.ui.book.read
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.BitmapDrawable
+import android.app.ActivityManager
 import android.graphics.RectF
 import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
-import android.widget.ImageView
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
-import androidx.appcompat.widget.AppCompatImageView
 import androidx.core.view.ViewCompat
+import androidx.core.graphics.drawable.toBitmap
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
@@ -123,6 +125,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalContext
@@ -144,10 +147,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
+import com.bumptech.glide.Glide
+import com.bumptech.glide.request.target.CustomTarget
+import com.bumptech.glide.request.transition.Transition
 import io.legado.app.ui.widget.compose.BookCoverImage
 import io.legado.app.ui.widget.compose.LegadoComposeTheme
 import io.legado.app.ui.widget.compose.rememberLegadoBackdrop
@@ -161,7 +167,6 @@ import top.yukonga.miuix.kmp.basic.ButtonDefaults as MiuixButtonDefaults
 import top.yukonga.miuix.kmp.basic.IconButton as MiuixIconButton
 import top.yukonga.miuix.kmp.basic.Slider as MiuixSlider
 import top.yukonga.miuix.kmp.basic.SliderDefaults as MiuixSliderDefaults
-import io.legado.app.ui.widget.compose.releaseComposeImage
 import androidx.lifecycle.LifecycleOwner
 import io.legado.app.R
 import io.legado.app.constant.EventBus
@@ -2408,6 +2413,9 @@ private fun ReadAloudPlayerContent(
     var voiceSpeedDialogTarget by remember { mutableStateOf<VoiceSpeedTarget?>(null) }
     var globalSpeedDialogVisible by remember { mutableStateOf(false) }
     val rateModalVisible = globalSpeedDialogVisible || voiceSpeedDialogTarget != null
+    var coverContentVersion by remember { mutableIntStateOf(0) }
+    val coverVersion = listOf(state.coverUrl, state.coverForcePath, state.sourceOrigin, colors, coverContentVersion)
+    val fluidMoving = readerMotionEnabled(context, state.foregroundActive && state.playing)
     // A same-window modal samples the actual existing body (below, excluding
     // the modal itself). Its bounded center source exists only while open.
     val rateBackdrop = if (rateModalVisible && state.foregroundActive &&
@@ -2479,11 +2487,18 @@ private fun ReadAloudPlayerContent(
             exit = slideOutVertically(animationSpec = panelSpatial) { it } + fadeOut(panelEffects)
         ) {
             Box(modifier = Modifier.fillMaxSize()
-                .legadoBackdropSource(rateBackdrop)
+                .legadoBackdropSource(
+                    rateBackdrop,
+                    sourceVersion = listOf(coverVersion, state.mode, state.chapterKey, state.focusText.key,
+                        state.currentCueIndex, state.progress, state.playing, state.timerMinute,
+                        state.roleBlockingCurrentContent, sheetVisible, activeSheet),
+                    animated = fluidMoving
+                )
                 .then(if (rateModalVisible) Modifier.semantics { hideFromAccessibility() } else Modifier)) {
                 // One background source, never the outer player tree (which contains
-                // the material consumers). The existing AndroidView cover, fluid and
-                // scrim stay in their original order and lifecycle.
+                // the material consumers). The actual native blurred book cover is
+                // drawn by Compose so the bounded source records it alongside the
+                // original fluid and scrim, not a separate interop View surface.
                 val backdrop = if (state.foregroundActive && !sceneFullscreenActive) {
                     // The reader has a full-height atmosphere behind a local dock.
                     // Explicitly permit the reviewed bounded strip capture; the
@@ -2496,7 +2511,9 @@ private fun ReadAloudPlayerContent(
                     animateFluid = !sceneFullscreenActive,
                     // While the rate modal is present, retain the last actual
                     // dock sample; only the modal's center capture updates.
-                    modifier = Modifier.legadoBackdropSource(backdrop, freeze = rateModalVisible)
+                    modifier = Modifier.legadoBackdropSource(backdrop, freeze = rateModalVisible,
+                        sourceVersion = coverVersion, animated = fluidMoving && !sceneFullscreenActive),
+                    onCoverChanged = { coverContentVersion++ }
                 )
         BoxWithConstraints(
             modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)
@@ -3040,7 +3057,8 @@ private fun CoverAtmosphereBackdrop(
     state: ReadAloudPlayerPanel.PlayerUiState,
     colors: PlayerColors,
     animateFluid: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onCoverChanged: () -> Unit = {}
 ) {
     Box(
         modifier = modifier
@@ -3051,7 +3069,8 @@ private fun CoverAtmosphereBackdrop(
         CoverBackdropImage(
             state = state,
             alpha = PlayerAtmosphereAlpha.cover,
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier.fillMaxSize(),
+            onCoverChanged = onCoverChanged
         )
         if (animateFluid) {
             FluidBackdropLayer(state, colors)
@@ -3090,42 +3109,85 @@ private fun CoverAtmosphereBackdrop(
     }
 }
 
+/** Same existing BookCover.loadBlur/Glide transformation; the resulting native
+ * bitmap is drawn directly in Compose, so the real bounded glass source sees the cover
+ * instead of an AndroidView's independently rendered layer. No second image decoder,
+ * full-screen extra source copy or artificial gradient. */
 @Composable
 private fun CoverBackdropImage(
     state: ReadAloudPlayerPanel.PlayerUiState,
     alpha: Float,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onCoverChanged: () -> Unit = {}
 ) {
-    AndroidView(
-        modifier = modifier,
-        factory = {
-            AppCompatImageView(it).apply {
-                scaleType = ImageView.ScaleType.CENTER_CROP
-                adjustViewBounds = false
-                this.alpha = alpha
+    val context = LocalContext.current
+    val onChanged by rememberUpdatedState(onCoverChanged)
+    var viewport by remember { mutableStateOf(IntSize.Zero) }
+    val lowRam = remember(context) {
+        context.getSystemService(ActivityManager::class.java)?.isLowRamDevice == true
+    }
+    val targetSize = remember(viewport, lowRam) {
+        // The background is inherently blurred. Keep the actual transformed cover
+        // below a bounded pixel budget, independently from the foreground book cover.
+        if (viewport.width <= 0 || viewport.height <= 0) IntSize.Zero
+        else {
+            val budget = if (lowRam) 450_000.0 else 900_000.0
+            val factor = minOf(1.0, kotlin.math.sqrt(budget / (viewport.width.toDouble() * viewport.height)),
+                1080.0 / viewport.width, 1600.0 / viewport.height)
+            IntSize((viewport.width * factor).toInt().coerceAtLeast(1),
+                (viewport.height * factor).toInt().coerceAtLeast(1))
+        }
+    }
+    val requestKey = listOf(state.coverUrl, state.sourceOrigin, AppConfig.useDefaultCover,
+        state.coverForcePath, targetSize, state.foregroundActive)
+    var bitmap by remember(requestKey) { mutableStateOf<Bitmap?>(null) }
+    var failed by remember(requestKey) { mutableStateOf(false) }
+    DisposableEffect(context, requestKey) {
+        if (!state.foregroundActive || targetSize == IntSize.Zero) return@DisposableEffect onDispose {}
+        var active = true
+        val target = object : CustomTarget<Drawable>(targetSize.width, targetSize.height) {
+            override fun onResourceReady(resource: Drawable, transition: Transition<in Drawable>?) {
+                if (!active) return
+                val result = (resource as? BitmapDrawable)?.bitmap ?: runCatching {
+                    resource.toBitmap(targetSize.width, targetSize.height, Bitmap.Config.ARGB_8888)
+                }.getOrNull()
+                bitmap = result?.takeUnless { it.isRecycled }
+                failed = bitmap == null
+                onChanged()
             }
-        },
-        update = {
-            it.alpha = alpha
-            val loadKey = listOf(
-                state.coverUrl.orEmpty(),
-                state.sourceOrigin.orEmpty(),
-                AppConfig.useDefaultCover.toString(),
-                state.coverForcePath.toString()
-            ).joinToString("|")
-            if (it.tag != loadKey) {
-                it.tag = loadKey
-                BookCover.loadBlur(
-                    context = it.context,
-                    path = state.coverUrl,
-                    loadOnlyWifi = false,
-                    sourceOrigin = state.sourceOrigin,
-                    forcePath = state.coverForcePath
-                ).into(it)
+            override fun onLoadFailed(errorDrawable: Drawable?) {
+                if (active) {
+                    bitmap = null
+                    failed = true
+                    onChanged()
+                }
             }
-        },
-        onRelease = { it.releaseComposeImage() }
-    )
+            override fun onLoadCleared(placeholder: Drawable?) {
+                if (active) {
+                    bitmap = null
+                    onChanged()
+                }
+            }
+        }
+        BookCover.loadBlur(context, state.coverUrl, loadOnlyWifi = false,
+            sourceOrigin = state.sourceOrigin, forcePath = state.coverForcePath)
+            .override(targetSize.width, targetSize.height).dontAnimate().into(target)
+        onDispose {
+            active = false
+            // Glide owns its resource. Clearing the target lets it release the
+            // bitmap without racing a Compose draw with manual recycle().
+            runCatching { Glide.with(context.applicationContext).clear(target) }
+        }
+    }
+    val picture = bitmap
+    Box(modifier.onSizeChanged { viewport = it }.testTag(
+        when { picture != null -> "player-cover-blur:ready"; failed -> "player-cover-blur:unavailable";
+            else -> "player-cover-blur:loading" })) {
+        if (picture != null && !picture.isRecycled) {
+            Image(bitmap = picture.asImageBitmap(), contentDescription = null,
+                contentScale = ContentScale.Crop, alpha = alpha, modifier = Modifier.fillMaxSize())
+        }
+    }
 }
 
 @Composable

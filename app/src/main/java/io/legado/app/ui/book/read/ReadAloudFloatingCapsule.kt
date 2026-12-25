@@ -96,6 +96,8 @@ import io.legado.app.help.readaloud.speech.GlobalSpeechRateScale
 import io.legado.app.lib.theme.UiGlassPolicy
 import io.legado.app.ui.widget.compose.reducedChromeMotion
 import io.legado.app.lib.theme.rememberUiDesignSettings
+import io.legado.app.lib.theme.rememberUiGlassBlurStrength
+import io.legado.app.lib.theme.UiGlassBlurStrength
 import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.lib.theme.ThemeStore
 import io.legado.app.ui.book.read.config.ReaderSheetStyle
@@ -754,7 +756,10 @@ private fun CapsuleGlassShell(
     content: @Composable BoxScope.() -> Unit
 ) {
     val effectMode = AppConfig.bottomBarEffectMode
-    val glassEnabled = rememberUiDesignSettings().glass && !reducedChromeMotion() &&
+    val blurStrength = rememberUiGlassBlurStrength()
+    // Reduced motion affects animation, never the ability to render a static
+    // material; the actual hardware/low-RAM/eInk/OFF gates remain in the renderer.
+    val glassEnabled = rememberUiDesignSettings().glass && blurStrength != UiGlassBlurStrength.OFF &&
         canUseLiquidGlass(palette.eInk, isEpubMode, glassSampleSource, effectMode)
     // The legacy sampler can fail to initialize; only draw translucent material
     // after it has actually bound, otherwise use a native opaque shell.
@@ -803,22 +808,21 @@ private fun CapsuleGlassShell(
                         setElasticEnabled(false)
                         setTouchEffectEnabled(false)
                         onGlassReadyChanged = { rendererReady = it }
+                        setCapturePolicy(blurStrength.intervalMs, blurStrength.capturePixels)
                         bind(glassSampleSource)
                     }
                 },
                 update = { view ->
                     positionKey
                     view.onGlassReadyChanged = { rendererReady = it }
+                    view.setCapturePolicy(blurStrength.intervalMs, blurStrength.capturePixels)
                     view.bind(glassSampleSource)
                     rendererReady = view.glassReady
                     val radiusPx = cornerRadius.value.dpToPx()
                     // Keep blur light enough for a 44-50dp floating pill over text so refracted
                     // characters and edge lens bending remain clearly visible.
-                    val blurRadius = if (frostedMode) {
-                        (8f + glassLevel * 8f).dpToPx()
-                    } else {
-                        (3.5f + glassLevel * 4.5f).dpToPx()
-                    }
+                    val blurRadius = (blurStrength.blurDp *
+                        if (frostedMode) .85f else .60f).dpToPx()
                     val tintAlpha = if (frostedMode) {
                         0.08f + glassLevel * 0.06f
                     } else {

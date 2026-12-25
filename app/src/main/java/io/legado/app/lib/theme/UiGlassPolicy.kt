@@ -104,6 +104,7 @@ object UiGlassPolicy {
 
     fun allowed(context: Context): Boolean {
         val lowRam = context.getSystemService(ActivityManager::class.java)?.isLowRamDevice ?: true
-        return allowed(Build.VERSION.SDK_INT, AppConfig.isEInkMode, lowRam, UiDesignPreferences.read(context).glass)
+        return UiDesignPreferences.readGlassBlur(context) != UiGlassBlurStrength.OFF &&
+            allowed(Build.VERSION.SDK_INT, AppConfig.isEInkMode, lowRam, UiDesignPreferences.read(context).glass)
     }
 }

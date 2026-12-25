@@ -564,14 +564,17 @@ class ComposeSuggestionTextInputDialog : ComposeDialogFragment() {
                     .ifBlank { stringResource(R.string.cancel) }
                 val neutralText = args.getString(ARG_NEUTRAL_TEXT)?.takeIf { it.isNotBlank() }
                 val suggestions = remember {
-                    mutableStateListOf<String>().apply {
-                        addAll(args.getStringArrayList(ARG_SUGGESTIONS).orEmpty())
+                    mutableStateListOf<IndexedValue<String>>().apply {
+                        addAll(args.getStringArrayList(ARG_SUGGESTIONS).orEmpty().withIndex().toList())
                     }
                 }
                 var text by rememberSaveable {
                     mutableStateOf(args.getString(ARG_INITIAL_TEXT).orEmpty())
                 }
                 val style = rememberAppDialogStyle()
+                val visibleSuggestions = if (args.getBoolean(ARG_FILTER_SUGGESTIONS)) {
+                    suggestions.filter { entry -> matchesSuggestionPrefix(entry.value, text) }
+                } else suggestions
                 AppDialogFrame(
                     title = args.getString(ARG_TITLE).orEmpty(),
                     message = args.getString(ARG_MESSAGE),
@@ -583,7 +586,7 @@ class ComposeSuggestionTextInputDialog : ComposeDialogFragment() {
                             minLines = 1,
                             maxLines = 4
                         )
-                        if (suggestions.isNotEmpty()) {
+                        if (visibleSuggestions.isNotEmpty()) {
                             Spacer(modifier = Modifier.height(12.dp))
                             LazyColumn(
                                 modifier = Modifier
@@ -592,18 +595,21 @@ class ComposeSuggestionTextInputDialog : ComposeDialogFragment() {
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 itemsIndexed(
-                                    items = suggestions,
-                                    key = { index, item -> "$index:$item" }
-                                ) { index, suggestion ->
+                                    items = visibleSuggestions,
+                                    key = { _, item -> item.index }
+                                ) { _, suggestion ->
                                     SuggestionInputRow(
-                                        text = suggestion,
+                                        text = suggestion.value,
                                         style = style,
                                         deletable = args.getBoolean(ARG_DELETABLE) &&
                                             onSuggestionDeleted != null,
-                                        onClick = { text = suggestion },
+                                        onClick = { text = suggestion.value },
                                         onDelete = {
-                                            suggestions.removeAt(index)
-                                            onSuggestionDeleted?.invoke(suggestion)
+                                            // A filtered list index is not the original history
+                                            // index. Stable entry identity also distinguishes duplicate values.
+                                            if (suggestions.remove(suggestion)) {
+                                                onSuggestionDeleted?.invoke(suggestion.value)
+                                            }
                                         }
                                     )
                                 }
@@ -689,6 +695,31 @@ class ComposeSuggestionTextInputDialog : ComposeDialogFragment() {
             }
         }
 
+        /** Opt-in filtering for URL history. Existing create callers are unchanged. */
+        fun createFiltered(
+            title: String,
+            hint: String = "",
+            initialValue: String = "",
+            suggestions: List<String> = emptyList(),
+            positiveText: String,
+            negativeText: String,
+            onPositive: (String) -> Unit,
+            onSuggestionDeleted: (String) -> Unit
+        ): ComposeSuggestionTextInputDialog = create(
+            title = title,
+            hint = hint,
+            initialValue = initialValue,
+            suggestions = suggestions,
+            deletable = true,
+            positiveText = positiveText,
+            negativeText = negativeText,
+            onPositive = onPositive,
+            onSuggestionDeleted = onSuggestionDeleted
+        ).apply {
+            requireArguments().putBoolean(ARG_FILTER_SUGGESTIONS, true)
+        }
+
+        private const val ARG_FILTER_SUGGESTIONS = "filterSuggestions"
         private const val ARG_TITLE = "title"
         private const val ARG_HINT = "hint"
         private const val ARG_INITIAL_TEXT = "initialText"
@@ -700,6 +731,11 @@ class ComposeSuggestionTextInputDialog : ComposeDialogFragment() {
         private const val ARG_NEUTRAL_TEXT = "neutralText"
     }
 }
+
+/** Match Android ArrayAdapter's prefix/word-prefix history association. */
+internal fun matchesSuggestionPrefix(suggestion: String, query: String): Boolean =
+    query.isEmpty() || suggestion.startsWith(query, ignoreCase = true) ||
+        suggestion.split(' ').any { it.startsWith(query, ignoreCase = true) }
 
 @Composable
 private fun SuggestionInputRow(

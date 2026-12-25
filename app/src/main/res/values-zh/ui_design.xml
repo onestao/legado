@@ -29,4 +29,10 @@
     <string name="ui_design_glass_static">此设备回退到正常原生表面，不执行模糊。</string>
     <string name="ui_design_color_eink">墨水屏模式暂时沿用现有主题配色，已保存的选择不变。</string>
     <string name="ui_design_engine_eink">墨水屏模式暂用 Miuix，已保存的界面风格将在退出墨水屏模式后恢复。</string>
+    <string name="ui_design_glass_blur">背景模糊程度</string>
+    <string name="ui_design_glass_blur_summary">独立于导航透明度。关闭使用正常表面，低档降低GPU负担，中档为推荐值。不支持实际渲染时使用正常表面。</string>
+    <string name="ui_design_glass_blur_off">关闭</string>
+    <string name="ui_design_glass_blur_low">低</string>
+    <string name="ui_design_glass_blur_medium">中（推荐）</string>
+    <string name="ui_design_glass_blur_high">高</string>
 </resources>

@@ -96,6 +96,8 @@ import io.legado.app.help.readaloud.speech.SpeechSpeedManager
 import io.legado.app.help.readaloud.speech.SpeechRoute
 import io.legado.app.model.ReadAloud
 import io.legado.app.lib.theme.rememberUiDesignSettings
+import io.legado.app.lib.theme.rememberUiGlassBlurStrength
+import io.legado.app.lib.theme.UiGlassBlurStrength
 import io.legado.app.lib.theme.UiDesignEngine
 import io.legado.app.ui.widget.compose.AppDialogStyle
 import io.legado.app.ui.widget.compose.AppChromeIconAction
@@ -226,10 +228,11 @@ private fun SpeedPopupWindowBackground(window: Window, style: AppDialogStyle,
     val context = LocalContext.current
     val density = LocalDensity.current
     val cornerPx = with(density) { style.panelRadius.toPx() }
-    val blurPx = with(density) { 16.dp.roundToPx() }.coerceAtMost(48)
+    val strength = rememberUiGlassBlurStrength()
+    val blurPx = with(density) { strength.blurDp.dp.roundToPx() }.coerceAtMost(96)
     val design = rememberUiDesignSettings()
     val eligible = speedPopupGlassAllowed(Build.VERSION.SDK_INT, AppConfig.isEInkMode,
-        design.glass, true) &&
+        design.glass && strength != UiGlassBlurStrength.OFF, true) &&
         translucent.translucent
     val opaqueSurface = solid.surface
     var glassActive by remember(window) { mutableStateOf(false) }

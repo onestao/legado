@@ -243,6 +243,12 @@ jobs:
               --tests '*GeneratedNeutralSurfaceRolesTest'
               --tests '*FloatingGlassRimDrawableTest'
             )
+            if [ "${GITHUB_REF_NAME}" = "compose" ]; then
+              FILTERS+=(
+                --tests 'io.legado.app.ui.config.UiDesignSettingsRoundTripTest'
+                --tests 'io.legado.app.ui.widget.StableLiquidGlassLifecycleTest'
+              )
+            fi
           else
             FILTERS=(--tests '*HttpTtsSafeImportTest' --tests '*HttpTtsGatewayConfigTest' --tests '*SpeechVoiceCastingTest' --tests '*CharacterCastingBatchTest' --tests '*NextEdgeVoiceCatalogTest' --tests '*SpeakEngineBatchManagementTest' --tests '*ReadAloudFloatingCapsuleTest' --tests '*ReadAloudFloatingWindowLayoutTest' --tests '*ReadBookReadAloudContractTest' --tests '*TextChapterLayoutCompletionTest' --tests '*ReadAloudResumePolicyTest' --tests '*SpeechSpeedCorrectionTest' --tests '*SpeakerPickerAndFoldStateTest' --tests '*VoiceSampleAndArchiveTest' --tests '*AiReadAloudReidentifyTest' --tests 'io.legado.app.help.readaloud.plugin.*' --tests '*Knowledge*Test' --tests '*AiFreeWebSearchTest' --tests '*UiDesign*Test' --tests '*UiGlassPolicyTest' --tests '*ReaderChromeContrastTest' --tests '*UiForegroundContrastTest' --tests '*ReaderSheetStyleContrastTest' --tests '*ReadAloudPanelLayoutTest' --tests '*ReadAloudConfigDialogLayoutTest' --tests '*PluginManagementNavigationTest')
           fi
@@ -331,8 +337,17 @@ jobs:
 
           rm -rf dist "$APK_OUT_DIR"
           mkdir -p dist
+          GRADLE_TASKS=("$GRADLE_TASK")
+          if [ "$GITHUB_REF_NAME" = compose ]; then
+            test "$R2_TEST_PUSH" = true
+            test -f app/src/androidTest/java/io/legado/app/ui/widget/compose/LegadoBackdropDeviceTest.kt
+            rm -rf dist-device-test app/build/outputs/apk/androidTest
+            mkdir -p dist-device-test
+            # Same Gradle invocation, package variant, version, ABI and signing parameters as the app.
+            GRADLE_TASKS+=(":app:assembleAppDebugAndroidTest")
+          fi
 
-          ./gradlew "$GRADLE_TASK" \
+          ./gradlew "${GRADLE_TASKS[@]}" \
             "${EXTRA_ARGS[@]}" \
             -PVERSION_NAME="$VERSION_NAME" \
             -PVERSION_CODE="$VERSION_CODE" \
@@ -386,6 +401,42 @@ jobs:
             CERT_DIGESTS=$(sed -n 's/^.*certificate SHA-256 digest: //p' <<< "$CERT_OUT" | tr '[:upper:]' '[:lower:]' | sort -u)
             test "$CERT_DIGESTS" = "d6441f18d3413a81c0e82e51f550c558c5d79213e921b02dec30bd3473d4f2b6"
           fi
+
+      - name: Verify Compose instrumentation APK (separate, same build)
+        if: ${{ github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t TEST_APKS < <(find app/build/outputs/apk/androidTest -type f -name '*.apk')
+          test "${#TEST_APKS[@]}" -eq 1
+          TEST_APK="${TEST_APKS[0]}"
+          AAPT=$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -type f -name aapt | sort -V | tail -n 1)
+          APKSIGNER="$(dirname "$AAPT")/apksigner"
+          test -x "$AAPT" && test -x "$APKSIGNER"
+          BADGING=$("$AAPT" dump badging "$TEST_APK")
+          grep -F "package: name='io.legado.app.tts.test.test'" <<< "$BADGING"
+          # AAPT badging omits instrumentation attributes; inspect its actual manifest element.
+          TEST_MANIFEST=$("$AAPT" dump xmltree "$TEST_APK" AndroidManifest.xml)
+          test "$(grep -cE '^[[:space:]]*E: instrumentation([[:space:]]|$)' <<< "$TEST_MANIFEST" || true)" = 1
+          INSTRUMENTATION=$(awk '/^[[:space:]]*E: instrumentation([[:space:]]|$)/ {inside=1; next} inside && /^[[:space:]]*E: / {inside=0} inside {print}' <<< "$TEST_MANIFEST")
+          grep -Eq 'android:name\([^)]*\)="androidx\.test\.runner\.AndroidJUnitRunner"' <<< "$INSTRUMENTATION"
+          grep -Eq 'android:targetPackage\([^)]*\)="io\.legado\.app\.tts\.test"' <<< "$INSTRUMENTATION"
+          NATIVE=$(grep '^native-code:' <<< "$BADGING" || true)
+          test -z "$NATIVE" || test "$NATIVE" = "native-code: 'arm64-v8a'"
+          CERT_OUT=$("$APKSIGNER" verify --print-certs "$TEST_APK")
+          CERT_DIGESTS=$(sed -n 's/^.*certificate SHA-256 digest: //p' <<< "$CERT_OUT" | tr '[:upper:]' '[:lower:]' | sort -u)
+          test "$CERT_DIGESTS" = "d6441f18d3413a81c0e82e51f550c558c5d79213e921b02dec30bd3473d4f2b6"
+          cp "$TEST_APK" dist-device-test/
+          sha256sum dist-device-test/*.apk
+
+      - name: Upload Compose instrumentation APK artifact
+        if: ${{ github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: legado-device-tests-arm64-v8a
+          path: dist-device-test/*.apk
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Save incremental build cache
         if: always() && env.R2_TEST_PUSH != 'true'

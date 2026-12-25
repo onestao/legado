@@ -29,4 +29,10 @@
     <string name="ui_design_glass_static">This device uses the normal native surface fallback; blur is unavailable.</string>
     <string name="ui_design_color_eink">E Ink mode temporarily uses existing theme colors; your choices are kept.</string>
     <string name="ui_design_engine_eink">E Ink mode temporarily uses Miuix; your selected interface style is retained for when you exit E Ink mode.</string>
+    <string name="ui_design_glass_blur">Backdrop blur strength</string>
+    <string name="ui_design_glass_blur_summary">Independent of navigation transparency. Off uses normal surfaces. Low uses less GPU work. Medium is recommended. Unsupported rendering uses a normal surface.</string>
+    <string name="ui_design_glass_blur_off">Off</string>
+    <string name="ui_design_glass_blur_low">Low</string>
+    <string name="ui_design_glass_blur_medium">Medium</string>
+    <string name="ui_design_glass_blur_high">High</string>
 </resources>

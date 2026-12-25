@@ -19,6 +19,7 @@ import io.legado.app.lib.prefs.ColorPreference
 import io.legado.app.lib.theme.UiDesignColorMode
 import io.legado.app.lib.theme.UiDesignEngine
 import io.legado.app.lib.theme.UiDesignPreferences
+import io.legado.app.lib.theme.UiGlassBlurStrength
 import io.legado.app.lib.theme.UiDesignSettings
 import io.legado.app.lib.theme.ThemeRuntimeKeys
 import io.legado.app.ui.config.compose.ComposeSettingFragment
@@ -293,6 +294,7 @@ class ThemeConfigFragment : ComposeSettingFragment(), ColorPickerDialogListener 
                     onCheckedChange = { checked -> updateStringSetting(PreferKey.themeMode, if (checked) "3" else "0") }
                 ),
                 glassSetting(),
+                glassBlurSetting(),
                 SettingActionSpec(
                     key = UiDesignPreferences.SEED_ARGB,
                     title = getString(R.string.ui_design_seed),
@@ -391,6 +393,31 @@ class ThemeConfigFragment : ComposeSettingFragment(), ColorPickerDialogListener 
             checked = settings.glass,
             enabled = !glassUnavailable,
             onCheckedChange = { value -> updateDesign { it.copy(glass = value) } }
+        )
+    }
+
+    private fun glassBlurSetting(): SettingChoiceSpec {
+        val context = requireContext()
+        val selected = UiDesignPreferences.readGlassBlur(context)
+        val supported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !AppConfig.isEInkMode
+        val permitted = UiDesignPreferences.read(context).glass
+        return SettingChoiceSpec(
+            key = UiDesignPreferences.GLASS_BLUR,
+            title = getString(R.string.ui_design_glass_blur),
+            selectedValue = selected.name,
+            options = listOf(
+                SettingChoiceOption(UiGlassBlurStrength.OFF.name, getString(R.string.ui_design_glass_blur_off)),
+                SettingChoiceOption(UiGlassBlurStrength.LOW.name, getString(R.string.ui_design_glass_blur_low)),
+                SettingChoiceOption(UiGlassBlurStrength.MEDIUM.name, getString(R.string.ui_design_glass_blur_medium)),
+                SettingChoiceOption(UiGlassBlurStrength.HIGH.name, getString(R.string.ui_design_glass_blur_high))
+            ),
+            summary = getString(if (!supported) R.string.ui_design_glass_static
+                else R.string.ui_design_glass_blur_summary),
+            enabled = supported && permitted,
+            onSelected = { value ->
+                UiDesignPreferences.writeGlassBlur(context, UiGlassBlurStrength.fromPref(value))
+                refreshSettings()
+            }
         )
     }
 

@@ -8,9 +8,12 @@ import io.legado.app.lib.theme.UiDesignColorMode
 import io.legado.app.lib.theme.UiDesignEngine
 import io.legado.app.lib.theme.UiDesignPreferences
 import io.legado.app.lib.theme.UiDesignSettings
+import io.legado.app.lib.theme.UiGlassBlurStrength
 import io.legado.app.utils.defaultSharedPreferences
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
+import splitties.init.injectAsAppCtx
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -72,6 +75,67 @@ class UiDesignSettingsRoundTripTest {
             }
         } }.commit()
         assertEquals(selected, UiDesignPreferences.read(context))
+    }
+
+    @Test fun independentGlassStrengthWithLegacyDefaultAndTypedRestore() {
+        val old = prefs.all
+        try {
+            prefs.edit().remove(UiDesignPreferences.GLASS_BLUR).commit()
+            assertEquals(UiGlassBlurStrength.MEDIUM, UiDesignPreferences.readGlassBlur(context))
+            val appearance = UiDesignSettings(engine=UiDesignEngine.MATERIAL_EXPRESSIVE,
+                colorMode=UiDesignColorMode.SEED, glass=true, uiFontScale=11)
+            UiDesignPreferences.write(context,appearance)
+            for (strength in UiGlassBlurStrength.entries) {
+                UiDesignPreferences.writeGlassBlur(context,strength)
+                assertEquals(strength,UiDesignPreferences.readGlassBlur(context))
+                assertEquals(appearance,UiDesignPreferences.read(context))
+                assertEquals(strength.name,prefs.getString(UiDesignPreferences.GLASS_BLUR,null))
+            }
+            UiDesignPreferences.writeGlassBlur(context,UiGlassBlurStrength.HIGH)
+            UiDesignPreferences.write(context,appearance.copy(glass=false))
+            assertEquals(UiGlassBlurStrength.HIGH,UiDesignPreferences.readGlassBlur(context))
+            UiDesignPreferences.write(context,appearance)
+            assertEquals(UiGlassBlurStrength.HIGH,UiDesignPreferences.readGlassBlur(context))
+            val exported=prefs.getString(UiDesignPreferences.GLASS_BLUR,null)
+            prefs.edit().remove(UiDesignPreferences.GLASS_BLUR).commit()
+            assertEquals(UiGlassBlurStrength.MEDIUM,UiDesignPreferences.readGlassBlur(context))
+            prefs.edit().putString(UiDesignPreferences.GLASS_BLUR,exported).commit()
+            assertEquals(UiGlassBlurStrength.HIGH,UiDesignPreferences.readGlassBlur(context))
+            prefs.edit().putString(UiDesignPreferences.GLASS_BLUR,"unknown").commit()
+            assertEquals(UiGlassBlurStrength.MEDIUM,UiDesignPreferences.readGlassBlur(context))
+        } finally {
+            prefs.edit().clear().also { editor -> old.forEach { (k,v) -> when(v) {
+                is Int -> editor.putInt(k,v); is Boolean -> editor.putBoolean(k,v)
+                is String -> editor.putString(k,v); is Long -> editor.putLong(k,v)
+                is Float -> editor.putFloat(k,v)
+                is Set<*> -> @Suppress("UNCHECKED_CAST") editor.putStringSet(k,v as Set<String>)
+                else -> Unit
+            } } }.commit()
+        }
+    }
+
+    @Test @Config(sdk=[35], application=Application::class, manifest=Config.NONE)
+    fun offAlsoDisablesLegacyViewGlassWithoutChangingDesign() {
+        context.injectAsAppCtx()
+        val original=UiDesignPreferences.read(context)
+        val strength=UiDesignPreferences.readGlassBlur(context)
+        val ink=io.legado.app.help.config.AppConfig.isEInkMode
+        try {
+            io.legado.app.help.config.AppConfig.isEInkMode=false
+            UiDesignPreferences.write(context,original.copy(glass=true))
+            UiDesignPreferences.writeGlassBlur(context,UiGlassBlurStrength.OFF)
+            assertFalse(io.legado.app.lib.theme.UiGlassPolicy.allowed(context))
+            UiDesignPreferences.writeGlassBlur(context,UiGlassBlurStrength.LOW)
+            val lowRam=context.getSystemService(android.app.ActivityManager::class.java)?.isLowRamDevice ?: true
+            assertEquals(!lowRam,io.legado.app.lib.theme.UiGlassPolicy.allowed(context))
+            io.legado.app.help.config.AppConfig.isEInkMode=true
+            assertFalse(io.legado.app.lib.theme.UiGlassPolicy.allowed(context))
+            assertEquals(UiGlassBlurStrength.LOW,UiDesignPreferences.readGlassBlur(context))
+        } finally {
+            io.legado.app.help.config.AppConfig.isEInkMode=ink
+            UiDesignPreferences.write(context,original)
+            UiDesignPreferences.writeGlassBlur(context,strength)
+        }
     }
 
     @Test fun globalUiSizePreservesThemeDefaultsAndIndependentReaderPixels() {

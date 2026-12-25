@@ -1,10 +1,10 @@
 package io.legado.app.ui.widget.compose
 
-import android.view.Gravity
-import android.widget.TextView
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -15,36 +15,33 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.Tab
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import top.yukonga.miuix.kmp.basic.TabRowWithContour
+import top.yukonga.miuix.kmp.basic.TabRowDefaults as MiuixTabDefaults
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
-import io.legado.app.lib.theme.UiCorner
-import io.legado.app.lib.theme.uiTypeface
 import io.legado.app.R
-import io.legado.app.ui.widget.ModernActionPopup
 
 @Composable
 fun AppPackageManageScreen(
@@ -105,11 +102,11 @@ fun AppPackageManageScreen(
                     palette = palette.miuix,
                     onClick = onAdd,
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                        .align(Alignment.End)
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
                     primary = false,
                     cornerRadius = palette.miuix.actionRadius,
-                    minHeight = 46.dp
+                    minHeight = AppSettingDensity.MinTouch
                 )
             }
         }
@@ -128,7 +125,7 @@ fun AppPackageManageSettingCard(
     AppManagementCard(
         palette = palette,
         modifier = modifier.fillMaxWidth(),
-        insidePadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
+        insidePadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -163,6 +160,7 @@ fun AppPackageManageSettingCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AppPackageManageItemCard(
     title: String,
@@ -181,59 +179,73 @@ fun AppPackageManageItemCard(
     AppManagementCard(
         palette = palette,
         modifier = modifier.fillMaxWidth(),
-        insidePadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
+        insidePadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            leadingContent?.let {
-                it()
-                Spacer(modifier = Modifier.width(12.dp))
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            // Artwork remains its original size, but accessibility text/narrow
+            // widths must not squeeze the controls into a hidden 118dp rail.
+            val stackActions = maxWidth < (300f * LocalDensity.current.fontScale.coerceAtLeast(1f)).dp
+            val actions: @Composable () -> Unit = {
+                AppPackageManageActionButton(
+                    text = applyText, palette = palette.miuix,
+                    selected = isActive, onClick = onApply
+                )
+                if (canEdit) {
+                    AppPackageManageActionButton(
+                        text = editText, palette = palette.miuix, onClick = onEdit
+                    )
+                }
+                if (moreActions.any { it.text.isNotBlank() }) {
+                    AppManagementMoreActionButton(
+                        actionsProvider = { moreActions }, palette = palette,
+                        contentDescription = stringResource(R.string.more)
+                    )
+                }
             }
-            Column(
-                modifier = Modifier.weight(1f)
-            ) {
+            val description: @Composable () -> Unit = {
                 Text(
-                    text = title,
-                    color = palette.settings.primaryText,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    text = title, color = palette.settings.primaryText,
+                    fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
+                    maxLines = if (stackActions) 2 else 1, overflow = TextOverflow.Ellipsis
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = info,
-                    color = palette.settings.secondaryText,
-                    fontSize = 12.sp,
-                    maxLines = 1,
+                    text = info, color = palette.settings.secondaryText,
+                    fontSize = 12.sp, maxLines = if (stackActions) 3 else 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Spacer(modifier = Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    AppPackageManageActionButton(
-                        text = applyText,
-                        palette = palette.miuix,
-                        selected = isActive,
-                        onClick = onApply
-                    )
-                    if (canEdit) {
-                        AppPackageManageActionButton(
-                            text = editText,
-                            palette = palette.miuix,
-                            onClick = onEdit
-                        )
+            }
+            if (stackActions) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        leadingContent?.let {
+                            it()
+                            Spacer(modifier = Modifier.width(12.dp))
+                        }
+                        Column(modifier = Modifier.weight(1f)) { description() }
                     }
-                    AppPackageManageMoreButton(
-                        actionsProvider = { moreActions },
-                        palette = palette,
-                        text = stringResource(R.string.more)
-                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) { actions() }
+                }
+            } else {
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    leadingContent?.let {
+                        it()
+                        Spacer(modifier = Modifier.width(12.dp))
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        description()
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) { actions() }
+                    }
                 }
             }
         }
@@ -248,166 +260,63 @@ fun AppPackageManageActionButton(
     selected: Boolean = false,
     onClick: () -> Unit
 ) {
-    val radius = palette.actionRadius ?: 12.dp
-    val background = if (selected) {
-        palette.accent.copy(alpha = 0.14f)
-    } else {
-        palette.surfaceVariant
-    }
-    val content = if (selected) palette.accent else palette.primaryText
-    Surface(
-        modifier = modifier
-            .widthIn(min = 72.dp)
-            .height(34.dp)
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(radius),
-        color = background,
-        contentColor = content,
-        tonalElevation = 0.dp,
-        shadowElevation = 0.dp
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 12.dp),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = text,
-                color = content,
-                fontSize = 13.sp,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
-}
-
-@Composable
-private fun AppPackageManageMoreButton(
-    actionsProvider: () -> List<AppManagementMenuAction>,
-    palette: AppManagementPalette,
-    text: String,
-    modifier: Modifier = Modifier
-) {
-    val context = LocalContext.current
-    var popupHandle by remember { mutableStateOf<ModernActionPopup.Handle?>(null) }
-    val actionRadius = palette.miuix.actionRadius ?: 12.dp
-    DisposableEffect(Unit) {
-        onDispose {
-            popupHandle?.dismiss()
-            popupHandle = null
-        }
-    }
-    AndroidView(
-        factory = { viewContext ->
-            TextView(viewContext).apply {
-                gravity = Gravity.CENTER
-                includeFontPadding = false
-                isSingleLine = true
-                textSize = 13f
-                minWidth = (72 * resources.displayMetrics.density).toInt()
-                minHeight = (34 * resources.displayMetrics.density).toInt()
-            }
-        },
-        update = { button ->
-            button.text = text
-            button.setTextColor(palette.settings.primaryText.toArgb())
-            button.typeface = context.uiTypeface()
-            button.background = UiCorner.actionSelector(
-                palette.miuix.surfaceVariant.toArgb(),
-                palette.settings.rowPressed,
-                (actionRadius.value * context.resources.displayMetrics.density)
-            )
-            button.setOnClickListener { view ->
-                val actions = actionsProvider().filter { it.text.isNotBlank() }
-                if (actions.isEmpty()) return@setOnClickListener
-                popupHandle = ModernActionPopup.show(
-                    anchor = view,
-                    actions = actions.map { action ->
-                        ModernActionPopup.Action(
-                            title = action.text.toString(),
-                            checked = action.checked,
-                            enabled = action.enabled,
-                            invoke = action.onClick
-                        )
-                    },
-                    previousPopup = popupHandle
-                )
-            }
-        },
-        modifier = modifier
-            .width(72.dp)
-            .height(34.dp)
+    // Native dispatch preserves single ownership of pointer/action semantics,
+    // and makes the old 34dp surface a real 48dp touch target.
+    // Only the chosen action is tinted; ordinary options use neutral text.
+    val actionPalette = if (selected) palette.copy(
+        surfaceVariant = palette.accent.copy(alpha = 0.14f),
+        primaryText = palette.accent
+    ) else palette
+    LegadoMiuixActionButton(
+        text = text,
+        palette = actionPalette,
+        onClick = onClick,
+        modifier = modifier.semantics { this.selected = selected },
+        minWidth = AppSettingDensity.MinTouch,
+        minHeight = AppSettingDensity.MinTouch,
+        insidePadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
     )
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AppPackageManageTabs(
     isNightMode: Boolean,
     palette: AppManagementPalette,
     onSwitch: (Boolean) -> Unit
 ) {
-    AppManagementCard(
-        palette = palette,
-        modifier = Modifier.fillMaxWidth(),
-        insidePadding = PaddingValues(4.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+    val labels = listOf(stringResource(R.string.theme_day), stringResource(R.string.theme_night))
+    val index = if (isNightMode) 1 else 0
+    val scheme = MaterialTheme.colorScheme
+    if (appUsesMiuix()) {
+        TabRowWithContour(
+            tabs = labels, selectedTabIndex = index, onTabSelected = { onSwitch(it == 1) },
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
+            height = AppSettingDensity.MinTouch, minWidth = 96.dp, maxWidth = 180.dp,
+            cornerRadius = 24.dp,
+            colors = MiuixTabDefaults.tabRowColors(
+                backgroundColor = Color.Transparent,
+                contentColor = scheme.onSurfaceVariant,
+                selectedBackgroundColor = scheme.onSurface,
+                selectedContentColor = scheme.surface
+            )
+        )
+    } else {
+        PrimaryTabRow(
+            selectedTabIndex = index, modifier = Modifier.fillMaxWidth(),
+            containerColor = Color.Transparent, contentColor = palette.settings.accent,
+            divider = {}
         ) {
-            AppPackageManageTabButton(
-                text = stringResource(R.string.theme_day),
-                selected = !isNightMode,
-                palette = palette,
-                onClick = { onSwitch(false) },
-                modifier = Modifier.weight(1f)
-            )
-            AppPackageManageTabButton(
-                text = stringResource(R.string.theme_night),
-                selected = isNightMode,
-                palette = palette,
-                onClick = { onSwitch(true) },
-                modifier = Modifier.weight(1f)
-            )
-        }
-    }
-}
-
-@Composable
-private fun AppPackageManageTabButton(
-    text: String,
-    selected: Boolean,
-    palette: AppManagementPalette,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        modifier = modifier
-            .height(34.dp)
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(palette.miuix.actionRadius ?: 12.dp),
-        color = if (selected) palette.settings.accent.copy(alpha = 0.14f) else Color.Transparent,
-        contentColor = if (selected) palette.settings.accent else palette.settings.primaryText,
-        tonalElevation = 0.dp,
-        shadowElevation = 0.dp
-    ) {
-        Row(
-            modifier = Modifier.fillMaxSize(),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = text,
-                color = if (selected) palette.settings.accent else palette.settings.primaryText,
-                fontSize = 14.sp,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            labels.forEachIndexed { i, label ->
+                Tab(
+                    selected = i == index, onClick = { onSwitch(i == 1) },
+                    modifier = Modifier.heightIn(min = if (LocalDensity.current.fontScale > 1.2f) 64.dp else AppSettingDensity.MinTouch),
+                    selectedContentColor = palette.settings.accent,
+                    unselectedContentColor = palette.settings.secondaryText,
+                    text = { Text(label, style = MaterialTheme.typography.titleSmall,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                )
+            }
         }
     }
 }
