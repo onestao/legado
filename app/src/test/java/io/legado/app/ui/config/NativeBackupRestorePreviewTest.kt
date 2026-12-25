@@ -393,7 +393,7 @@ class NativeBackupRestorePreviewTest {
                     assertEquals(RestoreIdentityPlan.contract(source),RestoreIdentityPlan.contract(target))
                     assertNull(appDb.httpTTSDao.get(source.id))
                     assertEquals("native-runtime",appDb.cacheDao.get("sourceVariable_${target.getKey()}")?.value)
-                    val storedLogin=checkNotNull(appDb.cacheDao.get("userInfo_${target.getKey()}")).value
+                    val storedLogin=checkNotNull(appDb.cacheDao.get("userInfo_${target.getKey()}")?.value)
                     assertFalse(storedLogin.contains("do-not-display-secret"))
                     assertEquals(mapOf("token" to "do-not-display-secret"),target.getLoginInfoMap())
                     assertEquals("do-not-display-runtime-value",appDb.cacheDao.get("v_${target.getKey()}_token")?.value)
