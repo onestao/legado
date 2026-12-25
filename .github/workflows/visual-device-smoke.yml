@@ -45,16 +45,27 @@ jobs:
           assert re.fullmatch(r'3\.\d{2}\.\d+debug',pin['version_name'])
           assert pin['artifact_name']=='legado-debug-apk-arm64-v8a'
           previous=json.loads(pathlib.Path(env['GITHUB_EVENT_PATH']).read_text())['before']
+          # One explicitly reviewed offline-fixture-only retry of the same Stage3 R2 APK.
+          r2_fixture_retry=(pin['build_branch']=='compose' and
+                            previous=='31895fad6dcdb480572ce402088a7ea557ec39e2' and
+                            pin['build_head']=='c3d6152eb6e8d03957f162dd3958b184a9385e36' and
+                            pin['build_run']==51729657372)
           if pin['build_branch']=='compose':
               if previous!=pin['build_head']:
-                  # One reviewed retry after the original pin-only runner failed before installation.
-                  assert previous=='bcfb543adc5ca6762fe27c30e3bc674c8f029c75'
-                  assert pin['build_head']=='b7b0f4019bd3faeaabc7019837040effca80b424'
-                  assert pin['build_run']==51709104800
                   git=lambda *args: subprocess.check_output(['git',*args],text=True).strip()
                   assert git('rev-parse','HEAD^')==previous and git('rev-parse',previous+'^')==pin['build_head']
-                  assert git('diff','--name-only',pin['build_head'],previous)=='.github/visual-device-pin.json'
-                  assert git('diff','--name-only',previous,'HEAD')=='.github/workflows/visual-device-smoke.yml'
+                  if r2_fixture_retry:
+                      assert set(git('diff','--name-only',pin['build_head'],previous).splitlines())=={
+                          '.github/visual-device-pin.json','.github/workflows/visual-device-smoke.yml'}
+                      assert set(git('diff','--name-only',previous,'HEAD').splitlines())=={
+                          '.github/scripts/visual-device-smoke.py','.github/workflows/visual-device-smoke.yml'}
+                  else:
+                      # Original reviewed SDK-loader retry after a pre-installation failure.
+                      assert previous=='bcfb543adc5ca6762fe27c30e3bc674c8f029c75'
+                      assert pin['build_head']=='b7b0f4019bd3faeaabc7019837040effca80b424'
+                      assert pin['build_run']==51709104800
+                      assert git('diff','--name-only',pin['build_head'],previous)=='.github/visual-device-pin.json'
+                      assert git('diff','--name-only',previous,'HEAD')=='.github/workflows/visual-device-smoke.yml'
               assert isinstance(pin.get('instrumentation'),dict) and pin['instrumentation'], 'Compose phase requires same-run instrumentation APK pin'
           else:
               assert 'instrumentation' not in pin
@@ -75,8 +86,12 @@ jobs:
           # G0 is only present at the explicitly reviewed Stage3 source head.
           has_g0=pin['build_branch']=='compose' and pin['build_head']=='c3d6152eb6e8d03957f162dd3958b184a9385e36'
           if has_g0:
-              assert pin['build_run']==51729657372 and previous==pin['build_head']
-              assert changed=={'.github/visual-device-pin.json','.github/workflows/visual-device-smoke.yml'}
+              assert pin['build_run']==51729657372
+              expected={'.github/visual-device-pin.json','.github/workflows/visual-device-smoke.yml'}
+              if r2_fixture_retry:
+                  assert changed==expected|{'.github/scripts/visual-device-smoke.py'}
+              else:
+                  assert previous==pin['build_head'] and changed==expected
           with pathlib.Path(env['GITHUB_ENV']).open('a') as fp:
               for k,v in mapping.items(): fp.write(f'{k}={pin[v]}\n')
               if inst:

@@ -333,10 +333,71 @@ def handle_local_first_help(root):
     raise RuntimeError('Own first-run Help did not disappear after actual Close')
 
 
+def handle_local_first_password(root):
+    # MainActivity.setLocalPassword() follows the introductory Help. On its
+    # own disposable untouched fixture, CANCEL declines setting any password.
+    # Never type, retrieve, log, or submit a credential, or accept another prompt.
+    titles = {'Setting the local password', '设置本地密码'}
+    messages = {
+        'The local password is used to encrypt and decrypt the sensitive information of the backup, if you need to synchronize between different devices, the local password should be the same.',
+        '本地密码用来对备份的敏感信息加密和解密,如需在不同设备之间同步,本地密码需一致.',
+    }
+    def matches(current, resource, labels):
+        return [n for n in current.iter('node') if n.get('package') == PKG
+                and n.get('resource-id') == resource and n.get('text') in labels]
+    found = matches(root, PKG + ':id/alertTitle', titles)
+    for i in range(3):
+        if found or locate(root, {'Me', '我的'}, bottom=True):
+            break
+        time.sleep(1)
+        root = hierarchy('first-run-password-wait-' + str(i))
+        found = matches(root, PKG + ':id/alertTitle', titles)
+    if not found:
+        return root
+    assert len(found) == 1, 'Ambiguous own local password setup title'
+    assert os.environ.get('GITHUB_ACTIONS') == 'true' and PKG == 'io.legado.app.tts.test'
+    assert shell('settings', 'get', 'global', 'airplane_mode_on').strip() == '1'
+    assert not shell('ip', '-4', 'route', 'show', 'default').strip()
+    assert not shell('ip', '-6', 'route', 'show', 'default').strip()
+    assert len(matches(root, 'android:id/message', messages)) == 1, 'Unknown local password setup message'
+    # Verify only the known untouched hint, without printing field contents.
+    fields = [n for n in root.iter('node') if n.get('package') == PKG
+              and n.get('resource-id') == PKG + ':id/edit_view']
+    assert len(fields) == 1 and fields[0].get('class') == 'android.widget.AutoCompleteTextView'
+    assert fields[0].get('hint') == 'password' and fields[0].get('text') in {'', 'password'}
+    assert fields[0].get('focused') == 'false', 'Unexpected focused password editor'
+    def button(resource, labels):
+        rows = matches(root, resource, labels)
+        assert len(rows) == 1, 'Expected unique own local password setup control'
+        node = rows[0]
+        assert node.get('class') == 'android.widget.Button' and node.get('clickable') == 'true'
+        assert node.get('enabled') == 'true', 'Own local password setup button disabled'
+        m = re.fullmatch(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', node.get('bounds', ''))
+        assert m, 'Own local password setup button missing actual bounds'
+        l, t, r, b = map(int, m.groups())
+        assert r > l and b > t
+        return l, t, r, b
+    l, t, r, b = button('android:id/button2', {'Cancel','CANCEL','取消'})
+    ol, ot, or_, ob = button('android:id/button1', {'OK','Ok','确定','確定'})
+    assert r <= ol or or_ <= l or b <= ot or ob <= t, 'Negative and positive controls overlap'
+    foreground('first-run-local-password', 'MainActivity')
+    screenshot('first-run-local-password')
+    shell('input', 'tap', str((l + r) // 2), str((t + b) // 2))
+    for i in range(4):
+        time.sleep(1)
+        root = hierarchy('first-run-after-password-cancel-' + str(i))
+        if not matches(root, PKG + ':id/alertTitle', titles) and not matches(
+                root, 'android:id/message', messages):
+            mark('PASS declined setting a local password in the disposable offline CI fixture')
+            return root
+    raise RuntimeError('Own local password setup did not disappear after CANCEL')
+
+
 def main():
     start('io.legado.app.ui.main.MainActivity')
     root = handle_local_first_run(hierarchy('first-run'))
-    handle_local_first_help(root)
+    root = handle_local_first_help(root)
+    handle_local_first_password(root)
     actual = capture('01-main', 'MainActivity')
     tap(actual, {'Me', '我的'}, bottom=True)
     my = capture('02-my', 'MainActivity')
