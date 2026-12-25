@@ -28,7 +28,7 @@ internal object CharacterCastingBatch {
         onSelected: (BookCharacter, SpeechRoute) -> Unit = { _, _ -> },
         assign: (BookCharacter) -> SpeechRoute
     ): Plan {
-        val eligible = characters.filter { it.speechRouteJson.isBlank() }
+        val eligible = characters.filter(BookCharacter::mayAutoAssignVoice)
         val entries = ArrayList<Entry>()
         var unmatched = 0
         var remaining = 0
@@ -59,6 +59,7 @@ internal object CharacterCastingBatch {
                 field(character.name)
                 field(character.gender)
                 field(character.speechRouteJson)
+                field(character.voiceBindingPolicy.toString())
                 field(route.engineType)
                 field(route.engineValue)
                 field(route.speakerName)
@@ -79,8 +80,8 @@ internal object CharacterCastingBatch {
     internal fun occupancyFingerprint(characters: List<BookCharacter>): String {
         val raw = buildString {
             fun field(value: String) { append(value.length).append(':').append(value) }
-            characters.filter { it.speechRouteJson.isNotBlank() }.sortedBy { it.id }.forEach {
-                field(it.id.toString()); field(it.speechRouteJson)
+            characters.sortedBy { it.id }.forEach {
+                field(it.id.toString()); field(it.speechRouteJson); field(it.voiceBindingPolicy.toString())
             }
         }
         return MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))

@@ -202,6 +202,47 @@ object TtsPluginManager {
         _catalogVersion.value = _catalogVersion.value + 1L
     }
 
+    /** Read-only installed identity evidence for restore; never loads plugin code. */
+    internal fun installedTrustIdentities(context: Context = appCtx): Map<String, String> =
+        discoverInstalledPlugins(context).filter { it.apiVersion == TtsPluginContract.API_VERSION && it.certSha256.isNotBlank() }
+            .associate { it.packageName to it.certSha256.lowercase() }
+
+    /**
+     * Restore can revoke existing authorization, never load a factory or notify
+     * playback. Explicit user/normal lifecycle refresh still owns discovery/load.
+     */
+    internal fun reconcileRestoredTrust(installedIdentities: Map<String,String>) {
+        val trust = appDb.ttsPluginDao.allTrust().associateBy { it.packageName }
+        // Re-read the PackageManager before keeping a provider live: package
+        // replacement could occur between the original proof and DB commit.
+        val currentIdentities = runCatching { installedTrustIdentities() }.getOrDefault(emptyMap())
+        synchronized(lock) {
+            val invalid = loadedPlugins.values.filter { loaded ->
+                val local = trust[loaded.packageName]
+                local?.enabled != true ||
+                    !local.pinnedCertSha256.equals(loaded.certSha256,ignoreCase=true) ||
+                    installedIdentities[loaded.packageName]?.equals(loaded.certSha256,ignoreCase=true) != true ||
+                    currentIdentities[loaded.packageName]?.equals(loaded.certSha256,ignoreCase=true) != true
+            }.map { it.packageName }
+            invalid.forEach(::unloadPluginLocked)
+            // Preserve already-valid loaded providers and do not claim an unloaded
+            // plugin has been loaded. Disabled/mismatched entries lose live codes.
+            _pluginsFlow.value = _pluginsFlow.value.map { old ->
+                val local = trust[old.packageName]
+                when {
+                    local?.enabled != true -> old.copy(enabled=false,
+                        pinnedCertSha256=local?.pinnedCertSha256.orEmpty(),
+                        status=TtsPluginStatus.DISABLED,loadedEngineCodes=emptyList())
+                    old.packageName in invalid -> old.copy(
+                        enabled=true,pinnedCertSha256=local.pinnedCertSha256,
+                        status=TtsPluginStatus.CERT_MISMATCH,loadedEngineCodes=emptyList())
+                    else -> old
+                }
+            }
+        }
+        bumpCatalogVersion()
+    }
+
     fun refreshPlugins(notifyReadAloud: Boolean = false): List<InstalledTtsPluginInfo> {
         val context = runCatching { appCtx }.getOrNull() ?: return emptyList()
         val discovered = discoverInstalledPlugins(context)

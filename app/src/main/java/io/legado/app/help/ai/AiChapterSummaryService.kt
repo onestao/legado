@@ -9,6 +9,10 @@ import io.legado.app.help.character.BookCharacterIdentityMigrator
 import io.legado.app.help.config.AppConfig
 import io.legado.app.ui.main.ai.AiChatMessage
 import io.legado.app.utils.MD5Utils
+import io.legado.app.help.storage.BackupAES
+import io.legado.app.help.storage.RestoreAiMemoryReferences
+import splitties.init.appCtx
+import java.io.File
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -40,8 +44,13 @@ object AiChapterSummaryService {
     }
 
     suspend fun cached(input: SummaryInput): BookAiChapterSummary? = withContext(IO) {
-        appDb.bookAiChapterSummaryDao.get(input.cacheKey)
-            ?.takeIf { it.contentHash == input.contentHash && it.summary.isNotBlank() }
+        val current=appDb.bookAiChapterSummaryDao.get(input.cacheKey)
+        if(current!=null) current.takeIf { it.contentHash == input.contentHash && it.summary.isNotBlank() }
+        else {
+            val aes by lazy { BackupAES() }
+            RestoreAiMemoryReferences.activateSummary(appDb,File(appCtx.filesDir,"restore-quarantine"),input,
+                {aes.encryptBase64(it)},{aes.decryptStr(it)})
+        }
     }
 
     suspend fun summarize(
@@ -83,7 +92,9 @@ object AiChapterSummaryService {
             updatedAt = now
         )
         withContext(IO) {
-            appDb.bookAiChapterSummaryDao.upsert(summary)
+            val aes by lazy { BackupAES() }
+            RestoreAiMemoryReferences.saveNormalSummary(appDb,File(appCtx.filesDir,"restore-quarantine"),summary,
+                {aes.encryptBase64(it)},{aes.decryptStr(it)})
         }
         return summary
     }

@@ -205,7 +205,10 @@ object ParagraphRuleProcessor {
     ): Boolean {
         if (!isParagraphClick(click)) return false
         val (ruleId, js) = parseClick(click) ?: return false
-        val rule = appDb.paragraphRuleDao.get(ruleId) ?: return false
+        if(book.bookUrl.isBlank() || chapter.bookUrl.isNotBlank() && chapter.bookUrl!=book.bookUrl)return false
+        // A cached click carries executable JS. Only the currently enabled
+        // binding for this exact book authorizes execution, not a numeric ID.
+        val rule = appDb.paragraphRuleDao.enabledRulesForBook(book.bookUrl).firstOrNull{it.id==ruleId} ?: return false
         val ctx = buildCtx(rule, book, chapter, result, emptyList(), readVars(rule.id))
         val scope = buildScope(rule, book, chapter, result, ctx, coroutineContext, browserCallback)
         val script = buildString {

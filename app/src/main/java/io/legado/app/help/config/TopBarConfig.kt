@@ -229,10 +229,27 @@ object TopBarConfig {
         return defaultEntry(context, isNight)
     }
 
-    suspend fun restoreApplied(isNight: Boolean): Entry? {
+    internal fun canRestoreLocalSelection(isNight:Boolean,dirName:String):Boolean {
+        if(dirName.isBlank() || dirName==DEFAULT_DIR_NAME) return true
+        if(dirName=="." || dirName==".." || '/' in dirName || '\\' in dirName) return false
+        return runCatching {
+            val dir=localDir(isNight,dirName).canonicalFile
+            val entry=readEntry(dir) ?: return@runCatching false
+            val paths=listOf(entry.config.wallpaperPath)
+            paths.filterNotNull().filter { it.isNotBlank() }.all { path ->
+                val file=File(path)
+                val target=(if(file.isAbsolute) file else File(dir,path)).canonicalFile
+                target.isFile && target.toPath().startsWith(dir.toPath())
+            }
+        }.getOrDefault(false)
+    }
+
+    suspend fun restoreApplied(isNight: Boolean,allowRemote:Boolean=true): Entry? {
         val dirName = activeDirName(isNight)
         if (dirName == DEFAULT_DIR_NAME) return defaultEntry(appCtx, isNight)
+        if(!allowRemote && !canRestoreLocalSelection(isNight,dirName)) return null
         readEntry(localDir(isNight, dirName))?.let { return it }
+        if(!allowRemote) return null
         val remoteEntries = loadRemoteOrCache(isNight)
         val remote = remoteEntries.firstOrNull { it.dirName == dirName }
             ?: remoteEntries.firstOrNull { it.config.name.normalizeFileName() == dirName }

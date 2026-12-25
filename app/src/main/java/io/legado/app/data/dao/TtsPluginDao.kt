@@ -37,6 +37,13 @@ interface TtsPluginDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun upsertEngine(engine: TtsVoicePackEngine)
 
+    // Restore must not REPLACE a parent row: SQLite would cascade-delete speakers.
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    fun insertRestoredEngine(engine: TtsVoicePackEngine)
+
+    @Update
+    fun updateRestoredEngine(engine: TtsVoicePackEngine)
+
     @Query("UPDATE tts_voice_pack_engines SET configJson = :configJson, updatedAt = :updatedAt WHERE engineCode = :engineCode COLLATE NOCASE")
     fun updateEngineConfig(engineCode: String, configJson: String, updatedAt: Long)
 

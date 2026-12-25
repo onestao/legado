@@ -65,6 +65,7 @@ import io.legado.app.data.entities.BookGroup
 import io.legado.app.databinding.ActivityMainBinding
 import io.legado.app.databinding.DialogEditTextBinding
 import io.legado.app.help.AppCloudStorage
+import io.legado.app.ui.config.BackupRestoreFlow
 import io.legado.app.help.book.BookHelp
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.MainBottomNavConfig
@@ -2519,11 +2520,13 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
             val lastBackupFile =
                 withContext(IO) { AppCloudStorage.lastBackup().getOrNull() } ?: return@launch
             if (lastBackupFile.lastModify - LocalConfig.lastBackup > DateUtils.MINUTE_IN_MILLIS) {
-                LocalConfig.lastBackup = lastBackupFile.lastModify
+                val entry=lastBackupFile.backupEntry ?: return@launch
                 alert(R.string.restore, R.string.webdav_after_local_restore_confirm) {
                     cancelButton()
                     okButton {
-                        viewModel.restoreWebDav(lastBackupFile.displayName)
+                        BackupRestoreFlow.launch(this@MainActivity,supportFragmentManager,this@MainActivity) {
+                            AppCloudStorage.fetchRestore(entry)
+                        }
                     }
                 }
             }

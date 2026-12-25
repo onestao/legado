@@ -2,7 +2,14 @@ package io.legado.app.lib.cloud
 
 import okhttp3.HttpUrl
 import okhttp3.Request
+import okhttp3.RequestBody
+import okhttp3.MediaType
 import okio.Buffer
+import okio.BufferedSink
+import okio.Sink
+import okio.Timeout
+import okio.buffer
+import java.io.IOException
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.time.Instant
@@ -21,7 +28,10 @@ object S3Signer {
         .ofPattern("yyyyMMdd", Locale.ROOT)
         .withZone(ZoneOffset.UTC)
 
-    fun sign(builder: Request.Builder, config: S3Config, method: String, url: HttpUrl, payloadHash: String) {
+    fun sign(builder: Request.Builder, config: S3Config, method: String, url: HttpUrl, payloadHash: String) =
+        sign(builder,config,method,url,payloadHash,false)
+
+    private fun sign(builder: Request.Builder, config: S3Config, method: String, url: HttpUrl, payloadHash: String, ifAbsent:Boolean) {
         val now = Instant.now()
         val amzDate = dateTimeFormatter.format(now)
         val date = dateFormatter.format(now)
@@ -31,11 +41,10 @@ object S3Signer {
             else -> ":${url.port}"
         }
         val token = config.sessionToken?.takeIf { it.isNotBlank() }
-        val headerMap = linkedMapOf(
-            "host" to host,
-            "x-amz-content-sha256" to payloadHash,
-            "x-amz-date" to amzDate
-        )
+        val headerMap = linkedMapOf("host" to host)
+        if(ifAbsent) headerMap["if-none-match"]="*"
+        headerMap["x-amz-content-sha256"]=payloadHash
+        headerMap["x-amz-date"]=amzDate
         token?.let { headerMap["x-amz-security-token"] = it }
         val signedHeaders = headerMap.keys.joinToString(";")
         val canonicalHeaders = headerMap.entries.joinToString("") { "${it.key}:${it.value.trim()}\n" }
@@ -60,15 +69,60 @@ object S3Signer {
         builder.header("Authorization", authorization)
     }
 
-    fun payloadHash(request: Request): String {
+    /** Digest-only helper for a replayable RequestBody. Discard bytes as
+     * they arrive; a failed/unknown hash never becomes UNSIGNED-PAYLOAD. */
+    fun payloadHash(request: Request): String = payloadHash(request) {}
+
+    internal fun payloadHash(request: Request, guard: () -> Unit): String {
+        guard()
         val body = request.body ?: return sha256Hex(ByteArray(0))
-        return runCatching {
-            val buffer = Buffer()
-            body.writeTo(buffer)
-            sha256Hex(buffer.readByteArray())
-        }.getOrElse {
-            "UNSIGNED-PAYLOAD"
+        require(!body.isDuplex() && !body.isOneShot()) { "S3 digest requires a replayable body" }
+        val expected = body.contentLength()
+        require(expected >= 0) { "S3 body length unknown" }
+        val digest = MessageDigest.getInstance("SHA-256")
+        val chunk = ByteArray(64 * 1024)
+        var count = 0L
+        object : Sink {
+            override fun write(source: Buffer, byteCount: Long) {
+                if (byteCount > expected - count) throw IOException("S3 body length changed")
+                var remaining = byteCount
+                while (remaining > 0) {
+                    guard()
+                    val n = source.read(chunk, 0, minOf(remaining, chunk.size.toLong()).toInt())
+                    if (n <= 0) throw IOException("S3 body incomplete")
+                    digest.update(chunk, 0, n)
+                    remaining -= n
+                    count += n
+                }
+            }
+            override fun flush() { guard() }
+            override fun timeout(): Timeout = Timeout.NONE
+            override fun close() = Unit
+        }.buffer().use { sink ->
+            body.writeTo(sink)
+            sink.flush()
         }
+        guard()
+        if (count != expected) throw IOException("S3 body incomplete")
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    /** The only production PUT signer: the request body and hash both belong
+     * to one sealed snapshot. No independently supplied payload hash. */
+    internal fun signPrepared(
+        builder: Request.Builder, config: S3Config, url: HttpUrl,
+        payload: S3PreparedPayload, contentType: MediaType?, guard: () -> Unit, ifAbsent:Boolean=false
+    ) {
+        guard()
+        builder.put(object : RequestBody() {
+            override fun contentType() = contentType
+            override fun contentLength() = payload.size
+            override fun writeTo(sink: BufferedSink) {
+                payload.writeTo(sink.outputStream(), guard)
+            }
+        })
+        sign(builder, config, "PUT", url, payload.digest,ifAbsent)
+        guard()
     }
 
     fun sha256Hex(bytes: ByteArray): String {

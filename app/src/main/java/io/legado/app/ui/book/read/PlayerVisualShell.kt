@@ -96,7 +96,8 @@ internal data class PlayerLensDeviceSnapshot(
     val canonicalCaptures: Int,
     val localDraws: Int,
     val sampleAvailable: Boolean,
-    val sampleWindowBounds: IntRect?
+    val sampleWindowBounds: IntRect?,
+    val actualChromatic: Boolean?
 )
 
 internal val PlayerLensDiagnosticsKey = SemanticsPropertyKey<() -> PlayerLensDeviceSnapshot>("PlayerLensDiagnostics")
@@ -143,7 +144,7 @@ internal fun PlayerPrimaryOptic(
     val diagnostic = if (BuildConfig.DEBUG && reader != null && backdrop != null) {
         val snapshot = remember(reader, backdrop) {
             { PlayerLensDeviceSnapshot(backdrop.captureCount, reader.successfulDraws,
-                reader.lastSampleAvailable, reader.lastSampleWindowBounds) }
+                reader.lastSampleAvailable, reader.lastSampleWindowBounds, reader.lastSuccessfulChromatic) }
         }
         Modifier.semantics { this[PlayerLensDiagnosticsKey] = snapshot }
     } else Modifier
@@ -161,7 +162,11 @@ internal fun PlayerPrimaryOptic(
                 pressure = pressure,
                 lightAngle = if (animate) backdrop.lightDirection else 45f,
                 lensDp = lensDp,
-                chromatic = chromatic
+                chromatic = chromatic,
+                // Material should remain visible even while playback is paused.
+                // Still the same read-only local source and maximum held lens.
+                idleDepthFraction = .65f,
+                idleOffsetFraction = .80f
             ))
         }
         // Do not cover a genuine read with the old opaque container. Before

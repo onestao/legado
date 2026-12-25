@@ -1,5 +1,9 @@
 package io.legado.app.model
 
+import io.legado.app.help.readaloud.isReadAloudContentFailure
+import io.legado.app.help.readaloud.hasRealReadAloudContent
+import io.legado.app.ui.book.read.page.entities.buildReadAloudCues
+
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.EventBus
 import io.legado.app.constant.PageAnim.scrollPageAnim
@@ -992,12 +996,29 @@ object ReadBook : CoroutineScope by MainScope() {
         }
     }
 
+    /** Only retry the actual adjacent chapter. Never invalidate the entire book or change progress. */
+    internal suspend fun retryNextReadAloudChapter(bookUrl: String, sourceIndex: Int, targetIndex: Int) {
+        if (book?.bookUrl != bookUrl || durChapterIndex != sourceIndex ||
+            targetIndex != sourceIndex + 1 || targetIndex !in 0 until chapterSize) return
+        val ready = nextTextChapter?.takeIf { it.isCompleted && it.chapter.index == targetIndex }
+        if (ready != null && hasRealReadAloudContent(ready.buildReadAloudCues(false).map { it.text })) return
+        // loadContentAwait's generation gate refuses an existing in-flight load.
+        loadContentAwait(targetIndex, upContent = false, resetPageOffset = false,
+            expectedNextSource = sourceIndex, expectedNextBook = bookUrl)
+    }
+
     suspend fun loadContentAwait(
         index: Int,
         upContent: Boolean = true,
         resetPageOffset: Boolean = false,
-        success: (() -> Unit)? = null
+        success: (() -> Unit)? = null,
+        expectedNextSource: Int? = null,
+        expectedNextBook: String? = null
     ) = withContext(IO) {
+        fun stillAdjacent() = expectedNextSource == null ||
+            (book?.bookUrl == expectedNextBook && durChapterIndex == expectedNextSource &&
+                index == expectedNextSource + 1)
+        if (!stillAdjacent()) return@withContext
         if (!ReadBookChapterIndexPolicy.canLoad(index, chapterSize)) {
             if (index == durChapterIndex) {
                 logContentLoadSkip("chapter_index_out_of_range_await", index)
@@ -1029,7 +1050,13 @@ object ReadBook : CoroutineScope by MainScope() {
                     showCurrentChapterLoadError(index, "Current chapter not found")
                     return@withContext
                 }
-                val content = BookHelp.getContent(book, chapter) ?: downloadAwait(book, chapter)
+                val cached = BookHelp.getContent(book, chapter)
+                val content = if (expectedNextSource != null) {
+                    if (!stillAdjacent()) return@withContext
+                    cached?.takeUnless(::isReadAloudContentFailure)
+                        ?: downloadAwait(book, chapter, failOnError = true)
+                } else cached ?: downloadAwait(book, chapter)
+                if (!stillAdjacent() || expectedNextSource != null && isReadAloudContentFailure(content)) return@withContext
                 val applied = contentLoadFinishAwait(
                     book,
                     chapter,
@@ -1042,6 +1069,7 @@ object ReadBook : CoroutineScope by MainScope() {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (expectedNextSource != null) return@withContext
                 val message = e.localizedMessage ?: e.toString()
                 showCurrentChapterLoadError(index, message, e)
                 if (index != durChapterIndex) {
@@ -1131,7 +1159,7 @@ object ReadBook : CoroutineScope by MainScope() {
         }
     }
 
-    private suspend fun downloadAwait(expectedBook: Book, chapter: BookChapter): String {
+    private suspend fun downloadAwait(expectedBook: Book, chapter: BookChapter, failOnError: Boolean = false): String {
         val book = expectedBook
         if (this.book?.bookUrl != book.bookUrl || chapter.bookUrl != book.bookUrl) {
             logContentLoadSkip("book_changed_download_await", chapter.index, book)
@@ -1139,7 +1167,7 @@ object ReadBook : CoroutineScope by MainScope() {
         }
         val bookSource = bookSource?.takeIf { it.bookSourceUrl == book.origin }
         if (bookSource != null) {
-            return CacheBook.getOrCreate(bookSource, book).downloadAwait(chapter)
+            return CacheBook.getOrCreate(bookSource, book).downloadAwait(chapter, failOnError = failOnError)
         } else {
             logContentLoadSkip("book_source_null_await", chapter.index, book)
             val msg = if (book.isLocal) "无内容" else "没有书源"

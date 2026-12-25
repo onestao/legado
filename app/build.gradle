@@ -389,6 +389,7 @@ dependencies {
     //鍔犺В瀵嗙被搴?鏈変簺涔︽簮浣跨敤
     //noinspection GradleDependency,GradlePackageUpdate
     implementation(libs.hutool.crypto)
+    implementation(libs.bcprov.backup)
 
     implementation libs.glide.recyclerview
 

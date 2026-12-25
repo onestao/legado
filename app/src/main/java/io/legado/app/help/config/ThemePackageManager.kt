@@ -292,9 +292,22 @@ object ThemePackageManager {
         reapplyRestoredAppliedTheme(context, currentNight)
     }
 
-    suspend fun restoreAppliedThemes(context: Context) = withContext(IO) {
-        restoreAppliedTheme(context, false)
-        restoreAppliedTheme(context, true)
+    suspend fun restoreAppliedThemes(context: Context,allowRemote:Boolean=true,
+        skipLight:Boolean=false,skipDark:Boolean=false):Boolean = withContext(IO) {
+        val light=!skipLight && restoreAppliedTheme(context,false,allowRemote)
+        val dark=!skipDark && restoreAppliedTheme(context,true,allowRemote)
+        light && dark
+    }
+
+    /** Preflight imported selection before its preferences are written. Local
+     * package metadata alone is insufficient: all asset references must resolve locally. */
+    internal suspend fun canRestoreLocalSelection(isNight:Boolean,themeName:String,storedDirName:String):Boolean = withContext(IO) {
+        if(themeName.isBlank() || isBuiltinTheme(isNight,themeName)) return@withContext true
+        val normalized=storedDirName.ifBlank { themeName.normalizeFileName() }
+        val entry=loadLocal(isNight).matchStoredEntry(storedDirName,normalized,themeName) ?: return@withContext false
+        try { validatedConfig(entry,allowRemote=false); true }
+        catch(e:kotlinx.coroutines.CancellationException) { throw e }
+        catch(_:Exception) { false }
     }
 
     fun getConfig(entry: Entry): ThemeConfig.Config {
@@ -363,15 +376,15 @@ object ThemePackageManager {
         ThemeConfig.applyConfig(context, config, switchNightMode = false, notify = false)
     }
 
-    private suspend fun restoreAppliedTheme(context: Context, isNightTheme: Boolean) {
+    private suspend fun restoreAppliedTheme(context: Context, isNightTheme: Boolean,allowRemote:Boolean):Boolean {
         val themeName = context.getPrefString(
             if (isNightTheme) PreferKey.dNThemeName else PreferKey.dThemeName
         )?.trim().orEmpty()
-        if (themeName.isBlank()) return
+        if (themeName.isBlank()) return true
         if (isBuiltinTheme(isNightTheme, themeName)) {
             val config = validatedConfig(builtinEntry(isNightTheme))
             ThemeConfig.applyConfig(context, config, switchNightMode = false, notify = false)
-            return
+            return true
         }
         val storedDirName = context.getPrefString(
             if (isNightTheme) PreferKey.dNThemeDirName else PreferKey.dThemeDirName
@@ -380,33 +393,35 @@ object ThemePackageManager {
         val localEntry = loadLocal(isNightTheme)
             .matchStoredEntry(storedDirName, normalizedDirName, themeName)
         val localConfig = localEntry?.let { entry ->
-            runCatching { validatedConfig(entry) }.getOrElse {
+            runCatching { validatedConfig(entry,allowRemote) }.getOrElse {
                 AppLog.put("restore theme local package invalid: $themeName\n${it.localizedMessage}", it)
                 null
             }
         }
         if (localConfig != null) {
             ThemeConfig.applyConfig(context, localConfig, switchNightMode = false, notify = false)
-            return
+            return true
         }
+        if(!allowRemote) return false
         val remoteEntry = loadRemoteOrCache(isNightTheme)
             .matchStoredEntry(storedDirName, normalizedDirName, themeName)
             ?: run {
             AppLog.put("restore theme package not found: $themeName")
             applyBuiltinTheme(context, isNightTheme)
-            return
+            return false
         }
         val downloadedEntry = runCatching { download(remoteEntry) }.getOrElse {
             AppLog.put("restore theme package download failed: $themeName\n${it.localizedMessage}", it)
             applyBuiltinTheme(context, isNightTheme)
-            return
+            return false
         }
         val remoteConfig = runCatching { validatedConfig(downloadedEntry) }.getOrElse {
             AppLog.put("restore theme package resource invalid: $themeName\n${it.localizedMessage}", it)
             applyBuiltinTheme(context, isNightTheme)
-            return
+            return false
         }
         ThemeConfig.applyConfig(context, remoteConfig, switchNightMode = false, notify = false)
+        return true
     }
 
     private suspend fun applyBuiltinTheme(context: Context, isNightTheme: Boolean) {
@@ -1306,28 +1321,33 @@ object ThemePackageManager {
         }
     }
 
-    private suspend fun validatedConfig(entry: Entry): ThemeConfig.Config {
+    private suspend fun validatedConfig(entry: Entry,allowRemote:Boolean=true): ThemeConfig.Config {
         val dir = entry.localDir ?: localDir(entry.packageInfo.isNightTheme, entry.dirName)
         if (entry.source != Source.BUILTIN && !File(dir, packageFileName).isFile) {
             throw IllegalArgumentException(appCtx.getString(R.string.theme_config_file_missing))
         }
         val config = resolveConfigPaths(entry.packageInfo, dir)
         return config.copy(
-            backgroundImgPath = localResourcePath(config.backgroundImgPath, backgroundDir(config.isNightTheme)),
+            backgroundImgPath = localResourcePath(config.backgroundImgPath, backgroundDir(config.isNightTheme),allowRemote),
             bookInfoBackgroundImgPath = localResourcePath(
                 config.bookInfoBackgroundImgPath,
-                bookInfoBackgroundDir(config.isNightTheme)
+                bookInfoBackgroundDir(config.isNightTheme),allowRemote
             ),
-            panelBackgroundImgPath = localResourcePath(config.panelBackgroundImgPath, panelBackgroundDir(config.isNightTheme)),
+            panelBackgroundImgPath = localResourcePath(config.panelBackgroundImgPath, panelBackgroundDir(config.isNightTheme),allowRemote),
             uiFontPath = localResourcePath(config.uiFontPath),
             titleFontPath = localResourcePath(config.titleFontPath)
         )
     }
 
-    private suspend fun localResourcePath(path: String?, remoteCacheDir: File? = null): String? {
+    private suspend fun localResourcePath(path: String?, remoteCacheDir: File? = null,allowRemote:Boolean=true): String? {
         if (path.isNullOrBlank()) return path
         if (path.startsWith("http", ignoreCase = true)) {
             val cacheDir = remoteCacheDir ?: throw IllegalArgumentException(appCtx.getString(R.string.theme_resource_not_local))
+            if(!allowRemote) {
+                // URLs in a local package are not proof of an available local asset.
+                // Do not contact them, or substitute an unrelated weak-hash cache entry.
+                throw IllegalArgumentException(appCtx.getString(R.string.theme_resource_not_local))
+            }
             return downloadRemoteResource(path, cacheDir).absolutePath
         }
         val file = File(path)

@@ -156,7 +156,11 @@ class PlayerRawOpticsDeviceTest {
             if (spread >= 3) fringe++
             maxChromaticDelta = maxOf(maxChromaticDelta, spread)
         }
-        File(out, "$name-metrics.txt").appendText("rect=$rect roi=$roi changed=$changed chromaticDeltaPixels=$fringe maxChromaticDelta=$maxChromaticDelta\n")
+        val evidence="rect=$rect roi=$roi changed=$changed chromaticDeltaPixels=$fringe maxChromaticDelta=$maxChromaticDelta"
+        File(out, "$name-metrics.txt").appendText("$evidence\n")
+        android.util.Log.i("LegadoPlayerOptics","$name $evidence")
+        println("PLAYER-RAW-OPTICS $name $evidence")
+        System.out.flush()
         assertTrue("Actual idle optical rim must change, not a counter-only pass", changed >= maxOf(4, roi / 500))
         assertTrue("Chromatic mode must change rim RGB non-uniformly", fringe >= maxOf(2, roi / 1000))
     }
@@ -267,24 +271,39 @@ class PlayerRawOpticsDeviceTest {
                     // Allow the actual rate-limited final cover decode recording
                     // to settle, then prove the baseline didn't change during PixelCopy.
                     SystemClock.sleep(250)
-                    val before = await(scenario, tag, "stable source and valid local sample") { it.coverReady && it.sample?.sampleAvailable == true }
+                    val before = await(scenario, tag, "stable source and actual chromatic-off sample") {
+                        it.coverReady && it.sample?.let { sample -> sample.sampleAvailable && sample.actualChromatic == false } == true
+                    }
                     val rect = rawRect(before)
+                    android.util.Log.i("LegadoPlayerOptics","$name neutral ready $before")
+                    println("PLAYER-RAW-OPTICS $name neutral ready $before")
+                    System.out.flush()
                     val off = snapshot(scenario, "$name-chromatic-off")
                     try {
-                        val offObserved = await(scenario, tag, "unchanged baseline") { it.coverReady && it.sample?.sampleAvailable == true }
+                        val offObserved = await(scenario, tag, "unchanged actual neutral shader baseline") {
+                            it.coverReady && it.sample?.let { sample -> sample.sampleAvailable && sample.actualChromatic == false } == true
+                        }
+                        assertEquals(false,offObserved.sample!!.actualChromatic)
                         assertEquals(rect, rawRect(offObserved))
                         assertEquals(before.sample!!.canonicalCaptures, offObserved.sample!!.canonicalCaptures)
                         scenario.onActivity { PlayerLensDeviceProbe.setChromatic(true) }
                         val ready = await(scenario, tag, "real new local optical draw") {
-                            it.sample?.let { d -> d.sampleAvailable && d.localDraws > checkNotNull(offObserved.sample).localDraws } == true
+                            it.sample?.let { d -> d.sampleAvailable && d.actualChromatic == true && d.localDraws > checkNotNull(offObserved.sample).localDraws } == true
                         }
                         val on = snapshot(scenario, "$name-chromatic-on")
                         try {
-                            val after = await(scenario, tag, "valid chromatic sample") { it.sample?.sampleAvailable == true }
+                            val after = await(scenario, tag, "actual chromatic-on sample after PixelCopy") {
+                                it.sample?.let { sample -> sample.sampleAvailable && sample.actualChromatic == true } == true
+                            }
+                            assertEquals(true,after.sample!!.actualChromatic)
                             assertEquals(rect, rawRect(ready)); assertEquals(rect, rawRect(after))
                             assertEquals("Control-only change must not re-record the source", before.sample!!.canonicalCaptures, after.sample!!.canonicalCaptures)
+                            val modes="before=$before\nafter=$after"
+                            File(out, "$name-metrics.txt").appendText("$modes\n")
+                            android.util.Log.i("LegadoPlayerOptics","$name $modes")
+                            println("PLAYER-RAW-OPTICS $name $modes")
+                            System.out.flush()
                             proveFringe(off, on, rect, name)
-                            File(out, "$name-metrics.txt").appendText("before=$before\nafter=$after\n")
                         } finally { on.recycle() }
 
                         if (!reader) {

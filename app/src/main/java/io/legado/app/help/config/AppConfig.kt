@@ -543,6 +543,20 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
 
     private val aiConfigLock = Any()
 
+    /** Restore-only exact typed CAS, uses the real AI settings writer lock. Never
+     * calls migration, sync, request routing or provider/network validation. */
+    internal fun commitRestoredAiProviderPreferences(expected:Map<String,Any?>,updates:Map<String,String>):Boolean =
+        synchronized(aiConfigLock) {
+            val allowed=io.legado.app.help.storage.RestoreAiProviderConfiguration.keys
+            require(expected.keys==io.legado.app.help.storage.RestoreAiProviderConfiguration.observedKeys && updates.keys.all{it in allowed})
+            val prefs=appCtx.defaultSharedPreferences
+            val current=prefs.all
+            if(expected.any{(key,value)->current[key]!=value})return@synchronized false
+            val edit=prefs.edit()
+            updates.forEach{(key,value)->edit.putString(key,value)}
+            edit.commit()
+        }
+
     var aiProviderList: List<AiProviderConfig>
         get() = synchronized(aiConfigLock) {
             val providers = readAiProviders()
@@ -759,8 +773,40 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
     val aiEnabledMcpServers: List<AiMcpServerConfig>
         get() = aiMcpServerList.filter { it.enabled }
 
+    private val aiPrivateStateWriteLock=Any()
+    private inline fun aiPrivateWrite(block:()->Unit) = synchronized(aiPrivateStateWriteLock,block)
+
+    /** Same lock as normal private setters and normalizing getter writes.
+     * One actual SP commit; no Room, network, or playback handling under lock. */
+    internal fun commitRestoredAiPrivateState(expected:Map<String,Any?>,updates:Map<String,Any?>):Boolean =
+        synchronized(aiPrivateStateWriteLock) {
+            val allowed=io.legado.app.help.storage.RestoreAiPrivateState.keys
+            if(!allowed.containsAll(expected.keys) || !expected.keys.containsAll(updates.keys))return@synchronized false
+            val prefs=appCtx.defaultSharedPreferences
+            val actual=prefs.all
+            if(expected.any{(key,value)->actual[key]!=value})return@synchronized false
+            val editor=prefs.edit()
+            for((key,value) in updates) {
+                when(value) {
+                    is String->editor.putString(key,value)
+                    is Boolean-> {
+                        if(key!=PreferKey.aiChatAutoSpeakEnabled || value)return@synchronized false
+                        editor.putBoolean(key,value)
+                    }
+                    else->return@synchronized false
+                }
+            }
+            editor.commit()
+        }
+
+    /** Pure representation of actual implicit default; no getter migration. */
+    internal fun defaultAiCompanionForRestore(prompt:String?):AiChatCompanionConfig =
+        AiChatCompanionConfig(id=AiChatCompanionConfig.DEFAULT_COMPANION_ID,
+            type=AiChatCompanionConfig.TYPE_DEFAULT,name="默认助手",
+            prompt=prompt.orEmpty().ifBlank{DEFAULT_AI_SYSTEM_PROMPT},order=0,enabled=true,updatedAt=0)
+
     var aiChatSessionList: List<AiChatSession>
-        get() = runCatching {
+        get() = synchronized(aiPrivateStateWriteLock) { runCatching {
             GSON.fromJsonArray<AiChatSession>(appCtx.getPrefString(PreferKey.aiChatSessionList))
                 .getOrDefault(emptyList())
                 .filter { session ->
@@ -790,7 +836,8 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
             appCtx.removePref(PreferKey.aiCurrentChatSessionId)
             emptyList()
         }
-        set(value) {
+        }
+        set(value) = aiPrivateWrite {
             val sessions = value.distinctBy { it.id }
                 .mapNotNull { session ->
                     val title = session.title.trim()
@@ -824,7 +871,7 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
         }
 
     var aiReadHistoryList: List<ReadAiBookHistory>
-        get() = runCatching {
+        get() = synchronized(aiPrivateStateWriteLock) { runCatching {
             readAiReadHistories()
                 .filter { it.bookUrl.isNotBlank() && it.sessions.isNotEmpty() }
                 .map { history ->
@@ -853,7 +900,8 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
             appCtx.removePref(PreferKey.aiReadHistoryList)
             emptyList()
         }
-        set(value) {
+        }
+        set(value) = aiPrivateWrite {
             val histories = value.distinctBy { it.bookUrl }
                 .mapNotNull { history ->
                     val bookUrl = history.bookUrl.trim()
@@ -954,7 +1002,7 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
 
     var aiCurrentChatSessionId: String?
         get() = appCtx.getPrefString(PreferKey.aiCurrentChatSessionId)
-        set(value) {
+        set(value) = aiPrivateWrite {
             if (value.isNullOrBlank()) {
                 appCtx.removePref(PreferKey.aiCurrentChatSessionId)
             } else {
@@ -963,16 +1011,16 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
         }
 
     var aiChatCompanionList: List<AiChatCompanionConfig>
-        get() = readAiChatCompanions()
-        set(value) {
+        get() = synchronized(aiPrivateStateWriteLock) { readAiChatCompanions() }
+        set(value) = aiPrivateWrite {
             val companions = normalizeAiChatCompanions(value)
             persistAiChatCompanions(companions)
             syncCurrentAiChatCompanionId(companions)
         }
 
     var aiCurrentChatCompanionId: String
-        get() = syncCurrentAiChatCompanionId(aiChatCompanionList)
-        set(value) {
+        get() = synchronized(aiPrivateStateWriteLock) { syncCurrentAiChatCompanionId(aiChatCompanionList) }
+        set(value) = aiPrivateWrite {
             val companions = aiChatCompanionList
             val targetId = companions.firstOrNull { it.id == value.trim() && it.enabled }?.id
                 ?: AiChatCompanionConfig.DEFAULT_COMPANION_ID
@@ -984,22 +1032,22 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
         }
 
     val aiCurrentChatCompanion: AiChatCompanionConfig
-        get() {
+        get() = synchronized(aiPrivateStateWriteLock) {
             val companions = aiChatCompanionList
             val currentId = syncCurrentAiChatCompanionId(companions)
-            return companions.firstOrNull { it.id == currentId }
+            companions.firstOrNull { it.id == currentId }
                 ?: defaultAiChatCompanion()
         }
 
     var aiChatAutoSpeakEnabled: Boolean
         get() = appCtx.getPrefBoolean(PreferKey.aiChatAutoSpeakEnabled)
-        set(value) = appCtx.putPrefBoolean(PreferKey.aiChatAutoSpeakEnabled, value)
+        set(value) = aiPrivateWrite { appCtx.putPrefBoolean(PreferKey.aiChatAutoSpeakEnabled, value) }
 
     var aiThinkingToolbarEnabled: Boolean
         get() = appCtx.getPrefBoolean(PreferKey.aiThinkingToolbarEnabled, true)
         set(value) = appCtx.putPrefBoolean(PreferKey.aiThinkingToolbarEnabled, value)
 
-    fun upsertAiChatCompanion(config: AiChatCompanionConfig) {
+    fun upsertAiChatCompanion(config: AiChatCompanionConfig) = aiPrivateWrite {
         val companions = aiChatCompanionList.toMutableList()
         val index = companions.indexOfFirst { it.id == config.id }
         if (index >= 0) {
@@ -1010,8 +1058,8 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
         aiChatCompanionList = companions
     }
 
-    fun removeAiChatCompanion(id: String) {
-        if (id == AiChatCompanionConfig.DEFAULT_COMPANION_ID) return
+    fun removeAiChatCompanion(id: String) = aiPrivateWrite {
+        if (id == AiChatCompanionConfig.DEFAULT_COMPANION_ID) return@aiPrivateWrite
         val companions = aiChatCompanionList.filterNot { it.id == id }
         aiChatCompanionList = companions
         aiChatSessionList = aiChatSessionList.filterNot { it.companionId == id }
@@ -1027,7 +1075,7 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
     var aiSystemPrompt: String
         get() = appCtx.getPrefString(PreferKey.aiSystemPrompt, DEFAULT_AI_SYSTEM_PROMPT)
             ?: DEFAULT_AI_SYSTEM_PROMPT
-        set(value) {
+        set(value) = aiPrivateWrite {
             val prompt = value.trim()
             if (prompt.isBlank() || prompt == DEFAULT_AI_SYSTEM_PROMPT) {
                 appCtx.removePref(PreferKey.aiSystemPrompt)
@@ -1038,7 +1086,7 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
 
     var aiSkillPrompt: String
         get() = appCtx.getPrefString(PreferKey.aiSkillPrompt).orEmpty()
-        set(value) {
+        set(value) = aiPrivateWrite {
             val prompt = value.trim()
             if (prompt.isBlank()) {
                 appCtx.removePref(PreferKey.aiSkillPrompt)
@@ -1048,8 +1096,8 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
         }
 
     var aiSkillList: List<AiSkillConfig>
-        get() = readAiSkills()
-        set(value) {
+        get() = synchronized(aiPrivateStateWriteLock) { readAiSkills() }
+        set(value) = aiPrivateWrite {
             persistAiSkills(normalizeAiSkills(value))
         }
 
@@ -1058,7 +1106,7 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
             GSON.fromJsonArray<AiWorldBookConfig>(appCtx.getPrefString(PreferKey.aiWorldBookList))
                 .getOrDefault(emptyList())
         )
-        set(value) {
+        set(value) = aiPrivateWrite {
             persistAiWorldBooks(normalizeAiWorldBooks(value))
         }
 
@@ -1067,7 +1115,7 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
             GSON.fromJsonArray<AiPersonaConfig>(appCtx.getPrefString(PreferKey.aiPersonaList))
                 .getOrDefault(emptyList())
         )
-        set(value) {
+        set(value) = aiPrivateWrite {
             val personas = normalizeAiPersonas(value)
             if (personas.isEmpty()) appCtx.removePref(PreferKey.aiPersonaList)
             else appCtx.putPrefString(PreferKey.aiPersonaList, GSON.toJson(personas))
@@ -1075,7 +1123,7 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
 
     var aiCurrentPersonaId: String?
         get() = appCtx.getPrefString(PreferKey.aiCurrentPersonaId)
-        set(value) {
+        set(value) = aiPrivateWrite {
             if (value.isNullOrBlank()) appCtx.removePref(PreferKey.aiCurrentPersonaId)
             else appCtx.putPrefString(PreferKey.aiCurrentPersonaId, value)
         }
@@ -1202,6 +1250,10 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
         }
     """.trimIndent()
 
+    var aiReadAloudNextPreanalysis: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.aiReadAloudNextPreanalysis, true)
+        set(value) = appCtx.putPrefBoolean(PreferKey.aiReadAloudNextPreanalysis, value)
+
     var aiReadAloudRoleEnabled: Boolean
         get() = appCtx.getPrefBoolean(PreferKey.aiReadAloudRoleEnabled, false) &&
                 aiReadAloudRoleModelConfig != null
@@ -1225,7 +1277,7 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
         get() = appCtx.getPrefString(PreferKey.aiReadAloudRolePrompt)
             .orEmpty()
             .ifBlank { DEFAULT_AI_READ_ALOUD_ROLE_PROMPT }
-        set(value) {
+        set(value) = aiPrivateWrite {
             val prompt = value.trim()
             if (prompt.isBlank() || prompt == DEFAULT_AI_READ_ALOUD_ROLE_PROMPT) {
                 appCtx.removePref(PreferKey.aiReadAloudRolePrompt)
@@ -1271,7 +1323,7 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
         get() = appCtx.getPrefString(PreferKey.aiReadAloudAutoCreateCharacterPrompt)
             .orEmpty()
             .ifBlank { DEFAULT_AI_READ_ALOUD_AUTO_CREATE_CHARACTER_PROMPT }
-        set(value) {
+        set(value) = aiPrivateWrite {
             val prompt = value.trim()
             if (prompt.isBlank() || prompt == DEFAULT_AI_READ_ALOUD_AUTO_CREATE_CHARACTER_PROMPT) {
                 appCtx.removePref(PreferKey.aiReadAloudAutoCreateCharacterPrompt)
@@ -1295,7 +1347,7 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
         get() = appCtx.getPrefString(PreferKey.aiReadAloudBgmPrompt)
             .orEmpty()
             .ifBlank { DEFAULT_AI_READ_ALOUD_BGM_PROMPT }
-        set(value) {
+        set(value) = aiPrivateWrite {
             val prompt = value.trim()
             if (prompt.isBlank() || prompt == DEFAULT_AI_READ_ALOUD_BGM_PROMPT) {
                 appCtx.removePref(PreferKey.aiReadAloudBgmPrompt)
@@ -1311,7 +1363,7 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
         get() = appCtx.getPrefString(PreferKey.aiReadAloudSoundEffectPrompt)
             .orEmpty()
             .ifBlank { DEFAULT_AI_READ_ALOUD_SOUND_EFFECT_PROMPT }
-        set(value) {
+        set(value) = aiPrivateWrite {
             val prompt = value.trim()
             if (prompt.isBlank() || prompt == DEFAULT_AI_READ_ALOUD_SOUND_EFFECT_PROMPT) {
                 appCtx.removePref(PreferKey.aiReadAloudSoundEffectPrompt)
@@ -2424,11 +2476,21 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
             appCtx.putPrefBoolean(PreferKey.changeSourceCheckAuthor, value)
         }
 
+    private val ttsEngineWriteLock = Any()
     var ttsEngine: String?
         get() = appCtx.getPrefString(PreferKey.ttsEngine)
         set(value) {
-            appCtx.putPrefString(PreferKey.ttsEngine, value)
+            synchronized(ttsEngineWriteLock) {appCtx.putPrefString(PreferKey.ttsEngine, value)}
         }
+
+    /** Ordinary user selection and restore share one writer lock. */
+    internal fun restoreTtsEngineIfUnchanged(expected:Any?,target:String):Boolean = synchronized(ttsEngineWriteLock) {
+        val prefs=appCtx.defaultSharedPreferences
+        val current=prefs.all[PreferKey.ttsEngine]
+        if(current!=expected || current!=null && current!=target) return@synchronized false
+        if(current==target) return@synchronized true
+        prefs.edit().putString(PreferKey.ttsEngine,target).commit()
+    }
 
     var webPort: Int
         get() = appCtx.getPrefInt(PreferKey.webPort, 1122)

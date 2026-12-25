@@ -318,6 +318,9 @@ interface BookDao {
     )
     val updateBookInfos: List<BookUpdateInfo>
 
+    @Query("SELECT bookUrl, readConfig FROM books ORDER BY bookUrl")
+    fun restoreRouteSnapshot(): List<BookRestoreRouteSnapshot>
+
     @get:Query("SELECT * FROM books")
     val all: List<Book>
 
@@ -615,3 +618,6 @@ data class BookDisplayInfo(
         )
     }
 }
+
+/** Read-only projection for restore identity and stale-preview checks. */
+data class BookRestoreRouteSnapshot(val bookUrl: String, val readConfig: Book.ReadConfig?)

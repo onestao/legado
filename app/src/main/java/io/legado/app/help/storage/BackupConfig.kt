@@ -16,8 +16,8 @@ object BackupConfig {
 
     private val ignoreConfigPath = FileUtils.getPath(appCtx.filesDir, "restoreIgnore.json")
     val ignoreConfig: HashMap<String, Boolean> by lazy {
-        val file = FileUtils.createFileIfNotExist(ignoreConfigPath)
-        val json = file.readText()
+        val file = java.io.File(ignoreConfigPath)
+        val json = if(file.isFile)file.readText() else ""
         GSON.fromJsonObject<HashMap<String, Boolean>>(json).getOrNull() ?: hashMapOf()
     }
 

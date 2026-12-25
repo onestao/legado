@@ -392,9 +392,9 @@ jobs:
           g0_files=(g0/initial.png g0/down.png g0/drag-no-dispersion.png g0/drag-dispersion.png g0/released.png g0/cancel-before.png g0/cancel-after.png g0/source-inverted.png g0/off.png g0/metrics.txt)
           pull_evidence() {
             local file="$1"
-            if timeout 15 adb shell run-as "$PKG" test -f "files/visual-device-instrumentation/$file"; then
+            if timeout 15 adb shell run-as "$PKG" test -f "files/visual-device-instrumentation/$file" </dev/null; then
               mkdir -p "visual-device-results/pixelcopy/$(dirname "$file")"
-              timeout 15 adb exec-out run-as "$PKG" cat "files/visual-device-instrumentation/$file" > "visual-device-results/pixelcopy/$file" || true
+              timeout 15 adb exec-out run-as "$PKG" cat "files/visual-device-instrumentation/$file" </dev/null > "visual-device-results/pixelcopy/$file" || true
             fi
           }
           for file in "${old_files[@]}"; do pull_evidence "$file"; done
@@ -405,7 +405,7 @@ jobs:
             # Exact names authored by the device methods; retain partial real evidence.
             while IFS= read -r file; do pull_evidence "$file"; done < <(python3 .github/scripts/verify-phase4-device.py files)
           fi
-          timeout 15 adb logcat -d -s LegadoBackdrop:D LegadoG0:I AndroidRuntime:E > visual-device-results/instrumentation-renderer.txt || true
+          timeout 15 adb logcat -d -s LegadoBackdrop:D LegadoG0:I LegadoG1Main:I LegadoPlayerOptics:I AndroidRuntime:E > visual-device-results/instrumentation-renderer.txt || true
           HAS_G0="${{ steps.pin.outputs.has_g0 }}" HAS_PHASE4="${{ steps.pin.outputs.has_phase4 }}" python3 - <<'PY'
           import os, collections, re
           from pathlib import Path

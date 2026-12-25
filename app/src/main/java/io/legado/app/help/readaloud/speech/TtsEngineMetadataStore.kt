@@ -411,6 +411,10 @@ object TtsEngineMetadataStore {
         validateCustomGroupNameLocked(rawName, readHttpGroupsLocked(), excludeGroupId)
     }
 
+    /** Uses the actual management name validation without reading or mutating live state. */
+    internal fun validateRestoredGroupName(name:String,existing:List<HttpTtsCustomGroup>):Boolean =
+        validateCustomGroupNameLocked(name,existing).getOrNull()==name
+
     private fun validateCustomGroupNameLocked(
         rawName: String,
         groups: List<HttpTtsCustomGroup>,
@@ -525,6 +529,27 @@ object TtsEngineMetadataStore {
         if (saved) Result.success(Unit)
         else Result.failure(IllegalStateException("分组撤销未保存，请刷新后重试"))
     }
+
+    /** Exact expected values under the same locks as all metadata writers.
+     * No Room access, plugin load, or playback notification while holding locks. */
+    internal fun commitRestoredPreferences(expected:Map<String,Any?>,updates:Map<String,String>):Boolean =
+        synchronized(lock) { synchronized(speakerPolicyLock) commit@{
+            if(updates.isEmpty()) return@commit true
+            val allowed=setOf(PreferKey.ttsDisabledPluginEngines,PreferKey.ttsPluginSpeakerPolicy,
+                PreferKey.ttsKnownPluginEngines,PreferKey.ttsHttpCustomGroups,PreferKey.ttsHttpGroupMembership,
+                PreferKey.ttsHttpProbeStates,PreferKey.ttsHttpArchivedSources,PreferKey.ttsHttpGatewayProfiles,
+                PreferKey.ttsVoiceSpeedCorrections,PreferKey.ttsSpeakerGroupExpandedIds)
+            if(!allowed.containsAll(updates.keys) || !expected.keys.containsAll(updates.keys)) return@commit false
+            val prefs=appCtx.defaultSharedPreferences
+            val current=prefs.all
+            if(expected.any{(key,value)->current[key]!=value}) return@commit false
+            val edit=prefs.edit()
+            updates.forEach{(key,value)->edit.putString(key,value)}
+            if(!edit.commit()) return@commit false
+            invalidateHttpGroupingUndoLocked()
+            bumpVersionLocked()
+            true
+        } }
 
     /** Restore writes the existing preference keys outside this store. Never undo
      * a pre-restore edit against restored source IDs; refresh active catalog UIs. */

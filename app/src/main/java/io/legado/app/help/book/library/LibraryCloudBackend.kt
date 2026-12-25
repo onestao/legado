@@ -7,17 +7,22 @@ import io.legado.app.lib.cloud.CloudStorageFile
 import io.legado.app.lib.cloud.S3Config
 import io.legado.app.lib.cloud.S3Container
 import io.legado.app.lib.cloud.S3Signer
+import io.legado.app.lib.cloud.S3PreparedPayload
+import io.legado.app.help.storage.BackupArchivePolicy
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
-import okhttp3.RequestBody
-import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.MediaType
 import okhttp3.Response
 import org.jsoup.Jsoup
 import org.jsoup.parser.Parser
+import java.io.File
+import splitties.init.appCtx
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
@@ -32,8 +37,13 @@ class LibraryCloudBackend(private val config: LibraryContainerConfig) {
 
     suspend fun upload(path: String, bytes: ByteArray, contentType: String = "application/json") = withContext(Dispatchers.IO) {
         container.requireValid()
-        val body = bytes.toRequestBody(contentType.toMediaType())
-        request("PUT", path, container.toConfig(), bodyRequest = body).use(::checkResult)
+        val context = currentCoroutineContext()
+        val guard = { context.ensureActive() }
+        S3PreparedPayload.fromBytes(bytes,File(appCtx.cacheDir,"s3-upload-stage"),
+            BackupArchivePolicy().reservedFreeBytes,Long.MAX_VALUE,guard).use { payload ->
+            request("PUT",path,container.toConfig(),payload=payload,contentType=contentType.toMediaType(),guard=guard)
+                .use(::checkResult)
+        }
     }
 
     suspend fun download(path: String): ByteArray = withContext(Dispatchers.IO) {
@@ -123,7 +133,9 @@ class LibraryCloudBackend(private val config: LibraryContainerConfig) {
         path: String,
         cfg: S3Config,
         listBucket: Boolean = false,
-        bodyRequest: RequestBody? = null,
+        payload: S3PreparedPayload? = null,
+        contentType: MediaType? = null,
+        guard: () -> Unit = {},
         urlBlock: (HttpUrl.Builder.() -> Unit)? = null
     ): Response {
         val url = buildUrl(cfg, path, listBucket, urlBlock)
@@ -132,16 +144,11 @@ class LibraryCloudBackend(private val config: LibraryContainerConfig) {
             "GET" -> requestBuilder.get()
             "HEAD" -> requestBuilder.head()
             "DELETE" -> requestBuilder.delete()
-            "PUT" -> requestBuilder.put(bodyRequest ?: ByteArray(0).toRequestBody())
-            else -> requestBuilder.method(method, bodyRequest)
+            "PUT" -> S3Signer.signPrepared(requestBuilder,cfg,url,checkNotNull(payload),contentType,guard)
+            else -> error("Unsupported S3 method")
         }
-        val unsigned = requestBuilder.build()
-        val payloadHash = if (method == "GET" || method == "HEAD" || method == "DELETE") {
-            S3Signer.sha256Hex(ByteArray(0))
-        } else {
-            S3Signer.payloadHash(unsigned)
-        }
-        S3Signer.sign(requestBuilder, cfg, method, url, payloadHash)
+        if(method != "PUT") S3Signer.sign(requestBuilder,cfg,method,url,S3Signer.sha256Hex(ByteArray(0)))
+        guard()
         return okHttpClient.newCall(requestBuilder.build()).execute()
     }
 

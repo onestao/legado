@@ -23,6 +23,11 @@ object S3ContainerManager {
 
     private val lock = Any()
 
+    /** Restore commits already reviewed dormant definitions under the same
+     * lock as ordinary edits and upload accounting. Never call HTTP here. */
+    internal fun <T> withRestoreWriteLock(block:()->T):T=synchronized(lock){block()}
+
+
     fun containers(): List<S3Container> = synchronized(lock) {
         val configured = GSON.fromJsonObject<List<S3Container>>(appCtx.getPrefString(PreferKey.s3Containers))
             .getOrDefault(emptyList())
@@ -136,6 +141,50 @@ object S3ContainerManager {
 
     fun deleteContainer(id: String) = delete(id)
 
+    /** Explicit operations may read an existing legacy default, but probing an
+     * absent ID must never create/migrate a different configuration. */
+    internal fun fixedContainerForOperation(id: String): S3Container? = synchronized(lock) {
+        if (id.isBlank()) return@synchronized null
+        try {
+            val prefs = appCtx.defaultSharedPreferences
+            val raw = prefs.getString(PreferKey.s3Containers, null)
+            val configured = if (raw.isNullOrBlank()) emptyList()
+                else GSON.fromJsonObject<List<S3Container>>(raw).getOrThrow()
+            if (configured.isNotEmpty()) {
+                return@synchronized configured.filter { it.id == id }.singleOrNull()?.normalized()
+            }
+            if (id != S3Container.LEGACY_DEFAULT_ID) return@synchronized null
+            legacyContainer { key, default -> prefs.getString(key, default) }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** Final local accounting and any existing auto-switch choice belong under
+     * the same writer lock as explicit account/scope edits. Never hold it while
+     * doing HTTP; re-check the caller's actual captured route before writing.
+     * The caller passes only containers whose real capacity was insufficient.
+     */
+    internal fun finishUploadIfCurrent(
+        guard: () -> Unit,
+        full: List<S3Container>,
+        uploaded: S3Container? = null,
+        delta: Long = 0L,
+        switchedScope: S3ContainerScope? = null,
+        absoluteUsage: Long? = null
+    ): Unit = synchronized(lock) {
+        guard()
+        full.forEach { item ->
+            if (CloudTargetPolicy.sameRoute(fixedContainerForOperation(item.id), item)) markFull(item.id, true)
+        }
+        if (uploaded != null) {
+            if (absoluteUsage != null) saveContainerUsage(uploaded.id, absoluteUsage)
+            else adjustContainerUsage(uploaded.id, delta)
+            // An explicitly fixed upload does not select its container for other tasks.
+            if (switchedScope != null) selectContainer(switchedScope, uploaded.id)
+        }
+    }
+
     fun container(id: String?): S3Container? = get(id)
 
     fun selectedContainer(scope: S3ContainerScope = S3ContainerScope.DEFAULT): S3Container? = selected(scope.key)
@@ -210,16 +259,20 @@ object S3ContainerManager {
         appCtx.putPrefString(PreferKey.s3ContainerSelections, GSON.toJson(selections))
     }
 
-    private fun legacyContainer(): S3Container? {
-        val endpoint = appCtx.getPrefString(PreferKey.s3Endpoint).orEmpty()
-        val accessKey = appCtx.getPrefString(PreferKey.s3AccessKey).orEmpty()
-        val secretKey = appCtx.getPrefString(PreferKey.s3SecretKey).orEmpty()
+    private fun legacyContainer(
+        read: (String, String?) -> String? = { key, default -> appCtx.getPrefString(key, default) }
+    ): S3Container? {
+        val endpoint = read(PreferKey.s3Endpoint, null).orEmpty()
+        val accessKey = read(PreferKey.s3AccessKey, null).orEmpty()
+        val secretKey = read(PreferKey.s3SecretKey, null).orEmpty()
         if (endpoint.isBlank() || accessKey.isBlank() || secretKey.isBlank()) return null
-        val pathStyle = appCtx.defaultSharedPreferences.all[PreferKey.s3PathStyle] as? Boolean
+        val prefs = appCtx.defaultSharedPreferences
+        val pathStyle = if (prefs.contains(PreferKey.s3PathStyle))
+            runCatching { prefs.getBoolean(PreferKey.s3PathStyle, false) }.getOrNull() else null
         val parsed = S3Config.parseAddress(
             endpoint,
-            appCtx.getPrefString(PreferKey.s3Bucket).orEmpty(),
-            appCtx.getPrefString(PreferKey.s3Region).orEmpty(),
+            read(PreferKey.s3Bucket, null).orEmpty(),
+            read(PreferKey.s3Region, null).orEmpty(),
             pathStyle
         )
         return S3Container(
@@ -228,10 +281,10 @@ object S3ContainerManager {
             endpoint = parsed.endpoint,
             region = parsed.region,
             bucket = parsed.bucket,
-            prefix = appCtx.getPrefString(PreferKey.s3Prefix, "legado").orEmpty(),
+            prefix = read(PreferKey.s3Prefix, "legado").orEmpty(),
             accessKey = accessKey,
             secretKey = secretKey,
-            sessionToken = appCtx.getPrefString(PreferKey.s3SessionToken),
+            sessionToken = read(PreferKey.s3SessionToken, null),
             pathStyle = parsed.pathStyle,
             enabled = true
         ).normalized()

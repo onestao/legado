@@ -1,0 +1,465 @@
+{
+  "one": {
+    "io.legado.app.help.ai.FrozenNextRoleProviderTest": {
+      "methods": [
+        "frozenSelectionUsesOnlyChosenProviderAndAccountsActualEndpoint",
+        "changedOrDeletedProviderBeforeSendCallsNeitherEndpointAndRecordsNoDispatch",
+        "authorizationRevokedAfterPrimaryFailureNeverRetriesOrUsesFrozenBackup"
+      ],
+      "path": "app/src/test/java/io/legado/app/help/ai/FrozenNextRoleProviderTest.kt"
+    },
+    "io.legado.app.help.ai.RoleCacheAtomicCommitRoomTest": {
+      "methods": [
+        "exactCacheContentAndManualGuardRejectBeforeAnyRoleMutation",
+        "invalidatedDuringCommitOrExceptionRollsBackRoleCacheAndKeepsIdentityEdges",
+        "atomicSuccessPersistsExactCandidateAndCacheWithoutAllowingNextGlobalEffects"
+      ],
+      "path": "app/src/test/java/io/legado/app/help/ai/RoleCacheAtomicCommitRoomTest.kt"
+    },
+    "io.legado.app.help.crypto.ProtectedBackupZipTest": {
+      "methods": [
+        "real64MiBTransportZipAndStreamedOpen",
+        "rejectsReservedExtrasUnsupportedBombAndTagAndCrcTampering",
+        "wrongPasswordAndCancellationDoNotPublishOrRemoveOldArchive",
+        "sourceCloseFailureAfterAuthenticationCleansOnlyNewVerifiedStage",
+        "actualZipFileReadsSparseZip64BoundaryFramingWithoutConsumingFakePayload",
+        "exactBoundIncludesZip64FramingWithoutPhysicalEightGiBWrite"
+      ],
+      "path": "app/src/test/java/io/legado/app/help/crypto/ProtectedBackupZipTest.kt"
+    },
+    "io.legado.app.help.readaloud.speech.RoleCharacterPolicyRoomTest": {
+      "methods": [
+        "manualDefaultAndLegacyBlanksAreDistinguishedByRealCastingPlan",
+        "explicitVoiceUnlockKeepsIdentityAndRelationsAndOldDraftCannotOverwrite"
+      ],
+      "path": "app/src/test/java/io/legado/app/help/readaloud/speech/RoleCharacterPolicyRoomTest.kt"
+    },
+    "io.legado.app.help.storage.ArchiveRestoreCryptoScopesTest": {
+      "methods": [
+        "sourceEvidenceUsesArchiveKeyButDurableMappingUsesDeviceKeyAndReplayIsStable",
+        "pluginMetadataArchiveDecryptAndQuarantineLocalEncryptNoPlaintextFallback",
+        "knowledgeAndExecutableReceiptsAreLocalAndNewRulesRemainDisabled",
+        "privateStateAndMemorySummaryLocalQueuesSurviveArchiveCipherRelease"
+      ],
+      "path": "app/src/test/java/io/legado/app/help/storage/ArchiveRestoreCryptoScopesTest.kt"
+    },
+    "io.legado.app.help.storage.BackupPreferenceXmlTest": {
+      "methods": [
+        "sixTypesAndEscapingMatchActualAndroidPreferencesXml",
+        "malformedUnknownDuplicateAndEntityFailClosed"
+      ],
+      "path": "app/src/test/java/io/legado/app/help/storage/BackupPreferenceXmlTest.kt"
+    },
+    "io.legado.app.help.storage.BackupProtectionPolicyTest": {
+      "methods": [
+        "writeAdmissionUsesExactUnicodeCodePointsAndDoesNotMutateCallerPassword"
+      ],
+      "path": "app/src/test/java/io/legado/app/help/storage/BackupProtectionPolicyTest.kt"
+    },
+    "io.legado.app.help.storage.NativeAiProviderBackupRoundTripTest": {
+      "methods": [
+        "actualZipRestoresOrderDefaultAndExplicitFollowOverTargetOverride",
+        "actualTypedProviderConflictAndStaleRouteKeepLocalNoGatewayRequest"
+      ],
+      "path": "app/src/test/java/io/legado/app/help/storage/NativeAiProviderBackupRoundTripTest.kt"
+    },
+    "io.legado.app.help.storage.NativeParagraphRestoreClickGateTest": {
+      "methods": [
+        "actualCurrentBookGateAllowsExistingEnabledScriptOnly"
+      ],
+      "path": "app/src/test/java/io/legado/app/help/storage/NativeParagraphRestoreClickGateTest.kt"
+    },
+    "io.legado.app.help.storage.NativeProtectedAppearanceContinuationTest": {
+      "methods": [
+        "actualTypographyThenFontSeparateNativeAndEpubNoUnselectedReplacement"
+      ],
+      "path": "app/src/test/java/io/legado/app/help/storage/NativeProtectedAppearanceContinuationTest.kt"
+    },
+    "io.legado.app.help.storage.NativeProtectedSharedStyleTest": {
+      "methods": [
+        "materialNativeSharedTypographyCas",
+        "miuixEpubSharedTypographyCas"
+      ],
+      "path": "app/src/test/java/io/legado/app/help/storage/NativeProtectedSharedStyleTest.kt"
+    },
+    "io.legado.app.help.storage.NativeRestoreAssetNetworkGateTest": {
+      "methods": [
+        "localAssetLookupNeverContactsCloudButExplicitRemoteLookupStillDoes"
+      ],
+      "path": "app/src/test/java/io/legado/app/help/storage/NativeRestoreAssetNetworkGateTest.kt"
+    },
+    "io.legado.app.help.storage.NativeRestorePluginReconcileTest": {
+      "methods": [
+        "reconcileNeverLoadsTrustedUnloadedAndOnlyRevokesInvalidLiveProvider"
+      ],
+      "path": "app/src/test/java/io/legado/app/help/storage/NativeRestorePluginReconcileTest.kt"
+    },
+    "io.legado.app.help.storage.ProtectedAppearanceInstallTest": {
+      "methods": [
+        "actualCreatedBytesAndReceiptProtectedThroughConfirmedValidation",
+        "actualRollbackAfterCallbackFailureDeletesOnlyVerifiedCreatedFile",
+        "ambiguousPartialFileAndRestartRetainedNoUnsafeDeletion",
+        "sameBytesForeignReplacementAndUnknownReferencesNeverDeleted",
+        "reuseNoNewAssetAndStaleDestinationPrecheckPreservesOtherBytes",
+        "noApprovalStaleSnapshotUnsupportedAndRendererRejectionNeverActivate",
+        "realOwnerSerializesCleanupAndMalformedReceiptFailsClosed",
+        "actualDestinationRaceNeverOverwritesForeignFileAndNoFalseStable",
+        "postJournalMarkerFaultRetainsProtectionAndNoFalseRelease",
+        "ordinarySharedBackgroundNeverPublishedAndFontOnlyPlannerDoesNotStageIt",
+        "genericPreparedSharedBackgroundOnlyCannotBeActivatedEvenWithOwnerApproval",
+        "ninePatchIdentifierExplicitlyPendingNoNormalPngRewrite"
+      ],
+      "path": "app/src/test/java/io/legado/app/help/storage/ProtectedAppearanceInstallTest.kt"
+    },
+    "io.legado.app.help.storage.ProtectedAppearanceRestoreTest": {
+      "methods": [
+        "actualExportFourLayoutsSevenRootsAndFontPrepareOnlyWithExplicitMapping",
+        "noImplicitIndexOrNameAndLocalManualConflictWinsWhileSameBytesSatisfied",
+        "destinationReuseConflictAndStaleSnapshotAndTamperedStage",
+        "snapshotDigestMismatchMissingDuplicateUnknownManifestAndWrongBlobRejected",
+        "partialSourceUnknownAliasAndUnsupportedPlatformExplicit",
+        "cancellationAndDiskFailureOnlyOwnedStageRemoved",
+        "realStaleMappingAndNewDestinationBeforeCommitFailClosed",
+        "linkedBlobAndDuplicateTargetAndStaleExplicitMappingRejected"
+      ],
+      "path": "app/src/test/java/io/legado/app/help/storage/ProtectedAppearanceRestoreTest.kt"
+    },
+    "io.legado.app.help.storage.ProtectedSharedStyleTest": {
+      "methods": [
+        "defaultEligibleExplicitConflictAndNoRawPathOrUnselectedWrite",
+        "actualHistoricalBoundsStrictTypesAndLegacyWeight",
+        "exactDiskUnknownOrStaleCurrentBlocksNeverClobbers",
+        "exactIndependentOwnerAndNoUnapprovedFieldSelection",
+        "duplicateKeysAndUnknownCurrentPropertyCannotSilentlyDrop"
+      ],
+      "path": "app/src/test/java/io/legado/app/help/storage/ProtectedSharedStyleTest.kt"
+    },
+    "io.legado.app.help.storage.RestoreAiMemoryReferencesTest": {
+      "methods": [
+        "actualTwoRoomFtsAndReceiptRejectCollisionDeleteAndMixedFormat",
+        "actualBookNameAuthorAndReadSessionMappingNeverUsesUnrelatedSession",
+        "actualConsumerInputChecksBookChapterAndContentThenNeverReactivatesDeleted"
+      ],
+      "path": "app/src/test/java/io/legado/app/help/storage/RestoreAiMemoryReferencesTest.kt"
+    },
+    "io.legado.app.help.storage.RestoreReadAloudProjectionTest": {
+      "methods": [
+        "exactCommittedCurrentRewritesOnlyProvenIdsAndFutureCasInputs",
+        "localEntryOrPriorReceiptAlwaysWinsWithoutReplacingAnything",
+        "staleOrUnprovenChapterContentModeAndNextStayPending",
+        "roleIdentityDoesNotGuessByNameOrOverwriteManualChoice",
+        "strictSchemaRejectsCoercionDuplicateUnknownAndInvalidSpans",
+        "realLocalBytesAndExactReferenceVerifiedWithoutCopying",
+        "api24And25FailClosedEvenForOtherwiseValidActualBytes",
+        "lowerSdkGateLinksWithoutLoadingApi26Implementation",
+        "pathsCannotEscapeOrAliasActualManagedRoot"
+      ],
+      "path": "app/src/test/java/io/legado/app/help/storage/RestoreReadAloudProjectionTest.kt"
+    },
+    "io.legado.app.lib.cloud.CloudBackupEntryTest": {
+      "methods": [
+        "onlyHistoricBackupZipNamesAreEligible",
+        "explicitBasicNamespaceNeverAffectsFullLatestOrLegacySelection",
+        "incompleteTargetsKeepKnownEntriesButNeverClaimLegacyUniqueOrLatest",
+        "latestRequiresEveryTimestampAndUniqueNewestEvenAcrossDistinctNames",
+        "identitySelectionNeverResolvesAmbiguousLegacyName"
+      ],
+      "path": "app/src/test/java/io/legado/app/lib/cloud/CloudBackupEntryTest.kt"
+    },
+    "io.legado.app.lib.cloud.CloudTargetPolicyTest": {
+      "methods": [
+        "actualDirectoryBoundariesAndEquivalentS3Address",
+        "recognizeKnownAwsAndCloudflareAliasesWithoutNameBasedBlocking",
+        "rejectUnprovableOrEscapingTargetsAndAbsoluteRoot",
+        "routeChangeIncludesActualCredentialCapacityAndEndpointButNotMetadata"
+      ],
+      "path": "app/src/test/java/io/legado/app/lib/cloud/CloudTargetPolicyTest.kt"
+    },
+    "io.legado.app.lib.cloud.NativeS3TargetRoutingTest": {
+      "methods": [
+        "allExistingScopesAndSharedLibrarySendIndependentlyVerifiedSealedBytes",
+        "sourceChangedAfterCapacityHeadFailsBeforePutWithoutDeletingOriginalOrSwitching",
+        "actualUriSameLengthChangingProviderIsOpenedOnceForSnapshotNotAgainForPut",
+        "actualUriTruncatedAfterCapacityHeadNeverUploadsOrChangesAccounting",
+        "actualMainBackupReceiptIdentifiesExactSuccessfulProtectedCapacityFallback",
+        "ownedBackupPublishesAndUploadsExactRoomZipToSelectedProtectedS3",
+        "basicS3RequiresCanonicalSealedArchiveAndSignedCreateOnlyNeverSwitchesTarget",
+        "exactMainReceiptNotReturnedOnFailedAuthCapacityBackendOrAcceptedThenChangedRoute",
+        "fixedAbsentDisabledAndBlankNeverUseDefaultOrMigrateLegacy",
+        "sharedOverlapAndMalformedLibraryFailBeforeAnyPrivateRequestButDisjointStillUploads",
+        "genuineCapacityFallbackSkipsSharedAndPreservesExistingAuthorizedSelection",
+        "nonCapacityHttpFailureNeverFallsBackOrChangesSelector",
+        "privateDerivedClientRemovesBothActualCronetInterceptorsAndInheritsTransport",
+        "privateSignedHeadAndPutNeverForwardRedirectsToAnotherLoopbackEndpoint",
+        "changedSelectionOrCredentialsDuringRealRequestStopsAndCannotOverwriteNewChoice",
+        "cancellingActualInFlightHeadNeverQueuesPutOrFallback"
+      ],
+      "path": "app/src/test/java/io/legado/app/lib/cloud/NativeS3TargetRoutingTest.kt"
+    },
+    "io.legado.app.lib.cloud.S3PreparedPayloadTest": {
+      "methods": [
+        "lowHeap128MiBActualSnapshotAndTwoReplaysMatchIndependentDigest",
+        "cloneOrStageOwnsExactBytesAfterSourceMutationAndSecondOpenNeverNeeded",
+        "realBasicDecoderReadsSealedSnapshotNotReopenedSource",
+        "truncationOverflowReadFailureAndCancellationDeleteOnlyOwnedStage",
+        "knownSizeAndDiskReserveRejectBeforeOpeningSource"
+      ],
+      "path": "app/src/test/java/io/legado/app/lib/cloud/S3PreparedPayloadTest.kt"
+    },
+    "io.legado.app.lib.cloud.S3SignerStreamingTest": {
+      "methods": [
+        "replayableSynthetic128MiBStreamingHashAndBodyFailureAreReal",
+        "emptyLengthMismatchOneShotAndDuplexNeverBecomeUnsigned",
+        "typedSignerAlwaysUsesTheSameSealedBytesAsItsDigest"
+      ],
+      "path": "app/src/test/java/io/legado/app/lib/cloud/S3SignerStreamingTest.kt"
+    },
+    "io.legado.app.ui.config.NativeProtectedBackupHostTest": {
+      "methods": [
+        "materialOneTimePasswordAndExactCloudEntryIdentity",
+        "miuixOneTimePasswordAndExactCloudEntryIdentity",
+        "actualCloudProtectedHostWrongPasswordRetriesSingleFetchAndCancelsWithoutWrites",
+        "actualBasicPreviewOnlyAppliesWhitelistAndPreservesExistingBookAndFullClock",
+        "materialPendingRegistryReauthCancelAndExplicitLocalDiscard",
+        "miuixPendingSectionApprovalNeverReplaysFullRestore",
+        "materialActualTypographyConsentSeparatesFontAndConflict",
+        "miuixActualTypographyConsentSeparatesFontAndConflict"
+      ],
+      "path": "app/src/test/java/io/legado/app/ui/config/NativeProtectedBackupHostTest.kt"
+    }
+  },
+  "two": {
+    "io.legado.app.help.ai.AiReadAloudReidentifyTest": {
+      "methods": [
+        "httpErrorClassifierDistinguishesTimeoutAuthAndRedactsSecrets",
+        "reidentifyBypassesExactCacheAndReplacesAtomicallyWithoutWritingRunning",
+        "reidentifyBypassesRetryCapOfThreeAndResetsRetryCountOnSuccess",
+        "reidentifyDeduplicatesConcurrentRequestsForSameCacheKey",
+        "reidentifyFailureAndCancellationPreserveExistingSuccessRow",
+        "reidentifyRejectsCommitWhenManualEditOccursMidFlight",
+        "staleContextGuardDetectsBookChapterUrlOrModelSwitch"
+      ],
+      "path": "app/src/test/java/io/legado/app/help/ai/AiReadAloudReidentifyTest.kt"
+    },
+    "io.legado.app.help.ai.NextRoleProjectionRoomTest": {
+      "methods": [
+        "projectionHasNoDatabaseWritesAndNaturalPromotionAppliesExactlyOnce",
+        "manualEditAndInvalidDirectoryRejectWithoutChangingRoleOrCache",
+        "ownerCancellationDuringPromotionRollsBackActualCharacterAndCacheRows"
+      ],
+      "path": "app/src/test/java/io/legado/app/help/ai/NextRoleProjectionRoomTest.kt"
+    },
+    "io.legado.app.help.crypto.CompatibleProtectedBackupZipTest": {
+      "methods": [
+        "exactSixKeyProjectionAndLegacyCompatibleTypedXmlNoOtherPrefWrites",
+        "fullOuterContainsOnlySafePublicProjectionAndAuthenticatedPrivateOldRows",
+        "wrongPasswordProjectionTamperAndInvalidAuthenticatedProofDoNotExposeInner",
+        "malformedReservedNeverLegacyAndCancellationCleansStage",
+        "actualZipFileReadsSparseMultipartOffsetZip64WithFakeRawRejected",
+        "actualMultiPartAtMoreThan256MiBStreamsWithNoExtraRawOpenStage"
+      ],
+      "path": "app/src/test/java/io/legado/app/help/crypto/CompatibleProtectedBackupZipTest.kt"
+    },
+    "io.legado.app.help.crypto.ProtectedBackupArchiveTest": {
+      "methods": [
+        "genuine64MiBZipTwoIndependentPasswordsAndFreshSalt",
+        "authenticatedHeaderAndBodyInteroperateWithIndependentJca",
+        "badAuthenticationLengthVersionAndCancellationLeaveOriginalAndNoStage",
+        "fixedPublishedVectorsAndOversizedHeaderRejectBeforeStage",
+        "legacyDetectionDoesNotGuessProtectedOrUnknown"
+      ],
+      "path": "app/src/test/java/io/legado/app/help/crypto/ProtectedBackupArchiveTest.kt"
+    },
+    "io.legado.app.help.readaloud.NextChapterReadAloudPolicyTest": {
+      "methods": [
+        "onlyNaturalAdjacentHandoffMatchesOriginalOwner",
+        "existingContentSkipsRetryAndMissingContentRetriesExactlyOnce",
+        "staleOwnerAndCancellationNeverRetryOrReturnCandidate",
+        "readerFailurePayloadNeverEntersSpeculativeAiOrSpeech",
+        "exactPrefetchCacheReusedAndFailedProducerNeverPromotesPrimarySilence"
+      ],
+      "path": "app/src/test/java/io/legado/app/help/readaloud/NextChapterReadAloudPolicyTest.kt"
+    },
+    "io.legado.app.help.storage.ArchiveTransferCipherTest": {
+      "methods": [
+        "exactLegacyHutoolMd5AndAesInteroperabilityAcrossIndependentDevices",
+        "noWrongKeyPlaintextEncodingGuessOrUseAfterClose"
+      ],
+      "path": "app/src/test/java/io/legado/app/help/storage/ArchiveTransferCipherTest.kt"
+    },
+    "io.legado.app.help.storage.BackupConfigReadonlyTest": {
+      "methods": [
+        "missingIgnoreFileIsNotCreatedByReadAndExplicitSaveStillWrites"
+      ],
+      "path": "app/src/test/java/io/legado/app/help/storage/BackupConfigReadonlyTest.kt"
+    },
+    "io.legado.app.help.storage.ExtendedFeatureBackupTest": {
+      "methods": [
+        "ttsPluginsRoundTripEncryptsSecretsAndSanitizesPathsAndTrust",
+        "extendedTablesRoundTripIdempotentlyWithForeignKeyRemappingAndFts",
+        "encryptionFailureCannotPublishPlaintextAndNewDeviceRequiresConsent",
+        "corruptSectionReportsFailureWhileUnmappedSummaryStaysPending",
+        "legacyBackupWithoutExtendedFilesIsNoOp",
+        "restorePreferenceValuePreservesStringSet"
+      ],
+      "path": "app/src/test/java/io/legado/app/help/storage/ExtendedFeatureBackupTest.kt"
+    },
+    "io.legado.app.help.storage.NativeExtendedFeatureBackupZipTest": {
+      "methods": [
+        "actualZipKeepsSetsAndSafePluginRowsAndReportsQuarantine"
+      ],
+      "path": "app/src/test/java/io/legado/app/help/storage/NativeExtendedFeatureBackupZipTest.kt"
+    },
+    "io.legado.app.help.storage.NativePendingArchiveStoreTest": {
+      "methods": [
+        "durableProtectedAndLegacyExactBytesBoundedOwnerAndKeyLoss"
+      ],
+      "path": "app/src/test/java/io/legado/app/help/storage/NativePendingArchiveStoreTest.kt"
+    },
+    "io.legado.app.help.storage.NativeProtectedBackupWriterTest": {
+      "methods": [
+        "actualFullAndBasicWriterPreserveOldArchiveAndNeverExposePrivateRowsOrAdvanceWrongClock"
+      ],
+      "path": "app/src/test/java/io/legado/app/help/storage/NativeProtectedBackupWriterTest.kt"
+    },
+    "io.legado.app.help.storage.NativeProtectedRestoreBoundaryTest": {
+      "methods": [
+        "actualPasswordRetryAndApprovedRowsNeverActivateForeignCredentials",
+        "basicAndLegacyOrdinarySettingsRetainPopulatedCredentialsAndData"
+      ],
+      "path": "app/src/test/java/io/legado/app/help/storage/NativeProtectedRestoreBoundaryTest.kt"
+    },
+    "io.legado.app.help.storage.NativeRestoreIdentityZipTest": {
+      "methods": [
+        "originalZipCollisionAndMetadataNeverActivateWrongRoutesOrTasks"
+      ],
+      "path": "app/src/test/java/io/legado/app/help/storage/NativeRestoreIdentityZipTest.kt"
+    },
+    "io.legado.app.help.storage.NativeRestoreSourceApprovalZipTest": {
+      "methods": [
+        "actualBackupPreviewCancelReselectPlaybackGuardAndApprovedCollision"
+      ],
+      "path": "app/src/test/java/io/legado/app/help/storage/NativeRestoreSourceApprovalZipTest.kt"
+    },
+    "io.legado.app.help.storage.ProtectedAppearanceAssetsTest": {
+      "methods": [
+        "actualSevenRootsFourLayoutsThemeAndFontDeduplicatedNoPaths",
+        "sameBasenameDifferentActualBytesNotMerged",
+        "traversalSymlinkForeignRemoteAndMissingNeverRead",
+        "unsupportedTypeAndFakeImageNotExported",
+        "api24And25ExplicitPendingForActualValidFile",
+        "changedSourceDuringReadNeverPublishesStaleBytes",
+        "sameSizeSameMtimeChangeAndOversizeNeverPublish",
+        "diskLimitAndCancellationCleanOnlyOwnedStagingWithoutTouchingPriorArchive",
+        "existingStageAndMalformedSnapshotCannotOverwrite"
+      ],
+      "path": "app/src/test/java/io/legado/app/help/storage/ProtectedAppearanceAssetsTest.kt"
+    },
+    "io.legado.app.help.storage.RestoreAiPrivateStateTest": {
+      "methods": [
+        "actualRoomMarkerConsentConflictAndDeletedPreferenceNeverResurrect"
+      ],
+      "path": "app/src/test/java/io/legado/app/help/storage/RestoreAiPrivateStateTest.kt"
+    },
+    "io.legado.app.help.storage.RestoreExecutableRulesTest": {
+      "methods": [
+        "actualTwoRoomDefinitionsRemainInertRuntimeRequiresBothAndOldIdsNeverRevive",
+        "realLayoutWriterAndMarkerFailureRollbackDoNotOverwriteUser"
+      ],
+      "path": "app/src/test/java/io/legado/app/help/storage/RestoreExecutableRulesTest.kt"
+    },
+    "io.legado.app.help.storage.RestoreIdentityPlanTest": {
+      "methods": [
+        "exactTwoRoomContractsNeverReplaceCollidingOrUnknownSources",
+        "oneToOneContractMatchingLocksSameIdBeforeRenumberingAndRejectsAmbiguity",
+        "localAssetsRequireExactCurrentOrManagedPathOrVerifiedArchivedBytes",
+        "localBackgroundMergeNeverOverwritesCurrentAssetAndRejectsSymlinks",
+        "contractIncludesEveryExecutableAndSynthesisFieldButNotPresentation"
+      ],
+      "path": "app/src/test/java/io/legado/app/help/storage/RestoreIdentityPlanTest.kt"
+    },
+    "io.legado.app.help.storage.RestoreKnowledgeReferencesTest": {
+      "methods": [
+        "actualTwoRoomRolesGroupsUndoRespectStableIdentityAndOrphanNamespaces",
+        "oldDisabledPluginPrefsCannotInvalidateLocallySelectedEngineSpeakerOrTrust",
+        "exhaustedNumericIdsAndReceiptWriteFailureNeverPartiallyInsert"
+      ],
+      "path": "app/src/test/java/io/legado/app/help/storage/RestoreKnowledgeReferencesTest.kt"
+    },
+    "io.legado.app.help.storage.RestoreSourceApprovalTest": {
+      "methods": [
+        "realTwoRoomApprovalAllocatesOnceAndNeverOverwritesOrExecutesRules",
+        "independentArchivesNeverBlockEachOtherOrResurrectRemovedAllocation",
+        "staleTargetOrInvalidOrphanMetadataCannotAllocateAndCryptoFailureWritesNothing",
+        "mappedReferencesAndRuntimeKeepLocalValuesAndRejectStaleSameKeyConsent"
+      ],
+      "path": "app/src/test/java/io/legado/app/help/storage/RestoreSourceApprovalTest.kt"
+    },
+    "io.legado.app.help.storage.VerifiedBackupPublicationTest": {
+      "methods": [
+        "verifiedAtomicReplacementOnlyAfterCompleteNewArchive",
+        "ioFailureCancellationAndBadVerificationPreserveExactPreviousZip",
+        "corruptedZipCrcCannotBecomeVerifiedCandidate",
+        "safFirstNewAndRepeatedLatestActuallyPreserveOldAndReportDifferentNames",
+        "safListFailureAliasAndTruncationNeverTouchOldId",
+        "safCleanupRefusalReportsIncompleteCandidateNotSuccess",
+        "safCancelDuringNewWriteKeepsPriorExactBytes",
+        "ownedStaleCleanupWillNotFollowASymlinkOutOfItsWorkspace",
+        "ownedGenerationCleanupCannotDeletePreviousArchivesOrUnknownScratch",
+        "mutexSerializesStartupCleanupAfterOwnerFinishes"
+      ],
+      "path": "app/src/test/java/io/legado/app/help/storage/VerifiedBackupPublicationTest.kt"
+    },
+    "io.legado.app.lib.cloud.NativeCloudBackupEntryTest": {
+      "methods": [
+        "actualS3PartialListShowsKnownProtectedFailedAndAllowsOnlyExplicitKnownDownload",
+        "actualS3CompleteListingStillRefusesUnknownAndTiedNewestAndLegacyDuplicate",
+        "actualWebDavFailedScanNotEmptySuccessAndBackendSwitchInvalidatesWholeResult",
+        "bothProtocolListingsOnlyOfferHistoricZipFilesNotOtherObjectsOrDirectories",
+        "s3ExactPrefixKeyAndDuplicateNamesRequireExplicitEntry",
+        "webdavDefaultNamespaceEncodedHrefAndBasicAuthStayOnConfiguredRoot",
+        "webdavForeignHrefAndReadRedirectNeverReachSecondServer",
+        "bothProtocolsRejectAuthorizationChangedTagAndTruncatedBodyWithoutReplacingLocal",
+        "s3OutOfPrefixListAndStaleCredentialsStopBeforeGet",
+        "webdavMidBodyRouteChangeAndCancellationLeaveNoPublishedArchive"
+      ],
+      "path": "app/src/test/java/io/legado/app/lib/cloud/NativeCloudBackupEntryTest.kt"
+    },
+    "io.legado.app.lib.cloud.NativeCloudConfigurationRestoreTest": {
+      "methods": [
+        "actualDormantMergePreservesActiveRoutesUsageAndMappings",
+        "staleRouteAndBusyRejectBeforeAnyWrite",
+        "strictDecodeNoLegacyPlaintextFallbackAndLegacyCurrentRoutePreserved",
+        "combinedNewPrivateSharedBoundaryRejectedAtomically"
+      ],
+      "path": "app/src/test/java/io/legado/app/lib/cloud/NativeCloudConfigurationRestoreTest.kt"
+    },
+    "io.legado.app.lib.cloud.NativePrivateMainWebDavUploadTest": {
+      "methods": [
+        "actualMainBackupUsesExactConfiguredRootAndSealedZipAcknowledgement",
+        "explicitS3FallbackCreatesOnlyConfiguredMissingDavChildrenAndPreservesBackendSetting",
+        "ownedBackupPublishesAndUploadsExactRoomZipToConfiguredWebDav",
+        "ownedBackupExplicitWebDavFallbackDoesNotChangeConfiguredS3Backend",
+        "basicWebDavConditionalCreateListsSeparatelyAndFetchesOnlyVerifiedBasic",
+        "redirectNeverForwardsProbeCreateOrPrivatePutToSecondServer",
+        "authorizationPermissionRateLimitAndNonAcknowledgementNeverChangeSettings",
+        "invalidRootAndForeignCollectionCannotReachPrivatePut",
+        "routeChangeDuringProbeOrAcceptedPutCannotYieldReceiptOrRetry",
+        "cancelInFlightPutLeavesNoAcknowledgementAndOwnedStageIsClean",
+        "sourceChangedAfterProbeNeverPutsOrDeletesOriginalAndOrdinaryGetStillWorks"
+      ],
+      "path": "app/src/test/java/io/legado/app/lib/cloud/NativePrivateMainWebDavUploadTest.kt"
+    },
+    "io.legado.app.ui.config.NativeBackupRestorePreviewTest": {
+      "methods": [
+        "materialActualApproval",
+        "miuixActualApprovalAtNarrowWidth",
+        "materialMemoryOnlyApproval",
+        "miuixMemoryOnlyApproval",
+        "materialExecutableRuntimeIndependentApproval",
+        "miuixExecutableRuntimeIndependentApproval"
+      ],
+      "path": "app/src/test/java/io/legado/app/ui/config/NativeBackupRestorePreviewTest.kt"
+    }
+  }
+}

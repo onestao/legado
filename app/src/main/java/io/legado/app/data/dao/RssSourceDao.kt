@@ -102,6 +102,10 @@ interface RssSourceDao {
     @get:Query("select max(customOrder) from rssSources")
     val maxOrder: Int
 
+    /** Restore uses collision-safe writes; normal editor/import API remains unchanged. */
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    fun insertRestoredSource(source:RssSource)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun insert(vararg rssSource: RssSource)
 

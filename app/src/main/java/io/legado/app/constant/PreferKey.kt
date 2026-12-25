@@ -116,6 +116,7 @@ object PreferKey {
     const val aiCurrentPersonaId = "aiCurrentPersonaId"
     const val aiImageProviderList = "aiImageProviderList"
     const val aiCurrentImageProviderId = "aiCurrentImageProviderId"
+    const val aiReadAloudNextPreanalysis = "aiReadAloudNextPreanalysis"
     const val aiReadAloudRoleEnabled = "aiReadAloudRoleEnabled"
     const val aiReadAloudRoleThreadCount = "aiReadAloudRoleThreadCount"
     const val aiReadAloudRoleContextParagraphs = "aiReadAloudRoleContextParagraphs"

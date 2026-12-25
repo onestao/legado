@@ -38,6 +38,9 @@ object AiTaskKeepAlive {
     private val activeTasks = ConcurrentHashMap<String, TaskState>()
     private var lastNotifyAt = 0L
 
+    /** Restore preview must not call activeCount: it can mutate expired jobs. */
+    internal fun hasActiveTasksForRestore():Boolean = activeTasks.isNotEmpty()
+
     val activeCount: Int
         get() = activeTaskSnapshot().size
 

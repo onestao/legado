@@ -44,6 +44,10 @@ internal fun Modifier.rawInteractiveLens(
     lensDp: Float = 10f,
     chromatic: Boolean = true,
     tintAlpha: Float = .35f,
+    // Ordinary nav/fixture callers keep their exact previous idle and held response.
+    // A bounded player primary control can opt into a stronger real idle lens.
+    idleDepthFraction:Float = .30f,
+    idleOffsetFraction:Float = .42f,
 ): Modifier {
     val opaque = containerColor.copy(alpha = 1f)
     val tint = remember(opaque, foregrounds, tintAlpha, controlForegrounds, sourceBackgrounds) {
@@ -57,6 +61,10 @@ internal fun Modifier.rawInteractiveLens(
     val p = pressure.takeIf(Float::isFinite)?.coerceIn(0f, 1f) ?: 0f
     val angle = lightAngle.takeIf(Float::isFinite) ?: 45f
     val depth = lensDp.takeIf(Float::isFinite)?.coerceIn(0f, 14f) ?: 0f
+    val idleDepth=idleDepthFraction.takeIf(Float::isFinite)?.coerceIn(.30f,1f) ?: .30f
+    val idleOffset=idleOffsetFraction.takeIf(Float::isFinite)?.coerceIn(.42f,1.4f) ?: .42f
+    val depthGain=if(idleDepth==.30f).70f else 1f-idleDepth
+    val offsetGain=if(idleOffset==.42f).98f else 1.4f-idleOffset
     // These captured values must also invalidate the local draw node when the
     // effect changes; Kyant 1.0.6 effects observer alone updates the effect,
     // not necessarily the actual consumer GraphicsLayer. Proven in G0.
@@ -66,14 +74,14 @@ internal fun Modifier.rawInteractiveLens(
         // Deliberately capture the mode even when the scalar geometry stays fixed.
         // The two branches draw identically but establish distinct local draw input.
         val validMode = if (chromatic) p >= 0f else p <= 1f
-        if (validMode && angle.isFinite() && depth >= 0f) drawContent()
+        if (validMode && angle.isFinite() && depth >= 0f && idleDepth >= .30f && idleOffset >= .42f) drawContent()
     }.drawBackdrop(
         backdrop = reader, shape = { shape },
         effects = {
             effect.appliedChromatic = null
             if (hardware) {
-                lens((depth * (.30f + .70f * p)).dp.toPx(),
-                    (depth * .42f + depth * .98f * p).dp.toPx(),
+                lens((depth * (idleDepth + depthGain * p)).dp.toPx(),
+                    (depth * idleOffset + depth * offsetGain * p).dp.toPx(),
                     chromaticAberration = chromatic)
                 if (renderEffect != null) effect.appliedChromatic = chromatic
             }

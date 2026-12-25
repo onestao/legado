@@ -1,0 +1,35 @@
+<resources>
+    <string name="restore_preview_title">审阅备份</string>
+    <string name="restore_preview_message">新音源或规则可能包含可执行代码。只导入你明确选择的新来源；已核验的本机来源直接复用，冲突待处理。不会自动测试、联网合成或开始播放。</string>
+    <string name="restore_preview_counts">已匹配 %1$d · 可选择 %2$d · 待核验 %3$d</string>
+    <string name="restore_preview_invalid">部分来源无法核验，请保留原备份。</string>
+    <string name="restore_preview_playing">请先结束正在播放或朗读的内容，再选择此备份继续恢复。</string>
+    <string name="restore_preview_clear">取消全选</string>
+    <string name="restore_preview_select_all">全选新来源</string>
+    <string name="restore_preview_selected">已选 %1$d 项</string>
+    <string name="restore_preview_http">HTTP 音源</string>
+    <string name="restore_preview_book">书源</string>
+    <string name="restore_preview_rss">订阅源</string>
+    <string name="restore_preview_group">%1$s（%2$d）</string>
+    <string name="restore_preview_matched">已核验，复用本机</string>
+    <string name="restore_preview_blocked">冲突或身份不明，待处理</string>
+    <string name="restore_preview_collision">分配新标识，保留本机来源</string>
+    <string name="restore_preview_new">新可执行规则，需明确确认</string>
+    <string name="restore_preview_safe_only">仅恢复安全资料</string>
+    <string name="restore_preview_apply_selected">恢复已选资料</string>
+    <string name="restore_preview_failed">恢复未能继续，请保留原备份并重新审阅。</string>
+
+    <string name="restore_preview_ai_private">私人 AI 资料</string>
+    <string name="restore_preview_ai_private_details">聊天及阅读问答、助手、世界书和已保存提示词。不会运行 AI 或开始朗读。</string>
+    <string name="restore_preview_ai_legacy">旧版明文 AI 资料。仅明确勾选后恢复，冲突保留待处理。</string>
+    <string name="restore_preview_ai_invalid">私人 AI 资料无法核验，请保留原备份。</string>
+    <string name="restore_preview_ai_busy">请结束正在进行的 AI 任务，再重新选择备份恢复。</string>
+    <string name="restore_preview_executable">段落规则和阅读菜单按键</string>
+    <string name="restore_preview_executable_details">脚本可能在你手动启用后执行。新规则保持禁用，新按键仅导入库存。</string>
+    <string name="restore_preview_executable_legacy">旧档包含明文脚本。仅导入定义，不自动启用或执行。</string>
+    <string name="restore_preview_executable_invalid">脚本或菜单备份无法核验，请保留原备份。</string>
+    <string name="restore_preview_runtime">源运行期数据及登录资料</string>
+    <string name="restore_preview_runtime_details">可能含账号及私密变量，只恢复已核验匹配的源；脚本资料还需要同时选择脚本选项。</string>
+    <string name="restore_preview_runtime_legacy">旧明文运行资料可能含账号及私密变量，仅在信任此备份时恢复。</string>
+    <string name="restore_preview_runtime_invalid">源运行期资料无法核验，请保留原备份。</string>
+</resources>

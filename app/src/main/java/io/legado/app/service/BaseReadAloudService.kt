@@ -53,6 +53,9 @@ import io.legado.app.help.readaloud.ReadAloudSpeakerLoudnessManager
 import io.legado.app.help.readaloud.ReadAloudSpeechPlanItem
 import io.legado.app.help.glide.ImageLoader
 import io.legado.app.help.readaloud.ReadAloudSpeechPlanner
+import io.legado.app.help.readaloud.NextChapterReadAloudOwner
+import io.legado.app.help.readaloud.awaitNextReadAloudChapter
+import io.legado.app.help.readaloud.hasRealReadAloudContent
 import io.legado.app.help.readaloud.bgm.ReadAloudBgmPlayer
 import io.legado.app.help.readaloud.speech.SpeechRoute
 import io.legado.app.lib.permission.Permissions
@@ -82,6 +85,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.Dispatchers.Main
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -239,7 +244,62 @@ abstract class BaseReadAloudService : BaseService(),
     private var registeredPhoneStateListener = false
     private var dsJob: Job? = null
     private val nextRolePrewarmLock = Any()
-    private val nextRolePrewarmJobs = linkedMapOf<String, Job>()
+    // This service owns one adjacent candidate, including a completed/failed attempt marker.
+    private class NextRoleWork(val owner: NextChapterReadAloudOwner) {
+        val bookUrl get() = owner.bookUrl
+        val sourceIndex get() = owner.sourceIndex
+        val targetIndex get() = owner.targetIndex
+        val session get() = owner.session
+        @Volatile var candidate: AiReadAloudRoleService.NextRoleCandidate? = null
+        @Volatile var job: Job? = null
+        @Volatile var handoff = false
+    }
+    @Volatile private var nextRoleWork: NextRoleWork? = null
+    private var lastNextRoleAttempt: NextChapterReadAloudOwner? = null
+
+    private fun discardNextRoleWork() = synchronized(nextRolePrewarmLock) {
+        nextRoleWork?.job?.cancel()
+        nextRoleWork = null
+        onNextRoleWorkInvalidated()
+    }
+
+    protected open fun onNextRoleWorkInvalidated() = Unit
+
+    private fun nextRoleOwner(work: NextRoleWork): Boolean =
+        nextRoleWork === work && !work.handoff && AppConfig.aiReadAloudNextPreanalysis &&
+            work.owner.sourceMatches(ReadBook.book?.bookUrl, ReadBook.durChapterIndex, activeSessionId, isPlay())
+
+    internal fun nextRoleCandidateForPrefetch(chapter: TextChapter): AiReadAloudRoleService.NextRoleCandidate? {
+        val work = nextRoleWork ?: return null
+        val candidate = work.candidate ?: return null
+        return candidate.takeIf { nextRoleOwner(work) && it.chapter === chapter &&
+            ReadBook.nextTextChapter === chapter &&
+            AiReadAloudRoleService.nextCandidateStillValid(it) }
+    }
+
+    internal fun nextRolePrefetchOwner(chapter: TextChapter): Boolean {
+        val work = nextRoleWork ?: return false
+        return nextRoleOwner(work) && ReadBook.nextTextChapter === chapter
+    }
+
+    private fun captureNextHandoff(): Unit = synchronized(nextRolePrewarmLock) {
+        val work = nextRoleWork
+        if (work != null && nextRoleOwner(work) && work.candidate != null) {
+            work.handoff = true
+            work.job?.cancel()
+        } else {
+            discardNextRoleWork()
+        }
+    }
+
+    private fun takeNextHandoff(bookUrl: String?, target: TextChapter?, play: Boolean): NextRoleWork? =
+        synchronized(nextRolePrewarmLock) {
+            val old = nextRoleWork
+            if (old != null && old.owner.entryMatches(bookUrl, target?.chapter?.index, play, old.handoff) &&
+                old.candidate?.chapter === target) old
+            else { discardNextRoleWork(); null }
+        }
+
     private var rolePlaybackBlocked = false
     private var blockedPageIndex = 0
     private var blockedStartPos = 0
@@ -406,15 +466,28 @@ abstract class BaseReadAloudService : BaseService(),
             newReadAloud(play, pageIndex, startPos)
         }
         observeEvent<Bundle>(EventBus.READ_ALOUD_CONFIG_CHANGED) {
+            // Any actual speech/engine change supersedes uncommitted next roles.
             when (it.getString(EventBus.READ_ALOUD_CONFIG_SCOPE)) {
+                EventBus.READ_ALOUD_CONFIG_SCOPE_RATE -> {
+                    discardNextRoleWork()
+                    onReadAloudRateConfigChanged()
+                }
+                EventBus.READ_ALOUD_CONFIG_SCOPE_ENGINE -> {
+                    discardNextRoleWork()
+                    restartOrRebuildReadAloud()
+                }
+                EventBus.READ_ALOUD_CONFIG_SCOPE_SPEECH -> {
+                    discardNextRoleWork()
+                    rebuildCurrentReadAloud()
+                }
+                EventBus.READ_ALOUD_CONFIG_SCOPE_AVAILABILITY -> {
+                    discardNextRoleWork()
+                    onEngineAvailabilityChanged()
+                }
                 EventBus.READ_ALOUD_CONFIG_SCOPE_AUDIO -> {
                     bgmPlayer.refreshConfig()
                     onReadAloudAudioConfigChanged()
                 }
-                EventBus.READ_ALOUD_CONFIG_SCOPE_RATE -> onReadAloudRateConfigChanged()
-                EventBus.READ_ALOUD_CONFIG_SCOPE_ENGINE -> restartOrRebuildReadAloud()
-                EventBus.READ_ALOUD_CONFIG_SCOPE_SPEECH -> rebuildCurrentReadAloud()
-                EventBus.READ_ALOUD_CONFIG_SCOPE_AVAILABILITY -> onEngineAvailabilityChanged()
             }
         }
         observeEvent<Boolean>(EventBus.READ_ALOUD_PANEL_ACTIVE) { active ->
@@ -429,6 +502,13 @@ abstract class BaseReadAloudService : BaseService(),
             syncReadAloudFloatingWindow(requestPermission = false)
         }
         observeSharedPreferences { _, key ->
+            if (key?.startsWith("aiReadAloudRole") == true ||
+                key?.startsWith("aiReadAloudAutoCreate") == true ||
+                key == PreferKey.aiReadAloudNextPreanalysis ||
+                key == PreferKey.readAloudByPage ||
+                key?.startsWith("aiProvider") == true || key?.startsWith("aiModel") == true) {
+                discardNextRoleWork()
+            }
             when (key) {
                 PreferKey.ignoreAudioFocus,
                 PreferKey.pauseReadAloudWhilePhoneCalls -> {
@@ -520,10 +600,7 @@ abstract class BaseReadAloudService : BaseService(),
         notificationManager.cancel(NotificationId.ReadAloudService)
         upMediaSessionPlaybackState(PlaybackStateCompat.STATE_STOPPED)
         mediaSessionCompat.release()
-        synchronized(nextRolePrewarmLock) {
-            nextRolePrewarmJobs.values.forEach { it.cancel() }
-            nextRolePrewarmJobs.clear()
-        }
+        discardNextRoleWork()
         if (!skipDestroyProgressUpload) {
             ReadBook.uploadProgress()
         }
@@ -604,7 +681,9 @@ abstract class BaseReadAloudService : BaseService(),
         val targetChapter = ReadBook.curTextChapter
         val bookUrl = book?.bookUrl
         val characterBookKey = book?.characterBookKey()
+        val handoff = takeNextHandoff(bookUrl, targetChapter, play)
         val sessionId = beginReadAloudSession(bookUrl, targetChapter)
+        val startMutation = playbackStateMutationVersion.get()
         execute(executeContext = IO) {
             rolePlaybackBlocked = false
             blockedPageIndex = pageIndex
@@ -630,12 +709,28 @@ abstract class BaseReadAloudService : BaseService(),
                 message = if (play) "准备朗读" else ""
             )
             val roleContentList = baseCues.map { it.text }
+            if (!AppConfig.aiReadAloudRoleEnabled && handoff != null) synchronized(nextRolePrewarmLock) {
+                if (nextRoleWork === handoff) discardNextRoleWork()
+            }
             var roleCacheKey: String? = null
             if (AppConfig.aiReadAloudRoleEnabled) {
-                val roleResult = AiReadAloudRoleService.ensurePlayableCache(
-                    ReadBook.book,
-                    textChapter,
-                    roleContentList
+                val promoted = handoff?.candidate?.let { candidate ->
+                    try {
+                        AiReadAloudRoleService.promoteNextCandidate(candidate, ReadBook.book, textChapter, roleContentList) {
+                            nextRoleWork === handoff && playbackStateMutationVersion.get() == startMutation &&
+                                !pause && isActiveSession(sessionId, bookUrl, textChapter) &&
+                                isStillCurrentChapter(bookUrl, textChapter)
+                        }
+                    } catch (cancelled: CancellationException) { throw cancelled }
+                      catch (_: Exception) { null }
+                }
+                synchronized(nextRolePrewarmLock) {
+                    if (nextRoleWork === handoff) discardNextRoleWork()
+                }
+                if (handoff != null && (playbackStateMutationVersion.get() != startMutation ||
+                    !isActiveSession(sessionId, bookUrl, textChapter))) return@execute
+                val roleResult = promoted ?: AiReadAloudRoleService.ensurePlayableCache(
+                    ReadBook.book, textChapter, roleContentList
                 )
                 if (roleResult.status != AiReadAloudRoleState.STATUS_SUCCESS || roleResult.segmentCount <= 0) {
                     launch(Main) {
@@ -649,7 +744,6 @@ abstract class BaseReadAloudService : BaseService(),
                 ) {
                     return@execute
                 }
-                queueNextChapterRoleCache()
             }
             val speechPlan = ReadAloudSpeechPlanner.build(
                 bookUrl = characterBookKey,
@@ -683,7 +777,6 @@ abstract class BaseReadAloudService : BaseService(),
                     )
                 }
             }
-            queueNextChapterRoleCache()
             if (contentList.isNotEmpty()) {
                 val startChapterPosition = textChapter.getReadLength(pageIndex) + startPos
                 nowSpeak = if (toLast) {
@@ -703,7 +796,8 @@ abstract class BaseReadAloudService : BaseService(),
             }
             launch(Main) {
                 if (!isActiveSession(sessionId, bookUrl, textChapter)) return@launch
-                if (play) play() else pageChanged = true
+                if (play && (handoff == null || playbackStateMutationVersion.get() == startMutation)) play()
+                else pageChanged = true
             }
         }.onError {
             AppLog.put("启动朗读出错\n${it.localizedMessage}", it, true)
@@ -783,75 +877,72 @@ abstract class BaseReadAloudService : BaseService(),
     }
 
     private fun queueNextChapterRoleCache() {
-        if (!AppConfig.aiReadAloudRoleEnabled && !AppConfig.aiReadAloudBgmEnabled) return
+        val roleEnabled = AppConfig.aiReadAloudRoleEnabled && AppConfig.aiReadAloudNextPreanalysis
+        if (!roleEnabled && !AppConfig.aiReadAloudBgmEnabled) return
+        if (!isPlay() || contentList.isEmpty()) return
         val book = ReadBook.book ?: return
-        val nextIndex = ReadBook.durChapterIndex + 1
-        if (nextIndex >= ReadBook.chapterSize) return
-        val key = "${book.bookUrl}:$nextIndex"
+        val source = ReadBook.durChapterIndex
+        val target = source + 1
+        val session = activeSessionId
+        if (target >= ReadBook.chapterSize || playbackBookUrl != book.bookUrl ||
+            playbackChapterIndex != source) return
         synchronized(nextRolePrewarmLock) {
-            nextRolePrewarmJobs.entries.removeAll { !it.value.isActive }
-            if (nextRolePrewarmJobs[key]?.isActive == true) return
-        }
-        val job = lifecycleScope.launch(IO) {
-            runCatching {
-                prewarmNextChapterRoleCache(book.bookUrl, nextIndex)
-            }.onFailure {
-                if (it !is CancellationException) {
-                    AppLog.putDebug("下一章角色预分配失败: ${it.localizedMessage ?: it.javaClass.simpleName}")
-                }
-            }
-        }
-        job.invokeOnCompletion {
-            synchronized(nextRolePrewarmLock) {
-                if (nextRolePrewarmJobs[key] === job) {
-                    nextRolePrewarmJobs.remove(key)
-                }
-            }
-        }
-        synchronized(nextRolePrewarmLock) {
-            nextRolePrewarmJobs[key] = job
-            while (nextRolePrewarmJobs.size > 3) {
-                val firstKey = nextRolePrewarmJobs.keys.firstOrNull() ?: break
-                nextRolePrewarmJobs.remove(firstKey)?.cancel()
-            }
+            val owner = NextChapterReadAloudOwner(book.bookUrl, source, target, session)
+            if (lastNextRoleAttempt == owner) return
+            lastNextRoleAttempt = owner
+            discardNextRoleWork()
+            val work = NextRoleWork(owner)
+            nextRoleWork = work
+            work.job = lifecycleScope.launch(IO, start = CoroutineStart.LAZY) {
+                try { prewarmNextChapterRoleCache(work) }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { /* Normal current entry handles unavailable content. */ }
+            }.also { it.start() }
         }
     }
 
-    private suspend fun prewarmNextChapterRoleCache(bookUrl: String, chapterIndex: Int) {
-        if (!AppConfig.aiReadAloudRoleEnabled && !AppConfig.aiReadAloudBgmEnabled) return
-        var nextChapter: TextChapter? = null
-        repeat(6) { attempt ->
-            if (ReadBook.book?.bookUrl != bookUrl || ReadBook.durChapterIndex + 1 != chapterIndex) return
-            nextChapter = ReadBook.nextTextChapter?.takeIf { it.isCompleted }
-            if (nextChapter != null) return@repeat
-            if (attempt < 5) delay(1200)
+    private suspend fun prewarmNextChapterRoleCache(work: NextRoleWork) {
+        fun owned() = nextRoleWork === work && !work.handoff &&
+            work.owner.sourceMatches(ReadBook.book?.bookUrl, ReadBook.durChapterIndex, activeSessionId, isPlay())
+        fun ready() = ReadBook.nextTextChapter?.takeIf {
+            it.isCompleted && it.chapter.index == work.targetIndex &&
+                it.chapter.bookUrl == work.bookUrl &&
+                hasRealReadAloudContent(it.buildReadAloudCues(readAloudByPage).map { cue -> cue.text })
         }
-        val readyChapter = nextChapter ?: return
+        val readyChapter = awaitNextReadAloudChapter(::owned, ::ready,
+            waitForInitialLoad = {
+                repeat(5) { if (ready() == null && owned()) delay(1200) }
+            },
+            retryOnce = {
+                // One bounded read retry; existing loader's generation gate refuses an active load.
+                withTimeoutOrNull(20_000L) {
+                    ReadBook.retryNextReadAloudChapter(work.bookUrl, work.sourceIndex, work.targetIndex)
+                    repeat(5) { if (ready() == null && owned()) delay(1000) }
+                }
+            }) ?: return
         val cues = readyChapter.buildReadAloudCues(readAloudByPage)
-        if (cues.isEmpty()) return
-        val roleResult = if (AppConfig.aiReadAloudRoleEnabled) {
-            AiReadAloudRoleService.ensureCache(
-                book = ReadBook.book,
-                textChapter = readyChapter,
-                paragraphs = cues.map { it.text },
-                stage = AiReadAloudRoleState.STAGE_NEXT
-            )
-        } else {
-            null
+        if (cues.isEmpty() || !owned()) return
+        val book = ReadBook.book ?: return
+        val multiRole = AppConfig.aiReadAloudRoleEnabled
+        val actualCache = if (multiRole) AiReadAloudRoleService.cacheForPlayback(book, readyChapter, cues.map { it.text }) else null
+        if (multiRole && AppConfig.aiReadAloudNextPreanalysis && actualCache == null) {
+            val candidate = withTimeoutOrNull(120_000L) {
+                AiReadAloudRoleService.prepareNextCandidate(book, readyChapter, cues.map { it.text }) {
+                    nextRoleOwner(work) && ReadBook.nextTextChapter === readyChapter
+                }
+            }
+            if (candidate != null && nextRoleOwner(work) && ReadBook.nextTextChapter === readyChapter) {
+                synchronized(nextRolePrewarmLock) {
+                    if (nextRoleOwner(work)) work.candidate = candidate
+                }
+            }
         }
-        if (AppConfig.aiReadAloudBgmEnabled) {
-            val speechPlan = ReadAloudSpeechPlanner.build(
-                bookUrl = ReadBook.book?.characterBookKey(),
-                chapter = readyChapter,
-                baseCues = cues,
-                multiRoleEnabled = AppConfig.aiReadAloudRoleEnabled,
-                roleCacheKey = roleResult?.cacheKey
-            )
-            AiReadAloudBgmService.ensureChapterAssignments(
-                ReadBook.book,
-                readyChapter,
-                speechPlan.cues
-            )
+        // Existing exact/role-independent BGM prefetch stays in the old chapter-cache pipeline.
+        // Never use uncommitted role segments as BGM cache input.
+        if (AppConfig.aiReadAloudBgmEnabled && (!multiRole || actualCache != null) && owned()) {
+            val speechPlan = ReadAloudSpeechPlanner.build(book.characterBookKey(), readyChapter,
+                cues, multiRole, actualCache?.cacheKey)
+            AiReadAloudBgmService.ensureChapterAssignments(book, readyChapter, speechPlan.cues)
         }
     }
 
@@ -870,12 +961,14 @@ abstract class BaseReadAloudService : BaseService(),
         upReadAloudNotification()
         upMediaSessionPlaybackState(PlaybackStateCompat.STATE_PLAYING)
         postEvent(EventBus.ALOUD_STATE, Status.PLAY)
+        queueNextChapterRoleCache()
     }
 
     abstract fun playStop()
 
     @CallSuper
     open fun pauseReadAloud(abandonFocus: Boolean = true) {
+        discardNextRoleWork()
         playbackStateMutationVersion.incrementAndGet()
         previewPauseToken = null
         if (useWakeLock) {
@@ -917,6 +1010,7 @@ abstract class BaseReadAloudService : BaseService(),
         upMediaSessionPlaybackState(PlaybackStateCompat.STATE_PLAYING)
         postReadAloudPlaybackPhase(ReadAloudPlaybackState.PHASE_PREPARING)
         postEvent(EventBus.ALOUD_STATE, Status.PLAY)
+        queueNextChapterRoleCache()
     }
 
     abstract fun upSpeechRate(reset: Boolean = false)
@@ -1618,12 +1712,14 @@ abstract class BaseReadAloudService : BaseService(),
     abstract fun aloudServicePendingIntent(actionStr: String): PendingIntent?
 
     open fun prevChapter(continuePlayback: Boolean = true) {
+        discardNextRoleWork()
         toLast = false
         prepareChapterTransition(continuePlayback)
         ReadBook.moveToPrevChapter(true, toLast = false, fromReadAloud = true)
     }
 
     open fun nextChapter(continuePlayback: Boolean = true) {
+        if (continuePlayback) captureNextHandoff() else discardNextRoleWork()
         ReadBook.upReadTime()
         AppLog.putDebug("${ReadBook.curTextChapter?.chapter?.title} 朗读结束跳转下一章并朗读")
         prepareChapterTransition(continuePlayback)
@@ -1633,6 +1729,7 @@ abstract class BaseReadAloudService : BaseService(),
     }
 
     open fun selectChapter(chapterIndex: Int, continuePlayback: Boolean = true) {
+        discardNextRoleWork()
         if (chapterIndex !in 0 until ReadBook.chapterSize) return
         prepareChapterTransition(continuePlayback)
         ReadBook.openChapter(

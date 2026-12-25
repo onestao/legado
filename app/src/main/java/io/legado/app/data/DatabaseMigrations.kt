@@ -29,7 +29,16 @@ object DatabaseMigrations {
             MIGRATION_114_115,
             MIGRATION_115_116,
             MIGRATION_116_117,
+            MIGRATION_117_118,
         )
+    }
+
+    // No speculative legacy backfill: old empty routes and tier values have unknown provenance.
+    val MIGRATION_117_118 = object : Migration(117, 118) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE book_characters ADD COLUMN voiceBindingPolicy INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE book_characters ADD COLUMN roleLevelSource INTEGER NOT NULL DEFAULT 0")
+        }
     }
 
     // Preserve local primary keys, all relationships and voice routes; only add a portable identity.

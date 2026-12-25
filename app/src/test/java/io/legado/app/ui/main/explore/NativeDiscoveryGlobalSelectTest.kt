@@ -216,6 +216,7 @@ class NativeDiscoveryGlobalSelectTest {
                 it.boundsInRoot.width > 0 && it.boundsInRoot.height > 0
         }
         var diagnosticBar:RecyclerView?=null
+        var descendantTraversals=0
         var dialogAttempt=0
         var lastOpenedDialog:WeakReference<ComposeChoiceListDialog>?=null
         var lastOpenedDecor:WeakReference<View>?=null
@@ -266,6 +267,30 @@ class NativeDiscoveryGlobalSelectTest {
             }
         }
 
+        /**
+         * The real attached RecyclerView can request layout while this paused test host
+         * has no scheduled ViewRoot traversal (root.isLayoutRequested == false).
+         * Mark only the real dirty descendant's ancestor path, then run the host's actual
+         * measure/layout below. Never assign adapter data, force-bind a holder, invent
+         * visible text, unsuppress a layout, or advance the fixture's time budget.
+         */
+        fun prepareDescendantTraversal():Boolean {
+            val bar=diagnosticBar ?: return false
+            if(!bar.isAttachedToWindow||!bar.isShown||bar.isComputingLayout||bar.isLayoutSuppressed||
+                !(bar.isLayoutRequested||bar.hasPendingAdapterUpdates()))return false
+            val ancestors=ArrayList<View>()
+            var current:View?=bar
+            while(current!=null&&ancestors.size<64) {
+                ancestors.add(current)
+                if(current===root)break
+                current=current.parent as? View
+            }
+            if(ancestors.lastOrNull()!==root)return false
+            ancestors.forEach(View::forceLayout)
+            descendantTraversals++
+            return true
+        }
+
         fun pump(iteration:Int, label:String, startedNanos:Long) {
             val checkpointFrame=iteration==0 || iteration%64==0
             if(checkpointFrame) checkpoint("$label before-idle",iteration,startedNanos)
@@ -287,7 +312,8 @@ class NativeDiscoveryGlobalSelectTest {
             fragment.childFragmentManager.executePendingTransactions()
             val oldWidth=root.width
             val oldHeight=root.height
-            val relayout=root.isLayoutRequested || oldWidth!=width || oldHeight!=height
+            val descendantRequested=prepareDescendantTraversal()
+            val relayout=root.isLayoutRequested || descendantRequested || oldWidth!=width || oldHeight!=height
             if(relayout) {
                 root.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),
                     View.MeasureSpec.makeMeasureSpec(height,View.MeasureSpec.EXACTLY))
@@ -309,10 +335,18 @@ class NativeDiscoveryGlobalSelectTest {
                     dialogGeometryChanged=oldDialogWidth!=view.width || oldDialogHeight!=view.height
                 }
             }
-            if(checkpointFrame) checkpoint("$label after-layout",iteration,startedNanos)
+            if(checkpointFrame) {
+                checkpoint("$label after-layout",iteration,startedNanos)
+                println("DISCOVERY-TRAVERSAL realAncestorLayouts=$descendantTraversals " +
+                    "barLayout=${diagnosticBar?.isLayoutRequested} pending=${diagnosticBar?.hasPendingAdapterUpdates()} " +
+                    "suppressed=${diagnosticBar?.isLayoutSuppressed}")
+                System.out.flush()
+            }
             // Real draw on attach/geometry changes and periodic frames. Do not
             // force a full bitmap draw repeatedly against an unchanged root.
-            if(oldWidth!=root.width || oldHeight!=root.height || dialogGeometryChanged || dialogChanged || checkpointFrame) drawCurrent()
+            val descendantSettled=descendantRequested&&diagnosticBar?.hasPendingAdapterUpdates()==false
+            if(oldWidth!=root.width || oldHeight!=root.height || dialogGeometryChanged || dialogChanged ||
+                descendantSettled || checkpointFrame) drawCurrent()
             Snapshot.sendApplyNotifications()
             if(checkpointFrame) checkpoint("$label after-draw",iteration,startedNanos)
         }
@@ -546,8 +580,15 @@ class NativeDiscoveryGlobalSelectTest {
                 checkpoint("actual selection callback returned $index")
                 await("actual cache refresh/selection $index") {
                     dialogView()==null && map[labels[index]]==next && map[count]=="1" &&
-                        (bar.findViewHolderForAdapterPosition(index)?.itemView as? TextView)
-                            ?.text?.toString()=="${labels[index]}: $next"
+                        (bar.findViewHolderForAdapterPosition(index)?.itemView as? TextView)?.let{
+                            it.isAttachedToWindow&&it.isShown&&it.width>0&&it.height>0&&
+                                it.text.toString()=="${labels[index]}: $next"
+                        }==true
+                }
+                // Await just rendered the actual attached root with the real rebound
+                // holder and no dialog; retain its pixels as independent visible evidence.
+                File(previews,"${engine.name}-$dark-$index-actual-refreshed-chip.png").outputStream().use {
+                    check(frame.compress(Bitmap.CompressFormat.PNG,100,it))
                 }
                 selectionEvidence=null
                 open(index,next)

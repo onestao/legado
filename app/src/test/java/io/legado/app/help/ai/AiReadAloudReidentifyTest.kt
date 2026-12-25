@@ -229,6 +229,8 @@ class AiReadAloudReidentifyTest {
         val result = job.await()
         assertEquals(AiReadAloudRoleState.STATUS_SKIPPED, result.status)
         assertTrue(backend.rows["cache-manual"]?.segmentsJson.orEmpty().contains("用户最新手改"))
+        assertEquals(0, backend.persistCount)
+        assertEquals(0, backend.effectCount)
     }
 
     @Test
@@ -291,6 +293,9 @@ class AiReadAloudReidentifyTest {
     private class FakeReidentifyBackend(private val cacheKey: String) : AiReadAloudRoleService.ReidentifyBackend {
         val rows = LinkedHashMap<String, AiReadAloudRoleCache>()
         val upsertStatuses = mutableListOf<String>()
+        var persistCount = 0
+        var effectCount = 0
+        var contextValid = true
 
         override fun isEnabled(): Boolean = true
         override fun hasValidModel(): Boolean = true
@@ -318,27 +323,30 @@ class AiReadAloudReidentifyTest {
             rows[cache.cacheKey] = cache
         }
         override fun commitIfUnchanged(
-            cacheKey: String,
-            startManualVersion: Long,
-            existingSuccess: AiReadAloudRoleCache?,
-            startUpdatedAt: Long,
-            newCache: AiReadAloudRoleCache
+            expectedRows: Map<String, AiReadAloudRoleCache?>,
+            stillAllowed: () -> Boolean,
+            buildCache: () -> AiReadAloudRoleCache
         ): Boolean = synchronized(this) {
-            val latest = rows[cacheKey]
-            val changed = AiReadAloudRoleService.hasManualEditSince(cacheKey, startManualVersion) ||
-                (existingSuccess != null && latest != null && latest.updatedAt > startUpdatedAt)
-            if (changed) return@synchronized false
+            if (!stillAllowed() || expectedRows.any { (key, row) -> rows[key] != row }) return@synchronized false
+            val newCache = buildCache()
+            if (!stillAllowed()) return@synchronized false
             upsertStatuses += newCache.status
-            rows[cacheKey] = newCache
+            rows[newCache.cacheKey] = newCache
             true
         }
-        override fun persistCharacters(
+        override fun contextCurrent(book: Book, chapter: TextChapter, roleKey: AiReadAloudRoleService.RoleCacheKey,
+            paragraphs: List<String>, stage: String) = contextValid
+        override fun prepareCharacters(
             characterBookKey: String,
-            sourceBookUrl: String,
             segments: List<AiReadAloudRoleService.Segment>,
             candidates: List<AiReadAloudRoleService.CharacterCandidate>,
             paragraphs: List<String>
-        ): Pair<List<AiReadAloudRoleService.Segment>, List<Long>> = segments to emptyList()
+        ): () -> AiReadAloudRoleService.PersistedCharacters = {
+            persistCount++
+            AiReadAloudRoleService.PersistedCharacters(segments, emptyList())
+        }
+        override fun afterCharacterCommit(characterBookKey: String, sourceBookUrl: String, stage: String,
+            result: AiReadAloudRoleService.PersistedCharacters) { effectCount++ }
         override fun characterHash(bookKey: String): String = "char-hash"
         override fun voiceHash(bookKey: String): String = "voice-hash"
         override fun buildPreview(

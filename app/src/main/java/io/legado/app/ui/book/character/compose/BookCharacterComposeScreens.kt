@@ -230,7 +230,9 @@ data class CharacterEditDraft(
     val appearance: String = "",
     val personality: String = "",
     val biography: String = "",
-    val speechRouteJson: String = ""
+    val speechRouteJson: String = "",
+    val voiceSelectionChanged: Boolean = false,
+    val roleLevelSelected: Boolean = false
 )
 
 data class CharacterSpeechEngineUi(
@@ -856,7 +858,7 @@ fun CharacterEditScreen(
                 }
             }
             item { CharacterTextField("角色名称", draft.name, { onDraftChange(draft.copy(name = it)) }, singleLine = true) }
-            item { RoleSelector(draft.roleLevel) { onDraftChange(draft.copy(roleLevel = it)) } }
+            item { RoleSelector(draft.roleLevel) { onDraftChange(draft.copy(roleLevel = it, roleLevelSelected = true)) } }
             item { GenderSelector(draft.gender) { onDraftChange(draft.copy(gender = it)) } }
             item { CharacterTextField("角色年纪", draft.age, { onDraftChange(draft.copy(age = it)) }, singleLine = true) }
             item { CharacterTextField("角色身份", draft.identity, { onDraftChange(draft.copy(identity = it)) }, singleLine = true) }
@@ -870,7 +872,7 @@ fun CharacterEditScreen(
                     speechRouteJson = draft.speechRouteJson,
                     speechEngines = speechEngines,
                     allCatalogSpeechEngines = allCatalogSpeechEngines,
-                    onChange = { onDraftChange(draft.copy(speechRouteJson = it)) }
+                    onChange = { onDraftChange(draft.copy(speechRouteJson = it, voiceSelectionChanged = true)) }
                 )
             }
         }

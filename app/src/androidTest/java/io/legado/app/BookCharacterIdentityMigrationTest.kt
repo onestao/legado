@@ -48,4 +48,40 @@ class BookCharacterIdentityMigrationTest {
             assertTrue(runCatching { migrated.execSQL("UPDATE book_characters SET entityUuid=? WHERE id=12", arrayOf(identities[0])) }.isFailure)
         } finally { migrated.close() }
     }
+    @Test fun migration117To118PreservesBindingsTiersIdentityEdgesAndLegacyUnknown() {
+        val first = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        val second = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        val route = """{"toneID":"fixture-manual"}"""
+        helper.createDatabase("character-policy-migration", 117).apply {
+            execSQL("INSERT INTO book_characters(id,bookUrl,name,entityUuid,speechRouteJson,roleLevel) VALUES(?,?,?,?,?,?)",
+                arrayOf<Any>(11, "fixture-book", "A", first, route, 2))
+            execSQL("INSERT INTO book_characters(id,bookUrl,name,entityUuid,speechRouteJson,roleLevel) VALUES(?,?,?,?,?,?)",
+                arrayOf<Any>(12, "fixture-book", "B", second, "", 1))
+            execSQL("INSERT INTO book_character_relations(id,bookUrl,fromCharacterId,toCharacterId,relationName) VALUES(21,'fixture-book',11,12,'friend')")
+            execSQL("INSERT INTO knowledge_records(id,kind,scope,payload,updatedAt) VALUES('legacy','condition','fixture-book','{}',1)")
+            close()
+        }
+        val migrated = helper.runMigrationsAndValidate("character-policy-migration", 118, true,
+            DatabaseMigrations.MIGRATION_117_118)
+        try {
+            migrated.query("SELECT id,entityUuid,speechRouteJson,roleLevel,voiceBindingPolicy,roleLevelSource FROM book_characters ORDER BY id").use {
+                assertTrue(it.moveToFirst())
+                assertEquals(11L, it.getLong(0)); assertEquals(first, it.getString(1))
+                assertEquals(route, it.getString(2)); assertEquals(2, it.getInt(3))
+                assertEquals(0, it.getInt(4)); assertEquals(0, it.getInt(5))
+                assertTrue(it.moveToNext())
+                assertEquals(12L, it.getLong(0)); assertEquals(second, it.getString(1))
+                assertEquals("", it.getString(2)); assertEquals(1, it.getInt(3))
+                assertEquals(0, it.getInt(4)); assertEquals(0, it.getInt(5))
+                assertFalse(it.moveToNext())
+            }
+            migrated.query("SELECT fromCharacterId,toCharacterId,relationName FROM book_character_relations WHERE id=21").use {
+                assertTrue(it.moveToFirst()); assertEquals(11L, it.getLong(0)); assertEquals(12L, it.getLong(1)); assertEquals("friend", it.getString(2))
+            }
+            migrated.query("SELECT payload FROM knowledge_records WHERE id='legacy'").use {
+                assertTrue(it.moveToFirst()); assertEquals("{}", it.getString(0))
+            }
+        } finally { migrated.close() }
+    }
+
 }

@@ -5,6 +5,7 @@ import io.legado.app.constant.PreferKey
 import io.legado.app.utils.GSON
 import io.legado.app.utils.getPrefString
 import io.legado.app.utils.putPrefString
+import io.legado.app.utils.defaultSharedPreferences
 
 object ReadMenuButtonConfig {
 
@@ -61,6 +62,10 @@ object ReadMenuButtonConfig {
         val parsed = if (raw.isBlank()) null else runCatching {
             GSON.fromJson(raw, ButtonLayout::class.java)
         }.getOrNull()
+        return normalized(parsed)
+    }
+
+    private fun normalized(parsed:ButtonLayout?):ButtonLayout {
         val layout = sanitize(parsed ?: defaultLayout())
         return when {
             layout.isMisplacedAiDefault() -> defaultLayout()
@@ -70,9 +75,18 @@ object ReadMenuButtonConfig {
         }
     }
 
-    fun save(context: Context, layout: ButtonLayout) {
+    private val writerLock=Any()
+    fun save(context: Context, layout: ButtonLayout) = synchronized(writerLock) {
         context.putPrefString(PreferKey.readMenuButtonLayout, GSON.toJson(sanitize(layout)))
     }
+
+    /** Actual shared writer lock; import may not overwrite a user's explicit layout. */
+    internal fun commitRestoredLayout(context:Context,expected:Any?,layout:ButtonLayout):Boolean=synchronized(writerLock){
+        val prefs=context.defaultSharedPreferences
+        if(expected!=null || prefs.all[PreferKey.readMenuButtonLayout]!=expected || normalized(layout)!=layout)return@synchronized false
+        prefs.edit().putString(PreferKey.readMenuButtonLayout,GSON.toJson(layout)).commit()
+    }
+    internal fun validRestoredLayout(layout:ButtonLayout)=normalized(layout)==layout
 
     fun defaultLayout(): ButtonLayout {
         return ButtonLayout(defaultFirstRow(), defaultSecondRow())

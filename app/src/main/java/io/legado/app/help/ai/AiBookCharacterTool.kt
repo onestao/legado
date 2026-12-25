@@ -232,7 +232,7 @@ object AiBookCharacterTool {
 
     private fun assignCharacterSpeechRouteDefinition() = function(
         TOOL_ASSIGN_CHARACTER_SPEECH_ROUTE,
-        "给指定角色设置配音。可以传具体发言人，也可以 autoAssign=true 让本地根据可用发言人稳定分配。"
+        "给尚未配音且未手动设为默认的角色分配配音。已有配音或手动默认必须在角色页确认修改。"
     ) {
         bookProps(this)
         put("characterId", intProp("可选，角色 ID。"))
@@ -243,7 +243,7 @@ object AiBookCharacterTool {
         put("toneID", stringProp("可选，发言人的 toneID。"))
         put("emotionName", stringProp("可选，默认情绪名。"))
         put("emotionTag", stringProp("可选，默认情绪标志。"))
-        put("overwrite", booleanProp("可选，是否覆盖已有配音。默认 false。"))
+        put("overwrite", booleanProp("兼容旧调用；即使为 true 也不会覆盖已有配音或手动默认。"))
     }
 
     private fun batchAssignCharacterSpeechRoutesDefinition() = function(
@@ -257,11 +257,11 @@ object AiBookCharacterTool {
 
     private fun clearCharacterSpeechRoutesDefinition() = function(
         TOOL_CLEAR_CHARACTER_SPEECH_ROUTES,
-        "批量清空角色配音配置。默认只清空 AI 自动创建角色，避免误删用户手动配置。"
+        "检查角色是否可清除配音。已有配音或手动默认必须在角色页人工确认；此工具不会变更它们。"
     ) {
         bookProps(this)
-        put("autoCreatedOnly", booleanProp("可选，只清空 AI 自动创建角色，默认 true。"))
-        put("characterIdsJson", stringProp("可选，角色 ID 数组 JSON。传入时只清空这些角色。"))
+        put("autoCreatedOnly", booleanProp("可选，只检查 AI 自动创建角色，默认 true。"))
+        put("characterIdsJson", stringProp("可选，角色 ID 数组 JSON。传入时只检查这些角色。"))
     }
 
     private suspend fun listCharacters(args: JSONObject?): String = withContext(IO) {
@@ -291,7 +291,12 @@ object AiBookCharacterTool {
         val age = (optText(args, "ageStage") ?: optText(args, "age"))
             ?.let(BookCharacterProfileMeta::sanitizeAge)
             ?: old?.let(BookCharacterProfileMeta::ageOf).orEmpty()
-        val speechRouteJson = optText(args, "speechRouteJson") ?: old?.speechRouteJson.orEmpty()
+        val requestedRoute = optText(args, "speechRouteJson")
+        if (old != null && requestedRoute != null && requestedRoute != old.speechRouteJson && !old.mayAutoAssignVoice()) {
+            return@withContext errorJson("已有配音或已手动选择默认音色，请在角色页人工确认修改")
+        }
+        val speechRouteJson = requestedRoute ?: old?.speechRouteJson.orEmpty()
+        val requestedLevel = args?.optInt("roleLevel", -1)?.takeIf { it in BookCharacter.ROLE_NORMAL..BookCharacter.ROLE_MAIN }
         val character = (old ?: BookCharacter(bookUrl = bookKey)).copy(
             bookUrl = bookKey,
             name = name,
@@ -311,8 +316,9 @@ object AiBookCharacterTool {
                 ?: false,
             source = optText(args, "source") ?: old?.source.orEmpty(),
             lastDetectedAt = old?.lastDetectedAt ?: 0L,
-            roleLevel = (args?.takeIf { it.has("roleLevel") }?.optInt("roleLevel") ?: old?.roleLevel ?: BookCharacter.ROLE_NORMAL)
-                .coerceIn(BookCharacter.ROLE_NORMAL, BookCharacter.ROLE_MAIN),
+            // Existing tier is preserved; new model-supplied tier is a suggestion, not a manual decision.
+            roleLevel = old?.roleLevel ?: requestedLevel ?: BookCharacter.ROLE_NORMAL,
+            roleLevelSource = old?.roleLevelSource ?: if (requestedLevel != null) BookCharacter.ROLE_LEVEL_SOURCE_AI else BookCharacter.ROLE_LEVEL_SOURCE_UNKNOWN,
             sortOrder = old?.sortOrder ?: ((appDb.bookCharacterDao.maxCharacterOrder(bookKey) ?: -1) + 1),
             createdAt = old?.createdAt?.takeIf { it > 0 } ?: now,
             updatedAt = now
@@ -693,12 +699,12 @@ object AiBookCharacterTool {
         val book = resolveBook(args) ?: return@withContext errorJson("未找到书籍")
         val character = resolveCharacter(characterKey(book), args)
             ?: return@withContext errorJson("未找到角色")
-        val overwrite = args?.optBoolean("overwrite", false) ?: false
-        if (!overwrite && character.speechRouteJson.isNotBlank()) {
+        // This model tool has no user-confirmation signal; even overwrite=true cannot replace an existing binding.
+        if (!character.mayAutoAssignVoice()) {
             return@withContext JSONObject().apply {
                 put("ok", true)
                 put("skipped", true)
-                put("reason", "角色已有配音配置")
+                put("reason", "角色已有配音或已手动选择默认音色，请在角色页人工确认修改")
                 put("character", characterJson(character))
             }.toString()
         }
@@ -709,7 +715,9 @@ object AiBookCharacterTool {
                     val fresh = appDb.bookCharacterDao.getCharacter(character.id)
                     check(fresh != null && fresh.bookUrl == character.bookUrl &&
                         fresh.entityUuid == character.entityUuid &&
-                        fresh.speechRouteJson == character.speechRouteJson) { "角色配音已变化，请重新编辑。" }
+                        fresh.speechRouteJson == character.speechRouteJson &&
+                        fresh.voiceBindingPolicy == character.voiceBindingPolicy &&
+                        fresh.mayAutoAssignVoice()) { "角色配音已变化，请重新编辑。" }
                     val route = SpeechVoiceAssigner.selectRoute(fresh, prepared.validGroupsAtCommit(),
                         appDb.bookCharacterDao.characters(fresh.bookUrl))
                     require(route.isConfigured) { "没有可用发言人或配音参数为空" }
@@ -773,29 +781,16 @@ object AiBookCharacterTool {
         val bookKey = characterKey(book)
         val autoCreatedOnly = args?.optBoolean("autoCreatedOnly", true) ?: true
         val idFilter = parseLongSet(args?.optString("characterIdsJson"))
-        val updatedCharacters = mutableListOf<BookCharacter>()
-        appDb.bookCharacterDao.characters(bookKey)
-            .asSequence()
+        val selected = appDb.bookCharacterDao.characters(bookKey)
             .filter { idFilter.isEmpty() || it.id in idFilter }
             .filter { !autoCreatedOnly || it.autoCreated }
-            .filter { it.speechRouteJson.isNotBlank() }
-            .forEach { character ->
-                val updated = character.copy(
-                    speechRouteJson = "",
-                    updatedAt = System.currentTimeMillis()
-                )
-                appDb.bookCharacterDao.updateCharacter(updated)
-                updatedCharacters += updated
-            }
-        if (updatedCharacters.isNotEmpty()) {
-            ReadAloudConfigChangeNotifier.notifySpeech()
+        if (selected.any { !it.mayAutoAssignVoice() }) {
+            return@withContext errorJson("清除已有配音或更改手动默认设置需在角色页人工确认；未修改任何角色")
         }
         JSONObject().apply {
             put("ok", true)
-            put("updated", updatedCharacters.size)
-            put("characters", JSONArray().apply {
-                updatedCharacters.forEach { put(characterJson(it)) }
-            })
+            put("updated", 0)
+            put("characters", JSONArray())
         }.toString()
     }
 
@@ -1046,6 +1041,8 @@ object AiBookCharacterTool {
             put("personality", character.personality)
             put("biography", character.biography)
             put("roleLevel", character.roleLevel)
+            put("roleLevelSource", character.roleLevelSource)
+            put("voiceBindingPolicy", character.voiceBindingPolicy)
             put("roleLabel", character.roleLabel())
             put("speechRouteJson", character.speechRouteJson)
             put("speechRoute", speechRouteJson(character.speechRouteJson))

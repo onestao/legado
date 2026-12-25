@@ -48,6 +48,9 @@ import io.legado.app.help.readaloud.ReadAloudSpeakerLoudnessManager
 import io.legado.app.help.readaloud.ReadAloudSpeechPlan
 import io.legado.app.help.readaloud.ReadAloudSpeechPlanItem
 import io.legado.app.help.readaloud.ReadAloudSpeechPlanner
+import io.legado.app.help.readaloud.hasRealReadAloudContent
+import io.legado.app.help.readaloud.readAloudSpeakFileKey
+import io.legado.app.help.readaloud.ReadAloudSynthesisEffects
 import io.legado.app.help.readaloud.plugin.TtsPluginManager
 import io.legado.app.help.readaloud.speech.HttpTtsRequestOptions
 import io.legado.app.help.readaloud.speech.HttpTtsSingleRequestExecutor
@@ -174,7 +177,8 @@ class HttpReadAloudService : BaseReadAloudService(),
 
     private data class NextChapterSpeechPlan(
         val chapter: TextChapter,
-        val plan: ReadAloudSpeechPlan
+        val plan: ReadAloudSpeechPlan,
+        val candidate: AiReadAloudRoleService.NextRoleCandidate? = null
     )
 
     private data class SpeakAudioRequest(
@@ -188,7 +192,8 @@ class HttpReadAloudService : BaseReadAloudService(),
         val isFallback: Boolean,
         val speechItem: ReadAloudSpeechPlanItem?,
         val httpTts: HttpTTS?,
-        val ratePlan: CueRatePlan
+        val ratePlan: CueRatePlan,
+        val nextCandidate: AiReadAloudRoleService.NextRoleCandidate? = null
     )
 
     private data class SynthesisResult(
@@ -492,9 +497,32 @@ class HttpReadAloudService : BaseReadAloudService(),
         }
     }
 
-    private suspend fun preDownloadAudios(httpTts: HttpTTS?) {
-        val requests = waitForNextChapterAudioRequests(httpTts)
-        prepareAudioRequestsWithResults(requests, pauseOnFailure = false)
+    @Volatile private var nextAudioPrefetchJob: kotlinx.coroutines.Job? = null
+
+    override fun onNextRoleWorkInvalidated() {
+        nextAudioPrefetchJob?.cancel()
+    }
+
+    private suspend fun preDownloadAudios(httpTts: HttpTTS?) = coroutineScope {
+        val bookUrl = ReadBook.book?.bookUrl ?: return@coroutineScope
+        val source = ReadBook.durChapterIndex
+        val session = currentReadAloudSessionId
+        val task = launch {
+            val requests = waitForNextChapterAudioRequests(httpTts)
+            fun allowed(request: SpeakAudioRequest): Boolean =
+                isCurrentReadAloudSession(session) && BaseReadAloudService.isPlay() &&
+                    ReadBook.book?.bookUrl == bookUrl && ReadBook.durChapterIndex == source &&
+                    ReadBook.nextTextChapter === request.chapter &&
+                    (request.nextCandidate?.let { candidate ->
+                        nextRolePrefetchOwner(candidate.chapter) &&
+                            AiReadAloudRoleService.nextCandidateStillValid(candidate)
+                    } ?: true)
+            prepareAudioRequestsWithResults(requests, pauseOnFailure = false, prefetchAllowed = ::allowed)
+        }
+        nextAudioPrefetchJob = task
+        try { task.join() } finally {
+            if (nextAudioPrefetchJob === task) nextAudioPrefetchJob = null
+        }
     }
 
     private fun downloadAndPlayAudiosStream(startCueIndex: Int = nowSpeak, appendOnly: Boolean = false) {
@@ -549,7 +577,7 @@ class HttpReadAloudService : BaseReadAloudService(),
         val currentChapterIndex = ReadBook.durChapterIndex
         repeat(120) { attempt ->
             currentCoroutineContext().ensureActive()
-            if (ReadBook.book?.bookUrl != bookUrl || ReadBook.durChapterIndex != currentChapterIndex) {
+            if (!BaseReadAloudService.isPlay() || ReadBook.book?.bookUrl != bookUrl || ReadBook.durChapterIndex != currentChapterIndex) {
                 return emptyList()
             }
             val requests = buildNextChapterAudioRequests(httpTts)
@@ -601,7 +629,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                 isFallback = isFallback,
                 speechItem = nextPlan.plan.items.getOrNull(index),
                 httpTts = httpTtsForRoute(httpTts, playableRoute)
-            )
+            ).copy(nextCandidate = nextPlan.candidate)
         }
     }
 
@@ -663,7 +691,8 @@ class HttpReadAloudService : BaseReadAloudService(),
     private suspend fun prepareAudioRequestsWithResults(
         requests: List<SpeakAudioRequest>,
         pauseOnFailure: Boolean,
-        generation: Long? = null
+        generation: Long? = null,
+        prefetchAllowed: ((SpeakAudioRequest) -> Boolean)? = null
     ): Map<Int, SynthesisResult>? = coroutineScope {
         if (requests.isEmpty()) return@coroutineScope emptyMap()
         val resultByFile = ConcurrentHashMap<String, SynthesisResult>()
@@ -673,12 +702,15 @@ class HttpReadAloudService : BaseReadAloudService(),
             .mapValues { (_, items) ->
                 Semaphore(items.maxOf { it.synthesisThreadCount() }.coerceIn(1, 8))
             }
-        val globalSemaphore = Semaphore(maxSynthesisThreadCount(distinctRequests))
+        val globalSemaphore = Semaphore(if (prefetchAllowed != null) 1 else maxSynthesisThreadCount(distinctRequests))
         val allOk = distinctRequests.map { request ->
             async {
                 globalSemaphore.withPermit {
-                    engineSemaphores.getValue(request.engineLimitKey()).withPermit {
-                        val res = prepareAudioRequestWithResult(request, pauseOnFailure, generation)
+                    engineSemaphores.getValue(request.engineLimitKey()).withPermit nextRequest@{
+                        if (prefetchAllowed?.invoke(request) == false) return@nextRequest false
+                        val res = prepareAudioRequestWithResult(request, pauseOnFailure, generation,
+                            prefetch = prefetchAllowed != null)
+                        if (prefetchAllowed?.invoke(request) == false) return@nextRequest false
                         if (res != null) {
                             resultByFile[request.fileName] = res
                             true
@@ -691,7 +723,9 @@ class HttpReadAloudService : BaseReadAloudService(),
         }.awaitAll().all { it }
         if (!allOk) return@coroutineScope null
         requests.associate { req ->
-            req.index to (resultByFile[req.fileName] ?: SynthesisResult(
+            val result = resultByFile[req.fileName]
+            if (prefetchAllowed != null && result == null) return@coroutineScope null
+            req.index to (result ?: SynthesisResult(
                 success = true,
                 actualRoute = req.route,
                 actualFileName = req.fileName,
@@ -703,8 +737,10 @@ class HttpReadAloudService : BaseReadAloudService(),
     private suspend fun prepareAudioRequestWithResult(
         request: SpeakAudioRequest,
         pauseOnFailure: Boolean,
-        generation: Long?
+        generation: Long?,
+        prefetch: Boolean = false
     ): SynthesisResult? {
+        val effects = ReadAloudSynthesisEffects(prefetch)
         if (request.speakText.isEmpty()) {
             createSilentSound(request.fileName)
             return SynthesisResult(
@@ -716,7 +752,7 @@ class HttpReadAloudService : BaseReadAloudService(),
         }
         val routePlayable = SpeechRouteAvailability.isPlayable(request.route)
         if (routePlayable && hasSpeakFile(request.fileName)) {
-            learnSpeakerLoudness(request)
+            if (effects.learnLoudness) learnSpeakerLoudness(request)
             return SynthesisResult(
                 success = true,
                 actualRoute = request.route,
@@ -725,8 +761,10 @@ class HttpReadAloudService : BaseReadAloudService(),
             )
         }
         return runCatching {
-            val result = synthesizeRequestWithFallback(request)
+            val result = synthesizeRequestWithFallback(request, prefetch)
             if (!result.success) {
+                // A speculative failure is never a cache hit or successful silent audio.
+                if (!effects.permitErrorSilence) return null
                 result.error?.let { throw it }
                 createSilentSound(request.fileName)
                 SynthesisResult(
@@ -736,7 +774,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                     isFallback = request.isFallback
                 )
             } else {
-                learnSpeakerLoudness(request)
+                if (effects.learnLoudness) learnSpeakerLoudness(request)
                 result
             }
         }.getOrElse { throwable ->
@@ -761,7 +799,7 @@ class HttpReadAloudService : BaseReadAloudService(),
         }
     }
 
-    private suspend fun synthesizeRequestWithFallback(request: SpeakAudioRequest): SynthesisResult {
+    private suspend fun synthesizeRequestWithFallback(request: SpeakAudioRequest, prefetch: Boolean = false): SynthesisResult {
         val primaryAvailability = SpeechRouteAvailability.evaluate(request.route)
         val primary = if (primaryAvailability.playable && request.route != null) {
             synthesizeToSpeakFile(
@@ -810,7 +848,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                 )
             }
             if (result.success) {
-                if (primaryAvailability.playable && !primaryAvailability.isUserSuppressed) {
+                if (ReadAloudSynthesisEffects(prefetch).markInvalidRoute && primaryAvailability.playable && !primaryAvailability.isUserSuppressed) {
                     SpeechVoiceGroupRepository.markInvalidRoute(request.route, reason = "合成失败")
                 }
                 AppLog.putDebug("TTS 路由失败，已临时改用：${fallbackRoute.speakerName.ifBlank { fallbackRoute.engineType }}")
@@ -885,16 +923,17 @@ class HttpReadAloudService : BaseReadAloudService(),
     private fun buildNextChapterSpeechPlan(): NextChapterSpeechPlan? {
         val chapter = ReadBook.nextTextChapter?.takeIf { it.isCompleted } ?: return null
         val baseCues = chapter.buildReadAloudCues(readAloudByPage)
-        if (baseCues.isEmpty()) return null
+        if (!hasRealReadAloudContent(baseCues.map { it.text })) return null
         val roleCacheKey = if (AppConfig.aiReadAloudRoleEnabled) {
-            AiReadAloudRoleService.cacheForPlayback(
-                ReadBook.book,
-                chapter,
-                baseCues.map { it.text }
-            )?.cacheKey ?: return null
-        } else {
-            null
-        }
+            val cache = AiReadAloudRoleService.cacheForPlayback(ReadBook.book, chapter, baseCues.map { it.text })
+            if (cache == null) {
+                val candidate = nextRoleCandidateForPrefetch(chapter) ?: return null
+                if (candidate.paragraphs != baseCues.map { it.text.trimEnd() }.filter { it.isNotBlank() }) return null
+                return NextChapterSpeechPlan(chapter,
+                    ReadAloudSpeechPlanner.buildProvisional(chapter, baseCues, candidate), candidate)
+            }
+            cache.cacheKey
+        } else null
         val plan = ReadAloudSpeechPlanner.build(
             bookUrl = ReadBook.book?.characterBookKey(),
             chapter = chapter,
@@ -1403,8 +1442,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                 ?: ReadAloud.ttsEngine.orEmpty()
         }
         val effectiveRateKey = plan.cacheToken
-        return MD5Utils.md5Encode16(textChapter.readAloudTitle()) + "_" +
-            MD5Utils.md5Encode16("$engineKey-|-$routeKey-|-$effectiveRateKey-|-$content")
+        return readAloudSpeakFileKey(textChapter.readAloudTitle(), engineKey, routeKey, effectiveRateKey, content)
     }
 
     private fun TextChapter?.readAloudTitle(): String {

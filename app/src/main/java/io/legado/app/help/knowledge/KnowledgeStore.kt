@@ -203,6 +203,18 @@ class KnowledgeStore(
             items[it.id].orEmpty().map { item -> item.copy(id = 0, groupId = 0) }) }
     }
 
+    /** Numeric IDs are proof-only sidecar data, not imported DB primary keys. */
+    internal fun groupsWithIdentityForBackup(): List<Pair<Long,VoiceGroupSnapshot>> {
+        val dao=db.readAloudSpeakerGroupDao
+        val items=dao.items().groupBy{it.groupId}
+        return dao.groups().map{group->group.id to VoiceGroupSnapshot(group.copy(id=0),
+            items[group.id].orEmpty().map{it.copy(id=0,groupId=0)})}
+    }
+
+    /** Reuse actual validators. No normal commit, history write or notification. */
+    internal fun validateRestoredRecord(row:KnowledgeRecord) = validateRecord(row)
+    internal fun validateRestoredGroup(value:VoiceGroupSnapshot) = validateGroup(value,value.group.name)
+
     fun records(kind: String, scope: String): List<KnowledgeRecord> = db.knowledgeDao.scoped(kind, scope)
     fun recordById(id: String): KnowledgeRecord? = db.knowledgeDao.get(id)
 

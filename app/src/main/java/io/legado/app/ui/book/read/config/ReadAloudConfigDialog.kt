@@ -135,6 +135,7 @@ enum class ReadAloudConfigGroup(
         "\u591a\u89d2\u8272",
         setOf(
             PreferKey.aiReadAloudRoleEnabled,
+            PreferKey.aiReadAloudNextPreanalysis,
             KEY_AI_READ_ALOUD_MODEL_ROUTING,
             PreferKey.aiReadAloudRoleBackupModelId,
             PreferKey.aiReadAloudRoleFirstResponseTimeoutSeconds,
@@ -657,6 +658,14 @@ class ReadAloudConfigDialog : DialogFragment() {
                     checked = enabled,
                     enabled = hasModel || enabled,
                     onCheckedChange = { AppConfig.aiReadAloudRoleEnabled = it }
+                ),
+                switch(
+                    key = PreferKey.aiReadAloudNextPreanalysis,
+                    title = "提前分析下一章",
+                    summary = "朗读时将下一章正文发送给已配置的多角色 AI，可能产生费用；关闭后取消预分析",
+                    checked = AppConfig.aiReadAloudNextPreanalysis,
+                    enabled = enabled,
+                    onCheckedChange = { AppConfig.aiReadAloudNextPreanalysis = it }
                 ),
                 action(
                     key = KEY_AI_READ_ALOUD_MODEL_ROUTING,

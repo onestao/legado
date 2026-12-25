@@ -56,6 +56,8 @@ import io.legado.app.help.source.SourceHelp
 import io.legado.app.help.storage.Backup
 import io.legado.app.help.storage.ReaderDataRepair
 import io.legado.app.help.storage.RestoreJournal
+import io.legado.app.help.storage.AppearanceRestoreOwnership
+import io.legado.app.help.storage.ProtectedAppearanceInstall
 import io.legado.app.model.BookCover
 import io.legado.app.service.AutoTaskService
 import io.legado.app.utils.ChineseUtils
@@ -88,8 +90,19 @@ class App : Application() {
         ReadAloudAppWideCapsuleController.install(this)
         defaultSharedPreferences.registerOnSharedPreferenceChangeListener(AppConfig)
         Coroutine.async {
-            RestoreJournal.recoverIfNeeded("应用启动检测到上次恢复未完成")
-            RestoreJournal.markStableIfPending()
+            AppearanceRestoreOwnership.withOperation { owner ->
+                val pendingGeneration = RestoreJournal.pendingGenerationForAppearance()
+                RestoreJournal.recoverIfNeeded("应用启动检测到上次恢复未完成")
+                val clearedGeneration = RestoreJournal.markStableIfPending()
+                ProtectedAppearanceInstall.confirmedStableGeneration(pendingGeneration,clearedGeneration)?.let { validated ->
+                    // No asset deletion here. If a receipt cannot be positively released,
+                    // keep its protection; do not block ordinary app startup.
+                    runCatching {
+                        ProtectedAppearanceInstall.releaseStable(owner,
+                            java.io.File(filesDir.canonicalFile, ProtectedAppearanceInstall.RECEIPTS_DIRECTORY), validated)
+                    }
+                }
+            }
             LogUtils.init(this@App)
             LogUtils.d("App", "onCreate")
             LogUtils.logDeviceInfo()
@@ -119,6 +132,7 @@ class App : Application() {
             appDb.searchBookDao.clearUnsafeRows()
             RuleBigDataHelp.clearInvalid()
             BookHelp.clearInvalidCache()
+            // Serializes with manual/automatic generation; never touches Restore staging.
             Backup.clearCache()
             ReadBookConfig.clearBgAndCache()
 //            ThemeConfig.clearBg() //每次手动切换主题时清理多余图片

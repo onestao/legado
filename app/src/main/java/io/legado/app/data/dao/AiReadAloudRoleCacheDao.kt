@@ -12,6 +12,12 @@ interface AiReadAloudRoleCacheDao {
     @Query("SELECT * FROM ai_read_aloud_role_caches WHERE cacheKey = :cacheKey LIMIT 1")
     fun get(cacheKey: String): AiReadAloudRoleCache?
 
+    @Query("SELECT * FROM ai_read_aloud_role_caches ORDER BY bookUrl, chapterIndex, updatedAt")
+    fun all(): List<AiReadAloudRoleCache>
+
+    @Query("SELECT * FROM ai_read_aloud_role_caches WHERE bookUrl = :bookUrl AND chapterIndex = :chapterIndex ORDER BY cacheKey")
+    fun listByChapter(bookUrl: String, chapterIndex: Int): List<AiReadAloudRoleCache>
+
     @Query("SELECT * FROM ai_read_aloud_role_caches WHERE bookUrl = :bookUrl")
     fun listByBook(bookUrl: String): List<AiReadAloudRoleCache>
 
@@ -90,6 +96,9 @@ interface AiReadAloudRoleCacheDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun upsert(cache: AiReadAloudRoleCache)
+
+    @Query("DELETE FROM ai_read_aloud_role_caches WHERE cacheKey = :cacheKey")
+    fun deleteByKey(cacheKey: String)
 
     @Query("DELETE FROM ai_read_aloud_role_caches WHERE bookUrl = :bookUrl AND chapterIndex = :chapterIndex")
     fun deleteByChapter(bookUrl: String, chapterIndex: Int)

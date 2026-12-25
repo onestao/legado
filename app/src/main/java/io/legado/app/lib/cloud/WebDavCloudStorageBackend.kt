@@ -1,5 +1,7 @@
 package io.legado.app.lib.cloud
 
+import io.legado.app.help.crypto.CompatibleProtectedBackupZip
+import io.legado.app.help.storage.VerifiedBackupPublication
 import android.net.Uri
 import io.legado.app.R
 import io.legado.app.constant.AppLog
@@ -13,6 +15,23 @@ import io.legado.app.model.remote.RemoteBookWebDav
 import io.legado.app.utils.getPrefString
 import io.legado.app.utils.removePref
 import io.legado.app.utils.toastOnUi
+import io.legado.app.help.http.syncHttpClient
+import io.legado.app.help.storage.BackupArchivePolicy
+import io.legado.app.utils.defaultSharedPreferences
+import kotlinx.coroutines.Dispatchers.IO
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.RequestBody
+import okio.BufferedSink
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.jsoup.Jsoup
+import org.jsoup.nodes.Element
+import org.jsoup.parser.Parser
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import splitties.init.appCtx
@@ -115,6 +134,314 @@ class WebDavCloudStorageBackend : CloudStorageBackend {
         }
         AppLog.put("WebDAV列出目录完成: path=$path, count=${files.size}, ${elapsed}ms")
         return files
+    }
+
+    /** Private restore listing pins the encoded href and configured origin. */
+    internal suspend fun listPrivateBackupEntries(): List<CloudBackupEntry> =
+        listPrivateBackupEntries(latestConfigOrNull() ?: throw NoStackTraceException("WebDAV not configured"))
+
+    private suspend fun listPrivateBackupEntries(
+        captured: WebDavConfig, onObservedCount: (Int) -> Unit = {}
+    ): List<CloudBackupEntry> {
+        val backendSetting = appCtx.defaultSharedPreferences.getString(PreferKey.cloudStorageType, null)
+        val root = captured.rootUrl.replace("davs://", "https://").replace("dav://", "http://").toHttpUrl()
+        require(root.username.isEmpty() && root.password.isEmpty() && root.query == null &&
+            root.fragment == null && root.encodedPath.endsWith('/')) { "WebDAV 备份地址无效" }
+        val rootSegments = root.pathSegments.dropLast(1)
+        require(rootSegments.none { it.contains('/') || it.contains('\\') }) { "WebDAV 备份目录无效" }
+        val authorization = Authorization(captured.account, captured.password)
+        fun verify() {
+            require(latestConfigOrNull() == captured &&
+                backendSetting == appCtx.defaultSharedPreferences.getString(PreferKey.cloudStorageType, null)) {
+                "云备份目标已变化，请重新选择"
+            }
+        }
+        val request = Request.Builder().url(root).header(authorization.name, authorization.data)
+            .header("Depth", "1")
+            .method("PROPFIND", """<propfind xmlns="DAV:"><prop><resourcetype/><getcontentlength/><getlastmodified/><getetag/></prop></propfind>"""
+                .toRequestBody("application/xml".toMediaType())).build()
+        val client = privateBackupS3Client(syncHttpClient)
+        val listing = consumePrivateBackupResponse(client.newCall(request), ::verify) {
+            checkPrivateBackupStatus(it, 207)
+            it.readBoundedBackupListing()
+        }
+        val document = Jsoup.parse(listing, Parser.xmlParser())
+        require(document.davElements("multistatus").size == 1) { "WebDAV 目录响应无效" }
+        val result = mutableListOf<CloudBackupEntry>()
+        val responses = document.davElements("response")
+        onObservedCount(responses.size)
+        for (item in responses) {
+            val href = item.davElements("href").singleOrNull()?.wholeText()
+                ?: throw NoStackTraceException("WebDAV 目录地址无效")
+            val url = root.resolve(href) ?: throw NoStackTraceException("WebDAV 目录地址无效")
+            require(url.scheme == root.scheme && url.host == root.host && url.port == root.port &&
+                url.username.isEmpty() && url.password.isEmpty() && url.query == null && url.fragment == null) {
+                "WebDAV 目录返回外部地址"
+            }
+            if (url == root || url.encodedPath.trimEnd('/') == root.encodedPath.trimEnd('/')) continue
+            val parts = url.pathSegments
+            require(parts.take(rootSegments.size) == rootSegments) { "WebDAV 目录返回越界地址" }
+            val child = parts.drop(rootSegments.size)
+            if (child.size == 2 && child.last().isEmpty()) continue
+            require(child.size == 1) { "WebDAV 目录返回非直接子项" }
+            val relative = child.single()
+            val purpose=backupPurposeForName(relative) ?: continue
+            require(relative.isNotEmpty() && !relative.contains('/') && !relative.contains('\\') &&
+                relative.none { it < ' ' || it == '\u007f' }) { "WebDAV 备份对象路径无效" }
+            val properties = item.davElements("propstat").filter { stat ->
+                stat.davElements("status").firstOrNull()?.text()?.split(' ')?.getOrNull(1) == "200"
+            }.flatMap { it.davElements("prop") }
+            if (properties.any { it.davElements("collection").isNotEmpty() }) continue
+            val size = properties.asSequence().flatMap { it.davElements("getcontentlength").asSequence() }
+                .firstOrNull()?.text()?.toLongOrNull()?.takeIf { it > 0 }
+                ?: throw NoStackTraceException("WebDAV 备份对象大小无效")
+            val eTag = properties.asSequence().flatMap { it.davElements("getetag").asSequence() }
+                .firstOrNull()?.text()?.takeIf { it.isNotBlank() }
+            val time = backupHttpTime(properties.asSequence().flatMap { it.davElements("getlastmodified").asSequence() }
+                .firstOrNull()?.text()) ?: 0L
+            verify()
+            result += CloudBackupEntry(CloudStorageType.WEBDAV, null, url.encodedPath,
+                relative, size, time, eTag, null, "WebDAV",purpose) { destination ->
+                val context = currentCoroutineContext()
+                fun guard() { context.ensureActive(); verify() }
+                guard()
+                val get = Request.Builder().url(url).header(authorization.name, authorization.data)
+                    .header("Accept-Encoding", "identity").apply {
+                        eTag?.takeUnless { it.startsWith("W/") }?.let { header("If-Match", it) }
+                    }.get().build()
+                consumePrivateBackupResponse(client.newCall(get), ::guard) {
+                    copyPrivateBackupResponse(it, destination, size, eTag, time, null, ::guard)
+                }
+            }
+            require(result.size <= 100_000) { "WebDAV 备份目录过大" }
+        }
+        require(result.map { it.objectPath }.distinct().size == result.size) { "WebDAV 备份目录有重复对象" }
+        verify()
+        return result
+    }
+
+    internal suspend fun scanPrivateBackupTarget(): CloudBackupTargetOutcome {
+        val captured = latestConfigOrNull()
+            ?: return CloudBackupTargetOutcome.Unverifiable("WebDAV",CloudBackupScanFailure.NOT_CONFIGURED)
+        val backendSetting = appCtx.defaultSharedPreferences.getString(PreferKey.cloudStorageType,null)
+        fun guard() {
+            require(latestConfigOrNull() == captured &&
+                backendSetting == appCtx.defaultSharedPreferences.getString(PreferKey.cloudStorageType,null)) {
+                "云备份目标已变化，请重新选择"
+            }
+        }
+        var observedCount = 0
+        val entries = try { listPrivateBackupEntries(captured) { observedCount = it } } catch(error:Exception) {
+            currentCoroutineContext().ensureActive()
+            guard()
+            return CloudBackupTargetOutcome.Failed("WebDAV",backupScanFailure(error))
+        }
+        guard()
+        // Existing Jianguoyun UI warns directories above its supported count.
+        // A capped server may also return exactly the cap; do not assert latest.
+        return if (captured.rootUrl.startsWith(defaultWebDavUrl,true) && observedCount >= 700)
+            CloudBackupTargetOutcome.Unverifiable("WebDAV",CloudBackupScanFailure.POSSIBLY_TRUNCATED,entries)
+        else CloudBackupTargetOutcome.Listed("WebDAV",entries)
+    }
+
+    private fun Element.davElements(localName: String): List<Element> =
+        getAllElements().filter { element ->
+            val tag = element.tagName()
+            if (tag.substringAfter(':') != localName) false
+            else {
+                val prefix = tag.substringBefore(':', "")
+                val attribute = if (prefix.isEmpty()) "xmlns" else "xmlns:$prefix"
+                generateSequence(element) { it.parent() }
+                    .firstOrNull { it.hasAttr(attribute) }?.attr(attribute) == "DAV:"
+            }
+        }
+
+    private data class PrivateUploadConfig(
+        val baseUrl: String,
+        val directory: String,
+        val account: String,
+        val password: String,
+        val backendSetting: String?
+    ) {
+        override fun toString() = "PrivateWebDavUploadConfig"
+    }
+
+    /** Typed reads only: the ordinary getPrefString helper may rewrite an
+     * invalid preference type, and ordinary checkAuthorization removes passwords. */
+    private fun privateUploadConfig(): PrivateUploadConfig {
+        val prefs = appCtx.defaultSharedPreferences
+        return try {
+            val base = prefs.getString(PreferKey.webDavUrl,null)?.trim().orEmpty().ifBlank { defaultWebDavUrl }
+            val directory = prefs.getString(PreferKey.webDavDir,"legado")?.trim().orEmpty()
+            val account = prefs.getString(PreferKey.webDavAccount,null)?.trim().orEmpty()
+            val password = prefs.getString(PreferKey.webDavPassword,null).orEmpty()
+            require(account.isNotBlank() && password.isNotBlank()) { "WebDAV 备份未配置" }
+            PrivateUploadConfig(base,directory,account,password,prefs.getString(PreferKey.cloudStorageType,null))
+        } catch (error: ClassCastException) {
+            throw NoStackTraceException("WebDAV 备份配置无效")
+        }
+    }
+
+    private fun privateUploadDirectory(raw: String): HttpUrl {
+        val normalized = raw.replace("davs://","https://").replace("dav://","http://")
+        val withSlash = if (normalized.endsWith('/')) normalized else "$normalized/"
+        // HttpUrl normalizes dot segments; refuse a raw ambiguous address
+        // rather than silently choosing a different directory.
+        val rawSegments = withSlash.substringAfter("://","").substringAfter('/',"").split('/')
+        require(rawSegments.none { segment ->
+            val dot = segment.replace(Regex("%2e",RegexOption.IGNORE_CASE),".")
+            dot == "." || dot == ".." || segment.contains('\\') ||
+                Regex("%2f|%5c",RegexOption.IGNORE_CASE).containsMatchIn(segment)
+        }) { "WebDAV 备份目录无效" }
+        val url = runCatching { withSlash.toHttpUrl() }.getOrNull()
+            ?: throw NoStackTraceException("WebDAV 备份地址无效")
+        require(url.username.isEmpty() && url.password.isEmpty() && url.query == null &&
+            url.fragment == null && url.encodedPath.endsWith('/') &&
+            url.pathSegments.dropLast(1).none { it.isEmpty() || it.contains('/') || it.contains('\\') ||
+                it.any { character -> character < ' ' || character == '\u007f' } }) { "WebDAV 备份地址无效" }
+        return url
+    }
+
+    private fun samePrivateOrigin(a: HttpUrl,b: HttpUrl) =
+        a.scheme == b.scheme && a.host == b.host && a.port == b.port &&
+            b.username.isEmpty() && b.password.isEmpty() && b.query == null && b.fragment == null
+
+    private fun verifyPrivateCollection(url: HttpUrl, xml: String) {
+        val document = Jsoup.parse(xml,Parser.xmlParser())
+        require(document.davElements("multistatus").size == 1) { "WebDAV 目录响应无效" }
+        val item = document.davElements("response").singleOrNull()
+            ?: throw NoStackTraceException("WebDAV 目录响应无效")
+        val href = item.davElements("href").singleOrNull()?.wholeText()
+            ?: throw NoStackTraceException("WebDAV 目录地址无效")
+        val actual = url.resolve(href) ?: throw NoStackTraceException("WebDAV 目录地址无效")
+        require(samePrivateOrigin(url,actual) && actual.encodedPath.trimEnd('/') == url.encodedPath.trimEnd('/')) {
+            "WebDAV 目录响应与备份目标不一致"
+        }
+        require(item.davElements("propstat").any { stat ->
+            stat.davElements("status").firstOrNull()?.text()?.split(' ')?.getOrNull(1) == "200" &&
+                stat.davElements("prop").any { prop ->
+                    prop.davElements("resourcetype").any { it.davElements("collection").isNotEmpty() }
+                }
+        }) { "WebDAV 备份目录不是有效集合" }
+    }
+
+    /** Only the main backup upload uses this path, including an explicitly
+     * selected fallback from S3. Ordinary DAV cache/assets/uploads stay intact. */
+    internal suspend fun uploadPrivateMainBackup(
+        fileName: String, file: File, expectedBackend: CloudStorageType
+    ): CloudBackupUploadReceipt.WebDavAcknowledged =
+        uploadPrivateArchive(fileName,file,expectedBackend,null)
+
+    internal suspend fun uploadPrivateBasicBackup(
+        fileName:String,file:File,expectedBackend:CloudStorageType,proof:VerifiedBackupPublication.Proof
+    ):CloudBackupUploadReceipt.WebDavAcknowledged =
+        uploadPrivateArchive(fileName,file,expectedBackend,proof)
+
+    private suspend fun uploadPrivateArchive(
+        fileName:String,file:File,expectedBackend:CloudStorageType,basicProof:VerifiedBackupPublication.Proof?
+    ):CloudBackupUploadReceipt.WebDavAcknowledged = withContext(IO) {
+        require((if(basicProof==null) isBackupZipName(fileName) else isBasicBackupZipName(fileName)) &&
+            fileName.none { it < ' ' || it == '\u007f' }) { "WebDAV 备份文件名无效" }
+        if(basicProof!=null) require(file.isFile && file.length()==basicProof.bytes && basicProof.bytes>0) { "基础备份文件已变化" }
+        val captured = privateUploadConfig()
+        require(CloudStorageType.from(captured.backendSetting) == expectedBackend) { "云备份目标已变化，请重新选择" }
+        val base = privateUploadDirectory(captured.baseUrl)
+        val root = if (captured.directory.isEmpty()) base else
+            privateUploadDirectory(base.toString()+captured.directory)
+        val baseSegments = base.pathSegments.dropLast(1)
+        val rootSegments = root.pathSegments.dropLast(1)
+        require(samePrivateOrigin(base,root) && rootSegments.take(baseSegments.size)==baseSegments) {
+            "WebDAV 备份目录超出已配置根目录"
+        }
+        val context = currentCoroutineContext()
+        fun guard() {
+            context.ensureActive()
+            require(privateUploadConfig()==captured) { "云备份目标已变化，请重新选择" }
+        }
+        val auth = Authorization(captured.account,captured.password)
+        val client = privateBackupS3Client(syncHttpClient)
+        fun request(url: HttpUrl): Request.Builder {
+            guard()
+            require(samePrivateOrigin(base,url)) { "WebDAV 备份请求目标无效" }
+            return Request.Builder().url(url).header(auth.name,auth.data)
+                .header("Accept-Encoding","identity")
+        }
+        suspend fun <T> consume(request:Request, block:(okhttp3.Response)->T):T = try {
+            consumePrivateBackupResponse(client.newCall(request),::guard,block)
+        } catch(error:Exception) {
+            guard()
+            throw error
+        }
+        suspend fun existsDirectory(url: HttpUrl): Boolean {
+            val find = request(url).header("Depth","0").method("PROPFIND",
+                """<propfind xmlns="DAV:"><prop><resourcetype/></prop></propfind>"""
+                    .toRequestBody("application/xml".toMediaType())).build()
+            return consume(find) { response ->
+                when(response.code) {
+                    404 -> false
+                    207 -> { verifyPrivateCollection(url,response.readBoundedBackupListing(1024L*1024)); true }
+                    else -> throw PrivateBackupHttpException(response.code)
+                }
+            }
+        }
+        suspend fun createDirectory(url: HttpUrl) {
+            consume(request(url).method("MKCOL",null).build()) {
+                if(it.code!=201 && it.code!=405) throw PrivateBackupHttpException(it.code)
+            }
+            // 405 can mean it appeared concurrently; even 201 must resolve
+            // to the exact configured collection before any private PUT.
+            require(existsDirectory(url)) { "WebDAV 备份目录创建后无法确认" }
+        }
+        guard()
+        val policy=BackupArchivePolicy()
+        require(file.isFile && file.length() in 1..policy.maxArchiveBytes) { "WebDAV 备份文件大小无效" }
+        val size=file.length()
+        val modified=file.lastModified()
+        // Authorization/actual collection probe first; no directory mutation
+        // or private data upload if it fails or the local source cannot seal.
+        val rootExists=existsDirectory(root)
+        require(file.isFile && file.length()==size && file.lastModified()==modified) { "WebDAV 备份文件已变化" }
+        S3PreparedPayload.fromStream(size,File(appCtx.cacheDir,"webdav-main-upload-stage"),
+            policy.reservedFreeBytes,policy.maxArchiveBytes,::guard) { file.inputStream() }.use { payload ->
+            require(file.isFile && file.length()==size && file.lastModified()==modified) { "WebDAV 备份文件已变化" }
+            if(basicProof!=null) {
+                require(payload.size==basicProof.bytes && payload.digest==basicProof.sha256) { "基础备份文件已变化" }
+                payload.validateStagedFile { CompatibleProtectedBackupZip.openBasic(it) }
+                guard()
+            }
+            if(!rootExists) {
+                if(root==base) createDirectory(base)
+                else {
+                    if(!existsDirectory(base)) createDirectory(base)
+                    var parent=base
+                    for(segment in root.encodedPathSegments.dropLast(1).drop(baseSegments.size)) {
+                        parent=parent.newBuilder().addEncodedPathSegment(segment).addPathSegment("").build()
+                        require(parent.encodedPathSegments.dropLast(1)==
+                            root.encodedPathSegments.dropLast(1).take(parent.encodedPathSegments.size-1)) { "WebDAV 备份目录超出已配置路径" }
+                        if(!existsDirectory(parent)) createDirectory(parent)
+                    }
+                    require(parent==root) { "WebDAV 备份目录已变化" }
+                }
+            }
+            val objectUrl=root.newBuilder().addPathSegment(fileName).build()
+            if(basicProof!=null) consume(request(objectUrl).head().build()) {
+                if(it.isSuccessful) throw NoStackTraceException("基础备份对象已存在，未覆盖")
+                if(it.code!=404) throw PrivateBackupHttpException(it.code)
+            }
+            val body=object:RequestBody() {
+                override fun contentType()=CloudStorageBackend.DEFAULT_CONTENT_TYPE.toMediaType()
+                override fun contentLength()=payload.size
+                override fun writeTo(sink:BufferedSink) { payload.writeTo(sink.outputStream(), ::guard) }
+            }
+            val put=request(objectUrl).apply { if(basicProof!=null) header("If-None-Match","*") }.put(body).build()
+            val receipt=consume(put) {
+                if(it.code !in setOf(200,201,204)) throw PrivateBackupHttpException(it.code)
+                CloudBackupUploadReceipt.WebDavAcknowledged(fileName,payload.size,payload.digest,it.code,it.header("ETag"),
+                    if(basicProof==null) CloudBackupPurpose.FULL else CloudBackupPurpose.BASIC)
+            }
+            guard()
+            receipt
+        }
     }
 
     override suspend fun exists(path: String): Boolean {

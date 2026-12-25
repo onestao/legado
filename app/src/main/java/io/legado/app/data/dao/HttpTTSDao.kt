@@ -22,6 +22,10 @@ interface HttpTTSDao {
     @Query("select name from httpTTS where id = :id")
     fun getName(id: Long): String?
 
+    /** Restore uses collision-safe writes; normal editor/import API remains unchanged. */
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    fun insertRestoredSource(source:HttpTTS)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun insert(vararg httpTTS: HttpTTS)
 

@@ -1,0 +1,35 @@
+<resources>
+    <string name="restore_preview_title">Review backup</string>
+    <string name="restore_preview_message">New sources may contain executable rules. Only selected new sources will be imported. Existing sources that match safely are reused; conflicts stay pending. This does not test sources or begin playback.</string>
+    <string name="restore_preview_counts">%1$d matched · %2$d optional · %3$d pending</string>
+    <string name="restore_preview_invalid">Some source sections could not be validated. Keep the original backup.</string>
+    <string name="restore_preview_playing">End current playback or read-aloud before restoring, then choose this backup again.</string>
+    <string name="restore_preview_clear">Clear selection</string>
+    <string name="restore_preview_select_all">Select all new sources</string>
+    <string name="restore_preview_selected">%1$d selected</string>
+    <string name="restore_preview_http">HTTP voices</string>
+    <string name="restore_preview_book">Book sources</string>
+    <string name="restore_preview_rss">RSS sources</string>
+    <string name="restore_preview_group">%1$s (%2$d)</string>
+    <string name="restore_preview_matched">Existing verified source</string>
+    <string name="restore_preview_blocked">Conflict or unverified; pending</string>
+    <string name="restore_preview_collision">New ID; existing source unchanged</string>
+    <string name="restore_preview_new">New executable rule; approval required</string>
+    <string name="restore_preview_safe_only">Restore safe data</string>
+    <string name="restore_preview_apply_selected">Restore selected</string>
+    <string name="restore_preview_failed">Restore could not continue. Keep the original backup and review again.</string>
+
+    <string name="restore_preview_ai_private">Private AI data</string>
+    <string name="restore_preview_ai_private_details">Conversation history, companions, world books and saved prompts. Does not run AI or begin read-aloud.</string>
+    <string name="restore_preview_ai_legacy">Legacy plaintext AI data. Restore only after explicitly selecting this option; conflicts stay pending.</string>
+    <string name="restore_preview_ai_invalid">Private AI data could not be verified; keep original backup.</string>
+    <string name="restore_preview_ai_busy">End current AI work before restoring, then review this backup again.</string>
+    <string name="restore_preview_executable">Paragraph rules and menu buttons</string>
+    <string name="restore_preview_executable_details">Scripts may execute after you manually enable them. New definitions remain disabled or outside the menu.</string>
+    <string name="restore_preview_executable_legacy">Legacy archive contains plaintext scripts. Import definitions only; do not run or enable them now.</string>
+    <string name="restore_preview_executable_invalid">Script or menu backup cannot be verified. Keep the original archive.</string>
+    <string name="restore_preview_runtime">Source runtime data and login details</string>
+    <string name="restore_preview_runtime_details">May include saved accounts and private variables. Only verified matching sources are eligible. Script data also requires the script option.</string>
+    <string name="restore_preview_runtime_legacy">Legacy plaintext runtime data may contain accounts and private variables. Restore only if you trust this archive.</string>
+    <string name="restore_preview_runtime_invalid">Runtime data cannot be verified. Keep the original archive.</string>
+</resources>

@@ -39,6 +39,12 @@ interface ReadAloudSpeakerGroupDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun insertGroup(group: ReadAloudSpeakerGroup): Long
 
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    fun insertRestoredGroup(group: ReadAloudSpeakerGroup): Long
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    fun insertRestoredGroupItems(items: List<ReadAloudSpeakerGroupItem>)
+
     @Update
     fun updateGroup(group: ReadAloudSpeakerGroup)
 

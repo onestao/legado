@@ -3,6 +3,9 @@ package io.legado.app.help.book.library
 import io.legado.app.constant.PreferKey
 import io.legado.app.constant.EventBus
 import io.legado.app.lib.cloud.S3Container
+import io.legado.app.lib.cloud.CloudTargetPolicy
+import io.legado.app.exception.NoStackTraceException
+import io.legado.app.utils.defaultSharedPreferences
 import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonObject
 import io.legado.app.utils.getPrefString
@@ -15,11 +18,33 @@ object LibraryContainerManager {
     private const val SCOPE_DEFAULT = "default"
     private val lock = Any()
 
+    /** Acquired only after S3's writer lock for a combined restore CAS.
+     * Dormant additions must not invoke the live reader refresh event. */
+    internal fun <T> withRestoreWriteLock(block:()->T):T=synchronized(lock){block()}
+
+
     fun containers(): List<LibraryContainerConfig> = synchronized(lock) {
         GSON.fromJsonObject<List<LibraryContainerConfig>>(appCtx.getPrefString(PreferKey.libraryS3Containers))
             .getOrDefault(emptyList())
             .map { it.normalized() }
             .filter { it.id.isNotBlank() }
+    }
+
+    /** Private backups must not treat an unreadable or disabled shared-library
+     * configuration as a safe empty list. No migration/write, no credential
+     * exposure; only the normalized storage boundaries leave this method.
+     */
+    internal fun privateBackupProtection(): Set<CloudTargetPolicy.Target> = synchronized(lock) {
+        try {
+            val raw = appCtx.defaultSharedPreferences.getString(PreferKey.libraryS3Containers, null)
+            if (raw.isNullOrBlank()) return@synchronized emptySet()
+            GSON.fromJsonObject<List<LibraryContainerConfig>>(raw).getOrThrow().map { entry ->
+                CloudTargetPolicy.target(entry.normalized().container.toConfig())
+                    ?: throw IllegalArgumentException("unknown storage boundary")
+            }.toSet()
+        } catch (_: Exception) {
+            throw NoStackTraceException("Cannot verify configured shared-library storage boundaries; private backup not sent")
+        }
     }
 
     fun enabledContainers(): List<LibraryContainerConfig> {

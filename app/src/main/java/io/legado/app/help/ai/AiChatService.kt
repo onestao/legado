@@ -22,6 +22,10 @@ import io.legado.app.ui.main.ai.AiProviderConfig
 import io.legado.app.ui.main.ai.AiSkillConfig
 import io.legado.app.ui.main.ai.AiWorldBookEntry
 import org.json.JSONArray
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import okhttp3.OkHttpClient
 import org.json.JSONObject
 import java.io.InterruptedIOException
 import java.util.concurrent.TimeUnit
@@ -50,6 +54,30 @@ data class AiSingleToolCallResult(
 ) {
     val hasToolCall: Boolean
         get() = toolName.isNotBlank() && arguments.isNotBlank()
+}
+
+/**
+ * In-memory, single-request selection for optional next-chapter analysis. Credentials never
+ * become candidate/cache state. A revoked or replaced provider is not a default fallback.
+ */
+internal class FrozenAiToolSelection(
+    val primary: AiModelConfig,
+    val primaryProvider: AiProviderConfig,
+    val backup: AiModelConfig?,
+    val backupProvider: AiProviderConfig?,
+    val contextWindowTokens: Int,
+    private val stillAllowed: () -> Boolean
+) {
+    init {
+        require(primary.providerId == primaryProvider.id && primaryProvider.baseUrl.isNotBlank())
+        require((backup == null && backupProvider == null) ||
+            (backup != null && backupProvider != null && backup.providerId == backupProvider.id &&
+                backupProvider.baseUrl.isNotBlank()))
+    }
+
+    fun requireAllowed() {
+        if (!stillAllowed()) throw CancellationException("Next role request selection revoked")
+    }
 }
 
 object AiChatService {
@@ -107,7 +135,36 @@ object AiChatService {
         activeSkills: List<AiSkillConfig> = emptyList(),
         includeChatContext: Boolean = true,
         onUsage: (AiUsageStats) -> Unit = {}
+    ): AiSingleToolCallResult = requestSingleToolCallInternal(
+        messages, tool, modelConfigOverride, fallbackModelConfig, promptCacheKeyOverride,
+        firstResponseTimeoutMillis, activeSkills, includeChatContext, onUsage
+    )
+
+    internal suspend fun requestFrozenSingleToolCall(
+        messages: List<AiChatMessage>, tool: AiResolvedTool, frozen: FrozenAiToolSelection,
+        promptCacheKeyOverride: String?, firstResponseTimeoutMillis: Long, onUsage: (AiUsageStats) -> Unit = {},
+        clientOverride: OkHttpClient? = null,
+        onDispatch: (AiModelConfig, AiProviderConfig) -> Unit = { _, _ -> },
+        onEndpointUsage: (AiModelConfig, AiProviderConfig, AiUsageStats) -> Unit = { _, _, _ -> }
+    ): AiSingleToolCallResult = requestSingleToolCallInternal(
+        messages, tool, frozen.primary, frozen.backup, promptCacheKeyOverride,
+        firstResponseTimeoutMillis, emptyList(), false, onUsage, frozen, clientOverride, onDispatch, onEndpointUsage
+    )
+
+    private suspend fun requestSingleToolCallInternal(
+        messages: List<AiChatMessage>, tool: AiResolvedTool, modelConfigOverride: AiModelConfig?,
+        fallbackModelConfig: AiModelConfig?, promptCacheKeyOverride: String?,
+        firstResponseTimeoutMillis: Long, activeSkills: List<AiSkillConfig>, includeChatContext: Boolean,
+        onUsage: (AiUsageStats) -> Unit, frozen: FrozenAiToolSelection? = null,
+        clientOverride: OkHttpClient? = null,
+        onDispatch: (AiModelConfig, AiProviderConfig) -> Unit = { _, _ -> },
+        onEndpointUsage: (AiModelConfig, AiProviderConfig, AiUsageStats) -> Unit = { _, _, _ -> }
     ): AiSingleToolCallResult {
+        if (frozen != null) {
+            currentCoroutineContext().ensureActive()
+            frozen.requireAllowed()
+        }
+
         val systemPrompt = if (includeChatContext) {
             AppConfig.aiSystemPrompt.ifBlank { AppConfig.DEFAULT_AI_SYSTEM_PROMPT }
         } else {
@@ -130,7 +187,7 @@ object AiChatService {
                 summary = null,
                 compressed = false,
                 inputTokens = AiContextManager.estimateMessagesTokens(clean),
-                limitTokens = AppConfig.aiContextWindowTokens
+                limitTokens = frozen?.contextWindowTokens ?: AppConfig.aiContextWindowTokens
             )
         }
         val conversation = if (includeChatContext) {
@@ -148,15 +205,20 @@ object AiChatService {
             )
         }
         val endpoints = buildList {
-            add(resolveCompletionEndpoint(modelConfigOverride, promptCacheKeyOverride))
+            add(resolveCompletionEndpoint(modelConfigOverride, promptCacheKeyOverride, frozen?.primaryProvider))
             val primaryId = first().modelConfig?.id.orEmpty()
             fallbackModelConfig
                 ?.takeIf { it.id != primaryId }
-                ?.let { add(resolveCompletionEndpoint(it, promptCacheKeyOverride)) }
+                ?.let { add(resolveCompletionEndpoint(it, promptCacheKeyOverride, frozen?.backupProvider)) }
         }
         var lastThrowable: Throwable? = null
         endpoints.forEachIndexed { endpointIndex, endpoint ->
+            if (frozen != null) {
+                currentCoroutineContext().ensureActive()
+                frozen.requireAllowed()
+            }
             val requestLog = StringBuilder().apply {
+                if (frozen != null) return@apply
                 append("url=${endpoint.chatUrl}").append('\n')
                 append("model=${endpoint.model}").append('\n')
                 append("apiMode=${endpoint.apiMode}").append('\n')
@@ -179,7 +241,15 @@ object AiChatService {
                     firstResponseTimeoutMillis = firstResponseTimeoutMillis,
                     onPartial = {},
                     onThinking = {},
-                    onUsage = onUsage
+                    onUsage = { stats ->
+                        onUsage(stats)
+                        if (frozen != null) onEndpointUsage(checkNotNull(endpoint.modelConfig), checkNotNull(endpoint.provider), stats)
+                    },
+                    requestGuard = frozen?.let { it::requireAllowed },
+                    clientOverride = clientOverride,
+                    onDispatch = if (frozen != null) {
+                        { onDispatch(checkNotNull(endpoint.modelConfig), checkNotNull(endpoint.provider)) }
+                    } else null
                 )
                 val toolCall = assistantTurn.toolCalls.firstOrNull { it.name == tool.name }
                 return AiSingleToolCallResult(
@@ -189,9 +259,15 @@ object AiChatService {
                     modelConfig = endpoint.modelConfig
                 )
             } catch (throwable: Throwable) {
+                if (frozen != null) {
+                    currentCoroutineContext().ensureActive()
+                    frozen.requireAllowed()
+                    if (throwable is CancellationException) throw throwable
+                }
                 lastThrowable = throwable
                 val canTryFallback = endpointIndex < endpoints.lastIndex && throwable.isAiFastFallbackCandidate()
                 if (!canTryFallback) {
+                    if (frozen != null) throw AiChatException("Next role request failed", "")
                     if (throwable is AiChatException) throw throwable
                     throw AiChatException(
                         message = throwable.message ?: throwable.javaClass.simpleName,
@@ -212,9 +288,15 @@ object AiChatService {
 
     private fun resolveCompletionEndpoint(
         modelConfigOverride: AiModelConfig?,
-        promptCacheKeyOverride: String?
+        promptCacheKeyOverride: String?,
+        frozenProvider: AiProviderConfig? = null
     ): CompletionEndpoint {
-        val (modelConfig, provider) = AppConfig.resolveAiRequestModel(modelConfigOverride)
+        val (modelConfig, provider) = if (frozenProvider == null) {
+            AppConfig.resolveAiRequestModel(modelConfigOverride)
+        } else {
+            require(modelConfigOverride?.providerId == frozenProvider.id)
+            checkNotNull(modelConfigOverride) to frozenProvider
+        }
         val baseUrl = provider?.baseUrl?.trim().orEmpty()
         val model = modelConfig?.modelId?.trim().orEmpty()
         val apiMode = normalizeApiMode(provider?.apiMode)
@@ -577,15 +659,22 @@ object AiChatService {
         firstResponseTimeoutMillis: Long = 0L,
         onPartial: (String) -> Unit,
         onThinking: (String) -> Unit,
-        onUsage: (AiUsageStats) -> Unit
+        onUsage: (AiUsageStats) -> Unit,
+        requestGuard: (() -> Unit)? = null,
+        clientOverride: OkHttpClient? = null,
+        onDispatch: (() -> Unit)? = null
     ): AiAgentAssistantTurn {
         var lastError: Throwable? = null
         repeat(NETWORK_ABORT_RETRY_COUNT + 1) { attempt ->
             try {
+                if (requestGuard != null) {
+                    currentCoroutineContext().ensureActive()
+                    requestGuard()
+                }
                 if (attempt > 0) {
                     requestLog.append("round=").append(round)
                         .append(" retry=").append(attempt)
-                        .append(" reason=").append(lastError?.message ?: lastError?.javaClass?.simpleName)
+                        .append(" reason=").append(if (requestGuard == null) lastError?.message ?: lastError?.javaClass?.simpleName else lastError?.javaClass?.simpleName)
                         .append('\n')
                     onThinking("AI 请求失败，正在重试 $attempt/$NETWORK_ABORT_RETRY_COUNT")
                 }
@@ -603,9 +692,14 @@ object AiChatService {
                     firstResponseTimeoutMillis = firstResponseTimeoutMillis,
                     onPartial = onPartial,
                     onThinking = onThinking,
-                    onUsage = onUsage
+                    onUsage = onUsage, requestGuard = requestGuard, clientOverride = clientOverride, onDispatch = onDispatch
                 )
             } catch (throwable: Throwable) {
+                if (requestGuard != null) {
+                    currentCoroutineContext().ensureActive()
+                    requestGuard()
+                    if (throwable is CancellationException) throw throwable
+                }
                 lastError = throwable
                 if (attempt >= NETWORK_ABORT_RETRY_COUNT || !throwable.isAiRetryableRequestFailure()) {
                     throw throwable
@@ -629,7 +723,10 @@ object AiChatService {
         firstResponseTimeoutMillis: Long = 0L,
         onPartial: (String) -> Unit,
         onThinking: (String) -> Unit,
-        onUsage: (AiUsageStats) -> Unit
+        onUsage: (AiUsageStats) -> Unit,
+        requestGuard: (() -> Unit)? = null,
+        clientOverride: OkHttpClient? = null,
+        onDispatch: (() -> Unit)? = null
     ): AiAgentAssistantTurn {
         val requestBody = buildRequestBody(
             messages = messages,
@@ -639,9 +736,13 @@ object AiChatService {
             apiMode = apiMode,
             promptCacheKey = promptCacheKey
         )
-        requestLog.append("round=").append(round).append('\n')
+        if (requestGuard == null) requestLog.append("round=").append(round).append('\n')
             .append("request=").append(safeDebugPayload(requestBody)).append('\n')
-        val response = aiChatHttpClient(firstResponseTimeoutMillis).newCallResponse {
+        else {
+            currentCoroutineContext().ensureActive()
+            requestGuard()
+        }
+        val response = (clientOverride ?: aiChatHttpClient(firstResponseTimeoutMillis)).newCallResponse {
             url(chatUrl)
             addHeader("Accept", "text/event-stream, application/json")
             addHeader("Content-Type", "application/json")
@@ -650,6 +751,8 @@ object AiChatService {
             }
             addHeaders(parseCustomHeaders(providerHeaders))
             postJson(requestBody)
+            requestGuard?.invoke()
+            onDispatch?.invoke()
         }
         response.use { rawResponse ->
             val body = rawResponse.body ?: throw AiChatException(
@@ -665,7 +768,7 @@ object AiChatService {
                     debugLog = buildString {
                         append(requestLog)
                         append("status=${rawResponse.code} ${rawResponse.message}").append('\n')
-                        append("response=").append(safeDebugPayload(payload)).append('\n')
+                        append("response=").append(if (requestGuard == null) safeDebugPayload(payload) else "<private>").append('\n')
                     }.let(::safeDebugLog)
                 )
             }
@@ -681,6 +784,10 @@ object AiChatService {
             }
             source.use {
                 while (true) {
+                    if (requestGuard != null) {
+                        currentCoroutineContext().ensureActive()
+                        requestGuard()
+                    }
                     val rawLine = it.readUtf8Line()?.trim() ?: break
                     if (rawLine.isEmpty()) continue
                     if (!firstPayloadReceived) {
@@ -705,7 +812,7 @@ object AiChatService {
                     }
                 }
             }
-            requestLog.append("response=").append(safeDebugPayload(rawPayload.toString())).append('\n')
+            if (requestGuard == null) requestLog.append("response=").append(safeDebugPayload(rawPayload.toString())).append('\n')
             val toolCalls = toolCallBuilders.map { (index, builder) ->
                 AiAgentToolCall(
                     id = builder.id.ifBlank { "call_$index" },

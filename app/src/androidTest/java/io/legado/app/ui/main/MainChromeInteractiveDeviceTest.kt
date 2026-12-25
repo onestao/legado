@@ -60,15 +60,24 @@ class MainChromeInteractiveDeviceTest {
         assertEquals(1, Settings.Global.getInt(app.contentResolver, Settings.Global.AIRPLANE_MODE_ON, 0))
     }
 
+    private fun checkpoint(step:String) {
+        val evidence="$step uptimeMs=${SystemClock.uptimeMillis()}"
+        android.util.Log.i("LegadoG1Main",evidence)
+        println("MAIN-CHROME-DEVICE $evidence")
+        System.out.flush()
+    }
+
     private fun waitFor(scenario: ActivityScenario<MainActivity>, name: String,
         condition: (MainActivity) -> Boolean) {
+        checkpoint("BEGIN wait $name")
         val deadline = SystemClock.uptimeMillis() + 12_000
         while (SystemClock.uptimeMillis() < deadline) {
             var yes = false
             scenario.onActivity { yes = condition(it) }
-            if (yes) return
+            if (yes) { checkpoint("PASS wait $name"); return }
             SystemClock.sleep(80)
         }
+        checkpoint("FAIL wait $name")
         fail("Actual MainActivity missing: $name")
     }
 
@@ -107,6 +116,7 @@ class MainChromeInteractiveDeviceTest {
     }
 
     private fun snapshot(scenario: ActivityScenario<MainActivity>, name: String): Bitmap {
+        checkpoint("BEGIN snapshot $name")
         lateinit var window: Window
         var w=0; var h=0
         scenario.onActivity {
@@ -114,21 +124,28 @@ class MainChromeInteractiveDeviceTest {
             assertTrue(window.decorView.isHardwareAccelerated)
             w=window.decorView.width; h=window.decorView.height
         }
+        checkpoint("BEFORE idle $name geometry=${w}x$h")
         inst.waitForIdleSync()
+        checkpoint("AFTER idle $name")
         SystemClock.sleep(100)
         val image=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888)
         val latch=CountDownLatch(1)
         var result=-1
+        checkpoint("BEFORE PixelCopy $name")
         PixelCopy.request(window,image,{ result=it; latch.countDown() },Handler(Looper.getMainLooper()))
         assertTrue(latch.await(8,TimeUnit.SECONDS))
+        checkpoint("AFTER PixelCopy $name result=$result")
         assertEquals(PixelCopy.SUCCESS,result)
         File(out,name).outputStream().use { assertTrue(image.compress(Bitmap.CompressFormat.PNG,100,it)) }
+        checkpoint("SAVED snapshot $name")
         return image
     }
 
     private fun send(down: Long, action: Int, x: Int, y: Int) {
         val event=MotionEvent.obtain(down,SystemClock.uptimeMillis(),action,x.toFloat(),y.toFloat(),0)
+        checkpoint("BEFORE physical pointer action=$action")
         try { inst.sendPointerSync(event) } finally { event.recycle() }
+        checkpoint("AFTER physical pointer action=$action")
     }
 
     private fun selected(activity: MainActivity): Int =
@@ -172,6 +189,7 @@ class MainChromeInteractiveDeviceTest {
 
     @Test fun productionMainChromeUsesRealCacheAndSingleRoute() {
         requireFixture()
+        checkpoint("fixture verified")
         val prefs=app.defaultSharedPreferences
         val keys=UiDesignPreferences.keys+setOf(UiDesignPreferences.GLASS_BLUR,PreferKey.showDiscovery,
             PreferKey.showRss,PreferKey.showReadRecord,PreferKey.mergeDiscoveryRss,PreferKey.autoRefresh,
@@ -203,8 +221,10 @@ class MainChromeInteractiveDeviceTest {
             for (engine in UiDesignEngine.entries) {
                 val name=engine.name.lowercase()
                 UiDesignPreferences.write(app,UiDesignPreferences.read(app).copy(engine=engine,glass=true,uiFontScale=10))
+                checkpoint("BEFORE launch $name")
                 ActivityScenario.launch<MainActivity>(Intent(app,MainActivity::class.java)
                     .putExtra("targetPage","bookshelf")).use { scenario ->
+                    checkpoint("AFTER launch $name")
                     waitFor(scenario,"initial real optical cache") {
                         selected(it)==R.id.menu_bookshelf && it.mainChromeRawReaderForTest?.let { r ->
                             r.successfulDraws>0 && r.lastSampleAvailable }==true
@@ -339,7 +359,9 @@ class MainChromeInteractiveDeviceTest {
                     }
                     snapshot(scenario,"$name-off.png").recycle()
                     File(out,"metrics.txt").appendText("$name real 5 tabs; press/drag/cancel/route/tap/off; static raw=$count PASS\n")
+                    checkpoint("BEFORE activity close $name")
                 }
+                checkpoint("AFTER activity close $name")
                 UiDesignPreferences.writeGlassBlur(app,UiGlassBlurStrength.MEDIUM)
             }
         } finally {

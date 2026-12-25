@@ -50,9 +50,10 @@ object AiReadAloudUsageRecorder {
         modelConfig: AiModelConfig?,
         snapshot: UsageSnapshot,
         summary: String = "",
-        error: String = ""
+        error: String = "",
+        providerNameOverride: String? = null
     ) {
-        val provider = modelConfig?.let { AppConfig.aiProviderForModel(it) }
+        val providerName = providerNameOverride ?: modelConfig?.let { AppConfig.aiProviderForModel(it)?.name }.orEmpty()
         val usage = snapshot.usage
         if (usage.totalTokens <= 0 &&
             usage.inputTokens <= 0 &&
@@ -72,7 +73,7 @@ object AiReadAloudUsageRecorder {
                 chapterIndex = chapter?.chapter?.index ?: -1,
                 cacheKey = cacheKey,
                 batchName = batchName,
-                providerName = provider?.name.orEmpty(),
+                providerName = providerName,
                 modelId = modelConfig?.modelId.orEmpty(),
                 elapsedMillis = snapshot.elapsedMillis,
                 requestCount = snapshot.requestCount,

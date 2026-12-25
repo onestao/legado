@@ -38,13 +38,18 @@ internal class PreparedCastingCatalog private constructor(
         }
     }
 
-    /** Call only inside the same Room transaction as role assignment; no SDK or network lookup. */
-    fun validGroupsAtCommit(): List<ManagedSpeechVoiceGroup> {
+    fun matchesSource(): Boolean {
         val dao = appDb.readAloudSpeakerGroupDao
-        if (sourceGroups != dao.groups() || sourceItems != dao.items() ||
-            sourceHttp != appDb.httpTTSDao.all ||
-            pluginVersion != TtsPluginManager.catalogVersion.value ||
-            metadataVersion != TtsEngineMetadataStore.version.value) return emptyList()
+        return sourceGroups == dao.groups() && sourceItems == dao.items() &&
+            sourceHttp == appDb.httpTTSDao.all &&
+            pluginVersion == TtsPluginManager.catalogVersion.value &&
+            metadataVersion == TtsEngineMetadataStore.version.value
+    }
+
+    /** Also safe for read-only projection outside the transaction. Revalidate inside on commit.
+     * Call only inside the same Room transaction as role assignment; no SDK or network lookup. */
+    fun validGroupsAtCommit(): List<ManagedSpeechVoiceGroup> {
+        if (!matchesSource()) return emptyList()
         val valid = guards.filterValues { guard ->
             try { guard(); true }
             catch (cancelled: CancellationException) { throw cancelled }

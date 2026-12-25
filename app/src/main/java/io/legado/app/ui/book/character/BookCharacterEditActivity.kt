@@ -193,7 +193,7 @@ class BookCharacterEditActivity : BaseActivity<ViewBinding>(
                 if (duplicated != null) {
                     return@withContext false
                 }
-                val saving = original.copy(
+                val saving = (if (draftAtSave.voiceSelectionChanged) original.withManualVoiceRoute(draftAtSave.speechRouteJson) else original).copy(
                     bookUrl = characterBookKey,
                     name = name,
                     avatar = draftAtSave.avatar.trim(),
@@ -202,6 +202,7 @@ class BookCharacterEditActivity : BaseActivity<ViewBinding>(
                         BookCharacter.ROLE_NORMAL,
                         BookCharacter.ROLE_MAIN
                     ),
+                    roleLevelSource = if (draftAtSave.roleLevelSelected) BookCharacter.ROLE_LEVEL_SOURCE_MANUAL else original.roleLevelSource,
                     identity = draftAtSave.identity.trim(),
                     skills = draftAtSave.skills.trim(),
                     attributes = BookCharacterProfileMeta.mergeAgeIntoAttributes(
@@ -211,7 +212,6 @@ class BookCharacterEditActivity : BaseActivity<ViewBinding>(
                     appearance = draftAtSave.appearance.trim(),
                     personality = draftAtSave.personality.trim(),
                     biography = draftAtSave.biography.trim(),
-                    speechRouteJson = draftAtSave.speechRouteJson.trim(),
                     sortOrder = original.sortOrder.takeIf { it > 0 }
                         ?: ((appDb.bookCharacterDao.maxCharacterOrder(characterBookKey) ?: -1) + 1),
                     createdAt = original.createdAt.takeIf { it > 0 } ?: now,

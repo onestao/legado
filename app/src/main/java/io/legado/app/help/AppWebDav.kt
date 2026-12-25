@@ -22,7 +22,6 @@ import io.legado.app.utils.AlphanumComparator
 import io.legado.app.utils.GSON
 import io.legado.app.utils.NetworkUtils
 import io.legado.app.utils.UrlUtil
-import io.legado.app.help.storage.BackupArchiveExtractor
 import io.legado.app.utils.fromJsonObject
 import io.legado.app.utils.getPrefString
 import io.legado.app.utils.isJson
@@ -128,12 +127,12 @@ object AppWebDav {
     }
 
     @Throws(WebDavException::class)
-    suspend fun restoreWebDav(name: String) {
-        authorization?.let {
-            val webDav = WebDav(rootWebDavUrl + name, it)
-            webDav.downloadTo(Backup.zipFilePath, true)
-            BackupArchiveExtractor.extract(File(Backup.zipFilePath), File(Backup.backupPath))
-            Restore.restoreLocked(Backup.backupPath)
+    suspend fun restoreWebDav(name:String) {
+        authorization?.let { auth ->
+            val value=Restore.prepareArchive(appCtx,true) { target ->
+                WebDav(rootWebDavUrl+name,auth).downloadTo(target.absolutePath,true)
+            }
+            try {Restore.commitPrepared(value,emptySet())} finally {kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable){Restore.discardPrepared(value)}}
         }
     }
 

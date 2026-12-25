@@ -57,8 +57,21 @@ data class BookCharacter(
     @ColumnInfo(defaultValue = "0")
     var updatedAt: Long = System.currentTimeMillis(),
     @ColumnInfo(defaultValue = "")
-    var entityUuid: String = ""
+    var entityUuid: String = "",
+    @ColumnInfo(defaultValue = "0")
+    var voiceBindingPolicy: Int = VOICE_BINDING_LEGACY,
+    @ColumnInfo(defaultValue = "0")
+    var roleLevelSource: Int = ROLE_LEVEL_SOURCE_UNKNOWN
 ) : Parcelable {
+
+    /** Old unbound rows remain eligible; only explicit manual-default clears are locked. */
+    fun mayAutoAssignVoice(): Boolean = speechRouteJson.isBlank() && voiceBindingPolicy == VOICE_BINDING_LEGACY
+
+    /** Only real user selection/clear is allowed to change a manual-default policy. */
+    fun withManualVoiceRoute(raw: String): BookCharacter = copy(
+        speechRouteJson = raw.trim(),
+        voiceBindingPolicy = if (raw.isBlank()) VOICE_BINDING_MANUAL_DEFAULT else VOICE_BINDING_LEGACY
+    )
 
     fun displayName(): String = name.ifBlank { "未命名角色" }
 
@@ -78,6 +91,16 @@ data class BookCharacter(
         fun newEntityUuid(): String = UUID.randomUUID().toString().replace("-", "")
 
         fun validEntityUuid(value: String?): Boolean = value?.matches(Regex("[0-9a-f]{32}")) == true
+
+        const val VOICE_BINDING_LEGACY = 0
+        const val VOICE_BINDING_MANUAL_DEFAULT = 1
+        const val ROLE_LEVEL_SOURCE_UNKNOWN = 0
+        const val ROLE_LEVEL_SOURCE_MANUAL = 1
+        const val ROLE_LEVEL_SOURCE_AI = 2
+        const val ROLE_LEVEL_SOURCE_IMPORTED = 3
+
+        fun validVoiceBindingPolicy(policy: Int) = policy in VOICE_BINDING_LEGACY..VOICE_BINDING_MANUAL_DEFAULT
+        fun validRoleLevelSource(source: Int) = source in ROLE_LEVEL_SOURCE_UNKNOWN..ROLE_LEVEL_SOURCE_IMPORTED
 
         const val ROLE_NORMAL = 0
         const val ROLE_IMPORTANT = 1

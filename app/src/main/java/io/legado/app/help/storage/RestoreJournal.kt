@@ -225,11 +225,19 @@ object RestoreJournal {
         }
     }
 
-    fun markStableIfPending() {
-        val state = readState() ?: return
-        if (state.status == STATUS_PENDING) {
-            clearIfCurrent(state, setOf(STATUS_PENDING))
+    /** Only a non-expired real pending generation can later release appearance receipt protection. */
+    internal fun pendingGenerationForAppearance(): String? {
+        val state = readState() ?: return null
+        return state.generation?.takeIf { state.status == STATUS_PENDING &&
+            System.currentTimeMillis() - state.startedAt in 0L..VALIDATE_TIMEOUT }
+    }
+
+    fun markStableIfPending(): String? {
+        val state = readState() ?: return null
+        if (state.status == STATUS_PENDING && clearIfCurrent(state, setOf(STATUS_PENDING))) {
+            return state.generation
         }
+        return null
     }
 
     fun markCrash() {

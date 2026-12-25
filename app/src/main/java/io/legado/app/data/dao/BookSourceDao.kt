@@ -255,6 +255,10 @@ interface BookSourceDao {
     @Query("SELECT EXISTS(select 1 from book_sources where bookSourceUrl = :key)")
     fun has(key: String): Boolean
 
+    /** Restore uses collision-safe writes; normal editor/import API remains unchanged. */
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    fun insertRestoredSource(source:BookSource)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun insert(vararg bookSource: BookSource)
 

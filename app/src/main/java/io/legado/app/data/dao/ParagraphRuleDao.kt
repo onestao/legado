@@ -29,6 +29,9 @@ interface ParagraphRuleDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun insert(rule: ParagraphRule): Long
 
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    fun insertRestoredRule(rule: ParagraphRule): Long
+
     @Update
     fun update(rule: ParagraphRule)
 
@@ -46,11 +49,17 @@ interface ParagraphRuleDao {
     @Query("SELECT * FROM book_paragraph_rules WHERE bookUrl = :bookUrl ORDER BY sortOrder ASC, ruleId ASC")
     fun bookRules(bookUrl: String): List<BookParagraphRule>
 
+    @Query("SELECT * FROM book_paragraph_rules ORDER BY bookUrl, sortOrder ASC, ruleId ASC")
+    fun allBookRules(): List<BookParagraphRule>
+
     @Query("SELECT ruleId FROM book_paragraph_rules WHERE bookUrl = :bookUrl AND enabled = 1 ORDER BY sortOrder ASC, ruleId ASC")
     fun enabledRuleIdsForBook(bookUrl: String): List<Long>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun insertBookRule(rule: BookParagraphRule)
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    fun insertRestoredBookRule(rule: BookParagraphRule)
 
     @Update
     fun updateBookRule(rule: BookParagraphRule)
@@ -64,11 +73,17 @@ interface ParagraphRuleDao {
     @Query("SELECT * FROM paragraph_rule_vars WHERE ruleId = :ruleId ORDER BY name ASC")
     fun vars(ruleId: Long): List<ParagraphRuleVar>
 
+    @Query("SELECT * FROM paragraph_rule_vars ORDER BY ruleId ASC, name ASC")
+    fun allVars(): List<ParagraphRuleVar>
+
     @Query("SELECT value FROM paragraph_rule_vars WHERE ruleId = :ruleId AND name = :name")
     fun varValue(ruleId: Long, name: String): String?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun putVar(value: ParagraphRuleVar)
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    fun insertRestoredVar(value: ParagraphRuleVar)
 
     @Query("DELETE FROM paragraph_rule_vars WHERE ruleId = :ruleId")
     fun deleteVars(ruleId: Long)

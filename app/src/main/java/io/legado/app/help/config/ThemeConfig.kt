@@ -15,6 +15,8 @@ import io.legado.app.constant.EventBus
 import io.legado.app.constant.PreferKey
 import io.legado.app.constant.Theme
 import io.legado.app.help.DefaultData
+import io.legado.app.help.storage.AppearanceRestoreOwnership
+import io.legado.app.help.storage.ProtectedAppearanceInstall
 import io.legado.app.lib.theme.ThemeStore
 import io.legado.app.lib.theme.uiDesignColorSchemeOrNull
 import androidx.compose.ui.graphics.toArgb
@@ -1144,34 +1146,39 @@ object ThemeConfig {
     }
 
     fun clearBg(context: Context) {
-        val (nightConfigs, dayConfigs) = configList.partition { it.isNightTheme }
-        val fileRoot = context.externalFiles
-        val nightBackgroundImgPaths = nightConfigs.mapNotNull {
-            val path = it.backgroundImgPath ?: return@mapNotNull null
-            if (path.startsWith("http")) {
-                val name = getUrlToFile(path)
-                FileUtils.getPath(fileRoot, PreferKey.bgImageN, name)
-            } else {
-                path
+        AppearanceRestoreOwnership.cleanup(File(appCtx.filesDir.canonicalFile, ProtectedAppearanceInstall.RECEIPTS_DIRECTORY)) { protection ->
+            val fileRoot = context.externalFiles
+            fun resolved(path: String?, key: String): String? = path?.takeIf { it.isNotBlank() }?.let {
+                if (it.startsWith("http")) FileUtils.getPath(fileRoot, key, getUrlToFile(it)) else it
             }
-        }
-        val dayBackgroundImgPaths = dayConfigs.mapNotNull {
-            val path = it.backgroundImgPath ?: return@mapNotNull null
-            if (path.startsWith("http")) {
-                val name = getUrlToFile(path)
-                FileUtils.getPath(fileRoot, PreferKey.bgImage, name)
-            } else {
-                path
+            // A book-info/panel or active preference may share a file in either original
+            // background directory. Include every actual current/saved UI reference before
+            // deleting only the same two directories that legacy clearBg already managed.
+            val paths = hashSetOf<String>()
+            configList.forEach { config ->
+                resolved(config.backgroundImgPath, if(config.isNightTheme) PreferKey.bgImageN else PreferKey.bgImage)?.let(paths::add)
+                resolved(config.bookInfoBackgroundImgPath, if(config.isNightTheme) PreferKey.bookInfoBgImageN else PreferKey.bookInfoBgImage)?.let(paths::add)
+                resolved(config.panelBackgroundImgPath, if(config.isNightTheme) PreferKey.panelBgImageN else PreferKey.panelBgImage)?.let(paths::add)
             }
-        }
-        appCtx.externalFiles.getFile(PreferKey.bgImage).listFiles()?.forEach {
-            if (!dayBackgroundImgPaths.contains(it.absolutePath)) {
-                it.delete()
+            for(key in listOf(PreferKey.bgImage, PreferKey.bgImageN, PreferKey.bookInfoBgImage,
+                PreferKey.bookInfoBgImageN, PreferKey.panelBgImage, PreferKey.panelBgImageN)) {
+                resolved(context.getPrefString(key), key)?.let(paths::add)
             }
-        }
-        appCtx.externalFiles.getFile(PreferKey.bgImageN).listFiles()?.forEach {
-            if (!nightBackgroundImgPaths.contains(it.absolutePath)) {
-                it.delete()
+            // Existing reader styles can also hold an explicit absolute local background.
+            runCatching {
+                synchronized(ReadBookConfig) {
+                    ReadBookConfig.allLayoutConfigs().forEach { config ->
+                        (0..2).mapNotNull(config::getBgPath).filter { File(it).isAbsolute }.forEach(paths::add)
+                    }
+                }
+            }.getOrNull() ?: return@cleanup
+            val canonicalPaths = runCatching { paths.map { File(it).canonicalPath }.toSet() }.getOrNull()
+                ?: return@cleanup
+            for(key in listOf(PreferKey.bgImage, PreferKey.bgImageN)) {
+                appCtx.externalFiles.getFile(key).listFiles()?.forEach { file ->
+                    val canonical = runCatching { file.canonicalPath }.getOrNull()
+                    if (canonical != null && canonical !in canonicalPaths && !protection.protects(key, file.name)) file.delete()
+                }
             }
         }
     }

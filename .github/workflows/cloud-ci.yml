@@ -87,6 +87,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       knowledge_validation: ${{ steps.policy.outputs.knowledge_validation }}
+      package_verified: ${{ steps.stage5_pair_proof.outcome == 'success' && steps.stage5_pair_upload.outcome == 'success' }}
     env:
       KNOWLEDGE_VALIDATION: ${{ github.ref_name == 'fix/legado-tts' || (github.event_name == 'push' && startsWith(github.ref_name, 'fix/') && contains(github.event.head_commit.message, '[knowledge-ui-smoke]')) }}
       R2_TEST_PUSH: ${{ github.event_name == 'push' && (github.ref_name == 'test/tts-ui-p5' || github.ref_name == 'compose') }}
@@ -212,6 +213,40 @@ jobs:
             --no-daemon \
             --max-workers=2 \
             --stacktrace
+
+      - name: Verify actual generated Stage5 Room schema 118
+        if: ${{ github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY_SCHEMA'
+          import json, pathlib, subprocess
+          root=pathlib.Path("app/schemas/io.legado.app.data.AppDatabase")
+          old=json.loads(subprocess.check_output(["git","show",f"HEAD:{root}/117.json"]))
+          assert json.loads((root/"117.json").read_bytes())==old
+          new=json.loads((root/"118.json").read_bytes())
+          assert new["database"]["version"]==118
+          a={e["tableName"]:e for e in old["database"]["entities"]}
+          b={e["tableName"]:e for e in new["database"]["entities"]}
+          assert set(a)==set(b)
+          assert all(a[k]==b[k] for k in a if k!="book_characters")
+          x,y=a["book_characters"],b["book_characters"]
+          assert y["fields"][:-2]==x["fields"] and y["indices"]==x["indices"]
+          assert y["primaryKey"]==x["primaryKey"] and y.get("foreignKeys")==x.get("foreignKeys")
+          tail=y["fields"][-2:]
+          assert [f["columnName"] for f in tail]==["voiceBindingPolicy","roleLevelSource"]
+          assert all(f["affinity"]=="INTEGER" and f["notNull"] and str(f["defaultValue"])=="0" for f in tail)
+          print("PASS actual generated additive Room schema 118")
+          PY_SCHEMA
+
+      - name: Retain actual generated Stage5 schema
+        if: ${{ always() && github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: legado-compose-schema118
+          path: app/schemas/io.legado.app.data.AppDatabase/118.json
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Verify generated Room schema
         if: ${{ env.KNOWLEDGE_VALIDATION == 'true' }}
@@ -640,6 +675,22 @@ jobs:
           path: dist/*.apk
           retention-days: 14
 
+      - name: Record exact build and test-pair provenance
+        id: stage5_pair_proof
+        if: ${{ github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' }}
+        shell: bash
+        run: python3 .github/scripts/compose-parallel-gate.py build-proof compose-build-proof.json dist dist-device-test
+
+      - name: Retain exact build and test-pair provenance
+        id: stage5_pair_upload
+        if: ${{ github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: legado-compose-build-proof
+          path: compose-build-proof.json
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Verify migrated Compose screens with fresh native test workers
         id: stage3_native
         if: ${{ github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' }}
@@ -657,20 +708,6 @@ jobs:
           name: legado-compose-native-stage2
           path: compose-native-stage2-results/
           if-no-files-found: warn
-          retention-days: 14
-
-      - name: Record exact build and test-pair provenance
-        if: ${{ github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' }}
-        shell: bash
-        run: python3 .github/scripts/compose-parallel-gate.py build-proof compose-build-proof.json dist dist-device-test
-
-      - name: Retain exact build and test-pair provenance
-        if: ${{ github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: legado-compose-build-proof
-          path: compose-build-proof.json
-          if-no-files-found: error
           retention-days: 14
 
   compose-native-phase4:
@@ -853,9 +890,392 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+  compose-stage5-native:
+    if: ${{ github.event_name == 'push' && github.ref_name == 'compose' && !contains(github.event.head_commit.message, '[visual-smoke-only]') && !contains(github.event.head_commit.message, '[visual-diagnostic-only]') }}
+    needs: compose-identity
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        shard: [one, two]
+    env:
+      R2_TEST_PUSH: 'true'
+      R2_VERSION_NAME: ${{ needs.compose-identity.outputs.version_name }}
+      R2_VERSION_CODE: ${{ needs.compose-identity.outputs.version_code }}
+      COMPOSE_HEAD: ${{ needs.compose-identity.outputs.head }}
+      COMPOSE_TREE: ${{ needs.compose-identity.outputs.tree }}
+      COMPOSE_ATTEMPT: ${{ needs.compose-identity.outputs.attempt }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - name: Verify exact shared source and attempt
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$COMPOSE_HEAD" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$COMPOSE_HEAD"
+          test "$(git rev-parse HEAD^{tree})" = "$COMPOSE_TREE"
+          test "$COMPOSE_ATTEMPT" = "$GITHUB_RUN_ATTEMPT"
+          [[ "$R2_VERSION_CODE" =~ ^[0-9]+$ ]] && [ "$R2_VERSION_CODE" -gt 29968910 ]
+          [[ "$R2_VERSION_NAME" =~ ^3\.[0-9]{2}\.[0-9]{8}$ ]]
+
+      - name: Set up JDK 21 for Compose native QA only
+        id: native_qa_java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: gradle
+
+      - name: Cache Robolectric SDK
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric/android-all-instrumented
+          key: robolectric-sdk-9-i7-${{ runner.os }}
+
+      - name: Grant gradlew permission
+        run: chmod +x gradlew
+
+      - name: Ensure Android 37 SDK for isolated test build
+        if: env.R2_TEST_PUSH == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT=${ANDROID_SDK_ROOT:-$ANDROID_HOME}
+          if [ ! -f "$SDK_ROOT/platforms/android-37.0/android.jar" ] || [ ! -x "$SDK_ROOT/build-tools/37.0.0/aapt" ]; then
+            SDK_MANAGER=$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager | sort -V | tail -1)
+            test -x "$SDK_MANAGER"
+            "$SDK_MANAGER" --sdk_root="$SDK_ROOT" "platforms;android-37.0" "build-tools;37.0.0"
+          fi
+
+      # Resource-backed JVM tests need AGP-generated classpaths and resources.
+      # Recompile these inputs locally once per runner rather than trusting a
+      # relocatable APK or an unproven Gradle intermediates bundle. No APK is
+      # assembled here. The real test script still runs each exact fresh method.
+      - name: Prepare actual native test classpath and resources
+        id: native_prepare
+        shell: bash
+        timeout-minutes: 20
+        env:
+          NATIVE_QA_JAVA_HOME: ${{ steps.native_qa_java.outputs.path }}
+          ROBOLECTRIC_REPO_URL: https://maven-central.storage-download.googleapis.com/maven2
+        run: |
+          set -euo pipefail
+          ./gradlew :app:compileAppDebugUnitTestKotlin :app:compileAppDebugUnitTestJavaWithJavac \
+            :app:packageAppDebugUnitTestForUnitTest :app:generateAppDebugUnitTestConfig \
+            --no-build-cache -Pkotlin.incremental=false -PnativeQaResources=true \
+            "-Porg.gradle.java.installations.paths=$NATIVE_QA_JAVA_HOME" \
+            --no-daemon --max-workers=2 --stacktrace -Pabi=arm64-v8a \
+            "-PVERSION_NAME=$R2_VERSION_NAME" "-PVERSION_CODE=$R2_VERSION_CODE" \
+            -PRELEASE_STORE_FILE=ci-debug.keystore -PRELEASE_STORE_PASSWORD=legado-ci-debug \
+            -PRELEASE_KEY_ALIAS=legado-ci-debug -PRELEASE_KEY_PASSWORD=legado-ci-debug \
+            -Dorg.gradle.jvmargs="-XX:+UseParallelGC -Xmx4g -Xms256m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8"
+
+      - name: Run exact Stage5 JVM classes (fresh per-class workers)
+        shell: bash
+        timeout-minutes: 65
+        env:
+          NATIVE_QA_JAVA_HOME: ${{ steps.native_qa_java.outputs.path }}
+          ROBOLECTRIC_REPO_URL: https://maven-central.storage-download.googleapis.com/maven2
+          STAGE5_SHARD: ${{ matrix.shard }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/compose-stage5-gate.py run "$STAGE5_SHARD" "compose-stage5-$STAGE5_SHARD-results"
+
+      - name: Retain Stage5 actual test and protocol reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: legado-compose-stage5-${{ matrix.shard }}
+          path: compose-stage5-${{ matrix.shard }}-results/
+          if-no-files-found: warn
+          retention-days: 14
+
+  compose-stage5-device:
+    if: ${{ !cancelled() && needs.compose-identity.result == 'success' && needs.check-and-build.outputs.package_verified == 'true' && github.event_name == 'push' && github.ref_name == 'compose' && !contains(github.event.head_commit.message, '[visual-smoke-only]') && !contains(github.event.head_commit.message, '[visual-diagnostic-only]') }}
+    needs: [compose-identity, check-and-build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      PKG: io.legado.app.tts.test
+      AVD_NAME: legado_stage5_api36
+      R2_VERSION_NAME: ${{ needs.compose-identity.outputs.version_name }}
+      R2_VERSION_CODE: ${{ needs.compose-identity.outputs.version_code }}
+      COMPOSE_ATTEMPT: ${{ needs.compose-identity.outputs.attempt }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: legado-*
+          path: stage5-device-artifacts
+          merge-multiple: false
+      - name: Verify same-run APK pair before actual Stage5 device tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$COMPOSE_ATTEMPT" = "$GITHUB_RUN_ATTEMPT"
+          python3 .github/scripts/compose-stage5-device.py prepare stage5-device-artifacts
+      - name: Verify APK identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t APK_FILES < <(find visual-device-apk -type f -name '*.apk')
+          test "${#APK_FILES[@]}" -eq 1
+          APK=$(realpath "${APK_FILES[0]}")
+          SDK_ROOT=${ANDROID_SDK_ROOT:-$ANDROID_HOME}
+          AAPT=$(find "$SDK_ROOT/build-tools" -type f -name aapt | sort -V | tail -1)
+          APKSIGNER="$(dirname "$AAPT")/apksigner"
+          test -x "$AAPT" && test -x "$APKSIGNER"
+          "$AAPT" dump badging "$APK" > visual-device-results/apk-badging.txt
+          "$APKSIGNER" verify --print-certs "$APK" > visual-device-results/apk-signer.txt
+          sha256sum "$APK" | tee visual-device-results/apk-sha256.txt
+          [[ "$EXPECTED_APK_SHA256" =~ ^[a-f0-9]{64}$ ]]
+          printf '%s  %s\n' "$EXPECTED_APK_SHA256" "$APK" | sha256sum -c -
+          test "$(stat -c %s "$APK")" = "$EXPECTED_APK_BYTES"
+          grep -F "package: name='$PKG'" visual-device-results/apk-badging.txt
+          grep -Fx "native-code: 'arm64-v8a'" visual-device-results/apk-badging.txt
+          grep -Fx 'application-debuggable' visual-device-results/apk-badging.txt
+          grep -Fx "sdkVersion:'24'" visual-device-results/apk-badging.txt
+          grep -Fx "targetSdkVersion:'36'" visual-device-results/apk-badging.txt
+          grep -F "compileSdkVersion='37'" visual-device-results/apk-badging.txt
+          python3 - <<'PY'
+          import os, pathlib, re
+          lines=pathlib.Path('visual-device-results/apk-badging.txt').read_text()
+          code = re.search(r"versionCode='(\d+)'", lines).group(1)
+          name = re.search(r"versionName='([^']+)'", lines).group(1)
+          assert int(code) > 29968775 and code == os.environ['EXPECTED_VERSION_CODE']
+          assert name == os.environ['EXPECTED_VERSION_NAME']
+          signer=pathlib.Path('visual-device-results/apk-signer.txt').read_text()
+          digests=set(re.findall(r'certificate SHA-256 digest: ([a-fA-F0-9]+)', signer))
+          assert {d.lower() for d in digests} == {'d6441f18d3413a81c0e82e51f550c558c5d79213e921b02dec30bd3473d4f2b6'}
+          PY
+          echo "VISUAL_APK=$APK" >> "$GITHUB_ENV"
+          if [ -n "${DEVICE_TEST_ARTIFACT:-}" ]; then
+            mapfile -t TEST_FILES < <(find visual-device-test-apk -type f -name '*.apk')
+            test "${#TEST_FILES[@]}" -eq 1
+            TEST_APK=$(realpath "${TEST_FILES[0]}")
+            printf '%s  %s\n' "$DEVICE_TEST_APK_SHA256" "$TEST_APK" | sha256sum -c -
+            test "$(stat -c %s "$TEST_APK")" = "$DEVICE_TEST_APK_BYTES"
+            "$AAPT" dump badging "$TEST_APK" > visual-device-results/instrumentation-badging.txt
+            "$APKSIGNER" verify --print-certs "$TEST_APK" > visual-device-results/instrumentation-signer.txt
+            grep -F "package: name='$PKG.test'" visual-device-results/instrumentation-badging.txt
+            "$AAPT" dump xmltree "$TEST_APK" AndroidManifest.xml > visual-device-results/instrumentation-manifest.txt
+            test "$(grep -cE '^[[:space:]]*E: instrumentation([[:space:]]|$)' visual-device-results/instrumentation-manifest.txt || true)" = 1
+            INSTRUMENTATION=$(awk '/^[[:space:]]*E: instrumentation([[:space:]]|$)/ {inside=1; next} inside && /^[[:space:]]*E: / {inside=0} inside {print}' visual-device-results/instrumentation-manifest.txt)
+            grep -Eq 'android:name\([^)]*\)="androidx\.test\.runner\.AndroidJUnitRunner"' <<< "$INSTRUMENTATION"
+            grep -Eq 'android:targetPackage\([^)]*\)="io\.legado\.app\.tts\.test"' <<< "$INSTRUMENTATION"
+            NATIVE=$(grep '^native-code:' visual-device-results/instrumentation-badging.txt || true)
+            test -z "$NATIVE" || test "$NATIVE" = "native-code: 'arm64-v8a'"
+            CERT_DIGESTS=$(sed -n 's/^.*certificate SHA-256 digest: //p' visual-device-results/instrumentation-signer.txt | tr '[:upper:]' '[:lower:]' | sort -u)
+            test "$CERT_DIGESTS" = "d6441f18d3413a81c0e82e51f550c558c5d79213e921b02dec30bd3473d4f2b6"
+            echo "VISUAL_TEST_APK=$TEST_APK" >> "$GITHUB_ENV"
+          fi
+      - name: Start official Android 16 standard emulator (SwiftShader)
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          # Standard ephemeral GitHub runner; no self-hosted machine or paid GPU.
+          if ! test -r /dev/kvm || ! test -w /dev/kvm; then sudo setfacl -m "u:$(id -un):rw" /dev/kvm; fi
+          test -r /dev/kvm && test -w /dev/kvm
+          SDK_ROOT=${ANDROID_SDK_ROOT:-$ANDROID_HOME}
+          SDK_MANAGER=$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager | sort -V | tail -1)
+          AVD_MANAGER="$(dirname "$SDK_MANAGER")/avdmanager"
+          test -x "$SDK_MANAGER" && test -x "$AVD_MANAGER"
+          timeout 600 "$SDK_MANAGER" --sdk_root="$SDK_ROOT" emulator platform-tools 'system-images;android-36;google_apis;x86_64'
+          export PATH="$SDK_ROOT/platform-tools:$PATH"
+          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+          # Actual previous ubuntu-26.04 run failed in QEMU before boot with missing libpulse.so.0.
+          # Use only signed distribution packages, based on the live loader diagnostics.
+          cat /etc/os-release > visual-device-results/runner-os.txt
+          QEMU="$SDK_ROOT/emulator/qemu/linux-x86_64/qemu-system-x86_64"
+          test -x "$QEMU"
+          # The SDK wrapper supplies these private directories (verified via LD_DEBUG=libs on 37.3.10).
+          # Reproduce that environment only for the two ldd diagnostics, not the running emulator or host shell.
+          SDK_LOADER="$SDK_ROOT/emulator/lib64/qt/lib:$SDK_ROOT/emulator/lib64/vulkan:$SDK_ROOT/emulator/lib64/gles_angle:$SDK_ROOT/emulator/lib64"
+          IFS=: read -ra LIB_DIRS <<< "$SDK_LOADER"
+          for lib_dir in "${LIB_DIRS[@]}"; do test -d "$lib_dir"; done
+          printf '%s\n' "$SDK_LOADER" > visual-device-results/sdk-loader-path.txt
+          env LD_LIBRARY_PATH="$SDK_LOADER" ldd "$SDK_ROOT/emulator/emulator" > visual-device-results/emulator-ldd-before.txt 2>&1 || true
+          env LD_LIBRARY_PATH="$SDK_LOADER" ldd "$QEMU" > visual-device-results/qemu-ldd-before.txt 2>&1 || true
+          if grep -Eq 'libpulse\.so\.0[[:space:]]+=>[[:space:]]+not found' visual-device-results/*-ldd-before.txt; then
+            timeout 180 sudo apt-get update
+            apt-cache policy libpulse0 | tee visual-device-results/libpulse-package.txt
+            timeout 180 sudo apt-get install -y --no-install-recommends libpulse0
+            dpkg-query -W libpulse0 | tee -a visual-device-results/libpulse-package.txt
+          fi
+          env LD_LIBRARY_PATH="$SDK_LOADER" ldd "$SDK_ROOT/emulator/emulator" | tee visual-device-results/emulator-ldd-after.txt
+          env LD_LIBRARY_PATH="$SDK_LOADER" ldd "$QEMU" | tee visual-device-results/qemu-ldd-after.txt
+          if grep -F 'not found' visual-device-results/*-ldd-after.txt; then
+            echo 'UNSUPPORTED_EMULATOR_DEPENDENCIES: unresolved native shared libraries' | tee visual-device-results/device-status.txt
+            exit 1
+          fi
+          "$SDK_ROOT/emulator/emulator" -version | tee visual-device-results/emulator-version.txt
+          "$SDK_ROOT/emulator/emulator" -accel-check | tee visual-device-results/accel.txt
+          # Share one explicit AVD location between avdmanager and emulator in this shell.
+          export ANDROID_USER_HOME="$RUNNER_TEMP/legado-android-home"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          unset ANDROID_SDK_HOME
+          mkdir -p "$ANDROID_AVD_HOME"
+          "$AVD_MANAGER" create avd -n "$AVD_NAME" -p "$ANDROID_AVD_HOME/$AVD_NAME.avd" -k 'system-images;android-36;google_apis;x86_64' --device 'pixel_2' <<< no
+          test -s "$ANDROID_AVD_HOME/$AVD_NAME.ini"
+          "$SDK_ROOT/emulator/emulator" -list-avds | tee visual-device-results/avd-list.txt
+          grep -Fx "$AVD_NAME" visual-device-results/avd-list.txt
+          nohup "$SDK_ROOT/emulator/emulator" -avd "$AVD_NAME" -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader -memory 3072 -cores 2 > "$RUNNER_TEMP/visual-emulator.log" 2>&1 &
+          EMULATOR_PID=$!
+          # Preserve the existing wait budgets; surface immediate process exit instead of timing out.
+          timeout 240 bash -c 'until adb get-state 2>/dev/null | grep -qx device; do
+            kill -0 "$1" 2>/dev/null || { echo "Emulator exited before adb connected" >&2; tail -n 100 "$2" >&2; exit 1; }
+            sleep 2
+          done' _ "$EMULATOR_PID" "$RUNNER_TEMP/visual-emulator.log"
+          timeout 240 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do
+            kill -0 "$1" 2>/dev/null || { echo "Emulator exited before boot completed" >&2; tail -n 100 "$2" >&2; exit 1; }
+            sleep 3
+          done' _ "$EMULATOR_PID" "$RUNNER_TEMP/visual-emulator.log"
+          # Fresh offline synthetic QA account only; preserve the platform animation settings.
+          adb shell cmd connectivity airplane-mode enable
+          adb shell svc wifi disable
+          adb shell svc data disable
+          adb shell input keyevent 82
+          adb shell getprop ro.build.version.sdk | tr -d '\r' | grep -Fx 36
+          for prop in ro.product.cpu.abilist ro.product.cpu.abilist64 ro.dalvik.vm.native.bridge ro.hardware.egl; do
+            printf '%s=' "$prop"
+            adb shell getprop "$prop" | tr -d '\r'
+          done | tee visual-device-results/guest-abi.txt
+          adb shell dumpsys SurfaceFlinger > visual-device-results/surfaceflinger.txt
+          adb shell settings get global animator_duration_scale | tee visual-device-results/animation-scale.txt
+          ABI64=$(adb shell getprop ro.product.cpu.abilist64 | tr -d '\r')
+          BRIDGE=$(adb shell getprop ro.dalvik.vm.native.bridge | tr -d '\r')
+          if ! grep -Eq '(^|,)arm64-v8a(,|$)' <<< "$ABI64" || [[ -z "$BRIDGE" || "$BRIDGE" == 0 ]]; then
+            echo 'UNSUPPORTED_GUEST_ARM64: unchanged ARM64 APK cannot be honestly tested on this guest.' | tee visual-device-results/device-status.txt
+            exit 1
+          fi
+      - name: Install exact app artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Enforce disposable, offline QA before the app (including the runner) can start.
+          test "$GITHUB_ACTIONS" = true && test "$PKG" = io.legado.app.tts.test
+          test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
+          route4=$(adb shell ip -4 route show default | tr -d '\r')
+          route6=$(adb shell ip -6 route show default | tr -d '\r')
+          test -z "$route4" && test -z "$route6"
+          adb install -r "$VISUAL_APK" | tee visual-device-results/install.txt
+          grep -Fx Success visual-device-results/install.txt
+          adb shell dumpsys package "$PKG" > visual-device-results/installed-package.txt
+          grep -F 'primaryCpuAbi=arm64-v8a' visual-device-results/installed-package.txt
+          echo VISUAL_APP_INSTALLED=true >> "$GITHUB_ENV"
+      - name: Run exact Stage5 migration and real device-keystore methods (not optical acceptance)
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
+          test -z "$(adb shell ip -4 route show default | tr -d '\r')"
+          test -z "$(adb shell ip -6 route show default | tr -d '\r')"
+          adb install -r "$VISUAL_TEST_APK" | tee visual-device-results/stage5-instrumentation-install.txt
+          grep -Fx Success visual-device-results/stage5-instrumentation-install.txt
+          run_group() {
+            local group="$1" filter="$2"
+            set +e
+            timeout 180 adb shell am instrument -w -r -e class "$filter" "$PKG.test/androidx.test.runner.AndroidJUnitRunner" | tee "visual-device-results/stage5-$group.txt"
+            local results=("${PIPESTATUS[@]}")
+            set -e
+            printf '%s\n' "${results[@]}" > "visual-device-results/stage5-$group.exit"
+            # Exact final verifier rejects timeouts, failures and missing methods.
+          }
+          run_group migration 'io.legado.app.BookCharacterIdentityMigrationTest#migration116To117PreservesRolesRoutesEdgesAndHistory,io.legado.app.BookCharacterIdentityMigrationTest#migration117To118PreservesBindingsTiersIdentityEdgesAndLegacyUnknown'
+          run_group protection 'io.legado.app.help.storage.BackupProtectionKeystoreDeviceTest#realIndependentEncryptedCredentialAndMissingKeyFailClosed'
+          run_group pending 'io.legado.app.help.storage.PendingArchiveKeystoreDeviceTest#exactLegacyArchiveRetainedEncryptedAndMissingKeyNeverRegenerated'
+          python3 .github/scripts/compose-stage5-device.py verify visual-device-results
+      - name: Capture bounded device and renderer diagnostics
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p visual-device-results
+          if test -f "$RUNNER_TEMP/visual-emulator.log"; then tail -n 1000 "$RUNNER_TEMP/visual-emulator.log" > visual-device-results/emulator.log; fi
+          SDK_ROOT=${ANDROID_SDK_ROOT:-$ANDROID_HOME}
+          ADB="$SDK_ROOT/platform-tools/adb"
+          if test -x "$ADB" && timeout 10 "$ADB" get-state 2>/dev/null | grep -qx device; then
+            timeout 15 "$ADB" logcat -d -t 1000 > visual-device-results/logcat.txt || true
+            timeout 15 "$ADB" logcat -d -s LegadoBackdrop:D AndroidRuntime:E > visual-device-results/renderer-crashes.txt || true
+            timeout 15 "$ADB" shell dumpsys gfxinfo "$PKG" > visual-device-results/gfxinfo.txt || true
+            timeout 15 "$ADB" shell dumpsys meminfo "$PKG" > visual-device-results/meminfo.txt || true
+            timeout 15 "$ADB" exec-out screencap -p > visual-device-results/final-screen.png || true
+            timeout 10 "$ADB" emu kill || true
+          fi
+      - name: Retain Stage5 actual Android evidence (not optical acceptance)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: legado-compose-stage5-device
+          path: visual-device-results/
+          if-no-files-found: warn
+          retention-days: 14
+
+  compose-stage5-acceptance:
+    if: ${{ always() && github.event_name == 'push' && github.ref_name == 'compose' && !contains(github.event.head_commit.message, '[visual-smoke-only]') && !contains(github.event.head_commit.message, '[visual-diagnostic-only]') }}
+    needs: [compose-identity, check-and-build, compose-stage5-native, compose-stage5-device]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      R2_VERSION_NAME: ${{ needs.compose-identity.outputs.version_name }}
+      R2_VERSION_CODE: ${{ needs.compose-identity.outputs.version_code }}
+      COMPOSE_ATTEMPT: ${{ needs.compose-identity.outputs.attempt }}
+    steps:
+      - name: Require independent Stage5 jobs (never depend on Stage4 A)
+        shell: bash
+        env:
+          PACKAGE_VERIFIED: ${{ needs.check-and-build.outputs.package_verified }}
+          IDENTITY_RESULT: ${{ needs.compose-identity.result }}
+          JVM_RESULT: ${{ needs.compose-stage5-native.result }}
+          DEVICE_RESULT: ${{ needs.compose-stage5-device.result }}
+        run: |
+          set -euo pipefail
+          test "$PACKAGE_VERIFIED" = true
+          test "$IDENTITY_RESULT" = success
+          test "$JVM_RESULT" = success
+          test "$DEVICE_RESULT" = success
+          test "$COMPOSE_ATTEMPT" = "$GITHUB_RUN_ATTEMPT"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: legado-compose-stage5-*
+          path: stage5-acceptance-artifacts
+          merge-multiple: false
+      - name: Independently verify all Stage5 class/protocol/device receipts
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/compose-stage5-gate.py verify one stage5-acceptance-artifacts/legado-compose-stage5-one
+          python3 .github/scripts/compose-stage5-gate.py verify two stage5-acceptance-artifacts/legado-compose-stage5-two
+          python3 .github/scripts/compose-stage5-device.py verify stage5-acceptance-artifacts/legado-compose-stage5-device
+          echo 'Stage5 tests pass; full optical acceptance remains separate.' > stage5-acceptance.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: legado-compose-stage5-acceptance
+          path: stage5-acceptance.txt
+          if-no-files-found: error
+          retention-days: 14
+
   compose-full-acceptance:
     if: ${{ always() && github.event_name == 'push' && github.ref_name == 'compose' && !contains(github.event.head_commit.message, '[visual-smoke-only]') && !contains(github.event.head_commit.message, '[visual-diagnostic-only]') }}
-    needs: [compose-identity, check-and-build, compose-native-phase4]
+    needs: [compose-identity, check-and-build, compose-native-phase4, compose-stage5-acceptance]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
@@ -871,11 +1291,13 @@ jobs:
           IDENTITY_RESULT: ${{ needs.compose-identity.result }}
           BUILD_RESULT: ${{ needs.check-and-build.result }}
           MATRIX_RESULT: ${{ needs.compose-native-phase4.result }}
+          STAGE5_RESULT: ${{ needs.compose-stage5-acceptance.result }}
         run: |
           set -euo pipefail
           test "$IDENTITY_RESULT" = success
           test "$BUILD_RESULT" = success
           test "$MATRIX_RESULT" = success
+          test "$STAGE5_RESULT" = success
           test "$COMPOSE_HEAD" = "$GITHUB_SHA"
           test "$COMPOSE_ATTEMPT" = "$GITHUB_RUN_ATTEMPT"
       - uses: actions/checkout@v4

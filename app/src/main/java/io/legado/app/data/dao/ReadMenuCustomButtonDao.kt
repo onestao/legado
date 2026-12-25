@@ -27,6 +27,9 @@ interface ReadMenuCustomButtonDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun insert(button: ReadMenuCustomButton): Long
 
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    fun insertRestoredButton(button: ReadMenuCustomButton): Long
+
     @Update
     fun update(button: ReadMenuCustomButton)
 

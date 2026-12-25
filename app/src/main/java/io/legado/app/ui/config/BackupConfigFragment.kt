@@ -20,9 +20,11 @@ import io.legado.app.lib.cloud.S3ContainerScope
 import io.legado.app.lib.cloud.S3CapacityFullException
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.LocalConfig
-import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.storage.Backup
 import io.legado.app.help.storage.BackupConfig
+import io.legado.app.help.storage.BackupProtection
+import io.legado.app.help.storage.BackupProtectionState
+import io.legado.app.help.storage.BackupProtectionRequired
 import io.legado.app.help.storage.ImportOldData
 import io.legado.app.help.storage.Restore
 import io.legado.app.lib.permission.Permissions
@@ -38,6 +40,7 @@ import io.legado.app.ui.config.compose.SettingSwitchSpec
 import io.legado.app.ui.file.HandleFileContract
 import io.legado.app.ui.widget.dialog.WaitDialog
 import io.legado.app.ui.widget.compose.showComposeConfirmDialog
+import io.legado.app.ui.widget.compose.showComposeActionListDialog
 import io.legado.app.ui.widget.compose.showComposeMultiChoiceDialog
 import io.legado.app.ui.widget.compose.showComposeTextFormDialog
 import io.legado.app.ui.widget.compose.showComposeTextInputDialog
@@ -51,11 +54,12 @@ import io.legado.app.utils.launch
 import io.legado.app.utils.showDialogFragment
 import io.legado.app.utils.showHelp
 import io.legado.app.utils.startActivity
+import io.legado.app.utils.longToastOnUi
 import io.legado.app.utils.toastOnUi
 import kotlinx.coroutines.Dispatchers.IO
-import kotlinx.coroutines.Dispatchers.Main
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -73,11 +77,10 @@ class BackupConfigFragment : ComposeSettingFragment(), MenuProvider {
     }
 
     private val viewModel by activityViewModels<ConfigViewModel>()
-    private val waitDialog by lazy { WaitDialog(requireContext()) }
-    private var backupJob: Job? = null
-    private var restoreJob: Job? = null
-    private var activeBackupPath: String? = null
-    private var pendingS3FullBackupPath: String? = null
+    private var backupJob:Job?=null
+    private var restoreJob:Job?=null
+    private class PendingBackup(val basic:Boolean)
+    private var pendingBackup:PendingBackup?=null
 
     private val selectBackupPath = registerForActivityResult(HandleFileContract()) {
         it.uri?.let { uri ->
@@ -89,30 +92,23 @@ class BackupConfigFragment : ComposeSettingFragment(), MenuProvider {
         }
     }
     private val backupDir = registerForActivityResult(HandleFileContract()) { result ->
-        result.uri?.let { uri ->
-            if (uri.isContentScheme()) {
-                AppConfig.backupPath = uri.toString()
-                backup(uri.toString())
-            } else {
-                uri.path?.let { path ->
-                    AppConfig.backupPath = path
-                    backup(path)
-                }
+        val request=pendingBackup ?: return@registerForActivityResult
+        pendingBackup=null
+        if(view==null || !isAdded)return@registerForActivityResult
+        result.uri?.let{uri->
+            val path=if(uri.isContentScheme())uri.toString() else uri.path
+            if(!path.isNullOrBlank()){
+                AppConfig.backupPath=path
+                chooseBackupDestination(path,request.basic)
             }
         }
     }
-    private val restoreDoc = registerForActivityResult(HandleFileContract()) {
-        it.uri?.let { uri ->
-            waitDialog.setText(R.string.restore)
-            waitDialog.show()
-            val task = Coroutine.async {
-                Restore.restore(appCtx, uri)
-            }.onFinally {
-                waitDialog.dismiss()
-            }
-            waitDialog.setOnCancelListener {
-                task.cancel()
-            }
+    private val restoreDoc = registerForActivityResult(HandleFileContract()) { result ->
+        result.uri?.let { uri ->
+            if(isAdded&&view!=null&&restoreJob?.isActive!=true)
+                restoreJob=BackupRestoreFlow.launch(viewLifecycleOwner,childFragmentManager,requireContext()){
+                    Restore.fetchLocal(appCtx,uri)
+                }
         }
     }
     private val restoreOld = registerForActivityResult(HandleFileContract()) {
@@ -272,10 +268,26 @@ class BackupConfigFragment : ComposeSettingFragment(), MenuProvider {
                             onClick = { selectBackupPath.launch() }
                         ),
                         SettingActionSpec(
+                            key="protectedBackupMode",
+                            title=getString(R.string.backup_protection_setup),
+                            summary=getString(when(BackupProtectionState.automaticMode(requireContext())){
+                                BackupProtectionState.AutomaticMode.FULL->R.string.backup_protection_auto_full
+                                BackupProtectionState.AutomaticMode.BASIC_ONLY->R.string.backup_protection_auto_basic
+                                BackupProtectionState.AutomaticMode.PAUSED->R.string.backup_protection_auto_pause
+                            }),
+                            onClick=::showProtectionSettings
+                        ),
+                        SettingActionSpec(
                             key = KEY_WEB_DAV_BACKUP,
-                            title = getString(R.string.backup),
-                            summary = getString(R.string.backup_summary),
-                            onClick = { backup() }
+                            title = getString(R.string.backup_protection_full),
+                            summary = getString(R.string.backup_protection_full_help),
+                            onClick = { requestBackup(false) }
+                        ),
+                        SettingActionSpec(
+                            key="basicBackup",
+                            title=getString(R.string.backup_protection_basic),
+                            summary=getString(R.string.backup_protection_basic_help),
+                            onClick={requestBackup(true)}
                         ),
                         SettingActionSpec(
                             key = KEY_WEB_DAV_RESTORE,
@@ -289,6 +301,12 @@ class BackupConfigFragment : ComposeSettingFragment(), MenuProvider {
                             title = getString(R.string.p9b_restore_local),
                             summary = getString(R.string.p9b_restore_local_summary),
                             onClick = { restoreFromLocal() }
+                        ),
+                        SettingActionSpec(
+                            key="pendingRestoreArchives",
+                            title=getString(R.string.backup_pending_title),
+                            summary=getString(R.string.backup_pending_registry_help),
+                            onClick=::showPendingArchives
                         ),
                         SettingActionSpec(
                             key = PreferKey.restoreIgnore,
@@ -520,302 +538,224 @@ class BackupConfigFragment : ComposeSettingFragment(), MenuProvider {
     }
 
 
-    fun backup(ignoreS3FullPrompt: Boolean = false) {
-        val backupPath = AppConfig.backupPath
-        if (backupPath.isNullOrEmpty()) {
-            backupDir.launch()
-        } else {
-            if (backupPath.isContentScheme()) {
-                lifecycleScope.launch {
-                    val canWrite = withContext(IO) {
-                        FileDoc.fromDir(backupPath).checkWrite()
-                    }
-                    if (canWrite) {
-                        backup(backupPath, uploadCloud = true, checkS3FullPrompt = !ignoreS3FullPrompt)
-                    } else {
-                        backupDir.launch()
-                    }
-                }
-            } else {
-                backupUsePermission(backupPath, checkS3FullPrompt = !ignoreS3FullPrompt)
+    private fun requestBackup(basic:Boolean) {
+        if(backupJob?.isActive==true||pendingBackup!=null){toastOnUi(R.string.backup_protection_busy);return}
+        val request=PendingBackup(basic)
+        pendingBackup=request
+        val path=AppConfig.backupPath
+        if(path.isNullOrBlank()){backupDir.launch();return}
+        if(path.isContentScheme()){
+            backupJob=viewLifecycleOwner.lifecycleScope.launch {
+                try {
+                    val writable=withContext(IO){FileDoc.fromDir(path).checkWrite()}
+                    if(pendingBackup!==request)return@launch
+                    if(writable){
+                        pendingBackup=null
+                        chooseBackupDestination(path,basic)
+                    }else backupDir.launch()
+                }catch(cancelled:CancellationException){throw cancelled}
+                catch(_:Exception){if(pendingBackup===request)pendingBackup=null;toastOnUi(R.string.backup_protection_failed_safe)}
             }
-        }
-    }
-
-    private fun backup(
-        backupPath: String,
-        uploadCloud: Boolean = true,
-        uploadWebDavFallback: Boolean = false,
-        checkS3FullPrompt: Boolean = true
-    ) {
-        if (uploadCloud && checkS3FullPrompt && shouldShowS3FullWebDavFallback()) {
-            showS3FullWebDavFallbackDialog(backupPath)
-            return
-        }
-        waitDialog.setText(R.string.backup)
-        waitDialog.setOnCancelListener {
-            backupJob?.cancel()
-        }
-        waitDialog.show()
-        backupJob?.cancel()
-        backupJob = lifecycleScope.launch {
-            try {
-                activeBackupPath = backupPath
-                Backup.backupLocked(requireContext(), backupPath, uploadCloud, uploadWebDavFallback)
-                appCtx.toastOnUi(R.string.backup_success)
-            } catch (e: S3CapacityFullException) {
-                ensureActive()
-                if (showS3FullFallbackAfterFailure(backupPath)) {
-                    return@launch
-                }
-                AppLog.put("备份出错\n${e.localizedMessage}", e)
-                appCtx.toastOnUi(
-                    appCtx.getString(
-                        R.string.backup_fail,
-                        e.localizedMessage
-                    )
-                )
-            } catch (e: Throwable) {
-                ensureActive()
-                AppLog.put("备份出错\n${e.localizedMessage}", e)
-                appCtx.toastOnUi(
-                    appCtx.getString(
-                        R.string.backup_fail,
-                        e.localizedMessage
-                    )
-                )
-            } finally {
-                activeBackupPath = null
-                ensureActive()
-                waitDialog.dismiss()
-            }
-        }
-    }
-
-    private fun shouldShowS3FullWebDavFallback(): Boolean {
-        if (CloudStorageType.from(getPrefString(PreferKey.cloudStorageType)) != CloudStorageType.S3) {
-            return false
-        }
-        if (appCtx.defaultSharedPreferences.getBoolean(PreferKey.s3FullWebDavFallbackNeverRemind, false)) {
-            return false
-        }
-        val items = AppCloudStorage.listContainers().filter { it.enabled }
-        return items.isNotEmpty() && items.all { it.isFull }
-    }
-
-    private fun showS3FullFallbackAfterFailure(backupPath: String): Boolean {
-        if (appCtx.defaultSharedPreferences.getBoolean(PreferKey.s3FullWebDavFallbackNeverRemind, false)) {
-            return false
-        }
-        showS3FullWebDavFallbackDialog(backupPath)
-        return true
-    }
-
-    private fun showS3FullWebDavFallbackDialog(backupPath: String) {
-        pendingS3FullBackupPath = backupPath
-        val hasWebDav = !getPrefString(PreferKey.webDavAccount).isNullOrBlank()
-                && !getPrefString(PreferKey.webDavPassword).isNullOrBlank()
-        val messageRes = if (hasWebDav) {
-            R.string.s3_full_webdav_fallback_message
-        } else {
-            R.string.s3_full_no_webdav_fallback_message
-        }
-        val neverRemind = {
-            appCtx.defaultSharedPreferences.edit {
-                putBoolean(PreferKey.s3FullWebDavFallbackNeverRemind, true)
-            }
-            retryActiveBackup(uploadCloud = false, uploadWebDavFallback = false)
-        }
-        if (hasWebDav) {
-            showComposeConfirmDialog(
-                title = getString(R.string.s3_full_webdav_fallback_title),
-                message = getString(messageRes),
-                positiveText = getString(R.string.s3_full_webdav_fallback_upload),
-                negativeText = getString(R.string.s3_full_webdav_fallback_ignore),
-                neutralText = getString(R.string.s3_full_webdav_fallback_never),
-                onPositive = {
-                    retryActiveBackup(uploadCloud = true, uploadWebDavFallback = true)
-                },
-                onNegative = {
-                    retryActiveBackup(uploadCloud = false, uploadWebDavFallback = false)
-                },
-                onNeutral = neverRemind
-            )
-        } else {
-            showComposeConfirmDialog(
-                title = getString(R.string.s3_full_webdav_fallback_title),
-                message = getString(messageRes),
-                positiveText = getString(R.string.s3_full_webdav_fallback_ignore),
-                neutralText = getString(R.string.s3_full_webdav_fallback_never),
-                showNegative = false,
-                onPositive = {
-                    retryActiveBackup(uploadCloud = false, uploadWebDavFallback = false)
-                },
-                onNeutral = neverRemind
-            )
-        }
-    }
-
-    private fun retryActiveBackup(uploadCloud: Boolean, uploadWebDavFallback: Boolean) {
-        val path = pendingS3FullBackupPath ?: activeBackupPath
-        pendingS3FullBackupPath = null
-        if (path.isNullOrBlank()) {
-            backup(ignoreS3FullPrompt = true)
-        } else {
-            backup(
-                path,
-                uploadCloud = uploadCloud,
-                uploadWebDavFallback = uploadWebDavFallback,
-                checkS3FullPrompt = false
-            )
-        }
-    }
-    private fun backupUsePermission(path: String, checkS3FullPrompt: Boolean = true) {
-        PermissionsCompat.Builder()
-            .addPermissions(*Permissions.Group.STORAGE)
+        }else PermissionsCompat.Builder().addPermissions(*Permissions.Group.STORAGE)
             .rationale(R.string.tip_perm_request_storage)
             .onGranted {
-                backup(path, uploadCloud = true, checkS3FullPrompt = checkS3FullPrompt)
+                if(pendingBackup===request&&isAdded&&view!=null){
+                    pendingBackup=null;chooseBackupDestination(path,basic)
+                }
             }
+            .onDenied{if(pendingBackup===request)pendingBackup=null}
+            .onError{if(pendingBackup===request)pendingBackup=null}
             .request()
     }
 
+    private fun dialogHost()=BackupDialogHost(requireContext(),viewLifecycleOwner,childFragmentManager)
+
+    private fun showProtectionSettings(){
+        if(backupJob?.isActive==true||pendingBackup!=null){toastOnUi(R.string.backup_protection_busy);return}
+        showComposeActionListDialog(title=getString(R.string.backup_protection_setup),
+            labels=listOf(R.string.backup_protection_new,R.string.backup_protection_reuse,
+                R.string.backup_protection_auto_basic,R.string.backup_protection_auto_pause).map{getString(it)},
+            descriptions=listOf(R.string.backup_protection_new_help,R.string.backup_protection_reuse_help,
+                R.string.backup_protection_auto_basic_help,R.string.backup_protection_auto_pause_help).map{getString(it)},
+            onSelected={ index->
+                if(!isAdded||view==null||backupJob?.isActive==true)return@showComposeActionListDialog
+                backupJob=viewLifecycleOwner.lifecycleScope.launch {
+                    val host=dialogHost()
+                    try{
+                        when(index){
+                            0->configureNew(host)
+                            1->configureReuse(host)
+                            2->if(host.confirm(R.string.backup_protection_auto_basic,R.string.backup_protection_auto_basic_help)==1)
+                                withContext(IO){BackupProtectionState.chooseAutomaticBasic(appCtx,true)}
+                            3->if(host.confirm(R.string.backup_protection_auto_pause,R.string.backup_protection_auto_pause_help)==1)
+                                withContext(IO){BackupProtectionState.pauseAutomatic(appCtx)}
+                        }
+                        refreshSettings()
+                    }catch(cancelled:CancellationException){throw cancelled}
+                    catch(_:Exception){toastOnUi(R.string.backup_protection_setup_failed)}
+                }
+            })
+    }
+
+    private suspend fun configureNew(host:BackupDialogHost):Boolean{
+        val input=host.password(BackupPasswordDialog.Mode.NEW) ?: return false
+        input.use {
+            withContext(IO){BackupProtectionState.configureNewPassword(appCtx,it.password,checkNotNull(it.confirmation))}
+        }
+        return true
+    }
+
+    private suspend fun configureReuse(host:BackupDialogHost):Boolean{
+        if(host.confirm(R.string.backup_protection_reuse,R.string.backup_protection_reuse_help)!=1)return false
+        withContext(IO){BackupProtectionState.configureReuseExistingPassword(appCtx,true)}
+        return true
+    }
+
+    /** Never turn a missing/full password failure into a Basic choice. */
+    private suspend fun fullProtection(host:BackupDialogHost):BackupProtection.Full?{
+        var obtained:BackupProtection.Full?=null
+        try{
+            try{
+                return withContext(IO){BackupProtectionState.configuredFull(appCtx).also{obtained=it}}
+                    .also{obtained=null}
+            }catch(_:BackupProtectionRequired){
+                val choice=host.confirm(R.string.backup_protection_full,R.string.backup_protection_once_required,
+                    positive=R.string.backup_protection_once,neutral=R.string.backup_protection_once_reuse)
+                // Manual authority is separate from the automatic setting.
+                return when(choice){
+                    1->{
+                        val input=host.password(BackupPasswordDialog.Mode.MANUAL) ?: return null
+                        input.use{BackupProtection.Full.authorized(it.password)}
+                    }
+                    2->{
+                        if(host.confirm(R.string.backup_protection_once_reuse,R.string.backup_protection_once_reuse_help)!=1)return null
+                        val password=LocalConfig.password?.toCharArray() ?: throw BackupProtectionRequired()
+                        try{BackupProtection.Full.authorized(password)}finally{password.fill('\u0000')}
+                    }
+                    else->null
+                }
+            }
+        }finally{obtained?.close()}
+    }
+
+    private fun chooseBackupDestination(path:String,basic:Boolean){
+        if(!isAdded||view==null)return
+        backupJob=viewLifecycleOwner.lifecycleScope.launch{
+            val host=dialogHost()
+            try {
+                val title=if(basic)R.string.backup_protection_basic else R.string.backup_protection_full
+                val cloudAvailable=hasCloudStorageAccount()
+                val choice=if(cloudAvailable)host.confirm(title,R.string.backup_protection_destination_help,
+                    positive=R.string.backup_protection_cloud,neutral=R.string.backup_protection_local)
+                else host.confirm(title,R.string.backup_protection_no_configuration,positive=R.string.backup_protection_local)
+                if(choice!=1&&choice!=2)return@launch
+                val uploadCloud=cloudAvailable&&choice==1
+                // Purpose/destination selected before obtaining a one-use password.
+                performBackup(host,path,basic,uploadCloud,false)
+            }catch(cancelled:CancellationException){throw cancelled}
+            catch(_:BackupProtectionRequired){toastOnUi(R.string.backup_protection_setup_failed)}
+            catch(_:Exception){toastOnUi(R.string.backup_protection_failed_safe)}
+        }
+    }
+
+    private suspend fun performBackup(host:BackupDialogHost,path:String,basic:Boolean,uploadCloud:Boolean,fallback:Boolean){
+        val protection=if(basic)BackupProtection.BasicExplicit else fullProtection(host) ?: return
+        val localPublished=java.util.concurrent.atomic.AtomicReference<Backup.LocalOutcome?>()
+        var capacityFailure=false
+        try{
+            val wait=WaitDialog(requireContext())
+            try{
+                val job=currentCoroutineContext()[Job]
+                wait.setText(R.string.backup);wait.setOnCancelListener{job?.cancel()};wait.show()
+                val local=Backup.backupLocked(appCtx,path,protection,uploadCloud,fallback,onLocalPublished=localPublished::set)
+                if(local.retainedPrevious)appCtx.longToastOnUi(local.retainedMessage())
+                else appCtx.toastOnUi(if(local.basicOnly)R.string.backup_protection_basic_success else R.string.backup_success)
+            }catch(e:S3CapacityFullException){
+                currentCoroutineContext().ensureActive()
+                capacityFailure=uploadCloud&&!fallback&&AppCloudStorage.type==CloudStorageType.S3
+                localPublished.get()?.let{appCtx.longToastOnUi(it.localMessage()+"；"+getString(R.string.backup_protection_failed_safe))}
+                    ?: appCtx.toastOnUi(R.string.backup_protection_failed_safe)
+            }catch(cancelled:CancellationException){throw cancelled}
+            catch(_:Exception){
+                localPublished.get()?.let{appCtx.longToastOnUi(it.localMessage()+"；"+getString(R.string.backup_protection_failed_safe))}
+                    ?: appCtx.toastOnUi(R.string.backup_protection_failed_safe)
+            }finally{wait.dismiss()}
+        }finally{protection.close()}
+        // Only after a real capacity failure, and only an explicit same-purpose
+        // retry. Never reinterpret full as Basic or change configured backend.
+        if(capacityFailure&&hasWebDavAccount()&&
+            !appCtx.defaultSharedPreferences.getBoolean(PreferKey.s3FullWebDavFallbackNeverRemind,false)){
+            val choice=host.confirm(R.string.s3_full_webdav_fallback_title,R.string.backup_protection_fallback_help,
+                positive=R.string.s3_full_webdav_fallback_upload,neutral=R.string.s3_full_webdav_fallback_never)
+            if(choice==1)performBackup(host,path,basic,true,true)
+            else if(choice==2)appCtx.defaultSharedPreferences.edit{
+                putBoolean(PreferKey.s3FullWebDavFallbackNeverRemind,true)
+            }
+        }
+    }
+
     fun restore() {
-        waitDialog.setText(R.string.loading)
-        waitDialog.setOnCancelListener {
-            restoreJob?.cancel()
-        }
-        waitDialog.show()
-        Coroutine.async {
-            restoreJob = coroutineContext[Job]
-            showRestoreDialog(requireContext())
-        }.onError {
-            AppLog.put("恢复备份出错\n${it.localizedMessage}", it)
-            if (context == null) {
-                return@onError
-            }
-            showComposeConfirmDialog(
-                title = getString(R.string.restore),
-                message = "Cloud storage error\n${it.localizedMessage}\nRestore from local backup?",
-                onPositive = {
-                    restoreFromLocal()
+        if(restoreJob?.isActive==true){toastOnUi(R.string.backup_protection_busy);return}
+        restoreJob=viewLifecycleOwner.lifecycleScope.launch {
+            val host=dialogHost()
+            try{
+                if(!hasCloudStorageAccount()){
+                    if(host.confirm(R.string.restore,R.string.backup_protection_no_configuration,
+                            positive=R.string.p9b_restore_local)==1)restoreFromLocal()
+                    return@launch
                 }
-            )
-        }.onFinally {
-            waitDialog.dismiss()
+                val wait=WaitDialog(requireContext())
+                val listing=try{
+                    val job=currentCoroutineContext()[Job]
+                    wait.setText(R.string.loading);wait.setOnCancelListener{job?.cancel()};wait.show()
+                    withContext(IO){AppCloudStorage.scanBackupEntries()}
+                }finally{wait.dismiss()}
+                // Known entries remain individually selectable for partial lists.
+                // No default target is switched because another account exists.
+                val selected=host.await<io.legado.app.lib.cloud.CloudBackupEntry>{complete->
+                    BackupRestoreChooserDialog.create(listing,complete)
+                } ?: return@launch
+                restoreJob=BackupRestoreFlow.launch(viewLifecycleOwner,childFragmentManager,requireContext()){
+                    AppCloudStorage.fetchRestore(selected)
+                }
+            }catch(cancelled:CancellationException){throw cancelled}
+            catch(_:Exception){
+                if(host.confirm(R.string.restore,R.string.backup_protection_cloud_scan_failed,
+                        positive=R.string.p9b_restore_local)==1)restoreFromLocal()
+            }
         }
     }
 
-    /**
-     * S3 backup listing actually walks all enabled containers in order, not CACHE scope.
-     * Keep a transient digest of that route; never store raw account or endpoint in a dialog.
-     */
-    private fun backupStorageIdentity(): String {
-        val type = AppCloudStorage.type
-        val fields = buildList {
-            add(type.name)
-            when (type) {
-                CloudStorageType.WEBDAV -> {
-                    add(AppConfig.webDavDir.orEmpty())
-                    add(getPrefString(PreferKey.webDavUrl).orEmpty())
-                    add(getPrefString(PreferKey.webDavAccount).orEmpty())
-                }
-                CloudStorageType.S3 -> {
-                    add(S3ContainerScope.MAIN_BACKUP.key)
-                    add(AppCloudStorage.selectedContainer(S3ContainerScope.MAIN_BACKUP)?.id.orEmpty())
-                    AppCloudStorage.listContainers().filter { it.enabled }.forEach { container ->
-                        add(container.id)
-                        add(container.endpoint)
-                        add(container.bucket)
-                        add(container.prefix)
-                        add(container.region)
-                        add(container.pathStyle.toString())
-                        add(container.accessKey)
-                    }
-                }
-            }
-        }
-        val digest = java.security.MessageDigest.getInstance("SHA-256")
-        fields.forEach { field ->
-            val bytes = field.toByteArray(Charsets.UTF_8)
-            digest.update(java.nio.ByteBuffer.allocate(4).putInt(bytes.size).array())
-            digest.update(bytes)
-        }
-        return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
-    }
-
-    private suspend fun showRestoreDialog(context: Context) {
-        val (identity, names) = withContext(IO) {
-            ensureCloudStorageForRestore()
-            val expected = backupStorageIdentity()
-            expected to AppCloudStorage.getBackupNames()
-        }
-        currentCoroutineContext().ensureActive()
-        withContext(Main) {
-            if (identity != backupStorageIdentity()) {
-                context.toastOnUi(R.string.p9b_restore_source_changed)
-                return@withContext
-            }
-            if (AppCloudStorage.isJianGuoYun && names.size > 700) {
-                context.toastOnUi("由于坚果云限制列出文件数量，部分备份可能未显示，请及时清理旧备份")
-            }
-            if (names.isEmpty()) throw NoStackTraceException("Cloud storage backup file not found")
-            if (isAdded && view != null) {
-                showDialogFragment(BackupRestoreChooserDialog.create(names, AppCloudStorage.type.name) { name ->
-                    if (identity != backupStorageIdentity() || names.count { it == name } != 1) {
-                        toastOnUi(R.string.p9b_restore_source_changed)
-                        return@create
-                    }
-                    view?.post {
-                        // The chooser can outlive a cloud configuration change. Never replay a stale name.
-                        if (identity != backupStorageIdentity() || names.count { it == name } != 1) {
-                            toastOnUi(R.string.p9b_restore_source_changed)
-                        } else {
-                            restoreWebDav(name)
+    private fun showPendingArchives(){
+        if(restoreJob?.isActive==true){toastOnUi(R.string.backup_protection_busy);return}
+        restoreJob=viewLifecycleOwner.lifecycleScope.launch {
+            val host=dialogHost()
+            try{
+                while(true){
+                    val entries=withContext(IO){Restore.pendingArchives(appCtx)}
+                    val choice=host.await<BackupPendingArchivesDialog.Choice>{complete->
+                        BackupPendingArchivesDialog.create(entries,complete)
+                    } ?: return@launch
+                    when(choice){
+                        is BackupPendingArchivesDialog.Choice.Open->{
+                            if(choice.entry.state!=Restore.PendingArchiveState.READY)return@launch
+                            val id=choice.entry.id
+                            restoreJob=BackupRestoreFlow.launch(viewLifecycleOwner,childFragmentManager,requireContext(),
+                                pending=true){Restore.fetchPending(appCtx,id)}
+                            return@launch
+                        }
+                        is BackupPendingArchivesDialog.Choice.Discard->{
+                            when(BackupRestoreFlow.confirmDiscardPending(host,choice.entry)){
+                                BackupRestoreFlow.PendingDiscardResult.BUSY->toastOnUi(R.string.backup_protection_busy)
+                                BackupRestoreFlow.PendingDiscardResult.REMOVED->toastOnUi(R.string.backup_pending_discarded)
+                                BackupRestoreFlow.PendingDiscardResult.MISSING->toastOnUi(R.string.backup_pending_missing)
+                                null->Unit
+                            }
                         }
                     }
-                })
-            }
-        }
-    }
-
-    private suspend fun ensureCloudStorageForRestore() {
-        val currentType = CloudStorageType.from(getPrefString(PreferKey.cloudStorageType))
-        if (currentType == CloudStorageType.S3 && hasS3Account()) {
-            AppCloudStorage.upConfig()
-            return
-        }
-        if (currentType == CloudStorageType.WEBDAV && hasWebDavAccount()) {
-            AppCloudStorage.upConfig()
-            return
-        }
-        val fallbackType = when {
-            hasS3Account() -> CloudStorageType.S3
-            hasWebDavAccount() -> CloudStorageType.WEBDAV
-            else -> throw NoStackTraceException("Cloud storage is not configured")
-        }
-        appCtx.defaultSharedPreferences.edit {
-            putString(PreferKey.cloudStorageType, fallbackType.name)
-        }
-        withContext(Main) {
-            refreshSettings()
-        }
-        AppCloudStorage.upConfig()
-    }
-
-    private fun restoreWebDav(name: String) {
-        waitDialog.setText(R.string.restore)
-        waitDialog.show()
-        val task = Coroutine.async {
-            AppCloudStorage.restore(name)
-        }.onError {
-            AppLog.put("云端恢复出错\n${it.localizedMessage}", it)
-            appCtx.toastOnUi("云端恢复出错\n${it.localizedMessage}")
-        }.onFinally {
-            waitDialog.dismiss()
-        }
-        waitDialog.setOnCancelListener {
-            task.cancel()
+                }
+            }catch(cancelled:CancellationException){throw cancelled}
+            catch(_:Exception){toastOnUi(R.string.backup_pending_registry_failed)}
         }
     }
 
@@ -827,9 +767,11 @@ class BackupConfigFragment : ComposeSettingFragment(), MenuProvider {
         }
     }
 
-    override fun onDestroyView() {
+    override fun onDestroyView(){
+        pendingBackup=null
+        backupJob?.cancel();backupJob=null
+        restoreJob?.cancel();restoreJob=null
         super.onDestroyView()
-        waitDialog.dismiss()
     }
 
 }

@@ -188,9 +188,7 @@ internal object SpeechSelection {
         )
         return appDb.runInTransaction(Callable {
             if(previous!=null && previous.id>0) {
-                val fresh=appDb.bookCharacterDao.getCharacter(previous.id)
-                check(fresh!=null && fresh.bookUrl==previous.bookUrl &&
-                    fresh.speechRouteJson==previous.speechRouteJson){"角色配音已变化，请重新编辑。"}
+                appDb.bookCharacterDao.requireCurrentCharacter(previous)
             }
             guard()
             write()

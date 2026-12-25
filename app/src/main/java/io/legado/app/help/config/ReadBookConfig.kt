@@ -14,6 +14,10 @@ import io.legado.app.constant.PageAnimationSpeed
 import io.legado.app.constant.PreferKey
 import io.legado.app.help.DefaultData
 import io.legado.app.help.coroutine.Coroutine
+import io.legado.app.help.storage.AppearanceRestoreOwnership
+import io.legado.app.help.storage.ProtectedAppearanceInstall
+import io.legado.app.help.storage.ProtectedAppearanceRestore
+import io.legado.app.help.storage.ProtectedSharedStyle
 import io.legado.app.utils.BitmapUtils
 import io.legado.app.utils.FileUtils
 import io.legado.app.utils.GSON
@@ -30,6 +34,7 @@ import io.legado.app.utils.getFile
 import io.legado.app.utils.getMeanColor
 import io.legado.app.utils.getPrefBoolean
 import io.legado.app.utils.getPrefInt
+import io.legado.app.utils.getPrefString
 import io.legado.app.utils.hexString
 import io.legado.app.utils.printOnDebug
 import io.legado.app.utils.putPrefBoolean
@@ -37,6 +42,7 @@ import io.legado.app.utils.putPrefInt
 import io.legado.app.utils.resizeAndRecycle
 import splitties.init.appCtx
 import java.io.File
+import java.security.MessageDigest
 import java.util.UUID
 
 /**
@@ -303,22 +309,145 @@ object ReadBookConfig {
     }
 
     fun clearBgAndCache() {
-        val bgs = hashSetOf<String>()
-        allLayoutConfigs().forEach { config ->
-            repeat(3) {
-                config.getBgPath(it)?.let { path ->
-                    bgs.add(path)
+        AppearanceRestoreOwnership.cleanup(File(appCtx.filesDir.canonicalFile, ProtectedAppearanceInstall.RECEIPTS_DIRECTORY)) { protection ->
+            // Do not delete while a real restore owns the operation or an unresolved receipt
+            // protects this content-addressed file. Preserve existing cache behavior otherwise.
+            val bgs = runCatching {
+                val paths = synchronized(this) {
+                    allLayoutConfigs().flatMap { config -> (0..2).mapNotNull(config::getBgPath) }.toMutableList()
                 }
+                // A local theme or active UI background may point into this same directory.
+                // Keep actual absolute local refs without ever resolving a remote resource.
+                ThemeConfig.configList.forEach { config ->
+                    listOf(config.backgroundImgPath, config.bookInfoBackgroundImgPath, config.panelBackgroundImgPath)
+                        .filterNotNull().filter { File(it).isAbsolute }.forEach(paths::add)
+                }
+                listOf(PreferKey.bgImage, PreferKey.bgImageN, PreferKey.bookInfoBgImage, PreferKey.bookInfoBgImageN,
+                    PreferKey.panelBgImage, PreferKey.panelBgImageN).mapNotNull { appCtx.getPrefString(it) }
+                    .filter { File(it).isAbsolute }.forEach(paths::add)
+                paths.map { File(it).canonicalPath }.toHashSet()
+            }.getOrNull() ?: return@cleanup
+            appCtx.externalFiles.getFile("bg").listFiles()?.forEach { file ->
+                val canonical = runCatching { file.canonicalPath }.getOrNull()
+                if (canonical != null && canonical !in bgs && !protection.protects("bg", file.name)) file.delete()
             }
+            FileUtils.delete(appCtx.externalCache.getFile("readConfig"))
+            val configZipPath = FileUtils.getPath(appCtx.externalCache, "readConfig.zip")
+            FileUtils.delete(configZipPath)
         }
-        appCtx.externalFiles.getFile("bg").listFiles()?.forEach {
-            if (!bgs.contains(it.absolutePath)) {
-                it.delete()
+    }
+
+    /** Real selected native/EPUB shared font reference CAS. A holds the actual restore
+     * journal/operation and invokes this short synchronous Main commit after IO publication.
+     * No preferences, array styles, remote refs, renderer decode or asset copy here. */
+    @Synchronized
+    internal fun applyProtectedSharedAppearance(changes: List<ProtectedAppearanceRestore.Rewrite>) {
+        check(android.os.Looper.myLooper() == android.os.Looper.getMainLooper())
+        require(changes.isNotEmpty())
+        fun digest(value: String) = MessageDigest.getInstance("SHA-256")
+            .digest(value.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+        val replacements = linkedMapOf<String, Config>()
+        val managed = appCtx.externalFiles.canonicalFile
+        for ((owner, group) in changes.groupBy { it.target.owner }) {
+            val previous = when(owner) {
+                shareConfigFileName -> nativeSharedConfig
+                epubShareConfigFileName -> epubSharedConfig
+                else -> error("Unknown protected shared appearance owner")
             }
+            val previousJson = GSON.toJson(previous)
+            require(previousJson.length <= 512 * 1024 && group.map { it.field }.toSet().size == group.size)
+            val replacement = previous.copy()
+            for (change in group) {
+                require(change.target.index == 0 && change.target.snapshotSha256 == digest(previousJson) &&
+                    change.source.owner == owner && change.source.field == change.field)
+                val dest = change.destination
+                require(dest.sha256.matches(Regex("[0-9a-f]{64}")) &&
+                    dest.fileName.matches(Regex(dest.sha256 + "\\.(png|jpg|gif|webp|ttf|otf)")))
+                val local = File(File(managed, dest.root), dest.fileName)
+                require(local.canonicalFile == local && local.isFile && local.length() == dest.bytes &&
+                    change.replacementValue == local.path && !local.name.endsWith(".9.png", true))
+                // The actual shared font is consumed by config.textFont; shared bg/body
+                // color fields are not the selected durConfig reader style.
+                require(change.field == "textFont" && change.source.root == "font" &&
+                    dest.root == "font" && change.typeField == null && change.expectedType == null &&
+                    change.replacementType == null && digest(previous.textFont) == change.expectedValueSha256)
+                replacement.textFont = local.path
+            }
+            replacements[owner] = replacement
         }
-        FileUtils.delete(appCtx.externalCache.getFile("readConfig"))
-        val configZipPath = FileUtils.getPath(appCtx.externalCache, "readConfig.zip")
-        FileUtils.delete(configZipPath)
+        // Persist each selected file via actual existing verified store. If second fails
+        // before publishing the in-memory copy, A's real journal rolls the first back.
+        for ((owner, replacement) in replacements) {
+            val file = File(if(owner == shareConfigFileName) shareConfigFilePath else epubShareConfigFilePath)
+            val json = GSON.toJson(replacement)
+            AtomicTextFileStore(file).writeVerified(json) { it == json }
+        }
+        replacements[shareConfigFileName]?.let { nativeSharedConfig = it }
+        replacements[epubShareConfigFileName]?.let { epubSharedConfig = it }
+        bg = null
+        isNineBgImg = false
+    }
+
+    private fun protectedSharedSlot(ownerName:String):Pair<Config,File> {
+        val base = appCtx.filesDir.canonicalFile
+        return when(ownerName) {
+            shareConfigFileName -> nativeSharedConfig to File(base, shareConfigFileName)
+            epubShareConfigFileName -> epubSharedConfig to File(base, epubShareConfigFileName)
+            else -> error("Unknown protected shared typography owner")
+        }
+    }
+
+    private fun protectedSharedDisk(file:File):String? {
+        // Don't let AtomicTextFileStore recovery resurrect unknown pending local content.
+        // A must first resolve existing journal/staging state, not overwrite it.
+        require(file.canonicalFile == file.absoluteFile)
+        val staged = File(file.parentFile, ".${file.name}.staging")
+        val backup = File(file.parentFile, ".${file.name}.backup")
+        require(staged.canonicalFile == staged.absoluteFile && backup.canonicalFile == backup.absoluteFile &&
+            !staged.exists() && !backup.exists()) { "Shared typography store has pending local files" }
+        if(!file.exists()) return null
+        require(file.isFile && file.length() in 1..ProtectedSharedStyle.MAX_JSON.toLong())
+        val bytes=file.readBytes()
+        require(bytes.size<=ProtectedSharedStyle.MAX_JSON)
+        return Charsets.UTF_8.newDecoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+            .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+            .decode(java.nio.ByteBuffer.wrap(bytes)).toString()
+    }
+
+    /** Actual source/current/disk proof from the existing shared owner, read-only preview. */
+    @Synchronized
+    internal fun previewProtectedSharedTypography(ownerName:String,authenticatedSourceJson:String):ProtectedSharedStyle.Preview {
+        val (current,file) = protectedSharedSlot(ownerName)
+        val preview = ProtectedSharedStyle.preview(ownerName, authenticatedSourceJson, GSON.toJson(current),
+            protectedSharedDisk(file), GSON.toJson(Config()))
+        // Existing verified atomic storage uses NIO. Do not fall back to legacy delete/
+        // rename on API24/25 without an independently proven safe implementation.
+        return if(android.os.Build.VERSION.SDK_INT < 26) preview.copy(blocked=true) else preview
+    }
+
+    /** Explicit selected ordinary fields only. A owns exact authenticated source, per-field
+     * approval tokens and actual restore journal/operation. Re-read current owner+disk
+     * atomically under this same existing reader monitor, synchronous Main commit. */
+    @Synchronized
+    internal fun applyProtectedSharedTypography(ownerName:String,authenticatedSourceJson:String,
+        approvedPreview:ProtectedSharedStyle.Preview,approvedFields:Set<String>,
+        overwriteConflictFields:Set<String>):Boolean {
+        check(android.os.Looper.myLooper() == android.os.Looper.getMainLooper())
+        require(ownerName == approvedPreview.owner && approvedFields.isNotEmpty())
+        if(android.os.Build.VERSION.SDK_INT < 26) return false
+        val (current,file) = protectedSharedSlot(ownerName)
+        val currentJson = GSON.toJson(current)
+        val projected = ProtectedSharedStyle.project(approvedPreview,authenticatedSourceJson,currentJson,
+            protectedSharedDisk(file),GSON.toJson(Config()),approvedFields,overwriteConflictFields) ?: return false
+        val replacement = GSON.fromJsonObject<Config>(projected).getOrThrow()
+        val persisted = GSON.toJson(replacement)
+        // Real Config decoding must preserve every unrelated known field exactly. Current
+        // unknown disk properties already block preview rather than get silently dropped.
+        if(!ProtectedSharedStyle.exactRoundTrip(projected,persisted)) return false
+        AtomicTextFileStore(file).writeVerified(persisted) { it == persisted }
+        if(ownerName == shareConfigFileName) nativeSharedConfig = replacement
+        else epubSharedConfig = replacement
+        return true
     }
 
     private fun resetAll() {

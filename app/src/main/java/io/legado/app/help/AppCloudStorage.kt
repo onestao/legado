@@ -10,11 +10,24 @@ import io.legado.app.help.book.CacheCloudIndex
 import io.legado.app.help.book.CacheCloudIndexStore
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.storage.Backup
+import io.legado.app.help.storage.VerifiedBackupPublication
+import io.legado.app.help.crypto.CompatibleProtectedBackupZip
+import io.legado.app.lib.cloud.CloudBackupPurpose
 import io.legado.app.help.storage.Restore
 import io.legado.app.lib.cloud.CloudStorageBackend
 import io.legado.app.lib.cloud.CloudStorageFile
 import io.legado.app.lib.cloud.CloudStorageType
 import io.legado.app.lib.cloud.S3BackupIndexItem
+import io.legado.app.lib.cloud.CloudBackupEntry
+import io.legado.app.lib.cloud.CloudBackupUploadReceipt
+import io.legado.app.lib.cloud.CloudBackupListing
+import io.legado.app.lib.cloud.CloudBackupTargetOutcome
+import io.legado.app.lib.cloud.CloudBackupScanFailure
+import io.legado.app.lib.cloud.safeBackupStorageLabel
+import io.legado.app.help.book.library.LibraryContainerManager
+import io.legado.app.utils.defaultSharedPreferences
+import io.legado.app.lib.cloud.CloudTargetPolicy
+import io.legado.app.lib.cloud.uniqueBackupEntry
 import io.legado.app.lib.cloud.S3CloudStorageBackend
 import io.legado.app.lib.cloud.S3Container
 import io.legado.app.lib.cloud.S3ContainerManager
@@ -26,7 +39,6 @@ import io.legado.app.utils.AlphanumComparator
 import io.legado.app.utils.GSON
 import io.legado.app.utils.NetworkUtils
 import io.legado.app.utils.UrlUtil
-import io.legado.app.help.storage.BackupArchiveExtractor
 import io.legado.app.utils.externalFiles
 import io.legado.app.utils.fromJsonObject
 import io.legado.app.utils.getFile
@@ -77,48 +89,148 @@ object AppCloudStorage {
         selectBackend().upConfig()
     }
 
-    suspend fun getBackupNames(): ArrayList<String> {
-        ensureNetwork()
-        val files = backupFiles()
-            .sortedWith { o1, o2 -> AlphanumComparator.compare(o1.displayName, o2.displayName) }
-            .reversed()
-        return ArrayList(files.map { it.displayName })
-    }
-
-    suspend fun restore(name: String) {
-        val location = findBackupLocation(name)
-        if (location != null && type == CloudStorageType.S3) {
-            s3Backend.downloadTo(location.containerId, name, File(Backup.zipFilePath), true)
-        } else {
-            storage(S3ContainerScope.MAIN_BACKUP).downloadTo(name, File(Backup.zipFilePath), true)
+    /** Partial results belong to explicit selection only; never infer global
+     * uniqueness or latest from an unreachable/protected/unverifiable target. */
+    suspend fun scanBackupEntries(): CloudBackupListing {
+        currentCoroutineContext().ensureActive()
+        val capturedType = type
+        val prefs = appCtx.defaultSharedPreferences
+        val backendSetting = prefs.getString(PreferKey.cloudStorageType,null)
+        if (!NetworkUtils.isAvailable()) return CloudBackupListing(capturedType,listOf(
+            CloudBackupTargetOutcome.Failed(capturedType.name,CloudBackupScanFailure.NETWORK)))
+        val outcomes = when (capturedType) {
+            CloudStorageType.WEBDAV -> listOf(webDavBackend.scanPrivateBackupTarget())
+            CloudStorageType.S3 -> {
+                val containers = S3ContainerManager.listContainers().filter { it.enabled }
+                val capturedSelection = S3ContainerManager.selectedContainerId(S3ContainerScope.MAIN_BACKUP)
+                val protection = runCatching { LibraryContainerManager.privateBackupProtection() }
+                val capturedLibraryRaw = runCatching { prefs.getString(PreferKey.libraryS3Containers,null) }
+                fun guard() {
+                    val currentLibraryRaw = runCatching { prefs.getString(PreferKey.libraryS3Containers,null) }
+                    val current = S3ContainerManager.listContainers().filter { it.enabled }
+                    require(type == capturedType && backendSetting == prefs.getString(PreferKey.cloudStorageType,null) &&
+                        capturedSelection == S3ContainerManager.selectedContainerId(S3ContainerScope.MAIN_BACKUP) &&
+                        capturedLibraryRaw.isSuccess == currentLibraryRaw.isSuccess &&
+                        capturedLibraryRaw.getOrNull() == currentLibraryRaw.getOrNull() &&
+                        containers.size == current.size && containers.all { old ->
+                            CloudTargetPolicy.sameRoute(old,current.singleOrNull { it.id == old.id })
+                        }) { "云备份目标已变化，请重新选择" }
+                }
+                val result = if (containers.isEmpty()) listOf(CloudBackupTargetOutcome.Unverifiable("S3",CloudBackupScanFailure.NOT_CONFIGURED))
+                else if (protection.isFailure) containers.map {
+                    CloudBackupTargetOutcome.Unverifiable(safeBackupStorageLabel(it.name,it.bucket,it.id),CloudBackupScanFailure.INVALID_RESPONSE)
+                } else containers.map { container ->
+                    currentCoroutineContext().ensureActive()
+                    guard()
+                    S3CloudStorageBackend(S3ContainerScope.MAIN_BACKUP,container.id)
+                        .scanPrivateBackupTarget(container).also { guard() }
+                }
+                guard()
+                result
+            }
         }
-        BackupArchiveExtractor.extract(File(Backup.zipFilePath), File(Backup.backupPath))
-        Restore.restoreLocked(Backup.backupPath)
+        currentCoroutineContext().ensureActive()
+        require(type == capturedType && backendSetting == prefs.getString(PreferKey.cloudStorageType,null)) { "云备份目标已变化，请重新选择" }
+        return CloudBackupListing(capturedType,outcomes)
     }
 
-    suspend fun hasBackup(name: String): Boolean {
-        return if (type == CloudStorageType.S3) {
-            findBackupLocation(name) != null
-        } else {
-            selectBackend().exists(name)
+    suspend fun getBackupEntries(): List<CloudBackupEntry> =
+        scanBackupEntries().requireComplete().sortedWith { a,b -> AlphanumComparator.compare(b.displayName,a.displayName) }
+
+    suspend fun getBackupNames(): ArrayList<String> =
+        ArrayList(getBackupEntries().map { it.displayName })
+
+    internal suspend fun prepareRestore(name: String): Restore.PreparedRestore {
+        val entry = uniqueBackupEntry(getBackupEntries(), name)
+            ?: throw NoStackTraceException("云备份未找到，请重新选择")
+        return prepareRestore(entry)
+    }
+
+    /** Exact selected entry, one download to the caller-owned unused path.
+     * Basic content is verified before handing off to its dedicated decoder. */
+    internal suspend fun fetchSelectedBackup(entry:CloudBackupEntry,destination:File) {
+        require(type==entry.backend) { "云备份目标已变化，请重新选择" }
+        require(!destination.exists()) { "云备份临时文件已存在" }
+        entry.fetch(destination)
+        try {
+            currentCoroutineContext().ensureActive()
+            require(type==entry.backend) { "云备份目标已变化，请重新选择" }
+            if(entry.purpose==CloudBackupPurpose.BASIC) CompatibleProtectedBackupZip.openBasic(destination)
+            else require(CompatibleProtectedBackupZip.detect(destination)!=CompatibleProtectedBackupZip.Format.BasicOnly) {
+                "基础备份不能作为完整备份恢复"
+            }
+            currentCoroutineContext().ensureActive()
+        } catch(error:Throwable) {
+            // fetch succeeded and published only this fresh owner path.
+            destination.delete()
+            throw error
         }
     }
 
-    suspend fun lastBackup(): Result<CloudStorageFile?> {
-        return kotlin.runCatching {
-            backupFiles().maxByOrNull { it.lastModify }
+    internal suspend fun fetchRestore(entry:CloudBackupEntry):Restore.FetchedArchive =
+        Restore.fetchArchive(appCtx,true) { target -> fetchSelectedBackup(entry,target) }
+
+    internal suspend fun prepareRestore(entry: CloudBackupEntry): Restore.PreparedRestore {
+        require(entry.purpose==CloudBackupPurpose.FULL) { "基础备份需要显式基础设置恢复" }
+        return Restore.prepareArchive(appCtx,true) { target -> fetchSelectedBackup(entry,target) }
+    }
+
+    /** Legacy noninteractive callers can restore only already verified data. */
+    suspend fun restore(name:String) {
+        val value=prepareRestore(name)
+        try { Restore.commitPrepared(value,emptySet()) } finally { kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable){Restore.discardPrepared(value)} }
+    }
+
+    suspend fun hasBackup(name: String): Boolean =
+        uniqueBackupEntry(getBackupEntries(), name) != null
+
+    suspend fun lastBackup(): Result<CloudStorageFile?> = try {
+        Result.success(scanBackupEntries().uniqueLatest()?.let {
+            CloudStorageFile(it.objectPath, it.displayName, it.size, it.lastModify, false, it.eTag, it)
+        })
+    } catch(error:Exception) {
+        currentCoroutineContext().ensureActive()
+        Result.failure(error)
+    }
+
+    suspend fun backup(fileName: String): CloudBackupUploadReceipt {
+        ensureNetwork()
+        val expected = type
+        val zip = File(Backup.zipFilePath)
+        return when(expected) {
+            CloudStorageType.WEBDAV -> webDavBackend.uploadPrivateMainBackup(fileName,zip,expected)
+            CloudStorageType.S3 -> {
+                require(type==expected) { "云备份目标已变化，请重新选择" }
+                S3CloudStorageBackend(S3ContainerScope.MAIN_BACKUP).uploadMainBackup(fileName,zip)
+            }
         }
     }
 
-    suspend fun backup(fileName: String) {
+    suspend fun backupToWebDav(fileName: String): CloudBackupUploadReceipt.WebDavAcknowledged {
         ensureNetwork()
-        storage(S3ContainerScope.MAIN_BACKUP).upload(fileName, Backup.zipFilePath)
+        return webDavBackend.uploadPrivateMainBackup(fileName,File(Backup.zipFilePath),type)
     }
 
-    suspend fun backupToWebDav(fileName: String) {
+    /** Called only by the real Basic backup owner after explicit choice.
+     * No full failure automatically invokes this path. */
+    internal suspend fun backupBasic(fileName:String,proof:VerifiedBackupPublication.Proof):CloudBackupUploadReceipt {
         ensureNetwork()
-        webDavBackend.upConfig()
-        webDavBackend.upload(fileName, Backup.zipFilePath)
+        val expected=type
+        val zip=File(Backup.zipFilePath)
+        return when(expected) {
+            CloudStorageType.WEBDAV -> webDavBackend.uploadPrivateBasicBackup(fileName,zip,expected,proof)
+            CloudStorageType.S3 -> {
+                require(type==expected) { "云备份目标已变化，请重新选择" }
+                S3CloudStorageBackend(S3ContainerScope.MAIN_BACKUP).uploadBasicBackup(fileName,zip,proof)
+            }
+        }
+    }
+
+    internal suspend fun backupBasicToWebDav(
+        fileName:String,proof:VerifiedBackupPublication.Proof
+    ):CloudBackupUploadReceipt.WebDavAcknowledged {
+        ensureNetwork()
+        return webDavBackend.uploadPrivateBasicBackup(fileName,File(Backup.zipFilePath),type,proof)
     }
 
     fun listContainers(): List<S3Container> = S3ContainerManager.listContainers()

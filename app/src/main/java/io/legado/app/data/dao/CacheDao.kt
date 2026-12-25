@@ -34,6 +34,17 @@ interface CacheDao {
     )
     fun getSourceRuntimeCaches(): List<Cache>
 
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    fun insertRestoredRuntime(cache: Cache)
+
+    @Query("""select `key` from caches
+        where `key` like 'userInfo_%' or `key` like 'sourceVariable_%' or `key` like 'v_%'
+        order by `key` LIMIT 100001""")
+    fun restoreRuntimeKeys(): List<String>
+
+    @Query("SELECT * FROM caches WHERE substr(`key`,1,length(:prefix))=:prefix ORDER BY `key` LIMIT 30001")
+    fun restoreKnowledgeReceipts(prefix:String):List<Cache>
+
     @Query("delete from caches where `key` = :key")
     fun delete(key: String)
 

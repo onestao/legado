@@ -32,6 +32,15 @@ interface BookCharacterDao {
     @Query("SELECT * FROM book_characters WHERE entityUuid = :uuid")
     fun getCharacterByUuid(uuid: String): BookCharacter?
 
+    /** Called in the same transaction as an explicit role write. Reject stale drafts in full. */
+    fun requireCurrentCharacter(expected: BookCharacter): BookCharacter {
+        val fresh = getCharacter(expected.id)
+        check(fresh != null && fresh == expected && fresh.entityUuid == expected.entityUuid) {
+            "角色资料或配音已变化，请重新编辑。"
+        }
+        return fresh
+    }
+
     @Query("SELECT MAX(sortOrder) FROM book_characters WHERE bookUrl = :bookUrl")
     fun maxCharacterOrder(bookUrl: String): Int?
 
@@ -43,6 +52,8 @@ interface BookCharacterDao {
 
     @Transaction
     fun insertKnowledgeCharacter(character: BookCharacter): Long {
+        require(BookCharacter.validVoiceBindingPolicy(character.voiceBindingPolicy) && BookCharacter.validRoleLevelSource(character.roleLevelSource))
+        require(character.voiceBindingPolicy != BookCharacter.VOICE_BINDING_MANUAL_DEFAULT || character.speechRouteJson.isBlank())
         val uuid = character.entityUuid.orEmpty().ifBlank { BookCharacter.newEntityUuid() }
         require(BookCharacter.validEntityUuid(uuid))
         val inserted = insertCharacterWithIdentity(character.copy(entityUuid = uuid))
@@ -55,6 +66,8 @@ interface BookCharacterDao {
 
     @Transaction
     fun updateCharacter(character: BookCharacter) {
+        require(BookCharacter.validVoiceBindingPolicy(character.voiceBindingPolicy) && BookCharacter.validRoleLevelSource(character.roleLevelSource))
+        require(character.voiceBindingPolicy != BookCharacter.VOICE_BINDING_MANUAL_DEFAULT || character.speechRouteJson.isBlank())
         val current = getCharacter(character.id) ?: return
         val uuid = character.entityUuid.orEmpty().ifBlank { current.entityUuid }
         require(BookCharacter.validEntityUuid(uuid) && uuid == current.entityUuid) { "角色身份已变化" }

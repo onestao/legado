@@ -100,8 +100,7 @@ class BookCharacterCardActivity : BaseActivity<ViewBinding>(
     private fun updateSpeechRoute(routeJson: String) {
         val item = character ?: return
         lifecycleScope.launch {
-            val updated = item.copy(
-                speechRouteJson = routeJson.trim(),
+            val updated = item.withManualVoiceRoute(routeJson).copy(
                 updatedAt = System.currentTimeMillis()
             )
             try {

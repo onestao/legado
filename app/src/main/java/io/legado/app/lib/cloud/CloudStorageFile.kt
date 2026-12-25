@@ -5,6 +5,8 @@ data class CloudStorageFile(
     val displayName: String,
     val size: Long = 0,
     val lastModify: Long = 0,
-    val isDir: Boolean = false
+    val isDir: Boolean = false,
+    val eTag: String? = null,
+    val backupEntry: CloudBackupEntry? = null
 )
 

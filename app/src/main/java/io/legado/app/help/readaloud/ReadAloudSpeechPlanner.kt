@@ -97,13 +97,25 @@ object ReadAloudSpeechPlanner {
         }
 
         val characters = appDb.bookCharacterDao.characters(bookUrl)
-        val byId = characters.associateBy { it.id }
-        val byName = charactersByNormalizedName(characters)
         val assignedSegmentsByCue = AiReadAloudRoleService.assignedSegmentsByCue(
             bookUrl = bookUrl,
             chapterIndex = chapter.chapter.index,
             cacheKey = roleCacheKey
         )
+        return project(chapter, baseCues, characters, assignedSegmentsByCue)
+    }
+
+    internal fun buildProvisional(
+        chapter: TextChapter, baseCues: List<ReadAloudCue>,
+        candidate: AiReadAloudRoleService.NextRoleCandidate
+    ): ReadAloudSpeechPlan = project(chapter, baseCues, candidate.projected, candidate.segments.groupBy { it.paragraphIndex })
+
+    private fun project(
+        chapter: TextChapter, baseCues: List<ReadAloudCue>, characters: List<BookCharacter>,
+        assignedSegmentsByCue: Map<Int, List<AiReadAloudRoleService.Segment>>
+    ): ReadAloudSpeechPlan {
+        val byId = characters.filter { it.id > 0 }.associateBy { it.id }
+        val byName = charactersByNormalizedName(characters)
         val plannedItems = arrayListOf<ReadAloudSpeechPlanItem>()
         baseCues.forEachIndexed { cueIndex, cue ->
             val beforeSize = plannedItems.size
