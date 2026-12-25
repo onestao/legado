@@ -248,25 +248,29 @@ class NativeBackupRestorePreviewTest {
             val action=checkNotNull(parent.config.getOrNull(SemanticsActions.ScrollBy)?.action)
             return action(amount,0f)
         }
-        fun waitTag(tag:String):SemanticsNode {
-            repeat(120){pump();realControl(tag)?.let{return it}}
-            if(tag in setOf("restore-ai-private","restore-executable","restore-runtime")){
+        fun waitTag(tag:String, predicate:(SemanticsNode)->Boolean={true}):SemanticsNode {
+            fun matching()=realControl(tag)?.takeIf(predicate)
+            repeat(120){pump();matching()?.let{return it}}
+            val key=when(tag){
+                "restore-select-all"->"source-controls"
+                "restore-ai-private"->"private-ai"
+                "restore-executable"->"executable-rules"
+                "restore-runtime"->"source-runtime"
+                else->null
+            }
+            if(key!=null){
                 val list=tagged("restore-preview-list")?:error("Actual preview list missing")
+                val index=checkNotNull(list.config.getOrNull(SemanticsProperties.IndexForKey)).invoke(key)
+                assertTrue("Exact lazy item exists",index>=0)
                 val scroll=checkNotNull(list.config.getOrNull(SemanticsActions.ScrollToIndex)?.action)
-                val actualIndices=when{
-                    executableOnly&&tag=="restore-runtime"->listOf(1,0)
-                    else->listOf(0)
-                }
-                for(index in actualIndices){
-                    assertTrue(scroll(index))
-                    repeat(60){pump();realControl(tag)?.let{return it}}
-                }
+                assertTrue(scroll(index))
+                repeat(120){pump();matching()?.let{return it}}
             }else if(tag in setOf("restore-approve","restore-approve-pending","restore-cancel")){
                 // Repeatedly exercise the actual horizontal scroll operation
                 // only if measured content is horizontally outside the footer.
                 repeat(3){
                     if(revealHorizontalFooter(tag)){
-                        repeat(40){pump();realControl(tag)?.let{return it}}
+                        repeat(40){pump();matching()?.let{return it}}
                     }
                 }
             }
@@ -333,16 +337,27 @@ class NativeBackupRestorePreviewTest {
                 selected=null
                 dialog=BackupRestorePreviewDialog.create(both,{selected=it},{discarded++})
                 dialog!!.show(manager,"actual-preview-executable-runtime")
-                assertNotNull(waitTag("restore-runtime").config.getOrNull(SemanticsProperties.Disabled))
+                fun runtimeState(enabled:Boolean,chosen:Boolean?=null)=waitTag("restore-runtime"){node->
+                    (node.config.getOrNull(SemanticsProperties.Disabled)==null)==enabled &&
+                        (chosen==null||node.config.getOrNull(SemanticsProperties.Selected)==chosen)
+                }
+                fun executableState(chosen:Boolean)=waitTag("restore-executable"){
+                    it.config.getOrNull(SemanticsProperties.Selected)==chosen
+                }
+                runtimeState(false,false)
                 click("restore-executable")
-                assertNull(waitTag("restore-runtime").config.getOrNull(SemanticsProperties.Disabled))
+                executableState(true)
+                runtimeState(true,false)
                 click("restore-runtime")
+                runtimeState(true,true)
                 click("restore-executable")
-                assertNotNull(waitTag("restore-runtime").config.getOrNull(SemanticsProperties.Disabled))
+                executableState(false)
+                runtimeState(false,false)
                 click("restore-executable")
+                executableState(true)
                 // Deselecting executable must have cleared runtime; each
                 // permission is a distinct real row, never select-all.
-                assertEquals(false,waitTag("restore-runtime").config.getOrNull(SemanticsProperties.Selected))
+                runtimeState(true,false)
                 click("restore-runtime");click("restore-approve-pending");repeat(12){pump()}
                 assertEquals(setOf(both.executable.executableToken,both.executable.runtimeToken),selected)
                 io("both actual pending domains approved"){

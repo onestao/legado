@@ -80,6 +80,47 @@ jobs:
           printf 'head=%s\ntree=%s\nversion_name=%s\nversion_code=%s\nattempt=%s\n' \
             "$GITHUB_SHA" "$(git rev-parse HEAD^{tree})" "$VERSION_NAME" "$VERSION_CODE" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
+  compose-verifier-contracts:
+    # Lightweight synthetic parser contracts are independent of APK packaging.
+    if: ${{ github.event_name == 'push' && github.ref_name == 'compose' && !contains(github.event.head_commit.message, '[visual-smoke-only]') && !contains(github.event.head_commit.message, '[visual-diagnostic-only]') }}
+    needs: compose-identity
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      R2_VERSION_NAME: ${{ needs.compose-identity.outputs.version_name }}
+      R2_VERSION_CODE: ${{ needs.compose-identity.outputs.version_code }}
+      COMPOSE_HEAD: ${{ needs.compose-identity.outputs.head }}
+      COMPOSE_TREE: ${{ needs.compose-identity.outputs.tree }}
+      COMPOSE_ATTEMPT: ${{ needs.compose-identity.outputs.attempt }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - name: Verify exact shared source and attempt
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$COMPOSE_HEAD" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$COMPOSE_HEAD"
+          test "$(git rev-parse HEAD^{tree})" = "$COMPOSE_TREE"
+          test "$COMPOSE_ATTEMPT" = "$GITHUB_RUN_ATTEMPT"
+          python3 .github/scripts/compose-parallel-gate.py identity compose-verifier-identity.json
+      - name: Verify all exact parser contracts and test declarations (no app evidence)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/test-compose-qa-gates.py
+          python3 .github/scripts/test-compose-parallel-gate.py
+          python3 - <<'PY_VERIFY'
+          import runpy
+          qa = runpy.run_path(".github/scripts/compose-qa-verify.py")
+          qa["validate_manifest"]()
+          stage5 = runpy.run_path(".github/scripts/compose-stage5-gate.py")
+          stage5["validate_manifest"]()
+          for shard in ("one", "two"):
+              stage5["workers"](shard)
+          PY_VERIFY
+
   check-and-build:
     # Smoke-only commits use the retained ARM64 artifact instead of rebuilding.
     needs: compose-identity
@@ -456,11 +497,6 @@ jobs:
             app/build/test-results/testAppDebugUnitTest/TEST-io.legado.app.help.ai.AiMemoryFts4RetrievalTest.xml
           if-no-files-found: warn
           retention-days: 14
-
-      - name: Verify Phase4 gate manifest and rejection fixtures
-        if: ${{ github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' }}
-        shell: bash
-        run: python3 .github/scripts/test-compose-qa-gates.py
 
       - name: Verify exact Phase4 core methods (no skipped tests)
         id: phase4_core_verify
@@ -1285,7 +1321,7 @@ jobs:
 
   compose-full-acceptance:
     if: ${{ always() && github.event_name == 'push' && github.ref_name == 'compose' && !contains(github.event.head_commit.message, '[visual-smoke-only]') && !contains(github.event.head_commit.message, '[visual-diagnostic-only]') }}
-    needs: [compose-identity, check-and-build, compose-native-phase4, compose-stage5-acceptance]
+    needs: [compose-identity, compose-verifier-contracts, check-and-build, compose-native-phase4, compose-stage5-acceptance]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
@@ -1300,12 +1336,14 @@ jobs:
         env:
           IDENTITY_RESULT: ${{ needs.compose-identity.result }}
           BUILD_RESULT: ${{ needs.check-and-build.result }}
+          CONTRACTS_RESULT: ${{ needs.compose-verifier-contracts.result }}
           MATRIX_RESULT: ${{ needs.compose-native-phase4.result }}
           STAGE5_RESULT: ${{ needs.compose-stage5-acceptance.result }}
         run: |
           set -euo pipefail
           test "$IDENTITY_RESULT" = success
           test "$BUILD_RESULT" = success
+          test "$CONTRACTS_RESULT" = success
           test "$MATRIX_RESULT" = success
           test "$STAGE5_RESULT" = success
           test "$COMPOSE_HEAD" = "$GITHUB_SHA"

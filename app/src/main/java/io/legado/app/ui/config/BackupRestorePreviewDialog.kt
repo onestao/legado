@@ -7,7 +7,6 @@ import android.view.View
 import android.view.ViewGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -102,160 +101,169 @@ internal class BackupRestorePreviewDialog : ComposeDialogFragment() {
                     val matched=rows.count{it.state==RestoreSourceApproval.State.MATCHED}
                     AppDialogFrame(
                         title=stringResource(if(continuation)R.string.backup_pending_review_title else R.string.restore_preview_title),
-                        message=stringResource(if(continuation)R.string.backup_pending_review_help else R.string.restore_preview_message),
                         scrollContent=false,
                         content={
-                            Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                                Text(if(continuation) stringResource(R.string.backup_pending_available,eligible.size)
-                                    else stringResource(R.string.restore_preview_counts,matched,eligible.size,blocked),
-                                    color=style.secondaryText,fontSize=13.sp)
-                                if(continuation&&eligible.isEmpty())
+                            // One bounded, genuinely scrollable body, including long explanations
+                            // and source controls. The shared frame reserves its fixed actions.
+                            LazyColumn(Modifier.fillMaxWidth().heightIn(max=520.dp).testTag("restore-preview-list"),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                                item("preview-explanation") {
+                                    Text(stringResource(if(continuation)R.string.backup_pending_review_help else R.string.restore_preview_message),
+                                        color=style.secondaryText,fontSize=14.sp)
+                                }
+                                item("preview-counts") {
+                                    Text(if(continuation) stringResource(R.string.backup_pending_available,eligible.size)
+                                        else stringResource(R.string.restore_preview_counts,matched,eligible.size,blocked),
+                                        color=style.secondaryText,fontSize=13.sp)
+                                }
+                                if(continuation&&eligible.isEmpty()) item("preview-empty") {
                                     Text(stringResource(R.string.backup_pending_no_available),color=style.secondaryText,fontSize=13.sp)
-                                if(prepared.pendingReview.isNotEmpty())
+                                }
+                                if(prepared.pendingReview.isNotEmpty()) item("preview-pending") {
                                     Text(stringResource(R.string.backup_protection_pending_review,prepared.pendingReview.joinToString("、")),
                                         color=style.secondaryText,fontSize=13.sp)
-                                if(prepared.preview.invalidSections.isNotEmpty())
+                                }
+                                if(prepared.preview.invalidSections.isNotEmpty()) item("preview-invalid") {
                                     Text(stringResource(R.string.restore_preview_invalid),color=style.secondaryText,fontSize=13.sp)
-                                if(prepared.playbackActive)
+                                }
+                                if(prepared.playbackActive) item("preview-playing") {
                                     Text(stringResource(R.string.restore_preview_playing),color=style.primaryText,fontSize=14.sp)
-                                if(prepared.aiBusy)
+                                }
+                                if(prepared.aiBusy) item("preview-ai-busy") {
                                     Text(stringResource(R.string.restore_preview_ai_busy),color=style.primaryText,fontSize=14.sp)
-                                if(sourceEligible.isNotEmpty() && !blockedByActivity) {
-                                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                                }
+                                if(sourceEligible.isNotEmpty() && !blockedByActivity) item("source-controls") {
+                                    Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(4.dp)) {
                                         LegadoMiuixActionButton(stringResource(if(selected.containsAll(sourceEligible))R.string.restore_preview_clear else R.string.restore_preview_select_all),
                                             palette,onClick={selected=if(selected.containsAll(sourceEligible)) selected-sourceEligible else selected+sourceEligible},
                                             modifier=Modifier.testTag("restore-select-all"),minHeight=48.dp)
-                                        Text(stringResource(R.string.restore_preview_selected,selected.size),color=style.secondaryText,
-                                            modifier=Modifier.padding(top=12.dp),fontSize=13.sp)
+                                        Text(stringResource(R.string.restore_preview_selected,selected.size),color=style.secondaryText,fontSize=13.sp)
                                     }
                                 }
-                                LazyColumn(Modifier.fillMaxWidth().heightIn(max=320.dp).testTag("restore-preview-list"),verticalArrangement=Arrangement.spacedBy(4.dp)) {
-                                    if(prepared.aiPrivate.present) item("private-ai") {
-                                        if(aiEligible) {
-                                            LegadoMiuixChoiceRow(stringResource(R.string.restore_preview_ai_private),
-                                                prepared.aiPrivate.token in selected,palette,
-                                                onClick={val token=prepared.aiPrivate.token
-                                                    selected=if(token in selected)selected-token else selected+token},
-                                                description=stringResource(if(prepared.aiPrivate.legacy)
-                                                    R.string.restore_preview_ai_legacy else R.string.restore_preview_ai_private_details),
-                                                minHeight=48.dp,textAlign=TextAlign.Start,
-                                                modifier=Modifier.testTag("restore-ai-private"),enabled=!blockedByActivity)
-                                        } else Text(stringResource(R.string.restore_preview_ai_invalid),
-                                            color=style.secondaryText,fontSize=13.sp)
-                                    }
-                                    if(prepared.executable.executablePresent) item("executable-rules"){
-                                        if(execEligible) LegadoMiuixChoiceRow(stringResource(R.string.restore_preview_executable),
-                                            prepared.executable.executableToken in selected,palette,
-                                            onClick={val token=prepared.executable.executableToken
-                                                selected=if(token in selected){
-                                                    if(runtimeNeedsDefinitions)selected-token-prepared.executable.runtimeToken else selected-token
-                                                }else selected+token},
-                                            description=stringResource(if(prepared.executable.executableLegacy)
-                                                R.string.restore_preview_executable_legacy else R.string.restore_preview_executable_details),
-                                            minHeight=48.dp,textAlign=TextAlign.Start,
-                                            modifier=Modifier.testTag("restore-executable"),enabled=!blockedByActivity)
-                                        else Text(stringResource(R.string.restore_preview_executable_invalid),color=style.secondaryText,fontSize=13.sp)
-                                    }
-                                    if(prepared.executable.runtimePresent) item("source-runtime"){
-                                        if(runtimeEligible) LegadoMiuixChoiceRow(stringResource(R.string.restore_preview_runtime),
-                                            prepared.executable.runtimeToken in selected,palette,
-                                            onClick={val token=prepared.executable.runtimeToken
+                                if(prepared.aiPrivate.present) item("private-ai") {
+                                    if(aiEligible) {
+                                        LegadoMiuixChoiceRow(stringResource(R.string.restore_preview_ai_private),
+                                            prepared.aiPrivate.token in selected,palette,
+                                            onClick={val token=prepared.aiPrivate.token
                                                 selected=if(token in selected)selected-token else selected+token},
-                                            description=stringResource(when{
-                                                runtimeNeedsDefinitions&&prepared.executable.executableToken !in selected->R.string.backup_pending_runtime_requires_definitions
-                                                prepared.executable.runtimeLegacy->R.string.restore_preview_runtime_legacy
-                                                else->R.string.restore_preview_runtime_details
-                                            }),
+                                            description=stringResource(if(prepared.aiPrivate.legacy)
+                                                R.string.restore_preview_ai_legacy else R.string.restore_preview_ai_private_details),
                                             minHeight=48.dp,textAlign=TextAlign.Start,
-                                            modifier=Modifier.testTag("restore-runtime"),enabled=!blockedByActivity&&
-                                                (!runtimeNeedsDefinitions||prepared.executable.executableToken in selected))
-                                        else Text(stringResource(R.string.restore_preview_runtime_invalid),color=style.secondaryText,fontSize=13.sp)
+                                            modifier=Modifier.testTag("restore-ai-private"),enabled=!blockedByActivity)
+                                    } else Text(stringResource(R.string.restore_preview_ai_invalid),
+                                        color=style.secondaryText,fontSize=13.sp)
+                                }
+                                if(prepared.executable.executablePresent) item("executable-rules"){
+                                    if(execEligible) LegadoMiuixChoiceRow(stringResource(R.string.restore_preview_executable),
+                                        prepared.executable.executableToken in selected,palette,
+                                        onClick={val token=prepared.executable.executableToken
+                                            selected=if(token in selected){
+                                                if(runtimeNeedsDefinitions)selected-token-prepared.executable.runtimeToken else selected-token
+                                            }else selected+token},
+                                        description=stringResource(if(prepared.executable.executableLegacy)
+                                            R.string.restore_preview_executable_legacy else R.string.restore_preview_executable_details),
+                                        minHeight=48.dp,textAlign=TextAlign.Start,
+                                        modifier=Modifier.testTag("restore-executable"),enabled=!blockedByActivity)
+                                    else Text(stringResource(R.string.restore_preview_executable_invalid),color=style.secondaryText,fontSize=13.sp)
+                                }
+                                if(prepared.executable.runtimePresent) item("source-runtime"){
+                                    if(runtimeEligible) LegadoMiuixChoiceRow(stringResource(R.string.restore_preview_runtime),
+                                        prepared.executable.runtimeToken in selected,palette,
+                                        onClick={val token=prepared.executable.runtimeToken
+                                            selected=if(token in selected)selected-token else selected+token},
+                                        description=stringResource(when{
+                                            runtimeNeedsDefinitions&&prepared.executable.executableToken !in selected->R.string.backup_pending_runtime_requires_definitions
+                                            prepared.executable.runtimeLegacy->R.string.restore_preview_runtime_legacy
+                                            else->R.string.restore_preview_runtime_details
+                                        }),
+                                        minHeight=48.dp,textAlign=TextAlign.Start,
+                                        modifier=Modifier.testTag("restore-runtime"),enabled=!blockedByActivity&&
+                                            (!runtimeNeedsDefinitions||prepared.executable.executableToken in selected))
+                                    else Text(stringResource(R.string.restore_preview_runtime_invalid),color=style.secondaryText,fontSize=13.sp)
+                                }
+                                if(continuation&&extraSections.isNotEmpty())item("pending-more-heading"){
+                                    Text(stringResource(R.string.backup_pending_independent_sections),
+                                        color=style.primaryText,fontSize=14.sp)
+                                    if(fontTokens.isNotEmpty()&&typographyTokens.isNotEmpty())
+                                        Text(stringResource(R.string.backup_pending_font_style_separate),
+                                            color=style.secondaryText,fontSize=13.sp)
+                                }
+                                if(continuation)items(extraSections,key={it.token}){section->
+                                    val label=pendingSectionLabel(section.kind)
+                                    val conflictsWithSelection=when{
+                                        section.token in fontTokens->selected.any{it in typographyTokens}
+                                        section.token in typographyTokens->selected.any{it in fontTokens}
+                                        else->false
                                     }
-                                    if(continuation&&extraSections.isNotEmpty())item("pending-more-heading"){
-                                        Text(stringResource(R.string.backup_pending_independent_sections),
-                                            color=style.primaryText,fontSize=14.sp)
-                                        if(fontTokens.isNotEmpty()&&typographyTokens.isNotEmpty())
-                                            Text(stringResource(R.string.backup_pending_font_style_separate),
-                                                color=style.secondaryText,fontSize=13.sp)
-                                    }
-                                    if(continuation)items(extraSections,key={it.token}){section->
-                                        val label=pendingSectionLabel(section.kind)
-                                        val conflictsWithSelection=when{
-                                            section.token in fontTokens->selected.any{it in typographyTokens}
-                                            section.token in typographyTokens->selected.any{it in fontTokens}
-                                            else->false
+                                    val canChoose=section.token in extraEligible&&!blockedByActivity&&!conflictsWithSelection
+                                    val groupTitle=stringResource(label?:R.string.backup_pending_section_unknown)
+                                    val fieldTitle=section.fieldName?.let{pendingFieldLabel(it)?.let{res->stringResource(res)}}
+                                    // Multi-row entries retain one distinct semantic target per field.
+                                    // Unknown field names are not exposed as arbitrary archive text.
+                                    val title=if(fieldTitle!=null)stringResource(R.string.backup_pending_field_title,groupTitle,fieldTitle) else groupTitle
+                                    val explicitTitle=if(section.requiresOverwrite)stringResource(R.string.backup_pending_overwrite_field,title) else title
+                                    val hasField=fieldTitle!=null
+                                    val status=stringResource(when{
+                                        conflictsWithSelection->R.string.backup_pending_font_style_separate
+                                        section.token !in extraEligible->R.string.backup_pending_section_unavailable
+                                        section.requiresOverwrite->R.string.backup_pending_overwrite_explicit
+                                        else->R.string.backup_pending_section_explicit
+                                    })
+                                    val fieldSuffix=if(section.fieldName!=null) "-"+extraSections.indexOf(section) else ""
+                                    Column(Modifier.fillMaxWidth()){
+                                        LegadoMiuixChoiceRow(explicitTitle,section.token in selected,palette,
+                                            onClick={
+                                                if(canChoose)selected=if(section.token in selected)selected-section.token else selected+section.token
+                                            },
+                                            description=if(hasField||!canChoose)null else status,
+                                            minHeight=48.dp,textAlign=TextAlign.Start,enabled=canChoose,
+                                            modifier=Modifier.testTag("restore-pending-"+section.kind.name+fieldSuffix))
+                                        if(hasField){
+                                            // Native ChoiceRow truncates description to one line;
+                                            // old/new values and overwrite consequence must remain readable at narrow widths.
+                                            Text(stringResource(R.string.backup_pending_field_values,
+                                                section.currentValue?:stringResource(R.string.backup_pending_value_unknown),
+                                                section.sourceValue?:stringResource(R.string.backup_pending_value_unknown)),
+                                                color=style.secondaryText,fontSize=13.sp,
+                                                modifier=Modifier.padding(horizontal=13.dp,vertical=3.dp))
                                         }
-                                        val canChoose=section.token in extraEligible&&!blockedByActivity&&!conflictsWithSelection
-                                        val groupTitle=stringResource(label?:R.string.backup_pending_section_unknown)
-                                        val fieldTitle=section.fieldName?.let{pendingFieldLabel(it)?.let{res->stringResource(res)}}
-                                        // Multi-row entries retain one distinct semantic target per field.
-                                        // Unknown field names are not exposed as arbitrary archive text.
-                                        val title=if(fieldTitle!=null)stringResource(R.string.backup_pending_field_title,groupTitle,fieldTitle) else groupTitle
-                                        val explicitTitle=if(section.requiresOverwrite)stringResource(R.string.backup_pending_overwrite_field,title) else title
-                                        val hasField=fieldTitle!=null
-                                        val status=stringResource(when{
-                                            conflictsWithSelection->R.string.backup_pending_font_style_separate
-                                            section.token !in extraEligible->R.string.backup_pending_section_unavailable
-                                            section.requiresOverwrite->R.string.backup_pending_overwrite_explicit
-                                            else->R.string.backup_pending_section_explicit
+                                        if(hasField||!canChoose)Text(status,color=style.secondaryText,fontSize=12.sp,
+                                            modifier=Modifier.padding(horizontal=13.dp,vertical=2.dp))
+                                    }
+                                }
+                                RestoreSourceApproval.Kind.entries.forEach { kind ->
+                                    val group=rows.filter{it.kind==kind}
+                                    if(group.isEmpty()) return@forEach
+                                    item("header-${kind.name}") {
+                                        val title=stringResource(when(kind){
+                                            RestoreSourceApproval.Kind.HTTP->R.string.restore_preview_http
+                                            RestoreSourceApproval.Kind.BOOK->R.string.restore_preview_book
+                                            RestoreSourceApproval.Kind.RSS->R.string.restore_preview_rss
                                         })
-                                        val fieldSuffix=if(section.fieldName!=null) "-"+extraSections.indexOf(section) else ""
-                                        Column(Modifier.fillMaxWidth()){
-                                            LegadoMiuixChoiceRow(explicitTitle,section.token in selected,palette,
-                                                onClick={
-                                                    if(canChoose)selected=if(section.token in selected)selected-section.token else selected+section.token
-                                                },
-                                                description=if(hasField||!canChoose)null else status,
-                                                minHeight=48.dp,textAlign=TextAlign.Start,enabled=canChoose,
-                                                modifier=Modifier.testTag("restore-pending-"+section.kind.name+fieldSuffix))
-                                            if(hasField){
-                                                // Native ChoiceRow truncates description to one line;
-                                                // old/new values and overwrite consequence must remain readable at narrow widths.
-                                                Text(stringResource(R.string.backup_pending_field_values,
-                                                    section.currentValue?:stringResource(R.string.backup_pending_value_unknown),
-                                                    section.sourceValue?:stringResource(R.string.backup_pending_value_unknown)),
-                                                    color=style.secondaryText,fontSize=13.sp,
-                                                    modifier=Modifier.padding(horizontal=13.dp,vertical=3.dp))
-                                            }
-                                            if(hasField||!canChoose)Text(status,color=style.secondaryText,fontSize=12.sp,
-                                                modifier=Modifier.padding(horizontal=13.dp,vertical=2.dp))
-                                        }
+                                        LegadoMiuixChoiceRow(
+                                            text=stringResource(R.string.restore_preview_group,title,group.size),
+                                            selected=kind in expanded,palette=palette,
+                                            onClick={expanded=if(kind in expanded) expanded-kind else expanded+kind},
+                                            textAlign=TextAlign.Start,minHeight=48.dp,
+                                            showSelectedMark=true
+                                        )
                                     }
-                                    RestoreSourceApproval.Kind.entries.forEach { kind ->
-                                        val group=rows.filter{it.kind==kind}
-                                        if(group.isEmpty()) return@forEach
-                                        item("header-${kind.name}") {
-                                            val title=stringResource(when(kind){
-                                                RestoreSourceApproval.Kind.HTTP->R.string.restore_preview_http
-                                                RestoreSourceApproval.Kind.BOOK->R.string.restore_preview_book
-                                                RestoreSourceApproval.Kind.RSS->R.string.restore_preview_rss
-                                            })
-                                            LegadoMiuixChoiceRow(
-                                                text=stringResource(R.string.restore_preview_group,title,group.size),
-                                                selected=kind in expanded,palette=palette,
-                                                onClick={expanded=if(kind in expanded) expanded-kind else expanded+kind},
-                                                textAlign=TextAlign.Start,minHeight=48.dp,
-                                                showSelectedMark=true
-                                            )
-                                        }
-                                        if(kind in expanded) items(group,key={it.token}) { row ->
-                                            val status=stringResource(when(row.state){
-                                                RestoreSourceApproval.State.MATCHED->R.string.restore_preview_matched
-                                                RestoreSourceApproval.State.BLOCKED->R.string.restore_preview_blocked
-                                                RestoreSourceApproval.State.APPROVAL->if(row.collision) R.string.restore_preview_collision else R.string.restore_preview_new
-                                            })
-                                            val description=listOfNotNull(row.host.takeIf{it.isNotBlank()},row.oldHttpId?.let{"ID $it"},status).joinToString(" · ")
-                                            if(row.state==RestoreSourceApproval.State.APPROVAL) {
-                                                LegadoMiuixChoiceRow(row.title,row.token in selected,palette,
-                                                    onClick={selected=if(row.token in selected) selected-row.token else selected+row.token},
-                                                    description=description,minHeight=48.dp,textAlign=TextAlign.Start,
-                                                    modifier=Modifier.testTag("restore-source-${row.token}"),enabled=!blockedByActivity)
-                                            } else {
-                                                // Readable noninteractive status, not a faded selectable control.
-                                                Column(Modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=6.dp)) {
-                                                    Text(row.title,color=style.primaryText,fontSize=14.sp)
-                                                    Text(description,color=style.secondaryText,fontSize=12.sp)
-                                                }
+                                    if(kind in expanded) items(group,key={it.token}) { row ->
+                                        val status=stringResource(when(row.state){
+                                            RestoreSourceApproval.State.MATCHED->R.string.restore_preview_matched
+                                            RestoreSourceApproval.State.BLOCKED->R.string.restore_preview_blocked
+                                            RestoreSourceApproval.State.APPROVAL->if(row.collision) R.string.restore_preview_collision else R.string.restore_preview_new
+                                        })
+                                        val description=listOfNotNull(row.host.takeIf{it.isNotBlank()},row.oldHttpId?.let{"ID $it"},status).joinToString(" · ")
+                                        if(row.state==RestoreSourceApproval.State.APPROVAL) {
+                                            LegadoMiuixChoiceRow(row.title,row.token in selected,palette,
+                                                onClick={selected=if(row.token in selected) selected-row.token else selected+row.token},
+                                                description=description,minHeight=48.dp,textAlign=TextAlign.Start,
+                                                modifier=Modifier.testTag("restore-source-${row.token}"),enabled=!blockedByActivity)
+                                        } else {
+                                            // Readable noninteractive status, not a faded selectable control.
+                                            Column(Modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=6.dp)) {
+                                                Text(row.title,color=style.primaryText,fontSize=14.sp)
+                                                Text(description,color=style.secondaryText,fontSize=12.sp)
                                             }
                                         }
                                     }

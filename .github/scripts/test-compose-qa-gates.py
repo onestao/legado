@@ -116,10 +116,11 @@ class GateTests(unittest.TestCase):
         def status(log,case):
             calls.append((log,case))
         # Parser fixture only; never written to production device-results directories.
+        profile="realDockTintAlpha=0.44 sourceBounds=[ff000000, ffffffff]"
         data={"g1-compose":"actual sameRect=IntRect(0,0,100,100) chromaticPixels=20 rgbDelta=0.5 captureCount=1 successfulDraws=2 PASS",
               "g1-main":"\n".join(f"{e} sameRect=Rect actual chromatic A/B=Fringe(before=1, after=30, increased=20, delta=0.5)\n{e} real 5 tabs; press/drag/cancel/route/tap/off; static raw=1 PASS" for e in defs["MAIN_ENGINES"]),
-              "player-tts":"rect=Rect roi=99 changed=4 chromaticDeltaPixels=2 maxChromaticDelta=3\nbefore=x\nafter=y",
-              "player-audio":"rect=Rect roi=99 changed=4 chromaticDeltaPixels=2 maxChromaticDelta=3\nbefore=x\nafter=y"}
+              "player-tts":profile+"\nrect=Rect roi=99 changed=4 chromaticDeltaPixels=2 maxChromaticDelta=3\nbefore=x\nafter=y",
+              "player-audio":profile+"\nrect=Rect roi=99 changed=4 chromaticDeltaPixels=2 maxChromaticDelta=3\nbefore=x\nafter=y"}
         for key,names in files.items():
             for name in names:
                 f=self.base/"pixelcopy"/name
@@ -135,6 +136,31 @@ class GateTests(unittest.TestCase):
         metric=self.base/"pixelcopy"/files["g1-compose"][-1]
         metric.write_text(data["g1-compose"].replace("rgbDelta=0.5","rgbDelta=0.1"))
         with self.assertRaises(AssertionError): verify(self.base,status)
+        metric.write_text(data["g1-compose"])
+        # Synthetic positive fixture includes every exact new actual capture name;
+        # each missing one must independently reject the complete evidence suite.
+        for key, prefix in (("player-tts","tts-MATERIAL_EXPRESSIVE-light"),
+                            ("player-audio","audio-MIUIX-dark")):
+            for tail in ("narrow","default-cover-paused"):
+                name=f"player-optics/{prefix}-{tail}.png"
+                self.assertIn(name,files[key])
+                capture=self.base/"pixelcopy"/name
+                capture.unlink()
+                with self.assertRaises(AssertionError): verify(self.base,status)
+                capture.write_bytes(fixture_png())
+            metric=self.base/"pixelcopy"/files[key][-1]
+            for invalid in ("", profile+"\n"+profile,
+                            "realDockTintAlpha=NaN sourceBounds=[ff000000, ffffffff]",
+                            "realDockTintAlpha=Infinity sourceBounds=[ff000000, ffffffff]",
+                            "realDockTintAlpha=1.1 sourceBounds=[ff000000, ffffffff]",
+                            "realDockTintAlpha=-0.1 sourceBounds=[ff000000, ffffffff]",
+                            "realDockTintAlpha=0.44 sourceBounds=[ff000000, ff000000]",
+                            "realDockTintAlpha=0.44 sourceBounds=[ff000000, xyz]",
+                            "realDockTintAlpha=0.44 sourceBounds=[ff000000, 0ff000000]"):
+                metric.write_text(data[key].replace(profile,invalid,1))
+                with self.assertRaises(AssertionError): verify(self.base,status)
+            metric.write_text(data[key])
+        verify(self.base,status)
 
     def test_known_worker_marker_scope_freshness_and_nonjava_rejected(self):
         import os

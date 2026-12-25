@@ -199,16 +199,24 @@ class NativeProtectedBackupHostTest {
             assertTrue(checkNotNull(node?.config?.getOrNull(SemanticsActions.OnClick)?.action).invoke())
             pump()
         }
-        fun revealChoice(dialog:DialogFragment,listTag:String,tag:String,index:Int?=null):SemanticsNode{
-            choiceNode(dialog,tag)?.let{return it}
+        fun revealChoice(dialog:DialogFragment,listTag:String,tag:String,key:String?=null,indexHint:Int?=null,
+                         predicate:(SemanticsNode)->Boolean={true}):SemanticsNode{
+            fun matching()=choiceNode(dialog,tag)?.takeIf(predicate)
+            matching()?.let{return it}
             waitFor("actual selectable list"){tagged(dialog,listTag)!=null}
             fun scrollIndex(n:Int){
                 val list=checkNotNull(tagged(dialog,listTag))
                 assertTrue(checkNotNull(list.config.getOrNull(SemanticsActions.ScrollToIndex)?.action).invoke(n))
             }
-            scrollIndex(index?:0)
-            repeat(30){pump();choiceNode(dialog,tag)?.let{return it}}
-            if(index==null){
+            val index=key?.let{actualKey->
+                val list=checkNotNull(tagged(dialog,listTag))
+                checkNotNull(list.config.getOrNull(SemanticsProperties.IndexForKey)).invoke(actualKey).also{
+                    assertTrue("Exact lazy item exists",it>=0)
+                }
+            }
+            scrollIndex(index?:indexHint?:0)
+            repeat(30){pump();matching()?.let{return it}}
+            if(key==null&&indexHint==null){
                 // Actual lazy-list input, bounded search from beginning; no
                 // guessed target coordinates, false missing rows or API skip.
                 repeat(24){
@@ -217,12 +225,14 @@ class NativeProtectedBackupHostTest {
                     check(height>0f)
                     val action=checkNotNull(list.config.getOrNull(SemanticsActions.ScrollBy)?.action)
                     if(!action(0f,height*.75f))return@repeat
-                    repeat(24){pump();choiceNode(dialog,tag)?.let{return it}}
+                    repeat(24){pump();matching()?.let{return it}}
                 }
             }
             error("Actual selectable row missing: $tag "+describeTag(dialog,tag))
         }
-        fun assertSelected(dialog:DialogFragment,tag:String,selected:Boolean){
+        fun assertSelected(dialog:DialogFragment,tag:String,selected:Boolean,key:String?=null){
+            if(key!=null&&choiceNode(dialog,tag)==null)
+                revealChoice(dialog,"restore-preview-list",tag,key)
             waitFor("actual selection state $tag"){
                 choiceNode(dialog,tag)?.config?.getOrNull(SemanticsProperties.Selected)==selected
             }
@@ -344,7 +354,7 @@ class NativeProtectedBackupHostTest {
                 assertTrue(checkNotNull(listNode.config.getOrNull(SemanticsActions.ScrollToIndex)?.action).invoke(rowIndex))
             }
             ui.waitFor("actual fully visible duplicate entry"){visibleChoice()!=null}
-            ui.revealChoice(chooser,"cloud-entry-list",rowTag,rowIndex)
+            ui.revealChoice(chooser,"cloud-entry-list",rowTag,indexHint=rowIndex)
             ui.click(chooser,rowTag);ui.assertSelected(chooser,rowTag,true)
             ui.click(chooser,"cloud-entry-confirm")
             ui.waitFor("exact selected entry"){selectJob.isCompleted}
@@ -614,7 +624,7 @@ class NativeProtectedBackupHostTest {
                 val dialog=ui.dialog<BackupPasswordDialog>(job=job)
                 ui.input(dialog,0,String(password));ui.click(dialog,"backup-password-confirm")
                 val preview=ui.dialog<BackupRestorePreviewDialog>(job=job)
-                ui.revealChoice(preview,"restore-preview-list","restore-ai-private",0)
+                ui.revealChoice(preview,"restore-preview-list","restore-ai-private","private-ai")
                 ui.click(preview,"restore-ai-private");ui.assertSelected(preview,"restore-ai-private",true)
                 ui.revealChoice(preview,"restore-preview-list","restore-pending-AI_CATALOGUE")
                 ui.click(preview,"restore-pending-AI_CATALOGUE");ui.assertSelected(preview,"restore-pending-AI_CATALOGUE",true)
@@ -721,23 +731,19 @@ class NativeProtectedBackupHostTest {
                 val dialog=BackupRestorePreviewDialog.create(preview,{chosen=it},{})
                 dialog.show(ui.manager,"actual-appearance-choices")
                 ui.waitFor("actual native list"){ui.nodes(dialog).any{it.config.getOrNull(SemanticsProperties.TestTag)=="restore-preview-list"}}
-                val prefix=(if(preview.aiPrivate.present)1 else 0)+
-                    (if(preview.executable.executablePresent)1 else 0)+
-                    (if(preview.executable.runtimePresent)1 else 0)+1
-                fun reveal(tag:String):SemanticsNode{
-                    val target=if(tag==fontTag)fontChoice else field
-                    return ui.revealChoice(dialog,"restore-preview-list",tag,prefix+entries.indexOf(target))
-                }
-                reveal(fontTag);ui.click(dialog,fontTag);ui.assertSelected(dialog,fontTag,true)
+                fun key(tag:String)=if(tag==fontTag)fontChoice.token else field.token
+                fun reveal(tag:String):SemanticsNode=
+                    ui.revealChoice(dialog,"restore-preview-list",tag,key(tag))
+                reveal(fontTag);ui.click(dialog,fontTag);ui.assertSelected(dialog,fontTag,true,key(fontTag))
                 assertTrue(reveal(fieldTag).config.getOrNull(SemanticsProperties.Disabled)!=null)
-                reveal(fontTag);ui.click(dialog,fontTag);ui.assertSelected(dialog,fontTag,false)
+                reveal(fontTag);ui.click(dialog,fontTag);ui.assertSelected(dialog,fontTag,false,key(fontTag))
                 val row=reveal(fieldTag)
                 assertNull(row.config.getOrNull(SemanticsProperties.Disabled))
                 val expectedValues=ui.activity.getString(R.string.backup_pending_field_values,"24","31")
                 ui.waitFor("both actual conflict values"){ui.nodes(dialog).any{node->
                     node.config.getOrNull(SemanticsProperties.Text)?.any{it.text==expectedValues}==true
                 }}
-                ui.click(dialog,fieldTag);ui.assertSelected(dialog,fieldTag,true)
+                ui.click(dialog,fieldTag);ui.assertSelected(dialog,fieldTag,true,key(fieldTag))
                 assertTrue(reveal(fontTag).config.getOrNull(SemanticsProperties.Disabled)!=null)
                 ui.click(dialog,"restore-approve-pending")
                 ui.waitFor("selected exact field callback"){chosen!=null}

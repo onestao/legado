@@ -37,13 +37,13 @@ class NativeRestoreSourceApprovalZipTest {
         // before AppConst.androidId is initialized or source login is saved.
         assertTrue(android.provider.Settings.System.putString(app.contentResolver,
             android.provider.Settings.Secure.ANDROID_ID,"0123456789abcdef"))
-        assertEquals("0123456789abcdef",io.legado.app.constant.AppConst.androidId)
         @Suppress("DEPRECATION")
         val info=checkNotNull(shadowOf(app.packageManager).getInternalMutablePackageInfo(app.packageName))
         @Suppress("DEPRECATION")
         if(info.signatures.isNullOrEmpty()) info.signatures=arrayOf(Signature(byteArrayOf(1,2,3,4)))
         @Suppress("DEPRECATION")
         assertTrue(!app.packageManager.getPackageInfo(app.packageName,PackageManager.GET_SIGNATURES).signatures.isNullOrEmpty())
+        assertEquals("0123456789abcdef",io.legado.app.constant.AppConst.androidId)
         app.defaultSharedPreferences.edit().clear().commit()
         val out=File(app.cacheDir,"approval-original-zip").apply{mkdirs()}
         fun <T> io(label:String,block:suspend()->T):T {

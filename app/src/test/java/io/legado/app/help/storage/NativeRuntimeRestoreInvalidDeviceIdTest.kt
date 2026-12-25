@@ -1,6 +1,7 @@
 package io.legado.app.help.storage
 
 import android.app.Application
+import android.content.pm.PackageManager
 import android.content.pm.Signature
 import android.os.Looper
 import android.provider.Settings
@@ -35,11 +36,13 @@ class NativeRuntimeRestoreInvalidDeviceIdTest {
         check(System.getProperty("native.qa.resources.enabled")=="true")
         val app=RuntimeEnvironment.getApplication();app.injectAsAppCtx()
         assertTrue(Settings.System.putString(app.contentResolver,Settings.Secure.ANDROID_ID,"bad"))
-        assertEquals("bad",io.legado.app.constant.AppConst.androidId)
         @Suppress("DEPRECATION")
         val info=checkNotNull(shadowOf(app.packageManager).getInternalMutablePackageInfo(app.packageName))
         @Suppress("DEPRECATION")
         if(info.signatures.isNullOrEmpty())info.signatures=arrayOf(Signature(byteArrayOf(1,2,3,4)))
+        @Suppress("DEPRECATION")
+        assertTrue(!app.packageManager.getPackageInfo(app.packageName,PackageManager.GET_SIGNATURES).signatures.isNullOrEmpty())
+        assertEquals("bad",io.legado.app.constant.AppConst.androidId)
         val prefs=app.defaultSharedPreferences
         val oldTime=LocalConfig.lastBackup
         val out=File(app.cacheDir.canonicalFile,"invalid-runtime-key-fixture").apply{mkdirs()}

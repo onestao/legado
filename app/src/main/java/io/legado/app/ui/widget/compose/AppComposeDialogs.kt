@@ -235,7 +235,10 @@ private fun AppDialogFrameContent(
                     AppDialogMessageText(message = message, style = style)
                 }
                 Spacer(modifier = Modifier.height(16.dp))
+                // Measure fixed title and action footer before the bounded body.
+                // fill=false keeps a short dialog at its intrinsic content height.
                 val contentModifier = Modifier
+                    .weight(1f, fill = false)
                     .fillMaxWidth()
                     .heightIn(max = 520.dp)
                 val shouldScrollContent = scrollContent || messageInContent
