@@ -16,7 +16,12 @@ HERE=Path(__file__).resolve().parent
 G=runpy.run_path(str(HERE/"compose-parallel-gate.py"))
 QA=G["QA"]
 MANIFEST=json.loads((HERE/"compose-stage5-methods.json").read_text())
-METHOD_ISOLATION={"io.legado.app.help.storage.NativeProtectedAppearanceJournalTest"}
+METHOD_ISOLATION={
+    "io.legado.app.help.storage.NativeProtectedAppearanceJournalTest",
+    "io.legado.app.help.storage.NativeProtectedSharedStyleTest",
+    "io.legado.app.ui.config.NativeProtectedBackupHostTest",
+    "io.legado.app.ui.config.NativeBackupRestorePreviewTest",
+}
 PROTOCOL={
     "test_real_s3_verified_signature_payload_and_retained_bytes",
     "test_real_webdav_basic_root_collection_and_retained_bytes",
@@ -32,7 +37,7 @@ def validate_manifest():
     for group in MANIFEST.values():
         require(not set(union)&set(group),"duplicate test class across shards")
         union.update(group)
-    require(len(union)==53 and sum(len(v["methods"]) for v in union.values())==231,"wrong exact Stage5 class/method count")
+    require(len(union)==54 and sum(len(v["methods"]) for v in union.values())==232,"wrong exact Stage5 class/method count")
     require({cls for cls,e in union.items() if e.get("isolation")=="method"}==METHOD_ISOLATION,"wrong exact method isolation")
     for cls,entry in union.items():
         require(set(entry)==({"path","methods","isolation"} if cls in METHOD_ISOLATION else {"path","methods"}),"unexpected manifest fields: "+cls)

@@ -13,6 +13,7 @@ import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
 import io.legado.app.data.appDb
@@ -194,38 +195,96 @@ class NativeBackupRestorePreviewTest {
         fun roots(v:View):List<ViewRootForTest> = if(v is ViewRootForTest) listOf(v)
             else if(v is ViewGroup)(0 until v.childCount).flatMap{roots(v.getChildAt(it))} else emptyList()
         fun nodes()=dialog?.dialog?.window?.decorView?.takeIf{it.isAttachedToWindow}?.let{rootView->
-            roots(rootView).flatMap{it.semanticsOwner.getAllSemanticsNodes(true)}
+            roots(rootView).flatMap{it.semanticsOwner.getAllSemanticsNodes(false)}
         }.orEmpty()
-        fun waitTag(tag:String):androidx.compose.ui.semantics.SemanticsNode {
-            fun match()=nodes().firstOrNull{it.config.getOrNull(SemanticsProperties.TestTag)==tag &&
-                it.boundsInRoot.width>0f && it.boundsInRoot.height>=40f}
-            repeat(120){pump();match()?.let{return it}}
-            // Only list items may scroll. Footer actions must still retain their
-            // real >=40dp visible target; a zero-sized tag is never clicked.
+        fun tagged(tag:String)=nodes().singleOrNull{it.config.getOrNull(SemanticsProperties.TestTag)==tag}
+        fun all(node:SemanticsNode):List<SemanticsNode> = listOf(node)+node.children.flatMap(::all)
+        fun contained(outer:SemanticsNode,node:SemanticsNode):Boolean{
+            val a=outer.boundsInRoot;val b=node.boundsInRoot
+            return a.width>=40f&&a.height>=40f&&b.width>=40f&&b.height>=40f&&
+                b.left>=a.left-1f&&b.right<=a.right+1f&&b.top>=a.top-1f&&b.bottom<=a.bottom+1f
+        }
+        fun realControl(tag:String):SemanticsNode?{
+            val outer=tagged(tag)?:return null
+            val controls=all(outer).filter{
+                contained(outer,it)&&(it.config.getOrNull(SemanticsActions.OnClick)?.action!=null||
+                    (it.config.getOrNull(SemanticsProperties.Selected)!=null&&
+                        it.config.getOrNull(SemanticsProperties.Disabled)!=null))
+            }
+            check(controls.size<=1){"Multiple actual contained preview controls"}
+            return controls.singleOrNull()
+        }
+        fun geometry(n:SemanticsNode):String{
+            val horizontal=n.config.getOrNull(SemanticsProperties.HorizontalScrollAxisRange)
+            return "bounds="+n.boundsInRoot+" size="+n.size+" pos="+n.positionInRoot+
+                " horizontal="+horizontal?.let{it.value().toString()+"/"+it.maxValue()}+
+                " action="+(n.config.getOrNull(SemanticsActions.OnClick)!=null)+
+                " selected="+n.config.getOrNull(SemanticsProperties.Selected)+
+                " disabled="+(n.config.getOrNull(SemanticsProperties.Disabled)!=null)
+        }
+        // Only actual horizontal overflow may be corrected by scrolling the
+        // existing footer. A vertically clipped/zero-height frame is a real
+        // failure, not permission to invoke an invisible consent action.
+        fun revealHorizontalFooter(tag:String):Boolean{
+            val target=tagged(tag)?:return false
+            val parent=generateSequence(target.parent){it.parent}.firstOrNull{
+                it.config.getOrNull(SemanticsProperties.HorizontalScrollAxisRange)!=null&&
+                    it.config.getOrNull(SemanticsActions.ScrollBy)?.action!=null
+            }?:return false
+            val viewport=parent.boundsInRoot
+            val position=target.positionInRoot
+            val size=target.size
+            if(viewport.height<40f||viewport.width<40f||size.height<40||size.width<40||
+                minOf(position.y+size.height,viewport.bottom)-maxOf(position.y,viewport.top)<40f)return false
+            val delta=when{
+                position.x<viewport.left->position.x-viewport.left
+                position.x+size.width>viewport.right->position.x+size.width-viewport.right
+                else->return false
+            }
+            val range=checkNotNull(parent.config.getOrNull(SemanticsProperties.HorizontalScrollAxisRange))
+            val logical=if(range.reverseScrolling)-delta else delta
+            val amount=logical.coerceIn(-range.value(),(range.maxValue()-range.value()).coerceAtLeast(0f))
+            if(!amount.isFinite()||kotlin.math.abs(amount)<1f)return false
+            val action=checkNotNull(parent.config.getOrNull(SemanticsActions.ScrollBy)?.action)
+            return action(amount,0f)
+        }
+        fun waitTag(tag:String):SemanticsNode {
+            repeat(120){pump();realControl(tag)?.let{return it}}
             if(tag in setOf("restore-ai-private","restore-executable","restore-runtime")){
-                val list=nodes().firstOrNull{it.config.getOrNull(SemanticsProperties.TestTag)=="restore-preview-list"}
-                    ?:error("Actual preview list missing")
+                val list=tagged("restore-preview-list")?:error("Actual preview list missing")
                 val scroll=checkNotNull(list.config.getOrNull(SemanticsActions.ScrollToIndex)?.action)
-                // The fixture has at most two independent choice rows before
-                // its single source heading; do not scroll to a guessed pixel.
                 val actualIndices=when{
                     executableOnly&&tag=="restore-runtime"->listOf(1,0)
                     else->listOf(0)
                 }
                 for(index in actualIndices){
                     assertTrue(scroll(index))
-                    repeat(60){pump();match()?.let{return it}}
+                    repeat(60){pump();realControl(tag)?.let{return it}}
+                }
+            }else if(tag in setOf("restore-approve","restore-approve-pending","restore-cancel")){
+                // Repeatedly exercise the actual horizontal scroll operation
+                // only if measured content is horizontally outside the footer.
+                repeat(3){
+                    if(revealHorizontalFooter(tag)){
+                        repeat(40){pump();realControl(tag)?.let{return it}}
+                    }
                 }
             }
-            val observed=nodes().filter{it.config.getOrNull(SemanticsProperties.TestTag)==tag}
-                .map{it.boundsInRoot.toString()}
-            error("Actual preview control not fully visible: $tag bounds=$observed")
+            val observed=tagged(tag)?.let{node->
+                generateSequence(node as SemanticsNode?){it.parent}.take(8).map(::geometry).toList()
+            }
+            error("Actual preview control not fully visible: $tag geometry=$observed")
         }
         fun click(tag:String) {
-            val row=waitTag(tag);assertTrue(row.boundsInRoot.height>=40f)
+            val row=waitTag(tag);assertTrue(row.boundsInRoot.height>=40f&&row.boundsInRoot.width>=40f)
+            assertNull(row.config.getOrNull(SemanticsProperties.Disabled))
             assertTrue(checkNotNull(row.config.getOrNull(SemanticsActions.OnClick)?.action).invoke())
+            pump()
         }
         try {
+            // Each method is a fresh native worker. An existing row is not
+            // silently deleted to make cancellation/no-write assertions pass.
+            io("fresh exact database before initial preview"){assertEquals(0,appDb.httpTTSDao.count)}
             val prep=io("prepare"){prepareInitial()}
             var selected:Set<String>?=null;var discarded=0
             dialog=BackupRestorePreviewDialog.create(prep,{selected=it},{discarded++})

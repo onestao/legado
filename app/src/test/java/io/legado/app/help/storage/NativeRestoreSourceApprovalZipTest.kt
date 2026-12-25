@@ -33,6 +33,11 @@ class NativeRestoreSourceApprovalZipTest {
     @Test fun actualBackupPreviewCancelReselectPlaybackGuardAndApprovedCollision() {
         check(System.getProperty("native.qa.resources.enabled")=="true")
         val app=RuntimeEnvironment.getApplication();app.injectAsAppCtx()
+        // Real framework Settings API, isolated synthetic device ID; set
+        // before AppConst.androidId is initialized or source login is saved.
+        assertTrue(android.provider.Settings.System.putString(app.contentResolver,
+            android.provider.Settings.Secure.ANDROID_ID,"0123456789abcdef"))
+        assertEquals("0123456789abcdef",io.legado.app.constant.AppConst.androidId)
         @Suppress("DEPRECATION")
         val info=checkNotNull(shadowOf(app.packageManager).getInternalMutablePackageInfo(app.packageName))
         @Suppress("DEPRECATION")
@@ -94,7 +99,8 @@ class NativeRestoreSourceApprovalZipTest {
                     appDb.bookSourceDao.insert(io.legado.app.data.entities.BookSource(
                         bookSourceUrl=book.origin,bookSourceName="Synthetic"))
                     source.putVariable("source-runtime")
-                    source.putLoginInfo("""{"user":"synthetic-source"}""")
+                    assertTrue(source.putLoginInfo("""{"user":"synthetic-source"}"""))
+                    assertEquals("synthetic-source",source.getLoginInfoMap()["user"])
                 }
                 prefs.edit().putString(PreferKey.ttsSpeakerGroupExpandedIds,"[$oldGroupId]").commit()
                 io("actual backup"){ProtectedZipFixture.write(app,out.absolutePath)}
@@ -125,7 +131,8 @@ class NativeRestoreSourceApprovalZipTest {
                     appDb.readAloudSpeakerGroupDao.deleteItemsByGroup(oldGroupId)
                     appDb.readAloudSpeakerGroupDao.deleteGroup(oldGroupId)
                     local.putVariable("local-runtime")
-                    local.putLoginInfo("""{"user":"synthetic-local"}""")
+                    assertTrue(local.putLoginInfo("""{"user":"synthetic-local"}"""))
+                    assertEquals("synthetic-local",local.getLoginInfoMap()["user"])
                 }
                 prefs.edit().remove(PreferKey.ttsEngine).remove(PreferKey.ttsHttpCustomGroups)
                     .remove(PreferKey.ttsHttpGroupMembership)

@@ -39,6 +39,11 @@ class NativeExtendedFeatureBackupZipTest {
         assumeTrue(System.getProperty("native.qa.resources.enabled") == "true")
         val app=RuntimeEnvironment.getApplication()
         app.injectAsAppCtx()
+        // Real framework Settings API, isolated synthetic device ID; set
+        // before AppConst.androidId is initialized or source login is saved.
+        assertTrue(android.provider.Settings.System.putString(app.contentResolver,
+            android.provider.Settings.Secure.ANDROID_ID,"0123456789abcdef"))
+        assertEquals("0123456789abcdef",io.legado.app.constant.AppConst.androidId)
         @Suppress("DEPRECATION")
         val info=checkNotNull(shadowOf(app.packageManager).getInternalMutablePackageInfo(app.packageName))
         @Suppress("DEPRECATION")

@@ -40,6 +40,9 @@ import io.legado.app.ui.book.audio.AudioPlayerClock
 import io.legado.app.ui.book.audio.AudioPlayerScreen
 import io.legado.app.ui.book.audio.AudioPlayerUiState
 import io.legado.app.ui.book.read.config.AudioResourceManagementActivity
+import io.legado.app.ui.book.read.config.ReaderSheetStyle
+import io.legado.app.ui.widget.compose.safeBackdropTint
+import androidx.compose.ui.graphics.toArgb
 import io.legado.app.ui.widget.compose.LegadoComposeTheme
 import io.legado.app.utils.defaultSharedPreferences
 import java.io.File
@@ -63,7 +66,7 @@ class PlayerRawOpticsDeviceTest {
     @Test fun ttsMaterialActualPrimaryOpticsAndCallbacks() = exercise(true, UiDesignEngine.MATERIAL_EXPRESSIVE, false)
     @Test fun audioMiuixActualPrimaryOpticsAndCallbacks() = exercise(false, UiDesignEngine.MIUIX, true)
 
-    private data class Observation(val button: IntRect, val sample: PlayerLensDeviceSnapshot?, val coverReady: Boolean,
+    private data class Observation(val button: IntRect, val sample: PlayerLensDeviceSnapshot?, val coverReady: Boolean,val coverUnavailable:Boolean, val localScrim:Boolean,val ordinaryScrim:Boolean,
         val screenOffsetX: Int, val screenOffsetY: Int)
 
     private fun roots(view: View): List<ViewRootForTest> = buildList {
@@ -82,6 +85,9 @@ class PlayerRawOpticsDeviceTest {
                 location[0] + b.right.roundToInt(), location[1] + b.bottom.roundToInt())
             return Observation(rect, hit.config.getOrNull(PlayerLensDiagnosticsKey)?.invoke(),
                 nodes.any { it.config.getOrNull(SemanticsProperties.TestTag) == "player-cover-blur:ready" },
+                nodes.any { it.config.getOrNull(SemanticsProperties.TestTag) == "player-cover-blur:unavailable" },
+                nodes.any { it.config.getOrNull(SemanticsProperties.TestTag) == "player-atmosphere-scrim:local" },
+                nodes.any { it.config.getOrNull(SemanticsProperties.TestTag) == "player-atmosphere-scrim:ordinary" },
                 screen[0] - location[0], screen[1] - location[1])
         }
         return null
@@ -191,6 +197,7 @@ class PlayerRawOpticsDeviceTest {
         val play = AtomicInteger(); val stop = AtomicInteger()
         val clock = mutableStateOf(AudioPlayerClock(11_000, 60_000, 25_000))
         val cover = File(app.cacheDir, "$name-static-cover.png")
+        val audioCover=mutableStateOf(PlayerCoverIdentity("Local fixture", "", cover.absolutePath, null, true, false))
         // Actual existing BookCover/Glide blur sees local neutral half-plane,
         // not an artificial raw source or any user media.
         Bitmap.createBitmap(800, 1200, Bitmap.Config.ARGB_8888).let { bitmap ->
@@ -214,6 +221,14 @@ class PlayerRawOpticsDeviceTest {
             ActivityScenario.launch<AudioResourceManagementActivity>(
                 Intent(app, AudioResourceManagementActivity::class.java)).use { scenario ->
                 var player: ReadAloudPlayerPanel? = null
+                lateinit var actualHost:View
+                fun updateReaderCover(path:String?) {
+                    val panel=checkNotNull(player)
+                    val getter=ReadAloudPlayerPanel::class.java.getDeclaredMethod("getUiState").apply{isAccessible=true}
+                    val setter=ReadAloudPlayerPanel::class.java.getDeclaredMethod("setUiState",ReadAloudPlayerPanel.PlayerUiState::class.java).apply{isAccessible=true}
+                    val current=getter.invoke(panel) as ReadAloudPlayerPanel.PlayerUiState
+                    setter.invoke(panel,current.copy(coverUrl=path,coverForcePath=true,coverAllowNameOverlay=false))
+                }
                 try {
                     scenario.onActivity { activity ->
                         if (reader) {
@@ -230,25 +245,31 @@ class PlayerRawOpticsDeviceTest {
                                 })
                             }
                             player = panel
+                            actualHost=panel
                             activity.setContentView(FrameLayout(activity).apply {
                                 addView(panel, FrameLayout.LayoutParams(-1, -1))
                             })
                             panel.setForegroundActive(true)
                             panel.openFromBottom(force = true)
-                        } else activity.setContentView(ComposeView(activity).apply {
+                        } else {
+                            actualHost=ComposeView(activity).apply {
                             setContent {
                                 LegadoComposeTheme {
                                     AudioPlayerScreen(AudioPlayerUiState(
                                         bookUrl = "fixture://book", title = "Local fixture", chapterTitle = "Chapter 1",
                                         chapterUrl = "fixture://chapter/1", chapterIndex = 0, realChapterCount = 2, simulatedCount = 2,
-                                        cover = PlayerCoverIdentity("Local fixture", "", cover.absolutePath, null, true, false),
+                                        cover = audioCover.value,
                                         status = Status.PAUSE, ready = true, serviceRunning = true, mode = AudioPlay.PlayMode.LIST_END_STOP,
                                         cacheTotal = 2), clock, {},
                                         { play.incrementAndGet() }, { stop.incrementAndGet() }, {}, {}, { _, _ -> }, {},
                                         "List stop", { emptyList() }, {}, {}, { _, _ -> }, {}, {}, { _, _ -> })
                                 }
                             }
-                        })
+                            }
+                            activity.setContentView(FrameLayout(activity).apply {
+                                addView(actualHost,FrameLayout.LayoutParams(-1,-1))
+                            })
+                        }
                     }
                     val tag = if (reader) "player-transport-play" else "audio-transport-play"
                     if (reader) {
@@ -267,7 +288,9 @@ class PlayerRawOpticsDeviceTest {
                                 focusText = ReadAloudPlayerPanel.FocusTextUi("fixture", 0, "Local neutral fixture")))
                         }
                     }
-                    await(scenario, tag, "real cover and initial raw sample") { it.coverReady && it.sample?.sampleAvailable == true }
+                    await(scenario, tag, "real cover, measured local source and initial raw sample") {
+                        it.coverReady && it.localScrim && !it.ordinaryScrim && it.sample?.sampleAvailable == true
+                    }
                     // Allow the actual rate-limited final cover decode recording
                     // to settle, then prove the baseline didn't change during PixelCopy.
                     SystemClock.sleep(250)
@@ -275,6 +298,16 @@ class PlayerRawOpticsDeviceTest {
                         it.coverReady && it.sample?.let { sample -> sample.sampleAvailable && sample.actualChromatic == false } == true
                     }
                     val rect = rawRect(before)
+                    assertTrue(before.localScrim && !before.ordinaryScrim)
+                    scenario.onActivity { activity ->
+                        val colors=playerColorsForPalette(ReaderSheetStyle.resolve(activity))
+                        val bounds=playerAtmosphereSourceBounds(colors,exposedDock=true)
+                        val tint=safeBackdropTint(colors.panelStrong,listOf(colors.primaryText,colors.secondaryText),
+                            .44f,listOf(colors.accent),bounds)
+                        assertNotNull("Actual local source requires readable optical material",tint)
+                        val msg="realDockTintAlpha=${tint!!.alpha} sourceBounds=${bounds.map{it.toArgb().toUInt().toString(16)}}"
+                        File(out,"$name-metrics.txt").appendText("$msg\n")
+                    }
                     android.util.Log.i("LegadoPlayerOptics","$name neutral ready $before")
                     println("PLAYER-RAW-OPTICS $name neutral ready $before")
                     System.out.flush()
@@ -364,14 +397,41 @@ class PlayerRawOpticsDeviceTest {
                         assertEquals(rect, rawRect(idle))
                         assertEquals("Pointer-only change cannot re-record source", before.sample!!.canonicalCaptures, idle.sample!!.canonicalCaptures)
 
+                        // Actual narrow client layout and absent supplied cover.
+                        // The app may use its legitimate default image; this is
+                        // not a claim of absent pixels or a fake optically rich source.
+                        scenario.onActivity { activity ->
+                            val narrow=(320*activity.resources.displayMetrics.density).roundToInt()
+                                .coerceAtMost(actualHost.width-1)
+                            assertTrue(narrow>0)
+                            actualHost.layoutParams=actualHost.layoutParams.apply{width=narrow}
+                        }
+                        val narrow=await(scenario,tag,"real narrower dock and local profile"){
+                            it.localScrim&&it.sample?.sampleAvailable==true&&it.button.right<rect.right
+                        }
+                        rawRect(narrow)
+                        snapshot(scenario,"$name-narrow").recycle()
+                        scenario.onActivity {
+                            actualHost.layoutParams=actualHost.layoutParams.apply{width=-1}
+                            if(reader)updateReaderCover(null)else audioCover.value=audioCover.value.copy(path=null)
+                        }
+                        val noCover=await(scenario,tag,"no user cover, restored full dock"){
+                            it.localScrim&&it.button==before.button&&(it.coverReady||it.coverUnavailable)&&it.sample?.sampleAvailable==true
+                        }
+                        rawRect(noCover)
+                        SystemClock.sleep(250)
+                        val noCoverStable=await(scenario,tag,"settled fallback source"){it.localScrim&&it.sample?.sampleAvailable==true}
+                        snapshot(scenario,"$name-default-cover-paused").recycle()
+                        val still=await(scenario,tag,"idle fallback source"){it.localScrim&&it.sample?.sampleAvailable==true}
+                        assertEquals("Paused source not continually recorded",noCoverStable.sample!!.canonicalCaptures,still.sample!!.canonicalCaptures)
                         scenario.onActivity { UiDesignPreferences.writeGlassBlur(app, UiGlassBlurStrength.OFF) }
-                        await(scenario, tag, "ordinary OFF button, no reader") { it.sample == null }
+                        await(scenario, tag, "ordinary OFF button, no reader") { it.sample == null && it.ordinaryScrim && !it.localScrim }
                         snapshot(scenario, "$name-glass-off").recycle()
                         scenario.onActivity {
                             AppConfig.isEInkMode = true
                             UiDesignPreferences.writeGlassBlur(app, UiGlassBlurStrength.HIGH)
                         }
-                        await(scenario, tag, "ordinary eInk button, no reader") { it.sample == null }
+                        await(scenario, tag, "ordinary eInk button, no reader") { it.sample == null && it.ordinaryScrim && !it.localScrim }
                         snapshot(scenario, "$name-eink").recycle()
                     } finally { off.recycle() }
                 } finally {

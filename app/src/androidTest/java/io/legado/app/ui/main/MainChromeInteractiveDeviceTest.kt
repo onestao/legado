@@ -1,5 +1,7 @@
 package io.legado.app.ui.main
 
+import android.app.Activity
+import android.app.Application
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -7,6 +9,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -15,13 +18,13 @@ import android.view.MotionEvent
 import android.view.PixelCopy
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.view.Window
 import android.widget.FrameLayout
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
-import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.google.android.material.navigation.NavigationBarView
@@ -36,6 +39,8 @@ import io.legado.app.ui.widget.StableLiquidGlassView
 import io.legado.app.utils.defaultSharedPreferences
 import java.io.File
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -67,7 +72,192 @@ class MainChromeInteractiveDeviceTest {
         System.out.flush()
     }
 
-    private fun waitFor(scenario: ActivityScenario<MainActivity>, name: String,
+    /**
+     * Real MainActivity lifecycle without androidx.test:core 1.6.1's global
+     * idle waits. The pinned ActivityScenario/Instrumentation.startActivitySync
+     * implementation waits for MessageQueue.IdleHandler even after a real
+     * window has drawn. A moving native surface can keep a queue non-idle.
+     * We still require actual CREATED/RESUMED/draw/focus and every original
+     * optical/route assertion; an unresponsive application is a hard failure.
+     */
+    private val mainHandler=Handler(Looper.getMainLooper())
+
+    private fun deadlineFailure(label:String):Nothing {
+        val mainStack=Looper.getMainLooper().thread.stackTrace.take(35)
+            .joinToString("\n"){it.toString()}
+        android.util.Log.e("LegadoG1Main","DEADLINE $label main stack:\n$mainStack")
+        File(out,"main-deadline.txt").appendText("$label\n$mainStack\n")
+        throw AssertionError("Actual Main deadline: $label")
+    }
+
+    private fun <T> main(label:String,action:()->T):T {
+        check(Looper.myLooper()!=Looper.getMainLooper())
+        val started=SystemClock.uptimeMillis()
+        val task=FutureTask(java.util.concurrent.Callable { action() })
+        check(mainHandler.post(task))
+        try{
+            return task.get(3,TimeUnit.SECONDS).also{
+                val elapsed=SystemClock.uptimeMillis()-started
+                if(elapsed>250)checkpoint("main Handler $label latencyMs=$elapsed")
+            }
+        }catch(_:TimeoutException){
+            mainHandler.removeCallbacks(task)
+            task.cancel(false) // never interrupt Android's actual main thread
+            deadlineFailure("main Handler $label")
+        }
+    }
+
+    private inner class MainSession : AutoCloseable, Application.ActivityLifecycleCallbacks {
+        private val application=app.applicationContext as Application
+        private var current:MainActivity?=null
+        private var resumed:MainActivity?=null
+        private var drawn:MainActivity?=null
+        private var destroyed:MainActivity?=null
+        private var createCount=0
+        private var resumeCount=0
+        private var drawObserver:Pair<View,ViewTreeObserver.OnDrawListener>?=null
+        private var registered=false
+
+        fun launch(intent:Intent){
+            main("register lifecycle"){
+                application.registerActivityLifecycleCallbacks(this)
+                registered=true
+            }
+            // Same task flags as pinned AndroidX InstrumentationActivityInvoker,
+            // on this already-guarded disposable test package only.
+            main("start explicit real Main"){
+                app.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+            }
+            awaitWindow("initial launch",null)
+            main("initial actual lifecycle"){
+                assertEquals(1,createCount)
+                assertTrue(resumeCount>=1)
+            }
+        }
+
+        private fun removeDrawObserver(){
+            val pair=drawObserver?:return
+            drawObserver=null
+            val (view,listener)=pair
+            if(view.viewTreeObserver.isAlive)view.viewTreeObserver.removeOnDrawListener(listener)
+        }
+
+        private fun awaitWindow(label:String,previous:MainActivity?){
+            val deadline=SystemClock.uptimeMillis()+12_000L
+            while(SystemClock.uptimeMillis()<deadline){
+                val ready=main("real $label state"){
+                    val a=current
+                    if(a==null || a===previous || a!==resumed || a!==drawn || a.isDestroyed || a.isFinishing)false
+                    else {
+                        val decor=a.window.decorView
+                        decor.isAttachedToWindow&&decor.isHardwareAccelerated&&
+                            decor.width>0&&decor.height>0&&decor.hasWindowFocus()&&
+                            a.findViewById<View>(R.id.main_native_chrome)?.isAttachedToWindow==true
+                    }
+                }
+                if(ready){
+                    onActivity{a->checkpoint("actual $label ready instance="+System.identityHashCode(a)+
+                        " geometry="+a.window.decorView.width+"x"+a.window.decorView.height+
+                        " focus="+a.window.decorView.hasWindowFocus())}
+                    return
+                }
+                SystemClock.sleep(80)
+            }
+            deadlineFailure("actual $label CREATED/RESUMED/first draw/focus")
+        }
+
+        fun onActivity(action:(MainActivity)->Unit){
+            main("actual activity action"){
+                val a=checkNotNull(current)
+                check(a===resumed&&!a.isDestroyed&&!a.isFinishing)
+                action(a)
+            }
+        }
+
+        fun recreate(){
+            lateinit var previous:MainActivity
+            val before=main("actual recreate"){
+                previous=checkNotNull(current)
+                check(previous===resumed)
+                val oldCount=createCount
+                previous.recreate()
+                oldCount
+            }
+            awaitWindow("recreate",previous)
+            main("actual recreated instance"){
+                assertNotSame(previous,current)
+                assertSame(previous,destroyed)
+                assertEquals(before+1,createCount)
+            }
+        }
+
+        override fun onActivityCreated(activity:Activity,savedInstanceState:Bundle?){
+            val a=activity as? MainActivity?:return
+            current=a
+            resumed=null;drawn=null
+            createCount++
+            checkpoint("lifecycle CREATED instance="+System.identityHashCode(a))
+            removeDrawObserver()
+            val decor=a.window.decorView
+            val listener=object:ViewTreeObserver.OnDrawListener{
+                override fun onDraw(){
+                    if(current===a&&drawn!==a){
+                        drawn=a
+                        checkpoint("first actual draw instance="+System.identityHashCode(a)+
+                            " hardware="+decor.isHardwareAccelerated+" geometry="+decor.width+"x"+decor.height)
+                        // Android disallows removing this listener inside onDraw.
+                        mainHandler.post { if(drawObserver?.second===this)removeDrawObserver() }
+                    }
+                }
+            }
+            drawObserver=decor to listener
+            decor.viewTreeObserver.addOnDrawListener(listener)
+        }
+        override fun onActivityStarted(activity:Activity)=Unit
+        override fun onActivityResumed(activity:Activity){
+            if(activity===current){
+                resumed=activity as MainActivity;resumeCount++
+                checkpoint("lifecycle RESUMED instance="+System.identityHashCode(activity))
+            }
+        }
+        override fun onActivityPaused(activity:Activity){if(activity===resumed)resumed=null}
+        override fun onActivityStopped(activity:Activity)=Unit
+        override fun onActivitySaveInstanceState(activity:Activity,outState:Bundle)=Unit
+        override fun onActivityDestroyed(activity:Activity){
+            if(activity !is MainActivity)return
+            destroyed=activity
+            checkpoint("lifecycle DESTROYED instance="+System.identityHashCode(activity))
+            if(activity===current){
+                removeDrawObserver()
+                current=null;resumed=null;drawn=null
+            }
+        }
+
+        override fun close(){
+            if(!registered)return
+            try{
+                val closing=main("finish actual Main"){
+                    current?.also{it.finish()}
+                }
+                if(closing!=null){
+                    val deadline=SystemClock.uptimeMillis()+12_000L
+                    while(SystemClock.uptimeMillis()<deadline){
+                        if(main("actual finish state"){destroyed===closing&&current==null})return
+                        SystemClock.sleep(80)
+                    }
+                    deadlineFailure("actual Main DESTROYED")
+                }
+            }finally{
+                main("unregister lifecycle"){
+                    removeDrawObserver()
+                    application.unregisterActivityLifecycleCallbacks(this)
+                    registered=false
+                }
+            }
+        }
+    }
+
+    private fun waitFor(scenario: MainSession, name: String,
         condition: (MainActivity) -> Boolean) {
         checkpoint("BEGIN wait $name")
         val deadline = SystemClock.uptimeMillis() + 12_000
@@ -115,7 +305,7 @@ class MainChromeInteractiveDeviceTest {
         }
     }
 
-    private fun snapshot(scenario: ActivityScenario<MainActivity>, name: String): Bitmap {
+    private fun snapshot(scenario: MainSession, name: String): Bitmap {
         checkpoint("BEGIN snapshot $name")
         lateinit var window: Window
         var w=0; var h=0
@@ -124,9 +314,11 @@ class MainChromeInteractiveDeviceTest {
             assertTrue(window.decorView.isHardwareAccelerated)
             w=window.decorView.width; h=window.decorView.height
         }
-        checkpoint("BEFORE idle $name geometry=${w}x$h")
-        inst.waitForIdleSync()
-        checkpoint("AFTER idle $name")
+        checkpoint("BEFORE frame $name geometry=${w}x$h")
+        val frame=CountDownLatch(1)
+        main("schedule frame $name"){window.decorView.postOnAnimation{frame.countDown()}}
+        if(!frame.await(3,TimeUnit.SECONDS))deadlineFailure("actual frame $name")
+        checkpoint("AFTER frame $name")
         SystemClock.sleep(100)
         val image=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888)
         val latch=CountDownLatch(1)
@@ -144,7 +336,15 @@ class MainChromeInteractiveDeviceTest {
     private fun send(down: Long, action: Int, x: Int, y: Int) {
         val event=MotionEvent.obtain(down,SystemClock.uptimeMillis(),action,x.toFloat(),y.toFloat(),0)
         checkpoint("BEFORE physical pointer action=$action")
-        try { inst.sendPointerSync(event) } finally { event.recycle() }
+        // Existing genuine target-UID physical injection; no direct Compose
+        // semantics/callbacks. Keep a finite deadline if system input waits.
+        val task=FutureTask{
+            try{inst.sendPointerSync(event)}finally{event.recycle()}
+        }
+        Thread(task,"legado-g1-physical-input").apply{isDaemon=true;start()}
+        try{task.get(5,TimeUnit.SECONDS)}catch(_:TimeoutException){
+            deadlineFailure("physical pointer action=$action")
+        }
         checkpoint("AFTER physical pointer action=$action")
     }
 
@@ -222,14 +422,24 @@ class MainChromeInteractiveDeviceTest {
                 val name=engine.name.lowercase()
                 UiDesignPreferences.write(app,UiDesignPreferences.read(app).copy(engine=engine,glass=true,uiFontScale=10))
                 checkpoint("BEFORE launch $name")
-                ActivityScenario.launch<MainActivity>(Intent(app,MainActivity::class.java)
-                    .putExtra("targetPage","bookshelf")).use { scenario ->
+                MainSession().use { scenario ->
+                    scenario.launch(Intent(app,MainActivity::class.java).putExtra("targetPage","bookshelf"))
                     checkpoint("AFTER launch $name")
                     waitFor(scenario,"initial real optical cache") {
                         selected(it)==R.id.menu_bookshelf && it.mainChromeRawReaderForTest?.let { r ->
                             r.successfulDraws>0 && r.lastSampleAvailable }==true
                     }
                     snapshot(scenario,"$name-product.png").recycle()
+                    repeat(2){index->
+                        SystemClock.sleep(500)
+                        scenario.onActivity{a->
+                            val h=a.findViewById<StableLiquidGlassView>(R.id.bottom_navigation_glass_view)
+                            val r=checkNotNull(a.mainChromeRawReaderForTest)
+                            checkpoint("actual idle observation $name elapsedMs="+(index+1)*500+
+                                " focus="+a.window.decorView.hasWindowFocus()+" raw="+h.nativeCaptureCount+
+                                " pixels="+h.nativeCapturePixels+" draws="+r.successfulDraws)
+                        }
+                    }
                     var slots=emptyMap<Int,Rect>()
                     lateinit var pattern:View
                     lateinit var content:FrameLayout
@@ -280,6 +490,7 @@ class MainChromeInteractiveDeviceTest {
                     val book=slots.getValue(R.id.menu_bookshelf)
                     val stats=slots.getValue(R.id.menu_read_record)
                     scenario.onActivity { it.setMainChromeChromaticForTest(false) }
+                    scenario.onActivity{assertTrue(it.window.decorView.hasWindowFocus())}
                     val down=SystemClock.uptimeMillis()
                     send(down,MotionEvent.ACTION_DOWN,book.centerX(),book.centerY())
                     waitFor(scenario,"actual pressed raw draw") {
@@ -335,6 +546,7 @@ class MainChromeInteractiveDeviceTest {
                     scenario.onActivity { a -> assertEquals(R.id.menu_bookshelf,selected(a)) }
                     snapshot(scenario,"$name-cancel.png").recycle()
                     scenario.onActivity { content.removeView(pattern) }
+                    scenario.onActivity{assertTrue(it.window.decorView.hasWindowFocus())}
                     val again=SystemClock.uptimeMillis()
                     send(again,MotionEvent.ACTION_DOWN,book.centerX(),book.centerY())
                     for(i in 1..6) {
@@ -346,6 +558,7 @@ class MainChromeInteractiveDeviceTest {
                     snapshot(scenario,"$name-route.png").recycle()
                     // Actual click remains existing dispatch, no second owner.
                     val me=slots.getValue(R.id.menu_my_config)
+                    scenario.onActivity{assertTrue(it.window.decorView.hasWindowFocus())}
                     val tap=SystemClock.uptimeMillis()
                     send(tap,MotionEvent.ACTION_DOWN,me.centerX(),me.centerY())
                     send(tap,MotionEvent.ACTION_UP,me.centerX(),me.centerY())

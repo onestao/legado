@@ -52,7 +52,13 @@ class NativeRestoreIdentityZipTest {
         @Suppress("DEPRECATION")
         assertTrue(!app.packageManager.getPackageInfo(app.packageName,PackageManager.GET_SIGNATURES).signatures.isNullOrEmpty())
         val prefs=app.defaultSharedPreferences
-        val out=File(app.cacheDir,"synthetic-identity-backup").apply { mkdirs() }
+        val out=File(app.cacheDir.canonicalFile,"synthetic-identity-backup").apply { mkdirs() }
+        // This is the deliberately historical raw archive fixture. Robolectric
+        // lacks AndroidKeyStore; use actual encrypted per-operation Store with
+        // one synthetic key, never a replacement of the production provider.
+        val fixtureKey=javax.crypto.KeyGenerator.getInstance("AES").apply{init(256)}.generateKey()
+        val pendingOwner=RestorePendingArchives.Store{fixtureKey}
+        assertTrue(pendingOwner.list(app).isEmpty())
         fun <T> background(label:String, block:suspend ()->T):T {
             println("IDENTITY-ZIP $label begin");System.out.flush()
             val job=FutureTask { runBlocking { block() } }
@@ -180,7 +186,9 @@ class NativeRestoreIdentityZipTest {
                 while(shadow.nextStartedService != null) { /* drain */ }
                 val beforeProviders=TtsPluginManager.allProviders(includeDisabled=true)
                 val complete=background("restore") {
-                    ProtectedZipFixture.restore(app,zip)
+                    val prepared=ProtectedZipFixture.prepare(app,zip)
+                    try{Restore.commitPreparedWithOwner(prepared,emptySet(),pendingOwner)}
+                    finally{Restore.discardPrepared(prepared)}
                 }
                 assertFalse(complete)
                 assertEquals(timestamp,LocalConfig.lastBackup)
@@ -241,15 +249,28 @@ class NativeRestoreIdentityZipTest {
                 }
                 val invalidComplete=background("malformed reader restore") {
                     val prepared=Restore.prepareLocal(app,android.net.Uri.fromFile(invalidZip))
-                    try{Restore.commitPrepared(prepared,emptySet())}finally{Restore.discardPrepared(prepared)}
+                    try{Restore.commitPreparedWithOwner(prepared,emptySet(),pendingOwner)}finally{Restore.discardPrepared(prepared)}
                 }
                 assertFalse(invalidComplete)
+                val retained=pendingOwner.list(app)
+                assertEquals(2,retained.size)
+                assertTrue(retained.all{it.state==RestorePendingArchives.State.READY})
+                listOf(zip,invalidZip).forEach{original->
+                    val id=java.security.MessageDigest.getInstance("SHA-256").digest(original.readBytes())
+                        .joinToString(""){"%02x".format(it)}
+                    val reopened=File(out,"reopened-$id.zip")
+                    pendingOwner.reopen(app,id,reopened){}
+                    assertArrayEquals(original.readBytes(),reopened.readBytes())
+                }
                 assertEquals(beforeFile,File(ReadBookConfig.configFilePath).readText())
                 assertEquals(localBg.canonicalPath,ReadBookConfig.configList[0].bgStr)
                 assertEquals(27,ReadBookConfig.configList[0].textSize)
                 assertEquals("#123456",ReadBookConfig.configList[1].bgStr)
                 assertEquals(0,a.requestCount);assertEquals(0,b.requestCount)
             } }
-        } finally {out.deleteRecursively()}
+        } finally {
+            pendingOwner.list(app).forEach{pendingOwner.discard(app,it.id)}
+            out.deleteRecursively()
+        }
     }
 }

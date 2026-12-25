@@ -222,9 +222,28 @@ internal object RestorePendingArchives {
         }finally{if(stage.exists())stage.deleteRecursively()}
     }
 
+    /** The ordinary Restore fetch path creates canonical private cache owners.
+     * Reject arbitrary aliases, symlinks, non-cache owners and existing target
+     * before authenticating/decrypting. Never canonicalize untrusted targets. */
+    private fun requirePrivateDestination(context:Context,destination:File){
+        val cache=context.cacheDir.canonicalFile
+        val parent=requireNotNull(destination.parentFile)
+        require(cache.isDirectory&&cache.absoluteFile==cache.canonicalFile&&parent.isDirectory&&
+            parent.absoluteFile==parent.canonicalFile&&parent.path.startsWith(cache.path+File.separator)&&
+            destination.absoluteFile==destination&&destination.absoluteFile==destination.canonicalFile&&
+            destination.name!="."&&destination.name!=".."){"待恢复资料目标不属于有效私有工作目录"}
+        val absent=if(android.os.Build.VERSION.SDK_INT>=26)
+            !java.nio.file.Files.exists(destination.toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS)
+        else try{Os.lstat(destination.absolutePath);false}catch(e:android.system.ErrnoException){
+            if(e.errno!=OsConstants.ENOENT)throw e
+            true
+        }
+        require(absent){"待恢复资料目标已存在"}
+    }
     /** Copies/decrypts exact original bytes into fresh nonpersistent caller owner only. */
     fun reopen(context:Context,id:String,destination:File,checkpoint:()->Unit) {
-        require(idPattern.matches(id)&&!destination.exists())
+        require(idPattern.matches(id))
+        requirePrivateDestination(context,destination)
         val entry=File(root(context,false),id)
         val r=receipt(entry)
         val source=payload(entry)

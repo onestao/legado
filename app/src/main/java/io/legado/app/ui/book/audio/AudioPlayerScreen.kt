@@ -98,12 +98,14 @@ internal fun AudioPlayerScreen(state: AudioPlayerUiState, clock: State<AudioPlay
     var coverContentVersion by remember(state.cover) { mutableIntStateOf(0) }
     val coverVersion = listOf(state.cover, colors, coverContentVersion)
     val fluidMoving = readerMotionEnabled(context, foreground && state.status == Status.PLAY)
+    val dockGeometry=remember{PlayerDockGeometry()}
+    val exposedRegion=dockGeometry.region.takeIf{dockBackdrop!=null}
     Box(Modifier.fillMaxSize()) {
         SharedPlayerAtmosphere(PlayerAtmosphereInput(state.cover.path,state.cover.sourceOrigin,state.cover.forcePath,
             foreground,state.status==Status.PLAY),colors,animateFluid=true,
             modifier=Modifier.playerBackdropOwner(backdropOwner).legadoBackdropSource(playerBackdrop,
-                sourceVersion=coverVersion,animated=fluidMoving),
-            onCoverChanged={coverContentVersion++})
+                sourceVersion=listOf(coverVersion,exposedRegion),animated=fluidMoving),
+            onCoverChanged={coverContentVersion++},dockGeometry=dockGeometry,exposedRegion=exposedRegion)
         BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
             val short = maxHeight < 560.dp
             val landscape = maxWidth > maxHeight
@@ -139,17 +141,17 @@ internal fun AudioPlayerScreen(state: AudioPlayerUiState, clock: State<AudioPlay
                     }
                 }
                 Box(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=8.dp)
-                    .testTag("audio-control-dock").legadoBackdropInteraction(dockBackdrop)) {
+                    .testTag("audio-control-dock").legadoBackdropInteraction(dockBackdrop).then(dockGeometry.dockModifier())) {
                     LegadoBackdropLayer(Modifier.matchParentSize(), dockBackdrop, RoundedCornerShape(24.dp),
                         colors.panelStrong, foregrounds=listOf(colors.primaryText,colors.secondaryText),
                         controlForegrounds=listOf(colors.accent),
-                        sourceBackgrounds=remember(colors) { playerAtmosphereSourceBounds(colors) })
+                        sourceBackgrounds=remember(colors,exposedRegion!=null) { playerAtmosphereSourceBounds(colors,exposedDock=exposedRegion!=null) })
                     Column(Modifier.padding(horizontal=12.dp,vertical=4.dp),horizontalAlignment=Alignment.CenterHorizontally) {
                         AudioMediaSeek(state.identity,clock,colors,transportReady,onSeek)
                         SharedPlayerTransportRow(state.status==Status.PLAY,state.busy,short,colors,
                             onPlayPause={transport(onPlayPause)},onPreviousChapter={transport(onPrevious)},
                             onNextChapter={transport(onNext)},previousEnabled=transportReady,playEnabled=transportReady,
-                            nextEnabled=transportReady,onStopLongPress={transport(onStop)},tagPrefix="audio",opticalBackdrop=dockBackdrop)
+                            nextEnabled=transportReady,onStopLongPress={transport(onStop)},tagPrefix="audio",opticalBackdrop=dockBackdrop,exposedDock=exposedRegion!=null)
                         SharedPlayerFeatureRow(listOf(
                             PlayerFeatureAction("audio-feature-timer",R.drawable.ic_time_add_24dp,
                                 if(state.timerMinute>0)stringResource(R.string.timer_m,state.timerMinute) else stringResource(R.string.set_timer),

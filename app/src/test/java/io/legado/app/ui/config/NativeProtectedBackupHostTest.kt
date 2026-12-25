@@ -111,6 +111,12 @@ class NativeProtectedBackupHostTest {
         val manager=activity.supportFragmentManager
         val frame=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888)
         val canvas=Canvas(frame)
+        private val jobs=mutableListOf<Job>()
+        fun track(job:Job):Job=job.also{jobs.add(it)}
+        private fun phase()="owner="+activity.lifecycle.currentState+" saved="+manager.isStateSaved+
+            " dialogs="+manager.fragments.filterIsInstance<DialogFragment>().map{
+                it.javaClass.simpleName+":"+(it.dialog?.isShowing==true)
+            }+" jobs="+jobs.map{if(it.isCompleted)"completed" else if(it.isCancelled)"cancelling" else "active"}
         fun pump(){
             Snapshot.sendApplyNotifications()
             shadowOf(Looper.getMainLooper()).runOneTask();manager.executePendingTransactions()
@@ -134,32 +140,106 @@ class NativeProtectedBackupHostTest {
             dialog.dialog?.window?.decorView?.let { v-> roots(v).flatMap{it.semanticsOwner.getAllSemanticsNodes(false)} }.orEmpty()
         fun waitFor(label:String,condition:()->Boolean){
             repeat(1200){pump();if(condition())return}
-            error("Protected backup fixture timed out: $label")
+            error("Protected backup fixture timed out: $label "+phase())
         }
-        inline fun <reified T:DialogFragment> dialog(previous:T?=null):T{
+        inline fun <reified T:DialogFragment> dialog(previous:T?=null,job:Job?=null):T{
             var found:T?=null
             waitFor(T::class.simpleName.orEmpty()){
                 found=manager.fragments.filterIsInstance<T>().lastOrNull{it!==previous&&it.dialog?.isShowing==true}
+                if(found==null && job?.isCompleted==true)
+                    error("Actual UI operation completed before "+T::class.simpleName)
                 found!=null
             }
             return checkNotNull(found)
         }
+        private fun all(root:SemanticsNode):List<SemanticsNode> =
+            listOf(root)+root.children.flatMap(::all)
+        private fun tagged(dialog:DialogFragment,tag:String)=nodes(dialog).singleOrNull{
+            it.config.getOrNull(SemanticsProperties.TestTag)==tag
+        }
+        private fun contained(outer:SemanticsNode,inner:SemanticsNode):Boolean{
+            val a=outer.boundsInRoot;val b=inner.boundsInRoot
+            return b.left>=a.left-1f&&b.right<=a.right+1f&&b.top>=a.top-1f&&b.bottom<=a.bottom+1f&&
+                a.width>=40f&&a.height>=40f&&b.width>=40f&&b.height>=40f
+        }
+        // Pinned Miuix passive outer card carries tag; the inner native Row
+        // owns actual selectable semantics. Resolve only one contained action,
+        // never fabricate a callback or click a different row.
+        fun actionNode(dialog:DialogFragment,tag:String):SemanticsNode?{
+            val outer=tagged(dialog,tag)?:return null
+            val candidates=all(outer).filter{
+                it.config.getOrNull(SemanticsActions.OnClick)?.action!=null&&
+                    it.config.getOrNull(SemanticsProperties.Disabled)==null&&contained(outer,it)
+            }
+            check(candidates.size<=1){"Multiple actual contained actions for tagged control"}
+            return candidates.singleOrNull()
+        }
+        fun choiceNode(dialog:DialogFragment,tag:String):SemanticsNode?{
+            val outer=tagged(dialog,tag)?:return null
+            val candidates=all(outer).filter{
+                it.config.getOrNull(SemanticsProperties.Selected)!=null&&contained(outer,it)&&
+                    (it.config.getOrNull(SemanticsActions.OnClick)?.action!=null||
+                        it.config.getOrNull(SemanticsProperties.Disabled)!=null)
+            }
+            check(candidates.size<=1){"Multiple actual contained selectable nodes"}
+            return candidates.singleOrNull()
+        }
+        private fun describeTag(dialog:DialogFragment,tag:String):String{
+            val outer=tagged(dialog,tag)?:return "tag absent"
+            return all(outer).map{
+                "bounds="+it.boundsInRoot+" action="+(it.config.getOrNull(SemanticsActions.OnClick)!=null)+
+                    " selected="+it.config.getOrNull(SemanticsProperties.Selected)+
+                    " disabled="+(it.config.getOrNull(SemanticsProperties.Disabled)!=null)
+            }.toString()
+        }
         fun click(dialog:DialogFragment,tag:String){
             var node:SemanticsNode?=null
-            waitFor(tag){node=nodes(dialog).firstOrNull{it.config.getOrNull(SemanticsProperties.TestTag)==tag &&
-                it.boundsInRoot.width>0f&&it.config.getOrNull(SemanticsActions.OnClick)?.action!=null};node!=null}
+            try{waitFor(tag){node=actionNode(dialog,tag);node!=null}}
+            catch(e:IllegalStateException){error("Actual action unavailable: $tag "+describeTag(dialog,tag)+" "+phase())}
             assertTrue(checkNotNull(node?.config?.getOrNull(SemanticsActions.OnClick)?.action).invoke())
             pump()
+        }
+        fun revealChoice(dialog:DialogFragment,listTag:String,tag:String,index:Int?=null):SemanticsNode{
+            choiceNode(dialog,tag)?.let{return it}
+            waitFor("actual selectable list"){tagged(dialog,listTag)!=null}
+            fun scrollIndex(n:Int){
+                val list=checkNotNull(tagged(dialog,listTag))
+                assertTrue(checkNotNull(list.config.getOrNull(SemanticsActions.ScrollToIndex)?.action).invoke(n))
+            }
+            scrollIndex(index?:0)
+            repeat(30){pump();choiceNode(dialog,tag)?.let{return it}}
+            if(index==null){
+                // Actual lazy-list input, bounded search from beginning; no
+                // guessed target coordinates, false missing rows or API skip.
+                repeat(24){
+                    val list=checkNotNull(tagged(dialog,listTag))
+                    val height=list.boundsInRoot.height
+                    check(height>0f)
+                    val action=checkNotNull(list.config.getOrNull(SemanticsActions.ScrollBy)?.action)
+                    if(!action(0f,height*.75f))return@repeat
+                    repeat(24){pump();choiceNode(dialog,tag)?.let{return it}}
+                }
+            }
+            error("Actual selectable row missing: $tag "+describeTag(dialog,tag))
+        }
+        fun assertSelected(dialog:DialogFragment,tag:String,selected:Boolean){
+            waitFor("actual selection state $tag"){
+                choiceNode(dialog,tag)?.config?.getOrNull(SemanticsProperties.Selected)==selected
+            }
         }
         fun clickText(dialog:DialogFragment,label:String){
             var node:SemanticsNode?=null
             waitFor("confirmation action"){
-                node=dialog.dialog?.window?.decorView?.let{root->
+                val candidates=dialog.dialog?.window?.decorView?.let{root->
                     roots(root).flatMap{it.semanticsOwner.getAllSemanticsNodes(true)}
-                }.orEmpty().firstOrNull{candidate->
+                }.orEmpty().filter{candidate->
                     candidate.config.getOrNull(SemanticsProperties.Text)?.any{it.text==label}==true &&
-                        candidate.config.getOrNull(SemanticsActions.OnClick)?.action!=null
+                        candidate.config.getOrNull(SemanticsActions.OnClick)?.action!=null &&
+                        candidate.config.getOrNull(SemanticsProperties.Disabled)==null &&
+                        candidate.boundsInRoot.width>=40f&&candidate.boundsInRoot.height>=40f
                 }
+                check(candidates.size<=1){"Multiple actual visible confirmation actions"}
+                node=candidates.singleOrNull()
                 node!=null
             }
             assertTrue(checkNotNull(node?.config?.getOrNull(SemanticsActions.OnClick)?.action).invoke())
@@ -185,9 +265,17 @@ class NativeProtectedBackupHostTest {
             waitFor("continuation finished"){job.isCompleted}
         }
         override fun close(){
-            manager.fragments.filterIsInstance<DialogFragment>().forEach{it.dismissAllowingStateLoss()}
-            controller.pause().stop().destroy()
-            frame.eraseColor(android.graphics.Color.TRANSPARENT);frame.recycle()
+            try{
+                jobs.filterNot{it.isCompleted}.forEach{it.cancel()}
+                manager.fragments.filterIsInstance<DialogFragment>().forEach{it.dismissAllowingStateLoss()}
+                // In particular BackupRestoreFlow holds its singleton Mutex
+                // through NonCancellable owned archive cleanup; do not destroy
+                // the host while the actual operation is still unwinding.
+                waitFor("all actual host operations finished cleanup"){jobs.all{it.isCompleted}}
+            }finally{
+                controller.pause().stop().destroy()
+                frame.eraseColor(android.graphics.Color.TRANSPARENT);frame.recycle()
+            }
         }
     }
 
@@ -205,7 +293,8 @@ class NativeProtectedBackupHostTest {
             val inputJob=owner.lifecycleScope.launch{
                 chosen=host.password(BackupPasswordDialog.Mode.MANUAL)
             }
-            val first=ui.dialog<BackupPasswordDialog>()
+            ui.track(inputJob)
+            val first=ui.dialog<BackupPasswordDialog>(job=inputJob)
             assertTrue(first.dialog!!.window!!.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE!=0)
             val password="synthetic one time manual password"
             ui.input(first,0,password);ui.input(first,1,password)
@@ -231,7 +320,8 @@ class NativeProtectedBackupHostTest {
             val selectJob=owner.lifecycleScope.launch{
                 selected=host.await{done->BackupRestoreChooserDialog.create(list,done)}
             }
-            val chooser=ui.dialog<BackupRestoreChooserDialog>()
+            ui.track(selectJob)
+            val chooser=ui.dialog<BackupRestoreChooserDialog>(job=selectJob)
             ui.waitFor("actual cloud choice list"){ui.nodes(chooser).any{
                 it.config.getOrNull(SemanticsProperties.TestTag)=="cloud-entry-list"}}
             val ordered=list.knownFullEntries.sortedByDescending{it.lastModify}+
@@ -254,7 +344,8 @@ class NativeProtectedBackupHostTest {
                 assertTrue(checkNotNull(listNode.config.getOrNull(SemanticsActions.ScrollToIndex)?.action).invoke(rowIndex))
             }
             ui.waitFor("actual fully visible duplicate entry"){visibleChoice()!=null}
-            ui.click(chooser,rowTag)
+            ui.revealChoice(chooser,"cloud-entry-list",rowTag,rowIndex)
+            ui.click(chooser,rowTag);ui.assertSelected(chooser,rowTag,true)
             ui.click(chooser,"cloud-entry-confirm")
             ui.waitFor("exact selected entry"){selectJob.isCompleted}
             assertSame(b,selected);assertEquals(0,fetched)
@@ -312,15 +403,16 @@ class NativeProtectedBackupHostTest {
                         val entry=io("startup latest exact entry"){checkNotNull(AppCloudStorage.lastBackup().getOrThrow()?.backupEntry)}
                         assertEquals("backup-protected.zip",entry.displayName)
                         val job=BackupRestoreFlow.launch(ui.activity,ui.manager,ui.activity){AppCloudStorage.fetchRestore(entry)}
-                        val password=ui.dialog<BackupPasswordDialog>()
+                        ui.track(job)
+                        val password=ui.dialog<BackupPasswordDialog>(job=job)
                         assertEquals(1,gets.get());assertEquals(oldTime,LocalConfig.lastBackup)
                         ui.input(password,0,"synthetic wrong password")
                         ui.click(password,"backup-password-confirm")
-                        val retry=ui.dialog<BackupPasswordDialog>(password)
+                        val retry=ui.dialog<BackupPasswordDialog>(password,job=job)
                         assertEquals(1,gets.get());assertEquals(oldTime,LocalConfig.lastBackup)
                         ui.input(retry,0,String(passphrase))
                         ui.click(retry,"backup-password-confirm")
-                        val preview=ui.dialog<BackupRestorePreviewDialog>()
+                        val preview=ui.dialog<BackupRestorePreviewDialog>(job=job)
                         assertEquals(1,gets.get())
                         ui.click(preview,"restore-cancel")
                         ui.waitFor("cancelled full preview"){job.isCompleted}
@@ -342,7 +434,8 @@ class NativeProtectedBackupHostTest {
                 val job=BackupRestoreFlow.launch(ui.activity,ui.manager,ui.activity){
                     Restore.fetchLocal(app,Uri.fromFile(stage.file))
                 }
-                val preview=ui.dialog<BackupRestorePreviewDialog>()
+                ui.track(job)
+                val preview=ui.dialog<BackupRestorePreviewDialog>(job=job)
                 ui.click(preview,"restore-approve-basic")
                 ui.waitFor("Basic exact apply"){job.isCompleted}
                 assertTrue(app.defaultSharedPreferences.getBoolean("hideStatusBar",false))
@@ -461,8 +554,10 @@ class NativeProtectedBackupHostTest {
                         val entries=Restore.pendingArchives(app)
                         selected=host.await{done->BackupPendingArchivesDialog.create(entries,done)}
                     }
-                    val dialog=ui.dialog<BackupPendingArchivesDialog>()
+                    ui.track(job)
+                    val dialog=ui.dialog<BackupPendingArchivesDialog>(job=job)
                     ui.click(dialog,"pending-archive-0")
+                    ui.assertSelected(dialog,"pending-archive-0",true)
                     assertFalse(ui.nodes(dialog).any{it.config.toString().contains(pending.id)})
                     ui.click(dialog,tag)
                     ui.waitFor("exact pending item selection"){job.isCompleted}
@@ -472,13 +567,14 @@ class NativeProtectedBackupHostTest {
                 val job=BackupRestoreFlow.launch(ui.activity,ui.manager,ui.activity,pending=true){
                     Restore.fetchPending(app,selected.entry.id)
                 }
-                val prompt=ui.dialog<BackupPasswordDialog>()
+                ui.track(job)
+                val prompt=ui.dialog<BackupPasswordDialog>(job=job)
                 ui.input(prompt,0,"synthetic wrong archive password")
                 ui.click(prompt,"backup-password-confirm")
-                val retry=ui.dialog<BackupPasswordDialog>(prompt)
+                val retry=ui.dialog<BackupPasswordDialog>(prompt,job=job)
                 assertEquals(1,gets.get())
                 ui.input(retry,0,String(password));ui.click(retry,"backup-password-confirm")
-                val preview=ui.dialog<BackupRestorePreviewDialog>()
+                val preview=ui.dialog<BackupRestorePreviewDialog>(job=job)
                 assertEquals(1,gets.get())
                 assertEquals(BackupRestoreFlow.PendingDiscardResult.BUSY,
                     io("active continuation cannot lose retained copy"){BackupRestoreFlow.discardPending(app,pending.id)})
@@ -489,12 +585,14 @@ class NativeProtectedBackupHostTest {
                 val target=choose("pending-archive-discard") as BackupPendingArchivesDialog.Choice.Discard
                 var result:BackupRestoreFlow.PendingDiscardResult?=null
                 val cancelled=ui.activity.lifecycleScope.launch{result=BackupRestoreFlow.confirmDiscardPending(host,target.entry)}
-                val cancelDialog=ui.dialog<ComposeConfirmDialog>()
+                ui.track(cancelled)
+                val cancelDialog=ui.dialog<ComposeConfirmDialog>(job=cancelled)
                 ui.clickText(cancelDialog,ui.activity.getString(R.string.cancel))
                 ui.waitFor("cancel local copy discard"){cancelled.isCompleted}
                 assertNull(result);assertEquals(1,io("still retained"){Restore.pendingArchives(app)}.size)
                 val discard=ui.activity.lifecycleScope.launch{result=BackupRestoreFlow.confirmDiscardPending(host,target.entry)}
-                val confirm=ui.dialog<ComposeConfirmDialog>()
+                ui.track(discard)
+                val confirm=ui.dialog<ComposeConfirmDialog>(job=discard)
                 ui.clickText(confirm,ui.activity.getString(R.string.backup_pending_discard))
                 ui.waitFor("explicit local only discard"){discard.isCompleted}
                 assertEquals(BackupRestoreFlow.PendingDiscardResult.REMOVED,result)
@@ -512,17 +610,21 @@ class NativeProtectedBackupHostTest {
                 val job=BackupRestoreFlow.launch(ui.activity,ui.manager,ui.activity,pending=true){
                     Restore.fetchPending(app,pending.id)
                 }
-                val dialog=ui.dialog<BackupPasswordDialog>()
+                ui.track(job)
+                val dialog=ui.dialog<BackupPasswordDialog>(job=job)
                 ui.input(dialog,0,String(password));ui.click(dialog,"backup-password-confirm")
-                val preview=ui.dialog<BackupRestorePreviewDialog>()
-                ui.click(preview,"restore-ai-private")
-                ui.click(preview,"restore-pending-AI_CATALOGUE")
+                val preview=ui.dialog<BackupRestorePreviewDialog>(job=job)
+                ui.revealChoice(preview,"restore-preview-list","restore-ai-private",0)
+                ui.click(preview,"restore-ai-private");ui.assertSelected(preview,"restore-ai-private",true)
+                ui.revealChoice(preview,"restore-preview-list","restore-pending-AI_CATALOGUE")
+                ui.click(preview,"restore-pending-AI_CATALOGUE");ui.assertSelected(preview,"restore-pending-AI_CATALOGUE",true)
                 assertFalse(ui.nodes(preview).any{node->
                     node.config.toString().contains("synthetic-archived-key") ||
                         node.config.toString().contains("synthetic-local-key")
                 })
                 // Only selected catalogue/private, never implicit default-route activation.
-                assertTrue(ui.nodes(preview).any{it.config.getOrNull(SemanticsProperties.TestTag)=="restore-pending-AI_ROUTES"})
+                val notChosenRoute=ui.revealChoice(preview,"restore-preview-list","restore-pending-AI_ROUTES")
+                assertEquals(false,notChosenRoute.config.getOrNull(SemanticsProperties.Selected))
                 ui.click(preview,"restore-approve-pending")
                 ui.finishContinuation(job)
                 assertEquals("archived synthetic pending prompt",app.defaultSharedPreferences.getString(PreferKey.aiSystemPrompt,null))
@@ -533,10 +635,12 @@ class NativeProtectedBackupHostTest {
                 val second=BackupRestoreFlow.launch(ui.activity,ui.manager,ui.activity,pending=true){
                     Restore.fetchPending(app,pending.id)
                 }
-                val again=ui.dialog<BackupPasswordDialog>()
+                ui.track(second)
+                val again=ui.dialog<BackupPasswordDialog>(job=second)
                 ui.input(again,0,String(password));ui.click(again,"backup-password-confirm")
-                val routes=ui.dialog<BackupRestorePreviewDialog>(preview)
-                ui.click(routes,"restore-pending-AI_ROUTES")
+                val routes=ui.dialog<BackupRestorePreviewDialog>(preview,job=second)
+                ui.revealChoice(routes,"restore-preview-list","restore-pending-AI_ROUTES")
+                ui.click(routes,"restore-pending-AI_ROUTES");ui.assertSelected(routes,"restore-pending-AI_ROUTES",true)
                 assertFalse(ui.nodes(routes).any{it.config.getOrNull(SemanticsProperties.TestTag)=="restore-pending-AI_CATALOGUE"})
                 assertFalse(ui.nodes(routes).any{it.config.getOrNull(SemanticsProperties.TestTag)=="restore-ai-private"})
                 ui.click(routes,"restore-approve-pending")
@@ -565,6 +669,23 @@ class NativeProtectedBackupHostTest {
         check(!font.exists());font.parentFile!!.mkdirs()
         var pendingId:String?=null
         var prepared:Restore.PreparedRestore?=null
+        fun verifySharedOwner(expectedPadding:Int,stage:String){
+            val nativePath=File(app.filesDir,ReadBookConfig.shareConfigFileName).canonicalFile
+            val epubPath=File(app.filesDir,ReadBookConfig.epubShareConfigFileName).canonicalFile
+            assertTrue("$stage native shared owner must be current app",
+                File(ReadBookConfig.shareConfigFilePath).canonicalFile==nativePath)
+            assertTrue("$stage EPUB shared owner must be current app",
+                File(ReadBookConfig.epubShareConfigFilePath).canonicalFile==epubPath)
+            val live=ReadBookConfig.backupLayoutFiles()
+            for((name,file) in mapOf(ReadBookConfig.shareConfigFileName to nativePath,
+                ReadBookConfig.epubShareConfigFileName to epubPath)){
+                assertTrue("$stage actual disk/live shared layout proof: $name",
+                    com.google.gson.JsonParser.parseString(file.readText())==
+                        com.google.gson.JsonParser.parseString(checkNotNull(live[name])))
+            }
+            ReadBookConfig.selectLayout(false)
+            assertEquals("$stage actual shared native padding",expectedPadding,ReadBookConfig.shareConfig.paddingLeft)
+        }
         try{
             app.defaultSharedPreferences.edit().putBoolean(PreferKey.onlyLatestBackup,true)
                 .putBoolean(PreferKey.shareLayout,true).putBoolean(PreferKey.epubShareLayout,true).commit()
@@ -574,20 +695,24 @@ class NativeProtectedBackupHostTest {
             }
             ReadBookConfig.selectLayout(true);ReadBookConfig.shareConfig=ReadBookConfig.Config()
             ReadBookConfig.selectLayout(false);ReadBookConfig.saveLayoutFiles()
+            verifySharedOwner(31,"before protected writer")
             val result=io("protected appearance writer"){ProtectedZipFixture.write(app,root.absolutePath)}
             val zip=File(root,result.fileName)
             assertTrue(font.delete())
             ReadBookConfig.shareConfig=ReadBookConfig.Config().apply{paddingLeft=24}
             ReadBookConfig.saveLayoutFiles()
+            verifySharedOwner(24,"before safe restore")
             val start=io("initial appearance restore"){ProtectedZipFixture.prepare(app,zip)}
             assertFalse(io("safe-only restore retains independent appearance"){Restore.commitPrepared(start,emptySet())})
+            verifySharedOwner(24,"after safe restore")
             pendingId=io("owned pending appearance archive"){Restore.pendingArchives(app).single().id}
             val preview=io("actual independent appearance options"){ProtectedZipFixture.preparePending(app,zip)}
             prepared=preview
             val entries=preview.pendingSections
             val field=entries.single{it.kind==Restore.PendingSectionKind.TYPOGRAPHY_SHARED_TEXT&&it.fieldName=="paddingLeft"}
             val fontChoice=entries.single{it.kind==Restore.PendingSectionKind.APPEARANCE_SHARED_TEXT}
-            assertTrue(field.available&&field.requiresOverwrite);assertEquals("24",field.currentValue);assertEquals("31",field.sourceValue)
+            assertTrue("Actual typography field remains explicit conflict: available="+field.available+
+                " overwrite="+field.requiresOverwrite,field.available&&field.requiresOverwrite);assertEquals("24",field.currentValue);assertEquals("31",field.sourceValue)
             assertTrue(fontChoice.available)
             val fieldTag="restore-pending-"+field.kind.name+"-"+entries.indexOf(field)
             val fontTag="restore-pending-"+fontChoice.kind.name
@@ -596,28 +721,23 @@ class NativeProtectedBackupHostTest {
                 val dialog=BackupRestorePreviewDialog.create(preview,{chosen=it},{})
                 dialog.show(ui.manager,"actual-appearance-choices")
                 ui.waitFor("actual native list"){ui.nodes(dialog).any{it.config.getOrNull(SemanticsProperties.TestTag)=="restore-preview-list"}}
+                val prefix=(if(preview.aiPrivate.present)1 else 0)+
+                    (if(preview.executable.executablePresent)1 else 0)+
+                    (if(preview.executable.runtimePresent)1 else 0)+1
                 fun reveal(tag:String):SemanticsNode{
-                    fun match()=ui.nodes(dialog).firstOrNull{it.config.getOrNull(SemanticsProperties.TestTag)==tag&&it.boundsInRoot.height>0f}
-                    match()?.let{return it}
-                    // Actual LazyColumn scroll action, not a screenshot-only or fake row.
-                    repeat(entries.size+6){index->
-                        val list=ui.nodes(dialog).first{it.config.getOrNull(SemanticsProperties.TestTag)=="restore-preview-list"}
-                        val scroll=checkNotNull(list.config.getOrNull(SemanticsActions.ScrollToIndex)?.action)
-                        scroll(index)
-                        repeat(10){ui.pump();match()?.let{return it}}
-                    }
-                    error("Actual appearance control missing: "+tag)
+                    val target=if(tag==fontTag)fontChoice else field
+                    return ui.revealChoice(dialog,"restore-preview-list",tag,prefix+entries.indexOf(target))
                 }
-                reveal(fontTag);ui.click(dialog,fontTag)
+                reveal(fontTag);ui.click(dialog,fontTag);ui.assertSelected(dialog,fontTag,true)
                 assertTrue(reveal(fieldTag).config.getOrNull(SemanticsProperties.Disabled)!=null)
-                reveal(fontTag);ui.click(dialog,fontTag)
+                reveal(fontTag);ui.click(dialog,fontTag);ui.assertSelected(dialog,fontTag,false)
                 val row=reveal(fieldTag)
                 assertNull(row.config.getOrNull(SemanticsProperties.Disabled))
                 val expectedValues=ui.activity.getString(R.string.backup_pending_field_values,"24","31")
                 ui.waitFor("both actual conflict values"){ui.nodes(dialog).any{node->
                     node.config.getOrNull(SemanticsProperties.Text)?.any{it.text==expectedValues}==true
                 }}
-                ui.click(dialog,fieldTag)
+                ui.click(dialog,fieldTag);ui.assertSelected(dialog,fieldTag,true)
                 assertTrue(reveal(fontTag).config.getOrNull(SemanticsProperties.Disabled)!=null)
                 ui.click(dialog,"restore-approve-pending")
                 ui.waitFor("selected exact field callback"){chosen!=null}

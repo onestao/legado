@@ -113,6 +113,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
@@ -2470,6 +2472,8 @@ private fun ReadAloudPlayerContent(
         ) {
             val settledBackdrop = playerBackdrop.takeIf { !transition.isRunning }
             val backdrop = settledBackdrop.takeIf { backdropOwner == PlayerBackdropOwner.DOCK }
+            val dockGeometry=remember{PlayerDockGeometry()}
+            val exposedRegion=dockGeometry.region.takeIf{backdrop!=null}
             Box(modifier = Modifier.fillMaxSize()
                 .then(if (rateModalVisible) Modifier.semantics { hideFromAccessibility() } else Modifier)) {
                 // The one real full-bleed atmosphere is a sibling of every consumer.
@@ -2481,8 +2485,8 @@ private fun ReadAloudPlayerContent(
                     animateFluid = !sceneFullscreenActive,
                     modifier = Modifier.playerBackdropOwner(backdropOwner)
                         .legadoBackdropSource(settledBackdrop,
-                            sourceVersion = coverVersion, animated = fluidMoving && !sceneFullscreenActive),
-                    onCoverChanged = { coverContentVersion++ }
+                            sourceVersion = listOf(coverVersion,exposedRegion), animated = fluidMoving && !sceneFullscreenActive),
+                    onCoverChanged = { coverContentVersion++ },dockGeometry=dockGeometry,exposedRegion=exposedRegion
                 )
         BoxWithConstraints(
             modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)
@@ -2502,6 +2506,7 @@ private fun ReadAloudPlayerContent(
                     modifier = Modifier.fillMaxWidth()
                         .legadoBackdropInteraction(backdrop)
                         .testTag("player-control-dock")
+                        .then(dockGeometry.dockModifier())
                         .onGloballyPositioned { coordinates ->
                             measuredControlsHeight = with(density) { coordinates.size.height.toDp() }
                         }
@@ -2515,7 +2520,7 @@ private fun ReadAloudPlayerContent(
                         containerColor = colors.panelStrong,
                         foregrounds = listOf(colors.primaryText, colors.secondaryText),
                         controlForegrounds = listOf(colors.accent),
-                        sourceBackgrounds = remember(colors) { playerAtmosphereSourceBounds(colors) }
+                        sourceBackgrounds = remember(colors,exposedRegion!=null) { playerAtmosphereSourceBounds(colors,exposedDock=exposedRegion!=null) }
                     )
                     Column(
                         modifier = Modifier.fillMaxWidth()
@@ -2548,6 +2553,7 @@ private fun ReadAloudPlayerContent(
                             colors = colors,
                             compact = landscape || veryShort,
                             backdrop = backdrop,
+                            exposedDock=exposedRegion!=null,
                             activeSheet = if (sheetVisible) activeSheet else PlayerSheet.None,
                             onSheetChange = { sheet ->
                                 if (sheetVisible && activeSheet == sheet) {
@@ -2982,7 +2988,8 @@ private fun playerReadabilityScrim(colors: PlayerColors): List<Color> = if (colo
  * No page text or modal UI belongs to this particular known-source material.
  */
 internal fun playerAtmosphereSourceBounds(colors: PlayerColors, includeTop: Boolean = true,
-    includeBottom: Boolean = true, includeSafetyTint: Boolean = true): List<Color> {
+    includeBottom: Boolean = true, includeSafetyTint: Boolean = true,
+    exposedDock:Boolean = false): List<Color> {
     val a = PlayerAtmosphereAlpha
     val base = colors.background
     var samples = listOf(base, Color.Black.copy(alpha = a.cover).compositeOver(base),
@@ -3000,7 +3007,11 @@ internal fun playerAtmosphereSourceBounds(colors: PlayerColors, includeTop: Bool
         add(scrim[1])
         if (includeBottom) add(scrim[2])
     }
+    // Local dock can expose the real unscrimmed cover/fluid. Bound both the
+    // original scrim and every intermediate alpha, not a preferred cover.
+    val unflattened = samples
     samples = samples.flatMap { bg -> stops.map { it.compositeOver(bg) } }
+    if(exposedDock)samples=samples+unflattened
     // Local safe-area tint is always a blend toward base. Including the base
     // itself bounds it at ANY allowed alpha, including its smooth falloff.
     if (includeSafetyTint) samples = samples + base
@@ -3014,11 +3025,11 @@ internal fun playerAtmosphereSourceBounds(colors: PlayerColors, includeTop: Bool
 }
 
 /** Minimal localized tint; no full-width opaque forehead. */
-internal fun playerSystemBarTintAlpha(colors: PlayerColors, top: Boolean): Float {
+internal fun playerSystemBarTintAlpha(colors: PlayerColors, top: Boolean, exposedDock:Boolean=false): Float {
     val base = colors.background
     val ink = if (ReaderChromeContrast.prefersDarkIcons(base.toArgb())) Color.Black else Color.White
     val bounds = playerAtmosphereSourceBounds(colors, includeTop = top,
-        includeBottom = !top, includeSafetyTint = false)
+        includeBottom = !top, includeSafetyTint = false,exposedDock=exposedDock&&!top)
     fun readable(tint: Float): Boolean = bounds.all {
         PlayerControlTones.contrast(ink.toArgb(), base.copy(alpha = tint).compositeOver(it).toArgb()) >= 4.5
     }
@@ -3038,10 +3049,12 @@ internal fun SharedPlayerAtmosphere(
     colors: PlayerColors,
     animateFluid: Boolean,
     modifier: Modifier = Modifier,
-    onCoverChanged: () -> Unit = {}
+    onCoverChanged: () -> Unit = {},
+    dockGeometry:PlayerDockGeometry?=null,
+    exposedRegion:PlayerDockScrimRegion?=null
 ) {
     Box(
-        modifier = modifier
+        modifier = modifier.then(dockGeometry?.sourceModifier()?:Modifier)
             .fillMaxSize()
             .testTag("player-cover-atmosphere")
             .background(colors.background)
@@ -3055,20 +3068,39 @@ internal fun SharedPlayerAtmosphere(
         if (animateFluid) {
             FluidBackdropLayer(state, colors)
         }
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        playerReadabilityScrim(colors)
-                    )
-                )
-        )
+        val scrim=playerReadabilityScrim(colors)
+        val fadePx=with(LocalDensity.current){24.dp.toPx()}
+        Box(Modifier.fillMaxSize()
+            .testTag(if(exposedRegion==null)"player-atmosphere-scrim:ordinary" else "player-atmosphere-scrim:local")
+            .drawWithCache {
+                val ordinary=Brush.verticalGradient(scrim,endY=size.height)
+                if(exposedRegion==null)onDrawBehind{drawRect(ordinary)}
+                else {
+                    val (top,end)=exposedRegion.transition(fadePx)
+                    // Interpolate actual sRGB stop components in premultiplied
+                    // alpha; the unchanged upper brush remains exactly as before.
+                    val (a,b,f)=if(top<=.5f)Triple(scrim[0],scrim[1],top*2f)
+                        else Triple(scrim[1],scrim[2],(top-.5f)*2f)
+                    val alpha=a.alpha+(b.alpha-a.alpha)*f
+                    fun channel(x:Float,y:Float)=if(alpha==0f)0f
+                        else (x*a.alpha*(1f-f)+y*b.alpha*f)/alpha
+                    val atTop=Color(channel(a.red,b.red),channel(a.green,b.green),
+                        channel(a.blue,b.blue),alpha)
+                    val local=Brush.verticalGradient(listOf(atTop,atTop.copy(alpha=0f)),
+                        startY=top*size.height,endY=end*size.height)
+                    onDrawBehind {
+                        clipRect(bottom=top*size.height){drawRect(ordinary)}
+                        // Transparent after the fade; no second graphics layer,
+                        // no sampling a source that differs from actual content.
+                        clipRect(top=top*size.height){drawRect(local)}
+                    }
+                }
+            })
         val density = LocalDensity.current
         val topInset = with(density) { WindowInsets.safeDrawing.getTop(this).toDp() }
         val bottomInset = with(density) { WindowInsets.safeDrawing.getBottom(this).toDp() }
-        val mask = remember(colors) {
-            playerSystemBarTintAlpha(colors, top = true) to playerSystemBarTintAlpha(colors, top = false)
+        val mask = remember(colors,exposedRegion!=null) {
+            playerSystemBarTintAlpha(colors, top = true) to playerSystemBarTintAlpha(colors, top = false,exposedDock=exposedRegion!=null)
         }
         // Keep the same image visible through the status/safe-area region.
         // The minimum passing local tint spans only the icon region and
@@ -5777,6 +5809,7 @@ private fun PlayerControlDock(
     colors: PlayerColors,
     compact: Boolean,
     backdrop: io.legado.app.ui.widget.compose.LegadoBackdrop?,
+    exposedDock:Boolean,
     activeSheet: PlayerSheet,
     onSheetChange: (PlayerSheet) -> Unit,
     onPlayPause: () -> Unit,
@@ -5792,7 +5825,7 @@ private fun PlayerControlDock(
     ) {
         SharedPlayerTransportRow(state.playing, state.playbackBusy, compact, colors,
             onPlayPause = onPlayPause, onPreviousChapter = onPreviousChapter, onNextChapter = onNextChapter,
-            opticalBackdrop = backdrop)
+            opticalBackdrop = backdrop,exposedDock=exposedDock)
         SharedPlayerFeatureRow(listOf(
             PlayerFeatureAction("player-feature-chapter", R.drawable.ic_toc, context.getString(R.string.chapter_list), activeSheet == PlayerSheet.Chapter) { onSheetChange(PlayerSheet.Chapter) },
             PlayerFeatureAction("player-feature-timer", R.drawable.ic_time_add_24dp,
@@ -5812,7 +5845,7 @@ internal fun SharedPlayerTransportRow(playing: Boolean, busy: Boolean, compact: 
     onPlayPause: () -> Unit, onPreviousChapter: () -> Unit, onNextChapter: () -> Unit,
     previousEnabled: Boolean = true, playEnabled: Boolean = true, nextEnabled: Boolean = true,
     onStopLongPress: (() -> Unit)? = null, tagPrefix: String = "player",
-    opticalBackdrop: io.legado.app.ui.widget.compose.LegadoBackdrop? = null) {
+    opticalBackdrop: io.legado.app.ui.widget.compose.LegadoBackdrop? = null,exposedDock:Boolean=false) {
     val context = LocalContext.current
         Row(
             modifier = Modifier.widthIn(max = 280.dp).fillMaxWidth(),
@@ -5848,7 +5881,7 @@ internal fun SharedPlayerTransportRow(playing: Boolean, busy: Boolean, compact: 
             }
             val playSize = if (compact) 48.dp else 56.dp
             val playShape = if (miuix) RoundedCornerShape(18.dp) else CircleShape
-            PlayerPrimaryOptic(playSize, playShape, playFill, playInk, colors, opticalBackdrop, playEnabled) { fill, diagnostic ->
+            PlayerPrimaryOptic(playSize, playShape, playFill, playInk, colors, opticalBackdrop, playEnabled,exposedDock) { fill, diagnostic ->
                 val playModifier = Modifier.size(playSize).testTag("$tagPrefix-transport-play").then(diagnostic)
                 if (onStopLongPress != null) {
                     Box(playModifier.clip(playShape)

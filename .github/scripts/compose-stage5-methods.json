@@ -80,7 +80,8 @@
         "materialNativeSharedTypographyCas",
         "miuixEpubSharedTypographyCas"
       ],
-      "path": "app/src/test/java/io/legado/app/help/storage/NativeProtectedSharedStyleTest.kt"
+      "path": "app/src/test/java/io/legado/app/help/storage/NativeProtectedSharedStyleTest.kt",
+      "isolation": "method"
     },
     "io.legado.app.help.storage.NativeRestoreAssetNetworkGateTest": {
       "methods": [
@@ -226,7 +227,8 @@
         "materialActualTypographyConsentSeparatesFontAndConflict",
         "miuixActualTypographyConsentSeparatesFontAndConflict"
       ],
-      "path": "app/src/test/java/io/legado/app/ui/config/NativeProtectedBackupHostTest.kt"
+      "path": "app/src/test/java/io/legado/app/ui/config/NativeProtectedBackupHostTest.kt",
+      "isolation": "method"
     },
     "io.legado.app.help.storage.NativeProtectedAppearanceJournalTest": {
       "methods": [
@@ -249,6 +251,12 @@
     }
   },
   "two": {
+    "io.legado.app.help.storage.NativeRuntimeRestoreInvalidDeviceIdTest": {
+      "methods": [
+        "invalidDeviceKeyUnselectedRuntimeDoesNotBlockOrdinaryRestoreAndSelectedStaysPending"
+      ],
+      "path": "app/src/test/java/io/legado/app/help/storage/NativeRuntimeRestoreInvalidDeviceIdTest.kt"
+    },
     "io.legado.app.help.ai.AiReadAloudReidentifyTest": {
       "methods": [
         "httpErrorClassifierDistinguishesTimeoutAuthAndRedactsSecrets",
@@ -480,7 +488,8 @@
         "materialExecutableRuntimeIndependentApproval",
         "miuixExecutableRuntimeIndependentApproval"
       ],
-      "path": "app/src/test/java/io/legado/app/ui/config/NativeBackupRestorePreviewTest.kt"
+      "path": "app/src/test/java/io/legado/app/ui/config/NativeBackupRestorePreviewTest.kt",
+      "isolation": "method"
     },
     "io.legado.app.help.storage.ArchiveNioFilesTest": {
       "methods": [

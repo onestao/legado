@@ -35,6 +35,8 @@ import io.legado.app.utils.defaultSharedPreferences
 import io.legado.app.ui.book.read.config.ReaderSheetStyle
 import io.legado.app.ui.widget.compose.safeBackdropTint
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.luminance
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Before
@@ -130,6 +132,29 @@ class NativeReadAloudVisualReviewTest {
             assertNotNull("Actual bounded player atmosphere provides readable material",dockTint)
             assertTrue("Known material must be no more opaque than arbitrary-page guard",
                 dockTint!!.alpha <= (genericTint?.alpha ?: 1f))
+            val exposedBounds=playerAtmosphereSourceBounds(nativePlayerColors,exposedDock=true)
+            val exposedTint=safeBackdropTint(nativePlayerColors.panelStrong,textRoles,.44f,controlRoles,exposedBounds)
+            assertEquals(8,exposedBounds.size)
+            assertNotNull("Actual theme still permits readable exposed dock material",exposedTint)
+            for(source in exposedBounds){
+                val bg=exposedTint!!.compositeOver(source)
+                fun contrast(ink:androidx.compose.ui.graphics.Color):Float {
+                    val a=ink.compositeOver(bg).luminance()
+                    val b=bg.luminance()
+                    return (maxOf(a,b)+.05f)/(minOf(a,b)+.05f)
+                }
+                for(ink in textRoles)assertTrue("Exposed real text contrast",contrast(ink)>=4.5f)
+                for(ink in controlRoles)assertTrue("Exposed actual control contrast",contrast(ink)>=3f)
+            }
+            val region=checkNotNull(PlayerDockScrimRegion.from(1080,1920,32,1200,1016,600))
+            val (top,end)=region.transition(63f)
+            assertEquals(1200f/1920f,top,0.0001f)
+            assertEquals(1263f/1920f,end,0.0001f)
+            assertNotNull(PlayerDockScrimRegion.from(320,640,10,380,300,220))
+            assertNull("Side-by-side reader text retains ordinary scrim",
+                PlayerDockScrimRegion.from(1920,1080,1200,300,650,600))
+            assertNull(PlayerDockScrimRegion.from(320,640,10,600,300,220))
+            println("VISUAL exposed actual theme tintAlpha=${exposedTint!!.alpha} bounds=${exposedBounds.map{it.toArgb().toUInt().toString(16)}}")
             println("VISUAL real player material contrast $name tintAlpha=${dockTint.alpha} genericAlpha=${genericTint?.alpha} bounds=${sourceBounds.map { it.toArgb().toUInt().toString(16) }} panel=${nativePlayerColors.panelStrong.toArgb().toUInt().toString(16)}" +
                 " primary=${nativePlayerColors.primaryText.toArgb().toUInt().toString(16)} secondary=${nativePlayerColors.secondaryText.toArgb().toUInt().toString(16)} accent=${nativePlayerColors.accent.toArgb().toUInt().toString(16)}" +
                 " systemMask=${playerSystemBarTintAlpha(nativePlayerColors,true)}")

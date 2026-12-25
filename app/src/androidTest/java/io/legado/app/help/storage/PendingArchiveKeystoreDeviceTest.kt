@@ -29,7 +29,8 @@ class PendingArchiveKeystoreDeviceTest {
         val alias="legado.restore.pending.v1"
         fun keys()=KeyStore.getInstance("AndroidKeyStore").apply{load(null)}
         assertFalse(owner.exists());assertFalse(keys().containsAlias(alias))
-        val work=File(context.cacheDir,"actual-legacy-pending-fixture").apply{check(mkdir())}
+        val work=File(context.cacheDir.canonicalFile,"actual-legacy-pending-fixture").apply{check(mkdir())}
+        assertTrue("fixture work must be canonical",work.absoluteFile==work.canonicalFile)
         val raw=File(work,"legacy.zip")
         ZipOutputStream(raw.outputStream()).use{z->
             z.putNextEntry(ZipEntry("config.xml"));z.write("<map><string name=\"private\">SYNTHETIC-LEGACY-ONLY</string></map>".toByteArray());z.closeEntry()
@@ -39,8 +40,22 @@ class PendingArchiveKeystoreDeviceTest {
             assertTrue(RestorePendingArchives.retain(context,raw,id,CompatibleProtectedBackupZip.Format.LegacyZip){}.created)
             assertTrue(keys().containsAlias(alias))
             assertFalse(File(owner,id).listFiles()!!.any{it.readBytes().toString(Charsets.UTF_8).contains("SYNTHETIC-LEGACY-ONLY")})
-            val reopened=File(work,"reopened.zip");RestorePendingArchives.reopen(context,id,reopened){}
+            val reopened=File(work,"reopened.zip")
+            assertTrue("fixture target parent must be same canonical owner",reopened.parentFile==work&&
+                reopened.absoluteFile==reopened.canonicalFile)
+            RestorePendingArchives.reopen(context,id,reopened){}
             assertArrayEquals(raw.readBytes(),reopened.readBytes())
+            assertThrows(IllegalArgumentException::class.java){RestorePendingArchives.reopen(context,id,reopened){}}
+            val foreign=File(context.filesDir.canonicalFile,"unowned-pending-"+java.util.UUID.randomUUID()+".zip")
+            assertThrows(IllegalArgumentException::class.java){RestorePendingArchives.reopen(context,id,foreign){}}
+            assertFalse(foreign.exists())
+            if(android.os.Build.VERSION.SDK_INT>=26){
+                val alias=File(work,"target-alias.zip")
+                java.nio.file.Files.createSymbolicLink(alias.toPath(),File(work,"missing-target.zip").toPath())
+                assertThrows(IllegalArgumentException::class.java){RestorePendingArchives.reopen(context,id,alias){}}
+                assertTrue(java.nio.file.Files.isSymbolicLink(alias.toPath()))
+                assertTrue(alias.delete())
+            }
             keys().deleteEntry(alias)
             assertEquals(RestorePendingArchives.State.KEY_UNAVAILABLE,RestorePendingArchives.list(context).single().state)
             assertThrows(java.io.IOException::class.java){RestorePendingArchives.reopen(context,id,File(work,"missing.zip")){}}
@@ -63,7 +78,8 @@ class PendingArchiveKeystoreDeviceTest {
         val alias="legado.restore.pending.v1"
         fun keys()=KeyStore.getInstance("AndroidKeyStore").apply{load(null)}
         assertFalse(owner.exists());assertFalse(keys().containsAlias(alias))
-        val work=File(context.cacheDir,"actual-legacy-restore-fixture").apply{check(mkdir())}
+        val work=File(context.cacheDir.canonicalFile,"actual-legacy-restore-fixture").apply{check(mkdir())}
+        assertTrue("fixture work must be canonical",work.absoluteFile==work.canonicalFile)
         val prefs=context.defaultSharedPreferences
         val previous=prefs.all.toMap()
         val previousPassword=LocalConfig.password
@@ -118,8 +134,17 @@ class PendingArchiveKeystoreDeviceTest {
             val retained=File(owner,"$id/archive.sealed")
             assertFalse(retained.readBytes().toString(Charsets.UTF_8).contains("foreign-synthetic-password"))
             val reopened=File(work,"reopened.zip")
+            assertTrue("fixture target parent must be same canonical owner",reopened.parentFile==work&&
+                reopened.absoluteFile==reopened.canonicalFile)
             RestorePendingArchives.reopen(context,id,reopened){}
             assertArrayEquals(archive.readBytes(),reopened.readBytes())
+            // The same real retained archive opens through the actual production
+            // canonical fetch owner (not just a direct Store fixture).
+            val fetched=Restore.fetchPending(context,id)
+            try{
+                assertEquals(CompatibleProtectedBackupZip.Format.LegacyZip,fetched.format)
+                assertArrayEquals(archive.readBytes(),fetched.archive.readBytes())
+            }finally{Restore.discardFetched(fetched)}
             assertEquals(0,requestCount.get())
             assertTrue(Restore.discardPending(context,id))
             assertTrue(archive.isFile)

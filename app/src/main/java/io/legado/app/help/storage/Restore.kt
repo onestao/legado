@@ -172,6 +172,24 @@ object Restore {
     private var compatibilityCipher:BackupAES?=null
     private var localKeyProof:String?=null
     private fun keyProof(local:BackupAES)=local.encryptBase64("legado restore local store context v1")
+    /** Keep the existing local runtime AES derivation exactly; never pad a
+     * missing/short Android device ID or substitute the archive password.
+     * Only a separately authorized runtime application calls this helper. */
+    private fun runtimeCryptoOrNull():io.legado.app.help.crypto.SymmetricCryptoAndroid? = try{
+        val id=androidId
+        if(id.length<16||id.take(16).isBlank())null
+        else {
+            val key=id.encodeToByteArray(0,16)
+            if(key.size!=16)null
+            else io.legado.app.help.crypto.SymmetricCryptoAndroid("AES",key).also{crypto->
+                // Exercise actual local cipher before any runtime writes.
+                val proof="legado runtime local key proof v1"
+                ExtendedFeatureBackup.encryptVerified(proof,crypto::encryptBase64,crypto::decryptStr)
+            }
+        }
+    }catch(e:kotlinx.coroutines.CancellationException){throw e}
+    catch(_:Exception){null}
+
     private fun serversNeedReview(dir:File,decrypt:(String)->String):Boolean {
         val file=File(dir,"servers.json")
         if(!file.isFile)return false
@@ -866,19 +884,23 @@ object Restore {
                         if(execFresh.fingerprint!=continued.exec.fingerprint||execFresh.runtimeFingerprint!=continued.exec.runtimeFingerprint||busy()){
                             reasons.add("脚本或运行期目标已变化，请再次预览")
                         }else{
-                            val result=if(exec)RestoreExecutableRules.restoreWithArchive(appDb,dir,q,source,knowledge,true,runtime,
+                            val runtimeCrypto=if(runtime&&!BackupConfig.ignoreSourceRuntime)runtimeCryptoOrNull()else null
+                            val runtimeAllowed=runtime&&runtimeCrypto!=null
+                            val result=if(exec)RestoreExecutableRules.restoreWithArchive(appDb,dir,q,source,knowledge,true,runtimeAllowed,
                                 freshPrefs,decrypt,local::encryptBase64,local::decryptStr,{appCtx.defaultSharedPreferences.all},
                                 {e,layout->io.legado.app.ui.book.read.ReadMenuButtonConfig.commitRestoredLayout(appCtx,e,layout)},::busy)
                             else if(continued.runtimeNeedsDefinitions)RestoreExecutableRules.proveExistingWithArchive(appDb,dir,q,archive,decrypt,local::encryptBase64,local::decryptStr)
                             else RestoreExecutableRules.Result(emptySet(),emptyMap(),emptyMap(),0)
                             if(runtime){
                                 val input=RestoreExecutableRules.loadRuntime(dir,decrypt)
-                                val crypto=io.legado.app.help.crypto.SymmetricCryptoAndroid("AES",androidId.encodeToByteArray(0,16))
-                                val runtimeOk=if(input.names.isEmpty())input.valid else
-                                    input.valid&&input.snapshot!=null&&!busy()&&RestoreMappedReferences.restoreRuntime(appDb,input.snapshot,source,
-                                        result.paragraphs,result.buttons,crypto::encryptBase64,crypto::decryptStr,
-                                        io.legado.app.help.CacheManager::getFromMemory,io.legado.app.help.CacheManager::deleteMemory,
-                                        q,local::encryptBase64,local::decryptStr,input.originalNamespaces,execFresh.runtimeFingerprint)
+                                val runtimeOk=if(input.names.isEmpty())input.valid&&runtimeAllowed else
+                                    input.valid&&input.snapshot!=null&&!busy()&&
+                                    (runtimeCrypto?.let{crypto->
+                                        RestoreMappedReferences.restoreRuntime(appDb,input.snapshot,source,
+                                            result.paragraphs,result.buttons,crypto::encryptBase64,crypto::decryptStr,
+                                            io.legado.app.help.CacheManager::getFromMemory,io.legado.app.help.CacheManager::deleteMemory,
+                                            q,local::encryptBase64,local::decryptStr,input.originalNamespaces,execFresh.runtimeFingerprint)
+                                    }?:false)
                                 runtimeComplete=runtimeOk&&result.pendingFiles.isEmpty()&&markComplete(archive,"runtime",local)
                                 if(!runtimeComplete)reasons.add("部分运行期资料仍待核验")
                             }
@@ -1163,23 +1185,26 @@ object Restore {
         val execCurrent=RestoreExecutableRules.preview(appDb,backupDir,sourceResult.archiveDigest,
             appCtx.defaultSharedPreferences.all,archiveDecrypt,io.legado.app.help.CacheManager::getFromMemory)
         val execUnchanged=executablePreview!=null&&execCurrent==executablePreview
+        val runtimeCrypto=if(runtimeApproved&&execUnchanged&&!BackupConfig.ignoreSourceRuntime&&!playbackActive())
+            runtimeCryptoOrNull() else null
+        val runtimeAllowed=runtimeApproved&&execUnchanged&&runtimeCrypto!=null
         val execResult=RestoreExecutableRules.restoreWithArchive(appDb,backupDir,quarantineDir,sourceResult,knowledge,
-            execApproved&&execUnchanged,runtimeApproved&&execUnchanged,localPreferences,
+            execApproved&&execUnchanged,runtimeAllowed,localPreferences,
             archiveDecrypt,aes::encryptBase64,aes::decryptStr,{appCtx.defaultSharedPreferences.all},
             {expected,layout->io.legado.app.ui.book.read.ReadMenuButtonConfig.commitRestoredLayout(appCtx,expected,layout)},
             {playbackActive()||RestoreAiPrivateState.active(appDb)})
         execResult.pendingFiles.forEach{name->defer("脚本或阅读菜单待确认",name)}
-        var initialRuntimeComplete=runtimeApproved&&execUnchanged&&!BackupConfig.ignoreSourceRuntime
+        var initialRuntimeComplete=runtimeAllowed&&!BackupConfig.ignoreSourceRuntime
         if(!BackupConfig.ignoreSourceRuntime) {
             val rt=RestoreExecutableRules.loadRuntime(backupDir,archiveDecrypt)
             if(rt.names.isNotEmpty()){
-                val key=io.legado.app.constant.AppConst.androidId.encodeToByteArray(0,16)
-                val crypto=io.legado.app.help.crypto.SymmetricCryptoAndroid("AES",key)
-                val restored=runtimeApproved&&execUnchanged&&rt.valid&&rt.snapshot!=null&&!playbackActive()&&
-                    RestoreMappedReferences.restoreRuntime(appDb,rt.snapshot,sourceResult,
-                        execResult.paragraphs,execResult.buttons,{crypto.encryptBase64(it)},{crypto.decryptStr(it)},
-                        io.legado.app.help.CacheManager::getFromMemory,io.legado.app.help.CacheManager::deleteMemory,
-                        quarantineDir,{aes.encryptBase64(it)},{aes.decryptStr(it)},rt.originalNamespaces,execCurrent.runtimeFingerprint)
+                val restored=runtimeAllowed&&rt.valid&&rt.snapshot!=null&&!playbackActive()&&
+                    (runtimeCrypto?.let{crypto->
+                        RestoreMappedReferences.restoreRuntime(appDb,rt.snapshot,sourceResult,
+                            execResult.paragraphs,execResult.buttons,crypto::encryptBase64,crypto::decryptStr,
+                            io.legado.app.help.CacheManager::getFromMemory,io.legado.app.help.CacheManager::deleteMemory,
+                            quarantineDir,{aes.encryptBase64(it)},{aes.decryptStr(it)},rt.originalNamespaces,execCurrent.runtimeFingerprint)
+                    }?:false)
                 if(!restored)rt.names.forEach{name->defer("源运行期数据待确认",name)}
                 initialRuntimeComplete=initialRuntimeComplete&&restored
             }

@@ -17,11 +17,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntRect
+import kotlin.math.roundToInt
 import io.legado.app.BuildConfig
 import io.legado.app.lib.theme.UiGlassBlurStrength
 import io.legado.app.ui.widget.compose.RawBackdropReader
@@ -35,6 +39,54 @@ import io.legado.app.ui.widget.compose.rememberLegadoBackdrop
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+
+/** Only a real bottom-spanning dock may expose the source beneath its
+ * material. A side-by-side/ambiguous control column retains the old scrim,
+ * because the neighboring reader text still needs its original background. */
+internal data class PlayerDockScrimRegion(val topPx:Int,val sourceHeight:Int,val dockHeight:Int) {
+    companion object {
+        fun from(sourceWidth:Int,sourceHeight:Int,left:Int,top:Int,width:Int,height:Int):PlayerDockScrimRegion? {
+            if(sourceWidth<=0||sourceHeight<=0||width<=0||height<=0||left<0||top<=0||
+                left.toLong()+width>sourceWidth||top.toLong()+height>sourceHeight)return null
+            if(width.toLong()*100<sourceWidth.toLong()*75||
+                (sourceHeight-top-height).toLong()*100>sourceHeight.toLong()*20)return null
+            return PlayerDockScrimRegion(top,sourceHeight,height)
+        }
+    }
+    /** Original scrim unchanged above measured top, transition within dock. */
+    fun transition(fadePx:Float):Pair<Float,Float> {
+        val length=fadePx.coerceAtLeast(1f).coerceAtMost(dockHeight*.5f)
+        return topPx.toFloat()/sourceHeight to (topPx+length)/sourceHeight
+    }
+}
+
+/** Layout callbacks, no second source/consumer, no clock or animation input.
+ * Pixel-rounded equality prevents unrelated layout or playback updates from
+ * re-recording the same background geometry. */
+internal class PlayerDockGeometry {
+    private var source:LayoutCoordinates?=null
+    private var dock:LayoutCoordinates?=null
+    var region by mutableStateOf<PlayerDockScrimRegion?>(null)
+        private set
+    private val sourceTracking=Modifier.onGloballyPositioned{source=it;update()}
+    private val dockTracking=Modifier.onGloballyPositioned{dock=it;update()}
+    fun sourceModifier():Modifier=sourceTracking
+    fun dockModifier():Modifier=dockTracking
+    private fun update(){
+        val src=source
+        val dst=dock
+        val next=if(src?.isAttached==true&&dst?.isAttached==true)runCatching{
+            val start=src.localPositionOf(dst,Offset.Zero)
+            val end=src.localPositionOf(dst,Offset(dst.size.width.toFloat(),dst.size.height.toFloat()))
+            if(!start.x.isFinite()||!start.y.isFinite()||!end.x.isFinite()||!end.y.isFinite()||
+                kotlin.math.abs(end.x-start.x-dst.size.width)>.5f||
+                kotlin.math.abs(end.y-start.y-dst.size.height)>.5f)null
+            else PlayerDockScrimRegion.from(src.size.width,src.size.height,start.x.roundToInt(),
+                start.y.roundToInt(),dst.size.width,dst.size.height)
+        }.getOrNull()else null
+        if(next!=region)region=next
+    }
+}
 
 /** Pure presentation input: no TTS, media service, cue, queue, or clock. */
 internal data class PlayerAtmosphereInput(
@@ -109,7 +161,7 @@ internal val PlayerLensDiagnosticsKey = SemanticsPropertyKey<() -> PlayerLensDev
 @Composable
 internal fun PlayerPrimaryOptic(
     size: Dp, shape: Shape, fill: Color, ink: Color, colors: PlayerColors,
-    backdrop: LegadoBackdrop?, enabled: Boolean,
+    backdrop: LegadoBackdrop?, enabled: Boolean, exposedDock:Boolean = false,
     content: @Composable BoxScope.(Color, Modifier) -> Unit
 ) {
     val reader: RawBackdropReader? = if (enabled && android.os.Build.VERSION.SDK_INT >= 33)
@@ -158,7 +210,7 @@ internal fun PlayerPrimaryOptic(
             Box(Modifier.matchParentSize().rawInteractiveLens(
                 reader, shape, fill,
                 controlForegrounds = listOf(ink),
-                sourceBackgrounds = remember(colors) { playerAtmosphereSourceBounds(colors) },
+                sourceBackgrounds = remember(colors,exposedDock) { playerAtmosphereSourceBounds(colors,exposedDock=exposedDock) },
                 pressure = pressure,
                 lightAngle = if (animate) backdrop.lightDirection else 45f,
                 lensDp = lensDp,

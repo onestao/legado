@@ -28,8 +28,20 @@ FILES = {
 for key, stem in B_PREFIXES.items():
     extra = ("pressed",) if key == "player-tts" else ("clock-only","long-pressed")
     FILES[key] = tuple(f"player-optics/{stem}-{n}.png" for n in
-        ("chromatic-off","chromatic-on",*extra,"after-pointer","glass-off","eink")) + (
+        ("chromatic-off","chromatic-on",*extra,"after-pointer","narrow","default-cover-paused","glass-off","eink")) + (
         f"player-optics/{stem}-metrics.txt",)
+
+def verify_player_profile(data, group):
+    # Same actual method emits measured source contrast bounds before PixelCopy.
+    # No derived/simulated image or counter-only result substitutes for the
+    # original shader and RGB evidence below.
+    rows = re.findall(r"^realDockTintAlpha=(\S+) sourceBounds=\[([^\]\r\n]+)\]$", data, re.M)
+    assert len(rows) == 1, (group, "missing/duplicate actual dock tint metrics")
+    alpha, bound_text = rows[0]
+    assert 0.0 <= float(alpha) <= 1.0, (group, "invalid actual dock tint alpha")
+    bounds = bound_text.split(", ")
+    assert all(re.fullmatch(r"[0-9a-f]{1,8}", value) for value in bounds), (group, "invalid source ARGB bounds")
+    assert len({int(value, 16) for value in bounds}) >= 2, (group, "missing distinct actual source ARGB quantities")
 
 def verify_phase4(out, verify_status):
     # Keep old device status parser exactly, independently check all four new
@@ -59,6 +71,7 @@ def verify_phase4(out, verify_status):
             else:
                 assert re.search(r"rect=.+ roi=.+ changed=[1-9]\d* chromaticDeltaPixels=[1-9]\d* maxChromaticDelta=[1-9]\d*",data),group
                 assert "before=" in data and "after=" in data,group
+                verify_player_profile(data, group)
             print("PASS complete actual Phase4 device evidence",group)
         except (AssertionError, OSError, ValueError) as exc:
             failures.append(group+": "+str(exc))
