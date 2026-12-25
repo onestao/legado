@@ -2,14 +2,18 @@ package io.legado.app.ui.main
 
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.Rect
 import android.os.Build
 import android.os.Looper
 import android.os.SystemClock
 import android.util.AttributeSet
 import android.view.View
+import android.view.ViewGroup
+import android.widget.TextView
 import android.widget.FrameLayout
 import androidx.annotation.RequiresApi
 import androidx.constraintlayout.widget.ConstraintLayout
+import androidx.viewpager.widget.ViewPager
 import io.legado.app.BuildConfig
 import io.legado.app.R
 import io.legado.app.ui.widget.GlassContentRevisionSource
@@ -189,24 +193,44 @@ private class MainGlassEventTrace(private val started: Long, private val initial
     fun damage(source: View, target: View?, inProxy: Boolean) {
         event(if (target == null) "sourceScrollDamage" else "rootHwDamage", inProxy)
         if (target == null) return
-        // The direct root child is the actual tracked source. Its descendant
-        // path is limited to four identities; no measuring or View.toString().
-        val chain = ArrayList<String>(4)
+        // The previous trace stopped at four anonymous LinearLayouts, so
+        // it could not distinguish the current page from an offscreen retained
+        // ViewPager page. Capture only geometry and class/ID, never text,
+        // accessibility labels, drawable contents or View.toString().
+        fun geometry(view: View): String {
+            val rect = Rect()
+            val visible = view.getGlobalVisibleRect(rect)
+            val inside = if(visible) rect.toShortString() else "none"
+            val index = (view.parent as? ViewGroup)?.indexOfChild(view) ?: -1
+            return identity(view) + "/child=$index/local=" +
+                Rect(view.left,view.top,view.right,view.bottom).toShortString() +
+                "/visible=$inside/shown=${view.isShown}/alpha=${view.alpha}"
+        }
+        val chain = ArrayList<String>(12)
         var node: View? = target
-        repeat(4) {
-            val value = node ?: return@repeat
-            if (value === source) { node = null; return@repeat }
-            chain.add(identity(value))
-            node = value.parent as? View
+        var pagerPage: View? = null
+        var pager: ViewPager? = null
+        var branch: View? = null
+        var hops = 0
+        while(node != null && node !== source && hops++ < 32) {
+            val value = node
+            val parent = value.parent as? View
+            if(chain.size < 12) chain.add(identity(value))
+            if(parent is ViewPager && pager == null) {
+                pagerPage = value
+                pager = parent
+            }
+            if(parent === source) branch = value
+            node = parent
         }
-        var branch: View? = target
-        var hops=0
-        while (branch != null && branch !== source && branch.parent !== source && hops++ < 32) {
-            branch = branch.parent as? View
-        }
-        val directBranch = branch?.takeIf{it === source || it.parent === source}?.let(::identity) ?: "unknown"
+        val page = pagerPage?.let(::geometry) ?: "none"
+        val pagerState = pager?.let{geometry(it)+"/current=${it.currentItem}/scrollX=${it.scrollX}"} ?: "none"
+        val targetState = if(target is TextView)
+            "/selected=${target.isSelected}/focus=${target.hasFocus()}/ellipsize=${target.ellipsize}" else ""
+        val directBranch = branch?.let(::identity) ?: "unknown"
         count(damageTargets, identity(source) + "/directBranch=" + directBranch +
-            "<-" + chain.joinToString("<-") + "/proxy=$inProxy", 8)
+            "/target=" + geometry(target) + targetState + "/page=" + page +
+            "/pager=" + pagerState + "<-" + chain.joinToString("<-") + "/proxy=$inProxy", 8)
     }
 
     fun layoutRequest() {

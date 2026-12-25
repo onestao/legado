@@ -482,8 +482,10 @@ class MainChromeInteractiveDeviceTest {
             AppConfig.bottomBarEffectMode="glass"
             AppConfig.bottomBarLayoutMode="floating"
             UiDesignPreferences.writeGlassBlur(app,UiGlassBlurStrength.MEDIUM)
+            val themeFailures = mutableListOf<AssertionError>()
             for (engine in UiDesignEngine.entries) {
                 val name=engine.name.lowercase()
+                try {
                 UiDesignPreferences.write(app,UiDesignPreferences.read(app).copy(engine=engine,glass=true,uiFontScale=10))
                 checkpoint("BEFORE launch $name")
                 MainSession().use { scenario ->
@@ -830,7 +832,20 @@ class MainChromeInteractiveDeviceTest {
                     checkpoint("BEFORE activity close $name")
                 }
                 checkpoint("AFTER activity close $name")
-                UiDesignPreferences.writeGlassBlur(app,UiGlassBlurStrength.MEDIUM)
+                } catch (failure: AssertionError) {
+                    // Retain the failure and collect the other real theme in a
+                    // new session. A failed precondition never enables its
+                    // later gestures and no failure is converted to a pass.
+                    themeFailures.add(failure)
+                    checkpoint("FAILED real theme $name")
+                } finally {
+                    UiDesignPreferences.writeGlassBlur(app,UiGlassBlurStrength.MEDIUM)
+                }
+            }
+            if(themeFailures.isNotEmpty()) {
+                val first=themeFailures.first()
+                themeFailures.drop(1).forEach(first::addSuppressed)
+                throw first
             }
         } finally {
             prefs.edit().also { editor ->

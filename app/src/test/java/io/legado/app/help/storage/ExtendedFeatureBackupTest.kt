@@ -304,6 +304,27 @@ class ExtendedFeatureBackupTest {
                 assertFalse(encrypted.contains("林渊")); assertFalse(encrypted.contains("openAi()"))
                 assertEquals(File(backupDir,name.removeSuffix(".pending")).readText(),aes.decryptStr(split[2]))
             }
+            // First import still remaps the group and creates an inactive,
+            // unresolved placeholder. A subsequent user adjustment must not
+            // be overwritten by the archived metadata during a retry.
+            val importedGroup = targetDb.readAloudBgmDao.groups().single { it.name == "战斗配乐" }
+            val importedTrack = targetDb.readAloudBgmDao.tracks().single()
+            assertEquals(importedGroup.id, importedTrack.groupId)
+            assertEquals("", importedTrack.filePath)
+            assertFalse(importedTrack.enabled)
+            assertTrue(targetDb.readAloudBgmDao.allAssignmentCaches().isEmpty())
+            val localAudio = File(tempDir,"local-bgm.mp3").apply { writeBytes(byteArrayOf(19,23,42)) }
+            val localBytes = localAudio.readBytes()
+            val localGroup = importedGroup.copy(sortOrder=37, updatedAt=987L)
+            val localTrack = importedTrack.copy(groupId=dummyGroupId, name="Local track",
+                fileName=localAudio.name, filePath=localAudio.absolutePath, tags="local-tag",
+                defaultVolume=0.34f, durationMs=1234L, enabled=true, sortOrder=42, updatedAt=988L)
+            val localAssignment = ReadAloudBgmAssignmentCache(
+                cacheKey="bgm:book1:0", bookUrl="https://example.com/book1", chapterIndex=0,
+                assignmentsJson="[]", status=ReadAloudBgmAssignmentCache.STATUS_SUCCESS)
+            targetDb.readAloudBgmDao.updateGroup(localGroup)
+            targetDb.readAloudBgmDao.updateTrack(localTrack)
+            targetDb.readAloudBgmDao.upsertAssignmentCache(localAssignment)
             val second = ExtendedFeatureBackup.restoreAll(targetDb, backupDir, quarantine, {aes.decryptStr(it)}, {aes.encryptBase64(it)})
             assertTrue(second.sections.none { it.status == ExtendedFeatureBackup.Status.ERROR })
             assertEquals(firstQuarantine,quarantine.listFiles()!!.associate { it.name to it.readText() })
@@ -311,16 +332,33 @@ class ExtendedFeatureBackupTest {
             assertNull(targetDb.aiReadAloudRoleCacheDao.get("book1:0:success"))
             assertNull(targetDb.aiReadAloudRoleCacheDao.get("book1:1:running"))
 
-            // BGM: remapped FK & idempotent
+            // BGM: original inactive import proved above; same-checksum retry
+            // preserves the live record and the encrypted pending snapshot.
             val restoredGroups = targetDb.readAloudBgmDao.groups()
             assertEquals(2, restoredGroups.size)
-            val battleGroup = restoredGroups.first { it.name == "战斗配乐" }
-            val restoredTracks = targetDb.readAloudBgmDao.tracks()
-            assertEquals(1, restoredTracks.size)
-            assertEquals(battleGroup.id, restoredTracks.single().groupId)
-            assertEquals("", restoredTracks.single().filePath)
-            assertFalse(restoredTracks.single().enabled)
-            assertEquals(0, targetDb.readAloudBgmDao.allAssignmentCaches().size)
+            assertEquals(localGroup, restoredGroups.single { it.id == localGroup.id })
+            assertEquals(listOf(localTrack), targetDb.readAloudBgmDao.tracks())
+            assertEquals(listOf(localAssignment), targetDb.readAloudBgmDao.allAssignmentCaches())
+            assertTrue(localBytes.contentEquals(localAudio.readBytes()))
+            val bgmResult=second.sections.single { it.name=="朗读 BGM 与音效" }
+            assertEquals(ExtendedFeatureBackup.Status.PARTIAL,bgmResult.status)
+            assertEquals(0,bgmResult.applied)
+            assertTrue(bgmResult.notes.any { it.contains("本机音频曲目设置保留") })
+
+            // Two different user records with the archived checksum and no
+            // unique name/time proof: neither is a verified restore target.
+            val duplicateId=targetDb.readAloudBgmDao.insertTrack(
+                localTrack.copy(id=0L,name="Other local track",tags="other-local"))
+            val duplicate=checkNotNull(targetDb.readAloudBgmDao.track(duplicateId))
+            assertTrue(duplicate.id!=localTrack.id)
+            val third=ExtendedFeatureBackup.restoreAll(targetDb,backupDir,quarantine,
+                {aes.decryptStr(it)},{aes.encryptBase64(it)})
+            assertEquals(setOf(localTrack,duplicate),targetDb.readAloudBgmDao.tracks().toSet())
+            assertEquals(localGroup,targetDb.readAloudBgmDao.groups().single { it.id==localGroup.id })
+            assertEquals(listOf(localAssignment),targetDb.readAloudBgmDao.allAssignmentCaches())
+            assertEquals(firstQuarantine,quarantine.listFiles()!!.associate { it.name to it.readText() })
+            assertTrue(localBytes.contentEquals(localAudio.readBytes()))
+            assertTrue(third.sections.single{it.name=="朗读 BGM 与音效"}.notes.any{it.contains("音频曲目身份冲突")})
 
             // P0b.1 intermediate guard: until scoped identity mapping exists,
             // these original P0a snapshots must remain encrypted and inert.

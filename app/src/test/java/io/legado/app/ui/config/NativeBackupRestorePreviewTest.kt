@@ -119,7 +119,11 @@ class NativeBackupRestorePreviewTest {
                     RestoreExecutableRules.export(content,RestoreExecutableRules.PARAGRAPH_V1,GSON.toJsonTree(snapshot),
                         cipher::encrypt,cipher::decrypt)
                     val runtime=SourceRuntimeBackup(version=2,items=listOf(
-                        SourceRuntimeBackupItem("httpTts","httpTts:771",mapOf("token" to "do-not-display-secret"),"native-runtime")))
+                        SourceRuntimeBackupItem(
+                            sourceType="httpTts", sourceKey="httpTts:771",
+                            loginInfo=mapOf("token" to "do-not-display-secret"),
+                            sourceVariable="native-runtime",
+                            sourceValues=mapOf("token" to "do-not-display-runtime-value"))))
                     RestoreExecutableRules.export(content,RestoreExecutableRules.RUNTIME_V2,GSON.toJsonTree(runtime),
                         cipher::encrypt,cipher::decrypt)
                 }else if(memoryOnly){
@@ -302,7 +306,8 @@ class NativeBackupRestorePreviewTest {
             if(executableOnly){waitTag("restore-executable");waitTag("restore-runtime")}
             else waitTag("restore-ai-private")
             assertFalse(nodes().any{it.config.toString().contains("do-not-display-secret") ||
-                it.config.toString().contains("do-not-display-private-AI")})
+                it.config.toString().contains("do-not-display-private-AI") ||
+                it.config.toString().contains("do-not-display-runtime-value")})
             click("restore-cancel")
             repeat(12){pump()}
             assertEquals(1,discarded);assertNull(selected)
@@ -341,8 +346,10 @@ class NativeBackupRestorePreviewTest {
                     assertTrue(mapped.id>0L&&mapped.id!=source.id)
                     assertEquals(RestoreIdentityPlan.contract(source),RestoreIdentityPlan.contract(mapped))
                     assertNull(appDb.httpTTSDao.get(source.id))
+                    assertNull(appDb.cacheDao.get("userInfo_${source.getKey()}"))
                     assertNull(appDb.cacheDao.get("sourceVariable_${source.getKey()}"))
                     assertNull(appDb.cacheDao.get("v_${source.getKey()}_token"))
+                    assertNull(appDb.cacheDao.get("userInfo_${mapped.getKey()}"))
                     assertNull(appDb.cacheDao.get("sourceVariable_${mapped.getKey()}"))
                     assertNull(appDb.cacheDao.get("v_${mapped.getKey()}_token"))
                     mapped
@@ -386,8 +393,13 @@ class NativeBackupRestorePreviewTest {
                     assertEquals(RestoreIdentityPlan.contract(source),RestoreIdentityPlan.contract(target))
                     assertNull(appDb.httpTTSDao.get(source.id))
                     assertEquals("native-runtime",appDb.cacheDao.get("sourceVariable_${target.getKey()}")?.value)
-                    assertEquals("do-not-display-secret",appDb.cacheDao.get("v_${target.getKey()}_token")?.value)
+                    val storedLogin=checkNotNull(appDb.cacheDao.get("userInfo_${target.getKey()}")).value
+                    assertFalse(storedLogin.contains("do-not-display-secret"))
+                    assertEquals(mapOf("token" to "do-not-display-secret"),target.getLoginInfoMap())
+                    assertEquals("do-not-display-runtime-value",appDb.cacheDao.get("v_${target.getKey()}_token")?.value)
+                    assertEquals("do-not-display-runtime-value",target.get("token"))
                     assertEquals("native-runtime",target.getVariable())
+                    assertNull(appDb.cacheDao.get("userInfo_${source.getKey()}"))
                     assertNull(appDb.cacheDao.get("sourceVariable_${source.getKey()}"))
                     assertNull(appDb.cacheDao.get("v_${source.getKey()}_token"))
                     assertTrue(appDb.paragraphRuleDao.allBookRules().none{it.enabled})

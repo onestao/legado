@@ -504,13 +504,17 @@ internal object ExtendedFeatureBackup {
                 val assetType = ReadAloudBgmTrack.normalizeAssetType(group.assetType)
                 if(sourceGroupCounts[assetType to group.id] != 1) { counts.warn("重复音频分组标识"); return@forEach }
                 val unused = existingGroups.filterNot { it.id in usedGroupIds }
-                val match = unused.firstOrNull {
+                val matches = unused.filter {
                     ReadAloudBgmTrack.normalizeAssetType(it.assetType) == assetType &&
                         it.name == name &&
                         it.createdAt == group.createdAt
                 }
+                if(matches.size > 1) { counts.warn("音频分组身份冲突，旧配置待确认"); return@forEach }
+                val match = matches.singleOrNull()
                 if (match != null) {
-                    dao.updateGroup(group.copy(id = match.id, name = name, assetType = assetType))
+                    // Identity is only a mapping aid, not consent to overwrite
+                    // the local user's grouping, ordering or timestamps.
+                    counts.warn("已有本机音频分组设置保留，旧配置待确认")
                     usedGroupIds.add(match.id)
                     if (group.id > 0L) groupIdMap[assetType to group.id] = match.id
                 } else {
@@ -518,8 +522,8 @@ internal object ExtendedFeatureBackup {
                     usedGroupIds.add(insertedId)
                     existingGroups.add(group.copy(id = insertedId, name = name, assetType = assetType))
                     if (group.id > 0L) groupIdMap[assetType to group.id] = insertedId
+                    counts.applied++
                 }
-                counts.applied++
             }
 
             val existingTracks = dao.tracks().toMutableList()
@@ -529,26 +533,28 @@ internal object ExtendedFeatureBackup {
                 val mappedGroupId = if (track.groupId == 0L) 0L else groupIdMap[assetType to track.groupId]
                     ?: run { counts.warn("音频分组未映射"); return@forEach }
                 val unused = existingTracks.filterNot { it.id in usedTrackIds }
-                val match = if (track.checksum.isNotBlank()) {
-                    val matching = unused.filter { ReadAloudBgmTrack.normalizeAssetType(it.assetType) == assetType && it.checksum == track.checksum }
-                    matching.singleOrNull() ?: matching.singleOrNull { it.createdAt == track.createdAt && it.name == track.name }
+                val matches = if (track.checksum.isNotBlank()) {
+                    unused.filter { ReadAloudBgmTrack.normalizeAssetType(it.assetType) == assetType && it.checksum == track.checksum }
                 } else {
-                    unused.singleOrNull {
+                    unused.filter {
                         ReadAloudBgmTrack.normalizeAssetType(it.assetType) == assetType &&
                             it.fileName == track.fileName && it.name == track.name && it.createdAt == track.createdAt
                     }
                 }
+                val match = matches.singleOrNull() ?: if(track.checksum.isNotBlank())
+                    matches.singleOrNull { it.createdAt == track.createdAt && it.name == track.name } else null
+                if(matches.isNotEmpty() && match == null) {
+                    counts.warn("音频曲目身份冲突，旧配置待确认")
+                    return@forEach
+                }
                 val resolvedPath = match?.filePath.orEmpty()
                 if(existingPathOrEmpty(resolvedPath).isBlank()) counts.warn("音频文件未恢复")
                 if (match != null) {
-                    val updated = track.copy(
-                        id = match.id,
-                        groupId = mappedGroupId,
-                        assetType = assetType,
-                        filePath = resolvedPath,
-                        enabled = match.enabled
-                    )
-                    dao.updateTrack(updated)
+                    // A checksum or legacy metadata match does not authorize
+                    // replacing a local track's name, group, tags, volume,
+                    // order, timing or enabled state. The original encrypted
+                    // snapshot remains available for later explicit restore.
+                    counts.warn("已有本机音频曲目设置保留，旧配置待确认")
                     usedTrackIds.add(match.id)
                 } else {
                     val inserted = track.copy(
@@ -561,8 +567,8 @@ internal object ExtendedFeatureBackup {
                     val newId = dao.insertTrack(inserted)
                     usedTrackIds.add(newId)
                     existingTracks.add(inserted.copy(id = newId))
+                    counts.applied++
                 }
-                counts.applied++
             }
             // assignmentCaches intentionally not activated until P0b maps track IDs.
         }
