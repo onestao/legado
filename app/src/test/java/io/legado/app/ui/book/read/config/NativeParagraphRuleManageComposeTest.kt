@@ -124,6 +124,18 @@ class NativeParagraphRuleManageComposeTest {
         }
         fun nodes(view: View = root) = views(view).flatMap { it.semanticsOwner.getAllSemanticsNodes(false) }
         fun tag(tag: String) = nodes().firstOrNull { it.config.getOrNull(SemanticsProperties.TestTag) == tag }
+        var frameBitmap: Bitmap? = null
+        fun drawFrame(view: View, w: Int, h: Int) {
+            val bitmap = frameBitmap?.takeIf { it.width == w && it.height == h }
+                ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also {
+                    frameBitmap?.recycle()
+                    frameBitmap = it
+                }
+            bitmap.eraseColor(0)
+            // A real View traversal ends in draw. On Robolectric, measure/layout
+            // alone can leave Compose placement layers undrawn until screenshots.
+            view.draw(Canvas(bitmap))
+        }
         fun settle(view: View = root, w: Int = width, h: Int = height) {
             repeat(4) {
                 Snapshot.sendApplyNotifications()
@@ -131,16 +143,9 @@ class NativeParagraphRuleManageComposeTest {
                 view.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
                     View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY))
                 view.layout(0, 0, w, h)
+                drawFrame(view, w, h)
             }
             activity.supportFragmentManager.executePendingTransactions()
-        }
-        fun await(label: String, check: () -> Boolean) {
-            repeat(100) {
-                settle()
-                if (check()) return
-                Thread.sleep(20)
-            }
-            fail("Missing actual $label: ${nodes().map { it.config.getOrNull(SemanticsProperties.Text) }}")
         }
         fun screenshot(name: String, view: View = root, w: Int = width, h: Int = height) {
             System.getProperty("native.qa.preview.dir")?.let { path ->
@@ -153,6 +158,37 @@ class NativeParagraphRuleManageComposeTest {
                     }
                 } finally { bitmap.recycle() }
             }
+        }
+        fun diagnose(label: String) {
+            val model = runCatching {
+                val method = activity.javaClass.getDeclaredMethod("getRules").apply { isAccessible = true }
+                @Suppress("UNCHECKED_CAST")
+                (method.invoke(activity) as List<ParagraphRule>).map { it.id }
+            }.fold(onSuccess = { it.toString() }, onFailure = { "unavailable: ${it.javaClass.simpleName}" })
+            val activityState = listOf("getLoaded", "getLoading", "getBusy", "getDragging").associateWith { name ->
+                runCatching {
+                    activity.javaClass.getDeclaredMethod(name).apply { isAccessible = true }.invoke(activity)
+                }.getOrNull()
+            }
+            val tagged = nodes().mapNotNull { node ->
+                val tag = node.config.getOrNull(SemanticsProperties.TestTag) ?: return@mapNotNull null
+                if (!tag.startsWith("paragraph-")) return@mapNotNull null
+                "$tag bounds=${node.boundsInRoot} disabled=${SemanticsProperties.Disabled in node.config}" +
+                    " click=${SemanticsActions.OnClick in node.config}" +
+                    " customActions=${node.config.getOrNull(SemanticsActions.CustomActions)?.size}"
+            }
+            println("ACTUAL failure $label activity=${System.identityHashCode(activity)} root=${System.identityHashCode(root)}" +
+                " attached=${root.isAttachedToWindow} dimensions=${root.width}x${root.height} model=$model state=$activityState rows=$tagged")
+            screenshot("failure-" + label.replace(Regex("[^a-zA-Z0-9]+"), "-"))
+        }
+        fun await(label: String, check: () -> Boolean) {
+            repeat(100) {
+                settle()
+                if (check()) return
+                Thread.sleep(20)
+            }
+            diagnose(label)
+            fail("Missing actual $label: ${nodes().map { it.config.getOrNull(SemanticsProperties.Text) }}")
         }
         fun tap(view: View, x: Float, y: Float, quick: Boolean = false) {
             val dispatch = views(view).first().view
@@ -167,7 +203,7 @@ class NativeParagraphRuleManageComposeTest {
         }
         try {
             await("actual current-book rows ready") {
-                tag("paragraph-rule:$first") != null && tag("paragraph-rule:$second") != null &&
+                root.isAttachedToWindow && tag("paragraph-rule:$first") != null && tag("paragraph-rule:$second") != null &&
                     tag("paragraph-drag:$first")?.config?.getOrNull(SemanticsActions.CustomActions)?.isNotEmpty() == true
             }
             screenshot("actual-paragraph-management")
@@ -230,14 +266,18 @@ class NativeParagraphRuleManageComposeTest {
             assertNull("Sorting must never route to login", shadowOf(activity).nextStartedActivity)
 
             if (recreate) {
+                val previousActivity = activity
+                val previousRoot = root
                 owner.recreate()
                 activity = owner.get()
                 root = activity.findViewById(android.R.id.content)
+                assertNotSame(previousActivity, activity)
+                assertNotSame(previousRoot, root)
                 assertNotNull(activity.findViewById<View>(R.id.compose_root))
                 await("recreated rule list and persisted order") {
                     val a = tag("paragraph-rule:$first")?.boundsInRoot
                     val b = tag("paragraph-rule:$second")?.boundsInRoot
-                    a != null && b != null && b.bottom <= a.top + 1f &&
+                    root.isAttachedToWindow && a != null && b != null && b.bottom <= a.top + 1f &&
                         tag("paragraph-drag:$second")?.config?.getOrNull(SemanticsActions.CustomActions)?.isNotEmpty() == true
                 }
                 screenshot("actual-paragraph-recreated")
@@ -279,6 +319,7 @@ class NativeParagraphRuleManageComposeTest {
             assertEquals(-1, actual.getIntExtra("bookType", 0))
             assertEquals(expectedChapter, actual.getIntExtra("chapterIndex", -1000))
         } finally {
+            frameBitmap?.recycle()
             owner.pause().stop().destroy()
             io {
                 val dao = appDb.paragraphRuleDao

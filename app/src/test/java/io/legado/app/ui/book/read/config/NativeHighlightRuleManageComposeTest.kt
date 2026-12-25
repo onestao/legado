@@ -97,6 +97,18 @@ class NativeHighlightRuleManageComposeTest {
         }
         fun nodes() = views(root).flatMap { it.semanticsOwner.getAllSemanticsNodes(false) }
         fun tag(tag: String) = nodes().firstOrNull { it.config.getOrNull(SemanticsProperties.TestTag) == tag }
+        var frameBitmap: Bitmap? = null
+        fun drawFrame(view: View, w: Int, h: Int) {
+            val bitmap = frameBitmap?.takeIf { it.width == w && it.height == h }
+                ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also {
+                    frameBitmap?.recycle()
+                    frameBitmap = it
+                }
+            bitmap.eraseColor(0)
+            // A real View traversal ends in draw. On Robolectric, measure/layout
+            // alone can leave Compose placement layers undrawn until screenshots.
+            view.draw(Canvas(bitmap))
+        }
         fun settle() {
             repeat(4) {
                 Snapshot.sendApplyNotifications()
@@ -104,15 +116,8 @@ class NativeHighlightRuleManageComposeTest {
                 root.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
                     View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
                 root.layout(0, 0, width, height)
+                drawFrame(root, width, height)
             }
-        }
-        fun await(label: String, check: () -> Boolean) {
-            repeat(100) {
-                settle()
-                if (check()) return
-                Thread.sleep(20)
-            }
-            fail("Missing actual $label: ${nodes().map { it.config.getOrNull(SemanticsProperties.Text) }}")
         }
         fun screenshot(name: String) {
             System.getProperty("native.qa.preview.dir")?.let { path ->
@@ -126,8 +131,39 @@ class NativeHighlightRuleManageComposeTest {
                 } finally { bitmap.recycle() }
             }
         }
+        fun diagnose(label: String) {
+            val model = runCatching {
+                val method = activity.javaClass.getDeclaredMethod("getVisibleRules").apply { isAccessible = true }
+                @Suppress("UNCHECKED_CAST")
+                (method.invoke(activity) as List<HighlightRule>).map { it.id }
+            }.fold(onSuccess = { it.toString() }, onFailure = { "unavailable: ${it.javaClass.simpleName}" })
+            val activityState = listOf("getLoaded", "getLoading", "getBusy", "getDragging").associateWith { name ->
+                runCatching {
+                    activity.javaClass.getDeclaredMethod(name).apply { isAccessible = true }.invoke(activity)
+                }.getOrNull()
+            }
+            val tagged = nodes().mapNotNull { node ->
+                val tag = node.config.getOrNull(SemanticsProperties.TestTag) ?: return@mapNotNull null
+                if (!tag.startsWith("highlight-")) return@mapNotNull null
+                "$tag bounds=${node.boundsInRoot} disabled=${SemanticsProperties.Disabled in node.config}" +
+                    " click=${SemanticsActions.OnClick in node.config}" +
+                    " customActions=${node.config.getOrNull(SemanticsActions.CustomActions)?.size}"
+            }
+            println("ACTUAL failure $label activity=${System.identityHashCode(activity)} root=${System.identityHashCode(root)}" +
+                " attached=${root.isAttachedToWindow} dimensions=${root.width}x${root.height} model=$model state=$activityState rows=$tagged")
+            screenshot("failure-" + label.replace(Regex("[^a-zA-Z0-9]+"), "-"))
+        }
+        fun await(label: String, check: () -> Boolean) {
+            repeat(100) {
+                settle()
+                if (check()) return
+                Thread.sleep(20)
+            }
+            diagnose(label)
+            fail("Missing actual $label: ${nodes().map { it.config.getOrNull(SemanticsProperties.Text) }}")
+        }
         try {
-            await("first rule") { tag("highlight-rule:${first.id}") != null }
+            await("first rule") { root.isAttachedToWindow && tag("highlight-rule:${first.id}") != null }
             screenshot("actual-highlight-management")
             val field = nodes().first { SemanticsActions.SetText in it.config }
             field.config.getOrNull(SemanticsActions.RequestFocus)?.action?.invoke()
@@ -224,12 +260,16 @@ class NativeHighlightRuleManageComposeTest {
                 tag("highlight-drag:${second.id}")?.config?.getOrNull(SemanticsActions.CustomActions)?.isNotEmpty() == true
             }
             if (recreate) {
+                val previousActivity = activity
+                val previousRoot = root
                 owner.recreate()
                 activity = owner.get()
                 root = activity.findViewById(android.R.id.content)
+                assertNotSame(previousActivity, activity)
+                assertNotSame(previousRoot, root)
                 assertNotNull(activity.findViewById<View>(io.legado.app.R.id.compose_root))
                 await("recreated query and ordered rules") {
-                    tag("highlight-rule:${second.id}") != null && tag("highlight-rule:${first.id}") != null &&
+                    root.isAttachedToWindow && tag("highlight-rule:${second.id}") != null && tag("highlight-rule:${first.id}") != null &&
                         tag("highlight-rule:${hidden.id}") == null &&
                         tag("highlight-drag:${second.id}")?.config?.getOrNull(SemanticsActions.CustomActions)?.isNotEmpty() == true
                 }
@@ -261,6 +301,7 @@ class NativeHighlightRuleManageComposeTest {
             assertEquals(second.id, actualIntent.getStringExtra("id"))
             assertEquals(bookUrl, actualIntent.getStringExtra("bookUrl"))
         } finally {
+            frameBitmap?.recycle()
             owner.pause().stop().destroy()
             listOf(first, hidden, second).forEach { store.delete(it.id) }
         }

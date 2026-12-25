@@ -106,11 +106,21 @@ class NativeBgmManagementMigrationTest {
                 assertTrue(image.compress(Bitmap.CompressFormat.PNG,100,it))}
             image.recycle()
         }
+        // Robolectric PAUSED/native graphics does not automatically execute the
+        // complete ViewRoot traversal. Lazy rows can be visible after draw yet
+        // missing from the earlier semantics snapshot (stage2 failure PNGs).
+        // Drive the same attached views through a complete rendering frame, not
+        // a substituted model or an increased wait budget.
+        val frameBitmap=Bitmap.createBitmap(390,844,Bitmap.Config.ARGB_8888)
+        val frameCanvas=Canvas(frameBitmap)
+        fun drawFrame(view:View) {
+            if(view.isAttachedToWindow && view.width>0 && view.height>0) {
+                frameBitmap.eraseColor(android.graphics.Color.TRANSPARENT)
+                view.draw(frameCanvas)
+            }
+        }
         fun pump() {
             Snapshot.sendApplyNotifications()
-            root.measure(View.MeasureSpec.makeMeasureSpec(390,View.MeasureSpec.EXACTLY),
-                View.MeasureSpec.makeMeasureSpec(844,View.MeasureSpec.EXACTLY))
-            root.layout(0,0,390,844)
             // Real Android popup has repeating layout callbacks; avoid spinning
             // idleFor when the popup exists. Otherwise advance a normal frame.
             val looper=shadowOf(Looper.getMainLooper())
@@ -118,21 +128,39 @@ class NativeBgmManagementMigrationTest {
                 looper.runOneTask()
             } else looper.idleFor(Duration.ofMillis(16))
             manager.executePendingTransactions()
+            root.measure(View.MeasureSpec.makeMeasureSpec(390,View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(844,View.MeasureSpec.EXACTLY))
+            root.layout(0,0,390,844)
+            drawFrame(root)
             manager.fragments.filterIsInstance<DialogFragment>().filter { it.dialog?.isShowing==true }.forEach{
                 it.dialog?.window?.decorView?.takeIf(View::isAttachedToWindow)?.let{ view ->
                     view.measure(View.MeasureSpec.makeMeasureSpec(360,View.MeasureSpec.EXACTLY),
                         View.MeasureSpec.makeMeasureSpec(760,View.MeasureSpec.AT_MOST))
                     view.layout(0,0,view.measuredWidth,view.measuredHeight)
+                    drawFrame(view)
                 }
             }
+            // Let PopupLayout itself manage its measured size and screen anchor.
+            // Draw only already attached/measured real popup windows.
+            windowViews().filter { it.javaClass.name=="androidx.compose.ui.window.PopupLayout" }
+                .forEach(::drawFrame)
+            Snapshot.sendApplyNotifications()
         }
         fun await(label:String,condition:()->Boolean) {
             repeat(650){ pump(); if(condition())return; Thread.sleep(4) }
             val text=nodes(root,false).flatMap{it.config.getOrNull(SemanticsProperties.Text).orEmpty().map{v->v.text}}
             val tags=nodes(root,false).mapNotNull{it.config.getOrNull(SemanticsProperties.TestTag)}
             val scope=activity.javaClass.getDeclaredField("currentAssetType").apply{isAccessible=true}.get(activity)
+            val listBefore=nodes(root,false).firstOrNull{
+                it.config.getOrNull(SemanticsProperties.TestTag)=="bgm-list-$scope"
+            }?.let { "${it.boundsInRoot}, children=${it.children.size}" }
             screenshot("failure-${engine.name}")
-            fail("Timed out $label; actual scope=$scope; tags=$tags; text=$text; DAO scope sizes=" +
+            val afterDraw=nodes(root,false).flatMap{it.config.getOrNull(SemanticsProperties.Text).orEmpty().map{v->v.text}}
+            val listAfter=nodes(root,false).firstOrNull{
+                it.config.getOrNull(SemanticsProperties.TestTag)=="bgm-list-$scope"
+            }?.let { "${it.boundsInRoot}, children=${it.children.size}" }
+            fail("Timed out $label; actual scope=$scope; tags=$tags; text=$text; textAfterDraw=$afterDraw; " +
+                "listBefore=$listBefore; listAfter=$listAfter; DAO scope sizes=" +
                 "${dao.enabledTracksByType(ReadAloudBgmTrack.TYPE_BGM).size}/${dao.enabledTracksByType(ReadAloudBgmTrack.TYPE_SFX).size}")
         }
         fun contains(view:View,label:String)=nodes(view,false).any{
@@ -163,7 +191,12 @@ class NativeBgmManagementMigrationTest {
                 assertTrue(composeRoot.dispatchTouchEvent(up))
             }finally{down.recycle();up.recycle()}
             await("physical tab $label => $targetScope") {
-                nodes(root,false).any{it.config.getOrNull(SemanticsProperties.TestTag)=="bgm-list-$targetScope"}
+                val all=nodes(root,false)
+                all.any{it.config.getOrNull(SemanticsProperties.TestTag)=="bgm-list-$targetScope"} &&
+                    (engine!=UiDesignEngine.MATERIAL_EXPRESSIVE || all.any {
+                        it.config.getOrNull(SemanticsProperties.TestTag)=="bgm-tab-$targetScope" &&
+                            it.config.getOrNull(SemanticsProperties.Selected)==true
+                    })
             }
         }
         fun dialogRoot():View?=manager.fragments.filterIsInstance<DialogFragment>().lastOrNull{
@@ -204,6 +237,12 @@ class NativeBgmManagementMigrationTest {
             // Prove physical SFX tab first, before any dialog changes focus.
             pointerTab("音效",ReadAloudBgmTrack.TYPE_SFX)
             await("initial SFX scope"){contains(root,"开门音效")&&!contains(root,"晨间配乐")}
+            // Actually interact with the newly laid-out SFX row, not just its
+            // screenshot or a presentation-state reflection.
+            click(root,"环境音效");await("collapse SFX"){
+                action(root,"环境音效")!=null&&!contains(root,"开门音效")
+            }
+            click(root,"环境音效");await("expand SFX"){contains(root,"开门音效")}
             screenshot("actual-sfx-${engine.name}")
             pointerTab("配乐",ReadAloudBgmTrack.TYPE_BGM)
             await("return BGM"){contains(root,"晨间配乐")&&!contains(root,"开门音效")}
@@ -284,6 +323,7 @@ class NativeBgmManagementMigrationTest {
                 assertTrue(sfxFile.exists())
             }
         } finally {
+            frameBitmap.recycle()
             controller.pause().stop().destroy()
             synthetic.delete();sfxFile.delete()
             AppConfig.themeMode=oldMode;AppConfig.isEInkMode=oldInk;UiDesignPreferences.write(app,old)
