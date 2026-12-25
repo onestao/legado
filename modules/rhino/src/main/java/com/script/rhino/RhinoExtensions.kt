@@ -40,26 +40,27 @@ inline fun <T> suspendContinuation(crossinline block: suspend CoroutineScope.() 
 }
 
 inline fun <T> runScriptWithContext(context: CoroutineContext, block: () -> T): T {
+    // An already-active plain Rhino Context belongs to another entry/factory. Do not
+    // replace it or increment its enter count before rejecting the incompatible scope.
+    val active = Context.getCurrentContext()
+    check(active == null || active is RhinoContext) { "Incompatible active Rhino context" }
+    // App startup registers wrappers asynchronously. Initialize the actual engine's
+    // global factory before the first enter, even when the coroutine is first to use JS.
     RhinoScriptEngine
-    val rhinoContext = Context.enter() as RhinoContext
-    val previousCoroutineContext = rhinoContext.coroutineContext
-    rhinoContext.coroutineContext = context.minusKey(ContinuationInterceptor)
+    val entered = Context.enter()
     try {
-        return block()
+        check(entered is RhinoContext) { "Rhino context factory did not provide RhinoContext" }
+        val previousCoroutineContext = entered.coroutineContext
+        entered.coroutineContext = context.minusKey(ContinuationInterceptor)
+        try {
+            return block()
+        } finally {
+            entered.coroutineContext = previousCoroutineContext
+        }
     } finally {
-        rhinoContext.coroutineContext = previousCoroutineContext
         Context.exit()
     }
 }
 
-suspend inline fun <T> runScriptWithContext(block: () -> T): T {
-    val rhinoContext = Context.enter() as RhinoContext
-    val previousCoroutineContext = rhinoContext.coroutineContext
-    rhinoContext.coroutineContext = currentCoroutineContext().minusKey(ContinuationInterceptor)
-    try {
-        return block()
-    } finally {
-        rhinoContext.coroutineContext = previousCoroutineContext
-        Context.exit()
-    }
-}
+suspend inline fun <T> runScriptWithContext(block: () -> T): T =
+    runScriptWithContext(currentCoroutineContext(), block)
