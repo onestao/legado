@@ -1,210 +1,270 @@
 {
   "mode": "DIAGNOSTIC_ONLY",
-  "build_head": "4744dd515ba5f387131ed6c695ee9e531db90f79",
-  "build_tree": "6c0b4244c57a8383399b3a534262d2c95c1a1182",
-  "parent": "1958ec593aced694b2946f00d92bc09cedc95b75",
-  "parent_tree": "3d1d0e2e30c63638c4d9e2b3687f821f9303dcf8",
-  "run": 51759281699,
+  "build_head": "931b48601f35fe7adf2e50f024f05e47c97a95c3",
+  "build_tree": "67ca184436a1e0b708c915325944c6568382344f",
+  "run": 51769238273,
   "attempt": 1,
-  "job": 160010452636,
-  "version_code": 29969819,
-  "version_name": "3.26.12251659debug",
+  "version_code": 29969898,
+  "version_name": "3.26.12251818debug",
+  "known_failure": "io.legado.app.help.storage.NativeAiProviderBackupRoundTripTest.actualZipRestoresOrderDefaultAndExplicitFollowOverTargetOverride",
   "artifacts": [
     {
-      "id": 17839080909,
+      "id": 17843040440,
+      "name": "legado-compose-build-proof",
+      "size": 500,
+      "digest": "sha256:12118dfc4ce92353a8bb4bcb17647467f6c18dc5d49122dd7263eeed8a777f11"
+    },
+    {
+      "id": 17842467598,
       "name": "legado-compose-native-stage2",
-      "size": 1400025,
-      "digest": "sha256:5add528501be1de68961fa9fc684ba18eac682142afb87d39b48a58621979ea6"
+      "size": 1403510,
+      "digest": "sha256:de65ea7a0fe0430372749d3d2b26d4d5f8bf912f063c9ca702045535da571d44"
     },
     {
-      "id": 17838658973,
+      "id": 17842227941,
       "name": "legado-compose-native-stage4-a",
-      "size": 1414654,
-      "digest": "sha256:187ed7defb3d21b091039917fcf48c65d87ff52cc12156378d49e754deb4bed2"
+      "size": 2248339,
+      "digest": "sha256:3feb932bb713894628ce5b545dc9882fdc8d63364b95223be09523825aecefcc"
     },
     {
-      "id": 17839215584,
+      "id": 17841628802,
       "name": "legado-compose-native-stage4-b",
-      "size": 2123818,
-      "digest": "sha256:196d57cddf813d9357f9ad9305e3ad7222443baf86c915b324935ef8e629340a"
+      "size": 2124117,
+      "digest": "sha256:e3ee4e19315bbdc8aa9c944536d92ee1e66f9b2e33cc61e78eb969943e9c8b03"
     },
     {
-      "id": 17838814532,
+      "id": 17843225497,
       "name": "legado-compose-native-stage4-c",
-      "size": 4537389,
-      "digest": "sha256:56624837df0be64be0c0c2a1e182ea3d83c931111ea7347f06653a371b6a856f"
+      "size": 4538364,
+      "digest": "sha256:3e40f28be1f2c37246cc83081f98cc3ed36925950d633442e9e29cccbb796b7a"
     },
     {
-      "id": 17839405482,
+      "id": 17842284406,
       "name": "legado-compose-native-stage4-d",
-      "size": 31350,
-      "digest": "sha256:d60db644c0bdacc0f386d549b9c72507aed299b277d24ffbeb61bb656a7124d6"
+      "size": 31625,
+      "digest": "sha256:d81d8a024e4ecf019ccbac85d815ee1cd9ec6b77d7b215ae2ad08d59285dc645"
     },
     {
-      "id": 17838558693,
+      "id": 17843135055,
       "name": "legado-compose-native-stage4-e",
-      "size": 130131,
-      "digest": "sha256:a6017b9bcabc283acd910cb2bdb118ba99711f12e79be145b3fe9cf7aa3d5e3b"
+      "size": 130416,
+      "digest": "sha256:b65ca0981b7685630a220afb0a031008d12c647dc673c5c61be9df9261c0bcc0"
     },
     {
-      "id": 17838267621,
+      "id": 17842373712,
       "name": "legado-compose-stage3-core",
-      "size": 3524,
-      "digest": "sha256:22c685e02f04e9809580ba331c65dff4748ab0f568558fa307b3b5a80231f537"
+      "size": 3871,
+      "digest": "sha256:7fb4c72ebd15ad54c11e98d8a3922cab86c4d1a002ddbd173ee730ec6b5e6542"
     },
     {
-      "id": 17838825714,
+      "id": 17842671347,
       "name": "legado-compose-stage4-core",
-      "size": 7452,
-      "digest": "sha256:f76251cd5fe1680a06aa2c777aa11db396441b2bc8828b0ecad8a22137a9e013"
+      "size": 7803,
+      "digest": "sha256:fec523c9547b54c7c8733d93556a42a9f68bf6e2845d4497f4d12dcbbe9fb010"
     },
     {
-      "id": 17838506681,
+      "id": 17842985629,
       "name": "legado-debug-apk-arm64-v8a",
-      "size": 55932331,
-      "digest": "sha256:df647a63b4fc831f7669bcda926a6431e81efc035d5bcc5701e349a946dd6224"
+      "size": 59406648,
+      "digest": "sha256:93b480f2b3279e41f2b9c104ccdf5a5e8f77e8c771c56e4b202bc28525ff4ffa"
     },
     {
-      "id": 17838627924,
+      "id": 17842832181,
       "name": "legado-device-tests-arm64-v8a",
-      "size": 1737666,
-      "digest": "sha256:1dce466d323021efdf57e1d9f31782e3f0a8bdb5c1dbd77c74ee3829d79eda9c"
+      "size": 1763781,
+      "digest": "sha256:78683f768bcf5d5f73bc8d6e683c284e9fda52fddc2c1d850816df4ab73155f0"
     }
   ],
   "app": {
-    "sha256": "e9ae4e1f6783cabebcf8b50c42f5ad85c3dd6c963afbecbeeccf292bfdfaa69b",
-    "bytes": 62049118
+    "sha256": "227d5aa69e7a8f119e9bc2d97e79d24899c2cdb8f9caaa3df56ad156b9c5edf3",
+    "bytes": 65612226
   },
   "instrumentation": {
-    "sha256": "d2aefa342db119562fda9aa1799fc0dc0b3435f918264c54345491a5eaa19949",
-    "bytes": 1845859,
+    "sha256": "3b17413fb15661e765a67ddb51f3390671c719e392c6c2efce9303bdecc05048",
+    "bytes": 1873363,
     "test_class": "io.legado.app.ui.widget.compose.LegadoBackdropDeviceTest"
   },
-  "steps": [
+  "jobs": [
     {
-      "number": 9,
-      "name": "Pin isolated test build identity",
-      "conclusion": "success"
+      "id": 160042445504,
+      "name": "check-and-build",
+      "conclusion": "failure",
+      "steps": [
+        {
+          "number": 10,
+          "name": "Pin isolated test build identity",
+          "conclusion": "success"
+        },
+        {
+          "number": 11,
+          "name": "Compile check",
+          "conclusion": "success"
+        },
+        {
+          "number": 12,
+          "name": "Verify actual generated Stage5 Room schema 118",
+          "conclusion": "success"
+        },
+        {
+          "number": 17,
+          "name": "Run targeted unit tests",
+          "conclusion": "success"
+        },
+        {
+          "number": 18,
+          "name": "Verify exact new Compose AI core methods (no skipped tests)",
+          "conclusion": "success"
+        },
+        {
+          "number": 19,
+          "name": "Retain Compose AI core reports before native workers",
+          "conclusion": "success"
+        },
+        {
+          "number": 20,
+          "name": "Verify Phase4 gate manifest and rejection fixtures",
+          "conclusion": "success"
+        },
+        {
+          "number": 21,
+          "name": "Verify exact Phase4 core methods (no skipped tests)",
+          "conclusion": "success"
+        },
+        {
+          "number": 22,
+          "name": "Retain Phase4 core reports before native workers",
+          "conclusion": "success"
+        },
+        {
+          "number": 24,
+          "name": "Build APK",
+          "conclusion": "success"
+        },
+        {
+          "number": 25,
+          "name": "Verify isolated TTS test package",
+          "conclusion": "success"
+        },
+        {
+          "number": 26,
+          "name": "Verify Compose instrumentation APK (separate, same build)",
+          "conclusion": "success"
+        },
+        {
+          "number": 27,
+          "name": "Upload Compose instrumentation APK artifact",
+          "conclusion": "success"
+        },
+        {
+          "number": 29,
+          "name": "Upload APK artifact",
+          "conclusion": "success"
+        },
+        {
+          "number": 30,
+          "name": "Record exact build and test-pair provenance",
+          "conclusion": "success"
+        },
+        {
+          "number": 31,
+          "name": "Retain exact build and test-pair provenance",
+          "conclusion": "success"
+        },
+        {
+          "number": 32,
+          "name": "Verify migrated Compose screens with fresh native test workers",
+          "conclusion": "failure"
+        },
+        {
+          "number": 33,
+          "name": "Retain native Compose test results and screenshots",
+          "conclusion": "success"
+        }
+      ]
     },
     {
-      "number": 10,
-      "name": "Compile check",
-      "conclusion": "success"
+      "id": 160042445510,
+      "name": "compose-native-phase4 (ac)",
+      "conclusion": "success",
+      "steps": [
+        {
+          "number": 3,
+          "name": "Verify exact shared source and attempt",
+          "conclusion": "success"
+        },
+        {
+          "number": 9,
+          "name": "Prepare actual native test classpath and resources",
+          "conclusion": "success"
+        },
+        {
+          "number": 10,
+          "name": "Verify Compose Phase4 A: AI settings and Discover",
+          "conclusion": "success"
+        },
+        {
+          "number": 11,
+          "name": "Retain Phase4 native group A results and screenshots",
+          "conclusion": "success"
+        },
+        {
+          "number": 14,
+          "name": "Verify Compose Phase4 C: existing full player, pager and audio home",
+          "conclusion": "success"
+        },
+        {
+          "number": 15,
+          "name": "Retain Phase4 native group C results and screenshots",
+          "conclusion": "success"
+        }
+      ]
     },
     {
-      "number": 14,
-      "name": "Run targeted unit tests",
-      "conclusion": "success"
-    },
-    {
-      "number": 15,
-      "name": "Verify exact new Compose AI core methods (no skipped tests)",
-      "conclusion": "success"
-    },
-    {
-      "number": 16,
-      "name": "Retain Compose AI core reports before native workers",
-      "conclusion": "success"
-    },
-    {
-      "number": 17,
-      "name": "Verify Phase4 gate manifest and rejection fixtures",
-      "conclusion": "success"
-    },
-    {
-      "number": 18,
-      "name": "Verify exact Phase4 core methods (no skipped tests)",
-      "conclusion": "success"
-    },
-    {
-      "number": 19,
-      "name": "Retain Phase4 core reports before native workers",
-      "conclusion": "success"
-    },
-    {
-      "number": 21,
-      "name": "Build APK",
-      "conclusion": "success"
-    },
-    {
-      "number": 22,
-      "name": "Verify isolated TTS test package",
-      "conclusion": "success"
-    },
-    {
-      "number": 23,
-      "name": "Verify Compose instrumentation APK (separate, same build)",
-      "conclusion": "success"
-    },
-    {
-      "number": 24,
-      "name": "Upload Compose instrumentation APK artifact",
-      "conclusion": "success"
-    },
-    {
-      "number": 26,
-      "name": "Upload APK artifact",
-      "conclusion": "success"
-    },
-    {
-      "number": 27,
-      "name": "Verify migrated Compose screens with fresh native test workers",
-      "conclusion": "success"
-    },
-    {
-      "number": 28,
-      "name": "Retain native Compose test results and screenshots",
-      "conclusion": "success"
-    },
-    {
-      "number": 29,
-      "name": "Verify Compose Phase4 A: AI settings and Discover",
-      "conclusion": "failure"
-    },
-    {
-      "number": 30,
-      "name": "Retain Phase4 native group A results and screenshots",
-      "conclusion": "success"
-    },
-    {
-      "number": 31,
-      "name": "Verify Compose Phase4 B: player, catalog, rate and media",
-      "conclusion": "success"
-    },
-    {
-      "number": 32,
-      "name": "Retain Phase4 native group B results and screenshots",
-      "conclusion": "success"
-    },
-    {
-      "number": 33,
-      "name": "Verify Compose Phase4 C: existing full player, pager and audio home",
-      "conclusion": "success"
-    },
-    {
-      "number": 34,
-      "name": "Retain Phase4 native group C results and screenshots",
-      "conclusion": "success"
-    },
-    {
-      "number": 35,
-      "name": "Verify Compose Phase4 D: existing retained-store lifecycle",
-      "conclusion": "success"
-    },
-    {
-      "number": 36,
-      "name": "Retain Phase4 native group D results and screenshots",
-      "conclusion": "success"
-    },
-    {
-      "number": 37,
-      "name": "Verify Compose Phase4 E: exact main chrome navigation and lifecycle",
-      "conclusion": "success"
-    },
-    {
-      "number": 38,
-      "name": "Retain Phase4 native group E results and screenshots",
-      "conclusion": "success"
+      "id": 160042445548,
+      "name": "compose-native-phase4 (bde)",
+      "conclusion": "success",
+      "steps": [
+        {
+          "number": 3,
+          "name": "Verify exact shared source and attempt",
+          "conclusion": "success"
+        },
+        {
+          "number": 9,
+          "name": "Prepare actual native test classpath and resources",
+          "conclusion": "success"
+        },
+        {
+          "number": 12,
+          "name": "Verify Compose Phase4 B: player, catalog, rate and media",
+          "conclusion": "success"
+        },
+        {
+          "number": 13,
+          "name": "Retain Phase4 native group B results and screenshots",
+          "conclusion": "success"
+        },
+        {
+          "number": 16,
+          "name": "Verify Compose Phase4 D: existing retained-store lifecycle",
+          "conclusion": "success"
+        },
+        {
+          "number": 17,
+          "name": "Retain Phase4 native group D results and screenshots",
+          "conclusion": "success"
+        },
+        {
+          "number": 18,
+          "name": "Verify Compose Phase4 E: exact main chrome navigation and lifecycle",
+          "conclusion": "success"
+        },
+        {
+          "number": 19,
+          "name": "Retain Phase4 native group E results and screenshots",
+          "conclusion": "success"
+        }
+      ]
     }
   ]
 }

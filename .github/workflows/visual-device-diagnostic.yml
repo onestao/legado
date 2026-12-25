@@ -22,7 +22,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 3
-      - name: Verify exact failed-A source and passed independent gates; download original APK pair
+      - name: Verify exact diagnostic provenance and passed independent gates; download original APK pair
         id: pin
         shell: bash
         timeout-minutes: 8
@@ -31,7 +31,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p visual-device-results
-          echo 'DIAGNOSTIC ONLY: failed A; never full acceptance or release' > visual-device-results/diagnostic-scope.txt
+          echo 'DIAGNOSTIC ONLY: 65/66 native; known backup failure; never full acceptance or release' > visual-device-results/diagnostic-scope.txt
           python3 .github/scripts/verify-phase4-diagnostic.py
       - name: Verify APK identity
         shell: bash
@@ -244,9 +244,9 @@ jobs:
           g0_files=(g0/initial.png g0/down.png g0/drag-no-dispersion.png g0/drag-dispersion.png g0/released.png g0/cancel-before.png g0/cancel-after.png g0/source-inverted.png g0/off.png g0/metrics.txt)
           pull_evidence() {
             local file="$1"
-            if timeout 15 adb shell run-as "$PKG" test -f "files/visual-device-instrumentation/$file"; then
+            if timeout 15 adb shell run-as "$PKG" test -f "files/visual-device-instrumentation/$file" </dev/null; then
               mkdir -p "visual-device-results/pixelcopy/$(dirname "$file")"
-              timeout 15 adb exec-out run-as "$PKG" cat "files/visual-device-instrumentation/$file" > "visual-device-results/pixelcopy/$file" || true
+              timeout 15 adb exec-out run-as "$PKG" cat "files/visual-device-instrumentation/$file" </dev/null > "visual-device-results/pixelcopy/$file" || true
             fi
           }
           for file in "${old_files[@]}"; do pull_evidence "$file"; done
@@ -257,7 +257,7 @@ jobs:
             # Exact names authored by the device methods; retain partial real evidence.
             while IFS= read -r file; do pull_evidence "$file"; done < <(python3 .github/scripts/verify-phase4-device.py files)
           fi
-          timeout 15 adb logcat -d -s LegadoBackdrop:D LegadoG0:I AndroidRuntime:E > visual-device-results/instrumentation-renderer.txt || true
+          timeout 15 adb logcat -d -s LegadoBackdrop:D LegadoG0:I LegadoG1Main:I LegadoPlayerOptics:I AndroidRuntime:E > visual-device-results/instrumentation-renderer.txt || true
           HAS_G0="${{ steps.pin.outputs.has_g0 }}" HAS_PHASE4="${{ steps.pin.outputs.has_phase4 }}" python3 - <<'PY'
           import os, collections, re
           from pathlib import Path
@@ -365,7 +365,7 @@ jobs:
         uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: legado-compose-device-diagnostic-api36
+          name: legado-compose-device-diagnostic-api36-${{ github.run_id }}
           path: visual-device-results/
           if-no-files-found: warn
           retention-days: 3
