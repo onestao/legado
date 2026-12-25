@@ -1,8 +1,10 @@
 package io.legado.app.ui.book.audio
 
+import android.animation.ValueAnimator
 import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
@@ -23,9 +25,11 @@ import io.legado.app.lib.theme.UiDesignPreferences
 import io.legado.app.model.AudioPlay
 import io.legado.app.ui.widget.compose.LegadoComposeTheme
 import io.legado.app.ui.book.read.PlayerCoverIdentity
+import io.legado.app.ui.book.read.readerMotionEnabled
 import io.legado.app.ui.book.read.PlayerBackdropOwnerKey
 import io.legado.app.ui.book.read.PlayerBackdropOwner
 import io.legado.app.ui.widget.compose.AppManagementMenuAction
+import io.legado.app.testing.captureVerifiedNativeView
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -34,6 +38,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.shadows.ShadowChoreographer
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.LooperMode
@@ -49,16 +54,65 @@ class NativeAudioPlayerScreenTest {
     @Test fun materialLightActualControlsAndCallbackScopes()=exercise(UiDesignEngine.MATERIAL_EXPRESSIVE,false)
     @Test fun miuixDarkActualControlsAndCallbackScopes()=exercise(UiDesignEngine.MIUIX,true)
 
+    // Diagnostic identity only, from the actual JVM executing this exact
+    // method in its fresh CI result directory. Never inspect other processes.
+    private fun registerNativeWorker(engine:UiDesignEngine) {
+        if(System.getenv("GITHUB_ACTIONS")!="true")return
+        try {
+            val method=if(engine==UiDesignEngine.MATERIAL_EXPRESSIVE)
+                "materialLightActualControlsAndCallbackScopes" else "miuixDarkActualControlsAndCallbackScopes"
+            val fullName="${NativeAudioPlayerScreenTest::class.java.name}.$method"
+            val head=checkNotNull(System.getenv("GITHUB_SHA"))
+            check(head.matches(Regex("[0-9a-f]{40}")))
+            val workspace=java.io.File(checkNotNull(System.getenv("GITHUB_WORKSPACE"))).canonicalFile
+            val previews=java.io.File(checkNotNull(System.getProperty("native.qa.preview.dir"))).canonicalFile
+            val result=checkNotNull(previews.parentFile)
+            check(result==java.io.File(workspace,"compose-native-stage4-b-results/$fullName").canonicalFile)
+            val pid=ProcessHandle.current().pid()
+            val stat=java.io.File("/proc/self/stat").readText().substringAfterLast(')').trim().split(Regex("\\s+"))
+            val ticks=stat[19];check(ticks.all(Char::isDigit) && ticks.isNotEmpty())
+            val marker=java.io.File(result,"native-known-worker.tsv")
+            check(!marker.exists())
+            val temp=java.io.File.createTempFile("known-worker-",".tmp",result)
+            try {
+                temp.writeText("$head\t$fullName\t$pid\t$ticks\n")
+                java.nio.file.Files.move(temp.toPath(),marker.toPath(),java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+            } finally { temp.delete() }
+            println("AUDIO-SCREEN-NATIVE exact worker diagnostic identity registered")
+        } catch (failure:Exception) {
+            // This is diagnostic-only, not a change to actual test assertions or
+            // acceptance. If unavailable, the watchdog explicitly reports it.
+            println("AUDIO-SCREEN-NATIVE worker diagnostic unavailable: ${failure.javaClass.simpleName}")
+        }
+        System.out.flush()
+    }
+
     private fun exercise(engine:UiDesignEngine,dark:Boolean) {
+        registerNativeWorker(engine)
         assumeTrue(System.getProperty("native.qa.resources.enabled")=="true")
+        val start=System.nanoTime()
+        fun checkpoint(label:String) {
+            println("AUDIO-SCREEN-NATIVE " + engine.name + " dark=" + dark +
+                " elapsedMs=" + ((System.nanoTime()-start)/1_000_000L) + " " + label)
+            System.out.flush()
+        }
+        checkpoint("fixture-start")
         RuntimeEnvironment.getApplication().injectAsAppCtx()
+        checkpoint("activity-setup-start")
         val owner=Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        checkpoint("activity-setup-complete")
         val activity=owner.get()
         val old=UiDesignPreferences.read(activity)
         val oldTheme=AppConfig.themeMode
         val oldInk=AppConfig.isEInkMode
         val host=ComposeView(activity)
         val bitmap=Bitmap.createBitmap(360,720,Bitmap.Config.ARGB_8888)
+        val canvas=Canvas(bitmap)
+        val oldFramePaused=ShadowChoreographer.isPaused()
+        val oldFrameDelay=ShadowChoreographer.getFrameDelay()
+        val durationSetter=ValueAnimator::class.java.getMethod("setDurationScale",Float::class.javaPrimitiveType)
+        val durationGetter=ValueAnimator::class.java.getMethod("getDurationScale")
+        val oldDuration=durationGetter.invoke(null) as Float
         val state=mutableStateOf(AudioPlayerUiState(bookUrl="fixture://one",title="Fixture audiobook",
             chapterTitle="Fixture chapter",chapterIndex=2,chapterUrl="fixture://chapter/2",
             realChapterCount=26,simulatedCount=26,cover=PlayerCoverIdentity("Fixture audiobook","Fixture author",null,null,false,null),
@@ -67,8 +121,17 @@ class NativeAudioPlayerScreenTest {
         val calls=mutableListOf<String>()
         val seeks=mutableListOf<Pair<Triple<String,Int,String>,Int>>()
         try {
+            // Real PLAY drives a legitimate infinite fluid animation. As in
+            // NativeReadAloudVisualReviewTest.materialActiveFluidDrawProbe,
+            // disable automatic Robolectric vsync, not production animation.
+            // Advance exactly 16ms per existing fixture frame.
+            ShadowChoreographer.setPaused(true)
+            ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
+            durationSetter.invoke(null,1f)
             AppConfig.themeMode=if(dark)"2" else "1";AppConfig.isEInkMode=false
+            assertTrue(readerMotionEnabled(activity,true))
             UiDesignPreferences.write(activity,old.copy(engine=engine,colorMode=UiDesignColorMode.SEED,seedArgb=0xffa92525.toInt(),glass=false))
+            checkpoint("attach-production-screen")
             activity.setContentView(host)
             host.setContent {LegadoComposeTheme {
                 AudioPlayerScreen(state.value,clock,{calls+="back"},{calls+="play"},{calls+="stop"},
@@ -82,12 +145,31 @@ class NativeAudioPlayerScreenTest {
                 if(v is ViewGroup)for(i in 0 until v.childCount)root(v.getChildAt(i))?.let{return it}
                 return null
             }
-            fun settle(){ repeat(16) {
-                Snapshot.sendApplyNotifications()
-                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
-                host.measure(View.MeasureSpec.makeMeasureSpec(360,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(720,View.MeasureSpec.EXACTLY))
-                host.layout(0,0,360,720);host.draw(Canvas(bitmap))
-            }}
+            var settleCount=0
+            var drawCount=0
+            fun settle(label:String) {
+                val step=++settleCount
+                checkpoint("settle-start " + step + " " + label)
+                repeat(16) { frame ->
+                    Snapshot.sendApplyNotifications()
+                    if(step==1 && frame==0) checkpoint("first-frame-before-idle")
+                    shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
+                    if(step==1 && frame==0) checkpoint("first-frame-after-idle")
+                    host.measure(View.MeasureSpec.makeMeasureSpec(360,View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(720,View.MeasureSpec.EXACTLY))
+                    host.layout(0,0,360,720)
+                    // Keep real rendered placement during the transition and
+                    // at its end; avoid 16 full software bitmap draws per click.
+                    if(frame==0 || frame==7 || frame==15) {
+                        bitmap.eraseColor(Color.TRANSPARENT)
+                        host.draw(canvas)
+                        drawCount++
+                    }
+                    if(step==1 && frame==0) checkpoint("first-frame-laid-out-and-drawn")
+                    Snapshot.sendApplyNotifications()
+                }
+                checkpoint("settle-complete " + step + " " + label + " actualDraws=" + drawCount)
+            }
             fun node(tag:String)=checkNotNull(checkNotNull(root(host)).semanticsOwner.getAllSemanticsNodes(true)
                 .firstOrNull{it.config.getOrNull(SemanticsProperties.TestTag)==tag}){"Missing $tag"}
             fun assertOwner(expected: PlayerBackdropOwner) {
@@ -101,31 +183,36 @@ class NativeAudioPlayerScreenTest {
                 val n=node(tag)
                 assertTrue(n.boundsInRoot.width>=47 && n.boundsInRoot.height>=47)
                 assertTrue(checkNotNull(n.config.getOrNull(SemanticsActions.OnClick)?.action)())
-                settle()
+                settle("click:" + tag)
             }
-            settle()
+            settle("initial-real-playing")
+            assertEquals(Status.PLAY,state.value.status)
+            val fluid=node("player-fluid-backdrop:animated")
+            assertTrue("Actual playing fluid remains animated and placed",fluid.boundsInRoot.width>0 && fluid.boundsInRoot.height>0)
             assertOwner(PlayerBackdropOwner.DOCK)
             for(tag in listOf("audio-feature-timer","audio-feature-speed","audio-feature-cache","audio-feature-catalog","audio-player-mode","audio-transport-play")) {
                 val n=node(tag);assertTrue(n.boundsInRoot.width>=47 && n.boundsInRoot.height>=47)
             }
+            captureVerifiedNativeView(host,"audio-player-" + engine.name + "-" + dark + "-initial")
+            checkpoint("initial-real-dock-captured")
             // The same real slider refuses seek while duration is unknown,
             // rather than converting a media position to a TTS cue index.
             clock.value=AudioPlayerClock(15000,0,0)
-            settle()
+            settle("unknown-duration")
             val unknown=node("audio-progress").config
             assertEquals("–:–",unknown.getOrNull(SemanticsProperties.StateDescription))
             val unknownAction=unknown.getOrNull(SemanticsActions.SetProgress)?.action
             assertTrue(unknownAction==null || !unknownAction(.5f))
             assertTrue(seeks.isEmpty())
             clock.value=AudioPlayerClock(15000,60000,30000)
-            settle()
+            settle("valid-duration")
             val originalIdentity=state.value.identity
             val staleSeek=checkNotNull(node("audio-progress").config.getOrNull(SemanticsActions.SetProgress)?.action)
             assertTrue(staleSeek(.5f))
             assertEquals(listOf(originalIdentity to 30000),seeks)
             // Project the actual media clock observation after its one scoped commit.
             clock.value=AudioPlayerClock(30000,60000,35000)
-            settle()
+            settle("project-first-actual-seek")
             fun assertMediaPosition(expected:Float,label:String) {
                 val config=node("audio-progress").config
                 assertEquals(label,config.getOrNull(SemanticsProperties.StateDescription))
@@ -141,7 +228,7 @@ class NativeAudioPlayerScreenTest {
             click("audio-feature-timer")
             assertOwner(PlayerBackdropOwner.MODAL)
             clock.value=AudioPlayerClock(30000,60000,40000)
-            settle()
+            settle("timer-sheet-clock-update")
             assertOwner(PlayerBackdropOwner.MODAL)
             assertTrue(node("audio-rate-slider").boundsInRoot.height>0)
             click("speed-popup-close")
@@ -166,7 +253,7 @@ class NativeAudioPlayerScreenTest {
             // previous item must not seek the newly selected item or reset its position.
             state.value=state.value.copy(bookUrl="fixture://two",chapterIndex=7,chapterUrl="fixture://chapter/7")
             clock.value=AudioPlayerClock(23000,80000,35000)
-            settle()
+            settle("new-media-identity")
             assertMediaPosition(23000f/80000f,"00:23")
             assertFalse(staleSeek(.9f))
             assertEquals(1,seeks.size)
@@ -175,7 +262,7 @@ class NativeAudioPlayerScreenTest {
             assertTrue(newSeek(.75f))
             assertEquals(listOf(originalIdentity to 30000,newIdentity to 60000),seeks)
             clock.value=AudioPlayerClock(60000,80000,70000)
-            settle()
+            settle("project-new-identity-seek")
             click("audio-feature-speed");click("speed-popup-close")
             assertMediaPosition(.75f,"01:00")
             assertEquals(2,seeks.size)
@@ -193,7 +280,7 @@ class NativeAudioPlayerScreenTest {
                 assertTrue("Actual target $label must be at least48dp",n.boundsInRoot.width>=47 && n.boundsInRoot.height>=47)
                 val before=calls.size
                 assertTrue(checkNotNull(n.config.getOrNull(SemanticsActions.OnClick)?.action)())
-                settle()
+                settle("transport:" + label)
                 assertEquals(listOf(expected),calls.drop(before))
             }
             for(mode in AudioPlay.PlayMode.entries) {
@@ -201,15 +288,15 @@ class NativeAudioPlayerScreenTest {
                 // original repeat, random, wrap, or list-end stop command.
                 state.value=state.value.copy(mode=mode,chapterIndex=25,chapterUrl="fixture://chapter/25",
                     realChapterCount=26,simulatedCount=26)
-                settle();command("下一章","next")
+                settle("terminal-mode:" + mode.name);command("下一章","next")
                 state.value=state.value.copy(chapterIndex=0,chapterUrl="fixture://only",
                     realChapterCount=1,simulatedCount=1)
-                settle();command("下一章","next");command("上一章","prev")
+                settle("single-mode:" + mode.name);command("下一章","next");command("上一章","prev")
             }
             val staleNext=checkNotNull(transportNode("下一章").config.getOrNull(SemanticsActions.OnClick)?.action)
             val beforeInvalid=calls.size
             state.value=state.value.copy(bookUrl="",chapterUrl="",chapterIndex=0,realChapterCount=0,simulatedCount=0)
-            settle()
+            settle("invalid-empty-identity")
             for(label in listOf("下一章","上一章")) {
                 val n=transportNode(label)
                 assertTrue("Empty book must disable $label",SemanticsProperties.Disabled in n.config)
@@ -222,14 +309,22 @@ class NativeAudioPlayerScreenTest {
             // Preserve the existing actual nonempty media screenshot capture.
             state.value=state.value.copy(bookUrl="fixture://two",chapterUrl="fixture://chapter/7",
                 chapterIndex=7,realChapterCount=26,simulatedCount=26)
-            settle()
-            val output=System.getProperty("native.qa.preview.dir")?.let { java.io.File(it) }
-            output?.mkdirs()
-            output?.let { java.io.File(it,"audio-player-${engine.name}-$dark.png").outputStream().use { stream->bitmap.compress(Bitmap.CompressFormat.PNG,100,stream) } }
+            settle("restored-valid-identity")
+            captureVerifiedNativeView(host,"audio-player-" + engine.name + "-" + dark)
+            checkpoint("all-real-callback-assertions-and-final-dock-captured")
         } finally {
-            host.disposeComposition();bitmap.recycle()
-            UiDesignPreferences.write(activity,old);AppConfig.themeMode=oldTheme;AppConfig.isEInkMode=oldInk
-            owner.pause().stop().destroy()
+            checkpoint("cleanup-start")
+            try {
+                host.disposeComposition()
+                bitmap.recycle()
+                UiDesignPreferences.write(activity,old);AppConfig.themeMode=oldTheme;AppConfig.isEInkMode=oldInk
+                owner.pause().stop().destroy()
+            } finally {
+                durationSetter.invoke(null,oldDuration)
+                ShadowChoreographer.setFrameDelay(oldFrameDelay)
+                ShadowChoreographer.setPaused(oldFramePaused)
+                checkpoint("cleanup-complete")
+            }
         }
     }
 }

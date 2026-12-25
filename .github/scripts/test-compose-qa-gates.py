@@ -20,15 +20,15 @@ DEFS = runpy.run_path(str(SCRIPT))
 GROUPS = DEFS["GROUPS"]
 CORE = DEFS["CORE"]
 CAPTURES = DEFS["CAPTURES"]
+MAIN_CAPTURE_DIMS = DEFS["MAIN_CAPTURE_DIMS"]
 
 
-def fixture_png():
+def fixture_png(w=64,h=64):
     """A small valid parser fixture with deterministic bytes, not a native preview."""
     rng = random.Random(1924)
     def chunk(tag, data):
         return (struct.pack(">I", len(data)) + tag + data
                 + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff))
-    w = h = 64
     raw = b"".join(b"\0" + bytes(rng.randrange(256) for _ in range(w * 3)) for _ in range(h))
     return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
             + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
@@ -86,11 +86,22 @@ class GateTests(unittest.TestCase):
         visual=main[0]
         write_report(self.xml,[visual])
         names=CAPTURES[visual]
-        (self.images / next(iter(names))).write_bytes(fixture_png())
+        first=next(iter(names))
+        (self.images / first).write_bytes(fixture_png(*MAIN_CAPTURE_DIMS[visual][first]))
         self.assertFails(self.native(visual,"stage4-e"), "missing exact")
         for name in names:
-            (self.images/name).write_bytes(fixture_png())
+            (self.images/name).write_bytes(fixture_png(*MAIN_CAPTURE_DIMS[visual][name]))
         self.assertEqual(self.native(visual,"stage4-e").returncode,0)
+        for w,h in ((359,63),(360,62),(360,64)):
+            (self.images/first).write_bytes(fixture_png(w,h))
+            self.assertFails(self.native(visual,"stage4-e"),"invalid exact screenshot size")
+        (self.images/first).write_bytes(fixture_png(*MAIN_CAPTURE_DIMS[visual][first]))
+        self.assertEqual(self.native(visual,"stage4-e").returncode,0)
+        # Same dimensions in a different method do not inherit Main's exception.
+        write_report(self.xml,[self.visual])
+        for f in self.images.iterdir(): f.unlink()
+        (self.images/first).write_bytes(fixture_png(360,63))
+        self.assertFails(self.native(self.visual),"invalid screenshot size")
         for image in self.images.iterdir(): image.unlink()
         write_report(self.xml,[main[-1]])
         self.assertEqual(self.native(main[-1],"stage4-e").returncode,0)
@@ -124,6 +135,34 @@ class GateTests(unittest.TestCase):
         metric=self.base/"pixelcopy"/files["g1-compose"][-1]
         metric.write_text(data["g1-compose"].replace("rgbDelta=0.5","rgbDelta=0.1"))
         with self.assertRaises(AssertionError): verify(self.base,status)
+
+    def test_known_worker_marker_scope_freshness_and_nonjava_rejected(self):
+        import os
+        import time
+        defs=runpy.run_path(str(SCRIPT.with_name("native-qa-known-worker.py")))
+        method=sorted(defs["METHODS"])[0]
+        head="1"*40
+        out=self.base/"compose-native-stage4-b-results"/method
+        out.mkdir(parents=True)
+        marker=out/"native-known-worker.tsv"
+        pid=os.getpid()  # parser fixture process only; never enumerate /proc
+        ticks=(pathlib.Path("/proc/self/stat").read_text().rsplit(")",1)[1].split())[19]
+        began=int(time.time())-1
+        marker.write_text(f"{head}\t{method}\t{pid}\t{ticks}\n")
+        self.assertEqual(defs["read_marker"](self.base,out,method,head,began),(pid,ticks))
+        with self.assertRaises(ValueError): defs["verify_known_worker"](self.base,pid,ticks)
+        for invalid in (f"{'2'*40}\t{method}\t{pid}\t{ticks}\n",
+                        f"{head}\twrong.method\t{pid}\t{ticks}\n",
+                        f"{head}\t{method}\t1\t{ticks}\n",
+                        f"{head}\t{method}\t{pid}\t{ticks}\nextra"):
+            marker.write_text(invalid)
+            with self.assertRaises(ValueError):defs["read_marker"](self.base,out,method,head,began)
+        marker.write_text(f"{head}\t{method}\t{pid}\t{ticks}\n")
+        with self.assertRaises(ValueError):defs["read_marker"](self.base,self.base,method,head,began)
+        os.utime(marker,(began-5,began-5))
+        with self.assertRaises(ValueError):defs["read_marker"](self.base,out,method,head,began)
+        marker.unlink()
+        with self.assertRaises(OSError):defs["read_marker"](self.base,out,method,head,began)
 
     def test_png_alone_never_passes_and_xml_must_match(self):
         (self.images / "fixture.png").write_bytes(fixture_png())
@@ -188,7 +227,7 @@ class GateTests(unittest.TestCase):
         output.mkdir()
         passed = self.cli("core", self.xml, output)
         self.assertEqual(passed.returncode, 0, passed.stdout)
-        self.assertEqual(passed.stdout.count("PASS exact executed core method"), 15)
+        self.assertEqual(passed.stdout.count("PASS exact executed core method"), 16)
         self.assertFails(self.cli("core", self.xml, output), "stale core")
         cls, names = next(iter(CORE.items()))
         write_report(self.xml, [f"{cls}.{name}" for name in sorted(names)[1:]],

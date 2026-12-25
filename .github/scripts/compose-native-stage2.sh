@@ -145,17 +145,34 @@ PY_WORKERS
 # Observe current method only. At most one bounded Thread.print; no heap dump,
 # command line or environment. The stack capture starts before GNU timeout.
 watch_worker() {
-  local out="$1" deadline="$2" began="$3" now worker pid ticks
-  local dumped=0
+  local out="$1" deadline="$2" began="$3" method="$4" now worker pid ticks
+  local dumped=0 exact_audio=0 first=""
+  if [ "$GROUP" = stage4-b ] && [[ "$method" = io.legado.app.ui.book.audio.NativeAudioPlayerScreenTest.materialLightActualControlsAndCallbackScopes || "$method" = io.legado.app.ui.book.audio.NativeAudioPlayerScreenTest.miuixDarkActualControlsAndCallbackScopes ]]; then
+    exact_audio=1
+  fi
   while [ ! -e "$out/gradle-finished" ]; do
-    worker="$(worker_processes)"
-    if [ -n "$worker" ] && [ ! -e "$out/worker-seen.txt" ]; then
-      printf 'Observed exact checkout Gradle Test Executor PID/start ticks (not argv):\n%s\n' "$worker" > "$out/worker-seen.txt"
+    worker=""
+    if [ "$exact_audio" = 0 ]; then
+      worker="$(worker_processes)"
+      if [ -n "$worker" ] && [ ! -e "$out/worker-seen.txt" ]; then
+        printf 'Observed exact checkout Gradle Test Executor PID/start ticks (not argv):\n%s\n' "$worker" > "$out/worker-seen.txt"
+      fi
     fi
     now=$(date +%s)
     if [ "$dumped" = 0 ] && [ "$((now-began))" -ge "$((deadline-12))" ]; then
       dumped=1
-      if [ -n "$worker" ] && [ "$(wc -l <<< "$worker")" = 1 ]; then
+      if [ "$exact_audio" = 1 ]; then
+        # Only the known PID recorded by this exact method; no broad process
+        # scan or new termination action. Revalidate immediately before jcmd.
+        if first="$(python3 .github/scripts/native-qa-known-worker.py "$PWD" "$out" "$method" "$GITHUB_SHA" "$began" 2>"$out/known-worker-diagnostic.txt")" &&
+            [ "$first" = "$(python3 .github/scripts/native-qa-known-worker.py "$PWD" "$out" "$method" "$GITHUB_SHA" "$began" 2>>"$out/known-worker-diagnostic.txt")" ]; then
+          read -r pid ticks <<< "$first"
+          printf 'Verified exact method worker PID/start ticks: %s\n' "$first" >> "$out/known-worker-diagnostic.txt"
+          timeout --signal=TERM --kill-after=2 7s "$NATIVE_QA_JAVA_HOME/bin/jcmd" "$pid" Thread.print -l > "$out/thread-dump.txt" 2>&1 || true
+        else
+          printf 'Fresh exact method worker identity unavailable; no diagnostic attach.\n' > "$out/thread-dump.txt"
+        fi
+      elif [ -n "$worker" ] && [ "$(wc -l <<< "$worker")" = 1 ]; then
         read -r pid ticks <<< "$worker"
         if grep -Fxq "$pid $ticks" <<< "$(worker_processes)"; then
           timeout --signal=TERM --kill-after=2 7s "$NATIVE_QA_JAVA_HOME/bin/jcmd" "$pid" Thread.print -l             > "$out/thread-dump.txt" 2>&1 || true
@@ -239,7 +256,7 @@ for item in "${METHODS[@]}"; do
   launcher=$!
   tail --pid="$launcher" --sleep-interval=1 -n +1 -f "$out/gradle.log" &
   log_reader=$!
-  watch_worker "$out" "$deadline" "$started" &
+  watch_worker "$out" "$deadline" "$started" "$qualified_class.$method" &
   watchdog=$!
   if wait "$launcher"; then gradle_status=0; else gradle_status=$?; fi
   touch "$out/gradle-finished"

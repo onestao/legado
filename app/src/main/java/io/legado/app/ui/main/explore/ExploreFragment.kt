@@ -2115,7 +2115,7 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
                     val selected = discoverSources.firstOrNull { it.bookSourceUrl == keepSource }
                         ?: discoverSources.first()
                     if (selectedDiscoverSourcePart?.bookSourceUrl != selected.bookSourceUrl
-                        || discoverTagItems.isEmpty()
+                        || discoverAllTagItems.isEmpty()
                     ) {
                         selectDiscoverSource(selected)
                     } else {
@@ -2967,12 +2967,7 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
                 return@forEachIndexed
             }
         }
-        val hasMajorGroup = result.any { !it.group.isNullOrBlank() }
-        val normalized = if (hasMajorGroup) {
-            result
-        } else {
-            result.map { it.copy(group = getString(R.string.discover_group_other)) }
-        }
+        val normalized = normalizeDiscoverGroupItems(result, getString(R.string.discover_group_other))
         return normalized.distinctBy {
             "${it.group}|${it.role}|${it.kind.type}|${it.kind.title}|${it.kind.url}|${it.kind.action}|${it.kind.default}|${it.kind.viewName}|${it.kind.chars?.joinToString("\u001f")}"
         }
@@ -3107,23 +3102,21 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
         preferredUrl: String?,
         restoreGroupForPreferredUrl: Boolean = false
     ) {
+        // Global selectors are independent of ordinary group visibility.
+        val selectItems = discoverAllTagItems.filter { it.role == DiscoverTagItem.Role.GlobalSelect }
         val hasGroupedItems = discoverAllTagItems.any { !it.group.isNullOrBlank() }
-        val groupList = discoverAllTagItems
-            .mapNotNull { it.group?.takeIf { name -> name.isNotBlank() } }
-            .filter { group ->
-                discoverAllTagItems.any { it.group == group && isDiscoverVisibleGroupItem(it) }
-            }
-            .distinct()
+        val groupList = listVisibleDiscoverGroups(discoverAllTagItems)
         discoverMajorGroups.clear()
         discoverMajorGroups.addAll(groupList)
 
         if (discoverMajorGroups.isEmpty()) {
             selectedDiscoverMajorGroup = null
             if (hasGroupedItems) {
-                renderDiscoverSelects(emptyList())
+                renderDiscoverSelects(selectItems)
                 renderDiscoverTags(emptyList(), -1)
                 clearDiscoverBooksToEmpty(getString(R.string.explore_empty))
                 updateDiscoverTagFilterButtonState()
+                applyDiscoverDefaultFilterExpansionOnce()
                 return
             }
         } else {
@@ -3148,7 +3141,7 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
         }
         if (filtered.isEmpty() && discoverMajorGroups.isNotEmpty()) {
             val fallbackGroup = discoverMajorGroups.firstOrNull { group ->
-                discoverAllTagItems.any { it.group == group && isDiscoverVisibleGroupItem(it) }
+                discoverAllTagItems.any { it.group == group && isVisibleDiscoverGroupItem(it) }
             }
             selectedDiscoverMajorGroup = fallbackGroup
             filtered = if (fallbackGroup.isNullOrBlank()) {
@@ -3160,7 +3153,6 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
             }
         }
 
-        val selectItems = discoverAllTagItems.filter { it.role == DiscoverTagItem.Role.GlobalSelect }
         val tagItems = filtered.filter { it.role != DiscoverTagItem.Role.GlobalSelect }
         updateDiscoverTagFilterButtonState()
         renderDiscoverSelects(selectItems)
@@ -3179,10 +3171,6 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
         } else {
             clearDiscoverBooksToEmpty(getString(R.string.explore_empty))
         }
-    }
-
-    private fun isDiscoverVisibleGroupItem(item: DiscoverTagItem): Boolean {
-        return item.isButton || !item.kind.url.isNullOrBlank()
     }
 
     private fun isDiscoverGlobalControl(item: DiscoverTagItem): Boolean {

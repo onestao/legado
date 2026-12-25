@@ -275,6 +275,69 @@ class NativeAiSettingsNavigationTest {
                     SemanticsActions.OnClick in it.config && predicate(it)
             })
         }
+        // The real three-dot icon owns the description, while its Material/Miuix
+        // button ancestor owns OnClick. Resolve the nearest accessible action from
+        // the exact tagged row, never the outer edit card or another same-name row.
+        fun moreControl(activity:ConfigActivity,tag:String):SemanticsNode {
+            val label=app.getString(R.string.more_menu)
+            val unmerged=nodes(content(activity),false)
+            val tagged=unmerged.filter{it.config.getOrNull(SemanticsProperties.TestTag)==tag}
+            fun ancestry(node:SemanticsNode)=generateSequence(node){it.parent}
+            fun inside(node:SemanticsNode,owner:SemanticsNode)=
+                ancestry(node).any{it.id==owner.id}
+            fun contained(bounds:androidx.compose.ui.geometry.Rect,outer:androidx.compose.ui.geometry.Rect)=
+                bounds.width>0f && bounds.height>0f &&
+                    bounds.left>=outer.left-1f && bounds.right<=outer.right+1f &&
+                    bounds.top>=outer.top-1f && bounds.bottom<=outer.bottom+1f
+            try {
+                check(tagged.size==1){"Expected unique actual management row $tag, found ${tagged.size}"}
+                val selected=tagged.single()
+                val bounds=selected.boundsInRoot
+                check(bounds.width>0f && bounds.height>0f){"Actual tagged row not visible: $tag"}
+                val labels=unmerged.filter{node->
+                    node.id!=selected.id && inside(node,selected) &&
+                        node.config.getOrNull(SemanticsProperties.ContentDescription)==listOf(label) &&
+                        contained(node.boundsInRoot,bounds)
+                }
+                check(labels.size==1){"Expected one real more icon inside $tag, found ${labels.size}"}
+                val owner=checkNotNull(ancestry(labels.single()).takeWhile{it.id!=selected.id}
+                    .firstOrNull{SemanticsActions.OnClick in it.config}) {
+                    "More icon has no clickable ancestor strictly inside $tag"
+                }
+                check(inside(owner,selected) && owner.id!=selected.id &&
+                    SemanticsProperties.Disabled !in owner.config &&
+                    SemanticsProperties.ToggleableState !in owner.config &&
+                    contained(owner.boundsInRoot,bounds) &&
+                    contained(owner.touchBoundsInRoot,bounds) &&
+                    owner.touchBoundsInRoot.width>=47f && owner.touchBoundsInRoot.height>=47f) {
+                    "Actual more owner is disabled, ambiguous, clipped or too small: $tag"
+                }
+                return owner
+            }catch(failure:IllegalStateException){
+                // Synthetic fixture only: bounded owner/role/action/geometry data,
+                // no arbitrary provider URLs, keys, prompt or record contents.
+                fun describe(node:SemanticsNode)=
+                    "id=${node.id} parent=${node.parent?.id} "+
+                        "tag=${node.config.getOrNull(SemanticsProperties.TestTag)} "+
+                        "description=${node.config.getOrNull(SemanticsProperties.ContentDescription)?.take(2)} "+
+                        "role=${node.config.getOrNull(SemanticsProperties.Role)} "+
+                        "click=${SemanticsActions.OnClick in node.config} "+
+                        "disabled=${SemanticsProperties.Disabled in node.config} "+
+                        "bounds=${node.boundsInRoot} touch=${node.touchBoundsInRoot}"
+                val selected=tagged.singleOrNull()
+                fun diagnostic(tree:List<SemanticsNode>)=tree.filter{node->
+                    selected==null || inside(node,selected) ||
+                        contained(node.boundsInRoot,selected.boundsInRoot)
+                }.take(40).joinToString("\n",transform=::describe)
+                println("AI-SETTINGS-MORE $tag unmerged:\n${diagnostic(unmerged)}")
+                println("AI-SETTINGS-MORE $tag merged:\n${diagnostic(nodes(content(activity),true))}")
+                System.out.flush()
+                // Preserve the real post-toggle frame without replacing the assertion.
+                try { screenshot(activity,"more-failure-${tag.replace(':','-')}") }
+                catch(diagnosticFailure:Exception){failure.addSuppressed(diagnosticFailure)}
+                throw failure
+            }
+        }
         fun verifyManaged(activity:ConfigActivity,isSkill:Boolean) {
             val tag=if(isSkill)"skill:s1" else "mcp:m1"
             val name=if(isSkill)"Fixture skill" else "Fixture MCP"
@@ -298,9 +361,7 @@ class NativeAiSettingsNavigationTest {
             click(control(activity,tag){SemanticsProperties.ToggleableState in it.config})
             await(activity,"real persisted disable"){!state() && !other()}
             fun chooseDelete() {
-                click(control(activity,tag){
-                    it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(app.getString(R.string.more_menu))==true
-                },true)
+                click(moreControl(activity,tag),true)
                 val label=app.getString(if(isSkill)R.string.delete else R.string.ai_remove_mcp_server)
                 fun deleteAction()=(listOf(activity.window.decorView)+popupViews()).firstNotNullOfOrNull{action(it,label)}
                 await(activity,"native menu delete action"){deleteAction()!=null}

@@ -85,6 +85,7 @@ BACKUP_XML_ONLY = ("io.legado.app.help.storage.NativeAiProviderBackupRoundTripTe
                    "actualZipRestoresOrderDefaultAndExplicitFollowOverTargetOverride")
 
 CORE = {
+    EXPLORE + "DiscoverGroupingPolicyTest": {"globalSelectorsRemainIndependentOfOrdinaryGroups"},
     MAIN + "MainChromeGesturePolicyTest": {
         "actualRectOwnsRtlHitAndDisabledNotSelected",
         "requireHorizontalSlopAndSingleChangedDestination",
@@ -129,19 +130,23 @@ for engine, night, chapter_method, activity_method in (
     }
 
 # Every actual native navigation method writes both measured before/after frames.
-for method, stem in (
-    ("miuixCompactNavigationDispatchesRealMenuIds", "MIUIX-compact-light-360dp"),
-    ("miuixStandardNavigationDispatchesRealMenuIds", "MIUIX-standard-light-360dp"),
-    ("materialStandardNavigationDispatchesRealMenuIds", "MATERIAL_EXPRESSIVE-standard-light-360dp"),
-    ("materialCompactDarkNavigationDispatchesRealMenuIds", "MATERIAL_EXPRESSIVE-compact-dark-360dp"),
-    ("materialNarrowLargeFontNavigationDispatchesRealMenuIds", "MATERIAL_EXPRESSIVE-compact-dark-320dp"),
-    ("miuixNarrowLargeFontNavigationDispatchesRealMenuIds", "MIUIX-compact-light-320dp"),
-    ("materialFiveFloatingLabelsAndRoutes", "MATERIAL_EXPRESSIVE-compact-light-390dp"),
-    ("miuixFiveFloatingLabelsAndRoutes", "MIUIX-compact-dark-390dp"),
+MAIN_CAPTURE_DIMS = {}
+for method, stem, size in (
+    ("miuixCompactNavigationDispatchesRealMenuIds", "MIUIX-compact-light-360dp", (360,63)),
+    ("miuixStandardNavigationDispatchesRealMenuIds", "MIUIX-standard-light-360dp", (360,66)),
+    ("materialStandardNavigationDispatchesRealMenuIds", "MATERIAL_EXPRESSIVE-standard-light-360dp", (360,80)),
+    ("materialCompactDarkNavigationDispatchesRealMenuIds", "MATERIAL_EXPRESSIVE-compact-dark-360dp", (360,63)),
+    ("materialNarrowLargeFontNavigationDispatchesRealMenuIds", "MATERIAL_EXPRESSIVE-compact-dark-320dp", (320,63)),
+    ("miuixNarrowLargeFontNavigationDispatchesRealMenuIds", "MIUIX-compact-light-320dp", (320,63)),
+    ("materialFiveFloatingLabelsAndRoutes", "MATERIAL_EXPRESSIVE-compact-light-390dp", (390,63)),
+    ("miuixFiveFloatingLabelsAndRoutes", "MIUIX-compact-dark-390dp", (390,63)),
 ):
-    CAPTURES[MAIN + "NativeMainChromeInteractionTest." + method] = {
-        "chrome-" + stem + suffix + ".png" for suffix in ("", "-before")
-    }
+    key = MAIN + "NativeMainChromeInteractionTest." + method
+    CAPTURES[key] = {"chrome-" + stem + suffix + ".png" for suffix in ("", "-before")}
+    # Actual source fixture uses mdpi and measured 63/66/80px chrome height.
+    # Permit only this exact method + filename + source-measured size, not a
+    # generic relaxation of the 64px minimum for unrelated UI/device evidence.
+    MAIN_CAPTURE_DIMS[key] = {name: size for name in CAPTURES[key]}
 
 
 def validate_manifest():
@@ -151,8 +156,10 @@ def validate_manifest():
     flattened = [name for names in GROUPS.values() for name in names]
     if len(flattened) != len(set(flattened)):
         raise ValueError("duplicate methods across groups")
-    if sum(map(len, CORE.values())) != 15 or len(CAPTURES) != 12:
+    if sum(map(len, CORE.values())) != 16 or len(CAPTURES) != 12 or len(MAIN_CAPTURE_DIMS) != 8:
         raise ValueError("unexpected core/capture count")
+    if set(MAIN_CAPTURE_DIMS) != set(GROUPS["stage4-e"]) - {MAIN_LIFECYCLE}:
+        raise ValueError("unexpected exact Main capture methods")
     if not set(CAPTURES).issubset(GROUPS["stage4-b"] + GROUPS["stage4-e"]):
         raise ValueError("capture belongs to a different group")
 
@@ -172,7 +179,7 @@ def report_cases(report, strict):
     return cases
 
 
-def validate_png(image, strict):
+def validate_png(image, strict, exact_size=None):
     data = image.read_bytes()
     if not data.startswith(b"\x89PNG\r\n\x1a\n") or len(data) <= 1000:
         raise ValueError(f"invalid screenshot {image.name}")
@@ -195,7 +202,12 @@ def validate_png(image, strict):
             if kind != b"IHDR" or length != 13:
                 raise ValueError(f"invalid screenshot header {image.name}")
             width, height = struct.unpack_from(">II", body)
-            if not (64 <= width <= 4096 and 64 <= height <= 4096):
+            # This exception is a per-method named, source-derived exact size,
+            # not a lower minimum for other captures. Keep all PNG checks.
+            if exact_size is not None:
+                if (width, height) != exact_size:
+                    raise ValueError(f"invalid exact screenshot size {image.name}: {width}x{height}, expected {exact_size[0]}x{exact_size[1]}")
+            elif not (64 <= width <= 4096 and 64 <= height <= 4096):
                 raise ValueError(f"invalid screenshot size {image.name}: {width}x{height}")
             seen_header = True
         elif kind == b"IHDR":
@@ -243,7 +255,7 @@ def verify_native(folder, cls, method, group):
     if not required.issubset({image.name for image in images}):
         raise ValueError(f"missing exact independently drawn capture(s): {sorted(required - {image.name for image in images})}")
     for image in images:
-        validate_png(image, strict)
+        validate_png(image, strict, MAIN_CAPTURE_DIMS.get(key, {}).get(image.name) if group=="stage4-e" else None)
     print("PASS exact executed method", cls, method, "screenshots", len(images))
     return 0
 

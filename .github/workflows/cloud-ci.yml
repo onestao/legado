@@ -281,6 +281,7 @@ jobs:
                 --tests 'io.legado.app.ui.main.MainChromeGesturePolicyTest.actualRectOwnsRtlHitAndDisabledNotSelected'
                 --tests 'io.legado.app.ui.main.MainChromeGesturePolicyTest.requireHorizontalSlopAndSingleChangedDestination'
                 --tests 'io.legado.app.ui.main.MainChromeGesturePolicyTest.missingOrAmbiguousGeometryFailsClosed'
+                --tests 'io.legado.app.ui.main.explore.DiscoverGroupingPolicyTest.globalSelectorsRemainIndependentOfOrdinaryGroups'
               )
             fi
           else
@@ -390,6 +391,7 @@ jobs:
             app/build/test-results/testAppDebugUnitTest/TEST-io.legado.app.ui.book.read.ReadAloudPlayerDisplayPolicyTest.xml
             app/build/test-results/testAppDebugUnitTest/TEST-io.legado.app.ui.book.read.config.SpeechRatePopupPolicyTest.xml
             app/build/test-results/testAppDebugUnitTest/TEST-io.legado.app.ui.main.MainChromeGesturePolicyTest.xml
+            app/build/test-results/testAppDebugUnitTest/TEST-io.legado.app.ui.main.explore.DiscoverGroupingPolicyTest.xml
           if-no-files-found: warn
           retention-days: 14
 
