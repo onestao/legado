@@ -50,12 +50,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: cloud-ci-${{ github.ref }}-${{ github.event_name }}${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[knowledge-ui-smoke]') && '-device-smoke' || '' }}${{ github.event_name == 'push' && (github.ref_name == 'test/tts-ui-p5' || github.ref_name == 'compose') && contains(github.event.head_commit.message, '[visual-smoke-only]') && '-visual-smoke-only' || '' }}
+  group: cloud-ci-${{ github.ref }}-${{ github.event_name }}${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[knowledge-ui-smoke]') && '-device-smoke' || '' }}${{ github.event_name == 'push' && (github.ref_name == 'test/tts-ui-p5' || github.ref_name == 'compose') && contains(github.event.head_commit.message, '[visual-smoke-only]') && '-visual-smoke-only' || '' }}${{ github.event_name == 'push' && github.ref_name == 'compose' && contains(github.event.head_commit.message, '[visual-diagnostic-only]') && '-visual-diagnostic-only' || '' }}
   cancel-in-progress: ${{ github.event_name == 'push' }}
 
 jobs:
   compose-identity:
-    if: ${{ github.event_name == 'push' && github.ref_name == 'compose' && !contains(github.event.head_commit.message, '[visual-smoke-only]') }}
+    if: ${{ github.event_name == 'push' && github.ref_name == 'compose' && !contains(github.event.head_commit.message, '[visual-smoke-only]') && !contains(github.event.head_commit.message, '[visual-diagnostic-only]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -83,7 +83,7 @@ jobs:
   check-and-build:
     # Smoke-only commits use the retained ARM64 artifact instead of rebuilding.
     needs: compose-identity
-    if: ${{ !cancelled() && !(github.event_name == 'push' && (github.ref_name == 'test/tts-ui-p5' || github.ref_name == 'compose') && contains(github.event.head_commit.message, '[visual-smoke-only]')) && ((github.ref_name != 'compose' && needs.compose-identity.result == 'skipped') || (github.ref_name == 'compose' && github.event_name == 'push' && needs.compose-identity.result == 'success')) }}
+    if: ${{ !cancelled() && !(github.event_name == 'push' && (github.ref_name == 'test/tts-ui-p5' || github.ref_name == 'compose') && contains(github.event.head_commit.message, '[visual-smoke-only]')) && !(github.event_name == 'push' && github.ref_name == 'compose' && contains(github.event.head_commit.message, '[visual-diagnostic-only]')) && ((github.ref_name != 'compose' && needs.compose-identity.result == 'skipped') || (github.ref_name == 'compose' && github.event_name == 'push' && needs.compose-identity.result == 'success')) }}
     runs-on: ubuntu-latest
     outputs:
       knowledge_validation: ${{ steps.policy.outputs.knowledge_validation }}
@@ -674,7 +674,7 @@ jobs:
           retention-days: 14
 
   compose-native-phase4:
-    if: ${{ github.event_name == 'push' && github.ref_name == 'compose' && !contains(github.event.head_commit.message, '[visual-smoke-only]') }}
+    if: ${{ github.event_name == 'push' && github.ref_name == 'compose' && !contains(github.event.head_commit.message, '[visual-smoke-only]') && !contains(github.event.head_commit.message, '[visual-diagnostic-only]') }}
     needs: compose-identity
     runs-on: ubuntu-latest
     strategy:
@@ -854,7 +854,7 @@ jobs:
           retention-days: 14
 
   compose-full-acceptance:
-    if: ${{ always() && github.event_name == 'push' && github.ref_name == 'compose' && !contains(github.event.head_commit.message, '[visual-smoke-only]') }}
+    if: ${{ always() && github.event_name == 'push' && github.ref_name == 'compose' && !contains(github.event.head_commit.message, '[visual-smoke-only]') && !contains(github.event.head_commit.message, '[visual-diagnostic-only]') }}
     needs: [compose-identity, check-and-build, compose-native-phase4]
     runs-on: ubuntu-latest
     timeout-minutes: 10

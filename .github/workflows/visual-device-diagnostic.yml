@@ -1,0 +1,371 @@
+name: Compose Phase4 independent device diagnostic (NOT ACCEPTANCE)
+
+on:
+  push:
+    branches:
+      - compose
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  device-diagnostic-only:
+    if: ${{ github.repository == 'onestao/legado' && github.event_name == 'push' && github.ref_name == 'compose' && contains(github.event.head_commit.message, '[visual-diagnostic-only]') && !contains(github.event.head_commit.message, '[visual-smoke-only]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    env:
+      PKG: io.legado.app.tts.test
+      AVD_NAME: legado_visual_api36
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - name: Verify exact failed-A source and passed independent gates; download original APK pair
+        id: pin
+        shell: bash
+        timeout-minutes: 8
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p visual-device-results
+          echo 'DIAGNOSTIC ONLY: failed A; never full acceptance or release' > visual-device-results/diagnostic-scope.txt
+          python3 .github/scripts/verify-phase4-diagnostic.py
+      - name: Verify APK identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t APK_FILES < <(find visual-device-apk -type f -name '*.apk')
+          test "${#APK_FILES[@]}" -eq 1
+          APK=$(realpath "${APK_FILES[0]}")
+          SDK_ROOT=${ANDROID_SDK_ROOT:-$ANDROID_HOME}
+          AAPT=$(find "$SDK_ROOT/build-tools" -type f -name aapt | sort -V | tail -1)
+          APKSIGNER="$(dirname "$AAPT")/apksigner"
+          test -x "$AAPT" && test -x "$APKSIGNER"
+          "$AAPT" dump badging "$APK" > visual-device-results/apk-badging.txt
+          "$APKSIGNER" verify --print-certs "$APK" > visual-device-results/apk-signer.txt
+          sha256sum "$APK" | tee visual-device-results/apk-sha256.txt
+          [[ "$EXPECTED_APK_SHA256" =~ ^[a-f0-9]{64}$ ]]
+          printf '%s  %s\n' "$EXPECTED_APK_SHA256" "$APK" | sha256sum -c -
+          test "$(stat -c %s "$APK")" = "$EXPECTED_APK_BYTES"
+          grep -F "package: name='$PKG'" visual-device-results/apk-badging.txt
+          grep -Fx "native-code: 'arm64-v8a'" visual-device-results/apk-badging.txt
+          grep -Fx 'application-debuggable' visual-device-results/apk-badging.txt
+          grep -Fx "sdkVersion:'24'" visual-device-results/apk-badging.txt
+          grep -Fx "targetSdkVersion:'36'" visual-device-results/apk-badging.txt
+          grep -F "compileSdkVersion='37'" visual-device-results/apk-badging.txt
+          python3 - <<'PY'
+          import os, pathlib, re
+          lines=pathlib.Path('visual-device-results/apk-badging.txt').read_text()
+          code = re.search(r"versionCode='(\d+)'", lines).group(1)
+          name = re.search(r"versionName='([^']+)'", lines).group(1)
+          assert int(code) > 29968775 and code == os.environ['EXPECTED_VERSION_CODE']
+          assert name == os.environ['EXPECTED_VERSION_NAME']
+          signer=pathlib.Path('visual-device-results/apk-signer.txt').read_text()
+          digests=set(re.findall(r'certificate SHA-256 digest: ([a-fA-F0-9]+)', signer))
+          assert {d.lower() for d in digests} == {'d6441f18d3413a81c0e82e51f550c558c5d79213e921b02dec30bd3473d4f2b6'}
+          PY
+          echo "VISUAL_APK=$APK" >> "$GITHUB_ENV"
+          if [ -n "${DEVICE_TEST_ARTIFACT:-}" ]; then
+            mapfile -t TEST_FILES < <(find visual-device-test-apk -type f -name '*.apk')
+            test "${#TEST_FILES[@]}" -eq 1
+            TEST_APK=$(realpath "${TEST_FILES[0]}")
+            printf '%s  %s\n' "$DEVICE_TEST_APK_SHA256" "$TEST_APK" | sha256sum -c -
+            test "$(stat -c %s "$TEST_APK")" = "$DEVICE_TEST_APK_BYTES"
+            "$AAPT" dump badging "$TEST_APK" > visual-device-results/instrumentation-badging.txt
+            "$APKSIGNER" verify --print-certs "$TEST_APK" > visual-device-results/instrumentation-signer.txt
+            grep -F "package: name='$PKG.test'" visual-device-results/instrumentation-badging.txt
+            "$AAPT" dump xmltree "$TEST_APK" AndroidManifest.xml > visual-device-results/instrumentation-manifest.txt
+            test "$(grep -cE '^[[:space:]]*E: instrumentation([[:space:]]|$)' visual-device-results/instrumentation-manifest.txt || true)" = 1
+            INSTRUMENTATION=$(awk '/^[[:space:]]*E: instrumentation([[:space:]]|$)/ {inside=1; next} inside && /^[[:space:]]*E: / {inside=0} inside {print}' visual-device-results/instrumentation-manifest.txt)
+            grep -Eq 'android:name\([^)]*\)="androidx\.test\.runner\.AndroidJUnitRunner"' <<< "$INSTRUMENTATION"
+            grep -Eq 'android:targetPackage\([^)]*\)="io\.legado\.app\.tts\.test"' <<< "$INSTRUMENTATION"
+            NATIVE=$(grep '^native-code:' visual-device-results/instrumentation-badging.txt || true)
+            test -z "$NATIVE" || test "$NATIVE" = "native-code: 'arm64-v8a'"
+            CERT_DIGESTS=$(sed -n 's/^.*certificate SHA-256 digest: //p' visual-device-results/instrumentation-signer.txt | tr '[:upper:]' '[:lower:]' | sort -u)
+            test "$CERT_DIGESTS" = "d6441f18d3413a81c0e82e51f550c558c5d79213e921b02dec30bd3473d4f2b6"
+            echo "VISUAL_TEST_APK=$TEST_APK" >> "$GITHUB_ENV"
+          fi
+      - name: Start official Android 16 standard emulator (SwiftShader)
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          # Standard ephemeral GitHub runner; no self-hosted machine or paid GPU.
+          if ! test -r /dev/kvm || ! test -w /dev/kvm; then sudo setfacl -m "u:$(id -un):rw" /dev/kvm; fi
+          test -r /dev/kvm && test -w /dev/kvm
+          SDK_ROOT=${ANDROID_SDK_ROOT:-$ANDROID_HOME}
+          SDK_MANAGER=$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager | sort -V | tail -1)
+          AVD_MANAGER="$(dirname "$SDK_MANAGER")/avdmanager"
+          test -x "$SDK_MANAGER" && test -x "$AVD_MANAGER"
+          timeout 600 "$SDK_MANAGER" --sdk_root="$SDK_ROOT" emulator platform-tools 'system-images;android-36;google_apis;x86_64'
+          export PATH="$SDK_ROOT/platform-tools:$PATH"
+          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+          # Actual previous ubuntu-26.04 run failed in QEMU before boot with missing libpulse.so.0.
+          # Use only signed distribution packages, based on the live loader diagnostics.
+          cat /etc/os-release > visual-device-results/runner-os.txt
+          QEMU="$SDK_ROOT/emulator/qemu/linux-x86_64/qemu-system-x86_64"
+          test -x "$QEMU"
+          # The SDK wrapper supplies these private directories (verified via LD_DEBUG=libs on 37.3.10).
+          # Reproduce that environment only for the two ldd diagnostics, not the running emulator or host shell.
+          SDK_LOADER="$SDK_ROOT/emulator/lib64/qt/lib:$SDK_ROOT/emulator/lib64/vulkan:$SDK_ROOT/emulator/lib64/gles_angle:$SDK_ROOT/emulator/lib64"
+          IFS=: read -ra LIB_DIRS <<< "$SDK_LOADER"
+          for lib_dir in "${LIB_DIRS[@]}"; do test -d "$lib_dir"; done
+          printf '%s\n' "$SDK_LOADER" > visual-device-results/sdk-loader-path.txt
+          env LD_LIBRARY_PATH="$SDK_LOADER" ldd "$SDK_ROOT/emulator/emulator" > visual-device-results/emulator-ldd-before.txt 2>&1 || true
+          env LD_LIBRARY_PATH="$SDK_LOADER" ldd "$QEMU" > visual-device-results/qemu-ldd-before.txt 2>&1 || true
+          if grep -Eq 'libpulse\.so\.0[[:space:]]+=>[[:space:]]+not found' visual-device-results/*-ldd-before.txt; then
+            timeout 180 sudo apt-get update
+            apt-cache policy libpulse0 | tee visual-device-results/libpulse-package.txt
+            timeout 180 sudo apt-get install -y --no-install-recommends libpulse0
+            dpkg-query -W libpulse0 | tee -a visual-device-results/libpulse-package.txt
+          fi
+          env LD_LIBRARY_PATH="$SDK_LOADER" ldd "$SDK_ROOT/emulator/emulator" | tee visual-device-results/emulator-ldd-after.txt
+          env LD_LIBRARY_PATH="$SDK_LOADER" ldd "$QEMU" | tee visual-device-results/qemu-ldd-after.txt
+          if grep -F 'not found' visual-device-results/*-ldd-after.txt; then
+            echo 'UNSUPPORTED_EMULATOR_DEPENDENCIES: unresolved native shared libraries' | tee visual-device-results/device-status.txt
+            exit 1
+          fi
+          "$SDK_ROOT/emulator/emulator" -version | tee visual-device-results/emulator-version.txt
+          "$SDK_ROOT/emulator/emulator" -accel-check | tee visual-device-results/accel.txt
+          # Share one explicit AVD location between avdmanager and emulator in this shell.
+          export ANDROID_USER_HOME="$RUNNER_TEMP/legado-android-home"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          unset ANDROID_SDK_HOME
+          mkdir -p "$ANDROID_AVD_HOME"
+          "$AVD_MANAGER" create avd -n "$AVD_NAME" -p "$ANDROID_AVD_HOME/$AVD_NAME.avd" -k 'system-images;android-36;google_apis;x86_64' --device 'pixel_2' <<< no
+          test -s "$ANDROID_AVD_HOME/$AVD_NAME.ini"
+          "$SDK_ROOT/emulator/emulator" -list-avds | tee visual-device-results/avd-list.txt
+          grep -Fx "$AVD_NAME" visual-device-results/avd-list.txt
+          nohup "$SDK_ROOT/emulator/emulator" -avd "$AVD_NAME" -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader -memory 3072 -cores 2 > "$RUNNER_TEMP/visual-emulator.log" 2>&1 &
+          EMULATOR_PID=$!
+          # Preserve the existing wait budgets; surface immediate process exit instead of timing out.
+          timeout 240 bash -c 'until adb get-state 2>/dev/null | grep -qx device; do
+            kill -0 "$1" 2>/dev/null || { echo "Emulator exited before adb connected" >&2; tail -n 100 "$2" >&2; exit 1; }
+            sleep 2
+          done' _ "$EMULATOR_PID" "$RUNNER_TEMP/visual-emulator.log"
+          timeout 240 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do
+            kill -0 "$1" 2>/dev/null || { echo "Emulator exited before boot completed" >&2; tail -n 100 "$2" >&2; exit 1; }
+            sleep 3
+          done' _ "$EMULATOR_PID" "$RUNNER_TEMP/visual-emulator.log"
+          # Fresh offline synthetic QA account only; preserve the platform animation settings.
+          adb shell cmd connectivity airplane-mode enable
+          adb shell svc wifi disable
+          adb shell svc data disable
+          adb shell input keyevent 82
+          adb shell getprop ro.build.version.sdk | tr -d '\r' | grep -Fx 36
+          for prop in ro.product.cpu.abilist ro.product.cpu.abilist64 ro.dalvik.vm.native.bridge ro.hardware.egl; do
+            printf '%s=' "$prop"
+            adb shell getprop "$prop" | tr -d '\r'
+          done | tee visual-device-results/guest-abi.txt
+          adb shell dumpsys SurfaceFlinger > visual-device-results/surfaceflinger.txt
+          adb shell settings get global animator_duration_scale | tee visual-device-results/animation-scale.txt
+          ABI64=$(adb shell getprop ro.product.cpu.abilist64 | tr -d '\r')
+          BRIDGE=$(adb shell getprop ro.dalvik.vm.native.bridge | tr -d '\r')
+          if ! grep -Eq '(^|,)arm64-v8a(,|$)' <<< "$ABI64" || [[ -z "$BRIDGE" || "$BRIDGE" == 0 ]]; then
+            echo 'UNSUPPORTED_GUEST_ARM64: unchanged ARM64 APK cannot be honestly tested on this guest.' | tee visual-device-results/device-status.txt
+            exit 1
+          fi
+      - name: Install exact app artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Enforce disposable, offline QA before the app (including the runner) can start.
+          test "$GITHUB_ACTIONS" = true && test "$PKG" = io.legado.app.tts.test
+          test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
+          route4=$(adb shell ip -4 route show default | tr -d '\r')
+          route6=$(adb shell ip -6 route show default | tr -d '\r')
+          test -z "$route4" && test -z "$route6"
+          adb install -r "$VISUAL_APK" | tee visual-device-results/install.txt
+          grep -Fx Success visual-device-results/install.txt
+          adb shell dumpsys package "$PKG" > visual-device-results/installed-package.txt
+          grep -F 'primaryCpuAbi=arm64-v8a' visual-device-results/installed-package.txt
+          echo VISUAL_APP_INSTALLED=true >> "$GITHUB_ENV"
+      - name: Run exact same-build Compose and native Window PixelCopy tests
+        if: ${{ steps.pin.outputs.has_instrumentation == 'true' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          adb install -r "$VISUAL_TEST_APK" | tee visual-device-results/instrumentation-install.txt
+          grep -Fx Success visual-device-results/instrumentation-install.txt
+          adb shell pm list instrumentation | grep -F "$PKG.test/androidx.test.runner.AndroidJUnitRunner (target=$PKG)"
+          adb logcat -c
+          if [ "${{ steps.pin.outputs.has_phase4 }}" = true ]; then
+            # This fresh disposable guest must have no retained device results.
+            timeout 15 adb shell run-as "$PKG" test ! -e files/visual-device-instrumentation
+          fi
+          OLD_CLASS=io.legado.app.ui.widget.compose.LegadoBackdropDeviceTest
+          G0_CLASS=io.legado.app.ui.widget.compose.LiquidNavigationPrototypeDeviceTest
+          old_filter="$OLD_CLASS#hardwareBackdropTracksSourceAndReleasesWhenOff,$OLD_CLASS#nativeLensSamplesOnlyConsumerRegion"
+          g0_filter="$G0_CLASS#nativeRawCacheDrivesRealInteractiveKyantLens"
+          # Run the two measured material tests and the new experimental G0
+          # independently; a failed material test must not erase G0 evidence.
+          cleanup_failed=false
+          run_tests() {
+            local filter="$1" log="$2"
+            set +e
+            timeout --kill-after=15 180 adb shell -T am instrument -w -r -e class "$filter" "$PKG.test/androidx.test.runner.AndroidJUnitRunner" | tr -d '\r' | tee "$log"
+            local result=("${PIPESTATUS[@]}")
+            set -e
+            printf '%s\n' "${result[@]}" > "$log.exit"
+            if [ "${result[0]}" -ne 0 ]; then
+              # A killed adb client does not necessarily terminate guest runner.
+              # Stop only the exact disposable QA package and its instrumentation.
+              if ! timeout 15 adb shell am force-stop "$PKG.test"; then cleanup_failed=true; fi
+              if ! timeout 15 adb shell am force-stop "$PKG"; then cleanup_failed=true; fi
+            fi
+          }
+          run_tests "$old_filter" visual-device-results/instrumentation.txt
+          if [ "${{ steps.pin.outputs.has_g0 }}" = true ] && [ "$cleanup_failed" = false ]; then
+            run_tests "$g0_filter" visual-device-results/instrumentation-g0.txt
+          fi
+          if [ "${{ steps.pin.outputs.has_phase4 }}" = true ]; then
+            PHASE4_FILTERS=(
+              'g1-compose:io.legado.app.ui.widget.compose.ComposeRawSubregionDeviceTest#composeRawReaderSharesCaptureAndRealColorFringe'
+              'g1-main:io.legado.app.ui.main.MainChromeInteractiveDeviceTest#productionMainChromeUsesRealCacheAndSingleRoute'
+              'player-tts:io.legado.app.ui.book.read.PlayerRawOpticsDeviceTest#ttsMaterialActualPrimaryOpticsAndCallbacks'
+              'player-audio:io.legado.app.ui.book.read.PlayerRawOpticsDeviceTest#audioMiuixActualPrimaryOpticsAndCallbacks'
+            )
+            for entry in "${PHASE4_FILTERS[@]}"; do
+              [ "$cleanup_failed" = false ] || break
+              run_tests "${entry#*:}" "visual-device-results/instrumentation-${entry%%:*}.txt"
+            done
+          fi
+          if [ "$cleanup_failed" = true ]; then
+            echo 'FAIL: unable to stop the timed-out disposable guest test runner' > visual-device-results/instrumentation-cleanup.txt
+          fi
+          # Preserve whatever actual hardware-window captures exist, even when
+          # assertions fail. No fake substitute PNG or missing-results success.
+          mkdir -p visual-device-results/pixelcopy
+          old_files=(compose-initial-ready.png compose-changed-source.png compose-high.png compose-miuix.png compose-blur-off.png compose-metrics.txt native-initial-ready.png native-changed-source.png native-renderer-off.png native-metrics.txt)
+          g0_files=(g0/initial.png g0/down.png g0/drag-no-dispersion.png g0/drag-dispersion.png g0/released.png g0/cancel-before.png g0/cancel-after.png g0/source-inverted.png g0/off.png g0/metrics.txt)
+          pull_evidence() {
+            local file="$1"
+            if timeout 15 adb shell run-as "$PKG" test -f "files/visual-device-instrumentation/$file"; then
+              mkdir -p "visual-device-results/pixelcopy/$(dirname "$file")"
+              timeout 15 adb exec-out run-as "$PKG" cat "files/visual-device-instrumentation/$file" > "visual-device-results/pixelcopy/$file" || true
+            fi
+          }
+          for file in "${old_files[@]}"; do pull_evidence "$file"; done
+          if [ "${{ steps.pin.outputs.has_g0 }}" = true ]; then
+            for file in "${g0_files[@]}"; do pull_evidence "$file"; done
+          fi
+          if [ "${{ steps.pin.outputs.has_phase4 }}" = true ]; then
+            # Exact names authored by the device methods; retain partial real evidence.
+            while IFS= read -r file; do pull_evidence "$file"; done < <(python3 .github/scripts/verify-phase4-device.py files)
+          fi
+          timeout 15 adb logcat -d -s LegadoBackdrop:D LegadoG0:I AndroidRuntime:E > visual-device-results/instrumentation-renderer.txt || true
+          HAS_G0="${{ steps.pin.outputs.has_g0 }}" HAS_PHASE4="${{ steps.pin.outputs.has_phase4 }}" python3 - <<'PY'
+          import os, collections, re
+          from pathlib import Path
+          out=Path('visual-device-results')
+          expected_old={
+              ('io.legado.app.ui.widget.compose.LegadoBackdropDeviceTest','hardwareBackdropTracksSourceAndReleasesWhenOff'),
+              ('io.legado.app.ui.widget.compose.LegadoBackdropDeviceTest','nativeLensSamplesOnlyConsumerRegion')}
+          expected_g0={('io.legado.app.ui.widget.compose.LiquidNavigationPrototypeDeviceTest','nativeRawCacheDrivesRealInteractiveKyantLens')}
+          def verify(log, expected):
+              assert (out/(log+'.exit')).read_text().splitlines()==['0','0','0'], log+' command failure'
+              data=(out/log).read_text()
+              records=collections.Counter()
+              attrs={}
+              codes=[]
+              for line in data.splitlines():
+                  m=re.fullmatch(r'INSTRUMENTATION_STATUS: (class|test|numtests|current)=(.*)',line)
+                  if m:
+                      assert m[1] not in attrs, (log,'duplicate status field',line)
+                      attrs[m[1]]=m[2]
+                  elif line.startswith('INSTRUMENTATION_STATUS_CODE: '):
+                      code=int(line.split(': ',1)[1])
+                      assert code in (0,1), (log,'failed, skipped, errored or unexpected status',code)
+                      case=(attrs.get('class'),attrs.get('test'))
+                      assert case in expected and attrs.get('numtests')==str(len(expected)), (log,attrs)
+                      assert attrs.get('current') in {str(i+1) for i in range(len(expected))}, (log,attrs)
+                      assert records[(case,1)]==0 if code==1 else records[(case,1)]==1, (log,'out-of-order status',case,code)
+                      records[(case,code)]+=1
+                      attrs={}
+                  elif line.startswith('INSTRUMENTATION_CODE: '):
+                      codes.append(line)
+              assert not attrs and codes==['INSTRUMENTATION_CODE: -1'],log
+              assert records==collections.Counter({(case,code):1 for case in expected for code in (0,1)}), (log,records)
+              assert [line for line in data.splitlines() if line.startswith('OK (')]==[f'OK ({len(expected)} {"test" if len(expected)==1 else "tests"})'],log
+              print(log, len(expected), 'unique exact methods started and passed; zero skips')
+          def verify_files(names):
+              for name in names:
+                  data=(out/'pixelcopy'/name).read_bytes()
+                  assert data, name
+                  if name.endswith('.png'):
+                      assert data.startswith(b'\x89PNG\r\n\x1a\n') and len(data)>1000,name
+          failures=[]
+          if (out/'instrumentation-cleanup.txt').exists():
+              failures.append('Guest runner timed out and cleanup was not confirmed')
+          try:
+              verify('instrumentation.txt',expected_old)
+              verify_files(('compose-initial-ready.png','compose-changed-source.png','compose-high.png','compose-miuix.png','compose-blur-off.png','compose-metrics.txt','native-initial-ready.png','native-changed-source.png','native-renderer-off.png','native-metrics.txt'))
+          except (AssertionError,OSError,ValueError) as exc:
+              failures.append('Material methods: '+str(exc))
+          if os.environ['HAS_G0']=='true':
+              try:
+                  verify('instrumentation-g0.txt',expected_g0)
+                  verify_files(tuple('g0/'+name for name in ('initial.png','down.png','drag-no-dispersion.png','drag-dispersion.png','released.png','cancel-before.png','cancel-after.png','source-inverted.png','off.png','metrics.txt')))
+                  metrics=(out/'pixelcopy/g0/metrics.txt').read_text()
+                  assert 'optical RGB pixels neutral=' in metrics and 'Shared raw source inversion pixel delta=' in metrics
+                  assert 'actual optical mode=false effects=' in metrics and 'actual optical mode=true effects=' in metrics, 'Missing real fresh A/B effect and draw evidence'
+                  assert re.search(r'commits=1 cancels=1 PASS$',metrics.strip()),'G0 final actual metric missing'
+              except (AssertionError,OSError,ValueError) as exc:
+                  failures.append('G0 prototype: '+str(exc))
+          if os.environ['HAS_PHASE4']=='true':
+              try:
+                  import runpy
+                  phase4=runpy.run_path('.github/scripts/verify-phase4-device.py')
+                  verify_phase4=phase4['verify_phase4']
+                  verify_phase4(out, verify)
+              except (AssertionError,OSError,ValueError) as exc:
+                  failures.append('Phase4 production/backend optics: '+str(exc))
+          total=7 if os.environ['HAS_PHASE4']=='true' else (3 if os.environ['HAS_G0']=='true' else 2)
+          (out/'device-instrumentation-summary.txt').write_text(
+              ('FAIL\n'+'\n'.join(failures) if failures else f'PASS exact {total} methods')+'\n')
+          assert not failures, failures
+          PY
+      - name: Test actual offline UI (fresh synthetic app state)
+        if: ${{ always() && env.VISUAL_APP_INSTALLED == 'true' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Fresh, disposable emulator only. Capture instrumentation evidence before clearing its fixture state.
+          test "$GITHUB_ACTIONS" = true && test "$PKG" = io.legado.app.tts.test
+          test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
+          route4=$(adb shell ip -4 route show default | tr -d '\r')
+          route6=$(adb shell ip -6 route show default | tr -d '\r')
+          test -z "$route4" && test -z "$route6"
+          adb shell am force-stop "$PKG"
+          adb shell pm clear "$PKG" | grep -Fx Success
+          adb shell appops set "$PKG" MANAGE_EXTERNAL_STORAGE allow
+          adb logcat -c
+          timeout 480 python3 .github/scripts/visual-device-smoke.py
+      - name: Capture bounded device and renderer diagnostics
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p visual-device-results
+          if test -f "$RUNNER_TEMP/visual-emulator.log"; then tail -n 1000 "$RUNNER_TEMP/visual-emulator.log" > visual-device-results/emulator.log; fi
+          SDK_ROOT=${ANDROID_SDK_ROOT:-$ANDROID_HOME}
+          ADB="$SDK_ROOT/platform-tools/adb"
+          if test -x "$ADB" && timeout 10 "$ADB" get-state 2>/dev/null | grep -qx device; then
+            timeout 15 "$ADB" logcat -d -t 1000 > visual-device-results/logcat.txt || true
+            timeout 15 "$ADB" logcat -d -s LegadoBackdrop:D AndroidRuntime:E > visual-device-results/renderer-crashes.txt || true
+            timeout 15 "$ADB" shell dumpsys gfxinfo "$PKG" > visual-device-results/gfxinfo.txt || true
+            timeout 15 "$ADB" shell dumpsys meminfo "$PKG" > visual-device-results/meminfo.txt || true
+            timeout 15 "$ADB" exec-out screencap -p > visual-device-results/final-screen.png || true
+            timeout 10 "$ADB" emu kill || true
+          fi
+      - name: Save diagnostic evidence (not a release)
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: legado-compose-device-diagnostic-api36
+          path: visual-device-results/
+          if-no-files-found: warn
+          retention-days: 3
