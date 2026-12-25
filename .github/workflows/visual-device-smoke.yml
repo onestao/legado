@@ -72,6 +72,11 @@ jobs:
                    'EXPECTED_APK_SHA256':'apk_sha256','EXPECTED_APK_BYTES':'apk_bytes',
                    'EXPECTED_VERSION_CODE':'version_code','EXPECTED_VERSION_NAME':'version_name'}
           inst=pin.get('instrumentation')
+          # G0 is only present at the explicitly reviewed Stage3 source head.
+          has_g0=pin['build_branch']=='compose' and pin['build_head']=='f5b1c2f7e244e31411b139a1a294a2af315b5b40'
+          if has_g0:
+              assert pin['build_run']==51726391852 and previous==pin['build_head']
+              assert changed=={'.github/visual-device-pin.json','.github/workflows/visual-device-smoke.yml'}
           with pathlib.Path(env['GITHUB_ENV']).open('a') as fp:
               for k,v in mapping.items(): fp.write(f'{k}={pin[v]}\n')
               if inst:
@@ -89,6 +94,7 @@ jobs:
           with pathlib.Path(env['GITHUB_OUTPUT']).open('a') as fp:
               fp.write(f"run_id={pin['build_run']}\n")
               fp.write(f"has_instrumentation={'true' if inst else 'false'}\n")
+              fp.write(f"has_g0={'true' if has_g0 else 'false'}\n")
           pathlib.Path('visual-device-results/device-pin.json').write_text(json.dumps(pin,indent=2)+'\n')
           PY
       - name: Verify exact original build and retained artifact
@@ -113,14 +119,14 @@ jobs:
           a = matches[0]
           assert str(a['id']) == env['BUILD_ARTIFACT_ID'], 'Unexpected artifact identity'
           assert a['size_in_bytes'] == int(env['EXPECTED_ARTIFACT_BYTES']), 'Unexpected original artifact size'
-          assert not a.get('digest') or a['digest'] == env['EXPECTED_ARTIFACT_DIGEST'], 'Unexpected original artifact digest'
+          assert a.get('digest') == env['EXPECTED_ARTIFACT_DIGEST'], 'Unexpected original artifact digest'
           record = {k: run[k] for k in ('id','head_sha','head_branch','conclusion','html_url')}
           record['artifact'] = {k:a.get(k) for k in ('id','name','size_in_bytes','digest','expires_at')}
           if env.get('DEVICE_TEST_ARTIFACT'):
               tests=[x for x in rows if x['name']==env['DEVICE_TEST_ARTIFACT'] and not x['expired']]
               assert len(tests)==1 and str(tests[0]['id'])==env['DEVICE_TEST_ARTIFACT_ID']
               assert tests[0]['size_in_bytes']==int(env['DEVICE_TEST_ARTIFACT_BYTES'])
-              assert not tests[0].get('digest') or tests[0]['digest']==env['DEVICE_TEST_ARTIFACT_DIGEST']
+              assert tests[0].get('digest')==env['DEVICE_TEST_ARTIFACT_DIGEST']
               record['instrumentation_artifact']={k:tests[0].get(k) for k in ('id','name','size_in_bytes','digest','expires_at')}
           pathlib.Path('visual-device-results/build-provenance.json').write_text(json.dumps(record, indent=2) + '\n')
           print(json.dumps(record, indent=2))
@@ -282,6 +288,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Enforce disposable, offline QA before the app (including the runner) can start.
+          test "$GITHUB_ACTIONS" = true && test "$PKG" = io.legado.app.tts.test
+          test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
+          route4=$(adb shell ip -4 route show default | tr -d '\r')
+          route6=$(adb shell ip -6 route show default | tr -d '\r')
+          test -z "$route4" && test -z "$route6"
           adb install -r "$VISUAL_APK" | tee visual-device-results/install.txt
           grep -Fx Success visual-device-results/install.txt
           adb shell dumpsys package "$PKG" > visual-device-results/installed-package.txt
@@ -296,30 +308,111 @@ jobs:
           grep -Fx Success visual-device-results/instrumentation-install.txt
           adb shell pm list instrumentation | grep -F "$PKG.test/androidx.test.runner.AndroidJUnitRunner (target=$PKG)"
           adb logcat -c
-          set +e
-          timeout 180 adb shell -T am instrument -w -r -e class "$DEVICE_TEST_CLASS" "$PKG.test/androidx.test.runner.AndroidJUnitRunner" | tr -d '\r' | tee visual-device-results/instrumentation.txt
-          PIPE_RESULT=("${PIPESTATUS[@]}")
-          set -e
-          # Preserve whatever actual hardware-window captures exist, even on a failed test.
-          mkdir -p visual-device-results/pixelcopy
-          for file in compose-initial-ready.png compose-changed-source.png compose-high.png compose-miuix.png compose-blur-off.png compose-metrics.txt native-initial-ready.png native-changed-source.png native-renderer-off.png native-metrics.txt; do
-            if adb shell run-as "$PKG" test -f "files/visual-device-instrumentation/$file"; then
-              adb exec-out run-as "$PKG" cat "files/visual-device-instrumentation/$file" > "visual-device-results/pixelcopy/$file"
+          OLD_CLASS=io.legado.app.ui.widget.compose.LegadoBackdropDeviceTest
+          G0_CLASS=io.legado.app.ui.widget.compose.LiquidNavigationPrototypeDeviceTest
+          old_filter="$OLD_CLASS#hardwareBackdropTracksSourceAndReleasesWhenOff,$OLD_CLASS#nativeLensSamplesOnlyConsumerRegion"
+          g0_filter="$G0_CLASS#nativeRawCacheDrivesRealInteractiveKyantLens"
+          # Run the two measured material tests and the new experimental G0
+          # independently; a failed material test must not erase G0 evidence.
+          cleanup_failed=false
+          run_tests() {
+            local filter="$1" log="$2"
+            set +e
+            timeout --kill-after=15 180 adb shell -T am instrument -w -r -e class "$filter" "$PKG.test/androidx.test.runner.AndroidJUnitRunner" | tr -d '\r' | tee "$log"
+            local result=("${PIPESTATUS[@]}")
+            set -e
+            printf '%s\n' "${result[@]}" > "$log.exit"
+            if [ "${result[0]}" -ne 0 ]; then
+              # A killed adb client does not necessarily terminate guest runner.
+              # Stop only the exact disposable QA package and its instrumentation.
+              if ! timeout 15 adb shell am force-stop "$PKG.test"; then cleanup_failed=true; fi
+              if ! timeout 15 adb shell am force-stop "$PKG"; then cleanup_failed=true; fi
             fi
-          done
-          timeout 15 adb logcat -d -s LegadoBackdrop:D AndroidRuntime:E > visual-device-results/instrumentation-renderer.txt || true
-          for code in "${PIPE_RESULT[@]}"; do test "$code" -eq 0; done
-          grep -Fx 'OK (2 tests)' visual-device-results/instrumentation.txt
-          grep -Fx 'INSTRUMENTATION_STATUS: test=hardwareBackdropTracksSourceAndReleasesWhenOff' visual-device-results/instrumentation.txt
-          grep -Fx 'INSTRUMENTATION_STATUS: test=nativeLensSamplesOnlyConsumerRegion' visual-device-results/instrumentation.txt
-          for file in compose-initial-ready.png compose-changed-source.png compose-high.png compose-miuix.png compose-blur-off.png compose-metrics.txt native-initial-ready.png native-changed-source.png native-renderer-off.png native-metrics.txt; do
-            test -s "visual-device-results/pixelcopy/$file"
-          done
-          python3 - <<'PY'
+          }
+          run_tests "$old_filter" visual-device-results/instrumentation.txt
+          if [ "${{ steps.pin.outputs.has_g0 }}" = true ] && [ "$cleanup_failed" = false ]; then
+            run_tests "$g0_filter" visual-device-results/instrumentation-g0.txt
+          fi
+          if [ "$cleanup_failed" = true ]; then
+            echo 'FAIL: unable to stop the timed-out disposable guest test runner' > visual-device-results/instrumentation-cleanup.txt
+          fi
+          # Preserve whatever actual hardware-window captures exist, even when
+          # assertions fail. No fake substitute PNG or missing-results success.
+          mkdir -p visual-device-results/pixelcopy
+          old_files=(compose-initial-ready.png compose-changed-source.png compose-high.png compose-miuix.png compose-blur-off.png compose-metrics.txt native-initial-ready.png native-changed-source.png native-renderer-off.png native-metrics.txt)
+          g0_files=(g0/initial.png g0/down.png g0/drag-no-dispersion.png g0/drag-dispersion.png g0/released.png g0/cancel-before.png g0/cancel-after.png g0/source-inverted.png g0/off.png g0/metrics.txt)
+          pull_evidence() {
+            local file="$1"
+            if timeout 15 adb shell run-as "$PKG" test -f "files/visual-device-instrumentation/$file"; then
+              mkdir -p "visual-device-results/pixelcopy/$(dirname "$file")"
+              timeout 15 adb exec-out run-as "$PKG" cat "files/visual-device-instrumentation/$file" > "visual-device-results/pixelcopy/$file" || true
+            fi
+          }
+          for file in "${old_files[@]}"; do pull_evidence "$file"; done
+          if [ "${{ steps.pin.outputs.has_g0 }}" = true ]; then
+            for file in "${g0_files[@]}"; do pull_evidence "$file"; done
+          fi
+          timeout 15 adb logcat -d -s LegadoBackdrop:D LegadoG0:I AndroidRuntime:E > visual-device-results/instrumentation-renderer.txt || true
+          HAS_G0="${{ steps.pin.outputs.has_g0 }}" python3 - <<'PY'
+          import os, collections, re
           from pathlib import Path
-          for name in ('compose-initial-ready.png','compose-changed-source.png','compose-high.png','compose-miuix.png','compose-blur-off.png','native-initial-ready.png','native-changed-source.png','native-renderer-off.png'):
-              data=Path('visual-device-results/pixelcopy',name).read_bytes()
-              assert data.startswith(b'\x89PNG\r\n\x1a\n') and len(data)>1000, name
+          out=Path('visual-device-results')
+          expected_old={
+              ('io.legado.app.ui.widget.compose.LegadoBackdropDeviceTest','hardwareBackdropTracksSourceAndReleasesWhenOff'),
+              ('io.legado.app.ui.widget.compose.LegadoBackdropDeviceTest','nativeLensSamplesOnlyConsumerRegion')}
+          expected_g0={('io.legado.app.ui.widget.compose.LiquidNavigationPrototypeDeviceTest','nativeRawCacheDrivesRealInteractiveKyantLens')}
+          def verify(log, expected):
+              assert (out/(log+'.exit')).read_text().splitlines()==['0','0','0'], log+' command failure'
+              data=(out/log).read_text()
+              records=collections.Counter()
+              attrs={}
+              codes=[]
+              for line in data.splitlines():
+                  m=re.fullmatch(r'INSTRUMENTATION_STATUS: (class|test|numtests|current)=(.*)',line)
+                  if m:
+                      assert m[1] not in attrs, (log,'duplicate status field',line)
+                      attrs[m[1]]=m[2]
+                  elif line.startswith('INSTRUMENTATION_STATUS_CODE: '):
+                      code=int(line.split(': ',1)[1])
+                      assert code in (0,1), (log,'failed, skipped, errored or unexpected status',code)
+                      case=(attrs.get('class'),attrs.get('test'))
+                      assert case in expected and attrs.get('numtests')==str(len(expected)), (log,attrs)
+                      assert attrs.get('current') in {str(i+1) for i in range(len(expected))}, (log,attrs)
+                      assert records[(case,1)]==0 if code==1 else records[(case,1)]==1, (log,'out-of-order status',case,code)
+                      records[(case,code)]+=1
+                      attrs={}
+                  elif line.startswith('INSTRUMENTATION_CODE: '):
+                      codes.append(line)
+              assert not attrs and codes==['INSTRUMENTATION_CODE: -1'],log
+              assert records==collections.Counter({(case,code):1 for case in expected for code in (0,1)}), (log,records)
+              assert [line for line in data.splitlines() if line.startswith('OK (')]==[f'OK ({len(expected)} {"test" if len(expected)==1 else "tests"})'],log
+              print(log, len(expected), 'unique exact methods started and passed; zero skips')
+          def verify_files(names):
+              for name in names:
+                  data=(out/'pixelcopy'/name).read_bytes()
+                  assert data, name
+                  if name.endswith('.png'):
+                      assert data.startswith(b'\x89PNG\r\n\x1a\n') and len(data)>1000,name
+          failures=[]
+          if (out/'instrumentation-cleanup.txt').exists():
+              failures.append('Guest runner timed out and cleanup was not confirmed')
+          try:
+              verify('instrumentation.txt',expected_old)
+              verify_files(('compose-initial-ready.png','compose-changed-source.png','compose-high.png','compose-miuix.png','compose-blur-off.png','compose-metrics.txt','native-initial-ready.png','native-changed-source.png','native-renderer-off.png','native-metrics.txt'))
+          except (AssertionError,OSError,ValueError) as exc:
+              failures.append('Material methods: '+str(exc))
+          if os.environ['HAS_G0']=='true':
+              try:
+                  verify('instrumentation-g0.txt',expected_g0)
+                  verify_files(tuple('g0/'+name for name in ('initial.png','down.png','drag-no-dispersion.png','drag-dispersion.png','released.png','cancel-before.png','cancel-after.png','source-inverted.png','off.png','metrics.txt')))
+                  metrics=(out/'pixelcopy/g0/metrics.txt').read_text()
+                  assert 'optical RGB pixels neutral=' in metrics and 'Shared raw source inversion pixel delta=' in metrics
+                  assert re.search(r'commits=1 cancels=1 PASS$',metrics.strip()),'G0 final actual metric missing'
+              except (AssertionError,OSError,ValueError) as exc:
+                  failures.append('G0 prototype: '+str(exc))
+          (out/'device-instrumentation-summary.txt').write_text(
+              ('FAIL\n'+'\n'.join(failures) if failures else ('PASS exact 3 methods' if os.environ['HAS_G0']=='true' else 'PASS exact 2 methods'))+'\n')
+          assert not failures, failures
           PY
       - name: Test actual offline UI (fresh synthetic app state)
         if: ${{ always() && env.VISUAL_APP_INSTALLED == 'true' }}
@@ -327,6 +420,11 @@ jobs:
         run: |
           set -euo pipefail
           # Fresh, disposable emulator only. Capture instrumentation evidence before clearing its fixture state.
+          test "$GITHUB_ACTIONS" = true && test "$PKG" = io.legado.app.tts.test
+          test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
+          route4=$(adb shell ip -4 route show default | tr -d '\r')
+          route6=$(adb shell ip -6 route show default | tr -d '\r')
+          test -z "$route4" && test -z "$route6"
           adb shell am force-stop "$PKG"
           adb shell pm clear "$PKG" | grep -Fx Success
           adb shell appops set "$PKG" MANAGE_EXTERNAL_STORAGE allow
