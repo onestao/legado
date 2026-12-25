@@ -47,12 +47,15 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.LooperMode
+import org.robolectric.shadows.ShadowChoreographer
 import splitties.init.injectAsAppCtx
 import java.io.File
 import java.time.Duration
 import java.util.concurrent.FutureTask
 import java.util.concurrent.CountDownLatch
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.runBlocking
 import java.util.concurrent.TimeUnit
 
@@ -155,6 +158,31 @@ class NativeDiscoveryGlobalSelectTest {
         worker { appDb.bookSourceDao.insert(source); appDb.bookSourceDao.insert(second) }
         AppConfig.modernDiscoverySourceUrl = sourceKey
 
+        val oldFramePaused=ShadowChoreographer.isPaused()
+        val oldFrameDelay=ShadowChoreographer.getFrameDelay()
+        var primaryFailure:Throwable?=null
+        var cleanupFailure:Throwable?=null
+        fun cleanup(action:()->Unit) {
+            try { action() } catch(error:Throwable) {
+                val previous=primaryFailure ?: cleanupFailure
+                if(previous==null) cleanupFailure=error
+                else if(previous!==error) runCatching { previous.addSuppressed(error) }
+            }
+        }
+        try {
+        // Query the real Room flow independently: no UI assignment or rule-cache prewarm.
+        val actualRows=worker { runBlocking { withTimeout(8_000L) { appDb.bookSourceDao.flowExplore().first() } } }
+        assertTrue("Actual enabled selector-only source in Room flow",
+            actualRows.any { it.bookSourceUrl==sourceKey && it.enabledExplore && it.hasExploreUrl })
+        assertTrue("Actual enabled second source in Room flow",
+            actualRows.any { it.bookSourceUrl==secondKey && it.enabledExplore && it.hasExploreUrl })
+        println("DISCOVERY-NATIVE ${engine.name} dark=$dark DAO verified fixture rows; count=${actualRows.size}")
+        System.out.flush()
+
+        // Explicit frame clock, as in the native reader motion probe. Production
+        // animations and actual layout/semantics remain enabled.
+        ShadowChoreographer.setPaused(true)
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
         // Real production Fragment; the host has the same Android resources
         // without MainActivity's unrelated start-up services.
         val owner = Robolectric.buildActivity(FragmentActivity::class.java).create()
@@ -181,41 +209,105 @@ class NativeDiscoveryGlobalSelectTest {
             text in textOf(it) && SemanticsActions.OnClick in it.config &&
                 it.boundsInRoot.width > 0 && it.boundsInRoot.height > 0
         }
-        fun pump(iteration:Int) {
-            Snapshot.sendApplyNotifications()
-            val looper = shadowOf(Looper.getMainLooper())
-            if(modalPending || dialogView()!=null) looper.runOneTask() else looper.idleFor(Duration.ofMillis(16))
-            activity.supportFragmentManager.executePendingTransactions()
-            fragment.childFragmentManager.executePendingTransactions()
-            root.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),
-                View.MeasureSpec.makeMeasureSpec(height,View.MeasureSpec.EXACTLY))
-            root.layout(0,0,width,height)
-            if(iteration % 8 == 0 && root.isAttachedToWindow) {
+        var diagnosticBar:RecyclerView?=null
+        val diagnosticFields=listOf("usingModernDiscovery","discoveryModeLoaded","discoverSources",
+            "selectedDiscoverSourcePart","selectedDiscoverSource","discoverAllTagItems","discoverSelectItems",
+            "discoverSourceVersion","discoverKindsRequestVersion").associateWith { name ->
+            ExploreFragment::class.java.getDeclaredField(name).apply { isAccessible=true }
+        }
+        fun field(name:String)=diagnosticFields.getValue(name).get(fragment)
+        fun count(name:String)=(field(name) as? Collection<*>)?.size ?: -1
+        fun checkpoint(step:String, iteration:Int=-1, startedNanos:Long=System.nanoTime()) {
+            val runtime=Runtime.getRuntime()
+            val usedMiB=(runtime.totalMemory()-runtime.freeMemory())/(1024*1024)
+            val part=field("selectedDiscoverSourcePart") as? BookSourcePart
+            val selected=field("selectedDiscoverSource") as? BookSource
+            val elapsed=(System.nanoTime()-startedNanos)/1_000_000
+            println("DISCOVERY-NATIVE ${engine.name} dark=$dark $step i=$iteration elapsedMs=$elapsed heapMiB=$usedMiB " +
+                "modern=${field("usingModernDiscovery")} loaded=${field("discoveryModeLoaded")} " +
+                "lifecycle=${fragment.lifecycle.currentState}/${fragment.view?.let { fragment.viewLifecycleOwner.lifecycle.currentState }} " +
+                "sources=${count("discoverSources")} partA=${part?.bookSourceUrl==sourceKey} partB=${part?.bookSourceUrl==secondKey} " +
+                "fullA=${selected?.bookSourceUrl==sourceKey} fullB=${selected?.bookSourceUrl==secondKey} " +
+                "global=${count("discoverAllTagItems")} selects=${count("discoverSelectItems")} adapter=${diagnosticBar?.adapter?.itemCount} " +
+                "owner=${field("discoverSourceVersion")}/${field("discoverKindsRequestVersion")} " +
+                "root=${root.width}x${root.height}/${root.isAttachedToWindow} layout=${root.isLayoutRequested} dialog=${dialogView()!=null}")
+            System.out.flush()
+        }
+
+        var previousDialogView:View?=null
+        fun drawCurrent() {
+            if(root.isAttachedToWindow && root.width>0 && root.height>0) {
                 frame.eraseColor(Color.TRANSPARENT)
                 root.draw(canvas)
             }
-            dialogView()?.let { view ->
+            dialogView()?.takeIf { it.width>0 && it.height>0 }?.let { view ->
+                frame.eraseColor(Color.TRANSPARENT)
+                view.draw(canvas)
+            }
+        }
+
+        fun pump(iteration:Int, label:String, startedNanos:Long) {
+            val checkpointFrame=iteration==0 || iteration%64==0
+            if(checkpointFrame) checkpoint("$label before-idle",iteration,startedNanos)
+            Snapshot.sendApplyNotifications()
+            val looper = shadowOf(Looper.getMainLooper())
+            // Preserve the previous single-task modal attachment schedule; outside a
+            // modal manually advance the real test frame by the same 16ms.
+            if(modalPending || dialogView()!=null) looper.runOneTask() else looper.idleFor(Duration.ofMillis(16))
+            if(checkpointFrame) checkpoint("$label after-idle",iteration,startedNanos)
+            activity.supportFragmentManager.executePendingTransactions()
+            fragment.childFragmentManager.executePendingTransactions()
+            val oldWidth=root.width
+            val oldHeight=root.height
+            val relayout=root.isLayoutRequested || oldWidth!=width || oldHeight!=height
+            if(relayout) {
+                root.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(height,View.MeasureSpec.EXACTLY))
+                root.layout(0,0,width,height)
+            }
+            val visibleDialog=dialogView()
+            val dialogChanged=visibleDialog !== previousDialogView
+            previousDialogView=visibleDialog
+            var dialogGeometryChanged=false
+            visibleDialog?.let { view ->
                 val candidate = dialog()?.dialog?.window?.attributes?.width ?: -1
                 val dialogWidth = if(candidate>0) candidate.coerceAtMost(width) else (width*0.88f).toInt()
-                view.measure(View.MeasureSpec.makeMeasureSpec(dialogWidth, View.MeasureSpec.EXACTLY),
-                    View.MeasureSpec.makeMeasureSpec(height-40, View.MeasureSpec.AT_MOST))
-                view.layout(0,0,view.measuredWidth,view.measuredHeight)
-                if(iteration%8==0) {
-                    frame.eraseColor(Color.TRANSPARENT)
-                    view.draw(canvas)
+                val oldDialogWidth=view.width
+                val oldDialogHeight=view.height
+                if(dialogChanged || view.isLayoutRequested || oldDialogWidth!=dialogWidth || oldDialogHeight<=0) {
+                    view.measure(View.MeasureSpec.makeMeasureSpec(dialogWidth, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(height-40, View.MeasureSpec.AT_MOST))
+                    view.layout(0,0,view.measuredWidth,view.measuredHeight)
+                    dialogGeometryChanged=oldDialogWidth!=view.width || oldDialogHeight!=view.height
                 }
             }
+            if(checkpointFrame) checkpoint("$label after-layout",iteration,startedNanos)
+            // Real draw on attach/geometry changes and periodic frames. Do not
+            // force a full bitmap draw repeatedly against an unchanged root.
+            if(oldWidth!=root.width || oldHeight!=root.height || dialogGeometryChanged || dialogChanged || checkpointFrame) drawCurrent()
             Snapshot.sendApplyNotifications()
+            if(checkpointFrame) checkpoint("$label after-draw",iteration,startedNanos)
         }
+
         fun await(name:String, condition:()->Boolean) {
-            println("DISCOVERY-NATIVE ${engine.name} dark=$dark $name")
-            System.out.flush()
+            val start=System.nanoTime()
+            checkpoint("BEGIN $name",startedNanos=start)
             repeat(650) { iteration ->
-                pump(iteration)
-                if(condition()) { modalPending=false; return }
+                pump(iteration,name,start)
+                if(condition()) {
+                    assertTrue("Actual root attached for $name",root.isAttachedToWindow && root.width>0 && root.height>0)
+                    // Every successful gate has a real final frame; all contrast
+                    // pixels and original screenshots still come from actual views.
+                    drawCurrent()
+                    modalPending=false
+                    checkpoint("PASS $name",iteration,start)
+                    return
+                }
                 Thread.sleep(4)
             }
-            fail("Expected $name; dialog=${dialog()!=null}; actual text=${nodes(false).flatMap(::textOf)}")
+            checkpoint("FAIL $name",650,start)
+            val actualText=nodes(false).asSequence().flatMap { textOf(it).asSequence() }.take(16).joinToString(" | ") { it.take(80) }
+            fail("Expected $name; dialog=${dialog()!=null}; actual text=$actualText")
         }
         fun checkPixels(label:String, name:String) {
             val compose = checkNotNull(composeOwner())
@@ -260,6 +352,7 @@ class NativeDiscoveryGlobalSelectTest {
             val binding=FragmentExploreBinding.bind(fragment.requireView())
             binding.topBar.setFiltersExpanded(true)
             val bar=binding.topBar.selectsBar.getChildAt(0) as RecyclerView
+            diagnosticBar=bar
             await("all actual global selectors loaded") { bar.adapter?.itemCount==3 }
             binding.topBar.setFiltersExpanded(true)
             val map=checkNotNull(ExploreAdapter.exploreInfoMapList[sourceKey])
@@ -267,7 +360,9 @@ class NativeDiscoveryGlobalSelectTest {
             fun ownerEpoch()=epochField.getLong(fragment)
             val switchSource=ExploreFragment::class.java.getDeclaredMethod("selectDiscoverSource",BookSourcePart::class.java)
                 .apply { isAccessible=true }
+            var preparedVisibleSource:Pair<Int,String>?=null
             fun switchTo(key:String) {
+                preparedVisibleSource=null
                 // Invoke the actual SourceSelectDialog callback, not a test assignment of selected fields.
                 val part=worker { checkNotNull(appDb.bookSourceDao.getBookSourcePart(key)) }
                 switchSource.invoke(fragment,part)
@@ -351,8 +446,14 @@ class NativeDiscoveryGlobalSelectTest {
                 ?.let { it.isShown && it.text.toString()==text }==true
             fun visibleSourceFirstTag(count:Int,text:String): Boolean {
                 if(bar.adapter?.itemCount!=count)return false
-                binding.topBar.setFiltersExpanded(true)
-                bar.scrollToPosition(0)
+                // One actual expansion/scroll per source selection, rather than
+                // restarting the same filter animation on every await iteration.
+                val request=count to text
+                if(preparedVisibleSource!=request) {
+                    binding.topBar.setFiltersExpanded(true)
+                    bar.scrollToPosition(0)
+                    preparedVisibleSource=request
+                }
                 return visibleTag(0,text)
             }
 
@@ -402,22 +503,38 @@ class NativeDiscoveryGlobalSelectTest {
             assertEquals(finalSnapshot,map.toMap())
             assertEquals(3,bar.adapter?.itemCount)
             assertTrue(visibleTag(0,"线路: ${options[0][0]}"))
+        } catch(error:Throwable) {
+            primaryFailure=error
+            throw error
         } finally {
-            NativeDiscoveryAsyncFixture.releaseCurrent()
-            frame.recycle()
-            owner.pause().stop().destroy()
-            ExploreAdapter.exploreInfoMapList.remove(sourceKey)
-            ExploreAdapter.exploreInfoMapList.remove(secondKey)
-            worker {
-                runBlocking { source.clearExploreKindsCache(); second.clearExploreKindsCache() }
-                appDb.bookSourceDao.delete(sourceKey); appDb.bookSourceDao.delete(secondKey)
+            cleanup { NativeDiscoveryAsyncFixture.releaseCurrent() }
+            cleanup { frame.recycle() }
+            cleanup { owner.pause().stop().destroy() }
+        }
+        } catch(error:Throwable) {
+            if(primaryFailure==null) primaryFailure=error
+            throw error
+        } finally {
+            cleanup { NativeDiscoveryAsyncFixture.releaseCurrent() }
+            cleanup { ExploreAdapter.exploreInfoMapList.remove(sourceKey) }
+            cleanup { ExploreAdapter.exploreInfoMapList.remove(secondKey) }
+            cleanup {
+                worker {
+                    runBlocking { source.clearExploreKindsCache(); second.clearExploreKindsCache() }
+                    appDb.bookSourceDao.delete(sourceKey); appDb.bookSourceDao.delete(secondKey)
+                }
             }
-            AppConfig.modernDiscoverySourceUrl=oldSource
-            AppConfig.discoveryPageMode=oldDiscoveryMode
-            AppConfig.dialogAlpha=oldDialogAlpha
-            AppConfig.themeMode=oldMode
-            AppConfig.isEInkMode=oldInk
-            UiDesignPreferences.write(app,oldDesign)
+            cleanup {
+                AppConfig.modernDiscoverySourceUrl=oldSource
+                AppConfig.discoveryPageMode=oldDiscoveryMode
+                AppConfig.dialogAlpha=oldDialogAlpha
+                AppConfig.themeMode=oldMode
+                AppConfig.isEInkMode=oldInk
+                UiDesignPreferences.write(app,oldDesign)
+            }
+            cleanup { ShadowChoreographer.setFrameDelay(oldFrameDelay) }
+            cleanup { ShadowChoreographer.setPaused(oldFramePaused) }
+            if(primaryFailure==null) cleanupFailure?.let { throw it }
         }
     }
 

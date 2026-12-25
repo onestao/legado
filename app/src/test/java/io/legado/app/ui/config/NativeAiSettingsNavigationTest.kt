@@ -363,9 +363,79 @@ class NativeAiSettingsNavigationTest {
             fun chooseDelete() {
                 click(moreControl(activity,tag),true)
                 val label=app.getString(if(isSkill)R.string.delete else R.string.ai_remove_mcp_server)
-                fun deleteAction()=(listOf(activity.window.decorView)+popupViews()).firstNotNullOfOrNull{action(it,label)}
-                await(activity,"native menu delete action"){deleteAction()!=null}
-                click(checkNotNull(deleteAction()),true,minHeight=43f)
+                // Popup rows can be published before the animated menu has a
+                // measurable hit area. Use only its own actual visible action.
+                fun candidates()=popupViews().flatMap { popup ->
+                    nodes(popup).filter { node ->
+                        label in text(node) && SemanticsActions.OnClick in node.config &&
+                            SemanticsProperties.Disabled !in node.config
+                    }.map { popup to it }
+                }
+                data class DeleteFrame(val popup:View,val id:Int,
+                    val bounds:androidx.compose.ui.geometry.Rect,
+                    val touch:androidx.compose.ui.geometry.Rect,val width:Int,val height:Int)
+                var previous:DeleteFrame?=null
+                var ready:Pair<View,SemanticsNode>?=null
+                var iteration=0
+                try {
+                    await(activity,"native menu delete action with stable measured hit area") {
+                        // Existing pump draws the actual popup every eighth
+                        // iteration. Compare two consecutive drawn frames.
+                        if(iteration++%8!=0) return@await false
+                        val candidate=candidates().singleOrNull()
+                        val popup=candidate?.first
+                        val node=candidate?.second
+                        val measured=if(popup!=null && node!=null && popup.isLaidOut &&
+                            popup.width>0 && popup.height>0 &&
+                            node.boundsInRoot.width>0f && node.boundsInRoot.height>0f &&
+                            node.touchBoundsInRoot.width>=43f && node.touchBoundsInRoot.height>=43f) {
+                            DeleteFrame(popup,node.id,node.boundsInRoot,node.touchBoundsInRoot,
+                                popup.width,popup.height)
+                        } else null
+                        val stable=measured!=null && measured==previous
+                        previous=measured
+                        ready=if(stable)candidate else null
+                        stable
+                    }
+                    val (popup,node)=checkNotNull(ready)
+                    // Recheck uniqueness and identity immediately before the
+                    // real action; no outer/other popup fallback or small hitbox.
+                    val current=checkNotNull(candidates().singleOrNull())
+                    check(current.first===popup && current.second.id==node.id &&
+                        current.second.boundsInRoot==previous?.bounds &&
+                        current.second.touchBoundsInRoot==previous?.touch)
+                    click(current.second,true,minHeight=43f)
+                } catch(failure:Throwable) {
+                    if(failure !is AssertionError && failure !is IllegalStateException)throw failure
+                    // Keep the actual menu geometry and frame on failure; the
+                    // synthetic fixture remains failed and no assertion is swallowed.
+                    try {
+                        val actualPopups=popupViews()
+                        println("AI-SETTINGS-DELETE actual attached popups=${actualPopups.size}")
+                        actualPopups.take(4).forEachIndexed { index,popup ->
+                            println("AI-SETTINGS-DELETE popup[$index] size=${popup.width}x${popup.height} laidOut=${popup.isLaidOut}")
+                            for(merged in listOf(true,false)) {
+                                val summary=nodes(popup,merged).take(40).joinToString("\n") { node ->
+                                    "id=${node.id} parent=${node.parent?.id} label=${text(node).take(2)} " +
+                                        "click=${SemanticsActions.OnClick in node.config} " +
+                                        "disabled=${SemanticsProperties.Disabled in node.config} " +
+                                        "bounds=${node.boundsInRoot} touch=${node.touchBoundsInRoot}"
+                                }
+                                println("AI-SETTINGS-DELETE merged=$merged\n$summary")
+                            }
+                            if(popup.width in 1..width && popup.height in 1..height) {
+                                val screenshot=Bitmap.createBitmap(popup.width,popup.height,Bitmap.Config.ARGB_8888)
+                                try {
+                                    popup.draw(Canvas(screenshot))
+                                    File(previews,"${engine.name}-$dark-delete-failure-${tag.replace(':','-')}-$index.png")
+                                        .outputStream().use { screenshot.compress(Bitmap.CompressFormat.PNG,100,it) }
+                                } finally { screenshot.recycle() }
+                            }
+                        }
+                    } catch(diagnosticFailure:Exception) { failure.addSuppressed(diagnosticFailure) }
+                    System.out.flush()
+                    throw failure
+                }
             }
             chooseDelete()
             cancelDialog(activity,ComposeConfirmDialog::class.java)

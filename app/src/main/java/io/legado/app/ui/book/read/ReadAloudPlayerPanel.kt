@@ -43,7 +43,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import io.legado.app.ui.widget.compose.AppChromeIconAction
+import io.legado.app.ui.widget.compose.AppChromeSpacing
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -135,6 +135,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.selected
@@ -4543,22 +4544,35 @@ private fun PlayerRoundIconAction(
     icon: Int,
     label: String,
     colors: PlayerColors,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    transportTag: String? = null
 ) {
     val diameter = 48.dp
-    val fill = Color(PlayerControlTones.surface(colors.panelStrong.toArgb(), colors.primaryText.toArgb(), .055f))
+    val fill = if (enabled) Color(PlayerControlTones.surface(colors.panelStrong.toArgb(),
+        colors.primaryText.toArgb(), .055f)) else Color.Transparent
+    val ink = if (enabled) colors.primaryText else colors.primaryText.copy(alpha = 0.38f)
+    // Keep the actual native transport node mounted across enabled changes.
+    // Miuix disabled buttons may omit clickable semantics; publish Disabled
+    // on this exact button while retaining its own label and touch geometry.
+    val target = Modifier.size(diameter).then(if (transportTag != null)
+        Modifier.testTag(transportTag).semantics(mergeDescendants = true) {
+            if (!enabled) disabled()
+        } else Modifier)
     val visual: @Composable () -> Unit = {
-        Icon(painterResource(icon), contentDescription = label,
-            tint = colors.primaryText, modifier = Modifier.size(25.dp))
+        Icon(painterResource(icon), contentDescription = label, tint = ink,
+            modifier = Modifier.size(if (enabled) 25.dp else AppChromeSpacing.IconSize))
     }
+    val action = { if (enabled) onClick() }
     if (useMiuixChrome()) {
-        MiuixIconButton(onClick = onClick, modifier = Modifier.size(diameter),
+        MiuixIconButton(onClick = action, enabled = enabled, modifier = target,
             backgroundColor = fill, cornerRadius = diameter / 2,
             minWidth = diameter, minHeight = diameter, content = visual)
     } else {
-        FilledIconButton(onClick = onClick, modifier = Modifier.size(diameter),
+        FilledIconButton(onClick = action, enabled = enabled, modifier = target,
             shape = CircleShape, colors = IconButtonDefaults.filledIconButtonColors(
-                containerColor = fill, contentColor = colors.primaryText), content = visual)
+                containerColor = fill, contentColor = ink,
+                disabledContainerColor = Color.Transparent, disabledContentColor = ink), content = visual)
     }
 }
 
@@ -5809,7 +5823,7 @@ internal fun SharedPlayerTransportRow(playing: Boolean, busy: Boolean, compact: 
                 icon = R.drawable.ic_skip_previous,
                 contentDescription = "上一章",
                 colors = colors,
-                enabled = previousEnabled, onClick = onPreviousChapter
+                enabled = previousEnabled, tag = "$tagPrefix-transport-previous", onClick = onPreviousChapter
             )
             val miuix = useMiuixChrome()
             val playFill = if (miuix) colors.primaryText.copy(alpha = 1f) else MaterialTheme.colorScheme.primaryContainer
@@ -5856,7 +5870,7 @@ internal fun SharedPlayerTransportRow(playing: Boolean, busy: Boolean, compact: 
                 icon = R.drawable.ic_skip_next,
                 contentDescription = "下一章",
                 colors = colors,
-                enabled = nextEnabled, onClick = onNextChapter
+                enabled = nextEnabled, tag = "$tagPrefix-transport-next", onClick = onNextChapter
             )
         }
 }
@@ -5884,10 +5898,10 @@ private fun RoundTransportButton(
     contentDescription: String,
     colors: PlayerColors,
     enabled: Boolean = true,
+    tag: String,
     onClick: () -> Unit
 ) {
-    if (enabled) PlayerRoundIconAction(icon, contentDescription, colors, onClick)
-    else AppChromeIconAction(icon, contentDescription, colors.primaryText, {}, enabled = false)
+    PlayerRoundIconAction(icon, contentDescription, colors, onClick, enabled, tag)
 }
 
 @Composable

@@ -272,11 +272,27 @@ class NativeAudioPlayerScreenTest {
             // Actual native controls, synthetic media projection only. No
             // playback implementation is simulated or replaced by this test:
             // assert each mode's terminal command reaches the real callback once.
-            fun transportNode(label:String) = checkNotNull(checkNotNull(root(host)).semanticsOwner.getAllSemanticsNodes(true)
-                .firstOrNull { candidate ->
-                    candidate.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(label)==true
-                        && (SemanticsActions.OnClick in candidate.config || SemanticsProperties.Disabled in candidate.config)
-                }) { "Missing actual transport $label" }
+            fun transportTree(merged:Boolean)=checkNotNull(root(host)).semanticsOwner.getAllSemanticsNodes(merged)
+            fun transportNode(label:String):androidx.compose.ui.semantics.SemanticsNode {
+                val tag=when(label) {
+                    "下一章" -> "audio-transport-next"
+                    "上一章" -> "audio-transport-previous"
+                    else -> error("Unexpected transport label $label")
+                }
+                val tree=transportTree(false)
+                val dock=tree.single{it.config.getOrNull(SemanticsProperties.TestTag)=="audio-control-dock"}
+                val tagged=tree.single{it.config.getOrNull(SemanticsProperties.TestTag)==tag}
+                fun inside(node:androidx.compose.ui.semantics.SemanticsNode,owner:androidx.compose.ui.semantics.SemanticsNode)=
+                    generateSequence(node){it.parent}.any{it.id==owner.id}
+                check(inside(tagged,dock) && tagged.id!=dock.id)
+                val labels=tree.filter{inside(it,tagged) &&
+                    it.config.getOrNull(SemanticsProperties.ContentDescription)==listOf(label)}
+                check(labels.size==1){"Expected exactly one real labeled transport inside $tag"}
+                val current=transportTree(true).singleOrNull{it.id==tagged.id} ?: tagged
+                check(current.boundsInRoot.width>=47f && current.boundsInRoot.height>=47f &&
+                    current.touchBoundsInRoot.width>=47f && current.touchBoundsInRoot.height>=47f)
+                return current
+            }
             fun command(label:String, expected:String) {
                 val n=transportNode(label)
                 assertFalse("Valid transport must not be disabled: $label",SemanticsProperties.Disabled in n.config)
@@ -296,19 +312,59 @@ class NativeAudioPlayerScreenTest {
                     realChapterCount=1,simulatedCount=1)
                 settle("single-mode:" + mode.name);command("下一章","next");command("上一章","prev")
             }
-            val staleNext=checkNotNull(transportNode("下一章").config.getOrNull(SemanticsActions.OnClick)?.action)
+            val oldNext=transportNode("下一章")
+            val staleNext=checkNotNull(oldNext.config.getOrNull(SemanticsActions.OnClick)?.action)
             val beforeInvalid=calls.size
             state.value=state.value.copy(bookUrl="",chapterUrl="",chapterIndex=0,realChapterCount=0,simulatedCount=0)
             settle("invalid-empty-identity")
-            for(label in listOf("下一章","上一章")) {
-                val n=transportNode(label)
-                assertTrue("Empty book must disable $label",SemanticsProperties.Disabled in n.config)
-                n.config.getOrNull(SemanticsActions.OnClick)?.action?.invoke()
+            try {
+                captureVerifiedNativeView(host,"audio-player-" + engine.name + "-" + dark + "-invalid")
+                for(label in listOf("下一章","上一章")) {
+                    val n=transportNode(label)
+                    assertTrue("Empty book must disable $label",SemanticsProperties.Disabled in n.config)
+                    // The real disabled owner may expose an accessibility callback;
+                    // if so, invoking the *current* one must not dispatch.
+                    n.config.getOrNull(SemanticsActions.OnClick)?.action?.invoke()
+                }
+                val play=node("audio-transport-play")
+                assertTrue(SemanticsProperties.Disabled in play.config)
+                play.config.getOrNull(SemanticsActions.OnClick)?.action?.invoke()
+                val liveOwners=(transportTree(true)+transportTree(false))
+                    .filter{it.config.getOrNull(SemanticsActions.OnClick)?.action===staleNext}
+                    .distinctBy{it.id}
+                if(liveOwners.isNotEmpty()) {
+                    val current=transportNode("下一章")
+                    assertEquals(oldNext.id,current.id)
+                    assertTrue("Old action reachable only through the same disabled current owner",
+                        liveOwners.all{it.id==current.id} &&
+                            SemanticsProperties.Disabled in current.config &&
+                            current.config.getOrNull(SemanticsActions.OnClick)?.action===staleNext)
+                    staleNext()
+                } else {
+                    // No current merged or unmerged node exposes the old action:
+                    // do not call a detached framework Modifier's raw callback.
+                    assertTrue("Retired action must not remain on the exact owner",
+                        transportNode("下一章").config.getOrNull(SemanticsActions.OnClick)?.action!==staleNext)
+                }
+                assertEquals(beforeInvalid,calls.size)
+                assertEquals(2,seeks.size)
+            } catch(failure:Throwable) {
+                if(failure !is AssertionError && failure !is IllegalStateException &&
+                    failure !is NoSuchElementException && failure !is IllegalArgumentException)throw failure
+                try {
+                    for(merged in listOf(true,false)) {
+                        val summary=transportTree(merged).take(80).joinToString("\n") { n ->
+                            "id=${n.id} parent=${n.parent?.id} tag=${n.config.getOrNull(SemanticsProperties.TestTag)} " +
+                                "label=${n.config.getOrNull(SemanticsProperties.ContentDescription)} " +
+                                "click=${SemanticsActions.OnClick in n.config} disabled=${SemanticsProperties.Disabled in n.config} " +
+                                "bounds=${n.boundsInRoot} touch=${n.touchBoundsInRoot}"
+                        }
+                        println("AUDIO-SCREEN-INVALID merged=$merged oldNextId=${oldNext.id}\n$summary")
+                    }
+                    System.out.flush()
+                } catch(diagnosticFailure:Exception){failure.addSuppressed(diagnosticFailure)}
+                throw failure
             }
-            assertTrue(SemanticsProperties.Disabled in node("audio-transport-play").config)
-            staleNext()
-            assertEquals(beforeInvalid,calls.size)
-            assertEquals(2,seeks.size)
             // Preserve the existing actual nonempty media screenshot capture.
             state.value=state.value.copy(bookUrl="fixture://two",chapterUrl="fixture://chapter/7",
                 chapterIndex=7,realChapterCount=26,simulatedCount=26)
