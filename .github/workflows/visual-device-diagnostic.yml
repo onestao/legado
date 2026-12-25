@@ -31,7 +31,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p visual-device-results
-          echo 'DIAGNOSTIC ONLY: 65/66 native; known backup failure; never full acceptance or release' > visual-device-results/diagnostic-scope.txt
+          echo 'DIAGNOSTIC ONLY: 66/66 native; 25/25 core; never full acceptance or release' > visual-device-results/diagnostic-scope.txt
           python3 .github/scripts/verify-phase4-diagnostic.py
       - name: Verify APK identity
         shell: bash
@@ -211,6 +211,11 @@ jobs:
             local result=("${PIPESTATUS[@]}")
             set -e
             printf '%s\n' "${result[@]}" > "$log.exit"
+            if [ "$log" = visual-device-results/instrumentation-g1-main.txt ]; then
+              # Keep bounded fixture-time system evidence before any force-stop or later optical tests.
+              timeout 15 adb logcat -d -t 800 -s LegadoG1Main:V AndroidRuntime:E ActivityTaskManager:I ActivityManager:I </dev/null > visual-device-results/g1-main-fixture-system.txt || true
+              timeout 15 adb logcat -b events -d -t 600 -s wm_on_create_called:I wm_on_resume_called:I wm_on_paused_called:I wm_on_destroy_called:I am_proc_died:I </dev/null > visual-device-results/g1-main-fixture-events.txt || true
+            fi
             if [ "${result[0]}" -ne 0 ]; then
               # A killed adb client does not necessarily terminate guest runner.
               # Stop only the exact disposable QA package and its instrumentation.
@@ -256,6 +261,8 @@ jobs:
           if [ "${{ steps.pin.outputs.has_phase4 }}" = true ]; then
             # Exact names authored by the device methods; retain partial real evidence.
             while IFS= read -r file; do pull_evidence "$file"; done < <(python3 .github/scripts/verify-phase4-device.py files)
+            # Diagnostic-only: required exact screenshots and metrics remain unchanged.
+            pull_evidence g1-main/main-deadline.txt
           fi
           timeout 15 adb logcat -d -s LegadoBackdrop:D LegadoG0:I LegadoG1Main:I LegadoPlayerOptics:I AndroidRuntime:E > visual-device-results/instrumentation-renderer.txt || true
           HAS_G0="${{ steps.pin.outputs.has_g0 }}" HAS_PHASE4="${{ steps.pin.outputs.has_phase4 }}" python3 - <<'PY'
