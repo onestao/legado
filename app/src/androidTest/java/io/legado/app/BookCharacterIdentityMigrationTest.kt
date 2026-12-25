@@ -21,7 +21,7 @@ class BookCharacterIdentityMigrationTest {
         val route = """{"toneID":"manual-private"}"""
         helper.createDatabase("character-identity-migration", 116).apply {
             execSQL("INSERT INTO book_characters(id,bookUrl,name,speechRouteJson) VALUES(?,?,?,?)",
-                arrayOf(11, "test-book", "甲", route))
+                arrayOf<Any>(11, "test-book", "甲", route))
             execSQL("INSERT INTO book_characters(id,bookUrl,name) VALUES(12,'test-book','乙')")
             execSQL("INSERT INTO book_character_relations(id,bookUrl,fromCharacterId,toCharacterId,relationName) VALUES(21,'test-book',11,12,'好友')")
             execSQL("INSERT INTO knowledge_records(id,kind,scope,payload,updatedAt) VALUES('old','condition','test-book','\"保留\"',1)")
