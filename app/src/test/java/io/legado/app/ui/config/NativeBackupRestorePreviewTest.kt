@@ -333,9 +333,19 @@ class NativeBackupRestorePreviewTest {
             assertFalse(app.defaultSharedPreferences.contains(io.legado.app.constant.PreferKey.aiSystemPrompt))
             if(memoryOnly)io("memory not selected"){assertNull(appDb.aiMemoryDao.item("native-preview-memory"))}
             if(executableOnly){
-                io("source select all excludes executable and runtime"){
+                val mappedSource=io("source select all excludes executable and runtime"){
                     assertTrue(appDb.paragraphRuleDao.all().isEmpty())
-                    assertNull(appDb.cacheDao.get("sourceVariable_httpTts:771"))
+                    // Imported HTTP sources are allocated a fresh local ID; the
+                    // archive ID is reserved, never a runtime destination.
+                    val mapped=appDb.httpTTSDao.all.single()
+                    assertTrue(mapped.id>0L&&mapped.id!=source.id)
+                    assertEquals(RestoreIdentityPlan.contract(source),RestoreIdentityPlan.contract(mapped))
+                    assertNull(appDb.httpTTSDao.get(source.id))
+                    assertNull(appDb.cacheDao.get("sourceVariable_${source.getKey()}"))
+                    assertNull(appDb.cacheDao.get("v_${source.getKey()}_token"))
+                    assertNull(appDb.cacheDao.get("sourceVariable_${mapped.getKey()}"))
+                    assertNull(appDb.cacheDao.get("v_${mapped.getKey()}_token"))
+                    mapped
                 }
                 val both=io("actual retained continuation"){prepareContinuation()}
                 assertTrue(both.runtimeNeedsExecutableSelection)
@@ -371,7 +381,15 @@ class NativeBackupRestorePreviewTest {
                     assertTrue(result.runtimeComplete)
                     val rule=appDb.paragraphRuleDao.all().single()
                     assertEquals("do-not-display-private-AI",appDb.paragraphRuleDao.varValue(rule.id,"private"))
-                    assertEquals("native-runtime",appDb.cacheDao.get("sourceVariable_httpTts:771")?.value)
+                    val target=appDb.httpTTSDao.all.single()
+                    assertEquals(mappedSource.id,target.id)
+                    assertEquals(RestoreIdentityPlan.contract(source),RestoreIdentityPlan.contract(target))
+                    assertNull(appDb.httpTTSDao.get(source.id))
+                    assertEquals("native-runtime",appDb.cacheDao.get("sourceVariable_${target.getKey()}")?.value)
+                    assertEquals("do-not-display-secret",appDb.cacheDao.get("v_${target.getKey()}_token")?.value)
+                    assertEquals("native-runtime",target.getVariable())
+                    assertNull(appDb.cacheDao.get("sourceVariable_${source.getKey()}"))
+                    assertNull(appDb.cacheDao.get("v_${source.getKey()}_token"))
                     assertTrue(appDb.paragraphRuleDao.allBookRules().none{it.enabled})
                     verifyRetained()
                 }

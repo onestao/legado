@@ -20,6 +20,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.view.Window
+import android.view.WindowInsets
 import android.widget.FrameLayout
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -334,6 +335,68 @@ class MainChromeInteractiveDeviceTest {
         return image
     }
 
+    private class IdleSourceCopy(val roi: Rect, val bitmap: Bitmap) {
+        val ready = CountDownLatch(1)
+        var status = -1
+    }
+
+    /** Actual already-rendered window ROI, excluding measured bottom chrome
+     * and system bars. No postOnAnimation or source/window invalidation. */
+    private fun requestVisibleIdleSource(activity: MainActivity): IdleSourceCopy {
+        val window = activity.window
+        val root = window.decorView
+        val source = activity.findViewById<View>(R.id.content_container)
+        val chrome = activity.findViewById<View>(R.id.bottom_controls)
+        val sourcePos = IntArray(2).also(source::getLocationInWindow)
+        val chromePos = IntArray(2).also(chrome::getLocationInWindow)
+        val insets = checkNotNull(root.rootWindowInsets).getInsets(WindowInsets.Type.systemBars())
+        val roi = Rect(
+            maxOf(insets.left, sourcePos[0]),
+            maxOf(insets.top, sourcePos[1]),
+            minOf(root.width-insets.right, sourcePos[0]+source.width),
+            minOf(root.height-insets.bottom, sourcePos[1]+source.height, chromePos[1])
+        )
+        assertTrue(root.isHardwareAccelerated && roi.width()>0 && roi.height()>0)
+        val copy = IdleSourceCopy(roi, Bitmap.createBitmap(roi.width(),roi.height(),Bitmap.Config.ARGB_8888))
+        try {
+            PixelCopy.request(window,roi,copy.bitmap,{result->copy.status=result;copy.ready.countDown()},mainHandler)
+        } catch(failure:Throwable) {
+            copy.bitmap.recycle()
+            throw failure
+        }
+        return copy
+    }
+
+    private fun awaitIdleSource(copy: IdleSourceCopy) {
+        assertTrue("Actual visible source PixelCopy",copy.ready.await(8,TimeUnit.SECONDS))
+        assertEquals(PixelCopy.SUCCESS,copy.status)
+    }
+
+    private fun idleSourcePixelDelta(first: IdleSourceCopy, second: IdleSourceCopy): String {
+        assertEquals("Same actual visible source ROI",first.roi,second.roi)
+        val w=first.bitmap.width
+        val h=first.bitmap.height
+        val before=IntArray(w)
+        val after=IntArray(w)
+        var changed=0L
+        var total=0L
+        var maxChannelDelta=0
+        for(y in 0 until h){
+            first.bitmap.getPixels(before,0,w,0,y,w,1)
+            second.bitmap.getPixels(after,0,w,0,y,w,1)
+            for(x in 0 until w){
+                val r=abs(Color.red(before[x])-Color.red(after[x]))
+                val g=abs(Color.green(before[x])-Color.green(after[x]))
+                val b=abs(Color.blue(before[x])-Color.blue(after[x]))
+                if(r+g+b>0)changed++
+                total+=r+g+b
+                maxChannelDelta=maxOf(maxChannelDelta,r,g,b)
+            }
+        }
+        val pixels=w.toLong()*h
+        return "rect=${first.roi} pixels=$pixels changed=$changed maxChannelDelta=$maxChannelDelta meanRgbDelta=${total.toDouble()/(pixels*3)}"
+    }
+
     private fun send(down: Long, action: Int, x: Int, y: Int) {
         val event=MotionEvent.obtain(down,SystemClock.uptimeMillis(),action,x.toFloat(),y.toFloat(),0)
         checkpoint("BEFORE physical pointer action=$action")
@@ -467,40 +530,105 @@ class MainChromeInteractiveDeviceTest {
                     var idleRevision=0L
                     var idleFallbackRefreshes=0L
                     var idleSearchFallbackRefreshes=0L
-                    repeat(2){index->
-                        SystemClock.sleep(500)
-                        scenario.onActivity{a->
-                            val h=a.findViewById<StableLiquidGlassView>(R.id.bottom_navigation_glass_view)
-                            val source=a.findViewById<MainGlassContentLayout>(R.id.content_container)
-                            val r=checkNotNull(a.mainChromeRawReaderForTest)
-                            val revision=checkNotNull(source.glassContentRevision)
-                            val diagnostic=checkNotNull(h.nativeCaptureDiagnostics)
-                            checkpoint("actual idle observation $name elapsedMs="+(index+1)*500+
-                                " focus="+a.window.decorView.hasWindowFocus()+" raw="+h.nativeCaptureCount+
-                                " pixels="+h.nativeCapturePixels+" draws="+r.successfulDraws+
-                                " producer="+revision+" damage="+source.glassDamageEvents+
-                                " layout="+source.glassLayoutEvents+
-                                " normalFallback="+source.glassNormalDrawFallbackEvents+" diagnostics="+diagnostic)
-                            assertEquals(revision,diagnostic.producerRevision)
-                            val searchDiagnostic=checkNotNull(a.findViewById<StableLiquidGlassView>(
-                                R.id.search_button_glass_view).nativeCaptureDiagnostics)
-                            assertTrue("At most one fallback frame per actual source event",
-                                diagnostic.unobservedRefreshes<=source.glassNormalDrawFallbackEvents)
-                            assertTrue("Independent search fallback bounded",
-                                searchDiagnostic.unobservedRefreshes<=source.glassNormalDrawFallbackEvents)
-                            if(index==0){
-                                idleRaw=h.nativeCaptureCount;idleRevision=revision
-                                idleFallbackRefreshes=diagnostic.unobservedRefreshes
-                                idleSearchFallbackRefreshes=searchDiagnostic.unobservedRefreshes
-                            }else{
-                                assertEquals("Static main fallback does not schedule frames",idleFallbackRefreshes,
-                                    diagnostic.unobservedRefreshes)
-                                assertEquals("Static search fallback does not schedule frames",idleSearchFallbackRefreshes,
-                                    searchDiagnostic.unobservedRefreshes)
-                                assertEquals("Stationary real Main source producer",idleRevision,revision)
-                                assertEquals("Stationary real Main must not recapture",idleRaw,h.nativeCaptureCount)
-                                assertEquals("Final genuine source frame recorded",revision,diagnostic.recordedRevision)
+                    var armedSource: MainGlassContentLayout? = null
+                    var traceSummary: String? = null
+                    val sourceCopies = mutableListOf<IdleSourceCopy>()
+                    var originalIdleFailure: Throwable? = null
+                    try {
+                        repeat(2){index->
+                            SystemClock.sleep(500)
+                            lateinit var copy: IdleSourceCopy
+                            var assertionFailure: Throwable? = null
+                            scenario.onActivity{a->
+                                val h=a.findViewById<StableLiquidGlassView>(R.id.bottom_navigation_glass_view)
+                                val source=a.findViewById<MainGlassContentLayout>(R.id.content_container)
+                                val r=checkNotNull(a.mainChromeRawReaderForTest)
+                                val revision=checkNotNull(source.glassContentRevision)
+                                val diagnostic=checkNotNull(h.nativeCaptureDiagnostics)
+                                checkpoint("actual idle observation $name nominalWaitMs="+(index+1)*500+
+                                    " focus="+a.window.decorView.hasWindowFocus()+" raw="+h.nativeCaptureCount+
+                                    " pixels="+h.nativeCapturePixels+" draws="+r.successfulDraws+
+                                    " producer="+revision+" damage="+source.glassDamageEvents+
+                                    " layout="+source.glassLayoutEvents+
+                                    " normalFallback="+source.glassNormalDrawFallbackEvents+" diagnostics="+diagnostic)
+                                if(index==0){
+                                    source.beginGlassEventTraceForTest()
+                                    armedSource=source
+                                }else{
+                                    traceSummary=source.endGlassEventTraceForTest()
+                                    armedSource=null
+                                }
+                                copy=requestVisibleIdleSource(a)
+                                // Retain exact threshold failures, but collect
+                                // both actual diagnostic frames before rethrow.
+                                assertionFailure=runCatching{
+                                    assertEquals(revision,diagnostic.producerRevision)
+                                    val searchDiagnostic=checkNotNull(a.findViewById<StableLiquidGlassView>(
+                                        R.id.search_button_glass_view).nativeCaptureDiagnostics)
+                                    assertTrue("At most one fallback frame per actual source event",
+                                        diagnostic.unobservedRefreshes<=source.glassNormalDrawFallbackEvents)
+                                    assertTrue("Independent search fallback bounded",
+                                        searchDiagnostic.unobservedRefreshes<=source.glassNormalDrawFallbackEvents)
+                                    if(index==0){
+                                        idleRaw=h.nativeCaptureCount;idleRevision=revision
+                                        idleFallbackRefreshes=diagnostic.unobservedRefreshes
+                                        idleSearchFallbackRefreshes=searchDiagnostic.unobservedRefreshes
+                                    }else{
+                                        assertEquals("Static main fallback does not schedule frames",idleFallbackRefreshes,
+                                            diagnostic.unobservedRefreshes)
+                                        assertEquals("Static search fallback does not schedule frames",idleSearchFallbackRefreshes,
+                                            searchDiagnostic.unobservedRefreshes)
+                                        assertEquals("Stationary real Main source producer",idleRevision,revision)
+                                        assertEquals("Stationary real Main must not recapture",idleRaw,h.nativeCaptureCount)
+                                        assertEquals("Final genuine source frame recorded",revision,diagnostic.recordedRevision)
+                                    }
+                                }.exceptionOrNull()
                             }
+                            sourceCopies.add(copy)
+                            awaitIdleSource(copy)
+                            assertionFailure?.let{throw it}
+                        }
+                    }catch(failure:Throwable){
+                        originalIdleFailure=failure
+                        throw failure
+                    }finally{
+                        try{
+                        armedSource?.let{source->
+                            scenario.onActivity{
+                                traceSummary=source.endGlassEventTraceForTest()
+                                armedSource=null
+                            }
+                        }
+                        traceSummary?.let{summary->
+                            // Full single aggregate is retained as an artifact;
+                            // log bounded chunks to avoid Android log truncation.
+                            File(out,"$name-idle-source-trace.txt").writeText(summary+"\n")
+                            summary.chunked(3000).forEachIndexed{index,part->
+                                checkpoint("actual idle source trace $name chunk=$index $part")
+                            }
+                        }
+                        try{
+                            sourceCopies.forEachIndexed{index,copy->
+                                if(copy.status==PixelCopy.SUCCESS){
+                                    File(out,"$name-idle-source-${index+1}.png").outputStream().use{
+                                        assertTrue(copy.bitmap.compress(Bitmap.CompressFormat.PNG,100,it))
+                                    }
+                                }
+                            }
+                            if(sourceCopies.size==2&&sourceCopies.all{it.status==PixelCopy.SUCCESS}){
+                                val (first,second)=sourceCopies
+                                val delta=idleSourcePixelDelta(first,second)
+                                checkpoint("actual idle visible source $name $delta")
+                                File(out,"$name-idle-source-trace.txt").appendText("\nvisible source $delta\n")
+                            }
+                        }finally{
+                            // A timed-out asynchronous copy may still own the
+                            // buffer; leave it for disposable process cleanup.
+                            sourceCopies.filter{it.ready.count==0L}.forEach{it.bitmap.recycle()}
+                        }
+                        }catch(diagnosticFailure:Throwable){
+                            val original=originalIdleFailure
+                            if(original!=null)original.addSuppressed(diagnosticFailure) else throw diagnosticFailure
                         }
                     }
                     var slots=emptyMap<Int,Rect>()

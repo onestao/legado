@@ -55,6 +55,7 @@ import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
@@ -192,13 +193,15 @@ class PlayerRawOpticsDeviceTest {
         if(illustrated)assertTrue("Chromatic mode must change rim RGB non-uniformly", fringe >= maxOf(2, roi / 1000))
     }
 
-    private fun pointer(o: Observation, down: Long, action: Int, offsetX: Float = 0f,offsetY:Float=0f) {
+    private fun pointer(o: Observation, down: Long, action: Int, offsetX: Float = 0f,offsetY:Float=0f):Long {
         val b = o.button
-        val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
+        val eventTime=SystemClock.uptimeMillis()
+        val event = MotionEvent.obtain(down, eventTime, action,
             (b.left + b.right) / 2f + o.screenOffsetX + offsetX,
             (b.top + b.bottom) / 2f + o.screenOffsetY+offsetY, 0)
         try { event.source = InputDevice.SOURCE_TOUCHSCREEN; instrumentation.sendPointerSync(event) }
         finally { event.recycle() }
+        return eventTime
     }
 
     /** Deterministic neutral illustrated COVER (not a production source or
@@ -314,6 +317,7 @@ class PlayerRawOpticsDeviceTest {
         val pauseField = BaseReadAloudService::class.java.getDeclaredField("pause").apply { isAccessible = true }
         val wasRunning = runField.getBoolean(null); val wasPaused = pauseField.getBoolean(null)
         val play = AtomicInteger(); val stop = AtomicInteger()
+        val stoppedAt=AtomicLong(-1L)
         val clock = mutableStateOf(AudioPlayerClock(11_000, 60_000, 25_000))
         val cover = File(app.cacheDir, "$name-static-cover.png")
         val audioCover=mutableStateOf(PlayerCoverIdentity("Local fixture", "", cover.absolutePath, null, true, false))
@@ -391,7 +395,7 @@ class PlayerRawOpticsDeviceTest {
                                         cover = audioCover.value,
                                         status = Status.PAUSE, ready = true, serviceRunning = true, mode = AudioPlay.PlayMode.LIST_END_STOP,
                                         cacheTotal = 2), clock, {},
-                                        { play.incrementAndGet() }, { stop.incrementAndGet() }, {}, {}, { _, _ -> }, {},
+                                        { play.incrementAndGet() }, { stoppedAt.set(SystemClock.uptimeMillis());stop.incrementAndGet() }, {}, {}, { _, _ -> }, {},
                                         "List stop", { emptyList() }, {}, {}, { _, _ -> }, {}, {}, { _, _ -> })
                                 }
                             }
@@ -402,6 +406,40 @@ class PlayerRawOpticsDeviceTest {
                         }
                     }
                     val tag = if (reader) "player-transport-play" else "audio-transport-play"
+                    var nativeSlop=0
+                    scenario.onActivity { nativeSlop=ViewConfiguration.get(it).scaledTouchSlop }
+                    val longTimeout=ViewConfiguration.getLongPressTimeout().toLong()
+                    fun movementProof(downTime:Long,moveTime:Long,dx:Float,dy:Float,stage:String){
+                        val distance=sqrt(dx*dx+dy*dy)
+                        val message="$stage down=$downTime move=$moveTime returned=${SystemClock.uptimeMillis()} distance=$distance nativeSlop=$nativeSlop longTimeout=$longTimeout stoppedAt=${stoppedAt.get()} stopCount=${stop.get()}"
+                        File(out,"$name-metrics.txt").appendText("$message\n")
+                        android.util.Log.i("LegadoPlayerOptics","$name $message")
+                        assertTrue("Movement genuinely exceeds native slop",distance>nativeSlop)
+                        assertTrue("Move is dispatched before actual long-press deadline",moveTime-downTime in 0 until longTimeout)
+                    }
+                    // Same real transport, without the glass observer. A held
+                    // beyond-slop move followed by UP must not tap or stop.
+                    fun ordinaryDrag(o:Observation,stage:String,outside:Boolean){
+                        val oldPlay=play.get();val oldStop=stop.get()
+                        val d=SystemClock.uptimeMillis()
+                        val dx=if(outside)o.button.width.toFloat() else o.button.width*.24f
+                        val dy=if(outside)0f else o.button.height*.20f
+                        pointer(o,d,MotionEvent.ACTION_DOWN)
+                        var released=false
+                        try{
+                            val moved=pointer(o,d,MotionEvent.ACTION_MOVE,dx,dy)
+                            movementProof(d,moved,dx,dy,stage)
+                            assertEquals("No early stop after real move",oldStop,stop.get())
+                            SystemClock.sleep(longTimeout+100L)
+                            assertEquals("Held cancelled transport cannot stop",oldStop,stop.get())
+                            pointer(o,d,MotionEvent.ACTION_UP,dx,dy)
+                            released=true
+                        }finally{if(!released)pointer(o,d,MotionEvent.ACTION_CANCEL,dx,dy)}
+                        instrumentation.waitForIdleSync()
+                        assertEquals("Cancelled gesture cannot play",oldPlay,play.get())
+                        assertEquals("Cancelled gesture cannot stop",oldStop,stop.get())
+                    }
+
                     if (reader) {
                         await(scenario, tag, "actual reader panel mount") { true }
                         scenario.onActivity {
@@ -508,7 +546,9 @@ class PlayerRawOpticsDeviceTest {
                             try {
                                 // Real movement beyond native long-press slop;
                                 // remains in the hit target and ends in CANCEL.
-                                pointer(before,down,MotionEvent.ACTION_MOVE,-dx,dy)
+                                val moved=pointer(before,down,MotionEvent.ACTION_MOVE,-dx,dy)
+                                movementProof(down,moved,-dx,dy,"illustrated-move")
+                                assertEquals("No stop after the real initial movement",0,stop.get())
                                 val first=await(scenario,tag,"held real pressure and first light direction"){
                                     it.sample?.let{d->d.sampleAvailable&&d.pressure>=.8f&&d.localDraws>preTouch.sample!!.localDraws}==true
                                 }
@@ -527,6 +567,11 @@ class PlayerRawOpticsDeviceTest {
                                         recordOpticalFailure{proveDirectionalRim(held,drag,rect,!reader,name,"drag")}
                                         File(out,"$name-metrics.txt").appendText("realHeld=$first\nrealDrag=$second\n")
                                     }finally{drag.recycle()}
+                                    if(!reader){
+                                        val remaining=(down+longTimeout+100L-SystemClock.uptimeMillis()).coerceAtLeast(0L)
+                                        SystemClock.sleep(remaining)
+                                        assertEquals("Held in-bounds drag cannot stop before CANCEL",0,stop.get())
+                                    }
                                 }finally{held.recycle()}
                             }finally{
                                 pointer(before,down,MotionEvent.ACTION_CANCEL,dx,-dy)
@@ -550,7 +595,7 @@ class PlayerRawOpticsDeviceTest {
                         } finally { pointer(before, down, MotionEvent.ACTION_CANCEL, 4f) }
                         }
                         instrumentation.waitForIdleSync()
-                        assertEquals("Cancelled native pointer no action", 0, play.get()); assertEquals(0, stop.get())
+                        assertEquals("Cancelled native pointer no action", 0, play.get()); assertEquals("Cancelled native pointer no stop; last stop=${stoppedAt.get()}",0,stop.get())
 
                         down = SystemClock.uptimeMillis()
                         pointer(before, down, MotionEvent.ACTION_DOWN)
@@ -564,7 +609,7 @@ class PlayerRawOpticsDeviceTest {
                             pointer(before, down, MotionEvent.ACTION_DOWN)
                             var release = false
                             try {
-                                SystemClock.sleep(ViewConfiguration.getLongPressTimeout().toLong() + 100L)
+                                SystemClock.sleep(longTimeout + 100L)
                                 snapshot(scenario, "$name-long-pressed").recycle()
                                 val pressed = await(scenario, tag, "actual held audio local material") { it.sample?.sampleAvailable == true }
                                 assertEquals(rect, rawRect(pressed))
@@ -630,12 +675,29 @@ class PlayerRawOpticsDeviceTest {
                             assertTrue("Ordinary native icon contrast",
                                 PlayerControlTones.contrast(before.sample!!.ordinaryInkArgb,expected)>=4.5)
                         }finally{ordinaryFrame.recycle()}
+                        if(!reader&&illustrated)ordinaryDrag(ordinary,"glass-off-in-bounds",outside=false)
                         scenario.onActivity {
                             AppConfig.isEInkMode = true
                             UiDesignPreferences.writeGlassBlur(app, UiGlassBlurStrength.HIGH)
                         }
-                        await(scenario, tag, "ordinary eInk button, no reader") { it.sample == null && it.ordinaryScrim && !it.localScrim }
+                        val eink=await(scenario, tag, "ordinary eInk button, no reader") { it.sample == null && it.ordinaryScrim && !it.localScrim }
                         snapshot(scenario, "$name-eink").recycle()
+                        if(!reader&&illustrated){
+                            ordinaryDrag(eink,"eink-outside",outside=true)
+                            // Real motion below slop still permits an intentional
+                            // long press; the prior stationary long press is retained.
+                            val oldPlay=play.get();val oldStop=stop.get()
+                            val d=SystemClock.uptimeMillis()
+                            val dx=nativeSlop*.25f
+                            pointer(eink,d,MotionEvent.ACTION_DOWN)
+                            try{
+                                pointer(eink,d,MotionEvent.ACTION_MOVE,dx,0f)
+                                SystemClock.sleep(longTimeout+100L)
+                                assertEquals("Within-slop intentional long press stops once",oldStop+1,stop.get())
+                            }finally{pointer(eink,d,MotionEvent.ACTION_UP,dx,0f)}
+                            instrumentation.waitForIdleSync()
+                            assertEquals(oldPlay,play.get());assertEquals(oldStop+1,stop.get())
+                        }
                         if(opticalFailures.isNotEmpty()){
                             val failure=opticalFailures.first()
                             opticalFailures.drop(1).forEach(failure::addSuppressed)

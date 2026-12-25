@@ -3,6 +3,8 @@ package io.legado.app.ui.main
 import android.content.Context
 import android.graphics.Canvas
 import android.os.Build
+import android.os.Looper
+import android.os.SystemClock
 import android.util.AttributeSet
 import android.view.View
 import android.widget.FrameLayout
@@ -25,7 +27,7 @@ class MainGlassRootLayout @JvmOverloads constructor(
     @RequiresApi(26)
     override fun onDescendantInvalidated(child: View, target: View) {
         if (child.id == R.id.content_container) {
-            (child as? MainGlassContentLayout)?.noteContentDamage()
+            (child as? MainGlassContentLayout)?.noteContentDamage(target)
         }
         super.onDescendantInvalidated(child, target)
     }
@@ -44,6 +46,7 @@ internal class MainGlassContentLayout @JvmOverloads constructor(
     private var revision = 0L
     private var lastNormalDrawRevision: Long? = null
     private var proxyRecordDepth = 0
+    private var eventTrace: MainGlassEventTrace? = null
     private val unobservedDrawListeners = linkedSetOf<Runnable>()
     override val glassContentRevision: Long?
         get() = if (Build.VERSION.SDK_INT >= 26 && id == R.id.content_container &&
@@ -65,28 +68,54 @@ internal class MainGlassContentLayout @JvmOverloads constructor(
     internal var glassLayoutEvents: Long = 0
         private set
 
-    internal fun noteContentDamage() {
+    internal fun noteContentDamage(target: View? = null) {
         revision++
-        if (BuildConfig.DEBUG) glassDamageEvents++
+        if (BuildConfig.DEBUG) {
+            glassDamageEvents++
+            eventTrace?.damage(this, target, proxyRecordDepth != 0)
+        }
     }
 
-    private fun noteLayoutChange() {
+    private fun noteLayoutChange(kind: String) {
         revision++
-        if (BuildConfig.DEBUG) glassLayoutEvents++
+        if (BuildConfig.DEBUG) {
+            glassLayoutEvents++
+            eventTrace?.event(kind, proxyRecordDepth != 0)
+            if (kind == "requestLayout") eventTrace?.layoutRequest()
+        }
+    }
+
+    internal fun beginGlassEventTraceForTest() {
+        check(BuildConfig.DEBUG && context.packageName == "io.legado.app.tts.test")
+        check(Looper.myLooper() == Looper.getMainLooper() && eventTrace == null)
+        eventTrace = MainGlassEventTrace(SystemClock.uptimeMillis(), revision)
+    }
+
+    internal fun endGlassEventTraceForTest(): String {
+        check(BuildConfig.DEBUG && context.packageName == "io.legado.app.tts.test")
+        check(Looper.myLooper() == Looper.getMainLooper())
+        val trace = checkNotNull(eventTrace)
+        eventTrace = null
+        return trace.summary(SystemClock.uptimeMillis(), revision)
     }
 
     override fun <T> withGlassProxyRecord(block: () -> T): T {
         // An actual nested proxy recording may unwind through an exception.
         // Do not classify its source traversal as a new normal source frame.
         proxyRecordDepth++
+        eventTrace?.event("proxyRecordBegin", true)
         return try {
             block()
         } finally {
+            eventTrace?.event("proxyRecordEnd", true)
             proxyRecordDepth--
         }
     }
 
     override fun dispatchDraw(canvas: Canvas) {
+        if (canvas.isHardwareAccelerated) {
+            eventTrace?.event("dispatchDraw", proxyRecordDepth != 0)
+        }
         if (proxyRecordDepth == 0 && canvas.isHardwareAccelerated &&
             glassContentRevision != null) {
             // HWUI may coalesce damage before re-recording a producer display
@@ -96,7 +125,10 @@ internal class MainGlassContentLayout @JvmOverloads constructor(
             // not execute dispatchDraw, and the proxy traversal is excluded.
             if (lastNormalDrawRevision == revision) {
                 revision++
-                if (BuildConfig.DEBUG) glassNormalDrawFallbackEvents++
+                if (BuildConfig.DEBUG) {
+                    glassNormalDrawFallbackEvents++
+                    eventTrace?.event("normalDrawFallback", false)
+                }
                 // This source's renderer already ran before traversal. Only
                 // notify the registered consumers, never invalidate the
                 // producer or post a recurring refresh.
@@ -108,27 +140,90 @@ internal class MainGlassContentLayout @JvmOverloads constructor(
     }
 
     override fun requestLayout() {
-        noteLayoutChange()
+        noteLayoutChange("requestLayout")
         super.requestLayout()
     }
 
     override fun onViewAdded(child: View) {
         super.onViewAdded(child)
-        noteLayoutChange()
+        noteLayoutChange("addView")
     }
 
     override fun onViewRemoved(child: View) {
         super.onViewRemoved(child)
-        noteLayoutChange()
+        noteLayoutChange("removeView")
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         super.onLayout(changed, left, top, right, bottom)
-        if (changed) noteLayoutChange()
+        if (changed) noteLayoutChange("onLayoutChanged") else eventTrace?.event("onLayoutUnchanged", proxyRecordDepth != 0)
     }
 
     override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
         super.onScrollChanged(l, t, oldl, oldt)
         if (l != oldl || t != oldt) noteContentDamage()
     }
+}
+
+
+/** Exists only for a bounded, explicitly armed disposable debug device fixture.
+ * No View reference, text, book data, drawable content, or process-wide logger. */
+private class MainGlassEventTrace(private val started: Long, private val initialRevision: Long) {
+    private val events = linkedMapOf<String, Int>()
+    private val damageTargets = linkedMapOf<String, Int>()
+    private val requests = linkedMapOf<String, Int>()
+    private var stackSamples = 0
+
+    private fun count(map: MutableMap<String, Int>, key: String, limit: Int) {
+        val bucket = if (map.containsKey(key) || map.size < limit) key else "other"
+        map[bucket] = (map[bucket] ?: 0) + 1
+    }
+
+    fun event(kind: String, inProxy: Boolean) {
+        count(events, "$kind/proxy=$inProxy", 24)
+    }
+
+    private fun identity(view: View): String =
+        view.javaClass.name + "#id=" + view.id.toUInt().toString(16) + "/visibility=" + view.visibility
+
+    fun damage(source: View, target: View?, inProxy: Boolean) {
+        event(if (target == null) "sourceScrollDamage" else "rootHwDamage", inProxy)
+        if (target == null) return
+        // The direct root child is the actual tracked source. Its descendant
+        // path is limited to four identities; no measuring or View.toString().
+        val chain = ArrayList<String>(4)
+        var node: View? = target
+        repeat(4) {
+            val value = node ?: return@repeat
+            if (value === source) { node = null; return@repeat }
+            chain.add(identity(value))
+            node = value.parent as? View
+        }
+        var branch: View? = target
+        var hops=0
+        while (branch != null && branch !== source && branch.parent !== source && hops++ < 32) {
+            branch = branch.parent as? View
+        }
+        val directBranch = branch?.takeIf{it === source || it.parent === source}?.let(::identity) ?: "unknown"
+        count(damageTargets, identity(source) + "/directBranch=" + directBranch +
+            "<-" + chain.joinToString("<-") + "/proxy=$inProxy", 8)
+    }
+
+    fun layoutRequest() {
+        // Sample at most 24 stacks during the armed window and retain at most
+        // eight distinct class/method slices; no stack arguments or data.
+        if (stackSamples >= 24) return
+        stackSamples++
+        val frames = Throwable().stackTrace.asSequence()
+            .dropWhile { it.className == javaClass.name || it.className == MainGlassContentLayout::class.java.name }
+            .map { it.className + "." + it.methodName }
+            .distinct()
+            .take(14)
+            .joinToString("<-")
+        count(requests, frames, 8)
+    }
+
+    fun summary(ended: Long, finalRevision: Long): String =
+        "windowMs=${ended-started} producer=${initialRevision}->${finalRevision} events=$events " +
+            "damageTargets=$damageTargets layoutStackSamples=$stackSamples layoutStacks=$requests"
 }

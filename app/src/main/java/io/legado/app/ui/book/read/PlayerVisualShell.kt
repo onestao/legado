@@ -1,5 +1,7 @@
 package io.legado.app.ui.book.read
 
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -162,6 +164,30 @@ internal data class PlayerLensDeviceSnapshot(
 )
 
 internal val PlayerLensDiagnosticsKey = SemanticsPropertyKey<() -> PlayerLensDeviceSnapshot>("PlayerLensDiagnostics")
+
+/** Direct-touch combinedClickable cancels on consumption/out-of-bounds, but
+ * does not itself cancel an in-bounds long press when travel exceeds slop.
+ * Arbitrate only the long-press-capable transport's physical gesture before
+ * its native Main-pass detector. Final-pass glass observers still see motion.
+ * No DOWN is consumed; click/long-click/keyboard/accessibility remain native. */
+internal fun Modifier.cancelTransportDrag(enabled:Boolean):Modifier =
+    if(!enabled)this else pointerInput(Unit) {
+        awaitEachGesture {
+            val down=awaitFirstDown(requireUnconsumed=false,pass=PointerEventPass.Initial)
+            val slop=viewConfiguration.touchSlop
+            var cancelled=false
+            while(true){
+                val event=awaitPointerEvent(PointerEventPass.Initial)
+                val tracked=event.changes.firstOrNull{it.id==down.id}
+                if(tracked==null||event.changes.count{it.pressed}>1||
+                    (tracked.position-down.position).getDistance()>slop||
+                    tracked.position.x<0f||tracked.position.x>=size.width||
+                    tracked.position.y<0f||tracked.position.y>=size.height)cancelled=true
+                if(cancelled)event.changes.forEach{it.consume()}
+                if(event.changes.none{it.pressed})break
+            }
+        }
+    }
 
 /** The native button keeps its original click/long-click/semantics/ripple. The
  * sole optional optical sibling reads its already-recorded dock sample, never

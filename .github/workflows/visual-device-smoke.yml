@@ -413,6 +413,19 @@ jobs:
             while IFS= read -r file; do pull_evidence "$file"; done < <(python3 .github/scripts/verify-phase4-device.py files)
             # Diagnostic-only: required exact screenshots and metrics remain unchanged.
             pull_evidence g1-main/main-deadline.txt
+            # Optional measured source diagnostics: never substitute a frame
+            # or require a later engine when the first strict method fails.
+            for engine in miuix material_expressive; do
+              for suffix in idle-source-1.png idle-source-2.png idle-source-trace.txt; do
+                file="g1-main/$engine-$suffix"
+                pull_evidence "$file"
+                if [ -s "visual-device-results/pixelcopy/$file" ]; then
+                  echo "Optional actual Main source trace retained: $file"
+                else
+                  echo "Optional actual Main source trace unavailable: $file"
+                fi
+              done
+            done
           fi
           timeout 15 adb logcat -d -s LegadoBackdrop:D LegadoG0:I LegadoG1Main:I LegadoPlayerOptics:I AndroidRuntime:E > visual-device-results/instrumentation-renderer.txt || true
           HAS_G0="${{ steps.pin.outputs.has_g0 }}" HAS_PHASE4="${{ steps.pin.outputs.has_phase4 }}" python3 - <<'PY'

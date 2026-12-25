@@ -5892,7 +5892,8 @@ internal fun SharedPlayerTransportRow(playing: Boolean, busy: Boolean, compact: 
                 val playModifier = Modifier.size(playSize).testTag("$tagPrefix-transport-play").then(diagnostic)
                 if (onStopLongPress != null) {
                     Box(playModifier.clip(playShape)
-                        .background(fill).combinedClickable(enabled = playEnabled, role = androidx.compose.ui.semantics.Role.Button,
+                        .background(fill).cancelTransportDrag(playEnabled)
+                        .combinedClickable(enabled = playEnabled, role = androidx.compose.ui.semantics.Role.Button,
                             onClick = onPlayPause, onLongClickLabel = context.getString(R.string.stop), onLongClick = onStopLongPress), contentAlignment = Alignment.Center) { playIcon(actualInk) }
                 } else if (miuix) {
                     MiuixIconButton(
