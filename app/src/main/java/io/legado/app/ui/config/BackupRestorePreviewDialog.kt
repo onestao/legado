@@ -196,7 +196,10 @@ internal class BackupRestorePreviewDialog : ComposeDialogFragment() {
                                     }
                                     val canChoose=section.token in extraEligible&&!blockedByActivity&&!conflictsWithSelection
                                     val groupTitle=stringResource(label?:R.string.backup_pending_section_unknown)
-                                    val fieldTitle=section.fieldName?.let{pendingFieldLabel(it)?.let{res->stringResource(res)}}
+                                    // Cloud account labels are emitted only by the helper's
+                                    // safeLabel (bounded characters/no credential matches).
+                                    val fieldTitle=if(isPendingCloudAccount(section.kind))section.fieldName
+                                        else section.fieldName?.let{pendingFieldLabel(it)?.let{res->stringResource(res)}}
                                     // Multi-row entries retain one distinct semantic target per field.
                                     // Unknown field names are not exposed as arbitrary archive text.
                                     val title=if(fieldTitle!=null)stringResource(R.string.backup_pending_field_title,groupTitle,fieldTitle) else groupTitle
@@ -234,6 +237,11 @@ internal class BackupRestorePreviewDialog : ComposeDialogFragment() {
                                                 modifier=Modifier.padding(horizontal=13.dp,vertical=2.dp))}
                                             section.currentValue?.let{Text(it,color=style.secondaryText,fontSize=12.sp,
                                                 modifier=Modifier.padding(horizontal=13.dp,vertical=2.dp))}
+                                        }
+                                        if(isPendingCloudAccount(section.kind)){
+                                            Text(stringResource(R.string.backup_pending_cloud_account_help),
+                                                color=style.secondaryText,fontSize=13.sp,
+                                                modifier=Modifier.padding(horizontal=13.dp,vertical=3.dp))
                                         }
                                         if(section.kind==Restore.PendingSectionKind.BGM_ASSETS){
                                             Text(stringResource(R.string.backup_pending_bgm_assets_help),
@@ -334,6 +342,8 @@ private fun pendingSectionLabel(kind:Restore.PendingSectionKind):Int?=when(kind)
     Restore.PendingSectionKind.KNOWLEDGE_REFERENCES->R.string.backup_pending_knowledge
     Restore.PendingSectionKind.ROLE_CACHE->R.string.backup_pending_role_cache
     Restore.PendingSectionKind.BGM_ASSETS->R.string.backup_pending_bgm_assets
+    Restore.PendingSectionKind.CLOUD_S3_ACCOUNT->R.string.backup_pending_cloud_s3_account
+    Restore.PendingSectionKind.CLOUD_LIBRARY_ACCOUNT->R.string.backup_pending_cloud_library_account
     Restore.PendingSectionKind.SAFE_READER_LAYOUT->R.string.backup_pending_reader
     Restore.PendingSectionKind.APPEARANCE_SHARED_TEXT->R.string.backup_pending_appearance_text
     Restore.PendingSectionKind.APPEARANCE_SHARED_EPUB->R.string.backup_pending_appearance_epub
@@ -341,6 +351,9 @@ private fun pendingSectionLabel(kind:Restore.PendingSectionKind):Int?=when(kind)
     Restore.PendingSectionKind.TYPOGRAPHY_SHARED_EPUB->R.string.backup_pending_typography_epub
     else->null
 }
+
+private fun isPendingCloudAccount(kind:Restore.PendingSectionKind)=
+    kind==Restore.PendingSectionKind.CLOUD_S3_ACCOUNT||kind==Restore.PendingSectionKind.CLOUD_LIBRARY_ACCOUNT
 
 private fun isPendingFont(kind:Restore.PendingSectionKind)=
     kind==Restore.PendingSectionKind.APPEARANCE_SHARED_TEXT||kind==Restore.PendingSectionKind.APPEARANCE_SHARED_EPUB

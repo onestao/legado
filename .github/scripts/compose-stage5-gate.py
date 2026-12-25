@@ -38,7 +38,7 @@ def validate_manifest():
     for group in MANIFEST.values():
         require(not set(union)&set(group),"duplicate test class across shards")
         union.update(group)
-    require(len(union)==57 and sum(len(v["methods"]) for v in union.values())==236,"wrong exact Stage5 class/method count")
+    require(len(union)==58 and sum(len(v["methods"]) for v in union.values())==239,"wrong exact Stage5 class/method count")
     require({cls for cls,e in union.items() if e.get("isolation")=="method"}==METHOD_ISOLATION,"wrong exact method isolation")
     for cls,entry in union.items():
         require(set(entry)==({"path","methods","isolation"} if cls in METHOD_ISOLATION else {"path","methods"}),"unexpected manifest fields: "+cls)
@@ -106,7 +106,7 @@ def run(shard,root):
         start=time.monotonic()
         # Each class, or each explicit typed-journal method, gets a fresh JVM/Gradle task.
         # Long real streaming crypto/cloud or many native UI methods get a bounded cap.
-        deadline=600 if any(k in cls for k in ("ProtectedBackupArchiveTest","ProtectedBackupZipTest","CompatibleProtectedBackupZipTest","NativeS3TargetRoutingTest","NativePrivateMainWebDavUploadTest","S3PreparedPayloadTest","NativeProtectedBackupHostTest","NativeBgmBackupOwnershipTest")) else 300
+        deadline=600 if any(k in cls for k in ("ProtectedBackupArchiveTest","ProtectedBackupZipTest","CompatibleProtectedBackupZipTest","NativeS3TargetRoutingTest","NativePrivateMainWebDavUploadTest","S3PreparedPayloadTest","NativeProtectedBackupHostTest","NativeBgmBackupOwnershipTest","NativeCloudAccountPendingRestoreTest")) else 300
         timedout=False
         with (d/"gradle.log").open("x") as log:
             proc=subprocess.Popen(command,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)

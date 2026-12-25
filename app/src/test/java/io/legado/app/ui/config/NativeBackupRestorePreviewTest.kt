@@ -74,7 +74,12 @@ class NativeBackupRestorePreviewTest {
     @Config(qualifiers="w280dp-h720dp-night-mdpi")
     @Test fun miuixExecutableRuntimeIndependentApproval()=verify(UiDesignEngine.MIUIX,280,13,executableOnly=true)
 
-    private fun verify(engine:UiDesignEngine,width:Int,font:Int,memoryOnly:Boolean=false,executableOnly:Boolean=false) {
+    @Test fun materialDormantCloudAccountApproval()=verify(UiDesignEngine.MATERIAL_EXPRESSIVE,390,10,cloudOnly=true)
+    @Config(qualifiers="w280dp-h720dp-night-mdpi")
+    @Test fun miuixDormantCloudAccountApproval()=verify(UiDesignEngine.MIUIX,280,13,cloudOnly=true)
+
+    private fun verify(engine:UiDesignEngine,width:Int,font:Int,memoryOnly:Boolean=false,executableOnly:Boolean=false,
+                       cloudOnly:Boolean=false) {
         check(System.getProperty("native.qa.resources.enabled")=="true")
         val app=RuntimeEnvironment.getApplication();app.injectAsAppCtx()
         // This case explicitly exercises runtime credentials. Seed the actual
@@ -112,7 +117,23 @@ class NativeBackupRestorePreviewTest {
                 File(content,"config.xml").writeBytes(BasicBackupProjection.encode(projection))
                 File(content,BasicBackupProjection.proofName).writeBytes(
                     BasicBackupProjection.proof(BasicBackupProjection.encode(projection)))
-                if(executableOnly){
+                if(cloudOnly){
+                    // Explicit synthetic account definitions. S3 leaf secret
+                    // follows the real archive encryption shape, while library
+                    // credentials are inside the authenticated outer ZIP.
+                    val account=io.legado.app.lib.cloud.S3Container(id="fixture-cloud-s3",name="Fixture private",
+                        endpoint="http://127.0.0.1:9",bucket="private-bucket",prefix="Private",
+                        accessKey="synthetic-access",secretKey=cipher.encrypt("do-not-display-cloud-secret"),
+                        enabled=true,pathStyle=true)
+                    val library=io.legado.app.help.book.library.LibraryContainerConfig(
+                        account.copy(id="fixture-cloud-library",name="Fixture library",bucket="library-bucket",
+                            prefix="Library",secretKey="do-not-display-library-secret"),
+                        "do-not-display-library-password")
+                    val values=mapOf(io.legado.app.constant.PreferKey.s3Containers to GSON.toJson(listOf(account)),
+                        io.legado.app.constant.PreferKey.libraryS3Containers to GSON.toJson(listOf(library)))
+                    assertEquals(projection,BasicBackupProjection.project(values))
+                    io.legado.app.help.storage.BackupPreferenceXml.write(File(content,"config.xml"),values)
+                }else if(executableOnly){
                     val rule=io.legado.app.data.entities.ParagraphRule(id=771,name="Fixture rule",script="do-not-display-secret")
                     val snapshot=ExtendedFeatureBackup.ParagraphRuleBackupSnapshot(
                         rules=listOf(rule),vars=listOf(io.legado.app.data.entities.ParagraphRuleVar(rule.id,"private","do-not-display-private-AI")))
@@ -257,6 +278,7 @@ class NativeBackupRestorePreviewTest {
             val action=checkNotNull(parent.config.getOrNull(SemanticsActions.ScrollBy)?.action)
             return action(amount,0f)
         }
+        var cloudScrollKeys=emptyMap<String,String>()
         fun waitTag(tag:String, predicate:(SemanticsNode)->Boolean={true}):SemanticsNode {
             fun matching()=realControl(tag)?.takeIf(predicate)
             repeat(120){pump();matching()?.let{return it}}
@@ -265,7 +287,7 @@ class NativeBackupRestorePreviewTest {
                 "restore-ai-private"->"private-ai"
                 "restore-executable"->"executable-rules"
                 "restore-runtime"->"source-runtime"
-                else->null
+                else->cloudScrollKeys[tag]
             }
             if(key!=null){
                 val list=tagged("restore-preview-list")?:error("Actual preview list missing")
@@ -304,7 +326,7 @@ class NativeBackupRestorePreviewTest {
             dialog!!.show(manager,"actual-preview")
             waitTag("restore-approve")
             if(executableOnly){waitTag("restore-executable");waitTag("restore-runtime")}
-            else waitTag("restore-ai-private")
+            else if(!cloudOnly)waitTag("restore-ai-private")
             assertFalse(nodes().any{it.config.toString().contains("do-not-display-secret") ||
                 it.config.toString().contains("do-not-display-private-AI") ||
                 it.config.toString().contains("do-not-display-runtime-value")})
@@ -336,6 +358,43 @@ class NativeBackupRestorePreviewTest {
             }
             assertFalse(second.directory.exists())
             assertFalse(app.defaultSharedPreferences.contains(io.legado.app.constant.PreferKey.aiSystemPrompt))
+            if(cloudOnly){
+                io("initial restore does not import cloud accounts"){
+                    assertTrue(io.legado.app.lib.cloud.S3ContainerManager.containers().isEmpty())
+                    assertTrue(io.legado.app.help.book.library.LibraryContainerManager.containers().isEmpty())
+                }
+                val continued=io("actual retained account choices"){prepareContinuation()}
+                val ordinary=continued.pendingSections.single{it.kind==Restore.PendingSectionKind.CLOUD_S3_ACCOUNT}
+                val library=continued.pendingSections.single{it.kind==Restore.PendingSectionKind.CLOUD_LIBRARY_ACCOUNT}
+                fun tag(section:Restore.PendingSection)="restore-pending-"+section.kind.name+"-"+continued.pendingSections.indexOf(section)
+                cloudScrollKeys=mapOf(tag(ordinary) to ordinary.token,tag(library) to library.token)
+                assertTrue(ordinary.available&&library.available)
+                selected=null
+                dialog=BackupRestorePreviewDialog.create(continued,{selected=it},{discarded++})
+                dialog!!.show(manager,"actual-preview-cloud")
+                fun noSecret()=assertFalse(nodes().any{n->n.config.toString().contains("do-not-display-cloud-secret")||
+                    n.config.toString().contains("do-not-display-library-secret")||
+                    n.config.toString().contains("do-not-display-library-password")})
+                waitTag(tag(ordinary)){it.config.getOrNull(SemanticsProperties.Selected)==false}
+                noSecret()
+                waitTag(tag(library)){it.config.getOrNull(SemanticsProperties.Selected)==false}
+                noSecret()
+                click(tag(ordinary))
+                waitTag(tag(ordinary)){it.config.getOrNull(SemanticsProperties.Selected)==true}
+                waitTag(tag(library)){it.config.getOrNull(SemanticsProperties.Selected)==false}
+                click("restore-approve-pending");repeat(12){pump()}
+                assertEquals(setOf(ordinary.token),selected)
+                io("one actual cloud account approved"){
+                    val result=Restore.commitPendingSections(continued,checkNotNull(selected))
+                    assertEquals(1,result.cloudAccountsApplied)
+                    assertTrue(Restore.PendingSectionKind.CLOUD_S3_ACCOUNT in result.applied)
+                    assertFalse(Restore.PendingSectionKind.CLOUD_LIBRARY_ACCOUNT in result.applied)
+                    assertFalse(io.legado.app.lib.cloud.S3ContainerManager.containers().single().enabled)
+                    assertTrue(io.legado.app.help.book.library.LibraryContainerManager.containers().isEmpty())
+                    verifyRetained()
+                }
+                return
+            }
             if(memoryOnly)io("memory not selected"){assertNull(appDb.aiMemoryDao.item("native-preview-memory"))}
             if(executableOnly){
                 val mappedSource=io("source select all excludes executable and runtime"){

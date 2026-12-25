@@ -138,4 +138,8 @@
     <string name="backup_pending_bgm_assets">朗读配乐与音效</string>
     <string name="backup_pending_bgm_assets_help">仅核验并保存停用音频副本。不覆盖本机设置，不启用历史或当前播放映射。</string>
     <string name="backup_pending_bgm_assets_result">已核验保存 %1$d 项新音频，仍处于停用状态。</string>
+    <string name="backup_pending_cloud_s3_account">S3 账户资料</string>
+    <string name="backup_pending_cloud_library_account">书库账户资料</string>
+    <string name="backup_pending_cloud_account_help">仅保存停用账户副本。不测试连接，不改变默认位置、书源绑定或同步开关。</string>
+    <string name="backup_pending_cloud_accounts_result">已核验保存 %1$d 个云账户，均为停用副本。</string>
 </resources>

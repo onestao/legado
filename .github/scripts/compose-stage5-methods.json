@@ -237,7 +237,9 @@
         "materialMemoryOnlyApproval",
         "miuixMemoryOnlyApproval",
         "materialExecutableRuntimeIndependentApproval",
-        "miuixExecutableRuntimeIndependentApproval"
+        "miuixExecutableRuntimeIndependentApproval",
+        "materialDormantCloudAccountApproval",
+        "miuixDormantCloudAccountApproval"
       ],
       "path": "app/src/test/java/io/legado/app/ui/config/NativeBackupRestorePreviewTest.kt",
       "isolation": "method"
@@ -530,6 +532,12 @@
         "knownSizeAndDiskReserveRejectBeforeOpeningSource"
       ],
       "path": "app/src/test/java/io/legado/app/lib/cloud/S3PreparedPayloadTest.kt"
+    },
+    "io.legado.app.help.storage.NativeCloudAccountPendingRestoreTest": {
+      "methods": [
+        "actualProtectedContinuationPreservesRoutesAndDeletedAccount"
+      ],
+      "path": "app/src/test/java/io/legado/app/help/storage/NativeCloudAccountPendingRestoreTest.kt"
     }
   }
 }

@@ -157,10 +157,30 @@ class NativeCloudConfigurationRestoreTest {
             val before=prefs.all
             val preview=helper.preview(digest,values,before,c::decrypt,true)
             assertEquals(2,preview.rows.count{it.available})
+            var intentWritten=0
             assertThrows(IllegalArgumentException::class.java){
-                helper.apply(digest,values,before,preview.rows.map{it.token}.toSet(),c::decrypt,true){false}
+                helper.apply(digest,values,before,preview.rows.map{it.token}.toSet(),c::decrypt,true,
+                    beforeWrite={intentWritten++}){false}
             }
+            assertEquals(0,intentWritten)
+            val one=preview.rows.single{it.kind==RestoreCloudConfiguration.Kind.S3_ACCOUNT}
+            assertThrows(IllegalStateException::class.java){
+                helper.apply(digest,values,before,setOf(one.token),c::decrypt,true,beforeWrite={
+                    intentWritten++;error("Synthetic marker write failed")
+                }){false}
+            }
+            assertEquals(1,intentWritten)
             assertEquals(before,prefs.all)
+            // Simulate a concurrent independent WebDAV authority edit while
+            // the (file-only) durable-intent callback is in progress.
+            assertThrows(IllegalArgumentException::class.java){
+                helper.apply(digest,values,before,setOf(one.token),c::decrypt,true,beforeWrite={
+                    intentWritten++
+                    assertTrue(prefs.edit().putString(PreferKey.webDavPassword,"synthetic-new-current-authority").commit())
+                }){false}
+            }
+            assertEquals(2,intentWritten)
+            assertEquals(before+mapOf(PreferKey.webDavPassword to "synthetic-new-current-authority"),prefs.all)
             assertEquals(0,server.requestCount)
         }}
     }

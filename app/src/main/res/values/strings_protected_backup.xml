@@ -138,4 +138,8 @@
     <string name="backup_pending_bgm_assets">Read-aloud music and sound effects</string>
     <string name="backup_pending_bgm_assets_help">Verify and save audio files as disabled copies only. Local settings and current playback assignments are not replaced or enabled.</string>
     <string name="backup_pending_bgm_assets_result">Verified new audio files: %1$d. They remain disabled.</string>
+    <string name="backup_pending_cloud_s3_account">S3 account definition</string>
+    <string name="backup_pending_cloud_library_account">Library account definition</string>
+    <string name="backup_pending_cloud_account_help">Save this account as a disabled copy only. No connection test, default selection, source binding, or sync setting will change.</string>
+    <string name="backup_pending_cloud_accounts_result">Verified disabled cloud accounts saved: %1$d.</string>
 </resources>

@@ -57,7 +57,10 @@ internal object RestoreCloudConfiguration {
     private val legacyKeys=setOf(PreferKey.s3Endpoint,PreferKey.s3Region,PreferKey.s3Bucket,PreferKey.s3Prefix,
         PreferKey.s3AccessKey,PreferKey.s3SecretKey,PreferKey.s3SessionToken,PreferKey.s3PathStyle)
     private val observed=legacyKeys+scopeKeys+setOf(PreferKey.s3Containers,PreferKey.libraryS3Containers,
-        PreferKey.cloudStorageType,PreferKey.autoSwitchS3Container)
+        PreferKey.cloudStorageType,PreferKey.autoSwitchS3Container,
+        PreferKey.syncBookProgress,PreferKey.syncBookProgressPlus,PreferKey.exportToWebDav,
+        PreferKey.autoCheckNewBackup,PreferKey.syncThemePackages,
+        PreferKey.webDavUrl,PreferKey.webDavAccount,PreferKey.webDavPassword,PreferKey.webDavDir)
     private val s3Fields=setOf("id","name","endpoint","bucket","prefix","region","pathStyle","accessKey","secretKey",
         "sessionToken","capacityMb","usedBytes","lastRefreshTime","isFull","enabled")
     private val libraryFields=setOf("container","password","sourceUrls","minUploadChars","dailyUploadLimit","lockedImported")
@@ -421,7 +424,7 @@ internal object RestoreCloudConfiguration {
      * existing S3 -> library order. Only catalog keys are written; no selector,
      * account activation, event, remote validation or usage accounting. */
     fun apply(archiveDigest:String,values:Map<String,*>,expected:Map<String,*>,approved:Set<String>,
-              archiveDecrypt:(String)->String,protectedArchive:Boolean,busy:()->Boolean):Outcome {
+              archiveDecrypt:(String)->String,protectedArchive:Boolean,beforeWrite:()->Unit={},busy:()->Boolean):Outcome {
         require(archiveDigest.matches(Regex("[0-9a-f]{64}")))
         if(approved.isEmpty())return Outcome(emptyMap(),emptySet())
         // Decode only within the already authenticated restore operation and
@@ -433,7 +436,8 @@ internal object RestoreCloudConfiguration {
         val prefs=appCtx.defaultSharedPreferences
         return S3ContainerManager.withRestoreWriteLock {
             LibraryContainerManager.withRestoreWriteLock libraryLock@ {
-                val live=plan(archiveDigest,incoming,prefs.all)
+                val exactBefore=prefs.all
+                val live=plan(archiveDigest,incoming,exactBefore)
                 require(live.preview.fingerprint==before.preview.fingerprint&&approved.all{it in live.additions}){"云账户配置已变化，请重新预览"}
                 val local=checkNotNull(live.current)
                 val additions=approved.map{live.additions.getValue(it).stored}
@@ -455,6 +459,18 @@ internal object RestoreCloudConfiguration {
                 val libraryJson=if(libraryNew.isEmpty())null else json(local.library+libraryNew)
                 ordinaryJson?.let{edit.putString(PreferKey.s3Containers,it)}
                 libraryJson?.let{edit.putString(PreferKey.libraryS3Containers,it)}
+                // Write durable operation intent only after the actual manager-CAS
+                // and combined-boundary preconditions pass. The callback is file-only
+                // (no Room queries, manager locks, or network).
+                beforeWrite()
+                // Manager locks serialize ordinary account/selection writers.
+                // Independent authority (for example active WebDAV settings)
+                // can still change during marker IO. Recheck exact observed
+                // raw values immediately before committing the dormant copies.
+                // An already-written marker is intentionally left ambiguous.
+                val exactNow=prefs.all
+                require(observed.all{key->exactBefore.containsKey(key)==exactNow.containsKey(key)&&
+                    exactBefore[key]==exactNow[key]}){"云账户配置已变化，请重新预览"}
                 if(!edit.commit())return@libraryLock Outcome(emptyMap(),setOf("本机云账户保存未确认，未改变选择或启用设置"))
                 val actual=prefs.all
                 if(ordinaryJson!=null&&actual[PreferKey.s3Containers]!=ordinaryJson||

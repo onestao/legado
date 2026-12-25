@@ -146,12 +146,13 @@ object Restore {
         internal val allowRemoteAssets:Boolean, val isContinuation:Boolean=false
     )
     internal class ArchivePasswordRejected:IOException("备份口令不正确或认证失败")
-    internal enum class PendingSectionKind { AI_CATALOGUE, AI_ROUTES, KNOWLEDGE_REFERENCES, ROLE_CACHE, BGM_ASSETS, SAFE_READER_LAYOUT, APPEARANCE_SHARED_TEXT, APPEARANCE_SHARED_EPUB, TYPOGRAPHY_SHARED_TEXT, TYPOGRAPHY_SHARED_EPUB }
+    internal enum class PendingSectionKind { AI_CATALOGUE, AI_ROUTES, KNOWLEDGE_REFERENCES, ROLE_CACHE, BGM_ASSETS, CLOUD_S3_ACCOUNT, CLOUD_LIBRARY_ACCOUNT, SAFE_READER_LAYOUT, APPEARANCE_SHARED_TEXT, APPEARANCE_SHARED_EPUB, TYPOGRAPHY_SHARED_TEXT, TYPOGRAPHY_SHARED_EPUB }
     internal data class PendingSection(val token:String,val kind:PendingSectionKind,val available:Boolean,
         val fieldName:String?=null,val sourceValue:String?=null,val currentValue:String?=null,val requiresOverwrite:Boolean=false)
     internal data class PendingSectionOutcome(val applied:Set<PendingSectionKind>,val sourceApplied:Int,
         val privateComplete:Boolean,val executableComplete:Boolean,val runtimeComplete:Boolean,val pendingReasons:Set<String>,
-        val appearanceFieldsApplied:Int=0,val roleCachesQueued:Int=0,val bgmTracksApplied:Int=0)
+        val appearanceFieldsApplied:Int=0,val roleCachesQueued:Int=0,val bgmTracksApplied:Int=0,
+        val cloudAccountsApplied:Int=0)
     internal data class PreparedRestore internal constructor(
         val token:String,internal val directory:File,internal val archive:File,
         internal val extracted:File,internal val extractedHash:String,val preview:RestoreSourceApproval.Preview,
@@ -217,7 +218,7 @@ object Restore {
     private data class ContinuationPreview(val ai:RestoreAiPrivateState.Preview,
         val exec:RestoreExecutableRules.Preview,val sections:List<PendingSection>,val changed:Set<String>,
         val provider:RestoreAiProviderConfiguration.Preview,val execPreviouslyComplete:Boolean,val runtimeNeedsDefinitions:Boolean,
-        val roleCache:RestoreRoleCacheReferences.Preview,val bgm:ProtectedBgmAssets.Preview)
+        val roleCache:RestoreRoleCacheReferences.Preview,val bgm:ProtectedBgmAssets.Preview,val cloud:CloudContinuation)
     private fun digestValue(value:Any?)=java.security.MessageDigest.getInstance("SHA-256")
         .digest(GSON.toJson(value).toByteArray(Charsets.UTF_8)).joinToString(""){"%02x".format(it)}
     /** Bounded actual current data proof. No loaded chapter content, remote or AI request. */
@@ -290,6 +291,7 @@ object Restore {
         flag(catalogueState,"AI供应商");flag(routeState,"AI模型分配")
         val roleCache=RestoreRoleCacheReferences.preview(dir,archive,decrypt,protectedArchive)
         val bgm=ProtectedBgmAssets.preview(appDb,appCtx.filesDir,dir,archive,protectedArchive,{bgmReceipt(archive,local)},checkpoint)
+        val cloud=cloudContinuation(dir,archive,local,decrypt,protectedArchive,prefs)
         val sections=buildList{
             if(provider.cataloguePresent&&catalogueState!=Completion.COMPLETE)
                 add(PendingSection(provider.catalogueToken,PendingSectionKind.AI_CATALOGUE,provider.valid&&catalogueState==Completion.NONE))
@@ -303,19 +305,114 @@ object Restore {
             if(bgm.present&&!bgm.complete)add(PendingSection(
                 digestValue(listOf(archive,"bgm-assets",bgm.fingerprint)),PendingSectionKind.BGM_ASSETS,bgm.available,
                 sourceValue="归档音频 ${bgm.count} 项；仅保存停用副本",currentValue=bgm.blockedReason))
+            addAll(cloud.sections)
         }
         roleCache.pendingReason?.let{changed.add(it)}
         bgm.blockedReason?.let{changed.add(it)}
+        changed+=cloud.reasons
         return ContinuationPreview(ai.copy(present=ai.present&&privateState!=Completion.COMPLETE,
             valid=ai.valid&&privateState!=Completion.CHANGED),
             exec.copy(executablePresent=exec.executablePresent&&execState!=Completion.COMPLETE,
                 executableValid=exec.executableValid&&execState!=Completion.CHANGED,
                 runtimePresent=exec.runtimePresent&&runtimeState!=Completion.COMPLETE,
                 runtimeValid=exec.runtimeValid&&runtimeState!=Completion.CHANGED),
-            sections,changed,provider,execState==Completion.COMPLETE,RestoreExecutableRules.runtimeNeedsDefinitions(dir,decrypt),roleCache,bgm)
+            sections,changed,provider,execState==Completion.COMPLETE,RestoreExecutableRules.runtimeNeedsDefinitions(dir,decrypt),roleCache,bgm,cloud)
     }
     private fun bgmReceipt(archive:String,local:BackupAES)=RestoreIdentityReceipt(appDb,
         File(appCtx.filesDir,"restore-quarantine"),archive,local::encryptBase64,local::decryptStr,"bgm-assets")
+    private data class CloudContinuation(
+        val sections:List<PendingSection>,val eligible:Map<String,RestoreCloudConfiguration.Row>,
+        val fingerprint:String,val reasons:Set<String>)
+    private fun cloudArchiveValues(dir:File)=BackupPreferenceXml.read(File(dir,"config.xml"))
+        .filterKeys{BackupConfig.keyIsNotIgnore(it)}
+    private fun cloudReceipt(archive:String,local:BackupAES)=RestoreIdentityReceipt(appDb,
+        File(appCtx.filesDir,"restore-quarantine"),archive,local::encryptBase64,local::decryptStr,"cloud-accounts")
+    private fun cloudContinuation(dir:File,archive:String,local:BackupAES,decrypt:(String)->String,
+        protectedArchive:Boolean,prefs:Map<String,*>):CloudContinuation {
+        val preview=RestoreCloudConfiguration.preview(archive,cloudArchiveValues(dir),prefs,decrypt,protectedArchive)
+        if(preview.rows.isEmpty())return CloudContinuation(emptyList(),emptyMap(),preview.fingerprint,emptySet())
+        // Receipt corruption/missing device key is a blocked domain, not consent to retry.
+        val receipt=try{cloudReceipt(archive,local)}catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(_:Exception){null}
+        val eligible=linkedMapOf<String,RestoreCloudConfiguration.Row>()
+        val reasons=linkedSetOf<String>()
+        val sections=preview.rows.mapNotNull{row->
+            val attempted=receipt==null||receipt.hasMarker("cloud-intent",row.stableKey)||
+                receipt.hasMarker("cloud-account",row.stableKey)
+            val confirmed=receipt!=null&&receipt.hasMarker("cloud-account",row.stableKey)&&
+                receipt.allows("cloud-account",row.stableKey,row.stableKey,row.completionProof)
+            if(confirmed)return@mapNotNull null
+            val kind=when(row.kind){
+                RestoreCloudConfiguration.Kind.S3_ACCOUNT->PendingSectionKind.CLOUD_S3_ACCOUNT
+                RestoreCloudConfiguration.Kind.LIBRARY_ACCOUNT->PendingSectionKind.CLOUD_LIBRARY_ACCOUNT
+            }
+            val allowed=!attempted&&row.available
+            // Hash binds helper token and full preview, including current account/route proof.
+            val token=digestValue(listOf(archive,kind.name,row.token,preview.fingerprint))
+            if(allowed)eligible[token]=row
+            val current=if(attempted){
+                reasons.add("先前云账户资料已变化或提交记录未确认；保留本机状态，不重新创建")
+                "先前提交记录或本机资料待核验"
+            }else row.currentValue
+            PendingSection(token,kind,allowed,row.label,row.sourceValue,current)
+        }
+        return CloudContinuation(sections,eligible,preview.fingerprint,reasons)
+    }
+
+    private fun applyCloudContinuation(dir:File,archive:String,local:BackupAES,decrypt:(String)->String,
+        protectedArchive:Boolean,expected:Map<String,*>,choice:CloudContinuation,selected:Set<String>,
+        busy:()->Boolean,checkpoint:()->Unit):Triple<Int,Set<PendingSectionKind>,Set<String>> {
+        require(selected.isNotEmpty()&&selected.all{it in choice.eligible})
+        checkpoint()
+        check(!busy())
+        check(cloudContinuation(dir,archive,local,decrypt,protectedArchive,appCtx.defaultSharedPreferences.all)==choice)
+        val rows=selected.map{choice.eligible.getValue(it)}
+        val receipt=cloudReceipt(archive,local)
+        require(rows.all{!receipt.hasMarker("cloud-intent",it.stableKey)&&!receipt.hasMarker("cloud-account",it.stableKey)})
+        rows.forEach{receipt.record("cloud-intent",it.stableKey,it.stableKey,choice.fingerprint)}
+        val values=cloudArchiveValues(dir)
+        // Durable intent is written only after the actual manager preconditions
+        // pass, immediately before preference publication. No Room access in
+        // this callback. A crash/missing proof never authorizes a second import.
+        val outcome=RestoreCloudConfiguration.apply(archive,values,expected,rows.mapTo(hashSetOf()){it.token},
+            decrypt,protectedArchive,beforeWrite={
+                checkpoint()
+                receipt.prepareMarker()
+                checkpoint()
+            },busy=busy)
+        checkpoint()
+        val current=RestoreCloudConfiguration.preview(archive,values,appCtx.defaultSharedPreferences.all,decrypt,protectedArchive)
+        val recorded=linkedSetOf<RestoreCloudConfiguration.Row>()
+        val confirmed=cloudReceipt(archive,local)
+        rows.forEach{row->
+            require(confirmed.intentProof("cloud-intent",row.stableKey,row.stableKey)==choice.fingerprint)
+            val proof=outcome.applied[row.stableKey]
+            if(proof!=null&&current.rows.singleOrNull{it.stableKey==row.stableKey}?.completionProof==proof){
+                confirmed.record("cloud-account",row.stableKey,row.stableKey,proof)
+                recorded.add(row)
+            }
+        }
+        checkpoint()
+        confirmed.prepareMarker()
+        checkpoint()
+        val verified=appDb.runInTransaction(java.util.concurrent.Callable{
+            // Re-read immediately before confirming; account mutation between
+            // this and later UI is detected by fresh proof on reopen.
+            val actual=RestoreCloudConfiguration.preview(archive,values,appCtx.defaultSharedPreferences.all,decrypt,protectedArchive)
+            val matched=recorded.filter{row->
+                actual.rows.singleOrNull{it.stableKey==row.stableKey}?.completionProof==outcome.applied[row.stableKey]
+            }
+            confirmed.commitRowsSelected(matched.mapTo(hashSetOf()){ "cloud-account" to it.stableKey })
+            matched
+        })
+        val kinds=verified.mapTo(linkedSetOf()){row->when(row.kind){
+            RestoreCloudConfiguration.Kind.S3_ACCOUNT->PendingSectionKind.CLOUD_S3_ACCOUNT
+            RestoreCloudConfiguration.Kind.LIBRARY_ACCOUNT->PendingSectionKind.CLOUD_LIBRARY_ACCOUNT
+        }}
+        return Triple(verified.size,kinds,outcome.pendingReasons+if(verified.size!=rows.size)
+            setOf("部分云账户提交或本机身份待核验")else emptySet())
+    }
+
     private data class TypographyChoice(val owner:String,val source:String,val preview:ProtectedSharedStyle.Preview,
                                          val field:ProtectedSharedStyle.Field)
     private data class AppearanceChoices(val stage:File?,val plan:ProtectedAppearanceRestore.Result.Prepared?,
@@ -860,6 +957,7 @@ object Restore {
             var appearanceFieldsApplied=0
             var roleCachesQueued=0
             var bgmTracksApplied=0
+            var cloudAccountsApplied=0
             var privateComplete=false;var executableComplete=false;var runtimeComplete=false
             try{
                 val source=RestoreSourceApproval.applyWithArchive(appDb,dir,q,current,selectedSources,expected,
@@ -881,6 +979,17 @@ object Restore {
                         if(result.pending)reasons.add("配乐与音效已核验资料仅停用保存；启用、冲突或历史播放映射待确认")
                     }catch(e:kotlinx.coroutines.CancellationException){throw e}
                     catch(_:Exception){reasons.add("部分音频文件或本机目录无法核验，保留原备份")}
+                }
+                val cloudSelected=approved.intersect(continued.cloud.eligible.keys)
+                if(cloudSelected.isNotEmpty()){
+                    checkpoint()
+                    try{
+                        val result=applyCloudContinuation(dir,archive,local,decrypt,
+                            value.format==CompatibleProtectedBackupZip.Format.Protected,expected,
+                            continued.cloud,cloudSelected,::busy,checkpoint)
+                        cloudAccountsApplied=result.first;applied+=result.second;reasons+=result.third
+                    }catch(e:kotlinx.coroutines.CancellationException){throw e}
+                    catch(_:Exception){reasons.add("云账户未能确认保存，请重新审阅；本机启用、默认和同步设置不变")}
                 }
                 val cat=PendingSectionKind.AI_CATALOGUE in extra
                 val routes=PendingSectionKind.AI_ROUTES in extra
@@ -967,7 +1076,7 @@ object Restore {
                     val result=applyAppearance(value,appearanceSelected,local,checkpoint)
                     applied+=result.first;appearanceFieldsApplied=result.second.first;reasons+=result.second.second
                 }
-                PendingSectionOutcome(applied,sourceApplied,privateComplete,executableComplete,runtimeComplete,reasons,appearanceFieldsApplied,roleCachesQueued,bgmTracksApplied)
+                PendingSectionOutcome(applied,sourceApplied,privateComplete,executableComplete,runtimeComplete,reasons,appearanceFieldsApplied,roleCachesQueued,bgmTracksApplied,cloudAccountsApplied)
             }finally{clearOwnedPreview()} // exact retained archive remains until explicit user discard
         }}
 

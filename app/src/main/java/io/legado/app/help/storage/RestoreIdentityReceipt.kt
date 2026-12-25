@@ -18,7 +18,7 @@ internal class RestoreIdentityReceipt(val db:AppDatabase,val q:File,val archive:
         private val planned:Map<String,Receipt>
         private val added=linkedMapOf<String,Receipt>()
         init {
-            require(archive.matches(Regex("[0-9a-f]{64}")) && domain in setOf("knowledge","ai-state","ai-memory","ai-summary","executable","executable-layout","source-runtime","ai-provider","section-complete","role-cache","bgm-assets"))
+            require(archive.matches(Regex("[0-9a-f]{64}")) && domain in setOf("knowledge","ai-state","ai-memory","ai-summary","executable","executable-layout","source-runtime","ai-provider","section-complete","role-cache","bgm-assets","cloud-accounts"))
             val marker=file.takeIf{it.isFile}?:File(q,".${file.name}.backup").takeIf{it.isFile}
             planned=if(marker==null)emptyMap()else {
                 val ledger=requireNotNull(GSON.fromJson(decrypt(RestoreIdentityPlan.readBounded(marker,24L*1024*1024)),ReceiptLedger::class.java))
@@ -80,6 +80,18 @@ internal class RestoreIdentityReceipt(val db:AppDatabase,val q:File,val archive:
         fun commitRows() {
             check(markerPrepared)
             added.forEach{(key,receipt)->
+                db.cacheDao.insertRestoredRuntime(io.legado.app.data.entities.Cache(prefix+key,GSON.toJson(receipt),0L))
+            }
+        }
+        /** After marker publication, a caller verifies actual target state
+         * inside its own Room transaction and confirms only matching receipts.
+         * Unverified additions remain durable marker-only, never retry authority. */
+        fun commitRowsSelected(verified:Set<Pair<String,String>>) {
+            check(markerPrepared)
+            val keys=verified.mapTo(hashSetOf()){(kind,source)->token(kind,source)}
+            require(keys.all{it in added})
+            keys.forEach{key->
+                val receipt=added.getValue(key)
                 db.cacheDao.insertRestoredRuntime(io.legado.app.data.entities.Cache(prefix+key,GSON.toJson(receipt),0L))
             }
         }
