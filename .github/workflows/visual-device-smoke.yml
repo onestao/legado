@@ -46,7 +46,15 @@ jobs:
           assert pin['artifact_name']=='legado-debug-apk-arm64-v8a'
           previous=json.loads(pathlib.Path(env['GITHUB_EVENT_PATH']).read_text())['before']
           if pin['build_branch']=='compose':
-              assert previous==pin['build_head'], 'Device-only commit must directly follow exact built Compose source'
+              if previous!=pin['build_head']:
+                  # One reviewed retry after the original pin-only runner failed before installation.
+                  assert previous=='bcfb543adc5ca6762fe27c30e3bc674c8f029c75'
+                  assert pin['build_head']=='b7b0f4019bd3faeaabc7019837040effca80b424'
+                  assert pin['build_run']==51709104800
+                  git=lambda *args: subprocess.check_output(['git',*args],text=True).strip()
+                  assert git('rev-parse','HEAD^')==previous and git('rev-parse',previous+'^')==pin['build_head']
+                  assert git('diff','--name-only',pin['build_head'],previous)=='.github/visual-device-pin.json'
+                  assert git('diff','--name-only',previous,'HEAD')=='.github/workflows/visual-device-smoke.yml'
               assert isinstance(pin.get('instrumentation'),dict) and pin['instrumentation'], 'Compose phase requires same-run instrumentation APK pin'
           else:
               assert 'instrumentation' not in pin
@@ -231,10 +239,27 @@ jobs:
           fi
           "$SDK_ROOT/emulator/emulator" -version | tee visual-device-results/emulator-version.txt
           "$SDK_ROOT/emulator/emulator" -accel-check | tee visual-device-results/accel.txt
-          "$AVD_MANAGER" create avd -n "$AVD_NAME" -k 'system-images;android-36;google_apis;x86_64' --device 'pixel_2' <<< no
+          # Share one explicit AVD location between avdmanager and emulator in this shell.
+          export ANDROID_USER_HOME="$RUNNER_TEMP/legado-android-home"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          unset ANDROID_SDK_HOME
+          mkdir -p "$ANDROID_AVD_HOME"
+          "$AVD_MANAGER" create avd -n "$AVD_NAME" -p "$ANDROID_AVD_HOME/$AVD_NAME.avd" -k 'system-images;android-36;google_apis;x86_64' --device 'pixel_2' <<< no
+          test -s "$ANDROID_AVD_HOME/$AVD_NAME.ini"
+          "$SDK_ROOT/emulator/emulator" -list-avds | tee visual-device-results/avd-list.txt
+          grep -Fx "$AVD_NAME" visual-device-results/avd-list.txt
           nohup "$SDK_ROOT/emulator/emulator" -avd "$AVD_NAME" -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader -memory 3072 -cores 2 > "$RUNNER_TEMP/visual-emulator.log" 2>&1 &
-          timeout 240 adb wait-for-device
-          timeout 240 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 3; done'
+          EMULATOR_PID=$!
+          # Preserve the existing wait budgets; surface immediate process exit instead of timing out.
+          timeout 240 bash -c 'until adb get-state 2>/dev/null | grep -qx device; do
+            kill -0 "$1" 2>/dev/null || { echo "Emulator exited before adb connected" >&2; tail -n 100 "$2" >&2; exit 1; }
+            sleep 2
+          done' _ "$EMULATOR_PID" "$RUNNER_TEMP/visual-emulator.log"
+          timeout 240 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do
+            kill -0 "$1" 2>/dev/null || { echo "Emulator exited before boot completed" >&2; tail -n 100 "$2" >&2; exit 1; }
+            sleep 3
+          done' _ "$EMULATOR_PID" "$RUNNER_TEMP/visual-emulator.log"
           # Fresh offline synthetic QA account only; preserve the platform animation settings.
           adb shell cmd connectivity airplane-mode enable
           adb shell svc wifi disable
