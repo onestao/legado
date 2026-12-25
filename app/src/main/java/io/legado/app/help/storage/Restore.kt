@@ -146,12 +146,12 @@ object Restore {
         internal val allowRemoteAssets:Boolean, val isContinuation:Boolean=false
     )
     internal class ArchivePasswordRejected:IOException("备份口令不正确或认证失败")
-    internal enum class PendingSectionKind { AI_CATALOGUE, AI_ROUTES, KNOWLEDGE_REFERENCES, SAFE_READER_LAYOUT, APPEARANCE_SHARED_TEXT, APPEARANCE_SHARED_EPUB, TYPOGRAPHY_SHARED_TEXT, TYPOGRAPHY_SHARED_EPUB }
+    internal enum class PendingSectionKind { AI_CATALOGUE, AI_ROUTES, KNOWLEDGE_REFERENCES, ROLE_CACHE, SAFE_READER_LAYOUT, APPEARANCE_SHARED_TEXT, APPEARANCE_SHARED_EPUB, TYPOGRAPHY_SHARED_TEXT, TYPOGRAPHY_SHARED_EPUB }
     internal data class PendingSection(val token:String,val kind:PendingSectionKind,val available:Boolean,
         val fieldName:String?=null,val sourceValue:String?=null,val currentValue:String?=null,val requiresOverwrite:Boolean=false)
     internal data class PendingSectionOutcome(val applied:Set<PendingSectionKind>,val sourceApplied:Int,
         val privateComplete:Boolean,val executableComplete:Boolean,val runtimeComplete:Boolean,val pendingReasons:Set<String>,
-        val appearanceFieldsApplied:Int=0)
+        val appearanceFieldsApplied:Int=0,val roleCachesQueued:Int=0)
     internal data class PreparedRestore internal constructor(
         val token:String,internal val directory:File,internal val archive:File,
         internal val extracted:File,internal val extractedHash:String,val preview:RestoreSourceApproval.Preview,
@@ -216,7 +216,8 @@ object Restore {
     private enum class Completion { NONE, COMPLETE, CHANGED }
     private data class ContinuationPreview(val ai:RestoreAiPrivateState.Preview,
         val exec:RestoreExecutableRules.Preview,val sections:List<PendingSection>,val changed:Set<String>,
-        val provider:RestoreAiProviderConfiguration.Preview,val execPreviouslyComplete:Boolean,val runtimeNeedsDefinitions:Boolean)
+        val provider:RestoreAiProviderConfiguration.Preview,val execPreviouslyComplete:Boolean,val runtimeNeedsDefinitions:Boolean,
+        val roleCache:RestoreRoleCacheReferences.Preview)
     private fun digestValue(value:Any?)=java.security.MessageDigest.getInstance("SHA-256")
         .digest(GSON.toJson(value).toByteArray(Charsets.UTF_8)).joinToString(""){"%02x".format(it)}
     /** Bounded actual current data proof. No loaded chapter content, remote or AI request. */
@@ -272,7 +273,8 @@ object Restore {
         })
     }catch(_:Exception){false}
 
-    private fun continuationPreview(dir:File,archive:String,local:BackupAES,decrypt:(String)->String):ContinuationPreview {
+    private fun continuationPreview(dir:File,archive:String,local:BackupAES,decrypt:(String)->String,
+        protectedArchive:Boolean,sourceFingerprint:String):ContinuationPreview {
         val prefs=appCtx.defaultSharedPreferences.all
         val ai=RestoreAiPrivateState.preview(dir,archive,decrypt)
         val exec=RestoreExecutableRules.preview(appDb,dir,archive,prefs,decrypt,io.legado.app.help.CacheManager::getFromMemory)
@@ -286,19 +288,26 @@ object Restore {
         fun flag(state:Completion,name:String){if(state==Completion.CHANGED)changed.add("$name：本机资料已变化或确认记录不可核验，不覆盖")}
         flag(privateState,"私人AI");flag(execState,"脚本定义");flag(runtimeState,"运行期资料")
         flag(catalogueState,"AI供应商");flag(routeState,"AI模型分配")
+        val roleCache=RestoreRoleCacheReferences.preview(dir,archive,decrypt,protectedArchive)
         val sections=buildList{
             if(provider.cataloguePresent&&catalogueState!=Completion.COMPLETE)
                 add(PendingSection(provider.catalogueToken,PendingSectionKind.AI_CATALOGUE,provider.valid&&catalogueState==Completion.NONE))
             if(provider.routesPresent&&routeState!=Completion.COMPLETE)
                 add(PendingSection(provider.routesToken,PendingSectionKind.AI_ROUTES,provider.valid&&routeState==Completion.NONE))
+            if(roleCache.present)add(PendingSection(
+                digestValue(listOf(archive,"role-cache",sourceFingerprint,roleCache.fingerprint)),
+                PendingSectionKind.ROLE_CACHE,roleCache.valid&&roleCache.available>0,
+                "章节角色缓存","归档 ${roleCache.total} 项／具备核验证据 ${roleCache.available} 项，仅排队等待实际当前章节",
+                roleCache.pendingReason))
         }
+        roleCache.pendingReason?.let{changed.add(it)}
         return ContinuationPreview(ai.copy(present=ai.present&&privateState!=Completion.COMPLETE,
             valid=ai.valid&&privateState!=Completion.CHANGED),
             exec.copy(executablePresent=exec.executablePresent&&execState!=Completion.COMPLETE,
                 executableValid=exec.executableValid&&execState!=Completion.CHANGED,
                 runtimePresent=exec.runtimePresent&&runtimeState!=Completion.COMPLETE,
                 runtimeValid=exec.runtimeValid&&runtimeState!=Completion.CHANGED),
-            sections,changed,provider,execState==Completion.COMPLETE,RestoreExecutableRules.runtimeNeedsDefinitions(dir,decrypt))
+            sections,changed,provider,execState==Completion.COMPLETE,RestoreExecutableRules.runtimeNeedsDefinitions(dir,decrypt),roleCache)
     }
     private data class TypographyChoice(val owner:String,val source:String,val preview:ProtectedSharedStyle.Preview,
                                          val field:ProtectedSharedStyle.Field)
@@ -588,7 +597,14 @@ object Restore {
     internal suspend fun discardPending(context:Context,id:String):Boolean =
         withContext(kotlinx.coroutines.Dispatchers.IO){mutex.withLock{
             if(fetched?.digest==id && fetched?.isContinuation==true)clearOwnedPreview()
-            RestorePendingArchives.discard(context,id)
+            // Serialize owner removal with the actual role-cache activation transaction.
+            val discarded=appDb.runInTransaction(java.util.concurrent.Callable{RestorePendingArchives.discard(context,id)})
+            if(discarded){
+                val local=runCatching{BackupAES()}.getOrNull()
+                if(local!=null)RestoreRoleCacheReferences.discardStaged(appDb,File(appCtx.filesDir,"restore-quarantine"),id,
+                    local::encryptBase64,local::decryptStr)
+            }
+            discarded
         }}
 
     internal suspend fun fetchArchive(context:Context,allowRemoteAssets:Boolean,fetch:suspend(File)->Unit):FetchedArchive =
@@ -676,7 +692,7 @@ object Restore {
                     val aiPrivate=RestoreAiPrivateState.preview(extracted,value.digest,decrypt)
                     val executable=RestoreExecutableRules.preview(appDb,extracted,value.digest,appCtx.defaultSharedPreferences.all,
                         decrypt,io.legado.app.help.CacheManager::getFromMemory)
-                    val continued=if(value.isContinuation)continuationPreview(extracted,value.digest,local,decrypt) else null
+                    val continued=if(value.isContinuation)continuationPreview(extracted,value.digest,local,decrypt,format==CompatibleProtectedBackupZip.Format.Protected,preview.fingerprint) else null
                     val appearance=prepareAppearance(value,extracted,local,checkpoint)
                     checkpoint()
                     PreparedRestore(value.token,value.directory,value.archive,extracted,manifest,preview,remote,playbackActive(),
@@ -808,7 +824,7 @@ object Restore {
             val dir=value.extracted;val q=File(appCtx.filesDir,"restore-quarantine")
             val expected=appCtx.defaultSharedPreferences.all
             val current=RestoreSourceApproval.previewWithArchive(appDb,dir,q,archive,expected,decrypt,local::decryptStr)
-            val continued=continuationPreview(dir,archive,local,decrypt)
+            val continued=continuationPreview(dir,archive,local,decrypt,value.format==CompatibleProtectedBackupZip.Format.Protected,current.fingerprint)
             require(current.fingerprint==value.preview.fingerprint&&continued.ai==value.aiPrivate&&
                 continued.exec==value.executable&&continued.sections+appearanceChoices?.sections.orEmpty()==value.pendingSections){"恢复目标已变化，请重新预览"}
             val sourceTokens=current.rows.filter{it.state==RestoreSourceApproval.State.APPROVAL}.mapTo(hashSetOf()){it.token}
@@ -832,6 +848,7 @@ object Restore {
             val selectedSources=approved.intersect(sourceTokens)
             var sourceApplied=0
             var appearanceFieldsApplied=0
+            var roleCachesQueued=0
             var privateComplete=false;var executableComplete=false;var runtimeComplete=false
             try{
                 val source=RestoreSourceApproval.applyWithArchive(appDb,dir,q,current,selectedSources,expected,
@@ -860,9 +877,21 @@ object Restore {
                 }
                 val plugins=ExtendedFeatureBackup.PluginIdentityMap() // plugin activation is a different approved domain
                 val installed=emptyMap<String,String>()
-                if(ai||exec||runtime){
+                val roleCacheSelected=PendingSectionKind.ROLE_CACHE in extra
+                if(ai||exec||runtime||roleCacheSelected){
                     val knowledge=RestoreKnowledgeReferences.proveExistingWithArchive(appDb,dir,q,source,plugins,installed,
                         {appCtx.defaultSharedPreferences.all},decrypt,local::encryptBase64,local::decryptStr)
+                    if(roleCacheSelected){
+                        checkpoint()
+                        try{
+                            val staged=RestoreRoleCacheReferences.stage(appDb,dir,q,source,knowledge,plugins,installed,decrypt,
+                                local::encryptBase64,local::decryptStr,{appCtx.defaultSharedPreferences.all},::busy)
+                            roleCachesQueued=staged.queued
+                            if(staged.queued+staged.alreadyQueued>0)reasons.add("角色缓存已排队，仅实际当前章节核验后生效")
+                            if(staged.pending)reasons.add("部分角色缓存仍缺少实际身份或当前章节证据，原备份保留")
+                        }catch(e:kotlinx.coroutines.CancellationException){throw e}
+                        catch(_:Exception){reasons.add("角色缓存暂不能排队，保留原备份")}
+                    }
                     if(ai){
                         checkpoint()
                         val fresh=appCtx.defaultSharedPreferences.all
@@ -916,7 +945,7 @@ object Restore {
                     val result=applyAppearance(value,appearanceSelected,local,checkpoint)
                     applied+=result.first;appearanceFieldsApplied=result.second.first;reasons+=result.second.second
                 }
-                PendingSectionOutcome(applied,sourceApplied,privateComplete,executableComplete,runtimeComplete,reasons,appearanceFieldsApplied)
+                PendingSectionOutcome(applied,sourceApplied,privateComplete,executableComplete,runtimeComplete,reasons,appearanceFieldsApplied,roleCachesQueued)
             }finally{clearOwnedPreview()} // exact retained archive remains until explicit user discard
         }}
 

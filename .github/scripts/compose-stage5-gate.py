@@ -38,7 +38,7 @@ def validate_manifest():
     for group in MANIFEST.values():
         require(not set(union)&set(group),"duplicate test class across shards")
         union.update(group)
-    require(len(union)==54 and sum(len(v["methods"]) for v in union.values())==232,"wrong exact Stage5 class/method count")
+    require(len(union)==56 and sum(len(v["methods"]) for v in union.values())==234,"wrong exact Stage5 class/method count")
     require({cls for cls,e in union.items() if e.get("isolation")=="method"}==METHOD_ISOLATION,"wrong exact method isolation")
     for cls,entry in union.items():
         require(set(entry)==({"path","methods","isolation"} if cls in METHOD_ISOLATION else {"path","methods"}),"unexpected manifest fields: "+cls)

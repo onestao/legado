@@ -156,11 +156,13 @@ internal object BackupRestoreFlow {
                 val summary=if(completed>0||outcome.sourceApplied>0)context.getString(
                     R.string.backup_pending_applied_result,outcome.sourceApplied,completed,outcome.pendingReasons.size)
                     else context.getString(R.string.backup_pending_no_changes)
+                val summaryWithQueue=if(outcome.roleCachesQueued>0)summary+"\n"+context.getString(
+                    R.string.backup_pending_role_cache_queued_result,outcome.roleCachesQueued) else summary
                 // A outcome reasons are safe fixed status labels, never provider
                 // response text/credentials. Show unresolved reasons rather than
                 // reporting a count alone or claiming the whole archive is done.
-                if(outcome.pendingReasons.isEmpty())context.toastOnUi(summary)
-                else host.notice(R.string.backup_pending_review_title,summary+"\n\n"+
+                if(outcome.pendingReasons.isEmpty())context.toastOnUi(summaryWithQueue)
+                else host.notice(R.string.backup_pending_review_title,summaryWithQueue+"\n\n"+
                     outcome.pendingReasons.joinToString("\n"))
             }else{
                 val complete=working(R.string.restore){Restore.commitPrepared(value,selected)}

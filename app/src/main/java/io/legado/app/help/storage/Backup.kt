@@ -313,10 +313,13 @@ object Backup {
         writeListToJson(appDb.dictRuleDao.all, "dictRule.json", backupPath)
         // Keep knowledge undo snapshots in sync with the character/relationship backup.
         reached(BackupGenerationStage.KNOWLEDGE)
-        val knowledgeSnapshot = appDb.runInTransaction(Callable {
-            Triple(appDb.bookCharacterDao.allCharacters(), appDb.bookCharacterDao.allRelations(),
-                appDb.knowledgeDao.all() to io.legado.app.help.knowledge.KnowledgeStore(appDb).groupsWithIdentityForBackup())
+        val knowledgeAndRoleCache = appDb.runInTransaction(Callable {
+            val roles=appDb.bookCharacterDao.allCharacters()
+            Triple(roles,appDb.bookCharacterDao.allRelations(),
+                appDb.knowledgeDao.all() to io.legado.app.help.knowledge.KnowledgeStore(appDb).groupsWithIdentityForBackup()) to
+                RestoreRoleCacheReferences.captureBackup(appDb,roles)
         })
+        val knowledgeSnapshot=knowledgeAndRoleCache.first
         writeListToJson(knowledgeSnapshot.first, bookCharactersFileName, backupPath)
         writeListToJson(knowledgeSnapshot.second, bookCharacterRelationsFileName, backupPath)
         writeListToJson(knowledgeSnapshot.third.first, knowledgeRecordsFileName, backupPath)
@@ -326,7 +329,8 @@ object Backup {
                 {aes.encrypt(it)},{aes.decrypt(it)})
             reached(BackupGenerationStage.EXTENDED)
             ExtendedFeatureBackup.exportAll(appDb, File(backupPath),
-                encrypt = { aes.encrypt(it) }, decrypt = { aes.decrypt(it) })
+                encrypt = { aes.encrypt(it) }, decrypt = { aes.decrypt(it) },
+                capturedRoleCache=knowledgeAndRoleCache.second)
         } catch (error: Throwable) {
             // No archive is created or published after an encryption failure.
             throw error

@@ -12,6 +12,13 @@ import io.legado.app.help.book.characterBookKey
 import io.legado.app.help.character.BookCharacterIdentityMigrator
 import io.legado.app.help.character.BookCharacterProfileMeta
 import io.legado.app.help.config.AppConfig
+import io.legado.app.help.storage.BackupAES
+import io.legado.app.help.storage.RestoreReadAloudCacheProjection
+import io.legado.app.help.storage.RestoreRoleCacheReferences
+import io.legado.app.help.storage.RestorePendingArchives
+import io.legado.app.utils.defaultSharedPreferences
+import splitties.init.appCtx
+import java.io.File
 import io.legado.app.help.readaloud.ReadAloudConfigChangeNotifier
 import io.legado.app.help.readaloud.role.ReadAloudRolePreprocessResult
 import io.legado.app.help.readaloud.role.ReadAloudRolePreprocessor
@@ -314,7 +321,7 @@ object AiReadAloudRoleService {
         val committed = RoleCacheAtomicCommit.mutate(appDb, mapOf(cache.cacheKey to cache), {
             isCurrentRoleContext(currentBook, currentChapter, roleKey, cleanParagraphs, AiReadAloudRoleState.STAGE_CURRENT)
         }) {
-            appDb.aiReadAloudRoleCacheDao.upsert(cache.copy(
+            val updatedCache=cache.copy(
                 status = AiReadAloudRoleCache.STATUS_SUCCESS,
                 retryCount = 0,
                 lastError = "",
@@ -322,7 +329,9 @@ object AiReadAloudRoleService {
                 characterHash = characterHash(characterBookKey),
                 voiceHash = voiceHash(characterBookKey),
                 updatedAt = now
-            ))
+            )
+            appDb.aiReadAloudRoleCacheDao.upsert(updatedCache)
+            supersedeQueuedRow(appDb,updatedCache)
             manualEditVersions.computeIfAbsent(cache.cacheKey) { AtomicLong(0L) }.incrementAndGet()
             true
         }
@@ -562,7 +571,9 @@ object AiReadAloudRoleService {
             stillAllowed: () -> Boolean,
             buildCache: () -> AiReadAloudRoleCache
         ): Boolean = RoleCacheAtomicCommit.mutate(appDb, expectedRows, stillAllowed) {
-            appDb.aiReadAloudRoleCacheDao.upsert(buildCache())
+            val row=buildCache()
+            appDb.aiReadAloudRoleCacheDao.upsert(row)
+            supersedeQueuedRow(appDb,row)
             true
         } == true
         override fun contextCurrent(book: Book, chapter: TextChapter, roleKey: RoleCacheKey, paragraphs: List<String>, stage: String) =
@@ -658,6 +669,66 @@ object AiReadAloudRoleService {
         if (target !== chapter || !chapter.isCompleted) return false
         val latestKey = buildRoleCacheKey(book, chapter, paragraphs) ?: return false
         return latestKey == roleKey
+    }
+
+    private fun roleRestoreRoot()=File(appCtx.filesDir.canonicalFile,"restore-quarantine")
+
+    private fun currentRestoreContext(book:Book,chapter:TextChapter,key:RoleCacheKey,
+        paragraphs:List<String>,allowed:()->Boolean):RestoreReadAloudCacheProjection.Current? {
+        if(!allowed()||chapter.chapter.bookUrl!=book.bookUrl||
+            !isCurrentRoleContext(book,chapter,key,paragraphs,AiReadAloudRoleState.STAGE_CURRENT))return null
+        val chapterUrl=chapter.chapter.url?.takeIf{it.isNotBlank()}?:return null
+        // Actual ReadBook CURRENT chapter identity and current manual version;
+        // guard still compares the real chapter object/RoleCacheKey, not this token alone.
+        return RestoreReadAloudCacheProjection.Current(
+            "${key.cacheKey}:${System.identityHashCode(chapter)}:${ReadBook.directTextRevision}:${manualEditVersions[key.cacheKey]?.get()?:0L}",
+            key.bookKey,chapterUrl,chapter.chapter.index,chapter.chapter.title,key.mode,
+            ReadAloudRolePreprocessor.VERSION,characterHash(key.bookKey),voiceHash(key.bookKey),true)
+    }
+
+    private fun captureAcceptedCurrent(book:Book,chapter:TextChapter,key:RoleCacheKey,
+        paragraphs:List<String>,allowed:()->Boolean){
+        if(!allowed())return
+        val row=appDb.aiReadAloudRoleCacheDao.get(key.cacheKey)?:return
+        if(row.status!=AiReadAloudRoleCache.STATUS_SUCCESS)return
+        RestoreRoleCacheReferences.observeCurrent(appDb,row,paragraphs,
+            {currentRestoreContext(book,chapter,key,paragraphs,allowed)},allowed)
+    }
+
+    /** Only actual successful ordinary writes, never transient running/failure
+     * or speculative analysis. Exact queued candidate invalidated in Room. */
+    private fun supersedeQueuedRow(db:io.legado.app.data.AppDatabase,row:AiReadAloudRoleCache){
+        if(row.status!=AiReadAloudRoleCache.STATUS_SUCCESS)return
+        val q=roleRestoreRoot()
+        if(!RestoreRoleCacheReferences.hasPending(q,row.bookUrl,row.chapterIndex,row.cacheKey))return
+        val aes=try{BackupAES()}catch(_:Exception){return}
+        RestoreRoleCacheReferences.supersede(db,q,row.bookUrl,row.chapterIndex,row.cacheKey,aes::encryptBase64,aes::decryptStr)
+    }
+
+    private fun activateQueuedCurrent(book:Book,chapter:TextChapter,key:RoleCacheKey,
+        paragraphs:List<String>,allowed:()->Boolean):AiReadAloudRoleCache? {
+        val q=roleRestoreRoot()
+        if(!RestoreRoleCacheReferences.hasPending(q,key.bookKey,chapter.chapter.index,key.cacheKey))return null
+        val aes=try{BackupAES()}catch(_:Exception){return null}
+        return RestoreRoleCacheReferences.activate(appDb,q,key.cacheKey,book,paragraphs,
+            {currentRestoreContext(book,chapter,key,paragraphs,allowed)},allowed,
+            {io.legado.app.help.readaloud.plugin.TtsPluginManager.installedTrustIdentities()},
+            {appCtx.defaultSharedPreferences.all},
+            {archive->RestorePendingArchives.list(appCtx).any{it.id==archive&&it.state==RestorePendingArchives.State.READY}},
+            aes::encryptBase64,aes::decryptStr)
+    }
+
+    private fun appliedRoleState(row:AiReadAloudRoleCache,book:Book,chapter:TextChapter,key:RoleCacheKey,
+        paragraphs:List<String>,allowed:()->Boolean):RestoreRoleCacheReferences.AppliedState{
+        val q=roleRestoreRoot()
+        val indexed=RestoreRoleCacheReferences.hasAppliedIndex(appDb,row)
+        if(!indexed&&!RestoreRoleCacheReferences.hasPending(q,row.bookUrl,row.chapterIndex,row.cacheKey))
+            return RestoreRoleCacheReferences.AppliedState.LOCAL
+        val aes=try{BackupAES()}catch(_:Exception){return if(indexed)RestoreRoleCacheReferences.AppliedState.STALE else RestoreRoleCacheReferences.AppliedState.LOCAL}
+        return RestoreRoleCacheReferences.appliedState(appDb,q,row,paragraphs,
+            {currentRestoreContext(book,chapter,key,paragraphs,allowed)},allowed,
+            {io.legado.app.help.readaloud.plugin.TtsPluginManager.installedTrustIdentities()},
+            {appCtx.defaultSharedPreferences.all},aes::encryptBase64,aes::decryptStr)
     }
 
     private fun snapshotManualVersions(keys: Set<String>): Map<String, Long> =
@@ -975,6 +1046,8 @@ object AiReadAloudRoleService {
                 )
             }
             val resolved = checkNotNull(stored)
+            if(backend===defaultReidentifyBackend&&stage==AiReadAloudRoleState.STAGE_CURRENT)
+                captureAcceptedCurrent(currentBook,currentChapter,roleKey,cleanParagraphs,::stillAllowed)
             if (stillAllowed()) backend.afterCharacterCommit(characterBookKey, currentBook.bookUrl, stage, resolved)
             val resolvedPreview = backend.buildPreview(
                 characterBookKey,
@@ -1051,7 +1124,13 @@ object AiReadAloudRoleService {
 
     fun clearChapterCache(bookUrl: String?, chapterIndex: Int) {
         if (bookUrl.isNullOrBlank() || chapterIndex < 0) return
-        appDb.aiReadAloudRoleCacheDao.deleteByChapter(bookUrl, chapterIndex)
+        appDb.runInTransaction{
+            val q=roleRestoreRoot()
+            val aes=if(RestoreRoleCacheReferences.hasChapterPending(q,bookUrl,chapterIndex))runCatching{BackupAES()}.getOrNull()else null
+            if(aes!=null)RestoreRoleCacheReferences.supersede(appDb,q,bookUrl,chapterIndex,null,
+                aes::encryptBase64,aes::decryptStr)
+            appDb.aiReadAloudRoleCacheDao.deleteByChapter(bookUrl, chapterIndex)
+        }
     }
 
     /** Only held by the owning playback session, never saved or exposed as committed roles. */
@@ -1220,7 +1299,7 @@ object AiReadAloudRoleService {
             ReadBook.curTextChapter === chapter && nextContextMatches(candidate)
         val stored = commitNextProjection(appDb, candidate.key.bookKey, candidate.expected,
             candidate.originals, candidate.relations, candidate.projected, candidate.segments,
-            ::allowed, { nextCandidateStillValid(candidate) }) { resolved ->
+            ::allowed, { nextCandidateStillValid(candidate) }, { row->supersedeQueuedRow(appDb,row) }) { resolved ->
             val now = System.currentTimeMillis()
             AiReadAloudRoleCache(
                 cacheKey = candidate.key.cacheKey, bookUrl = candidate.key.bookKey,
@@ -1235,6 +1314,7 @@ object AiReadAloudRoleService {
                 createdAt = candidate.expected[candidate.key.cacheKey]?.createdAt ?: now, updatedAt = now)
         } ?: return null
         if (!allowed()) return null
+        captureAcceptedCurrent(currentBook,chapter,candidate.key,clean,::allowed)
         // Accounted analysis now belongs to the actual chapter; at most one current-plan build.
         queueAutoCharacterAvatars(candidate.key.bookKey, candidate.bookUrl, stored.second)
         postState(currentBook, chapter, AiReadAloudRoleState.STAGE_CURRENT, AiReadAloudRoleState.STATUS_SUCCESS,
@@ -1253,6 +1333,7 @@ object AiReadAloudRoleService {
         relations: List<io.legado.app.data.entities.BookCharacterRelation>,
         projected: List<BookCharacter>, segments: List<Segment>,
         owner: () -> Boolean, snapshotMatches: () -> Boolean,
+        afterWrite:(AiReadAloudRoleCache)->Unit={},
         cacheRow: (PersistedCharacters) -> AiReadAloudRoleCache
     ): PersistedCharacters? = RoleCacheAtomicCommit.mutate(db, expected, owner) {
         if (db.bookCharacterDao.characters(bookKey) != originals ||
@@ -1263,6 +1344,7 @@ object AiReadAloudRoleService {
         val row = cacheRow(resolved)
         check(row.bookUrl == bookKey && row.cacheKey in expected)
         db.aiReadAloudRoleCacheDao.upsert(row)
+        afterWrite(row)
         Promotion(resolved)
     }?.value
 
@@ -1377,6 +1459,19 @@ object AiReadAloudRoleService {
             )
         }
         val oldCache = appDb.aiReadAloudRoleCacheDao.get(cacheKey)
+        fun restoredReuse(cache:AiReadAloudRoleCache):EnsureResult{
+            val cachedSegments=segmentsFromJson(cache.segmentsJson)
+            captureAcceptedCurrent(currentBook,currentChapter,roleKey,cleanParagraphs,::contextAllowed)
+            postPreview(AiReadAloudRoleState.STATUS_SKIPPED,"已核验当前章节角色缓存",
+                AiReadAloudRoleState.SOURCE_CACHE,
+                buildPreviewSegments(characterBookKey,cachedSegments,cleanParagraphs,AiReadAloudRoleState.SOURCE_CACHE))
+            return EnsureResult(AiReadAloudRoleState.STATUS_SKIPPED,cachedSegments.size,
+                message="已核验当前章节角色缓存",cacheKey=cacheKey)
+        }
+        if(oldCache==null&&latestSuccessCache(currentBook,currentChapter,roleKey)==null&&cacheKey !in runningCacheKeys){
+            val restored=activateQueuedCurrent(currentBook,currentChapter,roleKey,cleanParagraphs,::contextAllowed)
+            if(restored!=null)return restoredReuse(restored)
+        }
         fun reuse(cache: AiReadAloudRoleCache): EnsureResult {
             val repair = repairCachedCharactersIfNeeded(
                 cache = cache, expectedTarget = oldCache, targetKey = cacheKey,
@@ -1384,13 +1479,21 @@ object AiReadAloudRoleService {
                 paragraphs = cleanParagraphs, mode = mode, stage = stage, stillAllowed = ::contextAllowed
             ) ?: return staleResult()
             val cachedSegments = repair.segments
+            captureAcceptedCurrent(currentBook,currentChapter,roleKey,cleanParagraphs,::contextAllowed)
             postPreview(AiReadAloudRoleState.STATUS_SKIPPED, "当前章节角色已分配",
                 AiReadAloudRoleState.SOURCE_CACHE,
                 buildPreviewSegments(characterBookKey, cachedSegments, cleanParagraphs, AiReadAloudRoleState.SOURCE_CACHE),
                 createdCharacterCount = repair.createdIds.size)
             return EnsureResult(AiReadAloudRoleState.STATUS_SKIPPED, cachedSegments.size, message = "当前章节角色已分配", cacheKey = cacheKey)
         }
-        if (oldCache?.status == AiReadAloudRoleCache.STATUS_SUCCESS && oldCache.segmentsJson.isNotBlank()) return reuse(oldCache)
+        if (oldCache?.status == AiReadAloudRoleCache.STATUS_SUCCESS && oldCache.segmentsJson.isNotBlank()) {
+            when(appliedRoleState(oldCache,currentBook,currentChapter,roleKey,cleanParagraphs,::contextAllowed)){
+                RestoreRoleCacheReferences.AppliedState.VERIFIED->return restoredReuse(oldCache)
+                RestoreRoleCacheReferences.AppliedState.STALE->return EnsureResult(AiReadAloudRoleState.STATUS_FAILED,
+                    error="已恢复的角色缓存与当前角色或音色不匹配，请明确重新识别当前章节",cacheKey=cacheKey)
+                RestoreRoleCacheReferences.AppliedState.LOCAL->return reuse(oldCache)
+            }
+        }
         latestSuccessCache(currentBook, currentChapter, roleKey)?.takeIf { it.cacheKey != cacheKey }?.let { return reuse(it) }
         if (oldCache?.status == AiReadAloudRoleCache.STATUS_RUNNING) {
             if (isRunningCacheActive(cacheKey, oldCache.updatedAt)) {
@@ -1448,7 +1551,9 @@ object AiReadAloudRoleService {
             )
         fun mutateOwned(write: () -> AiReadAloudRoleCache): Boolean =
             RoleCacheAtomicCommit.mutate(appDb, mapOf(cacheKey to runningRow), ::ownedContext) {
-                appDb.aiReadAloudRoleCacheDao.upsert(write())
+                val row=write()
+                appDb.aiReadAloudRoleCacheDao.upsert(row)
+                supersedeQueuedRow(appDb,row)
                 true
             } == true
         fun releaseOwnedRunning() {
@@ -1578,6 +1683,7 @@ object AiReadAloudRoleService {
                 )
             }) return staleResult()
             val resolved = checkNotNull(stored)
+            captureAcceptedCurrent(currentBook,currentChapter,roleKey,cleanParagraphs,::ownedContext)
             if (ownedContext()) notifyCommittedCharacters(characterBookKey, currentBook.bookUrl, stage, resolved)
             postPreview(
                 AiReadAloudRoleState.STATUS_SUCCESS,
@@ -3561,7 +3667,7 @@ object AiReadAloudRoleService {
             val result = persist()
             if (targetKey != cache.cacheKey || cache.status != AiReadAloudRoleCache.STATUS_SUCCESS ||
                 result.first != segments || result.second.isNotEmpty() || result.changed) {
-                appDb.aiReadAloudRoleCacheDao.upsert(cache.copy(
+                val repairedRow=cache.copy(
                     cacheKey = targetKey, bookUrl = characterBookKey, mode = mode,
                     paragraphCount = paragraphs.size, status = AiReadAloudRoleCache.STATUS_SUCCESS,
                     retryCount = 0, lastError = "",
@@ -3569,7 +3675,9 @@ object AiReadAloudRoleService {
                     createdCharacterIdsJson = mergeCreatedCharacterIds(cache.createdCharacterIdsJson, result.second),
                     characterHash = characterHash(characterBookKey), voiceHash = voiceHash(characterBookKey),
                     updatedAt = System.currentTimeMillis()
-                ))
+                )
+                appDb.aiReadAloudRoleCacheDao.upsert(repairedRow)
+                supersedeQueuedRow(appDb,repairedRow)
             }
             result
         } ?: return null

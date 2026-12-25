@@ -132,4 +132,7 @@
     <string name="backup_pending_field_show_footer_line">Footer line</string>
     <string name="backup_pending_field_text_bold">Text weight</string>
     <string name="backup_pending_field_paragraph_indent">Paragraph indent</string>
+    <string name="backup_pending_role_cache">Chapter role cache</string>
+    <string name="backup_pending_role_cache_queue">Queue only. Chapter text and role identity must match before use; no immediate activation.</string>
+    <string name="backup_pending_role_cache_queued_result">Queued role caches: %1$d. They are not yet active.</string>
 </resources>

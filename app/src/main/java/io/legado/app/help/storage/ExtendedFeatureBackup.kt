@@ -38,6 +38,7 @@ internal object ExtendedFeatureBackup {
     val backupFileNames = arrayOf(
         TTS_PLUGINS_FILE,
         AI_ROLE_CACHE_FILE,
+        RestoreRoleCacheReferences.EVIDENCE_FILE,
         READ_ALOUD_BGM_FILE,
         AI_MEMORY_FILE,
         AI_CHAPTER_SUMMARY_FILE,
@@ -78,7 +79,8 @@ internal object ExtendedFeatureBackup {
         db: AppDatabase,
         backupDir: File,
         encrypt: (String) -> String,
-        decrypt: (String) -> String
+        decrypt: (String) -> String,
+        capturedRoleCache:RestoreRoleCacheReferences.BackupSnapshot?=null
     ) {
         val ttsSnapshot = db.runInTransaction(Callable {
             TtsPluginBackupSnapshot(
@@ -94,14 +96,12 @@ internal object ExtendedFeatureBackup {
             writeText(backupDir, TTS_PLUGINS_FILE, encryptVerified(json, encrypt, decrypt))
         }
 
-        val roleCaches = db.aiReadAloudRoleCacheDao.all().filter {
-            it.cacheKey.isNotBlank() &&
-                it.bookUrl.isNotBlank() &&
-                it.status != AiReadAloudRoleCache.STATUS_RUNNING &&
-                it.status != AiReadAloudRoleCache.STATUS_PENDING
-        }
-        if (roleCaches.isNotEmpty()) {
-            writeText(backupDir, AI_ROLE_CACHE_FILE, GSON.toJson(roleCaches))
+        val roleCache=capturedRoleCache?:db.runInTransaction(Callable {
+            RestoreRoleCacheReferences.captureBackup(db,db.bookCharacterDao.allCharacters())
+        })
+        if(roleCache.rows.isNotEmpty()){
+            writeText(backupDir,AI_ROLE_CACHE_FILE,GSON.toJson(roleCache.rows))
+            RestoreRoleCacheReferences.exportEvidence(backupDir,roleCache,encrypt,decrypt)
         }
 
         val bgmSnapshot = db.runInTransaction(Callable {
@@ -309,6 +309,7 @@ internal object ExtendedFeatureBackup {
             pluginsChanged = counts.applied > 0
         }
         defer("章节角色识别缓存", AI_ROLE_CACHE_FILE)
+        defer("章节角色缓存核验证据",RestoreRoleCacheReferences.EVIDENCE_FILE)
         // Safe BGM metadata can be restored; the original snapshot (including
         // old track IDs and unavailable asset state) stays encrypted and inert.
         val bgmFile = File(backupDir, READ_ALOUD_BGM_FILE)

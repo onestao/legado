@@ -18,7 +18,7 @@ internal class RestoreIdentityReceipt(val db:AppDatabase,val q:File,val archive:
         private val planned:Map<String,Receipt>
         private val added=linkedMapOf<String,Receipt>()
         init {
-            require(archive.matches(Regex("[0-9a-f]{64}")) && domain in setOf("knowledge","ai-state","ai-memory","ai-summary","executable","executable-layout","source-runtime","ai-provider","section-complete"))
+            require(archive.matches(Regex("[0-9a-f]{64}")) && domain in setOf("knowledge","ai-state","ai-memory","ai-summary","executable","executable-layout","source-runtime","ai-provider","section-complete","role-cache"))
             val marker=file.takeIf{it.isFile}?:File(q,".${file.name}.backup").takeIf{it.isFile}
             planned=if(marker==null)emptyMap()else {
                 val ledger=requireNotNull(GSON.fromJson(decrypt(RestoreIdentityPlan.readBounded(marker,24L*1024*1024)),ReceiptLedger::class.java))
@@ -50,6 +50,15 @@ internal class RestoreIdentityReceipt(val db:AppDatabase,val q:File,val archive:
             require(key !in prior && key !in planned && key !in added)
             require(planned.size+added.size<30_000)
             added[key]=Receipt(kind,target,proof)
+        }
+        /** Marker-only evidence can identify a formerly applied row to fail
+         * closed; it never grants authority without allows(). */
+        fun intentProof(kind:String,source:String,target:String):String?=
+            planned[token(kind,source)]?.takeIf{it.kind==kind&&it.target==target}?.proof
+        /** Caller owns Room transaction; durable marker is retained. */
+        fun invalidate(kind:String,source:String){
+            val key=token(kind,source)
+            if(key in prior)db.cacheDao.delete(prefix+key)
         }
         private var markerPrepared=false
         fun prepareMarker() {

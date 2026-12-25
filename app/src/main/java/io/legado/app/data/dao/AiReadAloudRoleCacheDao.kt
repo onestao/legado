@@ -94,6 +94,12 @@ interface AiReadAloudRoleCacheDao {
         preprocessVersion: String
     ): List<AiReadAloudRoleCache>
 
+    @Query("SELECT * FROM ai_read_aloud_role_caches WHERE status NOT IN ('running','pending') ORDER BY bookUrl, chapterIndex, updatedAt LIMIT 4097")
+    fun backupCommittedRows():List<AiReadAloudRoleCache>
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    fun insertRestored(cache:AiReadAloudRoleCache)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun upsert(cache: AiReadAloudRoleCache)
 

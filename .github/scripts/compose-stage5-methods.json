@@ -36,6 +36,12 @@
       ],
       "path": "app/src/test/java/io/legado/app/help/storage/NativeProtectedBackupWriterTest.kt"
     },
+    "io.legado.app.help.storage.NativeRoleCachePendingRestoreTest": {
+      "methods": [
+        "actualCurrentRoleCacheRoundtripRequiresContentAndPreservesExplicitDefault"
+      ],
+      "path": "app/src/test/java/io/legado/app/help/storage/NativeRoleCachePendingRestoreTest.kt"
+    },
     "io.legado.app.help.storage.RestoreKnowledgeReferencesTest": {
       "methods": [
         "actualTwoRoomRolesGroupsUndoRespectStableIdentityAndOrphanNamespaces",
@@ -345,6 +351,12 @@
         "pathsCannotEscapeOrAliasActualManagedRoot"
       ],
       "path": "app/src/test/java/io/legado/app/help/storage/RestoreReadAloudProjectionTest.kt"
+    },
+    "io.legado.app.help.storage.RoleCacheLegacyPolicyRoomTest": {
+      "methods": [
+        "legacyUnknownBlankDoesNotOverwriteSameUuidExplicitDefaultAfterReopen"
+      ],
+      "path": "app/src/test/java/io/legado/app/help/storage/RoleCacheLegacyPolicyRoomTest.kt"
     },
     "io.legado.app.lib.cloud.NativePrivateMainWebDavUploadTest": {
       "methods": [

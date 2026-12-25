@@ -94,7 +94,14 @@ def verify_player_optics(data, group):
         angles=[]
         for label in ("realHeld","realDrag"):
             held=one(data,rf"^{label}=(Observation\(.+)$",group)
-            pressure, angle = one(held,r"pressure=(\S+), lightAngle=([^,)]+)\)",group)
+            # Current debug snapshots append numeric capture diagnostics after the
+            # existing pressure/angle pair. Accept only the exact old or new schema;
+            # keep both measured values, uniqueness and numerical gates unchanged.
+            suffix = (r"(?:, sourceCurrentStatic=(?:true|false), "
+                      r"sourceCaptureState=source=-?\d+ captured=-?\d+ planCurrent=(?:true|false) "
+                      r"dynamic=(?:true|false) frozen=(?:true|false) deferred=(?:true|false) "
+                      r"last=(?:none|geometry=(?:true|false) content=(?:true|false) dynamic=(?:true|false)))?")
+            pressure, angle = one(held,r"pressure=(\S+), lightAngle=([^,)]+)"+suffix+r"\)",group)
             assert math.isfinite(float(pressure)) and float(pressure)>=.8 and math.isfinite(float(angle)),group
             angles.append(float(angle))
         assert abs((angles[1]-angles[0]+180)%360-180)>=10,group

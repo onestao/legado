@@ -6,6 +6,7 @@ They are generated under a TemporaryDirectory and discarded, never uploaded.
 """
 import pathlib
 import random
+import re
 import runpy
 import struct
 import subprocess
@@ -176,6 +177,18 @@ class GateTests(unittest.TestCase):
         for key in ("player-tts-illustrated","player-audio-illustrated"):
             metric=self.base/"pixelcopy"/files[key][-1]
             original=data[key]
+            # Verify the expanded debug schema against the original measured gates.
+            debug_suffix = ", sourceCurrentStatic=true, sourceCaptureState=source=3 captured=3 planCurrent=true dynamic=false frozen=false deferred=false last=geometry=false content=true dynamic=false"
+            expanded = re.sub(r"(lightAngle=[^,)]+)\)",r"\1"+debug_suffix+")",original)
+            metric.write_text(expanded)
+            verify(self.base,status)
+            held_line = next(line for line in expanded.splitlines() if line.startswith("realHeld="))
+            for malformed in (expanded.replace(held_line,held_line.replace("captured=3", "captured=bad"),1),
+                              expanded.replace("lightAngle=90", "lightAngle=45",1),
+                              expanded.replace(held_line,held_line.replace("pressure=0.8", "pressure=0.7"),1)):
+                metric.write_text(malformed)
+                with self.assertRaises(AssertionError): verify(self.base,status)
+            metric.write_text(original)
             for old,new in (
                 ("chromaticDeltaPixels=9","chromaticDeltaPixels=8"),
                 ("changed=18 ","changed=17 "),
