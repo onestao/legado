@@ -14,7 +14,8 @@ class BackupProtectionKeystoreDeviceTest {
     @Test fun realIndependentEncryptedCredentialAndMissingKeyFailClosed(){
         val instrumentation=InstrumentationRegistry.getInstrumentation()
         check(instrumentation.targetContext.packageName.endsWith(".test")) {"Requires isolated application"}
-        val ctx=instrumentation.context
+        val ctx=instrumentation.targetContext
+        check(ctx.applicationInfo.uid==android.os.Process.myUid())
         val prefs=ctx.getSharedPreferences(BackupProtectionState.PREFS,Context.MODE_PRIVATE)
         val alias="legado.backup.password.v1"
         fun store()=KeyStore.getInstance("AndroidKeyStore").apply{load(null)}

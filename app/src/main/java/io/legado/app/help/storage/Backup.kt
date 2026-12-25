@@ -241,14 +241,16 @@ object Backup {
         onLocalPublished:(LocalOutcome)->Unit={}
     ):LocalOutcome {
         val password=(protection as? BackupProtection.Full)?.takePassword()
+        var stage=BackupGenerationStage.WORKSPACE
+        val reached:(BackupGenerationStage)->Unit={stage=it}
         try{
             currentCoroutineContext().ensureActive()
             check(activeWorkspace==null)
             val workspace=OwnedBackupWorkspace.begin(appCtx.filesDir)
             try{
                 return if(password!=null)generateAndPublish(context,path,uploadCloud,uploadWebDavFallback,
-                    workspace,password,onLocalPublished)
-                else generateBasicAndPublish(context,path,workspace,uploadCloud,uploadWebDavFallback,onLocalPublished)
+                    workspace,password,onLocalPublished,reached)
+                else generateBasicAndPublish(context,path,workspace,uploadCloud,uploadWebDavFallback,onLocalPublished,reached)
             }finally{
                 activeWorkspace=null
                 // Cleanup is limited to this exclusive marked owner's known tree.
@@ -258,7 +260,9 @@ object Backup {
         catch(e:S3CapacityFullException){throw S3CapacityFullException(scope=e.scope)}
         catch(e:BackupProtectionRequired){throw e}
         catch(e:BackupAssetsPending){throw e}
-        catch(_:Exception){throw BackupGenerationFailed()}
+        catch(e:BackupGenerationFailed){throw e}
+        catch(e:BackupPublicationUncertain){throw e}
+        catch(e:Exception){throw BackupGenerationFailed(stage,BackupFailureCategory.of(e))}
         finally{password?.fill('\u0000')}
     }
 
@@ -269,19 +273,24 @@ object Backup {
         uploadWebDavFallback: Boolean,
         workspace: OwnedBackupWorkspace,
         password:CharArray,
-        onLocalPublished: (LocalOutcome) -> Unit
-    ): LocalOutcome = ArchiveTransferCipher.fromPassword(password).use { aes ->
+        onLocalPublished: (LocalOutcome) -> Unit,
+        reached: (BackupGenerationStage) -> Unit
+    ): LocalOutcome {
+        reached(BackupGenerationStage.ARCHIVE_CIPHER)
+        return ArchiveTransferCipher.fromPassword(password).use { aes ->
         LogUtils.d(TAG, "开始完整保护备份")
         val backupPath=workspace.payload.absolutePath
         val coroutine=currentCoroutineContext()
         val checkActive={coroutine.ensureActive()}
         // One captured preference/layout/theme snapshot is used by both private config and
         // public projection/appearance evidence; no live preference reads later to build projection.
+        reached(BackupGenerationStage.SNAPSHOT)
         val preferences=io.legado.app.help.readaloud.speech.TtsEngineMetadataStore
             .withPluginSpeakerPolicyBackupDefault(appCtx.defaultSharedPreferences.all.toMap())
         val videoPreferences=appCtx.getSharedPreferences(VIDEO_PREF_NAME,Context.MODE_PRIVATE).all.toMap()
         val capturedLayouts=ReadBookConfig.backupLayoutFiles().toMap()
         val capturedThemes=GSON.toJson(ThemeConfig.configList)
+        reached(BackupGenerationStage.BOOKS_AND_SOURCES)
         writeBookshelfToJson(backupPath)
         writeListToJson(appDb.bookmarkDao.all, "bookmark.json", backupPath)
         writeListToJson(appDb.bookGroupDao.all, "bookGroup.json", backupPath)
@@ -303,6 +312,7 @@ object Backup {
         writeListToJson(appDb.keyboardAssistsDao.all, "keyboardAssists.json", backupPath)
         writeListToJson(appDb.dictRuleDao.all, "dictRule.json", backupPath)
         // Keep knowledge undo snapshots in sync with the character/relationship backup.
+        reached(BackupGenerationStage.KNOWLEDGE)
         val knowledgeSnapshot = appDb.runInTransaction(Callable {
             Triple(appDb.bookCharacterDao.allCharacters(), appDb.bookCharacterDao.allRelations(),
                 appDb.knowledgeDao.all() to io.legado.app.help.knowledge.KnowledgeStore(appDb).groupsWithIdentityForBackup())
@@ -314,23 +324,27 @@ object Backup {
         try {
             RestoreKnowledgeReferences.exportGroupIdentity(File(backupPath),knowledgeSnapshot.third.second,
                 {aes.encrypt(it)},{aes.decrypt(it)})
+            reached(BackupGenerationStage.EXTENDED)
             ExtendedFeatureBackup.exportAll(appDb, File(backupPath),
                 encrypt = { aes.encrypt(it) }, decrypt = { aes.decrypt(it) })
         } catch (error: Throwable) {
             // No archive is created or published after an encryption failure.
             throw error
         }
+        reached(BackupGenerationStage.TASKS_AND_VISUALS)
         AutoTask.all().takeIf { it.isNotEmpty() }?.let { rules ->
             FileUtils.createFileIfNotExist(backupPath + File.separator + "autoTask.json")
                 .writeText(AutoTaskImport.exportJson(rules), Charsets.UTF_8)
         }
         exportBookCharacterAvatars(backupPath,checkActive)
         exportVisualResourcePackages(backupPath,checkActive)
+        reached(BackupGenerationStage.SERVER_CONFIG)
         GSON.toJson(appDb.serverDao.all).let { json ->
             val encrypted=ExtendedFeatureBackup.encryptVerified(json,aes::encrypt,aes::decrypt)
             FileUtils.createFileIfNotExist(backupPath+File.separator+"servers.json").writeText(encrypted)
         }
         currentCoroutineContext().ensureActive()
+        reached(BackupGenerationStage.LAYOUTS)
         capturedLayouts.forEach { (name, json) ->
             FileUtils.createFileIfNotExist(backupPath + File.separator + name).writeText(json)
         }
@@ -346,9 +360,11 @@ object Backup {
             FileUtils.createFileIfNotExist(backupPath + File.separator + BookCover.configFileName)
                 .writeText(GSON.toJson(it))
         }
+        reached(BackupGenerationStage.RUNTIME)
         try { exportSourceRuntime(backupPath,{aes.encrypt(it)},{aes.decrypt(it)}) }
         catch(error:Throwable){throw error}
         currentCoroutineContext().ensureActive()
+        reached(BackupGenerationStage.PREFERENCES)
         val projection:Map<String,Any>
         val capturedConfiguration:Map<String,Any?>
         try {
@@ -398,6 +414,7 @@ object Backup {
             throw error
         }
         checkActive()
+        reached(BackupGenerationStage.APPEARANCE)
         val appearance=try{
             ProtectedAppearanceAssets.export(appCtx.externalFiles.canonicalFile,workspace.payload,
                 capturedLayouts,capturedThemes,capturedConfiguration,checkActive)
@@ -405,6 +422,7 @@ object Backup {
         catch(_:Exception){throw BackupAssetsPending()}
         if(appearance is ProtectedAppearanceAssets.Result.Partial)throw BackupAssetsPending()
         checkActive()
+        reached(BackupGenerationStage.INNER_ZIP)
         val zipFileName=getNowZipFileName()
         val paths = arrayListOf(*backupFileNames)
         for (i in 0 until paths.size) {
@@ -422,27 +440,34 @@ object Backup {
         val inner=File(workspace.directory,"inner.zip")
         check(!inner.exists())
         // No active path until all private inner bytes, proof and outer structure are verified.
-        if(!ZipUtils.zipFiles(paths,inner.absolutePath))throw BackupGenerationFailed()
+        if(!ZipUtils.zipFiles(paths,inner.absolutePath))throw BackupGenerationFailed(BackupGenerationStage.INNER_ZIP,BackupFailureCategory.REJECTED)
+        reached(BackupGenerationStage.INNER_VERIFY)
         VerifiedBackupPublication.verifyZip(inner,checkActive)
+        reached(BackupGenerationStage.OUTER_SEAL)
         val proof=CompatibleProtectedBackupZip.seal(inner,workspace.directory,password,projection,checkActive).use { sealed->
             installVerifiedOuter(workspace,sealed.file,checkActive)
         }
+        reached(BackupGenerationStage.PRIVATE_CLEANUP)
         check(inner.delete()) {"无法清理备份内部临时文件"}
         publishSealed(context,path,workspace,proof,backupFileName,zipFileName,false,
-            uploadCloud,uploadWebDavFallback,onLocalPublished,checkActive)
+            uploadCloud,uploadWebDavFallback,onLocalPublished,checkActive,reached)
+        }
     }
 
     private suspend fun generateBasicAndPublish(context:Context,path:String?,workspace:OwnedBackupWorkspace,
-        uploadCloud:Boolean,uploadWebDavFallback:Boolean,onLocalPublished:(LocalOutcome)->Unit):LocalOutcome {
+        uploadCloud:Boolean,uploadWebDavFallback:Boolean,onLocalPublished:(LocalOutcome)->Unit,
+        reached:(BackupGenerationStage)->Unit):LocalOutcome {
         val coroutine=currentCoroutineContext();val checkActive={coroutine.ensureActive()}
         // Only positively allowed simple settings. No full exporter, appDb, video or assets.
+        reached(BackupGenerationStage.BASIC_PROJECTION)
         val projection=BasicBackupProjection.project(appCtx.defaultSharedPreferences.all.toMap(),BackupConfig::keyIsNotIgnore)
         val date=SimpleDateFormat("yyyy-MM-dd",Locale.ROOT).format(Date())
         val name="basic-backup-$date-${UUID.randomUUID()}.zip"
+        reached(BackupGenerationStage.OUTER_SEAL)
         val proof=CompatibleProtectedBackupZip.sealBasic(workspace.directory,projection,checkActive).use { sealed->
             installVerifiedOuter(workspace,sealed.file,checkActive)
         }
-        return publishSealed(context,path,workspace,proof,name,name,true,uploadCloud,uploadWebDavFallback,onLocalPublished,checkActive)
+        return publishSealed(context,path,workspace,proof,name,name,true,uploadCloud,uploadWebDavFallback,onLocalPublished,checkActive,reached)
     }
 
     private fun installVerifiedOuter(workspace:OwnedBackupWorkspace,sealed:File,
@@ -451,7 +476,7 @@ object Backup {
         val proof=VerifiedBackupPublication.verifyZip(sealed,checkActive)
         checkActive()
         // Both names are within this exclusive marked owner; destination is never an old archive.
-        Os.rename(sealed.absolutePath,workspace.archive.absolutePath)
+        ArchiveAtomicFiles.move(sealed,workspace.archive)
         check(workspace.archive.isFile && workspace.archive.length()==proof.bytes) {"封存校验失败"}
         return proof
     }
@@ -459,7 +484,8 @@ object Backup {
     private suspend fun publishSealed(context:Context,path:String?,workspace:OwnedBackupWorkspace,
         proof:VerifiedBackupPublication.Proof,fileName:String,cloudName:String,basicOnly:Boolean,
         uploadCloud:Boolean,uploadWebDavFallback:Boolean,onLocalPublished:(LocalOutcome)->Unit,
-        checkActive:()->Unit):LocalOutcome {
+        checkActive:()->Unit,reached:(BackupGenerationStage)->Unit):LocalOutcome {
+        reached(BackupGenerationStage.LOCAL_PUBLISH)
         check(activeWorkspace==null)
         checkActive()
         // This is the only active path, after actual outer proof and owner install.
@@ -474,6 +500,7 @@ object Backup {
         AppLog.put(if(basicOnly)"本地基础设置备份已提交" else "本地完整保护备份已提交")
         checkActive()
         if(uploadCloud) {
+            reached(BackupGenerationStage.CLOUD_ACK)
             // Dedicated Basic route/list namespace: do not infer purpose from the filename
             // or use the normal full backup path for a basic archive.
             val receipt=when{
@@ -494,6 +521,7 @@ object Backup {
             AppLog.put("云端备份上传已确认") // HTTP acknowledgement, not server-side digest proof.
         }
         checkActive()
+        reached(BackupGenerationStage.CLOCK)
         if(basicOnly)BackupProtectionState.markBasicBackup(context,System.currentTimeMillis())
         else LocalConfig.lastBackup=System.currentTimeMillis()
         // Protected full includes managed appearance evidence in the sealed archive.
@@ -742,8 +770,8 @@ object Backup {
     private fun copyBackup(source: File, proof: VerifiedBackupPublication.Proof, rootFile: File,
                            fileName: String, checkActive: () -> Unit): VerifiedBackupPublication.Outcome =
         VerifiedBackupPublication.publishFile(source, proof, rootFile, fileName, checkActive) { stage, target ->
-            // API21 native rename, same-directory; one atomic replace, never truncate or use a fallback.
-            Os.rename(stage.absolutePath, target.absolutePath)
+            // Same-directory single atomic replace, never truncate or use a fallback.
+            ArchiveAtomicFiles.move(stage,target,replace=true)
         }
 
     suspend fun clearCache() = mutex.withLock {

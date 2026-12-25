@@ -18,6 +18,8 @@ import io.legado.app.help.storage.AppearanceRestoreOwnership
 import io.legado.app.help.storage.ProtectedAppearanceInstall
 import io.legado.app.help.storage.ProtectedAppearanceRestore
 import io.legado.app.help.storage.ProtectedSharedStyle
+import io.legado.app.help.storage.ProtectedAppearanceJournalProof
+import io.legado.app.help.storage.RestoreJournal
 import io.legado.app.utils.BitmapUtils
 import io.legado.app.utils.FileUtils
 import io.legado.app.utils.GSON
@@ -126,6 +128,7 @@ object ReadBookConfig {
         return configList.getOrNull(index) ?: configList[0]
     }
 
+    @Synchronized
     fun initConfigs() {
         val configFile = File(configFilePath)
         var configs: List<Config>? = null
@@ -156,6 +159,7 @@ object ReadBookConfig {
         }
     }
 
+    @Synchronized
     fun initShareConfig() {
         val configFile = File(shareConfigFilePath)
         var c: Config? = null
@@ -341,8 +345,11 @@ object ReadBookConfig {
      * journal/operation and invokes this short synchronous Main commit after IO publication.
      * No preferences, array styles, remote refs, renderer decode or asset copy here. */
     @Synchronized
-    internal fun applyProtectedSharedAppearance(changes: List<ProtectedAppearanceRestore.Rewrite>) {
+    internal fun applyProtectedSharedAppearance(generation:String,changes: List<ProtectedAppearanceRestore.Rewrite>,
+        approvedProofs:Map<String,ProtectedSharedFontProof>) {
         check(android.os.Looper.myLooper() == android.os.Looper.getMainLooper())
+        require(changes.map{it.target.owner}.toSet()==approvedProofs.keys)
+        require(approvedProofs.all{(owner,proof)->!proof.blocked&&previewProtectedSharedFont(owner)==proof})
         require(changes.isNotEmpty())
         fun digest(value: String) = MessageDigest.getInstance("SHA-256")
             .digest(value.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
@@ -375,17 +382,7 @@ object ReadBookConfig {
             }
             replacements[owner] = replacement
         }
-        // Persist each selected file via actual existing verified store. If second fails
-        // before publishing the in-memory copy, A's real journal rolls the first back.
-        for ((owner, replacement) in replacements) {
-            val file = File(if(owner == shareConfigFileName) shareConfigFilePath else epubShareConfigFilePath)
-            val json = GSON.toJson(replacement)
-            AtomicTextFileStore(file).writeVerified(json) { it == json }
-        }
-        replacements[shareConfigFileName]?.let { nativeSharedConfig = it }
-        replacements[epubShareConfigFileName]?.let { epubSharedConfig = it }
-        bg = null
-        isNineBgImg = false
+        publishProtectedSharedBatch(generation,replacements)
     }
 
     private fun protectedSharedSlot(ownerName:String):Pair<Config,File> {
@@ -414,6 +411,136 @@ object ReadBookConfig {
             .decode(java.nio.ByteBuffer.wrap(bytes)).toString()
     }
 
+    internal data class ProtectedSharedFontProof(val owner:String,val currentSha:String,
+        val diskSha:String?,val blocked:Boolean)
+
+    /** Font refs previously checked only live Config. Bind exact raw disk and reject
+     * unknown/unflushed fields before allowing old archive font installation. */
+    @Synchronized
+    internal fun previewProtectedSharedFont(owner:String):ProtectedSharedFontProof {
+        val (current,file)=protectedSharedSlot(owner)
+        val live=GSON.toJson(current)
+        val disk=protectedSharedDisk(file)
+        return ProtectedSharedFontProof(owner,ProtectedAppearanceJournalProof.digest(live),
+            disk?.let(ProtectedAppearanceJournalProof::digest),android.os.Build.VERSION.SDK_INT<26 ||
+                (disk!=null&&!ProtectedSharedStyle.exactRoundTrip(live,disk)))
+    }
+
+    internal data class ProtectedTypographySelection(val owner:String,val source:String,
+        val preview:ProtectedSharedStyle.Preview,val fields:Set<String>,val overwrite:Set<String>)
+
+    /** All selected owners are projected before any arming or write. One synchronized
+     * Main operation covers actual typed writes, live replacements and pending marker. */
+    @Synchronized
+    internal fun commitProtectedSharedTypography(generation:String,choices:List<ProtectedTypographySelection>):Boolean {
+        check(android.os.Looper.myLooper()==android.os.Looper.getMainLooper())
+        require(choices.isNotEmpty()&&choices.map{it.owner}.toSet().size==choices.size)
+        if(android.os.Build.VERSION.SDK_INT<26)return false
+        val replacements=linkedMapOf<String,Config>()
+        for(choice in choices) {
+            val replacement=protectedSharedTypographyReplacement(choice.owner,choice.source,choice.preview,
+                choice.fields,choice.overwrite)?:return false
+            replacements[choice.owner]=replacement
+        }
+        publishProtectedSharedBatch(generation,replacements)
+        return true
+    }
+
+    private fun setProtectedShared(owner:String,replacement:Config) {
+        when(owner) {
+            shareConfigFileName->nativeSharedConfig=replacement
+            epubShareConfigFileName->epubSharedConfig=replacement
+            else->error("Unknown protected shared owner")
+        }
+    }
+
+    /** Called only under this same monitor on Main, never suspend or release between
+     * exact final proof, arm, verified bounded writes, live and pending validation. */
+    private fun publishProtectedSharedBatch(generation:String,replacements:Map<String,Config>) {
+        check(android.os.Looper.myLooper()==android.os.Looper.getMainLooper())
+        require(replacements.isNotEmpty())
+        val before=replacements.keys.associateWith{GSON.toJson(protectedSharedSlot(it).first)}
+        val after=replacements.mapValues{GSON.toJson(it.value)}
+        try {
+            RestoreJournal.armProtectedAppearance(generation,before,after)
+            for((owner,json) in after) {
+                val file=protectedSharedSlot(owner).second
+                AtomicTextFileStore(file).writeVerified(json){it==json}
+            }
+            replacements.forEach{(owner,replacement)->setProtectedShared(owner,replacement)}
+            bg=null;isNineBgImg=false
+            RestoreJournal.markPendingValidation(generation)
+        }catch(error:Throwable) {
+            // Roll back only exact owned post bytes while Main and the writer
+            // monitor still exclude ordinary config edits; prewrite never rolls back.
+            runCatching{RestoreJournal.rollbackNow("受保护阅读配置写入未完成",generation)}
+                .onFailure{error.addSuppressed(it)}
+            throw error
+        }
+    }
+
+    @Synchronized
+    internal fun matchesProtectedAppearancePost(proofs:List<ProtectedAppearanceJournalProof.Entry>):Boolean =
+        runCatching {
+            check(android.os.Looper.myLooper()==android.os.Looper.getMainLooper())
+            require(ProtectedAppearanceJournalProof.valid(proofs,true))
+            proofs.all{proof->
+                val (live,file)=protectedSharedSlot(proof.owner)
+                ProtectedAppearanceJournalProof.digest(GSON.toJson(live))==proof.after&&
+                    ProtectedAppearanceJournalProof.proof(file)==proof.after
+            }
+        }.getOrDefault(false)
+
+    /** Crash recovery and in-process failure share the same checked path. The
+     * original private snapshot must prove exact old bytes/live config. A newer
+     * user save, unsaved live edit, unresolved staging or wrong owner is preserved. */
+    @Synchronized
+    internal fun rollbackProtectedAppearanceOwners(proofs:List<ProtectedAppearanceJournalProof.Entry>,
+        entries:List<RestoreJournal.Entry>):Boolean {
+        check(android.os.Looper.myLooper()==android.os.Looper.getMainLooper())
+        require(ProtectedAppearanceJournalProof.valid(proofs,true)&&proofs.size==entries.size)
+        var safe=true
+        for(proof in proofs) {
+            val restored=runCatching {
+                val (live,file)=protectedSharedSlot(proof.owner)
+                val index=entries.indexOfFirst{it.targetPath==file.path}
+                require(index>=0)
+                val entry=entries[index]
+                val snapshot=File(appCtx.filesDir.canonicalFile,"restore_journal/snapshot/$index")
+                require(!entry.directory&&entry.snapshotPath==snapshot.path&&
+                    entry.existed==(proof.before!=ProtectedAppearanceJournalProof.ABSENT))
+                val current=ProtectedAppearanceJournalProof.proof(file)
+                val liveSha=ProtectedAppearanceJournalProof.digest(GSON.toJson(live))
+                require(liveSha==proof.beforeLive||liveSha==proof.after)
+                val oldBytes=ProtectedAppearanceJournalProof.read(snapshot)
+                require((oldBytes?.let(ProtectedAppearanceJournalProof::digest)?:ProtectedAppearanceJournalProof.ABSENT)==proof.before)
+                val oldJson=oldBytes?.let{Charsets.UTF_8.newDecoder()
+                    .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                    .decode(java.nio.ByteBuffer.wrap(it)).toString()}?:checkNotNull(proof.absentBeforeLiveJson)
+                val previous=GSON.fromJsonObject<Config>(oldJson).getOrThrow()
+                require(ProtectedAppearanceJournalProof.digest(GSON.toJson(previous))==proof.beforeLive)
+                when(ProtectedAppearanceJournalProof.recovery(proof,current)) {
+                    ProtectedAppearanceJournalProof.Recovery.CONFLICT->false
+                    ProtectedAppearanceJournalProof.Recovery.NO_WRITE->{
+                        if(liveSha!=proof.beforeLive)setProtectedShared(proof.owner,previous)
+                        true
+                    }
+                    ProtectedAppearanceJournalProof.Recovery.ROLLBACK_OWNED_POST->{
+                        // Recheck immediately before the actual mutation; no unrelated
+                        // store recovery, delete or overwrite on a third-state target.
+                        ProtectedAppearanceJournalProof.restoreOwnedPost(file,proof,oldBytes)
+                        if(liveSha!=proof.beforeLive)setProtectedShared(proof.owner,previous)
+                        true
+                    }
+                }
+            }.getOrDefault(false)
+            if(!restored)safe=false
+        }
+        bg=null;isNineBgImg=false
+        return safe
+    }
+
     /** Actual source/current/disk proof from the existing shared owner, read-only preview. */
     @Synchronized
     internal fun previewProtectedSharedTypography(ownerName:String,authenticatedSourceJson:String):ProtectedSharedStyle.Preview {
@@ -433,21 +560,24 @@ object ReadBookConfig {
         approvedPreview:ProtectedSharedStyle.Preview,approvedFields:Set<String>,
         overwriteConflictFields:Set<String>):Boolean {
         check(android.os.Looper.myLooper() == android.os.Looper.getMainLooper())
-        require(ownerName == approvedPreview.owner && approvedFields.isNotEmpty())
-        if(android.os.Build.VERSION.SDK_INT < 26) return false
-        val (current,file) = protectedSharedSlot(ownerName)
-        val currentJson = GSON.toJson(current)
-        val projected = ProtectedSharedStyle.project(approvedPreview,authenticatedSourceJson,currentJson,
-            protectedSharedDisk(file),GSON.toJson(Config()),approvedFields,overwriteConflictFields) ?: return false
-        val replacement = GSON.fromJsonObject<Config>(projected).getOrThrow()
-        val persisted = GSON.toJson(replacement)
-        // Real Config decoding must preserve every unrelated known field exactly. Current
-        // unknown disk properties already block preview rather than get silently dropped.
-        if(!ProtectedSharedStyle.exactRoundTrip(projected,persisted)) return false
-        AtomicTextFileStore(file).writeVerified(persisted) { it == persisted }
-        if(ownerName == shareConfigFileName) nativeSharedConfig = replacement
-        else epubSharedConfig = replacement
+        val replacement=protectedSharedTypographyReplacement(ownerName,authenticatedSourceJson,approvedPreview,
+            approvedFields,overwriteConflictFields)?:return false
+        val persisted=GSON.toJson(replacement)
+        AtomicTextFileStore(protectedSharedSlot(ownerName).second).writeVerified(persisted){it==persisted}
+        setProtectedShared(ownerName,replacement)
         return true
+    }
+
+    private fun protectedSharedTypographyReplacement(ownerName:String,authenticatedSourceJson:String,
+        approvedPreview:ProtectedSharedStyle.Preview,approvedFields:Set<String>,overwriteConflictFields:Set<String>):Config? {
+        require(ownerName==approvedPreview.owner&&approvedFields.isNotEmpty())
+        if(android.os.Build.VERSION.SDK_INT<26)return null
+        val (current,file)=protectedSharedSlot(ownerName)
+        val projected=ProtectedSharedStyle.project(approvedPreview,authenticatedSourceJson,GSON.toJson(current),
+            protectedSharedDisk(file),GSON.toJson(Config()),approvedFields,overwriteConflictFields)?:return null
+        val replacement=GSON.fromJsonObject<Config>(projected).getOrThrow()
+        if(!ProtectedSharedStyle.exactRoundTrip(projected,GSON.toJson(replacement)))return null
+        return replacement
     }
 
     private fun resetAll() {

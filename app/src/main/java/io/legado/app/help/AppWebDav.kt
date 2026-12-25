@@ -1,9 +1,7 @@
 package io.legado.app.help
 
 import android.net.Uri
-import io.legado.app.R
 import io.legado.app.constant.AppLog
-import io.legado.app.constant.PreferKey
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookProgress
@@ -14,6 +12,7 @@ import io.legado.app.help.config.AppConfig
 import io.legado.app.help.storage.Backup
 import io.legado.app.help.storage.Restore
 import io.legado.app.lib.webdav.Authorization
+import io.legado.app.lib.webdav.DefaultWebDavAuthority
 import io.legado.app.lib.webdav.WebDav
 import io.legado.app.lib.webdav.WebDavException
 import io.legado.app.lib.webdav.WebDavFile
@@ -23,96 +22,44 @@ import io.legado.app.utils.GSON
 import io.legado.app.utils.NetworkUtils
 import io.legado.app.utils.UrlUtil
 import io.legado.app.utils.fromJsonObject
-import io.legado.app.utils.getPrefString
 import io.legado.app.utils.isJson
 import io.legado.app.utils.normalizeFileName
-import io.legado.app.utils.removePref
-import io.legado.app.utils.toastOnUi
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.runBlocking
 import splitties.init.appCtx
 import java.io.File
 
-/**
- * webDav初始化会访问网络,不要放到主线�?
- */
+/** Compatibility helpers for the app-wide default WebDAV account.
+ * No network when initialized or when preferences are changed. */
 object AppWebDav {
-    private const val defaultWebDavUrl = "https://dav.jianguoyun.com/dav/"
-    private val bookProgressUrl get() = "${rootWebDavUrl}bookProgress/"
-    private val exportsWebDavUrl get() = "${rootWebDavUrl}books/"
-    private val bgWebDavUrl get() = "${rootWebDavUrl}background/"
-    private val themesWebDavUrl get() = "${rootWebDavUrl}themes/"
-    private val navigationBarsWebDavUrl get() = "${rootWebDavUrl}navigationBars/"
-    private val topBarsWebDavUrl get() = "${rootWebDavUrl}topBars/"
-    private val coverCollectionsWebDavUrl get() = "${rootWebDavUrl}coverCollections/"
+    private fun root(auth:Authorization)=checkNotNull(auth.defaultAuthority).rootUrl
+    private fun bookProgressUrl(auth:Authorization)=root(auth)+"bookProgress/"
+    private fun exportsWebDavUrl(auth:Authorization)=root(auth)+"books/"
+    private fun bgWebDavUrl(auth:Authorization)=root(auth)+"background/"
+    private fun themesWebDavUrl(auth:Authorization)=root(auth)+"themes/"
+    private fun navigationBarsWebDavUrl(auth:Authorization)=root(auth)+"navigationBars/"
+    private fun topBarsWebDavUrl(auth:Authorization)=root(auth)+"topBars/"
+    private fun coverCollectionsWebDavUrl(auth:Authorization)=root(auth)+"coverCollections/"
 
-    var authorization: Authorization? = null
-        private set
+    val authorization:Authorization?
+        get()=DefaultWebDavAuthority.current()?.let{Authorization.fromDefault(it)}
 
-    var defaultBookWebDav: RemoteBookWebDav? = null
+    val defaultBookWebDav:RemoteBookWebDav?
+        get()=authorization?.let{RemoteBookWebDav(exportsWebDavUrl(it),it,prepareRoot=false)}
 
-    val isOk get() = authorization != null
+    val isOk get()=authorization!=null
+    val isJianGuoYun get()=DefaultWebDavAuthority.currentRoot()?.toString()
+        ?.startsWith(DefaultWebDavAuthority.DEFAULT_ROOT,true)==true
 
-    val isJianGuoYun get() = rootWebDavUrl.startsWith(defaultWebDavUrl, true)
-
-    init {
-        runBlocking {
-            upConfig()
-        }
-    }
-
-    private val rootWebDavUrl: String
-        get() {
-            val configUrl = appCtx.getPrefString(PreferKey.webDavUrl)?.trim()
-            var url = if (configUrl.isNullOrEmpty()) defaultWebDavUrl else configUrl
-            if (!url.endsWith("/")) url = "${url}/"
-            AppConfig.webDavDir?.trim()?.let {
-                if (it.isNotEmpty()) {
-                    url = "${url}${it}/"
-                }
-            }
-            return url
-        }
-
-    suspend fun upConfig() {
-        kotlin.runCatching {
-            authorization = null
-            defaultBookWebDav = null
-            val account = appCtx.getPrefString(PreferKey.webDavAccount)
-            val password = appCtx.getPrefString(PreferKey.webDavPassword)
-            if (!account.isNullOrEmpty() && !password.isNullOrEmpty()) {
-                val mAuthorization = Authorization(account, password)
-                checkAuthorization(mAuthorization)
-                WebDav(rootWebDavUrl, mAuthorization).makeAsDir()
-                WebDav(bookProgressUrl, mAuthorization).makeAsDir()
-                WebDav(exportsWebDavUrl, mAuthorization).makeAsDir()
-                WebDav(bgWebDavUrl, mAuthorization).makeAsDir()
-                WebDav(themesWebDavUrl, mAuthorization).makeAsDir()
-                WebDav(navigationBarsWebDavUrl, mAuthorization).makeAsDir()
-                WebDav(topBarsWebDavUrl, mAuthorization).makeAsDir()
-                WebDav(coverCollectionsWebDavUrl, mAuthorization).makeAsDir()
-                val rootBooksUrl = "${rootWebDavUrl}books/"
-                defaultBookWebDav = RemoteBookWebDav(rootBooksUrl, mAuthorization)
-                authorization = mAuthorization
-            }
-        }
-    }
-
-    @Throws(WebDavException::class)
-    private suspend fun checkAuthorization(authorization: Authorization) {
-        if (!WebDav(rootWebDavUrl, authorization).check()) {
-            appCtx.removePref(PreferKey.webDavPassword)
-            appCtx.toastOnUi(R.string.webdav_application_authorization_error)
-            throw WebDavException(appCtx.getString(R.string.webdav_application_authorization_error))
-        }
-    }
+    // Compatibility entry: future explicit requests use a fresh account
+    // snapshot. Configuration changes themselves never contact a server.
+    suspend fun upConfig(){DefaultWebDavAuthority.current()}
 
     @Throws(Exception::class)
     suspend fun getBackupNames(): ArrayList<String> {
         val names = arrayListOf<String>()
         authorization?.let {
-            var files = WebDav(rootWebDavUrl, it).listFiles()
+            var files = WebDav(root(it), it).listFiles()
             files = files.sortedWith { o1, o2 ->
                 AlphanumComparator.compare(o1.displayName, o2.displayName)
             }.reversed()
@@ -130,7 +77,7 @@ object AppWebDav {
     suspend fun restoreWebDav(name:String) {
         authorization?.let { auth ->
             val value=Restore.prepareArchive(appCtx,true) { target ->
-                WebDav(rootWebDavUrl+name,auth).downloadTo(target.absolutePath,true)
+                WebDav(root(auth)+name,auth).downloadTo(target.absolutePath,true)
             }
             try {Restore.commitPrepared(value,emptySet())} finally {kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable){Restore.discardPrepared(value)}}
         }
@@ -138,7 +85,7 @@ object AppWebDav {
 
     suspend fun hasBackUp(backUpName: String): Boolean {
         authorization?.let {
-            val url = "$rootWebDavUrl${backUpName}"
+            val url = root(it)+backUpName
             return WebDav(url, it).exists()
         }
         return false
@@ -148,7 +95,7 @@ object AppWebDav {
         return kotlin.runCatching {
             authorization?.let {
                 var lastBackupFile: WebDavFile? = null
-                WebDav(rootWebDavUrl, it).listFiles().reversed().forEach { webDavFile ->
+                WebDav(root(it), it).listFiles().reversed().forEach { webDavFile ->
                     if (webDavFile.displayName.startsWith("backup")) {
                         if (lastBackupFile == null
                             || webDavFile.lastModify > lastBackupFile.lastModify
@@ -170,7 +117,7 @@ object AppWebDav {
     suspend fun backUpWebDav(fileName: String) {
         if (!NetworkUtils.isAvailable()) return
         authorization?.let {
-            val putUrl = "$rootWebDavUrl$fileName"
+            val putUrl = root(it)+fileName
             WebDav(putUrl, it).upload(Backup.zipFilePath)
         }
     }
@@ -178,7 +125,7 @@ object AppWebDav {
     suspend fun listThemePackages(isNightTheme: Boolean): List<WebDavFile> {
         val authorization = authorization ?: throw NoStackTraceException("WebDAV not configured")
         if (!NetworkUtils.isAvailable()) throw NoStackTraceException("Network unavailable")
-        val dirUrl = getThemeTypeUrl(isNightTheme)
+        val dirUrl = getThemeTypeUrl(isNightTheme,authorization)
         WebDav(dirUrl, authorization).makeAsDir()
         return WebDav(dirUrl, authorization).listFiles()
             .filter { !it.isDir && it.displayName.endsWith(".zip", ignoreCase = true) }
@@ -188,7 +135,7 @@ object AppWebDav {
         val authorization = authorization ?: throw NoStackTraceException("WebDAV not configured")
         if (!NetworkUtils.isAvailable()) throw NoStackTraceException("Network unavailable")
         val fileName = "${remoteDirName.trimEnd('/').removeSuffix(".zip")}.zip"
-        val typeUrl = getThemeTypeUrl(isNightTheme)
+        val typeUrl = getThemeTypeUrl(isNightTheme,authorization)
         WebDav(typeUrl, authorization).makeAsDir()
         WebDav(typeUrl + fileName, authorization).upload(zipFile)
     }
@@ -197,8 +144,8 @@ object AppWebDav {
         val authorization = authorization ?: throw NoStackTraceException("WebDAV not configured")
         if (!NetworkUtils.isAvailable()) throw NoStackTraceException("Network unavailable")
         val safeFileName = normalizeCachePackageFileName(fileName)
-        WebDav(exportsWebDavUrl, authorization).makeAsDir()
-        WebDav(exportsWebDavUrl + safeFileName, authorization)
+        WebDav(exportsWebDavUrl(authorization), authorization).makeAsDir()
+        WebDav(exportsWebDavUrl(authorization) + safeFileName, authorization)
             .upload(zipFile, "application/zip")
     }
 
@@ -209,7 +156,7 @@ object AppWebDav {
         var lastError: Throwable? = null
         cachePackageFileNameCandidates(fileName).forEach { candidate ->
             runCatching {
-                WebDav(exportsWebDavUrl + candidate, currentAuthorization)
+                WebDav(exportsWebDavUrl(currentAuthorization) + candidate, currentAuthorization)
                     .downloadTo(zipFile.absolutePath, true)
             }.onSuccess {
                 return
@@ -224,7 +171,7 @@ object AppWebDav {
     suspend fun deleteCachePackage(fileName: String) {
         val currentAuthorization = authorization ?: throw NoStackTraceException("WebDAV not configured")
         if (!NetworkUtils.isAvailable()) throw NoStackTraceException("Network unavailable")
-        WebDav(exportsWebDavUrl + normalizeCachePackageFileName(fileName), currentAuthorization).delete()
+        WebDav(exportsWebDavUrl(currentAuthorization) + normalizeCachePackageFileName(fileName), currentAuthorization).delete()
     }
 
     suspend fun downloadCacheIndex(): CacheCloudIndex {
@@ -232,7 +179,7 @@ object AppWebDav {
         if (!NetworkUtils.isAvailable()) return CacheCloudIndex()
         return kotlin.runCatching {
             val bytes = WebDav(
-                exportsWebDavUrl + CacheCloudIndexStore.remoteFileName(),
+                exportsWebDavUrl(authorization) + CacheCloudIndexStore.remoteFileName(),
                 authorization
             ).download()
             GSON.fromJsonObject<CacheCloudIndex>(String(bytes)).getOrNull() ?: CacheCloudIndex()
@@ -242,8 +189,8 @@ object AppWebDav {
     suspend fun uploadCacheIndex(index: CacheCloudIndex) {
         val currentAuthorization = authorization ?: throw NoStackTraceException("WebDAV not configured")
         if (!NetworkUtils.isAvailable()) throw NoStackTraceException("Network unavailable")
-        WebDav(exportsWebDavUrl, currentAuthorization).makeAsDir()
-        WebDav(exportsWebDavUrl + CacheCloudIndexStore.remoteFileName(), currentAuthorization)
+        WebDav(exportsWebDavUrl(currentAuthorization), currentAuthorization).makeAsDir()
+        WebDav(exportsWebDavUrl(currentAuthorization) + CacheCloudIndexStore.remoteFileName(), currentAuthorization)
             .upload(GSON.toJson(index).toByteArray(), "application/json")
     }
 
@@ -252,7 +199,7 @@ object AppWebDav {
         if (!NetworkUtils.isAvailable()) throw NoStackTraceException("Network unavailable")
         val fileName = "${remoteDirName.trimEnd('/').removeSuffix(".zip")}.zip"
         zipFile.parentFile?.mkdirs()
-        WebDav(getThemeTypeUrl(isNightTheme) + fileName, authorization)
+        WebDav(getThemeTypeUrl(isNightTheme,authorization) + fileName, authorization)
             .downloadTo(zipFile.absolutePath, true)
     }
 
@@ -260,13 +207,13 @@ object AppWebDav {
         val authorization = authorization ?: throw NoStackTraceException("WebDAV not configured")
         if (!NetworkUtils.isAvailable()) throw NoStackTraceException("Network unavailable")
         val fileName = "${remoteDirName.trimEnd('/').removeSuffix(".zip")}.zip"
-        WebDav(getThemeTypeUrl(isNightTheme) + fileName, authorization).delete()
+        WebDav(getThemeTypeUrl(isNightTheme,authorization) + fileName, authorization).delete()
     }
 
     suspend fun listNavigationBarPackages(isNightTheme: Boolean): List<WebDavFile> {
         val authorization = authorization ?: throw NoStackTraceException("WebDAV not configured")
         if (!NetworkUtils.isAvailable()) throw NoStackTraceException("Network unavailable")
-        val dirUrl = getNavigationBarTypeUrl(isNightTheme)
+        val dirUrl = getNavigationBarTypeUrl(isNightTheme,authorization)
         WebDav(dirUrl, authorization).makeAsDir()
         return WebDav(dirUrl, authorization).listFiles()
             .filter { !it.isDir && it.displayName.endsWith(".zip", ignoreCase = true) }
@@ -276,7 +223,7 @@ object AppWebDav {
         val authorization = authorization ?: throw NoStackTraceException("WebDAV not configured")
         if (!NetworkUtils.isAvailable()) throw NoStackTraceException("Network unavailable")
         val fileName = "${remoteDirName.trimEnd('/').removeSuffix(".zip")}.zip"
-        val typeUrl = getNavigationBarTypeUrl(isNightTheme)
+        val typeUrl = getNavigationBarTypeUrl(isNightTheme,authorization)
         WebDav(typeUrl, authorization).makeAsDir()
         WebDav(typeUrl + fileName, authorization).upload(zipFile)
     }
@@ -286,7 +233,7 @@ object AppWebDav {
         if (!NetworkUtils.isAvailable()) throw NoStackTraceException("Network unavailable")
         val fileName = "${remoteDirName.trimEnd('/').removeSuffix(".zip")}.zip"
         zipFile.parentFile?.mkdirs()
-        WebDav(getNavigationBarTypeUrl(isNightTheme) + fileName, authorization)
+        WebDav(getNavigationBarTypeUrl(isNightTheme,authorization) + fileName, authorization)
             .downloadTo(zipFile.absolutePath, true)
     }
 
@@ -294,13 +241,13 @@ object AppWebDav {
         val authorization = authorization ?: throw NoStackTraceException("WebDAV not configured")
         if (!NetworkUtils.isAvailable()) throw NoStackTraceException("Network unavailable")
         val fileName = "${remoteDirName.trimEnd('/').removeSuffix(".zip")}.zip"
-        WebDav(getNavigationBarTypeUrl(isNightTheme) + fileName, authorization).delete()
+        WebDav(getNavigationBarTypeUrl(isNightTheme,authorization) + fileName, authorization).delete()
     }
 
     suspend fun listTopBarPackages(isNightTheme: Boolean): List<WebDavFile> {
         val authorization = authorization ?: throw NoStackTraceException("WebDAV not configured")
         if (!NetworkUtils.isAvailable()) throw NoStackTraceException("Network unavailable")
-        val dirUrl = getTopBarTypeUrl(isNightTheme)
+        val dirUrl = getTopBarTypeUrl(isNightTheme,authorization)
         WebDav(dirUrl, authorization).makeAsDir()
         return WebDav(dirUrl, authorization).listFiles()
             .filter { !it.isDir && it.displayName.endsWith(".zip", ignoreCase = true) }
@@ -310,7 +257,7 @@ object AppWebDav {
         val authorization = authorization ?: throw NoStackTraceException("WebDAV not configured")
         if (!NetworkUtils.isAvailable()) throw NoStackTraceException("Network unavailable")
         val fileName = "${remoteDirName.trimEnd('/').removeSuffix(".zip")}.zip"
-        val typeUrl = getTopBarTypeUrl(isNightTheme)
+        val typeUrl = getTopBarTypeUrl(isNightTheme,authorization)
         WebDav(typeUrl, authorization).makeAsDir()
         WebDav(typeUrl + fileName, authorization).upload(zipFile)
     }
@@ -320,7 +267,7 @@ object AppWebDav {
         if (!NetworkUtils.isAvailable()) throw NoStackTraceException("Network unavailable")
         val fileName = "${remoteDirName.trimEnd('/').removeSuffix(".zip")}.zip"
         zipFile.parentFile?.mkdirs()
-        WebDav(getTopBarTypeUrl(isNightTheme) + fileName, authorization)
+        WebDav(getTopBarTypeUrl(isNightTheme,authorization) + fileName, authorization)
             .downloadTo(zipFile.absolutePath, true)
     }
 
@@ -328,24 +275,24 @@ object AppWebDav {
         val authorization = authorization ?: throw NoStackTraceException("WebDAV not configured")
         if (!NetworkUtils.isAvailable()) throw NoStackTraceException("Network unavailable")
         val fileName = "${remoteDirName.trimEnd('/').removeSuffix(".zip")}.zip"
-        WebDav(getTopBarTypeUrl(isNightTheme) + fileName, authorization).delete()
+        WebDav(getTopBarTypeUrl(isNightTheme,authorization) + fileName, authorization).delete()
     }
-    private fun getThemeTypeUrl(isNightTheme: Boolean): String {
-        return themesWebDavUrl + if (isNightTheme) "night/" else "day/"
-    }
-
-    private fun getNavigationBarTypeUrl(isNightTheme: Boolean): String {
-        return navigationBarsWebDavUrl + if (isNightTheme) "night/" else "day/"
+    private fun getThemeTypeUrl(isNightTheme: Boolean,authorization:Authorization): String {
+        return themesWebDavUrl(authorization) + if (isNightTheme) "night/" else "day/"
     }
 
-    private fun getTopBarTypeUrl(isNightTheme: Boolean): String {
-        return topBarsWebDavUrl + if (isNightTheme) "night/" else "day/"
+    private fun getNavigationBarTypeUrl(isNightTheme: Boolean,authorization:Authorization): String {
+        return navigationBarsWebDavUrl(authorization) + if (isNightTheme) "night/" else "day/"
+    }
+
+    private fun getTopBarTypeUrl(isNightTheme: Boolean,authorization:Authorization): String {
+        return topBarsWebDavUrl(authorization) + if (isNightTheme) "night/" else "day/"
     }
 
     suspend fun listCoverCollectionPackages(isNightTheme: Boolean): List<WebDavFile> {
         val authorization = authorization ?: return emptyList()
         if (!NetworkUtils.isAvailable()) return emptyList()
-        val dirUrl = getCoverCollectionTypeUrl(isNightTheme)
+        val dirUrl = getCoverCollectionTypeUrl(isNightTheme,authorization)
         WebDav(dirUrl, authorization).makeAsDir()
         return WebDav(dirUrl, authorization).listFiles()
             .filter { !it.isDir && it.displayName.endsWith(".zip", ignoreCase = true) }
@@ -355,7 +302,7 @@ object AppWebDav {
         val authorization = authorization ?: throw NoStackTraceException("WebDAV not configured")
         if (!NetworkUtils.isAvailable()) throw NoStackTraceException("Network unavailable")
         val fileName = "${remoteDirName.trimEnd('/').removeSuffix(".zip")}.zip"
-        val typeUrl = getCoverCollectionTypeUrl(isNightTheme)
+        val typeUrl = getCoverCollectionTypeUrl(isNightTheme,authorization)
         WebDav(typeUrl, authorization).makeAsDir()
         WebDav(typeUrl + fileName, authorization).upload(zipFile)
     }
@@ -365,7 +312,7 @@ object AppWebDav {
         if (!NetworkUtils.isAvailable()) throw NoStackTraceException("Network unavailable")
         val fileName = "${remoteDirName.trimEnd('/').removeSuffix(".zip")}.zip"
         zipFile.parentFile?.mkdirs()
-        WebDav(getCoverCollectionTypeUrl(isNightTheme) + fileName, authorization)
+        WebDav(getCoverCollectionTypeUrl(isNightTheme,authorization) + fileName, authorization)
             .downloadTo(zipFile.absolutePath, true)
     }
 
@@ -373,24 +320,21 @@ object AppWebDav {
         val authorization = authorization ?: throw NoStackTraceException("WebDAV not configured")
         if (!NetworkUtils.isAvailable()) throw NoStackTraceException("Network unavailable")
         val fileName = "${remoteDirName.trimEnd('/').removeSuffix(".zip")}.zip"
-        WebDav(getCoverCollectionTypeUrl(isNightTheme) + fileName, authorization).delete()
+        WebDav(getCoverCollectionTypeUrl(isNightTheme,authorization) + fileName, authorization).delete()
     }
 
-    private fun getCoverCollectionTypeUrl(isNightTheme: Boolean): String {
-        return coverCollectionsWebDavUrl + if (isNightTheme) "night/" else "day/"
+    private fun getCoverCollectionTypeUrl(isNightTheme: Boolean,authorization:Authorization): String {
+        return coverCollectionsWebDavUrl(authorization) + if (isNightTheme) "night/" else "day/"
     }
 
     /**
      * 获取云端所有背景名�?
      */
-    private suspend fun getAllBgWebDavFiles(): Result<List<WebDavFile>> {
+    private suspend fun getAllBgWebDavFiles(authorization:Authorization): Result<List<WebDavFile>> {
         return kotlin.runCatching {
             if (!NetworkUtils.isAvailable())
                 throw NoStackTraceException("Network unavailable")
-            authorization.let {
-                it ?: throw NoStackTraceException("WebDAV not configured")
-                WebDav(bgWebDavUrl, it).listFiles()
-            }
+            WebDav(bgWebDavUrl(authorization),authorization).listFiles()
         }
     }
 
@@ -400,12 +344,12 @@ object AppWebDav {
     suspend fun upBgs(files: Array<File>) {
         val authorization = authorization ?: return
         if (!NetworkUtils.isAvailable()) return
-        val bgWebDavFiles = getAllBgWebDavFiles().getOrThrow()
+        val bgWebDavFiles = getAllBgWebDavFiles(authorization).getOrThrow()
             .map { it.displayName }
             .toSet()
         files.forEach {
             if (!bgWebDavFiles.contains(it.name) && it.exists()) {
-                WebDav("$bgWebDavUrl${it.name}", authorization)
+                WebDav(bgWebDavUrl(authorization)+it.name, authorization)
                     .upload(it)
             }
         }
@@ -417,7 +361,7 @@ object AppWebDav {
     suspend fun downBgs() {
         val authorization = authorization ?: return
         if (!NetworkUtils.isAvailable()) return
-        val bgWebDavFiles = getAllBgWebDavFiles().getOrThrow()
+        val bgWebDavFiles = getAllBgWebDavFiles(authorization).getOrThrow()
             .map { it.displayName }
             .toSet()
     }
@@ -428,7 +372,7 @@ object AppWebDav {
         try {
             authorization?.let {
                 // 如果导出的本地文件存�?开始上�?
-                val putUrl = exportsWebDavUrl + fileName
+                val putUrl = exportsWebDavUrl(it) + fileName
                 WebDav(putUrl, it).upload(byteArray, "text/plain")
             }
         } catch (e: Exception) {
@@ -442,7 +386,7 @@ object AppWebDav {
         try {
             authorization?.let {
                 // 如果导出的本地文件存�?开始上�?
-                val putUrl = exportsWebDavUrl + fileName
+                val putUrl = exportsWebDavUrl(it) + fileName
                 WebDav(putUrl, it).upload(uri, "text/plain")
             }
         } catch (e: Exception) {
@@ -462,7 +406,7 @@ object AppWebDav {
         try {
             val bookProgress = BookProgress(book)
             val json = GSON.toJson(bookProgress)
-            val url = getProgressUrl(book.name, book.author)
+            val url = getProgressUrl(book.name, book.author,authorization)
             WebDav(url, authorization).upload(json.toByteArray(), "application/json")
             book.syncTime = System.currentTimeMillis()
             onSuccess?.invoke()
@@ -478,7 +422,7 @@ object AppWebDav {
             if (!AppConfig.syncBookProgress) return
             if (!NetworkUtils.isAvailable()) return
             val json = GSON.toJson(bookProgress)
-            val url = getProgressUrl(bookProgress.name, bookProgress.author)
+            val url = getProgressUrl(bookProgress.name, bookProgress.author,authorization)
             WebDav(url, authorization).upload(json.toByteArray(), "application/json")
             onSuccess?.invoke()
         } catch (e: Exception) {
@@ -487,8 +431,8 @@ object AppWebDav {
         }
     }
 
-    private fun getProgressUrl(name: String, author: String): String {
-        return bookProgressUrl + getProgressFileName(name, author)
+    private fun getProgressUrl(name: String, author: String,authorization:Authorization): String {
+        return bookProgressUrl(authorization) + getProgressFileName(name, author)
     }
 
     private fun getProgressFileName(name: String, author: String): String {
@@ -498,10 +442,12 @@ object AppWebDav {
     /**
      * 获取书籍进度
      */
-    suspend fun getBookProgress(book: Book): BookProgress? {
-        val url = getProgressUrl(book.name, book.author)
+    suspend fun getBookProgress(book: Book): BookProgress? =
+        authorization?.let {getBookProgress(book,it)}
+
+    private suspend fun getBookProgress(book:Book,authorization:Authorization):BookProgress?{
+        val url=getProgressUrl(book.name,book.author,authorization)
         kotlin.runCatching {
-            val authorization = authorization ?: return null
             WebDav(url, authorization).download().let { byteArray ->
                 val json = String(byteArray)
                 if (json.isJson()) {
@@ -518,7 +464,7 @@ object AppWebDav {
     suspend fun downloadAllBookProgress() {
         val authorization = authorization ?: return
         if (!NetworkUtils.isAvailable()) return
-        val bookProgressFiles = WebDav(bookProgressUrl, authorization).listFiles()
+        val bookProgressFiles = WebDav(bookProgressUrl(authorization), authorization).listFiles()
         val map = hashMapOf<String, WebDavFile>()
         bookProgressFiles.forEach {
             map[it.displayName] = it
@@ -530,7 +476,9 @@ object AppWebDav {
                 //本地同步时间大于上传时间不用同步
                 return@forEach
             }
-            getBookProgress(book)?.let { bookProgress ->
+            authorization.defaultAuthority?.requireCurrent()
+            getBookProgress(book,authorization)?.let { bookProgress ->
+                authorization.defaultAuthority?.requireCurrent()
                 if (bookProgress.durChapterIndex > book.durChapterIndex
                     || (bookProgress.durChapterIndex == book.durChapterIndex
                             && bookProgress.durChapterPos > book.durChapterPos)

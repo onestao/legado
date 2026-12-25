@@ -394,6 +394,46 @@ class ExtendedFeatureBackupTest {
     }
 
     @Test
+    fun mixedVersionedSectionReportsOneErrorRetainsBothAndNeverActivates() {
+        val db=newDb(); val dir=createTempDirectory("mixed_versions").toFile(); val aes=newAes()
+        try {
+            // All four versioned logical domains exercise the same real quarantine path.
+            val pairs=listOf(
+                Triple("AI 记忆",ExtendedFeatureBackup.AI_MEMORY_FILE,RestoreAiMemoryReferences.MEMORY_V1),
+                Triple("AI 章节摘要",ExtendedFeatureBackup.AI_CHAPTER_SUMMARY_FILE,RestoreAiMemoryReferences.SUMMARY_V1),
+                Triple("段落规则",ExtendedFeatureBackup.PARAGRAPH_RULES_FILE,RestoreExecutableRules.PARAGRAPH_V1),
+                Triple("自定义阅读菜单按钮",ExtendedFeatureBackup.READ_MENU_BUTTONS_FILE,RestoreExecutableRules.BUTTONS_V1)
+            )
+            pairs.forEach { (_,old,current) ->
+                File(dir,old).writeText("[]")
+                File(dir,current).writeText(aes.encryptBase64("{\"version\":1}"))
+            }
+            val quarantine=File(dir,"quarantine")
+            fun restore()=ExtendedFeatureBackup.restoreAll(db,dir,quarantine,{aes.decryptStr(it)},{aes.encryptBase64(it)})
+            val first=restore()
+            assertFalse(first.complete)
+            assertEquals(first.sections.size,first.sections.map{it.name}.distinct().size)
+            pairs.forEach { (label,_,_) -> assertEquals(ExtendedFeatureBackup.Status.ERROR,
+                first.sections.single{it.name==label}.status) }
+            val expected=pairs.flatMap{listOf(it.second,it.third)}.toSet()
+            val stored=quarantine.listFiles()!!.associate{it.name to it.readText()}
+            assertEquals(expected.map{"$it.pending"}.toSet(),stored.keys)
+            expected.forEach { name ->
+                val envelope=stored.getValue("$name.pending").split("\n",limit=3)
+                assertEquals("legado-quarantine-v1",envelope[0])
+                assertEquals(File(dir,name).readText(),aes.decryptStr(envelope[2]))
+            }
+            assertEquals(first,restore())
+            assertEquals(stored,quarantine.listFiles()!!.associate{it.name to it.readText()})
+            assertTrue(db.aiMemoryDao.allItems().isEmpty())
+            assertTrue(db.aiMemoryDao.allFragments().isEmpty())
+            assertTrue(db.bookAiChapterSummaryDao.all().isEmpty())
+            assertTrue(db.paragraphRuleDao.all().isEmpty())
+            assertTrue(db.readMenuCustomButtonDao.all().isEmpty())
+        } finally { db.close();dir.deleteRecursively() }
+    }
+
+    @Test
     fun legacyBackupWithoutExtendedFilesIsNoOp() {
         val db = newDb()
         val emptyDir = createTempDirectory("legacy_empty_backup").toFile()

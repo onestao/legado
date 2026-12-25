@@ -11,6 +11,7 @@ import androidx.core.view.MenuProvider
 import androidx.fragment.app.activityViewModels
 import androidx.lifecycle.lifecycleScope
 import io.legado.app.R
+import io.legado.app.lib.webdav.DefaultWebDavAuthority
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.PreferKey
 import io.legado.app.exception.NoStackTraceException
@@ -448,9 +449,8 @@ class BackupConfigFragment : ComposeSettingFragment(), MenuProvider {
             hint = title,
             initialValue = initialValue,
             onPositive = {
-                appCtx.defaultSharedPreferences.edit {
-                    putString(key, it.trim())
-                }
+                if(key==PreferKey.webDavDir)DefaultWebDavAuthority.setDirectory(it)
+                else appCtx.defaultSharedPreferences.edit { putString(key,it.trim()) }
             }
         )
     }
@@ -526,11 +526,8 @@ class BackupConfigFragment : ComposeSettingFragment(), MenuProvider {
             ),
             passwordFields = setOf(2),
             onPositive = { values ->
-                appCtx.defaultSharedPreferences.edit {
-                    putString(PreferKey.webDavUrl, values.getOrNull(0).orEmpty().trim())
-                    putString(PreferKey.webDavAccount, values.getOrNull(1).orEmpty().trim())
-                    putString(PreferKey.webDavPassword, values.getOrNull(2).orEmpty())
-                }
+                DefaultWebDavAuthority.setAccount(values.getOrNull(0).orEmpty(),
+                    values.getOrNull(1).orEmpty(),values.getOrNull(2).orEmpty())
                 refreshSettings()
                 viewModel.upCloudStorageConfig()
             }

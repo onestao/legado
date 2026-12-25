@@ -192,7 +192,8 @@
         "privateDerivedClientRemovesBothActualCronetInterceptorsAndInheritsTransport",
         "privateSignedHeadAndPutNeverForwardRedirectsToAnotherLoopbackEndpoint",
         "changedSelectionOrCredentialsDuringRealRequestStopsAndCannotOverwriteNewChoice",
-        "cancellingActualInFlightHeadNeverQueuesPutOrFallback"
+        "cancellingActualInFlightHeadNeverQueuesPutOrFallback",
+        "actualContentProviderFixtureExposesDeclaredLengthAndSubsequentBytes"
       ],
       "path": "app/src/test/java/io/legado/app/lib/cloud/NativeS3TargetRoutingTest.kt"
     },
@@ -226,6 +227,25 @@
         "miuixActualTypographyConsentSeparatesFontAndConflict"
       ],
       "path": "app/src/test/java/io/legado/app/ui/config/NativeProtectedBackupHostTest.kt"
+    },
+    "io.legado.app.help.storage.NativeProtectedAppearanceJournalTest": {
+      "methods": [
+        "actualStaleSecondOwnerBeforeArmAndCrashPrewriteNeverRollBackNewerSave",
+        "actualArmedPartialWriteCrashRestoresOnlyOwnedBytesThenThirdStateAndUnsavedLiveProtected",
+        "actualUnsavedLiveOwnerAfterCommitCannotBeClobberedByCrashRollback",
+        "actualFontDiskUnknownAndMissingOwnerRollbackNeverInventNewDefault",
+        "actualStartupTypedConflictAndBusyPostponeRepairWithoutMarkerOrLocalWrite",
+        "actualStartupRecoversTypedBeforeRepairAndOnlyReleasesStableGeneration"
+      ],
+      "path": "app/src/test/java/io/legado/app/help/storage/NativeProtectedAppearanceJournalTest.kt",
+      "isolation": "method"
+    },
+    "io.legado.app.help.storage.ProtectedAppearanceJournalProofTest": {
+      "methods": [
+        "exactOldOwnedPostAndThirdStateAreDifferentFromWritePermission",
+        "missingOriginalMustRetainExactPreLiveAndNoUnknownAtomicSideFiles"
+      ],
+      "path": "app/src/test/java/io/legado/app/help/storage/ProtectedAppearanceJournalProofTest.kt"
     }
   },
   "two": {
@@ -300,7 +320,8 @@
         "encryptionFailureCannotPublishPlaintextAndNewDeviceRequiresConsent",
         "corruptSectionReportsFailureWhileUnmappedSummaryStaysPending",
         "legacyBackupWithoutExtendedFilesIsNoOp",
-        "restorePreferenceValuePreservesStringSet"
+        "restorePreferenceValuePreservesStringSet",
+        "mixedVersionedSectionReportsOneErrorRetainsBothAndNeverActivates"
       ],
       "path": "app/src/test/java/io/legado/app/help/storage/ExtendedFeatureBackupTest.kt"
     },
@@ -460,6 +481,23 @@
         "miuixExecutableRuntimeIndependentApproval"
       ],
       "path": "app/src/test/java/io/legado/app/ui/config/NativeBackupRestorePreviewTest.kt"
+    },
+    "io.legado.app.help.storage.ArchiveNioFilesTest": {
+      "methods": [
+        "exactAtomicMovePreservesPreviousOnRejectedNonReplacementAndSyncsDirectory",
+        "rejectsSymlinksAndCrossDirectoryWithoutMutatingPrevious",
+        "actualZipPublicationKeepsPreviousOnPrecommitErrorAndVerifiesFinalBytes",
+        "diagnosticNeverEmbedsRawExceptionMessageOrCause"
+      ],
+      "path": "app/src/test/java/io/legado/app/help/storage/ArchiveNioFilesTest.kt"
+    },
+    "io.legado.app.lib.cloud.NativeDefaultWebDavAuthorityTest": {
+      "methods": [
+        "actualDefaultSetupIsLocalAndOnlyConfiguredOriginRootGetsAuthorization",
+        "late401FromOldOriginCannotClearNewAccountAndCurrent401MayClearExactOwner",
+        "directoryEditAndAbaAccountRevisionRejectOldHandlesWithoutNetwork"
+      ],
+      "path": "app/src/test/java/io/legado/app/lib/cloud/NativeDefaultWebDavAuthorityTest.kt"
     }
   }
 }

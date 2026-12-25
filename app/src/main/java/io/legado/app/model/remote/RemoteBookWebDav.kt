@@ -20,13 +20,26 @@ import kotlinx.coroutines.runBlocking
 class RemoteBookWebDav(
     val rootBookUrl: String,
     val authorization: Authorization,
-    val serverID: Long? = null
+    val serverID: Long? = null,
+    private val prepareRoot:Boolean=true
 ) : RemoteBookManager() {
 
+    private val prepareMutex=kotlinx.coroutines.sync.Mutex()
+    private var rootPrepared=prepareRoot
     init {
-        runBlocking {
-            WebDav(rootBookUrl, authorization).makeAsDir()
-        }
+        // Independently configured servers retain their existing behavior.
+        if(prepareRoot) runBlocking { WebDav(rootBookUrl,authorization).makeAsDir() }
+    }
+    private suspend fun ensureRoot(){
+        if(prepareRoot)return
+        prepareMutex.lock()
+        try{
+            if(!rootPrepared){
+                check(WebDav(rootBookUrl,authorization).makeAsDir()){"WebDAV books directory preparation failed"}
+                authorization.defaultAuthority?.requireCurrent()
+                rootPrepared=true
+            }
+        }finally{prepareMutex.unlock()}
     }
 
 
@@ -34,6 +47,7 @@ class RemoteBookWebDav(
     override suspend fun getRemoteBookList(path: String): MutableList<RemoteBook> {
         if (!NetworkUtils.isAvailable()) throw NoStackTraceException("网络不可用")
         val remoteBooks = mutableListOf<RemoteBook>()
+        ensureRoot()
         //读取文件列表
         val remoteWebDavFileList: List<WebDavFile> = WebDav(path, authorization).listFiles()
         //转化远程文件信息到本地对象
@@ -68,6 +82,7 @@ class RemoteBookWebDav(
 
     override suspend fun upload(book: Book) {
         if (!NetworkUtils.isAvailable()) throw NoStackTraceException("网络不可用")
+        ensureRoot()
         val localBookUri = Uri.parse(book.bookUrl)
         val putUrl = "$rootBookUrl${book.originName}"
         val webDav = WebDav(putUrl, authorization)

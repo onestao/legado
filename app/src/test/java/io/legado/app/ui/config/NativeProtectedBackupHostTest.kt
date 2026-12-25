@@ -232,7 +232,29 @@ class NativeProtectedBackupHostTest {
                 selected=host.await{done->BackupRestoreChooserDialog.create(list,done)}
             }
             val chooser=ui.dialog<BackupRestoreChooserDialog>()
-            ui.click(chooser,"cloud-entry-1")
+            ui.waitFor("actual cloud choice list"){ui.nodes(chooser).any{
+                it.config.getOrNull(SemanticsProperties.TestTag)=="cloud-entry-list"}}
+            val ordered=list.knownFullEntries.sortedByDescending{it.lastModify}+
+                list.knownBasicEntries.sortedByDescending{it.lastModify}
+            val entryIndex=ordered.indexOf(b)
+            assertEquals(1,entryIndex)
+            // Count the actual displayed status rows and purpose headings before
+            // this exact entry; LazyColumn may not have composed it on narrow Miuix.
+            val partialRows=if(list.complete)0 else 1+list.outcomes.count{it !is CloudBackupTargetOutcome.Listed}
+            val headings=ordered.take(entryIndex+1).map{it.purpose}.distinct().size
+            val rowIndex=partialRows+headings+entryIndex
+            val rowTag="cloud-entry-"+entryIndex
+            fun visibleChoice()=ui.nodes(chooser).firstOrNull{
+                it.config.getOrNull(SemanticsProperties.TestTag)==rowTag &&
+                    it.boundsInRoot.height>=40f&&it.boundsInRoot.width>0f
+            }
+            if(visibleChoice()==null){
+                val listNode=ui.nodes(chooser).single{
+                    it.config.getOrNull(SemanticsProperties.TestTag)=="cloud-entry-list"}
+                assertTrue(checkNotNull(listNode.config.getOrNull(SemanticsActions.ScrollToIndex)?.action).invoke(rowIndex))
+            }
+            ui.waitFor("actual fully visible duplicate entry"){visibleChoice()!=null}
+            ui.click(chooser,rowTag)
             ui.click(chooser,"cloud-entry-confirm")
             ui.waitFor("exact selected entry"){selectJob.isCompleted}
             assertSame(b,selected);assertEquals(0,fetched)

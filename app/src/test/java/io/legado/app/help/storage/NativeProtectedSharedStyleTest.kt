@@ -52,6 +52,15 @@ class NativeProtectedSharedStyleTest {
             UiDesignPreferences.write(app,UiDesignSettings(engine=engine,colorMode=UiDesignColorMode.SEED,seedArgb=0xff983b42.toInt()))
             val owner=if(epub)ReadBookConfig.epubShareConfigFileName else ReadBookConfig.shareConfigFileName
             val other=files.keys.single{it!=owner}
+            // The actual object caches initialized layout paths, while each
+            // Robolectric method may inject another Application/filesDir. Do not
+            // make a mismatching test pass by redirecting files to an old owner.
+            val actualOwner=File(if(epub)ReadBookConfig.epubShareConfigFilePath
+                else ReadBookConfig.shareConfigFilePath).canonicalFile
+            val sameOwner=actualOwner==files.getValue(owner).canonicalFile
+            println("NATIVE-SHARED-FIXTURE engine=$engine epub=$epub actualOwnerMatchesFixture=$sameOwner")
+            System.out.flush()
+            assertTrue("Real cached owner must equal this method's app-private owner",sameOwner)
             val local=ReadBookConfig.Config().apply {
                 textSize=27
                 textFont="/synthetic/local/font.ttf"
@@ -67,6 +76,15 @@ class NativeProtectedSharedStyleTest {
                 ReadBookConfig.shareLayout=true
                 val source=GSON.toJson(local.copy(textSize=34,paddingTop=25,tipColor=-16711936,textFont="/foreign/no.ttf",bgStr="/foreign/no.png",readerTemplateId="foreign-template"))
                 val otherBefore=files.getValue(other).readBytes()
+                val disk=files.getValue(owner).readText()
+                val actualLive=ReadBookConfig.backupLayoutFiles().getValue(owner)
+                fun hash(raw:String)=java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(raw.toByteArray(Charsets.UTF_8)).joinToString(""){"%02x".format(it)}
+                val sameJson=ProtectedSharedStyle.exactRoundTrip(actualLive,disk)
+                println("NATIVE-SHARED-FIXTURE engine=$engine epub=$epub sameJson=$sameJson " +
+                    "diskHash=${hash(disk)} liveHash=${hash(actualLive)} sdk=${android.os.Build.VERSION.SDK_INT}")
+                System.out.flush()
+                assertTrue("Actual same owner loaded exact disk semantics",sameJson)
                 val p=ReadBookConfig.previewProtectedSharedTypography(owner,source)
                 assertFalse(p.blocked)
                 assertEquals(ProtectedSharedStyle.State.CONFLICT,p.fields.single{it.name=="textSize"}.state)

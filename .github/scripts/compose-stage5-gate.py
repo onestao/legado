@@ -16,6 +16,7 @@ HERE=Path(__file__).resolve().parent
 G=runpy.run_path(str(HERE/"compose-parallel-gate.py"))
 QA=G["QA"]
 MANIFEST=json.loads((HERE/"compose-stage5-methods.json").read_text())
+METHOD_ISOLATION={"io.legado.app.help.storage.NativeProtectedAppearanceJournalTest"}
 PROTOCOL={
     "test_real_s3_verified_signature_payload_and_retained_bytes",
     "test_real_webdav_basic_root_collection_and_retained_bytes",
@@ -31,8 +32,10 @@ def validate_manifest():
     for group in MANIFEST.values():
         require(not set(union)&set(group),"duplicate test class across shards")
         union.update(group)
-    require(len(union)==49 and sum(len(v["methods"]) for v in union.values())==214,"wrong exact Stage5 class/method count")
+    require(len(union)==53 and sum(len(v["methods"]) for v in union.values())==231,"wrong exact Stage5 class/method count")
+    require({cls for cls,e in union.items() if e.get("isolation")=="method"}==METHOD_ISOLATION,"wrong exact method isolation")
     for cls,entry in union.items():
+        require(set(entry)==({"path","methods","isolation"} if cls in METHOD_ISOLATION else {"path","methods"}),"unexpected manifest fields: "+cls)
         require(len(set(entry["methods"]))==len(entry["methods"]) and entry["methods"],"duplicate/empty methods")
         source=Path(entry["path"]).read_text()
         package=re.search(r"^package ([\w.]+)",source,re.M).group(1)
@@ -41,6 +44,15 @@ def validate_manifest():
         require(len(actual)==len(entry["methods"]) and set(actual)==set(entry["methods"]),"test declaration changed: "+cls)
         require("native.qa.preview.dir" not in source and "Bitmap.CompressFormat.PNG" not in source,
                 "new authored captures need explicit verification: "+cls)
+def workers(shard):
+    result={}
+    for cls,entry in MANIFEST[shard].items():
+        if cls in METHOD_ISOLATION:
+            for method in entry["methods"]:result[cls+"#"+method]=(cls,[method])
+        else:result[cls]=(cls,entry["methods"])
+    require(sum(len(methods) for _,methods in result.values())==sum(len(entry["methods"]) for entry in MANIFEST[shard].values()),"worker coverage mismatch")
+    return result
+
 def verify_class(directory,cls,methods):
     reports=list((directory/"xml").glob("TEST-*.xml"))
     require({r.name for r in reports}=={f"TEST-{cls}.xml"},"missing/extra fresh class XML: "+cls)
@@ -48,7 +60,7 @@ def verify_class(directory,cls,methods):
     require(len(cases)==len(methods) and {c.get("name") for c in cases}==set(methods),
             "missing/duplicate/unexpected actual methods: "+cls)
     require(all(c.get("classname")==cls and not QA["case_failed"](c) for c in cases),"failed/error/skipped: "+cls)
-    # No new persisted screenshot contract in the frozen 49 source classes.
+    # No new persisted screenshot contract in the frozen source classes.
     # If actual evidence is produced anyway, validate it, never synthesize it.
     for image in (directory/"previews").glob("*.png"):QA["validate_png"](image,True)
     return len(cases)
@@ -78,14 +90,15 @@ def run(shard,root):
           "-Dorg.gradle.jvmargs=-XX:+UseParallelGC -Xmx4g -Xms256m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8"]
     xml=Path("app/build/test-results/testAppDebugUnitTest")
     rows=[];bad=not protocol_ok
-    for cls,entry in MANIFEST[shard].items():
-        d=root/cls;d.mkdir();(d/"xml").mkdir();(d/"previews").mkdir()
+    expected_workers=workers(shard)
+    for worker,(cls,methods) in expected_workers.items():
+        d=root/worker;d.mkdir();(d/"xml").mkdir();(d/"previews").mkdir()
         # Only the known, isolated Gradle test task's previous reports.
         for previous in xml.glob("TEST-*.xml"):previous.unlink()
         command=args+[f"-PnativeQaPreviewDir={(d/'previews').resolve()}"]
-        for method in entry["methods"]:command.extend(["--tests",f"{cls}.{method}"])
+        for method in methods:command.extend(["--tests",f"{cls}.{method}"])
         start=time.monotonic()
-        # 49 fresh per-class JVMs, one class per Gradle task, no shared worker.
+        # Each class, or each explicit typed-journal method, gets a fresh JVM/Gradle task.
         # Long real streaming crypto/cloud or many native UI methods get a bounded cap.
         deadline=600 if any(k in cls for k in ("ProtectedBackupArchiveTest","ProtectedBackupZipTest","CompatibleProtectedBackupZipTest","NativeS3TargetRoutingTest","NativePrivateMainWebDavUploadTest","S3PreparedPayloadTest","NativeProtectedBackupHostTest")) else 300
         timedout=False
@@ -106,29 +119,31 @@ def run(shard,root):
             (d/"xml"/f.name).write_bytes(f.read_bytes())
         outcome="FAIL"
         if status==0 and not timedout:
-            try:verify_class(d,cls,entry["methods"]);outcome="PASS"
+            try:verify_class(d,cls,methods);outcome="PASS"
             except (ValueError,OSError) as e:(d/"verification-error.txt").write_text(str(e)+"\n")
-        rows.append({"class":cls,"status":status,"outcome":outcome,
+        rows.append({"worker":worker,"class":cls,"status":status,"outcome":outcome,
                      "wall_seconds":round(time.monotonic()-start,3)})
         # Flush after each actual class; never synthesize success for unrun tests.
         (root/"matrix.json").write_text(json.dumps(rows,indent=2)+"\n")
-        print(f"Stage5 {shard} {cls}: {outcome}, exit={status}",flush=True)
+        print(f"Stage5 {shard} {worker}: {outcome}, exit={status}",flush=True)
         bad|=outcome!="PASS"
         if timedout:
             # Do not trust any residual daemon/results after timeout: remaining methods are missing, aggregate fails.
             break
-    require(not bad and len(rows)==len(MANIFEST[shard]),"Stage5 shard failed/timeout/missing class")
+    require(not bad and len(rows)==len(expected_workers),"Stage5 shard failed/timeout/missing worker")
 def verify(shard,root,identity):
     validate_manifest()
     G["actual_identity"](root/"run-identity.json",identity)
-    expected=MANIFEST[shard]
+    expected=workers(shard)
     rows=json.loads((root/"matrix.json").read_text())
-    require(len(rows)==len(expected) and {r["class"] for r in rows}==set(expected),"missing/duplicate class receipts")
-    require({d.name for d in root.iterdir() if d.is_dir()}==set(expected),"unexpected class reports")
+    require(len(rows)==len(expected) and {r["worker"] for r in rows}==set(expected),"missing/duplicate worker receipts")
+    require({d.name for d in root.iterdir() if d.is_dir()}==set(expected),"unexpected worker reports")
     n=0
     for r in rows:
-        require(r["status"]==0 and r["outcome"]=="PASS","failed/skipped/timed-out class")
-        n+=verify_class(root/r["class"],r["class"],expected[r["class"]]["methods"])
+        cls,methods=expected[r["worker"]]
+        require(r["class"]==cls and r["status"]==0 and r["outcome"]=="PASS","failed/skipped/timed-out worker")
+        n+=verify_class(root/r["worker"],cls,methods)
+    require(n==sum(len(methods) for _,methods in expected.values()),"wrong exact shard method count")
     if shard=="one":protocol_log(root/"protocol.log")
     return n
 def main():

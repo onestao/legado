@@ -17,7 +17,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.shadows.ShadowNetworkInfo
 import android.os.ParcelFileDescriptor
 import io.legado.app.help.book.library.LibraryCloudBackend
-import org.robolectric.shadows.ShadowContentResolver
+import org.robolectric.android.controller.ContentProviderController
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 import io.legado.app.constant.PreferKey
@@ -196,6 +196,24 @@ class NativeS3TargetRoutingTest {
         override fun update(uri:Uri,values:ContentValues?,selection:String?,selectionArgs:Array<out String>?)=0
     }
 
+    /** Independent fixture seam: actual descriptor size then actual URI stream must
+     * address the registered provider, with exactly one open per operation. */
+    @Test fun actualContentProviderFixtureExposesDeclaredLengthAndSubsequentBytes() {
+        val first=File(app.cacheDir,"provider-proof-first").apply{writeBytes(ByteArray(128){1})}
+        val second=File(app.cacheDir,"provider-proof-second").apply{writeBytes(ByteArray(128){2})}
+        val provider=SwitchingProvider(listOf(first,second))
+        val authority="fixture.s3.provider-proof"
+        val controller=ContentProviderController.of(provider).create(authority)
+        val uri=Uri.parse("content://$authority/object")
+        try{
+            assertNotNull(provider.context)
+            assertEquals(128L,checkNotNull(app.contentResolver.openAssetFileDescriptor(uri,"r")).use{it.length})
+            assertEquals(1,provider.opens.get())
+            assertArrayEquals(second.readBytes(),checkNotNull(app.contentResolver.openInputStream(uri)).use{it.readBytes()})
+            assertEquals(2,provider.opens.get())
+        }finally{controller.shutdown();first.delete();second.delete()}
+    }
+
     private fun assertUploadStageClean(){
         assertTrue(File(app.cacheDir,"s3-upload-stage").listFiles().orEmpty().isEmpty())
     }
@@ -262,7 +280,9 @@ class NativeS3TargetRoutingTest {
             }
             val authority="fixture.s3.snapshot"
             val provider=SwitchingProvider(originals)
-            ShadowContentResolver.registerProviderInternal(authority,provider)
+            ContentProviderController.of(provider).create(authority)
+            assertNotNull(provider.context)
+            assertEquals(0,provider.opens.get())
             try{
                 S3CloudStorageBackend(scope).upload(objectName,Uri.parse("content://$authority/object"))
                 assertEquals(2,provider.opens.get())
@@ -283,7 +303,9 @@ class NativeS3TargetRoutingTest {
             val short=File(app.cacheDir,"fixture-provider-short").apply{writeText("short")}
             val authority="fixture.s3.truncated"
             val provider=SwitchingProvider(listOf(original,short))
-            ShadowContentResolver.registerProviderInternal(authority,provider)
+            ContentProviderController.of(provider).create(authority)
+            assertNotNull(provider.context)
+            assertEquals(0,provider.opens.get())
             try{
                 failWith("source incomplete"){S3CloudStorageBackend(scope).upload(objectName,Uri.parse("content://$authority/object"))}
                 assertEquals(2,provider.opens.get())

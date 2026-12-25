@@ -29,6 +29,8 @@ import java.util.UUID
 object RestoreJournal {
 
     private const val STATUS_APPLYING = "applying"
+    private const val STATUS_APPEARANCE_PREWRITE = "appearance_prewrite"
+    private const val STATUS_APPEARANCE_CONFLICT = "appearance_conflict"
     private const val STATUS_PENDING = "pending"
     private const val STATUS_CRASHED = "crashed"
     private const val STATUS_ROLLING_BACK = "rolling_back"
@@ -55,11 +57,12 @@ object RestoreJournal {
         val existed: Boolean
     )
 
-    data class State(
+    internal data class State(
         var status: String,
         val generation: String? = UUID.randomUUID().toString(),
         val startedAt: Long = System.currentTimeMillis(),
-        val entries: MutableList<Entry> = arrayListOf()
+        val entries: MutableList<Entry> = arrayListOf(),
+        var protectedAppearance: List<ProtectedAppearanceJournalProof.Entry>? = null
     )
 
     fun buildSnapshotTargets(backupPath: String): List<File> {
@@ -117,8 +120,22 @@ object RestoreJournal {
         return File(appCtx.applicationInfo.dataDir, "shared_prefs/$name.xml")
     }
 
-    fun begin(targets: List<File>): String {
-        val state = State(status = STATUS_APPLYING)
+    fun begin(targets: List<File>): String = beginInternal(targets,null)
+
+    /** The journal initially owns metadata/snapshots ONLY. Asset publication may
+     * use this generation, but no configuration can be written until armed. */
+    internal fun beginProtectedAppearance(targets:List<File>,beforeLive:Map<String,String>):String {
+        require(targets.isNotEmpty()&&targets.size==beforeLive.size&&
+            targets.map{it.name}.toSet()==beforeLive.keys&&beforeLive.keys.all{it in ProtectedAppearanceJournalProof.owners})
+        val parent=appCtx.filesDir.canonicalFile
+        require(targets.all{it.absoluteFile==it.canonicalFile&&it.parentFile==parent})
+        require(beforeLive.values.all{it.toByteArray(Charsets.UTF_8).size.toLong() in 1..ProtectedAppearanceJournalProof.MAX_BYTES})
+        return beginInternal(targets,beforeLive)
+    }
+
+    private fun beginInternal(targets: List<File>,beforeLive:Map<String,String>?): String {
+        val state = State(status = if(beforeLive!=null)STATUS_APPEARANCE_PREWRITE else STATUS_APPLYING)
+        val typed=if(beforeLive!=null)arrayListOf<ProtectedAppearanceJournalProof.Entry>()else null
         val generation = requireNotNull(state.generation)
         val parent = requireNotNull(rootDir.parentFile).apply { mkdirs() }.canonicalFile
         val preparingRoot = File(parent, ".restore_journal.preparing-$generation")
@@ -133,6 +150,7 @@ object RestoreJournal {
                     "Restore journal is already owned in this process"
                 }
                 val current = readStateUnlocked()
+                checkProtectedPendingBeforeReplacement(current)
                 require(current == null || current.status == STATUS_PENDING) {
                     "Previous restore journal is not stable: ${current?.status}"
                 }
@@ -142,7 +160,19 @@ object RestoreJournal {
             targets.forEachIndexed { index, target ->
                 val preparingSnapshot = File(preparingSnapshots, index.toString())
                 val publishedSnapshot = snapshotDir.getFile(index.toString())
-                val entry = if (isAdvancedTitlePackagesTarget(target)) {
+                val entry = if(beforeLive!=null) {
+                    val bytes=ProtectedAppearanceJournalProof.read(target)
+                    val before=bytes?.let(ProtectedAppearanceJournalProof::digest)?:ProtectedAppearanceJournalProof.ABSENT
+                    if(bytes!=null) {
+                        java.io.FileOutputStream(preparingSnapshot).use{out->out.write(bytes);out.fd.sync()}
+                    }
+                    val live=beforeLive.getValue(target.name)
+                    check(ProtectedAppearanceJournalProof.snapshotProof(preparingSnapshot,bytes!=null)==before)
+                    check(ProtectedAppearanceJournalProof.proof(target)==before)
+                    checkNotNull(typed).add(ProtectedAppearanceJournalProof.Entry(target.name,before,
+                        ProtectedAppearanceJournalProof.digest(live),live.takeIf{bytes==null}))
+                    Entry(target.absolutePath,publishedSnapshot.absolutePath,false,bytes!=null)
+                } else if (isAdvancedTitlePackagesTarget(target)) {
                     val existed = AdvancedTitlePackageManager.snapshotPackagesTo(preparingSnapshot)
                     Entry(target.absolutePath, publishedSnapshot.absolutePath, true, existed)
                 } else if (DirectLinkUpload.isConfigStorageFile(target)) {
@@ -171,6 +201,10 @@ object RestoreJournal {
                 }
                 state.entries.add(entry)
             }
+            if(typed!=null) {
+                require(ProtectedAppearanceJournalProof.valid(typed,false))
+                state.protectedAppearance=typed.toList()
+            }
             writeStateFile(File(preparingRoot, "state.json"), state)
             check(restoreJournalPreparingStateIsComplete(preparingRoot, rootDir, state)) {
                 "Restore journal staging is incomplete"
@@ -183,6 +217,7 @@ object RestoreJournal {
                     "Restore journal is already owned in this process"
                 }
                 val current = readStateUnlocked(recoverInterruptedPublish = false)
+                checkProtectedPendingBeforeReplacement(current)
                 require(current == null || current.status == STATUS_PENDING) {
                     "Previous restore journal is not stable: ${current?.status}"
                 }
@@ -211,10 +246,95 @@ object RestoreJournal {
         }
     }
 
+    // Called under the existing journal state lock; bounded disk proof only, no
+    // inverse acquisition of the ReadBookConfig monitor from this IO path.
+    private fun checkProtectedPendingBeforeReplacement(current:State?) {
+        val proofs=current?.protectedAppearance?:return
+        if(current.status!=STATUS_PENDING)return
+        val valid=runCatching {
+            ProtectedAppearanceJournalProof.valid(proofs,true)&&proofs.all{
+                ProtectedAppearanceJournalProof.proof(File(appCtx.filesDir.canonicalFile,it.owner))==it.after
+            }
+        }.getOrDefault(false)
+        if(!valid) {
+            current.status=STATUS_APPEARANCE_CONFLICT
+            writeStateUnlocked(current)
+            error("Protected appearance journal has a newer or uncertain local owner")
+        }
+    }
+
+    internal fun hasProtectedAppearanceConflict():Boolean = readState()?.status==STATUS_APPEARANCE_CONFLICT
+
+    /** Caller holds ReadBookConfig's Main mutation monitor and has computed all
+     * live+disk-checked serialized outputs; no suspension across this arm/write. */
+    internal fun armProtectedAppearance(generation:String,beforeLive:Map<String,String>,after:Map<String,String>) {
+        synchronized(stateLock) {
+            val state=checkNotNull(readStateUnlocked())
+            check(activeRestoreGeneration==generation&&state.generation==generation&&
+                state.status==STATUS_APPEARANCE_PREWRITE)
+            val proofs=checkNotNull(state.protectedAppearance)
+            require(ProtectedAppearanceJournalProof.valid(proofs,false)&&
+                proofs.map{it.owner}.toSet()==beforeLive.keys&&beforeLive.keys==after.keys)
+            val parent=appCtx.filesDir.canonicalFile
+            val armed=proofs.map{proof->
+                val entry=state.entries.single{File(it.targetPath).name==proof.owner}
+                val target=File(parent,proof.owner)
+                val snapshot=File(entry.snapshotPath)
+                require(File(entry.targetPath)==target&&!entry.directory&&snapshot.parentFile==snapshotDir)
+                check(ProtectedAppearanceJournalProof.proof(target)==proof.before&&
+                    ProtectedAppearanceJournalProof.snapshotProof(snapshot,entry.existed)==proof.before&&
+                    ProtectedAppearanceJournalProof.digest(beforeLive.getValue(proof.owner))==proof.beforeLive)
+                val output=after.getValue(proof.owner)
+                require(output.toByteArray(Charsets.UTF_8).size.toLong() in 1..ProtectedAppearanceJournalProof.MAX_BYTES)
+                proof.copy(after=ProtectedAppearanceJournalProof.digest(output))
+            }
+            require(ProtectedAppearanceJournalProof.valid(armed,true))
+            state.protectedAppearance=armed;state.status=STATUS_APPLYING
+            writeStateUnlocked(state)
+        }
+    }
+
+    /** True only for the typed bounded branch; Main is unnecessary for generic
+     * legacy journal work. Read-only query outside the config mutation monitor. */
+    internal fun hasProtectedAppearanceJournal():Boolean = readState()?.let {
+        it.protectedAppearance!=null||it.status==STATUS_APPEARANCE_PREWRITE||it.status==STATUS_APPEARANCE_CONFLICT
+    }==true
+
+    internal data class AppearanceStartupRecovery(val repairAllowed:Boolean,val stableGeneration:String?)
+
+    /** Main-only, bounded actual recovery before the normal reader repair can
+     * rewrite a typed owner. Null means ordinary legacy startup unchanged. A
+     * busy or uncertain typed journal must not advance the repair marker. */
+    internal fun recoverProtectedAppearanceBeforeRepair():AppearanceStartupRecovery? {
+        if(!hasProtectedAppearanceJournal())return null
+        return AppearanceRestoreOwnership.tryStartupOperation { owner ->
+            owner.checkOwner()
+            val pending=pendingGenerationForAppearance()
+            recoverIfNeeded("应用启动检测到上次恢复未完成")
+            val cleared=markStableIfPending()
+            AppearanceStartupRecovery(!hasProtectedAppearanceJournal(),
+                ProtectedAppearanceInstall.confirmedStableGeneration(pending,cleared))
+        }?:AppearanceStartupRecovery(false,null)
+    }
+
+    private fun abandonAppearancePrewrite(state:State,activeGeneration:String?):Boolean {
+        val detached=synchronized(stateLock) {
+            val current=readStateUnlocked()
+            if(!restoreJournalStateMatches(current,state.generation,setOf(STATUS_APPEARANCE_PREWRITE))||
+                (activeRestoreGeneration!=null&&activeRestoreGeneration!=activeGeneration))return@synchronized null
+            val removed=detachJournalUnlocked()
+            if(removed!=null&&activeRestoreGeneration==state.generation)activeRestoreGeneration=null
+            removed
+        }?:return false
+        // No live target operation: PREWRITE was incapable of writing Config.
+        deleteDetachedJournal(detached);return true
+    }
+
     fun markPendingValidation(generation: String) {
         try {
             val state = checkNotNull(readState()) { "Restore journal disappeared" }
             require(state.generation == generation) { "Restore journal generation changed" }
+            state.protectedAppearance?.let { check(ReadBookConfig.matchesProtectedAppearancePost(it)) }
             check(updateStatusIfCurrent(state, STATUS_APPLYING, STATUS_PENDING)) {
                 "Restore journal changed before pending validation"
             }
@@ -234,6 +354,12 @@ object RestoreJournal {
 
     fun markStableIfPending(): String? {
         val state = readState() ?: return null
+        if(state.status==STATUS_PENDING&&state.protectedAppearance?.let{
+                !ReadBookConfig.matchesProtectedAppearancePost(it)
+            }==true) {
+            updateStatusIfCurrent(state,STATUS_PENDING,STATUS_APPEARANCE_CONFLICT)
+            return null
+        }
         if (state.status == STATUS_PENDING && clearIfCurrent(state, setOf(STATUS_PENDING))) {
             return state.generation
         }
@@ -242,6 +368,7 @@ object RestoreJournal {
 
     fun markCrash() {
         val state = readState() ?: return
+        if(state.status==STATUS_APPEARANCE_PREWRITE||state.status==STATUS_APPEARANCE_CONFLICT)return
         val now = System.currentTimeMillis()
         if (state.status == STATUS_APPLYING || now - state.startedAt <= VALIDATE_TIMEOUT) {
             updateStatusIfCurrent(state, state.status, STATUS_CRASHED)
@@ -251,10 +378,14 @@ object RestoreJournal {
     fun recoverIfNeeded(reason: String) {
         val state = readState() ?: return
         when (state.status) {
+            STATUS_APPEARANCE_PREWRITE -> abandonAppearancePrewrite(state,null)
+            STATUS_APPEARANCE_CONFLICT -> Unit
             STATUS_APPLYING, STATUS_CRASHED, STATUS_ROLLING_BACK -> rollback(state, reason)
             STATUS_PENDING -> {
                 if (System.currentTimeMillis() - state.startedAt > VALIDATE_TIMEOUT) {
-                    clearIfCurrent(state, setOf(STATUS_PENDING))
+                    if(state.protectedAppearance?.let{!ReadBookConfig.matchesProtectedAppearancePost(it)}==true)
+                        updateStatusIfCurrent(state,STATUS_PENDING,STATUS_APPEARANCE_CONFLICT)
+                    else clearIfCurrent(state, setOf(STATUS_PENDING))
                 }
             }
         }
@@ -263,7 +394,9 @@ object RestoreJournal {
     fun rollbackNow(reason: String, activeGeneration: String? = null) {
         try {
             readState()?.let {
-                rollback(it, reason, activeGeneration)
+                if(it.status==STATUS_APPEARANCE_PREWRITE) {
+                    if(activeGeneration==it.generation)abandonAppearancePrewrite(it,activeGeneration)
+                } else rollback(it, reason, activeGeneration)
             }
         } finally {
             if (activeGeneration != null) {
@@ -284,6 +417,16 @@ object RestoreJournal {
         val claimed = claimRollback(state, activeGeneration) ?: return
         val rollbackOwner = rollbackOwnerKey(claimed.generation)
         try {
+            claimed.protectedAppearance?.let{proofs->
+                // Only the typed caller/startup Main invokes this bounded branch. A
+                // different live/disk value or uncertain staging is not ours to undo.
+                val safe=runCatching {
+                    ReadBookConfig.rollbackProtectedAppearanceOwners(proofs,claimed.entries)
+                }.getOrDefault(false)
+                if(safe)clearIfCurrent(claimed,setOf(STATUS_ROLLING_BACK))
+                else updateStatusIfCurrent(claimed,STATUS_ROLLING_BACK,STATUS_APPEARANCE_CONFLICT)
+                return
+            }
             val failures = arrayListOf<Throwable>()
             claimed.entries.asReversed().forEach { entry ->
                 kotlin.runCatching {
@@ -544,7 +687,11 @@ internal fun restoreJournalPreparingStateIsComplete(
     val generation = state.generation ?: return false
     val preparingSnapshots = File(preparingRoot, "snapshot").absoluteFile
     val publishedSnapshots = File(publishedRoot, "snapshot").absoluteFile
-    return state.status == "applying" &&
+    val statusOk=state.status=="applying"&&state.protectedAppearance==null||
+        state.status=="appearance_prewrite"&&state.protectedAppearance?.let{
+            ProtectedAppearanceJournalProof.valid(it,false)&&it.map{p->p.owner}.toSet()==state.entries.map{e->File(e.targetPath).name}.toSet()
+        }==true
+    return statusOk &&
         preparingRoot.name == ".restore_journal.preparing-$generation" &&
         File(preparingRoot, "state.json").isFile &&
         preparingSnapshots.isDirectory &&

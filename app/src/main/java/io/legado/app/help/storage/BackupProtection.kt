@@ -46,4 +46,27 @@ internal sealed class BackupProtection : Closeable {
 /** Safe messages for old UI callers before explicit mode selection is wired. */
 internal class BackupProtectionRequired:Exception("完整备份已暂停，请设置至少15个字符的备份口令，或明确选择仅基础设置备份")
 internal class BackupAssetsPending:Exception("完整备份未完成：外观资源待核验，已保留此前完整备份")
-internal class BackupGenerationFailed:Exception("备份未全部完成，请查看本地备份结果")
+/** Bounded diagnostic codes only. Never attach the incoming exception/cause, message,
+ * raw class name, archive name or any sensitive value. */
+internal enum class BackupGenerationStage {
+    WORKSPACE, ARCHIVE_CIPHER, SNAPSHOT, BOOKS_AND_SOURCES, KNOWLEDGE, EXTENDED,
+    TASKS_AND_VISUALS, SERVER_CONFIG, LAYOUTS, RUNTIME, PREFERENCES, APPEARANCE,
+    INNER_ZIP, INNER_VERIFY, OUTER_SEAL, PRIVATE_CLEANUP, BASIC_PROJECTION,
+    LOCAL_PUBLISH, CLOUD_ACK, CLOCK
+}
+internal enum class BackupFailureCategory {
+    IO, INVALID_VALUE, INVALID_STATE, SECURITY, REJECTED, OTHER;
+    companion object {
+        fun of(error:Exception):BackupFailureCategory=when(error) {
+            is java.io.IOException -> IO
+            is IllegalArgumentException -> INVALID_VALUE
+            is IllegalStateException -> INVALID_STATE
+            is SecurityException -> SECURITY
+            else -> OTHER
+        }
+    }
+}
+internal class BackupGenerationFailed(
+    stage:BackupGenerationStage=BackupGenerationStage.WORKSPACE,
+    category:BackupFailureCategory=BackupFailureCategory.OTHER
+):Exception("备份未全部完成，请查看本地备份结果 [${stage.name}/${category.name}]")

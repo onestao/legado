@@ -19,6 +19,17 @@ import io.legado.app.data.appDb
 import io.legado.app.data.entities.HttpTTS
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.storage.Restore
+import io.legado.app.help.storage.ArchiveTransferCipher
+import io.legado.app.help.storage.RestorePendingArchives
+import io.legado.app.help.storage.RestoreIdentityPlan
+import io.legado.app.help.storage.RestoreExecutableRules
+import io.legado.app.help.storage.RestoreAiPrivateState
+import io.legado.app.help.storage.RestoreAiMemoryReferences
+import io.legado.app.help.storage.ExtendedFeatureBackup
+import io.legado.app.help.storage.SourceRuntimeBackup
+import io.legado.app.help.storage.SourceRuntimeBackupItem
+import io.legado.app.help.crypto.BasicBackupProjection
+import io.legado.app.help.crypto.CompatibleProtectedBackupZip
 import io.legado.app.lib.theme.UiDesignColorMode
 import io.legado.app.lib.theme.UiDesignEngine
 import io.legado.app.lib.theme.UiDesignPreferences
@@ -78,32 +89,81 @@ class NativeBackupRestorePreviewTest {
             seedArgb=0xff983b42.toInt(),uiFontScale=font))
         val root=File(app.cacheDir,"preview-ui-test").apply{mkdirs()}
         val zip=File(root,"fixtures.zip")
+        val inner=File(root,"fixture-inner.zip")
+        val content=File(root,"fixture-content").apply{check(mkdir())}
+        fun password()="synthetic protected preview fixture password".toCharArray()
         val source=HttpTTS(id=771,name="Synthetic HTTP",url="https://fixture.invalid/tts",
             header="{\"Authorization\":\"do-not-display-secret\"}")
-        ZipOutputStream(zip.outputStream()).use {
-            it.putNextEntry(ZipEntry("httpTTS.json"));it.write(GSON.toJson(listOf(source)).toByteArray());it.closeEntry()
-            if(executableOnly){
-                val rule=io.legado.app.data.entities.ParagraphRule(id=771,name="Fixture rule",script="do-not-display-secret")
-                val snapshot=io.legado.app.help.storage.ExtendedFeatureBackup.ParagraphRuleBackupSnapshot(
-                    rules=listOf(rule),vars=listOf(io.legado.app.data.entities.ParagraphRuleVar(rule.id,"private","do-not-display-private-AI")))
-                it.putNextEntry(ZipEntry(io.legado.app.help.storage.ExtendedFeatureBackup.PARAGRAPH_RULES_FILE))
-                it.write(GSON.toJson(snapshot).toByteArray());it.closeEntry()
-                val runtime=io.legado.app.help.storage.SourceRuntimeBackup(items=listOf(
-                    io.legado.app.help.storage.SourceRuntimeBackupItem("httpTts","httpTts:771",
-                        mapOf("token" to "do-not-display-secret"),"native-runtime")))
-                it.putNextEntry(ZipEntry("sourceRuntime.json"));it.write(GSON.toJson(runtime).toByteArray());it.closeEntry()
-            }else if(memoryOnly){
-                val row=io.legado.app.data.entities.AiMemoryItem(memoryId="native-preview-memory",content="do-not-display-private-AI").let{v->
-                    v.copy(fingerprint=io.legado.app.help.storage.RestoreAiMemoryReferences.fingerprint(v))
+        File(content,RestoreIdentityPlan.HTTP_FILE).writeText(GSON.toJson(listOf(source)))
+        val projection=emptyMap<String,Any>()
+        // Real current protected format: archive-private evidence and domains
+        // are individually encrypted by the production exporter inside the
+        // authenticated outer, not legacy raw JSON relabeled as protected.
+        val pass=password()
+        try{
+            ArchiveTransferCipher.fromPassword(pass).use{cipher->
+                RestoreIdentityPlan.exportEvidence(content,cipher::encrypt,cipher::decrypt)
+                File(content,"config.xml").writeBytes(BasicBackupProjection.encode(projection))
+                File(content,BasicBackupProjection.proofName).writeBytes(
+                    BasicBackupProjection.proof(BasicBackupProjection.encode(projection)))
+                if(executableOnly){
+                    val rule=io.legado.app.data.entities.ParagraphRule(id=771,name="Fixture rule",script="do-not-display-secret")
+                    val snapshot=ExtendedFeatureBackup.ParagraphRuleBackupSnapshot(
+                        rules=listOf(rule),vars=listOf(io.legado.app.data.entities.ParagraphRuleVar(rule.id,"private","do-not-display-private-AI")))
+                    RestoreExecutableRules.export(content,RestoreExecutableRules.PARAGRAPH_V1,GSON.toJsonTree(snapshot),
+                        cipher::encrypt,cipher::decrypt)
+                    val runtime=SourceRuntimeBackup(version=2,items=listOf(
+                        SourceRuntimeBackupItem("httpTts","httpTts:771",mapOf("token" to "do-not-display-secret"),"native-runtime")))
+                    RestoreExecutableRules.export(content,RestoreExecutableRules.RUNTIME_V2,GSON.toJsonTree(runtime),
+                        cipher::encrypt,cipher::decrypt)
+                }else if(memoryOnly){
+                    val row=io.legado.app.data.entities.AiMemoryItem(memoryId="native-preview-memory",content="do-not-display-private-AI").let{v->
+                        v.copy(fingerprint=RestoreAiMemoryReferences.fingerprint(v))
+                    }
+                    RestoreAiMemoryReferences.export(content,RestoreAiMemoryReferences.MEMORY_V1,
+                        GSON.toJsonTree(ExtendedFeatureBackup.AiMemoryBackupSnapshot(listOf(row))),cipher::encrypt,cipher::decrypt)
+                }else{
+                    RestoreAiPrivateState.export(content,mapOf(io.legado.app.constant.PreferKey.aiSystemPrompt to "do-not-display-private-AI"),
+                        cipher::encrypt,cipher::decrypt)
                 }
-                it.putNextEntry(ZipEntry(io.legado.app.help.storage.ExtendedFeatureBackup.AI_MEMORY_FILE))
-                it.write(GSON.toJson(io.legado.app.help.storage.ExtendedFeatureBackup.AiMemoryBackupSnapshot(listOf(row))).toByteArray())
-                it.closeEntry()
-            }else{
-                it.putNextEntry(ZipEntry("config.xml"))
-                it.write("""<map><string name="${io.legado.app.constant.PreferKey.aiSystemPrompt}">do-not-display-private-AI</string></map>""".toByteArray())
-                it.closeEntry()
             }
+            ZipOutputStream(inner.outputStream()).use{out->
+                checkNotNull(content.listFiles()).sortedBy{it.name}.forEach{file->
+                    assertTrue(file.isFile)
+                    out.putNextEntry(ZipEntry(file.name));file.inputStream().use{it.copyTo(out)};out.closeEntry()
+                }
+            }
+            CompatibleProtectedBackupZip.seal(inner,root,pass,projection).use{sealed->
+                sealed.file.copyTo(zip)
+            }
+        }finally{pass.fill('\u0000');inner.delete();content.deleteRecursively()}
+        assertEquals(CompatibleProtectedBackupZip.Format.Protected,CompatibleProtectedBackupZip.detect(zip))
+        fun digest(file:File)=java.security.MessageDigest.getInstance("SHA-256").digest(file.readBytes())
+            .joinToString(""){"%02x".format(it)}
+        val archiveId=digest(zip)
+        val originalBytes=zip.length()
+        suspend fun prepareInitial():Restore.PreparedRestore {
+            val value=Restore.fetchLocal(app,Uri.fromFile(zip))
+            return Restore.prepareFetched(value,password())
+        }
+        suspend fun prepareContinuation():Restore.PreparedRestore {
+            val value=Restore.fetchPending(app,archiveId)
+            return Restore.prepareFetched(value,password()).also{
+                assertTrue(it.isContinuation);assertEquals(archiveId,it.preview.archiveDigest)
+            }
+        }
+        suspend fun verifyRetained(){
+            val retained=Restore.pendingArchives(app).single{it.id==archiveId}
+            assertEquals(Restore.PendingArchiveState.READY,retained.state)
+            assertEquals(CompatibleProtectedBackupZip.Format.Protected,retained.format)
+            assertEquals(originalBytes,retained.bytes)
+            val reopened=File(root,"retained-proof.zip")
+            try{
+                RestorePendingArchives.reopen(app,archiveId,reopened){}
+                assertEquals(archiveId,digest(reopened))
+                assertEquals(originalBytes,reopened.length())
+                assertEquals(archiveId,digest(zip))
+            }finally{reopened.delete()}
         }
         fun <T> io(label:String,block:suspend()->T):T {
             val job=FutureTask{runBlocking{block()}};val worker=Thread(job,"native-preview-fixture").apply{isDaemon=true;start()}
@@ -129,7 +189,7 @@ class NativeBackupRestorePreviewTest {
                 child.layout(0,0,child.measuredWidth,child.measuredHeight)
                 frame.eraseColor(android.graphics.Color.TRANSPARENT);child.draw(canvas)
             }
-            Snapshot.sendApplyNotifications()
+            Snapshot.sendApplyNotifications();Thread.sleep(10)
         }
         fun roots(v:View):List<ViewRootForTest> = if(v is ViewRootForTest) listOf(v)
             else if(v is ViewGroup)(0 until v.childCount).flatMap{roots(v.getChildAt(it))} else emptyList()
@@ -137,15 +197,36 @@ class NativeBackupRestorePreviewTest {
             roots(rootView).flatMap{it.semanticsOwner.getAllSemanticsNodes(true)}
         }.orEmpty()
         fun waitTag(tag:String):androidx.compose.ui.semantics.SemanticsNode {
-            repeat(60){pump();nodes().firstOrNull{it.config.getOrNull(SemanticsProperties.TestTag)==tag}?.let{return it}}
-            error("Missing actual preview tag: $tag")
+            fun match()=nodes().firstOrNull{it.config.getOrNull(SemanticsProperties.TestTag)==tag &&
+                it.boundsInRoot.width>0f && it.boundsInRoot.height>=40f}
+            repeat(120){pump();match()?.let{return it}}
+            // Only list items may scroll. Footer actions must still retain their
+            // real >=40dp visible target; a zero-sized tag is never clicked.
+            if(tag in setOf("restore-ai-private","restore-executable","restore-runtime")){
+                val list=nodes().firstOrNull{it.config.getOrNull(SemanticsProperties.TestTag)=="restore-preview-list"}
+                    ?:error("Actual preview list missing")
+                val scroll=checkNotNull(list.config.getOrNull(SemanticsActions.ScrollToIndex)?.action)
+                // The fixture has at most two independent choice rows before
+                // its single source heading; do not scroll to a guessed pixel.
+                val actualIndices=when{
+                    executableOnly&&tag=="restore-runtime"->listOf(1,0)
+                    else->listOf(0)
+                }
+                for(index in actualIndices){
+                    assertTrue(scroll(index))
+                    repeat(60){pump();match()?.let{return it}}
+                }
+            }
+            val observed=nodes().filter{it.config.getOrNull(SemanticsProperties.TestTag)==tag}
+                .map{it.boundsInRoot.toString()}
+            error("Actual preview control not fully visible: $tag bounds=$observed")
         }
         fun click(tag:String) {
             val row=waitTag(tag);assertTrue(row.boundsInRoot.height>=40f)
             assertTrue(checkNotNull(row.config.getOrNull(SemanticsActions.OnClick)?.action).invoke())
         }
         try {
-            val prep=io("prepare"){Restore.prepareLocal(app,Uri.fromFile(zip))}
+            val prep=io("prepare"){prepareInitial()}
             var selected:Set<String>?=null;var discarded=0
             dialog=BackupRestorePreviewDialog.create(prep,{selected=it},{discarded++})
             dialog!!.show(manager,"actual-preview")
@@ -158,7 +239,7 @@ class NativeBackupRestorePreviewTest {
             repeat(12){pump()}
             assertEquals(1,discarded);assertNull(selected)
             io("discard"){Restore.discardPrepared(prep);assertEquals(0,appDb.httpTTSDao.count)}
-            val backPreview=io("prepare for Back"){Restore.prepareLocal(app,Uri.fromFile(zip))}
+            val backPreview=io("prepare for Back"){prepareInitial()}
             dialog=BackupRestorePreviewDialog.create(backPreview,{selected=it},{discarded++})
             dialog!!.show(manager,"actual-preview-back")
             waitTag("restore-approve")
@@ -167,7 +248,7 @@ class NativeBackupRestorePreviewTest {
             repeat(12){pump()}
             assertEquals(2,discarded);assertNull(selected)
             io("discard Back"){Restore.discardPrepared(backPreview);assertEquals(0,appDb.httpTTSDao.count)}
-            val second=io("prepare again"){Restore.prepareLocal(app,Uri.fromFile(zip))}
+            val second=io("prepare again"){prepareInitial()}
             dialog=BackupRestorePreviewDialog.create(second,{selected=it},{discarded++})
             dialog!!.show(manager,"actual-preview-confirm")
             val row=second.preview.rows.single()
@@ -175,7 +256,11 @@ class NativeBackupRestorePreviewTest {
             click("restore-approve")
             repeat(12){pump()}
             assertEquals(setOf(row.token),selected);assertEquals(2,discarded)
-            io("committed actual selected"){Restore.commitPrepared(second,checkNotNull(selected));assertEquals(1,appDb.httpTTSDao.count)}
+            io("committed actual selected"){
+                assertFalse(Restore.commitPrepared(second,checkNotNull(selected)))
+                assertEquals(1,appDb.httpTTSDao.count)
+                verifyRetained()
+            }
             assertFalse(second.directory.exists())
             assertFalse(app.defaultSharedPreferences.contains(io.legado.app.constant.PreferKey.aiSystemPrompt))
             if(memoryOnly)io("memory not selected"){assertNull(appDb.aiMemoryDao.item("native-preview-memory"))}
@@ -184,42 +269,62 @@ class NativeBackupRestorePreviewTest {
                     assertTrue(appDb.paragraphRuleDao.all().isEmpty())
                     assertNull(appDb.cacheDao.get("sourceVariable_httpTts:771"))
                 }
-                val runtimeOnly=io("runtime preview"){Restore.prepareLocal(app,Uri.fromFile(zip))}
-                dialog=BackupRestorePreviewDialog.create(runtimeOnly,{selected=it},{discarded++})
-                dialog!!.show(manager,"actual-preview-runtime-only")
-                click("restore-runtime");click("restore-approve");repeat(12){pump()}
-                assertEquals(setOf(runtimeOnly.executable.runtimeToken),selected)
-                io("runtime approval alone"){
-                    Restore.commitPrepared(runtimeOnly,checkNotNull(selected))
-                    assertEquals("native-runtime",appDb.cacheDao.get("sourceVariable_httpTts:771")?.value)
-                    assertTrue(appDb.paragraphRuleDao.all().isEmpty())
-                }
-                val both=io("both preview"){Restore.prepareLocal(app,Uri.fromFile(zip))}
+                val both=io("actual retained continuation"){prepareContinuation()}
+                assertTrue(both.runtimeNeedsExecutableSelection)
+                selected=null
                 dialog=BackupRestorePreviewDialog.create(both,{selected=it},{discarded++})
                 dialog!!.show(manager,"actual-preview-executable-runtime")
-                click("restore-executable");click("restore-runtime");click("restore-approve");repeat(12){pump()}
+                assertNotNull(waitTag("restore-runtime").config.getOrNull(SemanticsProperties.Disabled))
+                click("restore-executable")
+                assertNull(waitTag("restore-runtime").config.getOrNull(SemanticsProperties.Disabled))
+                click("restore-runtime")
+                click("restore-executable")
+                assertNotNull(waitTag("restore-runtime").config.getOrNull(SemanticsProperties.Disabled))
+                click("restore-executable")
+                // Deselecting executable must have cleared runtime; each
+                // permission is a distinct real row, never select-all.
+                assertEquals(false,waitTag("restore-runtime").config.getOrNull(SemanticsProperties.Selected))
+                click("restore-runtime");click("restore-approve-pending");repeat(12){pump()}
                 assertEquals(setOf(both.executable.executableToken,both.executable.runtimeToken),selected)
-                io("both approved"){
-                    Restore.commitPrepared(both,checkNotNull(selected))
+                io("both actual pending domains approved"){
+                    val result=Restore.commitPendingSections(both,checkNotNull(selected))
+                    assertTrue(result.executableComplete)
+                    assertTrue(result.runtimeComplete)
                     val rule=appDb.paragraphRuleDao.all().single()
                     assertEquals("do-not-display-private-AI",appDb.paragraphRuleDao.varValue(rule.id,"private"))
+                    assertEquals("native-runtime",appDb.cacheDao.get("sourceVariable_httpTts:771")?.value)
                     assertTrue(appDb.paragraphRuleDao.allBookRules().none{it.enabled})
+                    verifyRetained()
                 }
                 return
             }
-            val third=io("private explicit approval"){Restore.prepareLocal(app,Uri.fromFile(zip))}
+            val third=io("private explicit retained continuation"){prepareContinuation()}
+            selected=null
             dialog=BackupRestorePreviewDialog.create(third,{selected=it},{discarded++})
             dialog!!.show(manager,"actual-preview-private")
             click("restore-ai-private")
-            click("restore-approve")
+            click("restore-approve-pending")
             repeat(12){pump()}
             assertEquals(setOf(third.aiPrivate.token),selected)
-            io("private commit"){Restore.commitPrepared(third,checkNotNull(selected))}
+            io("private actual pending commit"){
+                val result=Restore.commitPendingSections(third,checkNotNull(selected))
+                assertTrue(result.privateComplete)
+                verifyRetained()
+            }
             if(memoryOnly)io("memory selected"){
                 assertEquals("do-not-display-private-AI",appDb.aiMemoryDao.item("native-preview-memory")?.content)
                 assertFalse(app.defaultSharedPreferences.contains(io.legado.app.constant.PreferKey.aiSystemPrompt))
             }else assertEquals("do-not-display-private-AI",
                 app.defaultSharedPreferences.getString(io.legado.app.constant.PreferKey.aiSystemPrompt,null))
-        } finally {dialog?.dismissAllowingStateLoss();owner.pause().stop().destroy();frame.recycle();root.deleteRecursively()}
+        } finally {
+            dialog?.dismissAllowingStateLoss()
+            try{io("discard only actual fixture pending owner"){
+                if(Restore.pendingArchives(app).any{it.id==archiveId}){
+                    assertTrue(Restore.discardPending(app,archiveId))
+                    assertTrue(Restore.pendingArchives(app).none{it.id==archiveId})
+                    assertEquals(archiveId,digest(zip))
+                }
+            }}finally{owner.pause().stop().destroy();frame.recycle();root.deleteRecursively()}
+        }
     }
 }

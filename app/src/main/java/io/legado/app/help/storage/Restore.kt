@@ -285,7 +285,8 @@ object Restore {
     private data class TypographyChoice(val owner:String,val source:String,val preview:ProtectedSharedStyle.Preview,
                                          val field:ProtectedSharedStyle.Field)
     private data class AppearanceChoices(val stage:File?,val plan:ProtectedAppearanceRestore.Result.Prepared?,
-        val fonts:Map<String,String>,val typography:Map<String,TypographyChoice>,
+        val fonts:Map<String,String>,val fontProofs:Map<String,ReadBookConfig.ProtectedSharedFontProof>,
+        val typography:Map<String,TypographyChoice>,
         val sections:List<PendingSection>,val reasons:Set<String>)
     private var appearanceChoices:AppearanceChoices?=null
     private val sharedOwners=setOf(ReadBookConfig.shareConfigFileName,ReadBookConfig.epubShareConfigFileName)
@@ -340,7 +341,9 @@ object Restore {
         if(!value.isContinuation||value.format!=CompatibleProtectedBackupZip.Format.Protected||BackupConfig.ignoreReadConfig)return null
         return AppearanceRestoreOwnership.withOperation {
             val reasons=linkedSetOf<String>();val sections=mutableListOf<PendingSection>()
+            if(RestoreJournal.hasProtectedAppearanceConflict())reasons.add("上次阅读外观恢复后本机资料已变化，保留原配置与保护凭据")
             val fonts=linkedMapOf<String,String>();val typography=linkedMapOf<String,TypographyChoice>()
+            val fontProofs=linkedMapOf<String,ReadBookConfig.ProtectedSharedFontProof>()
             var stage:File?=null
             var plan:ProtectedAppearanceRestore.Result.Prepared?=null
             if(File(dir,ProtectedAppearanceAssets.DIRECTORY).isDirectory){
@@ -359,10 +362,15 @@ object Restore {
                             val owner=rewrite.target.owner
                             val state=completion(value.digest,fontCompletion(owner),local)
                             if(state==Completion.COMPLETE)return@fontLoop
+                            val proof=try{withContext(Main.immediate){ReadBookConfig.previewProtectedSharedFont(owner)}}
+                            catch(e:CancellationException){throw e}
+                            catch(_:Exception){reasons.add("共享字体本机保存状态待核验");return@fontLoop}
+                            val fontAvailable=!proof.blocked&&proof.currentSha==rewrite.target.snapshotSha256
                             val token=digestValue(listOf(value.digest,fontKind(owner).name,result.manifestSha256,
-                                result.localSnapshotSha256,rewrite.target,rewrite.destination.sha256,rewrite.destination.bytes))
-                            fonts[token]=owner
-                            sections+=PendingSection(token,fontKind(owner),state==Completion.NONE)
+                                result.localSnapshotSha256,rewrite.target,rewrite.destination.sha256,rewrite.destination.bytes,proof))
+                            fonts[token]=owner;fontProofs[owner]=proof
+                            sections+=PendingSection(token,fontKind(owner),state==Completion.NONE&&fontAvailable)
+                            if(!fontAvailable)reasons.add("共享字体本机保存状态待核验")
                             if(state==Completion.CHANGED)reasons.add("共享字体本机资料已变化，不覆盖")
                         }
                         if(result.pending.any{it.source.owner in sharedOwners&&it.source.field=="textFont"})
@@ -397,7 +405,7 @@ object Restore {
                 }catch(e:CancellationException){throw e}
                 catch(_:Exception){reasons.add("共享排版格式无法核验")}
             }
-            AppearanceChoices(stage,plan,fonts,typography,sections,reasons)
+            AppearanceChoices(stage,plan,fonts,fontProofs,typography,sections,reasons)
         }
     }
 
@@ -416,18 +424,28 @@ object Restore {
             // The installer/typed CAS repeats proof immediately at publication.
             try{
                 checkpoint()
-                if(selectedFonts.isNotEmpty())check(ProtectedAppearanceRestore.verifyPrepared(checkNotNull(choices.plan),
-                    appCtx.externalFiles.canonicalFile,checkNotNull(choices.stage),currentAppearance(),checkpoint))
-                else selectedTypography.groupBy{it.owner}.forEach{(name,items)->
+                if(selectedFonts.isNotEmpty()) {
+                    check(ProtectedAppearanceRestore.verifyPrepared(checkNotNull(choices.plan),
+                        appCtx.externalFiles.canonicalFile,checkNotNull(choices.stage),currentAppearance(),checkpoint))
+                    selectedFonts.forEach{owner->
+                        val font=choices.fontProofs.getValue(owner)
+                        check(!font.blocked&&withContext(Main.immediate){ReadBookConfig.previewProtectedSharedFont(owner)}==font)
+                    }
+                } else selectedTypography.groupBy{it.owner}.forEach{(name,items)->
                     val first=items.first()
                     check(withContext(Main.immediate){ReadBookConfig.previewProtectedSharedTypography(name,first.source)}==first.preview)
                 }
             }catch(e:CancellationException){throw e}
             catch(_:Exception){return@withOperation emptySet<PendingSectionKind>() to (0 to setOf("共享阅读配置本机状态已变化，请重新预览"))}
-            val targets=selectedOwners.map{File(appCtx.filesDir,it)}
-            val generation=try{RestoreJournal.begin(targets)}
+            val targets=selectedOwners.map{File(appCtx.filesDir.canonicalFile,it)}
+            val generation=try{
+                val before=currentAppearance().layouts.filterKeys{it in selectedOwners}
+                RestoreJournal.beginProtectedAppearance(targets,before)
+            }
             catch(e:CancellationException){throw e}
-            catch(_:Exception){return@withOperation emptySet<PendingSectionKind>() to (0 to setOf("共享阅读配置无法建立恢复日志，未写入"))}
+            catch(_:Exception){return@withOperation emptySet<PendingSectionKind>() to (0 to setOf(
+                if(RestoreJournal.hasProtectedAppearanceConflict())"旧外观恢复与本机新修改存在冲突，保留本机配置，未写入"
+                else "共享阅读配置无法建立恢复日志，未写入"))}
             var marked=false
             try{
                 if(selectedFonts.isNotEmpty()){
@@ -435,22 +453,28 @@ object Restore {
                     val result=ProtectedAppearanceInstall.installShared(owner,generation,
                         File(appCtx.filesDir.canonicalFile,ProtectedAppearanceInstall.RECEIPTS_DIRECTORY),
                         appCtx.externalFiles.canonicalFile,stage,plan,selectedFonts,::currentAppearance,
-                        {changes->withContext(Main.immediate){ReadBookConfig.applyProtectedSharedAppearance(changes)}},checkpoint)
+                        {changes->withContext(Main.immediate){
+                            ReadBookConfig.applyProtectedSharedAppearance(generation,changes,choices.fontProofs.filterKeys{it in selectedFonts})
+                            marked=true // actual verified config + pending marker already committed
+                        }},checkpoint)
                     if(result is ProtectedAppearanceInstall.Result.Applied){
                         val verified=ProtectedAppearanceInstall.eligibleSharedFonts(plan).filter{it.target.owner in selectedFonts}
                         check(result.applied==verified.size&&verified.map{it.target.owner}.toSet()==selectedFonts)
                     }else error("共享字体尚未完成")
                 }else{
-                    selectedTypography.groupBy{it.owner}.forEach{(name,items)->
+                    val typed=selectedTypography.groupBy{it.owner}.map{(name,items)->
                         checkpoint()
                         val sample=items.first()
                         require(items.all{it.preview==sample.preview&&it.source==sample.source})
                         val fields=items.mapTo(hashSetOf()){it.field.name}
                         val overrides=items.filter{it.field.state==ProtectedSharedStyle.State.CONFLICT}.mapTo(hashSetOf()){it.field.name}
-                        check(withContext(Main.immediate){ReadBookConfig.applyProtectedSharedTypography(name,sample.source,sample.preview,fields,overrides)})
+                        ReadBookConfig.ProtectedTypographySelection(name,sample.source,sample.preview,fields,overrides)
+                    }
+                    withContext(Main.immediate) {
+                        check(ReadBookConfig.commitProtectedSharedTypography(generation,typed))
+                        marked=true // all owners projected before any actual write
                     }
                 }
-                RestoreJournal.markPendingValidation(generation);marked=true
                 val fontReceiptOk=selectedFonts.isEmpty()||ProtectedAppearanceInstall.markJournalPending(owner,generation)
                 if(fontReceiptOk)selectedFonts.forEach{name->
                     val rewrite=ProtectedAppearanceInstall.eligibleSharedFonts(checkNotNull(choices.plan)).single{it.target.owner==name}
@@ -468,7 +492,7 @@ object Restore {
                 }
             }catch(e:Throwable){
                 if(!marked)withContext(kotlinx.coroutines.NonCancellable){
-                    RestoreJournal.rollbackNow("共享阅读配置恢复未完成",generation)
+                    withContext(Main.immediate){RestoreJournal.rollbackNow("共享阅读配置恢复未完成",generation)}
                     // Journal rollback does not itself prove all live+disk references
                     // agree. Retain protected files and receipts rather than guessing.
                     if(selectedFonts.isNotEmpty())ProtectedAppearanceInstall.rollbackAfterConfigRollback(owner,generation){null}
@@ -675,7 +699,14 @@ object Restore {
         if(prepared===value)clearOwnedPreview()
     } }
 
-    internal suspend fun commitPrepared(value:PreparedRestore,approved:Set<String>):Boolean = withContext(kotlinx.coroutines.Dispatchers.IO) { mutex.withLock {
+    internal suspend fun commitPrepared(value:PreparedRestore,approved:Set<String>):Boolean =
+        commitPreparedWithOwner(value,approved,RestorePendingArchives.productionStore)
+
+    /** Operation-scoped immutable owner seam for synthetic host tests. No global
+     * replacement or fallback; ordinary application callers always use the real
+     * AndroidKeyStore-backed productionStore above. */
+    internal suspend fun commitPreparedWithOwner(value:PreparedRestore,approved:Set<String>,
+        pendingOwner:RestorePendingArchives.Store):Boolean = withContext(kotlinx.coroutines.Dispatchers.IO) { mutex.withLock {
         require(prepared===value) { "恢复预览已失效，请重新选择备份" }
         require(!value.isContinuation){"请使用待恢复资料的分段确认入口"}
         val job=currentCoroutineContext()
@@ -723,7 +754,7 @@ object Restore {
         checkpoint()
         // Retain exact encrypted original before any journal/Room/preferences mutation.
         // Initial replay of an existing partially attempted archive is not authorized.
-        val retained=RestorePendingArchives.retain(appCtx,value.archive,value.preview.archiveDigest,value.format,checkpoint)
+        val retained=pendingOwner.retain(appCtx,value.archive,value.preview.archiveDigest,value.format,checkpoint)
         check(retained.created){"本备份已有待恢复资料，请从待恢复入口分段继续"}
         try {
             val complete=restoreLockedInside(value.extracted.absolutePath,value.allowRemoteAssets,value.preview,
@@ -732,7 +763,7 @@ object Restore {
             if(complete) {
                 LocalConfig.lastBackup=System.currentTimeMillis()
                 // Only a newly owned provisional task may be cleaned up on genuine full success.
-                runCatching{RestorePendingArchives.discard(appCtx,retained.id)}.onFailure{
+                runCatching{pendingOwner.discard(appCtx,retained.id)}.onFailure{
                     AppLog.put("已恢复；待恢复暂存尚未清理")
                 }
             }

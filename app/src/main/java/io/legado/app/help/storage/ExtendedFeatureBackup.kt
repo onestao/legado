@@ -286,6 +286,24 @@ internal object ExtendedFeatureBackup {
         fun defer(name: String, fileName: String) {
             sections.add(deferFile(name,File(backupDir,fileName),quarantineDir,localEncrypt,localDecrypt))
         }
+        fun deferVersioned(name:String,legacy:String,current:String) {
+            val old=File(backupDir,legacy)
+            val modern=File(backupDir,current)
+            when {
+                old.exists() && modern.exists() -> {
+                    // Mixed formats are an ambiguous single logical domain. Retain
+                    // both original inputs independently; no fallback or activation.
+                    val results=listOf(old,modern).map { file ->
+                        deferFile(name,file,quarantineDir,localEncrypt,localDecrypt)
+                    }
+                    sections.add(Section(name,Status.ERROR,notes=(
+                        listOf("同一资料存在两种备份格式，未执行还原，保留原备份")+results.flatMap{it.notes}
+                    ).distinct()))
+                }
+                old.exists() -> defer(name,legacy)
+                else -> defer(name,current)
+            }
+        }
         run("TTS 插件配置", TTS_PLUGINS_FILE) { file, counts ->
             pluginIdentities = restoreTtsPlugins(db, file, archiveDecrypt, installedIdentities, localPreferences, counts, allowLegacyPlaintext)
             pluginsChanged = counts.applied > 0
@@ -306,16 +324,12 @@ internal object ExtendedFeatureBackup {
             catch(_: Exception) { sections.add(Section("朗读 BGM 与音效",Status.ERROR,notes=listOf("恢复或隔离失败，保留原备份；未激活旧映射"))) }
         }
         if(deferPrivateAi) {
-            defer("AI 记忆", AI_MEMORY_FILE)
-            defer("AI 章节摘要", AI_CHAPTER_SUMMARY_FILE)
-            defer("AI 记忆", RestoreAiMemoryReferences.MEMORY_V1)
-            defer("AI 章节摘要", RestoreAiMemoryReferences.SUMMARY_V1)
+            deferVersioned("AI 记忆",AI_MEMORY_FILE,RestoreAiMemoryReferences.MEMORY_V1)
+            deferVersioned("AI 章节摘要",AI_CHAPTER_SUMMARY_FILE,RestoreAiMemoryReferences.SUMMARY_V1)
         }
         if(deferExecutable) {
-            defer("段落规则", PARAGRAPH_RULES_FILE)
-            defer("自定义阅读菜单按钮", READ_MENU_BUTTONS_FILE)
-            defer("段落规则", RestoreExecutableRules.PARAGRAPH_V1)
-            defer("自定义阅读菜单按钮", RestoreExecutableRules.BUTTONS_V1)
+            deferVersioned("段落规则",PARAGRAPH_RULES_FILE,RestoreExecutableRules.PARAGRAPH_V1)
+            deferVersioned("自定义阅读菜单按钮",READ_MENU_BUTTONS_FILE,RestoreExecutableRules.BUTTONS_V1)
         }
         return Report(sections, pluginsChanged, pluginIdentities)
     }

@@ -165,6 +165,12 @@ class NativeProtectedRestoreBoundaryTest {
         val oldTime=LocalConfig.lastBackup
         val oldPassword=LocalConfig.password
         val local=HttpTTS(id=998876L,name="Keep local",url="https://fixture.invalid/tts")
+        // Robolectric does not provide AndroidKeyStore. Explicit immutable
+        // operation owner uses the actual retention codec/receipt implementation
+        // with one isolated synthetic JCE key, never the production fallback.
+        val fixtureKey=javax.crypto.KeyGenerator.getInstance("AES").apply{init(256)}.generateKey()
+        val pendingOwner=RestorePendingArchives.Store{fixtureKey}
+        assertTrue(pendingOwner.list(app).isEmpty())
         try{
             prefs.edit().clear().putString(PreferKey.webDavPassword,"keep-credential")
                 .putString(PreferKey.aiApiKey,"keep-ai").putString("fixture.other","keep unrelated")
@@ -194,7 +200,7 @@ class NativeProtectedRestoreBoundaryTest {
             val fetched=io("legacy fetch"){Restore.fetchLocal(app,Uri.fromFile(legacy))}
             val prepared=io("legacy preview"){Restore.prepareFetched(fetched,charArrayOf('x'))}
             assertEquals(CompatibleProtectedBackupZip.Format.LegacyZip,prepared.format)
-            assertFalse(io("legacy partial"){Restore.commitPrepared(prepared,emptySet())})
+            assertFalse(io("legacy partial"){Restore.commitPreparedWithOwner(prepared,emptySet(),pendingOwner)})
             assertEquals("1",prefs.getString(PreferKey.themeMode,null))
             assertEquals(setOf("a","b"),prefs.getStringSet("fixture.legacy",null))
             assertEquals("keep-credential",prefs.getString(PreferKey.webDavPassword,null))
@@ -213,11 +219,22 @@ class NativeProtectedRestoreBoundaryTest {
             assertEquals(CompatibleProtectedBackupZip.Format.LegacyZip,empty.format)
             // Previous unresolved config.pending may prevent saving a second same-name
             // pending section; original archive must survive and local credential never change.
-            assertFalse(io("empty historical commit"){Restore.commitPrepared(empty,emptySet())})
+            assertFalse(io("empty historical commit"){Restore.commitPreparedWithOwner(empty,emptySet(),pendingOwner)})
             assertTrue(prefs.getBoolean("fixture.empty.legacy",false))
             assertEquals("keep-credential",prefs.getString(PreferKey.webDavPassword,null))
             assertTrue(emptyLegacy.isFile)
+            val tasks=pendingOwner.list(app)
+            assertEquals(2,tasks.size)
+            assertTrue(tasks.all{it.state==RestorePendingArchives.State.READY})
+            listOf(legacy,emptyLegacy).forEach { original ->
+                val digest=java.security.MessageDigest.getInstance("SHA-256").digest(original.readBytes())
+                    .joinToString(""){"%02x".format(it)}
+                val reopened=File(out,"reopened-$digest.zip")
+                pendingOwner.reopen(app,digest,reopened){}
+                assertArrayEquals(original.readBytes(),reopened.readBytes())
+            }
         }finally{
+            pendingOwner.list(app).forEach{pendingOwner.discard(app,it.id)}
             io("cleanup"){appDb.httpTTSDao.delete(local)}
             prefs.edit().clear().commit();LocalConfig.lastBackup=oldTime;LocalConfig.password=oldPassword;out.deleteRecursively()
         }

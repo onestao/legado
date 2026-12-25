@@ -1,6 +1,7 @@
 package io.legado.app.lib.webdav
 
 import io.legado.app.help.http.dns.DnsScope
+import io.legado.app.help.http.dns.withoutCronet
 import android.annotation.SuppressLint
 import android.net.Uri
 import cn.hutool.core.net.URLDecoder
@@ -32,6 +33,7 @@ import org.jsoup.parser.Parser
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
+import java.io.IOException
 import java.net.MalformedURLException
 import java.net.URL
 import java.time.ZonedDateTime
@@ -94,16 +96,25 @@ open class WebDav(
     private val webDavClient by lazy {
         val authInterceptor = Interceptor { chain ->
             var request = chain.request()
-            if (request.url.host.equals(host, true)) {
+            val authority=authorization.defaultAuthority
+            authority?.requireRequest(request.url)
+            if (authority!=null||request.url.host.equals(host, true)) {
                 request = request
                     .newBuilder()
                     .header(authorization.name, authorization.data)
                     .build()
             }
-            chain.proceed(request)
+            val response=chain.proceed(request)
+            try{authority?.requireCurrent();response}
+            catch(error:IOException){response.close();throw error}
         }
         okHttpClient.newBuilder().run {
             callTimeout(0, TimeUnit.SECONDS)
+            // A default account must not follow a redirect or have an
+            // alternate transport bypass its scoped request interceptor.
+            if(authorization.defaultAuthority!=null){
+                followRedirects(false);followSslRedirects(false);retryOnConnectionFailure(false);withoutCronet()
+            }
             interceptors().add(0, authInterceptor)
             addNetworkInterceptor(authInterceptor)
             build()
@@ -260,6 +271,22 @@ open class WebDav(
      * 检查用户名密码是否有效
      */
     suspend fun check(): Boolean {
+        authorization.defaultAuthority?.let{authority->
+            authority.requireCurrent()
+            return webDavClient.newCallResponse {
+                url(url)
+                addHeader("Depth","0")
+                method("PROPFIND",EXISTS.toRequestBody("application/xml".toMediaType()))
+            }.use{response->
+                // Missing collection can be created by the subsequent explicit
+                // operation. Other failure statuses are not successful auth.
+                when{
+                    response.code==401->false
+                    response.isSuccessful||response.code==404->{authority.requireCurrent();true}
+                    else->throw WebDavException("WebDAV check failed (HTTP "+response.code+")")
+                }
+            }
+        }
         return kotlin.runCatching {
             webDavClient.newCallResponse {
                 url(url)

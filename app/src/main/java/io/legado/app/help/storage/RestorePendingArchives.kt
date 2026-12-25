@@ -54,12 +54,12 @@ internal object RestorePendingArchives {
             generateKey()
         }
     }
-    private val production=Store(::realStoreKey)
-    fun list(context:Context)=production.list(context)
+    internal val productionStore=Store(::realStoreKey)
+    fun list(context:Context)=productionStore.list(context)
     fun retain(context:Context,archive:File,id:String,format:CompatibleProtectedBackupZip.Format,checkpoint:()->Unit)=
-        production.retain(context,archive,id,format,checkpoint)
-    fun reopen(context:Context,id:String,destination:File,checkpoint:()->Unit)=production.reopen(context,id,destination,checkpoint)
-    fun discard(context:Context,id:String)=production.discard(context,id)
+        productionStore.retain(context,archive,id,format,checkpoint)
+    fun reopen(context:Context,id:String,destination:File,checkpoint:()->Unit)=productionStore.reopen(context,id,destination,checkpoint)
+    fun discard(context:Context,id:String)=productionStore.discard(context,id)
 
     /** Immutable per-instance key provider; production cannot be replaced by a test.
      * Isolated test instances can exercise identical archive bytes/receipt crypto with
@@ -120,17 +120,7 @@ internal object RestorePendingArchives {
         val hex="0123456789abcdef"
         return CharArray(raw.size*2){i->val n=raw[i/2].toInt() and 255;hex[if(i%2==0)n ushr 4 else n and 15]}
     }
-    private fun syncDirectory(directory:File) {
-        require(directory.absoluteFile==directory.canonicalFile)
-        val before=Os.lstat(directory.absolutePath)
-        require(OsConstants.S_ISDIR(before.st_mode))
-        val fd=Os.open(directory.absolutePath,OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW,0)
-        try{
-            val actual=Os.fstat(fd)
-            require(OsConstants.S_ISDIR(actual.st_mode)&&actual.st_dev==before.st_dev&&actual.st_ino==before.st_ino)
-            Os.fsync(fd)
-        }finally{Os.close(fd)}
-    }
+    private fun syncDirectory(directory:File)=ArchiveAtomicFiles.syncDirectory(directory)
     private fun copyExact(source:File,destination:File,expectedBytes:Long,expectedSha:String,checkpoint:()->Unit) {
         require(source.isFile&&owned(source)&&source.length()==expectedBytes && destination.createNewFile())
         val digest=MessageDigest.getInstance("SHA-256")
@@ -211,7 +201,7 @@ internal object RestorePendingArchives {
                             require(opened.file.length()==sourceBytes&&hash(opened.file,checkpoint)==id)
                         }
                         require(!destination.exists())
-                        Os.rename(sealed.file.absolutePath,destination.absolutePath)
+                        ArchiveAtomicFiles.move(sealed.file,destination)
                     }
                     value
                 }finally{secret.fill(0);pass.fill('\u0000')}
@@ -225,7 +215,7 @@ internal object RestorePendingArchives {
             FileOutputStream(File(stage,META)).use{it.write(bytes);it.fd.sync()}
             syncDirectory(stage);checkpoint()
             require(!target.exists())
-            Os.rename(stage.absolutePath,target.absolutePath)
+            ArchiveAtomicFiles.move(stage,target)
             syncDirectory(dir)
             require(receipt(target)==r)
             return Retained(id,true)
@@ -246,7 +236,7 @@ internal object RestorePendingArchives {
                 ProtectedBackupArchive.openVerified(source,checkNotNull(destination.parentFile),pass,checkpoint).use{opened->
                     require(opened.file.length()==r.originalBytes&&hash(opened.file,checkpoint)==id)
                     require(!destination.exists())
-                    Os.rename(opened.file.absolutePath,destination.absolutePath)
+                    ArchiveAtomicFiles.move(opened.file,destination)
                 }
             }finally{pass.fill('\u0000')}
         }

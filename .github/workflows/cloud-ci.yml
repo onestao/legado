@@ -1200,6 +1200,16 @@ jobs:
           run_group migration 'io.legado.app.BookCharacterIdentityMigrationTest#migration116To117PreservesRolesRoutesEdgesAndHistory,io.legado.app.BookCharacterIdentityMigrationTest#migration117To118PreservesBindingsTiersIdentityEdgesAndLegacyUnknown'
           run_group protection 'io.legado.app.help.storage.BackupProtectionKeystoreDeviceTest#realIndependentEncryptedCredentialAndMissingKeyFailClosed'
           run_group pending 'io.legado.app.help.storage.PendingArchiveKeystoreDeviceTest#exactLegacyArchiveRetainedEncryptedAndMissingKeyNeverRegenerated'
+          # Fresh real target UID/owner for the separate legacy positive path. This
+          # is a disposable offline test package only; retain earlier result logs.
+          test "$GITHUB_ACTIONS" = true && test "$PKG" = io.legado.app.tts.test
+          test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
+          test -z "$(adb shell ip -4 route show default | tr -d '\r')"
+          test -z "$(adb shell ip -6 route show default | tr -d '\r')"
+          timeout 15 adb shell am force-stop "$PKG.test"
+          timeout 15 adb shell am force-stop "$PKG"
+          timeout 30 adb shell pm clear "$PKG" | grep -Fx Success
+          run_group legacy 'io.legado.app.help.storage.PendingArchiveKeystoreDeviceTest#actualLegacyRestoreKeepsLocalDataAndRetainsOriginalWithDeviceKey'
           python3 .github/scripts/compose-stage5-device.py verify visual-device-results
       - name: Capture bounded device and renderer diagnostics
         if: always()

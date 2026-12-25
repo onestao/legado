@@ -83,7 +83,8 @@ class App : Application() {
         if (isDebuggable) {
             ThreadUtils.setThreadAssertsDisabledForTesting(true)
         }
-        repairReaderDataBeforeUi()
+        val appearanceStartup = RestoreJournal.recoverProtectedAppearanceBeforeRepair()
+        repairReaderDataBeforeUi(appearanceStartup?.repairAllowed != false)
         oldConfig = Configuration(resources.configuration)
         applyDayNightInit(this)
         registerActivityLifecycleCallbacks(LifecycleHelp)
@@ -92,9 +93,20 @@ class App : Application() {
         Coroutine.async {
             AppearanceRestoreOwnership.withOperation { owner ->
                 val pendingGeneration = RestoreJournal.pendingGenerationForAppearance()
-                RestoreJournal.recoverIfNeeded("应用启动检测到上次恢复未完成")
-                val clearedGeneration = RestoreJournal.markStableIfPending()
-                ProtectedAppearanceInstall.confirmedStableGeneration(pendingGeneration,clearedGeneration)?.let { validated ->
+                val clearedGeneration = if(RestoreJournal.hasProtectedAppearanceJournal()) {
+                    // Only bounded typed appearance recovery shares Main with live
+                    // reader writers; generic file/directory restoration remains IO.
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+                        RestoreJournal.recoverIfNeeded("应用启动检测到上次恢复未完成")
+                        RestoreJournal.markStableIfPending()
+                    }
+                }else if(appearanceStartup==null) {
+                    RestoreJournal.recoverIfNeeded("应用启动检测到上次恢复未完成")
+                    RestoreJournal.markStableIfPending()
+                }else null
+                val validatedGeneration = appearanceStartup?.stableGeneration
+                    ?: ProtectedAppearanceInstall.confirmedStableGeneration(pendingGeneration,clearedGeneration)
+                validatedGeneration?.let { validated ->
                     // No asset deletion here. If a receipt cannot be positively released,
                     // keep its protection; do not block ordinary app startup.
                     runCatching {
@@ -155,13 +167,13 @@ class App : Application() {
         }
     }
 
-    private fun repairReaderDataBeforeUi() {
+    private fun repairReaderDataBeforeUi(repairConfig:Boolean) {
         runCatching {
             appDb.openHelper.writableDatabase
         }.onFailure {
             Log.e("App", "open database before reader data repair failed", it)
         }
-        ReaderDataRepair.repairOnAppStart()
+        if(repairConfig) ReaderDataRepair.repairOnAppStart()
     }
 
     override fun attachBaseContext(base: Context) {

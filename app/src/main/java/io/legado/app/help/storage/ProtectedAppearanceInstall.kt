@@ -24,6 +24,12 @@ internal object AppearanceRestoreOwnership {
         mutex.lock(token)
         try { return block(Operation(token)) } finally { mutex.unlock(token) }
     }
+    /** Main startup must never wait for a concurrent protected operation. */
+    fun <T> tryStartupOperation(block: (Operation) -> T): T? {
+        val token = Any()
+        if (!mutex.tryLock(token)) return null
+        try { return block(Operation(token)) } finally { mutex.unlock(token) }
+    }
     fun cleanup(receiptsRoot: File, block: (ProtectedAppearanceInstall.Protection) -> Unit) {
         if (!mutex.tryLock()) return
         try { block(ProtectedAppearanceInstall.protection(receiptsRoot)) } finally { mutex.unlock() }

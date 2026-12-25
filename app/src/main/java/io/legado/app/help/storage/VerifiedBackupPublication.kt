@@ -13,6 +13,8 @@ import java.util.zip.CRC32
 import java.util.zip.ZipFile
 
 /** Local archive publication only. The target is never opened for writing. */
+internal class BackupPublicationUncertain:IOException("本地备份目标已发布，但复核未完成，请检查目标文件；未确认此前备份仍存在")
+
 internal object VerifiedBackupPublication {
     private const val MAX_ARCHIVE = 8L * 1024 * 1024 * 1024
     private const val MAX_ENTRY = 512L * 1024 * 1024
@@ -86,7 +88,21 @@ internal object VerifiedBackupPublication {
             require(stage.canonicalFile == stage.absoluteFile && target.canonicalFile == target.absoluteFile &&
                 (!target.exists() || target.isFile)) { "备份发布目标已变化" }
             checkActive() // after this point a successful atomic replacement is a local commit
-            atomicReplace(stage, target)
+            try{atomicReplace(stage,target)}catch(e:Exception){
+                // A checked atomic owner callback may discover ambiguity after
+                // the syscall. If the staged name vanished, previous contents
+                // cannot be promised; never blindly overwrite a newer target.
+                if(!stage.exists())throw BackupPublicationUncertain()
+                throw e
+            }
+            // The old name has already been atomically replaced. A post-commit
+            // readback failure is explicitly uncertain, not a claim that the
+            // old archive survived or a reason to overwrite another writer.
+            val exact=runCatching {
+                target.canonicalFile==target.absoluteFile && target.isFile &&
+                    target.inputStream().use { digest(it,proof.bytes,{}) }==proof
+            }.getOrDefault(false)
+            if(!exact)throw BackupPublicationUncertain()
             return Outcome(fileName, proof)
         } finally {
             // delete only our exclusive temporary file; if rename succeeded it no longer exists.

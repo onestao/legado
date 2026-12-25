@@ -7,13 +7,11 @@ import io.legado.app.R
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.PreferKey
 import io.legado.app.exception.NoStackTraceException
-import io.legado.app.help.config.AppConfig
 import io.legado.app.lib.webdav.Authorization
+import io.legado.app.lib.webdav.DefaultWebDavAuthority
 import io.legado.app.lib.webdav.WebDav
 import io.legado.app.lib.webdav.WebDavException
 import io.legado.app.model.remote.RemoteBookWebDav
-import io.legado.app.utils.getPrefString
-import io.legado.app.utils.removePref
 import io.legado.app.utils.toastOnUi
 import io.legado.app.help.http.syncHttpClient
 import io.legado.app.help.storage.BackupArchivePolicy
@@ -38,13 +36,9 @@ import splitties.init.appCtx
 import java.io.File
 import kotlin.system.measureTimeMillis
 
-class WebDavCloudStorageBackend : CloudStorageBackend {
+private typealias WebDavConfig=DefaultWebDavAuthority.Snapshot
 
-    private data class WebDavConfig(
-        val rootUrl: String,
-        val account: String,
-        val password: String
-    )
+class WebDavCloudStorageBackend : CloudStorageBackend {
 
     private data class ConfiguredWebDav(
         val config: WebDavConfig,
@@ -56,59 +50,47 @@ class WebDavCloudStorageBackend : CloudStorageBackend {
     private val configMutex = Mutex()
     @Volatile
     private var configuredWebDav: ConfiguredWebDav? = null
-    var defaultBookWebDav: RemoteBookWebDav? = null
-        private set
-
-    override val isOk: Boolean
-        get() = latestConfigOrNull() != null
-
-    override val isJianGuoYun: Boolean
-        get() = (configuredWebDav?.config?.rootUrl ?: normalizedRootUrl()).startsWith(defaultWebDavUrl, true)
-
-    private fun normalizedRootUrl(): String {
-        val configUrl = appCtx.getPrefString(PreferKey.webDavUrl)?.trim()
-        var url = if (configUrl.isNullOrEmpty()) defaultWebDavUrl else configUrl
-        if (!url.endsWith("/")) url = "$url/"
-        AppConfig.webDavDir?.trim()?.let {
-            if (it.isNotEmpty()) url = "$url$it/"
+    val defaultBookWebDav: RemoteBookWebDav?
+        get() = latestConfigOrNull()?.let{snapshot->
+            // Constructing a default remote-book handle is a local operation.
+            RemoteBookWebDav(snapshot.rootUrl+"books/",Authorization.fromDefault(snapshot),prepareRoot=false)
         }
-        return url
-    }
 
-    private fun latestConfigOrNull(): WebDavConfig? {
-        val account = appCtx.getPrefString(PreferKey.webDavAccount)?.trim().orEmpty()
-        val password = appCtx.getPrefString(PreferKey.webDavPassword).orEmpty()
-        if (account.isEmpty() || password.isEmpty()) return null
-        return WebDavConfig(
-            rootUrl = normalizedRootUrl(),
-            account = account,
-            password = password
-        )
-    }
+    override val isOk:Boolean get()=latestConfigOrNull()!=null
+    override val isJianGuoYun:Boolean get()=
+        DefaultWebDavAuthority.currentRoot()?.toString()?.startsWith(defaultWebDavUrl,true)==true
+
+    private fun latestConfigOrNull():WebDavConfig?=DefaultWebDavAuthority.current()
 
     override suspend fun upConfig() {
-        ensureConfigured(required = false, prepareRoot = false, checkAuth = false)
+        // Preference listeners must not trigger authentication, MKCOL or live
+        // connection tests. Invalidate cached initialized authority only.
+        val current=latestConfigOrNull()
+        if(configuredWebDav?.config!=current)configuredWebDav=null
     }
 
     override suspend fun check() {
-        val webDav = ensureConfigured(prepareRoot = false, checkAuth = false)
-        checkAuthorization(webDav.config.rootUrl, webDav.authorization)
+        val webDav=ensureConfigured(prepareRoot=false,checkAuth=false)
+        checkAuthorization(webDav.config,webDav.authorization)
     }
 
-    private suspend fun checkAuthorization(rootUrl: String, auth: Authorization) {
-        if (!WebDav(rootUrl, auth).check()) {
-            configuredWebDav = null
-            defaultBookWebDav = null
-            appCtx.removePref(PreferKey.webDavPassword)
-            appCtx.toastOnUi(R.string.webdav_application_authorization_error)
+    private suspend fun checkAuthorization(config:WebDavConfig,auth:Authorization){
+        config.requireCurrent()
+        if(!WebDav(config.rootUrl,auth).check()){
+            if(DefaultWebDavAuthority.clearPasswordIfCurrent(config))
+                appCtx.toastOnUi(R.string.webdav_application_authorization_error)
             throw WebDavException(appCtx.getString(R.string.webdav_application_authorization_error))
         }
+        config.requireCurrent()
     }
 
     private suspend fun makeRootDirs(rootUrl: String, auth: Authorization) {
         val elapsed = measureTimeMillis {
             listOf("", "bookProgress/", "books/", "background/", "themes/", "navigationBars/", "topBars/", "coverCollections/", "bubbles/")
-                .forEach { WebDav(rootUrl + it, auth).makeAsDir() }
+                .forEach {
+                    kotlin.check(WebDav(rootUrl + it,auth).makeAsDir()){"WebDAV directory preparation failed"}
+                    auth.defaultAuthority?.requireCurrent()
+                }
         }
         AppLog.put("WebDAV目录初始化完成: ${elapsed}ms")
     }
@@ -261,7 +243,8 @@ class WebDavCloudStorageBackend : CloudStorageBackend {
         val directory: String,
         val account: String,
         val password: String,
-        val backendSetting: String?
+        val backendSetting: String?,
+        val authority:DefaultWebDavAuthority.Snapshot
     ) {
         override fun toString() = "PrivateWebDavUploadConfig"
     }
@@ -269,14 +252,24 @@ class WebDavCloudStorageBackend : CloudStorageBackend {
     /** Typed reads only: the ordinary getPrefString helper may rewrite an
      * invalid preference type, and ordinary checkAuthorization removes passwords. */
     private fun privateUploadConfig(): PrivateUploadConfig {
-        val prefs = appCtx.defaultSharedPreferences
+        val prefs = appCtx.defaultSharedPreferences.all
         return try {
-            val base = prefs.getString(PreferKey.webDavUrl,null)?.trim().orEmpty().ifBlank { defaultWebDavUrl }
-            val directory = prefs.getString(PreferKey.webDavDir,"legado")?.trim().orEmpty()
-            val account = prefs.getString(PreferKey.webDavAccount,null)?.trim().orEmpty()
-            val password = prefs.getString(PreferKey.webDavPassword,null).orEmpty()
+            fun read(key:String,default:String?=null):String?=
+                if(prefs.containsKey(key))prefs[key] as String else default
+            val base = read(PreferKey.webDavUrl)?.trim().orEmpty().ifBlank { defaultWebDavUrl }
+            val directory = read(PreferKey.webDavDir,"legado")?.trim().orEmpty()
+            val account = read(PreferKey.webDavAccount)?.trim().orEmpty()
+            val password = read(PreferKey.webDavPassword).orEmpty()
             require(account.isNotBlank() && password.isNotBlank()) { "WebDAV 备份未配置" }
-            PrivateUploadConfig(base,directory,account,password,prefs.getString(PreferKey.cloudStorageType,null))
+            val authority=DefaultWebDavAuthority.current()?:throw NoStackTraceException("WebDAV 备份配置无效")
+            require(authority.account==account&&authority.password==password&&
+                appCtx.defaultSharedPreferences.all.let{live->
+                    listOf(PreferKey.webDavUrl,PreferKey.webDavDir,PreferKey.webDavAccount,PreferKey.webDavPassword,
+                        PreferKey.cloudStorageType).all{live[it]==prefs[it]}
+                }){
+                "云备份目标已变化，请重新选择"
+            }
+            PrivateUploadConfig(base,directory,account,password,read(PreferKey.cloudStorageType),authority)
         } catch (error: ClassCastException) {
             throw NoStackTraceException("WebDAV 备份配置无效")
         }
@@ -348,6 +341,7 @@ class WebDavCloudStorageBackend : CloudStorageBackend {
         val base = privateUploadDirectory(captured.baseUrl)
         val root = if (captured.directory.isEmpty()) base else
             privateUploadDirectory(base.toString()+captured.directory)
+        require(root==captured.authority.root) { "云备份目标已变化，请重新选择" }
         val baseSegments = base.pathSegments.dropLast(1)
         val rootSegments = root.pathSegments.dropLast(1)
         require(samePrivateOrigin(base,root) && rootSegments.take(baseSegments.size)==baseSegments) {
@@ -490,48 +484,27 @@ class WebDavCloudStorageBackend : CloudStorageBackend {
     }
 
     private suspend fun ensureConfigured(
-        required: Boolean = true,
-        prepareRoot: Boolean = true,
-        checkAuth: Boolean = true
-    ): ConfiguredWebDav {
-        val latestConfig = latestConfigOrNull()
-        if (latestConfig == null) {
-            configuredWebDav = null
-            defaultBookWebDav = null
-            if (required) throw NoStackTraceException("WebDAV not configured")
-            return ConfiguredWebDav(WebDavConfig(normalizedRootUrl(), "", ""), Authorization("", ""))
-        }
-        configuredWebDav?.takeIf { it.config == latestConfig }?.let { configured ->
-            if (!prepareRoot || configured.rootReady) return configured
-        }
-        return configMutex.withLock {
-            val lockedConfig = latestConfigOrNull()
-            if (lockedConfig == null) {
-                configuredWebDav = null
-                defaultBookWebDav = null
-                if (required) throw NoStackTraceException("WebDAV not configured")
-                return@withLock ConfiguredWebDav(WebDavConfig(normalizedRootUrl(), "", ""), Authorization("", ""))
-            }
-            configuredWebDav?.takeIf { it.config == lockedConfig }?.let { configured ->
-                if (!prepareRoot || configured.rootReady) return@withLock configured
-            }
-            val auth = Authorization(lockedConfig.account, lockedConfig.password)
-            if (checkAuth && configuredWebDav?.config != lockedConfig) {
-                checkAuthorization(lockedConfig.rootUrl, auth)
-            }
-            val base = ConfiguredWebDav(
-                config = lockedConfig,
-                authorization = auth,
-                rootReady = configuredWebDav?.takeIf { it.config == lockedConfig }?.rootReady == true
-            )
-            val configured = if (prepareRoot && !base.rootReady) {
-                makeRootDirs(lockedConfig.rootUrl, auth)
-                base.copy(rootReady = true)
-            } else {
-                base
-            }
-            defaultBookWebDav = RemoteBookWebDav("${lockedConfig.rootUrl}books/", auth)
-            configuredWebDav = configured
+        prepareRoot:Boolean=true,
+        checkAuth:Boolean=true
+    ):ConfiguredWebDav {
+        val current=latestConfigOrNull()?:throw NoStackTraceException("WebDAV not configured")
+        configuredWebDav?.takeIf{it.config==current&&(!prepareRoot||it.rootReady)}?.let{return it}
+        return configMutex.withLock{
+            // Never adopt a different account mid-operation just because the
+            // user edited settings while this coroutine waited for preparation.
+            current.requireCurrent()
+            configuredWebDav?.takeIf{it.config==current&&(!prepareRoot||it.rootReady)}?.let{return@withLock it}
+            val auth=Authorization.fromDefault(current)
+            if(checkAuth&&configuredWebDav?.config!=current)checkAuthorization(current,auth)
+            val base=ConfiguredWebDav(current,auth,
+                rootReady=configuredWebDav?.takeIf{it.config==current}?.rootReady==true)
+            val configured=if(prepareRoot&&!base.rootReady){
+                makeRootDirs(current.rootUrl,auth)
+                current.requireCurrent()
+                base.copy(rootReady=true)
+            }else base
+            current.requireCurrent()
+            configuredWebDav=configured
             configured
         }
     }

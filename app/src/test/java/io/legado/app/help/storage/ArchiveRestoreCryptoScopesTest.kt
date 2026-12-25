@@ -83,7 +83,7 @@ class ArchiveRestoreCryptoScopesTest {
                         archive::decrypt,local::encrypt,local::decrypt)
                     val mapped=first.http.exact.getValue(11L)
                     assertNotEquals(11L,mapped);assertEquals(localRow,target.httpTTSDao.get(11))
-                    val marker=File(q,"restore-source-map-v2.pending")
+                    val marker=File(q,RestoreSourceApproval.mapFile(hash))
                     assertLocalMarker(marker,archive,local,hash)
                     val before=marker.readBytes()
                     val badLocal=RestoreSourceApproval.previewWithArchive(target,dir,q,hash,prefs,archive::decrypt,archive::decrypt)

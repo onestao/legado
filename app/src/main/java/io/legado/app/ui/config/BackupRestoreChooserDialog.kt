@@ -51,7 +51,7 @@ class BackupRestoreChooserDialog : ComposeDialogFragment() {
                                     rememberAppManagementPalette(),{query=it;selected=null})
                                 Text(stringResource(R.string.p9b_backup_matches,filtered.size,entries.size),
                                     color=style.secondaryText,fontSize=13.sp)
-                                LazyColumn(Modifier.fillMaxWidth().heightIn(max=340.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                                LazyColumn(Modifier.fillMaxWidth().heightIn(max=340.dp).testTag("cloud-entry-list"),verticalArrangement=Arrangement.spacedBy(6.dp)) {
                                     if(!value.complete) {
                                         item("partial"){Text(stringResource(R.string.backup_protection_scan_partial),
                                             color=style.primaryText,fontSize=13.sp)}

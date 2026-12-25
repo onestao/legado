@@ -26,8 +26,21 @@ class BackupPreferenceXmlTest {
             .putBoolean("bool",true).putInt("int",-12).putLong("long",123456789012L)
             .putFloat("float",-1.25f).putStringSet("set",setOf("a<&","中文",""))
             .putStringSet("empty-set",emptySet()).commit()
-        assertEquals(values,BackupPreferenceXml.read(File(app.applicationInfo.dataDir,
-            "shared_prefs/xml-real-fixture.xml")))
+        val persisted=File(app.applicationInfo.dataDir,"shared_prefs/xml-real-fixture.xml")
+        // An independent XML parser gives the exact persisted string, including
+        // platform serializer-inserted indentation. Never erase intentional
+        // trailing spaces simply to match a fixture's earlier in-memory value.
+        val factory=javax.xml.parsers.DocumentBuilderFactory.newInstance()
+        factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl",true)
+        val nodes=factory.newDocumentBuilder().parse(persisted).getElementsByTagName("string")
+        val platformString=(0 until nodes.length).map{nodes.item(it) as org.w3c.dom.Element}
+            .single{it.getAttribute("name")=="string<&"}.textContent
+        assertEquals(values+("string<&" to platformString),BackupPreferenceXml.read(persisted))
+        assertTrue(platformString.startsWith(values["string<&"] as String))
+        val literal=File(app.cacheDir,"fixture-whitespace.xml").apply{
+            writeText("<map><string name='value'>x\n    </string></map>")
+        }
+        assertEquals(mapOf("value" to "x\n    "),BackupPreferenceXml.read(literal))
         assertTrue(runCatching{BackupPreferenceXml.write(file,mapOf("bad" to setOf(12)))}.isFailure)
         assertEquals(values,BackupPreferenceXml.read(file))
     }
