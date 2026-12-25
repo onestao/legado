@@ -381,6 +381,8 @@ jobs:
               'g1-main:io.legado.app.ui.main.MainChromeInteractiveDeviceTest#productionMainChromeUsesRealCacheAndSingleRoute'
               'player-tts:io.legado.app.ui.book.read.PlayerRawOpticsDeviceTest#ttsMaterialActualPrimaryOpticsAndCallbacks'
               'player-audio:io.legado.app.ui.book.read.PlayerRawOpticsDeviceTest#audioMiuixActualPrimaryOpticsAndCallbacks'
+              'player-tts-illustrated:io.legado.app.ui.book.read.PlayerRawOpticsDeviceTest#ttsMaterialIllustratedCoverPrimaryOpticsAndCallbacks'
+              'player-audio-illustrated:io.legado.app.ui.book.read.PlayerRawOpticsDeviceTest#audioMiuixIllustratedCoverPrimaryOpticsAndCallbacks'
             )
             for entry in "${PHASE4_FILTERS[@]}"; do
               [ "$cleanup_failed" = false ] || break
@@ -479,7 +481,7 @@ jobs:
                   verify_phase4(out, verify)
               except (AssertionError,OSError,ValueError) as exc:
                   failures.append('Phase4 production/backend optics: '+str(exc))
-          total=7 if os.environ['HAS_PHASE4']=='true' else (3 if os.environ['HAS_G0']=='true' else 2)
+          total=9 if os.environ['HAS_PHASE4']=='true' else (3 if os.environ['HAS_G0']=='true' else 2)
           (out/'device-instrumentation-summary.txt').write_text(
               ('FAIL\n'+'\n'.join(failures) if failures else f'PASS exact {total} methods')+'\n')
           assert not failures, failures

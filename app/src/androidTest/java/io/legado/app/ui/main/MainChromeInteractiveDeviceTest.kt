@@ -27,6 +27,7 @@ import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.viewpager.widget.ViewPager
 import com.google.android.material.navigation.NavigationBarView
 import io.legado.app.R
 import io.legado.app.constant.PreferKey
@@ -430,19 +431,81 @@ class MainChromeInteractiveDeviceTest {
                             r.successfulDraws>0 && r.lastSampleAvailable }==true
                     }
                     snapshot(scenario,"$name-product.png").recycle()
+                    scenario.onActivity{a->
+                        val source=a.findViewById<MainGlassContentLayout>(R.id.content_container)
+                        val revision=checkNotNull(source.glassContentRevision)
+                        assertEquals("Two actual main/search consumers",2,source.glassFallbackListenerCountForTest)
+                        class SyntheticRecordFailure:RuntimeException()
+                        val thrown=runCatching {
+                            source.withGlassProxyRecord {
+                                assertEquals(1,source.glassProxyRecordDepthForTest)
+                                source.withGlassProxyRecord {
+                                    assertEquals(2,source.glassProxyRecordDepthForTest)
+                                    throw SyntheticRecordFailure()
+                                }
+                            }
+                        }.exceptionOrNull()
+                        assertTrue(thrown is SyntheticRecordFailure)
+                        assertEquals(0,source.glassProxyRecordDepthForTest)
+                        assertEquals(revision,source.glassContentRevision)
+                    }
+                    // Exercise real independent search renderer release and
+                    // reattachment before measuring stationary optical frames.
+                    scenario.onActivity{a->
+                        val source=a.findViewById<MainGlassContentLayout>(R.id.content_container)
+                        val search=a.findViewById<StableLiquidGlassView>(R.id.search_button_glass_view)
+                        search.bind(null)
+                        assertEquals("Only detached search listener released",1,source.glassFallbackListenerCountForTest)
+                        search.bind(source)
+                    }
+                    waitFor(scenario,"actual search renderer rebind and own listener"){
+                        val source=it.findViewById<MainGlassContentLayout>(R.id.content_container)
+                        it.findViewById<StableLiquidGlassView>(R.id.search_button_glass_view).glassReady&&
+                            source.glassFallbackListenerCountForTest==2
+                    }
+                    var idleRaw=0
+                    var idleRevision=0L
+                    var idleFallbackRefreshes=0L
+                    var idleSearchFallbackRefreshes=0L
                     repeat(2){index->
                         SystemClock.sleep(500)
                         scenario.onActivity{a->
                             val h=a.findViewById<StableLiquidGlassView>(R.id.bottom_navigation_glass_view)
+                            val source=a.findViewById<MainGlassContentLayout>(R.id.content_container)
                             val r=checkNotNull(a.mainChromeRawReaderForTest)
+                            val revision=checkNotNull(source.glassContentRevision)
+                            val diagnostic=checkNotNull(h.nativeCaptureDiagnostics)
                             checkpoint("actual idle observation $name elapsedMs="+(index+1)*500+
                                 " focus="+a.window.decorView.hasWindowFocus()+" raw="+h.nativeCaptureCount+
-                                " pixels="+h.nativeCapturePixels+" draws="+r.successfulDraws)
+                                " pixels="+h.nativeCapturePixels+" draws="+r.successfulDraws+
+                                " producer="+revision+" damage="+source.glassDamageEvents+
+                                " layout="+source.glassLayoutEvents+
+                                " normalFallback="+source.glassNormalDrawFallbackEvents+" diagnostics="+diagnostic)
+                            assertEquals(revision,diagnostic.producerRevision)
+                            val searchDiagnostic=checkNotNull(a.findViewById<StableLiquidGlassView>(
+                                R.id.search_button_glass_view).nativeCaptureDiagnostics)
+                            assertTrue("At most one fallback frame per actual source event",
+                                diagnostic.unobservedRefreshes<=source.glassNormalDrawFallbackEvents)
+                            assertTrue("Independent search fallback bounded",
+                                searchDiagnostic.unobservedRefreshes<=source.glassNormalDrawFallbackEvents)
+                            if(index==0){
+                                idleRaw=h.nativeCaptureCount;idleRevision=revision
+                                idleFallbackRefreshes=diagnostic.unobservedRefreshes
+                                idleSearchFallbackRefreshes=searchDiagnostic.unobservedRefreshes
+                            }else{
+                                assertEquals("Static main fallback does not schedule frames",idleFallbackRefreshes,
+                                    diagnostic.unobservedRefreshes)
+                                assertEquals("Static search fallback does not schedule frames",idleSearchFallbackRefreshes,
+                                    searchDiagnostic.unobservedRefreshes)
+                                assertEquals("Stationary real Main source producer",idleRevision,revision)
+                                assertEquals("Stationary real Main must not recapture",idleRaw,h.nativeCaptureCount)
+                                assertEquals("Final genuine source frame recorded",revision,diagnostic.recordedRevision)
+                            }
                         }
                     }
                     var slots=emptyMap<Int,Rect>()
                     lateinit var pattern:View
-                    lateinit var content:FrameLayout
+                    lateinit var content:MainGlassContentLayout
                     lateinit var host:StableLiquidGlassView
                     var phase=0
                     scenario.onActivity { a ->
@@ -466,26 +529,66 @@ class MainChromeInteractiveDeviceTest {
                             leftMargin=pos[0]-cp[0];topMargin=pos[1]-cp[1]
                         })
                     }
-                    var raw=0;var draws=0
+                    var raw=0;var draws=0;var producer=0L
                     SystemClock.sleep(1200)
+                    var originalPatternWidth=0
+                    scenario.onActivity {
+                        originalPatternWidth=pattern.width
+                        assertTrue(originalPatternWidth>2)
+                        raw=host.nativeCaptureCount
+                        producer=checkNotNull(content.glassContentRevision)
+                        pattern.layoutParams=pattern.layoutParams.also{it.width=originalPatternWidth-2}
+                    }
+                    waitFor(scenario,"actual source child geometry change") {
+                        pattern.width==originalPatternWidth-2 &&
+                            checkNotNull(content.glassContentRevision)>producer && host.nativeCaptureCount>raw
+                    }
+                    scenario.onActivity {
+                        raw=host.nativeCaptureCount
+                        producer=checkNotNull(content.glassContentRevision)
+                        pattern.layoutParams=pattern.layoutParams.also{it.width=originalPatternWidth}
+                    }
+                    waitFor(scenario,"actual restored source child geometry") {
+                        pattern.width==originalPatternWidth &&
+                            checkNotNull(content.glassContentRevision)>producer && host.nativeCaptureCount>raw
+                    }
                     scenario.onActivity { a ->
                         raw=host.nativeCaptureCount
                         draws=checkNotNull(a.mainChromeRawReaderForTest).successfulDraws
+                        producer=checkNotNull(content.glassContentRevision)
+                        // Existing explicit self-invalidation must still be a
+                        // genuine producer event, not confused with chrome.
+                        content.invalidate()
                     }
-                    phase=1
-                    scenario.onActivity { pattern.invalidate() }
-                    waitFor(scenario,"actual source change") { a ->
-                        host.nativeCaptureCount>raw && checkNotNull(a.mainChromeRawReaderForTest).successfulDraws>draws
+                    waitFor(scenario,"actual source self-invalidation") { a ->
+                        checkNotNull(content.glassContentRevision)>producer &&
+                            host.nativeCaptureCount>raw &&
+                            checkNotNull(a.mainChromeRawReaderForTest).successfulDraws>draws
+                    }
+                    scenario.onActivity { a ->
+                        raw=host.nativeCaptureCount
+                        draws=checkNotNull(a.mainChromeRawReaderForTest).successfulDraws
+                        producer=checkNotNull(content.glassContentRevision)
+                        phase=1
+                        pattern.invalidate()
+                    }
+                    waitFor(scenario,"actual descendant source change") { a ->
+                        checkNotNull(content.glassContentRevision)>producer &&
+                            host.nativeCaptureCount>raw &&
+                            checkNotNull(a.mainChromeRawReaderForTest).successfulDraws>draws
                     }
                     SystemClock.sleep(350)
                     val initial=snapshot(scenario,"$name-pattern.png")
-                    var sample:Rect?=null;var count=0
+                    var sample:Rect?=null;var count=0;var settledRevision=0L
                     scenario.onActivity { a ->
                         val r=checkNotNull(a.mainChromeRawReaderForTest)
                         val b=checkNotNull(r.lastSampleWindowBounds)
                         sample=Rect(b.left,b.top,b.right,b.bottom)
                         assertTrue(sample!!.width().toLong()*sample!!.height()<=120_000)
                         count=host.nativeCaptureCount;draws=r.successfulDraws
+                        settledRevision=checkNotNull(content.glassContentRevision)
+                        assertEquals("Latest real source generation recorded",settledRevision,
+                            checkNotNull(host.nativeCaptureDiagnostics).recordedRevision)
                     }
                     val book=slots.getValue(R.id.menu_bookshelf)
                     val stats=slots.getValue(R.id.menu_read_record)
@@ -507,6 +610,9 @@ class MainChromeInteractiveDeviceTest {
                         val rb=checkNotNull(r.lastSampleWindowBounds)
                         fixed=Rect(rb.left,rb.top,rb.right,rb.bottom)
                         draws=r.successfulDraws
+                        checkpoint("actual neutral producer="+content.glassContentRevision+
+                            " raw="+host.nativeCaptureCount+" diagnostics="+host.nativeCaptureDiagnostics)
+                        assertEquals("Lens-only press does not invalidate actual source",settledRevision,content.glassContentRevision)
                         assertEquals(count,host.nativeCaptureCount)
                         a.setMainChromeChromaticForTest(true)
                     }
@@ -519,6 +625,7 @@ class MainChromeInteractiveDeviceTest {
                         val r=checkNotNull(a.mainChromeRawReaderForTest)
                         val rb=checkNotNull(r.lastSampleWindowBounds)
                         assertEquals("Same physical pressured geometry",fixed,Rect(rb.left,rb.top,rb.right,rb.bottom))
+                        assertEquals("Same actual producer generation",settledRevision,content.glassContentRevision)
                         assertEquals("Same raw source",count,host.nativeCaptureCount)
                     }
                     val optical=fringe(neutral,pressed,fixed)
@@ -539,6 +646,7 @@ class MainChromeInteractiveDeviceTest {
                     snapshot(scenario,"$name-drag.png").recycle()
                     scenario.onActivity { a ->
                         assertEquals(R.id.menu_bookshelf, selected(a))
+                        assertEquals("Drag cannot invalidate actual source",settledRevision,content.glassContentRevision)
                         assertEquals("Real static source must not recapture during lens-only gesture",count,host.nativeCaptureCount)
                     }
                     send(down,MotionEvent.ACTION_CANCEL,stats.centerX(),book.centerY())
@@ -546,7 +654,16 @@ class MainChromeInteractiveDeviceTest {
                     scenario.onActivity { a -> assertEquals(R.id.menu_bookshelf,selected(a)) }
                     snapshot(scenario,"$name-cancel.png").recycle()
                     scenario.onActivity { content.removeView(pattern) }
-                    scenario.onActivity{assertTrue(it.window.decorView.hasWindowFocus())}
+                    waitFor(scenario,"actual source structure removal") {
+                        checkNotNull(content.glassContentRevision)>settledRevision && host.nativeCaptureCount>count
+                    }
+                    var beforeRouteRaw=0;var beforeRouteRevision=0L;var beforePage=0
+                    scenario.onActivity{
+                        assertTrue(it.window.decorView.hasWindowFocus())
+                        beforeRouteRaw=host.nativeCaptureCount
+                        beforeRouteRevision=checkNotNull(content.glassContentRevision)
+                        beforePage=it.findViewById<ViewPager>(R.id.view_pager_main).currentItem
+                    }
                     val again=SystemClock.uptimeMillis()
                     send(again,MotionEvent.ACTION_DOWN,book.centerX(),book.centerY())
                     for(i in 1..6) {
@@ -555,6 +672,11 @@ class MainChromeInteractiveDeviceTest {
                     }
                     send(again,MotionEvent.ACTION_UP,stats.centerX(),book.centerY())
                     waitFor(scenario,"single real changed route") { selected(it)==R.id.menu_read_record }
+                    waitFor(scenario,"actual ViewPager route source refresh") {
+                        it.findViewById<ViewPager>(R.id.view_pager_main).currentItem!=beforePage &&
+                            checkNotNull(content.glassContentRevision)>beforeRouteRevision &&
+                            host.nativeCaptureCount>beforeRouteRaw
+                    }
                     snapshot(scenario,"$name-route.png").recycle()
                     // Actual click remains existing dispatch, no second owner.
                     val me=slots.getValue(R.id.menu_my_config)
@@ -569,6 +691,11 @@ class MainChromeInteractiveDeviceTest {
                     waitFor(scenario,"off removes raw consumer") {
                         it.mainChromeRawReaderForTest==null &&
                             !it.findViewById<StableLiquidGlassView>(R.id.bottom_navigation_glass_view).glassReady
+                    }
+                    scenario.onActivity{a->
+                        assertEquals("Destroyed source has no fallback listeners",0,content.glassFallbackListenerCountForTest)
+                        assertEquals("Off source has no active fallback listeners",0,
+                            a.findViewById<MainGlassContentLayout>(R.id.content_container).glassFallbackListenerCountForTest)
                     }
                     snapshot(scenario,"$name-off.png").recycle()
                     File(out,"metrics.txt").appendText("$name real 5 tabs; press/drag/cancel/route/tap/off; static raw=$count PASS\n")

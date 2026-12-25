@@ -1,4 +1,5 @@
 """Phase4 exact device evidence only; no simulator rendering or test execution."""
+import math
 import re
 import runpy
 import sys
@@ -13,10 +14,16 @@ METHODS = {
                    "ttsMaterialActualPrimaryOpticsAndCallbacks"),
     "player-audio": ("io.legado.app.ui.book.read.PlayerRawOpticsDeviceTest",
                      "audioMiuixActualPrimaryOpticsAndCallbacks"),
+    "player-tts-illustrated": ("io.legado.app.ui.book.read.PlayerRawOpticsDeviceTest",
+                               "ttsMaterialIllustratedCoverPrimaryOpticsAndCallbacks"),
+    "player-audio-illustrated": ("io.legado.app.ui.book.read.PlayerRawOpticsDeviceTest",
+                                 "audioMiuixIllustratedCoverPrimaryOpticsAndCallbacks"),
 }
 MAIN_ENGINES = ("miuix", "material_expressive")
 B_PREFIXES = {"player-tts": "tts-MATERIAL_EXPRESSIVE-light",
-              "player-audio": "audio-MIUIX-dark"}
+              "player-audio": "audio-MIUIX-dark",
+              "player-tts-illustrated": "tts-MATERIAL_EXPRESSIVE-light-illustrated",
+              "player-audio-illustrated": "audio-MIUIX-dark-illustrated"}
 FILES = {
     "g1-compose": tuple(f"g1-compose/{n}.png" for n in
         ("neutral","dispersion","inverted","drag","outside","oversized","off")) +
@@ -26,7 +33,12 @@ FILES = {
         ("g1-main/metrics.txt",),
 }
 for key, stem in B_PREFIXES.items():
-    extra = ("pressed",) if key == "player-tts" else ("clock-only","long-pressed")
+    illustrated = key.endswith("-illustrated")
+    extra = ("pressed",) if key.startswith("player-tts") else ("clock-only","long-pressed")
+    if illustrated:
+        extra += ("idle-before-press", "dragged", "released")
+        if key.startswith("player-audio"):
+            extra += ("pressed",)
     FILES[key] = tuple(f"player-optics/{stem}-{n}.png" for n in
         ("chromatic-off","chromatic-on",*extra,"after-pointer","narrow","default-cover-paused","glass-off","eink")) + (
         f"player-optics/{stem}-metrics.txt",)
@@ -35,16 +47,65 @@ def verify_player_profile(data, group):
     # Same actual method emits measured source contrast bounds before PixelCopy.
     # No derived/simulated image or counter-only result substitutes for the
     # original shader and RGB evidence below.
-    rows = re.findall(r"^realDockTintAlpha=(\S+) sourceBounds=\[([^\]\r\n]+)\]$", data, re.M)
+    rows = re.findall(r"^realDockTintAlpha=(\S+) realLocalTintAlpha=(\S+) sourceBounds=\[([^\]\r\n]+)\] localFill=([0-9a-f]{1,8}) localInk=([0-9a-f]{1,8})$", data, re.M)
     assert len(rows) == 1, (group, "missing/duplicate actual dock tint metrics")
-    alpha, bound_text = rows[0]
-    assert 0.0 <= float(alpha) <= 1.0, (group, "invalid actual dock tint alpha")
+    alpha, local_alpha, bound_text, fill, ink = rows[0]
+    assert all(0.0 <= float(value) <= 1.0 for value in (alpha,local_alpha)), (group, "invalid actual tint alpha")
+    assert int(fill,16) != int(ink,16), (group, "actual material ink and fill must differ")
     bounds = bound_text.split(", ")
     assert all(re.fullmatch(r"[0-9a-f]{1,8}", value) for value in bounds), (group, "invalid source ARGB bounds")
     assert len({int(value, 16) for value in bounds}) >= 2, (group, "missing distinct actual source ARGB quantities")
 
+def one(data, pattern, group):
+    rows = re.findall(pattern, data, re.M)
+    assert len(rows) == 1, (group, "missing/duplicate exact optical metric", pattern)
+    return rows[0]
+
+def verify_player_optics(data, group):
+    illustrated = group.endswith("-illustrated")
+    roi, changed, fringe, delta = map(int, one(data,
+        r"^rect=.+ roi=(\d+) changed=(\d+) chromaticDeltaPixels=(\d+) maxChromaticDelta=(\d+)$", group))
+    assert roi > 0 and max(4,roi//500) <= changed <= roi and 0 <= fringe <= changed and 0 <= delta <= 510, group
+    threshold = max(2,roi//1000)
+    # The original centered source is an explicit measured control, NOT a
+    # successful fringe proof. The two illustrated cases remain positive.
+    controls = re.findall(r"^CENTERED_CONTROL chromaticPixels=(\d+) originalPositiveThreshold=(\d+) positiveGate=NOT_APPLICABLE$",data,re.M)
+    if illustrated:
+        assert not controls and fringe >= threshold and delta >= 3, (group,"actual positive RGB fringe")
+    else:
+        assert controls == [(str(fringe),str(threshold))], (group,"exact centered control classification")
+    for name, mode in (("before","false"),("after","true")):
+        observed = one(data, rf"^{name}=(Observation\(.+)$", group)
+        assert "sampleAvailable=true" in observed and f"actualChromatic={mode}" in observed and "coverReady=true" in observed, (group,name)
+    scale, probes, strong, quadrants, maximum = one(data,
+        rf"^coverGradientPreflight illustrated={str(illustrated).lower()} scale=(\S+) probes=(\d+) strong=(\d+) quadrants=\[([^\]\r\n]*)\] maxGradient=(\d+)$",group)
+    assert math.isfinite(float(scale)) and float(scale)>0 and int(probes)>0 and 0<=int(strong)<=int(probes) and 0<=int(maximum)<=255,group
+    values = quadrants.split(", ") if quadrants else []
+    assert len(values)==len(set(values)) and set(values)<=set("0123"),group
+    if illustrated:
+        assert int(strong)>=24 and len(values)>=2 and int(maximum)>=96, group
+        for stage in ("press","drag"):
+            rim, sectors, spread = one(data,
+                rf"^realSpecular stage={stage} changedRim=(\d+) sectorLumaDelta=\[([^\]\r\n]+)\] directionalSpread=(\S+)$",group)
+            sector = list(map(float,sectors.split(", ")))
+            spread = float(spread)
+            assert len(sector)==8 and all(math.isfinite(v) and -255<=v<=255 for v in sector),group
+            assert int(rim)>=12 and math.isfinite(spread) and spread>=.75 and math.isclose(spread,max(sector)-min(sector),abs_tol=1e-8),group
+        angles=[]
+        for label in ("realHeld","realDrag"):
+            held=one(data,rf"^{label}=(Observation\(.+)$",group)
+            pressure, angle = one(held,r"pressure=(\S+), lightAngle=([^,)]+)\)",group)
+            assert math.isfinite(float(pressure)) and float(pressure)>=.8 and math.isfinite(float(angle)),group
+            angles.append(float(angle))
+        assert abs((angles[1]-angles[0]+180)%360-180)>=10,group
+    pixel, expected, difference = one(data,
+        r"^ordinaryFallbackPixel=([0-9a-f]{1,8}) expected=([0-9a-f]{1,8}) delta=(\d+)$",group)
+    physical = max(abs(((int(pixel,16)>>shift)&255)-((int(expected,16)>>shift)&255)) for shift in (0,8,16))
+    assert physical==int(difference)<=3, (group,"ordinary fallback pixel")
+    verify_player_profile(data,group)
+
 def verify_phase4(out, verify_status):
-    # Keep old device status parser exactly, independently check all four new
+    # Keep old device status parser exactly, independently check all six
     # methods and actual PixelCopy file contracts. Verify every group even
     # when a different method failed so the resulting diagnosis is complete.
     failures = []
@@ -69,9 +130,7 @@ def verify_phase4(out, verify_status):
                     assert len(m)==1 and int(m[0][0])>=20 and float(m[0][1])>=.5,engine
                     assert len(re.findall(rf"^{engine} real 5 tabs; press/drag/cancel/route/tap/off; static raw=[1-9]\d* PASS$",data,re.M))==1,engine
             else:
-                assert re.search(r"rect=.+ roi=.+ changed=[1-9]\d* chromaticDeltaPixels=[1-9]\d* maxChromaticDelta=[1-9]\d*",data),group
-                assert "before=" in data and "after=" in data,group
-                verify_player_profile(data, group)
+                verify_player_optics(data, group)
             print("PASS complete actual Phase4 device evidence",group)
         except (AssertionError, OSError, ValueError) as exc:
             failures.append(group+": "+str(exc))

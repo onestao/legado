@@ -21,6 +21,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.findViewTreeLifecycleOwner
 import com.qmdeve.liquidglass.Config
 import com.qmdeve.liquidglass.LiquidGlass
+import io.legado.app.BuildConfig
 import io.legado.app.utils.dpToPx
 
 /**
@@ -30,11 +31,30 @@ import io.legado.app.utils.dpToPx
  * internal glass field later. If the view detaches before that runnable runs,
  * the field becomes null and the app can crash or keep a stale bound state.
  */
+/** Opt-in producer hardware damage generation, read on the UI thread only. */
+internal interface GlassContentRevisionSource {
+    /** Null unless this is the real attached hardware producer. */
+    val glassContentRevision: Long?
+    fun <T> withGlassProxyRecord(block: () -> T): T
+    fun addUnobservedDrawListener(listener: Runnable)
+    fun removeUnobservedDrawListener(listener: Runnable)
+}
+
+/** Debug-only snapshots; no per-frame log, content or object identities. */
+internal data class NativeGlassCaptureDiagnostics(
+    val producerRevision: Long?,
+    val recordedRevision: Long?,
+    val dirtyWithoutRevision: Long,
+    val changedDuringRecord: Long,
+    val unobservedRefreshes: Long
+)
+
 internal interface StableGlassRenderer {
     val view: View
     val isReady: Boolean get() = true
     val captureCount: Int get() = 0
     val capturePixels: Int get() = 0
+    val captureDiagnostics: NativeGlassCaptureDiagnostics? get() = null
     fun init(source: ViewGroup)
     fun updateParameters()
     fun configureCapture(intervalMs: Long, pixelBudget: Int) = Unit
@@ -73,6 +93,30 @@ private class BoundedNativeGlassSource(
     private var refreshRequested = false
     private var ownReadyRefreshUntil = 0L
     private var lastSourceDirty = false
+    private var recordedRevision: Long? = null
+    private var dirtyWithoutRevision = 0L
+    private var changedDuringRecord = 0L
+    private var unobservedRefreshes = 0L
+    private var observedProducer: GlassContentRevisionSource? = null
+    private var unobservedFramePending = false
+    private val refreshUnobservedFrame = Runnable {
+        unobservedFramePending = false
+        if (isAttachedToWindow && lens.isAttachedToWindow && source === observedProducer) {
+            if (BuildConfig.DEBUG) unobservedRefreshes++
+            // Only the consumer gets one additional frame. The existing
+            // pre-draw/interval policy still owns actual raw recording.
+            lens.invalidate()
+        }
+    }
+    private val unobservedDrawListener = Runnable {
+        if (!unobservedFramePending && isAttachedToWindow && lens.isAttachedToWindow) {
+            unobservedFramePending = true
+            postOnAnimation(refreshUnobservedFrame)
+        }
+    }
+    val captureDiagnostics: NativeGlassCaptureDiagnostics? get() = if (BuildConfig.DEBUG)
+        NativeGlassCaptureDiagnostics((source as? GlassContentRevisionSource)?.glassContentRevision,
+            recordedRevision, dirtyWithoutRevision, changedDuringRecord, unobservedRefreshes) else null
     private var ready = false
     private var failedRect: Rect? = null
     var onReady: ((Boolean) -> Unit)? = null
@@ -103,6 +147,24 @@ private class BoundedNativeGlassSource(
         if (source === value) return
         release()
         source = value
+        observeProducer()
+    }
+
+    private fun observeProducer() {
+        val producer = (source as? GlassContentRevisionSource)?.takeIf {
+            it.glassContentRevision != null && isAttachedToWindow
+        }
+        if (producer === observedProducer) return
+        stopObservingProducer()
+        observedProducer = producer
+        producer?.addUnobservedDrawListener(unobservedDrawListener)
+    }
+
+    private fun stopObservingProducer() {
+        observedProducer?.removeUnobservedDrawListener(unobservedDrawListener)
+        observedProducer = null
+        removeCallbacks(refreshUnobservedFrame)
+        unobservedFramePending = false
     }
 
     fun configureCapture(interval: Long, budget: Int) {
@@ -144,6 +206,7 @@ private class BoundedNativeGlassSource(
         refreshRequested = false
         ownReadyRefreshUntil = 0L
         lastSourceDirty = false
+        recordedRevision = null
     }
 
     private fun sourceIsDirty(content: ViewGroup): Boolean {
@@ -158,12 +221,19 @@ private class BoundedNativeGlassSource(
     }
 
     fun release() {
+        stopObservingProducer()
         clearCapture()
         source = null
         failedRect = null
     }
 
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        observeProducer()
+    }
+
     override fun onDetachedFromWindow() {
+        stopObservingProducer()
         clearCapture()
         super.onDetachedFromWindow()
     }
@@ -239,11 +309,26 @@ private class BoundedNativeGlassSource(
         val geometryChanged = lastRect != rect
         val now = SystemClock.uptimeMillis()
         val remaining = intervalMs - (now - lastCaptureMs)
-        val dirty = sourceIsDirty(content)
-        val ownReadyRefresh = now <= ownReadyRefreshUntil && ownReadyRefreshUntil != 0L
-        ownReadyRefreshUntil = 0L
-        val realSourceChange = dirty && (!ownReadyRefresh || !lastSourceDirty)
-        lastSourceDirty = dirty
+        val producer = content as? GlassContentRevisionSource
+        val revision = producer?.glassContentRevision
+        if (revision != null && producer !== observedProducer) observeProducer()
+        val realSourceChange = if (revision != null) {
+            // The main content producer has a genuine hardware damage event.
+            // A persistent Android isDirty level is not another source frame.
+            // Consumer redraws (including our own observed rawRevision) do
+            // not increment this sibling's generation.
+            val changed = revision != recordedRevision
+            if (BuildConfig.DEBUG && !changed && sourceIsDirty(content)) dirtyWithoutRevision++
+            changed
+        } else {
+            // Preserve generic host behavior and the original readiness guard.
+            val dirty = sourceIsDirty(content)
+            val ownReadyRefresh = now <= ownReadyRefreshUntil && ownReadyRefreshUntil != 0L
+            ownReadyRefreshUntil = 0L
+            val changed = dirty && (!ownReadyRefresh || !lastSourceDirty)
+            lastSourceDirty = dirty
+            changed
+        }
         val needsRecord = !ready || geometryChanged || refreshRequested || realSourceChange
         if (needsRecord && (!ready || geometryChanged || refreshRequested || remaining <= 0)) {
             cancelTrailing()
@@ -258,7 +343,11 @@ private class BoundedNativeGlassSource(
                     val saved = recording.save()
                     recording.clipRect(0, 0, width, height)
                     recording.translate(-x.toFloat(), -y.toFloat())
-                    content.draw(recording)
+                    if (revision != null && producer != null) {
+                        producer.withGlassProxyRecord { content.draw(recording) }
+                    } else {
+                        content.draw(recording)
+                    }
                     recording.restoreToCount(saved)
                 } finally {
                     layer.endRecording()
@@ -270,6 +359,11 @@ private class BoundedNativeGlassSource(
                 Log.d("LegadoBackdrop", "native bounded source record failed ${width}x${height}")
                 return
             }
+            // Capture only the generation observed before recording. Damage
+            // raised while drawing must remain eligible for a later capture.
+            recordedRevision = revision
+            if (BuildConfig.DEBUG && revision != null && producer?.glassContentRevision != revision)
+                changedDuringRecord++
             lastRect = Rect(rect)
             lastCaptureMs = now
             captureCount++
@@ -299,6 +393,7 @@ private class NativeStableGlassRenderer(context: Context, config: Config) : Stab
     override val isReady get() = proxy.isReady
     override val captureCount get() = proxy.captureCount
     override val capturePixels get() = proxy.capturePixels
+    override val captureDiagnostics get() = proxy.captureDiagnostics
     override fun init(source: ViewGroup) {
         proxy.bindSource(source)
         // Preserve the *actual* library lens/blur shader, but its own target's
@@ -387,6 +482,7 @@ class StableLiquidGlassView @JvmOverloads constructor(
     val glassReady: Boolean get() = glass?.isReady == true && boundSource === sampleSource
     internal val nativeCaptureCount: Int get() = glass?.captureCount ?: 0
     internal val nativeCapturePixels: Int get() = glass?.capturePixels ?: 0
+    internal val nativeCaptureDiagnostics: NativeGlassCaptureDiagnostics? get() = glass?.captureDiagnostics
 
     internal fun drawCachedRawBackdrop(canvas: Canvas, consumer: View, windowX: Float,
         windowY: Float, sampleWidth: Int, sampleHeight: Int): Boolean =

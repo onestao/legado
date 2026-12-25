@@ -116,11 +116,24 @@ class GateTests(unittest.TestCase):
         def status(log,case):
             calls.append((log,case))
         # Parser fixture only; never written to production device-results directories.
-        profile="realDockTintAlpha=0.44 sourceBounds=[ff000000, ffffffff]"
+        profile="realDockTintAlpha=0.44 realLocalTintAlpha=0.35 sourceBounds=[ff000000, ffffffff] localFill=ff000000 localInk=ffffffff"
         data={"g1-compose":"actual sameRect=IntRect(0,0,100,100) chromaticPixels=20 rgbDelta=0.5 captureCount=1 successfulDraws=2 PASS",
-              "g1-main":"\n".join(f"{e} sameRect=Rect actual chromatic A/B=Fringe(before=1, after=30, increased=20, delta=0.5)\n{e} real 5 tabs; press/drag/cancel/route/tap/off; static raw=1 PASS" for e in defs["MAIN_ENGINES"]),
-              "player-tts":profile+"\nrect=Rect roi=99 changed=4 chromaticDeltaPixels=2 maxChromaticDelta=3\nbefore=x\nafter=y",
-              "player-audio":profile+"\nrect=Rect roi=99 changed=4 chromaticDeltaPixels=2 maxChromaticDelta=3\nbefore=x\nafter=y"}
+              "g1-main":"\n".join(f"{e} sameRect=Rect actual chromatic A/B=Fringe(before=1, after=30, increased=20, delta=0.5)\n{e} real 5 tabs; press/drag/cancel/route/tap/off; static raw=1 PASS" for e in defs["MAIN_ENGINES"])}
+        def observation(chromatic,pressure=0,angle=45):
+            return f"Observation(sample=PlayerLensDeviceSnapshot(sampleAvailable=true, actualChromatic={chromatic}, pressure={pressure}, lightAngle={angle}), coverReady=true)"
+        for key in defs["B_PREFIXES"]:
+            positive=key.endswith("-illustrated")
+            data[key]="\n".join((profile,
+                f"rect=Rect roi=9188 changed=18 chromaticDeltaPixels={9 if positive else 0} maxChromaticDelta={3 if positive else 2}",
+                "before="+observation("false"), "after="+observation("true"),
+                f"coverGradientPreflight illustrated={str(positive).lower()} scale=1.0 probes=32 strong={24 if positive else 0} quadrants={('[0, 2]' if positive else '[]')} maxGradient={96 if positive else 0}",
+                "ordinaryFallbackPixel=ff000000 expected=ff010101 delta=1"))
+            if positive:
+                for stage in ("press","drag"):
+                    data[key]+=f"\nrealSpecular stage={stage} changedRim=12 sectorLumaDelta=[0.0, 0.75, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] directionalSpread=0.75"
+                data[key]+="\nrealHeld="+observation("true",.8,45)+"\nrealDrag="+observation("true",.8,90)
+            else:
+                data[key]+="\nCENTERED_CONTROL chromaticPixels=0 originalPositiveThreshold=9 positiveGate=NOT_APPLICABLE"
         for key,names in files.items():
             for name in names:
                 f=self.base/"pixelcopy"/name
@@ -150,17 +163,90 @@ class GateTests(unittest.TestCase):
                 capture.write_bytes(fixture_png())
             metric=self.base/"pixelcopy"/files[key][-1]
             for invalid in ("", profile+"\n"+profile,
-                            "realDockTintAlpha=NaN sourceBounds=[ff000000, ffffffff]",
-                            "realDockTintAlpha=Infinity sourceBounds=[ff000000, ffffffff]",
-                            "realDockTintAlpha=1.1 sourceBounds=[ff000000, ffffffff]",
-                            "realDockTintAlpha=-0.1 sourceBounds=[ff000000, ffffffff]",
-                            "realDockTintAlpha=0.44 sourceBounds=[ff000000, ff000000]",
-                            "realDockTintAlpha=0.44 sourceBounds=[ff000000, xyz]",
-                            "realDockTintAlpha=0.44 sourceBounds=[ff000000, 0ff000000]"):
+                            "realDockTintAlpha=NaN realLocalTintAlpha=0.35 sourceBounds=[ff000000, ffffffff] localFill=ff000000 localInk=ffffffff",
+                            "realDockTintAlpha=Infinity realLocalTintAlpha=0.35 sourceBounds=[ff000000, ffffffff] localFill=ff000000 localInk=ffffffff",
+                            "realDockTintAlpha=1.1 realLocalTintAlpha=0.35 sourceBounds=[ff000000, ffffffff] localFill=ff000000 localInk=ffffffff",
+                            "realDockTintAlpha=-0.1 realLocalTintAlpha=0.35 sourceBounds=[ff000000, ffffffff] localFill=ff000000 localInk=ffffffff",
+                            "realDockTintAlpha=0.44 realLocalTintAlpha=0.35 sourceBounds=[ff000000, ff000000] localFill=ff000000 localInk=ffffffff",
+                            "realDockTintAlpha=0.44 realLocalTintAlpha=0.35 sourceBounds=[ff000000, xyz] localFill=ff000000 localInk=ffffffff",
+                            "realDockTintAlpha=0.44 realLocalTintAlpha=0.35 sourceBounds=[ff000000, 0ff000000] localFill=ff000000 localInk=ffffffff"):
                 metric.write_text(data[key].replace(profile,invalid,1))
                 with self.assertRaises(AssertionError): verify(self.base,status)
             metric.write_text(data[key])
+        for key in ("player-tts-illustrated","player-audio-illustrated"):
+            metric=self.base/"pixelcopy"/files[key][-1]
+            original=data[key]
+            for old,new in (
+                ("chromaticDeltaPixels=9","chromaticDeltaPixels=8"),
+                ("changed=18 ","changed=17 "),
+                ("realLocalTintAlpha=0.35","realLocalTintAlpha=NaN"),
+                ("strong=24","strong=23"),
+                ("quadrants=[0, 2]","quadrants=[0, 0]"),
+                ("changedRim=12","changedRim=11"),
+                ("directionalSpread=0.75","directionalSpread=0.1"),
+                ("realDrag=","notRealDrag="),
+                ("lightAngle=90","lightAngle=45"),
+                ("ordinaryFallbackPixel=ff000000","ordinaryFallbackPixel=ffffffff"),
+                ("actualChromatic=true","actualChromatic=false"),
+            ):
+                self.assertIn(old,original)
+                metric.write_text(original.replace(old,new,1))
+                with self.assertRaises(AssertionError): verify(self.base,status)
+            metric.write_text(original+"\n"+original.splitlines()[1])
+            with self.assertRaises(AssertionError): verify(self.base,status)
+            metric.write_text(original+"\nCENTERED_CONTROL chromaticPixels=9 originalPositiveThreshold=9 positiveGate=NOT_APPLICABLE")
+            with self.assertRaises(AssertionError): verify(self.base,status)
+            metric.write_text(original)
+            for name in files[key]:
+                capture=self.base/"pixelcopy"/name
+                original_bytes=capture.read_bytes()
+                capture.unlink()
+                with self.assertRaises(AssertionError): verify(self.base,status)
+                capture.write_bytes(original_bytes)
+        for key in ("player-tts","player-audio"):
+            metric=self.base/"pixelcopy"/files[key][-1]
+            metric.write_text(data[key].replace("CENTERED_CONTROL","MISSING_CENTERED_CONTROL"))
+            with self.assertRaises(AssertionError): verify(self.base,status)
+            metric.write_text(data[key].replace("changed=18 ","changed=17 "))
+            with self.assertRaises(AssertionError): verify(self.base,status)
+            metric.write_text(data[key])
         verify(self.base,status)
+
+    def test_optical_workflow_exact_nine_method_status_contract(self):
+        import collections, re, textwrap
+        defs=runpy.run_path(str(SCRIPT.with_name("verify-phase4-device.py")))
+        workflow_dir=SCRIPT.parent.parent/"workflows"
+        parsers=[]
+        for name in ("visual-device-smoke.yml","visual-device-diagnostic.yml"):
+            workflow=(workflow_dir/name).read_text()
+            start=workflow.index("          def verify(log, expected):")
+            end=workflow.index("          def verify_files(names):",start)
+            parsers.append(textwrap.dedent(workflow[start:end]))
+            self.assertEqual(workflow.count("total=9 if"),1)
+            for group,(cls,method) in defs["METHODS"].items():
+                self.assertEqual(workflow.count(f"'{group}:{cls}#{method}'"),1)
+        self.assertEqual(parsers[0],parsers[1])
+        env={"collections":collections,"re":re,"out":self.base}
+        exec(compile(parsers[0],"<actual workflow status verifier>","exec"),env)
+        status=env["verify"]
+        def log_for(case):
+            cls,method=case
+            attrs=f"INSTRUMENTATION_STATUS: class={cls}\nINSTRUMENTATION_STATUS: test={method}\nINSTRUMENTATION_STATUS: numtests=1\nINSTRUMENTATION_STATUS: current=1\n"
+            return attrs+"INSTRUMENTATION_STATUS_CODE: 1\n"+attrs+"INSTRUMENTATION_STATUS_CODE: 0\nOK (1 test)\nINSTRUMENTATION_CODE: -1\n"
+        for group,case in defs["METHODS"].items():
+            name=f"instrumentation-{group}.txt"
+            log=self.base/name
+            (self.base/(name+".exit")).write_text("0\n0\n0\n")
+            clean=log_for(case)
+            log.write_text(clean)
+            status(name,{case})
+            for invalid in (clean.replace("STATUS_CODE: 0","STATUS_CODE: -2"),clean.replace("STATUS_CODE: 0","STATUS_CODE: -3"),clean.replace("current=1","current=2"),clean+clean):
+                log.write_text(invalid)
+                with self.assertRaises(AssertionError): status(name,{case})
+            log.unlink()
+            with self.assertRaises(OSError): status(name,{case})
+            log.write_text(clean)
+        self.assertEqual(len(defs["METHODS"]),6)
 
     def test_known_worker_marker_scope_freshness_and_nonjava_rejected(self):
         import os

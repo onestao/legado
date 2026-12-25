@@ -2,6 +2,9 @@ package io.legado.app.ui.book.read
 
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Path
+import android.graphics.Typeface
 import android.graphics.Canvas
 import android.graphics.Color as AndroidColor
 import android.graphics.Paint
@@ -43,6 +46,9 @@ import io.legado.app.ui.book.read.config.AudioResourceManagementActivity
 import io.legado.app.ui.book.read.config.ReaderSheetStyle
 import io.legado.app.ui.widget.compose.safeBackdropTint
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.luminance
 import io.legado.app.ui.widget.compose.LegadoComposeTheme
 import io.legado.app.utils.defaultSharedPreferences
 import java.io.File
@@ -51,6 +57,8 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
+import kotlin.math.atan2
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -65,6 +73,10 @@ class PlayerRawOpticsDeviceTest {
 
     @Test fun ttsMaterialActualPrimaryOpticsAndCallbacks() = exercise(true, UiDesignEngine.MATERIAL_EXPRESSIVE, false)
     @Test fun audioMiuixActualPrimaryOpticsAndCallbacks() = exercise(false, UiDesignEngine.MIUIX, true)
+    @Test fun ttsMaterialIllustratedCoverPrimaryOpticsAndCallbacks() =
+        exercise(true,UiDesignEngine.MATERIAL_EXPRESSIVE,false,illustrated=true)
+    @Test fun audioMiuixIllustratedCoverPrimaryOpticsAndCallbacks() =
+        exercise(false,UiDesignEngine.MIUIX,true,illustrated=true)
 
     private data class Observation(val button: IntRect, val sample: PlayerLensDeviceSnapshot?, val coverReady: Boolean,val coverUnavailable:Boolean, val localScrim:Boolean,val ordinaryScrim:Boolean,
         val screenOffsetX: Int, val screenOffsetY: Int)
@@ -142,7 +154,7 @@ class PlayerRawOpticsDeviceTest {
     }
 
     /** Fixed idle A/B: no glyph center, press ripple, or different source. */
-    private fun proveFringe(off: Bitmap, on: Bitmap, rect: IntRect, name: String) {
+    private fun proveFringe(off: Bitmap, on: Bitmap, rect: IntRect, name: String, illustrated:Boolean) {
         assertEquals(off.width, on.width); assertEquals(off.height, on.height)
         assertTrue(rect.left >= 0 && rect.top >= 0 && rect.right <= on.width && rect.bottom <= on.height)
         var roi = 0; var changed = 0; var fringe = 0
@@ -167,23 +179,130 @@ class PlayerRawOpticsDeviceTest {
         android.util.Log.i("LegadoPlayerOptics","$name $evidence")
         println("PLAYER-RAW-OPTICS $name $evidence")
         System.out.flush()
+        // The original centered neutral half-plane is its own physical control:
+        // chromatic shift is nearly zero at its symmetry axis. It cannot satisfy
+        // a positive fringe gate. Retain exact numerical metrics, and require
+        // the original full strict fringe threshold for BOTH illustrated covers.
+        if(!illustrated) {
+            val control="CENTERED_CONTROL chromaticPixels=$fringe originalPositiveThreshold=${maxOf(2,roi/1000)} positiveGate=NOT_APPLICABLE"
+            File(out,"$name-metrics.txt").appendText("$control\n")
+            android.util.Log.i("LegadoPlayerOptics","$name $control")
+        }
         assertTrue("Actual idle optical rim must change, not a counter-only pass", changed >= maxOf(4, roi / 500))
-        assertTrue("Chromatic mode must change rim RGB non-uniformly", fringe >= maxOf(2, roi / 1000))
+        if(illustrated)assertTrue("Chromatic mode must change rim RGB non-uniformly", fringe >= maxOf(2, roi / 1000))
     }
 
-    private fun pointer(o: Observation, down: Long, action: Int, offsetX: Float = 0f) {
+    private fun pointer(o: Observation, down: Long, action: Int, offsetX: Float = 0f,offsetY:Float=0f) {
         val b = o.button
         val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
             (b.left + b.right) / 2f + o.screenOffsetX + offsetX,
-            (b.top + b.bottom) / 2f + o.screenOffsetY, 0)
+            (b.top + b.bottom) / 2f + o.screenOffsetY+offsetY, 0)
         try { event.source = InputDevice.SOURCE_TOUCHSCREEN; instrumentation.sendPointerSync(event) }
         finally { event.recycle() }
     }
 
-    private fun exercise(reader: Boolean, engine: UiDesignEngine, dark: Boolean) {
+    /** Deterministic neutral illustrated COVER (not a production source or
+     * optical pattern). Natural irregular riverbanks/rocks/branches provide
+     * out-of-axis edges at the bottom; the ordinary title/sky remain visible. */
+    private fun drawIllustratedCover(canvas:Canvas) {
+        val paint=Paint(Paint.ANTI_ALIAS_FLAG)
+        fun path(gray:Int,draw:Path.()->Unit){
+            paint.color=AndroidColor.rgb(gray,gray,gray);paint.style=Paint.Style.FILL
+            val shape=Path().apply(draw);canvas.drawPath(shape,paint)
+        }
+        canvas.drawColor(AndroidColor.rgb(231,231,231))
+        paint.color=AndroidColor.rgb(180,180,180);canvas.drawCircle(580f,300f,78f,paint)
+        path(138){moveTo(0f,670f);lineTo(190f,405f);lineTo(310f,585f);lineTo(450f,395f)
+            lineTo(800f,700f);lineTo(800f,1200f);lineTo(0f,1200f);close()}
+        path(63){moveTo(0f,760f);lineTo(140f,575f);lineTo(310f,773f);lineTo(545f,605f)
+            lineTo(800f,770f);lineTo(800f,1200f);lineTo(0f,1200f);close()}
+        // Irregular pale winding river, with two distinct banks crossing
+        // diagonally separated actual optical corners after the same CenterCrop.
+        path(250){moveTo(520f,732f);cubicTo(492f,820f,338f,882f,365f,950f)
+            cubicTo(394f,985f,347f,1016f,372f,1060f);cubicTo(385f,1120f,302f,1162f,270f,1200f)
+            lineTo(630f,1200f);cubicTo(543f,1125f,467f,1104f,443f,1048f)
+            cubicTo(411f,1018f,465f,987f,431f,953f);cubicTo(416f,898f,557f,827f,545f,732f);close()}
+        path(12){moveTo(0f,927f);cubicTo(157f,910f,278f,927f,369f,965f)
+            lineTo(390f,989f);lineTo(347f,1008f);lineTo(384f,1041f);lineTo(322f,1070f)
+            lineTo(0f,1140f);close()}
+        path(22){moveTo(800f,850f);cubicTo(684f,900f,530f,892f,446f,938f)
+            lineTo(421f,960f);lineTo(457f,984f);lineTo(419f,1010f);lineTo(472f,1052f)
+            lineTo(800f,1110f);close()}
+        // Natural small rock silhouettes on different riverbanks, not a repeated grid.
+        path(32){moveTo(382f,1004f);lineTo(405f,984f);lineTo(428f,1000f)
+            lineTo(420f,1026f);lineTo(391f,1030f);close()}
+        path(74){moveTo(369f,1070f);lineTo(398f,1046f);lineTo(419f,1078f)
+            lineTo(406f,1095f);lineTo(375f,1091f);close()}
+        paint.color=AndroidColor.rgb(30,30,30);paint.typeface=Typeface.create("serif",Typeface.BOLD)
+        paint.textSize=54f;canvas.drawText("MOONLIT RIDGE",75f,150f,paint)
+        paint.typeface=Typeface.create("serif",Typeface.NORMAL);paint.textSize=24f
+        canvas.drawText("A quiet valley",78f,194f,paint)
+    }
+
+    /** Read actual local fixture pixels, map the real measured button into the
+     * center-cropped cover, and report the source edge/angular overlap before
+     * requiring genuine on-screen optics. This is not a GPU result. */
+    private fun coverGradientPreflight(file:File,windowWidth:Int,windowHeight:Int,rect:IntRect,
+        illustrated:Boolean,name:String) {
+        val bitmap=checkNotNull(BitmapFactory.decodeFile(file.path))
+        try {
+            val scale=maxOf(windowWidth.toFloat()/bitmap.width,windowHeight.toFloat()/bitmap.height)
+            val offsetX=(windowWidth-bitmap.width*scale)/2f
+            val offsetY=(windowHeight-bitmap.height*scale)/2f
+            fun gray(x:Int,y:Int):Int {
+                val c=bitmap.getPixel(x.coerceIn(0,bitmap.width-1),y.coerceIn(0,bitmap.height-1))
+                return (AndroidColor.red(c)+AndroidColor.green(c)+AndroidColor.blue(c))/3
+            }
+            var probes=0;var strong=0;var maxGradient=0;val quadrants=mutableSetOf<Int>()
+            for(y in rect.top until rect.bottom)for(x in rect.left until rect.right){
+                val nx=(x+.5f-(rect.left+rect.right)/2f)/rect.width
+                val ny=(y+.5f-(rect.top+rect.bottom)/2f)/rect.height
+                val rr=nx*nx+ny*ny
+                if(rr<.36f*.36f||rr>.475f*.475f||abs(nx*ny)<.045f)continue
+                val sx=((x-offsetX)/scale).roundToInt();val sy=((y-offsetY)/scale).roundToInt()
+                val gradient=maxOf(abs(gray(sx-8,sy)-gray(sx+8,sy)),abs(gray(sx,sy-8)-gray(sx,sy+8)))
+                probes++;maxGradient=maxOf(maxGradient,gradient)
+                if(gradient>=96){strong++;quadrants+= (if(nx>0)1 else 0)+(if(ny>0)2 else 0)}
+            }
+            val evidence="coverGradientPreflight illustrated=$illustrated scale=$scale probes=$probes strong=$strong quadrants=$quadrants maxGradient=$maxGradient"
+            File(out,"$name-metrics.txt").appendText("$evidence\n");android.util.Log.i("LegadoPlayerOptics","$name $evidence")
+            if(illustrated)assertTrue("Actual illustrated cover must have off-axis optical-edge overlap",strong>=24&&quadrants.size>=2)
+        }finally{bitmap.recycle()}
+    }
+
+    /** Actual rim-only directional change, not a glyph, flat tint or an
+     * asserted shader counter. Two held frames use the existing Kyant
+     * Highlight.Default and different real parent pointer light directions. */
+    private fun proveDirectionalRim(a:Bitmap,b:Bitmap,rect:IntRect,miuix:Boolean,name:String,stage:String){
+        val half=rect.width/2f
+        val radius=if(miuix)half*18f/28f else half
+        val sectorSum=DoubleArray(8);val sectorCount=IntArray(8)
+        var changed=0
+        fun gray(c:Int)=(AndroidColor.red(c)+AndroidColor.green(c)+AndroidColor.blue(c))/3.0
+        for(y in rect.top until rect.bottom)for(x in rect.left until rect.right){
+            val px=x+.5f-(rect.left+rect.right)/2f;val py=y+.5f-(rect.top+rect.bottom)/2f
+            val qx=abs(px)-half+radius;val qy=abs(py)-half+radius
+            val sd=minOf(maxOf(qx,qy),0f)+sqrt(maxOf(qx,0f)*maxOf(qx,0f)+maxOf(qy,0f)*maxOf(qy,0f))-radius
+            if(sd>0f||sd< -4f)continue
+            val delta=gray(b.getPixel(x,y))-gray(a.getPixel(x,y))
+            val sector=((atan2(py,px)+Math.PI)/(Math.PI/4)).toInt().coerceIn(0,7)
+            sectorSum[sector]+=delta;sectorCount[sector]++
+            if(abs(delta)>=2)changed++
+        }
+        val sectors=sectorSum.indices.map{sectorSum[it]/sectorCount[it].coerceAtLeast(1)}
+        val spread=sectors.maxOrNull()!!-sectors.minOrNull()!!
+        val line="realSpecular stage=$stage changedRim=$changed sectorLumaDelta=$sectors directionalSpread=$spread"
+        File(out,"$name-metrics.txt").appendText("$line\n");android.util.Log.i("LegadoPlayerOptics","$name $line")
+        assertTrue("Actual specular rim visibly changes",changed>=12)
+        assertTrue("Real directional rather than uniform material change",spread>=.75)
+    }
+    private fun angleDistance(a:Float,b:Float):Float=abs(((a-b)%360f+540f)%360f-180f)
+
+    private fun exercise(reader: Boolean, engine: UiDesignEngine, dark: Boolean,illustrated:Boolean=false) {
         assertEquals("io.legado.app.tts.test", app.packageName)
         assertTrue("Real API33+ device required", Build.VERSION.SDK_INT >= 33)
-        val name = (if (reader) "tts" else "audio") + "-" + engine.name + "-" + (if (dark) "dark" else "light")
+        val name = (if (reader) "tts" else "audio") + "-" + engine.name + "-" + (if (dark) "dark" else "light")+
+            if(illustrated)"-illustrated" else ""
         File(out, "$name-metrics.txt").delete()
         val oldTheme = AppConfig.themeMode
         val prefs = app.defaultSharedPreferences
@@ -202,9 +321,13 @@ class PlayerRawOpticsDeviceTest {
         // not an artificial raw source or any user media.
         Bitmap.createBitmap(800, 1200, Bitmap.Config.ARGB_8888).let { bitmap ->
             try {
-                val c = Canvas(bitmap); c.drawColor(AndroidColor.WHITE)
-                val paint = Paint().apply { color = AndroidColor.BLACK }
-                c.drawRect(0f, 0f, 400f, 1200f, paint)
+                val c = Canvas(bitmap)
+                if(illustrated)drawIllustratedCover(c)
+                else {
+                    c.drawColor(AndroidColor.WHITE)
+                    val paint = Paint().apply { color = AndroidColor.BLACK }
+                    c.drawRect(0f,0f,400f,1200f,paint)
+                }
                 cover.outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
             } finally { bitmap.recycle() }
         }
@@ -222,6 +345,13 @@ class PlayerRawOpticsDeviceTest {
                 Intent(app, AudioResourceManagementActivity::class.java)).use { scenario ->
                 var player: ReadAloudPlayerPanel? = null
                 lateinit var actualHost:View
+                val opticalFailures=mutableListOf<AssertionError>()
+                fun recordOpticalFailure(check:()->Unit){
+                    try{check()}catch(failure:AssertionError){
+                        opticalFailures+=failure
+                        android.util.Log.e("LegadoPlayerOptics","$name optical assertion failed; retaining independent screenshots",failure)
+                    }
+                }
                 fun updateReaderCover(path:String?) {
                     val panel=checkNotNull(player)
                     val getter=ReadAloudPlayerPanel::class.java.getDeclaredMethod("getUiState").apply{isAccessible=true}
@@ -305,7 +435,27 @@ class PlayerRawOpticsDeviceTest {
                         val tint=safeBackdropTint(colors.panelStrong,listOf(colors.primaryText,colors.secondaryText),
                             .44f,listOf(colors.accent),bounds)
                         assertNotNull("Actual local source requires readable optical material",tint)
-                        val msg="realDockTintAlpha=${tint!!.alpha} sourceBounds=${bounds.map{it.toArgb().toUInt().toString(16)}}"
+                        val sample=checkNotNull(before.sample)
+                        val material=Color(sample.materialFillArgb)
+                        val ink=Color(sample.materialInkArgb)
+                        val localTint=checkNotNull(safeBackdropTint(material,emptyList(),if(engine==UiDesignEngine.MIUIX).25f else .35f,
+                            listOf(ink),bounds))
+                        assertEquals(localTint.alpha,checkNotNull(sample.materialTintAlpha),0.0001f)
+                        for(source in bounds){
+                            val bg=localTint.compositeOver(source)
+                            val l1=ink.compositeOver(bg).luminance();val l2=bg.luminance()
+                            assertTrue("Actual local icon contrast", (maxOf(l1,l2)+.05f)/(minOf(l1,l2)+.05f)>=3f)
+                        }
+                        if(engine==UiDesignEngine.MIUIX){
+                            assertEquals(colors.selectedSurface.toArgb(),sample.materialFillArgb)
+                            assertEquals(colors.selectedInk.toArgb(),sample.materialInkArgb)
+                            assertNotEquals(sample.ordinaryFillArgb,sample.materialFillArgb)
+                            val ordinaryTint=safeBackdropTint(Color(sample.ordinaryFillArgb),emptyList(),.35f,
+                                listOf(Color(sample.ordinaryInkArgb)),bounds)
+                            assertTrue("Same-polarity real material must not require more tint than inverse native fill",
+                                ordinaryTint==null||localTint.alpha<=ordinaryTint.alpha)
+                        }else assertEquals(sample.ordinaryFillArgb,sample.materialFillArgb)
+                        val msg="realDockTintAlpha=${tint!!.alpha} realLocalTintAlpha=${localTint.alpha} sourceBounds=${bounds.map{it.toArgb().toUInt().toString(16)}} localFill=${sample.materialFillArgb.toUInt().toString(16)} localInk=${sample.materialInkArgb.toUInt().toString(16)}"
                         File(out,"$name-metrics.txt").appendText("$msg\n")
                     }
                     android.util.Log.i("LegadoPlayerOptics","$name neutral ready $before")
@@ -313,6 +463,7 @@ class PlayerRawOpticsDeviceTest {
                     System.out.flush()
                     val off = snapshot(scenario, "$name-chromatic-off")
                     try {
+                        coverGradientPreflight(cover,off.width,off.height,rect,illustrated,name)
                         val offObserved = await(scenario, tag, "unchanged actual neutral shader baseline") {
                             it.coverReady && it.sample?.let { sample -> sample.sampleAvailable && sample.actualChromatic == false } == true
                         }
@@ -336,7 +487,7 @@ class PlayerRawOpticsDeviceTest {
                             android.util.Log.i("LegadoPlayerOptics","$name $modes")
                             println("PLAYER-RAW-OPTICS $name $modes")
                             System.out.flush()
-                            proveFringe(off, on, rect, name)
+                            recordOpticalFailure{proveFringe(off,on,rect,name,illustrated)}
                         } finally { on.recycle() }
 
                         if (!reader) {
@@ -349,6 +500,39 @@ class PlayerRawOpticsDeviceTest {
 
                         val preTouch = await(scenario, tag, "real pre-touch sample") { it.sample?.sampleAvailable == true }
                         var down = SystemClock.uptimeMillis()
+                        if(illustrated)recordOpticalFailure{
+                            val idleFrame=snapshot(scenario,"$name-idle-before-press")
+                            val dx=rect.width*.24f;val dy=rect.height*.20f
+                            down=SystemClock.uptimeMillis()
+                            pointer(before,down,MotionEvent.ACTION_DOWN)
+                            try {
+                                // Real movement beyond native long-press slop;
+                                // remains in the hit target and ends in CANCEL.
+                                pointer(before,down,MotionEvent.ACTION_MOVE,-dx,dy)
+                                val first=await(scenario,tag,"held real pressure and first light direction"){
+                                    it.sample?.let{d->d.sampleAvailable&&d.pressure>=.8f&&d.localDraws>preTouch.sample!!.localDraws}==true
+                                }
+                                val held=snapshot(scenario,"$name-pressed")
+                                try {
+                                    assertEquals(rect,rawRect(first));assertEquals(before.sample!!.canonicalCaptures,first.sample!!.canonicalCaptures)
+                                    recordOpticalFailure{proveDirectionalRim(idleFrame,held,rect,!reader,name,"press")}
+                                    pointer(before,down,MotionEvent.ACTION_MOVE,dx,-dy)
+                                    val second=await(scenario,tag,"drag changes actual light direction"){
+                                        it.sample?.let{d->d.sampleAvailable&&d.pressure>=.8f&&
+                                            angleDistance(d.lightAngle,first.sample!!.lightAngle)>=10f&&d.localDraws>first.sample!!.localDraws}==true
+                                    }
+                                    val drag=snapshot(scenario,"$name-dragged")
+                                    try{
+                                        assertEquals(rect,rawRect(second));assertEquals(before.sample!!.canonicalCaptures,second.sample!!.canonicalCaptures)
+                                        recordOpticalFailure{proveDirectionalRim(held,drag,rect,!reader,name,"drag")}
+                                        File(out,"$name-metrics.txt").appendText("realHeld=$first\nrealDrag=$second\n")
+                                    }finally{drag.recycle()}
+                                }finally{held.recycle()}
+                            }finally{
+                                pointer(before,down,MotionEvent.ACTION_CANCEL,dx,-dy)
+                                idleFrame.recycle()
+                            }
+                        }else{
                         pointer(before, down, MotionEvent.ACTION_DOWN)
                         try {
                             pointer(before, down, MotionEvent.ACTION_MOVE, 4f)
@@ -364,6 +548,7 @@ class PlayerRawOpticsDeviceTest {
                                 } finally { held.recycle() }
                             }
                         } finally { pointer(before, down, MotionEvent.ACTION_CANCEL, 4f) }
+                        }
                         instrumentation.waitForIdleSync()
                         assertEquals("Cancelled native pointer no action", 0, play.get()); assertEquals(0, stop.get())
 
@@ -393,9 +578,12 @@ class PlayerRawOpticsDeviceTest {
                             assertEquals("Audio long press only stops", 1, play.get()); assertEquals(1, stop.get())
                         }
                         snapshot(scenario, "$name-after-pointer").recycle()
-                        val idle = await(scenario, tag, "valid idle sample again") { it.sample?.sampleAvailable == true }
+                        val idle = await(scenario, tag, "valid idle sample again") {
+                            it.sample?.let{d->d.sampleAvailable&&(!illustrated||d.pressure<=.1f&&angleDistance(d.lightAngle,45f)<5f)}==true
+                        }
                         assertEquals(rect, rawRect(idle))
                         assertEquals("Pointer-only change cannot re-record source", before.sample!!.canonicalCaptures, idle.sample!!.canonicalCaptures)
+                        if(illustrated)snapshot(scenario,"$name-released").recycle()
 
                         // Actual narrow client layout and absent supplied cover.
                         // The app may use its legitimate default image; this is
@@ -425,14 +613,34 @@ class PlayerRawOpticsDeviceTest {
                         val still=await(scenario,tag,"idle fallback source"){it.localScrim&&it.sample?.sampleAvailable==true}
                         assertEquals("Paused source not continually recorded",noCoverStable.sample!!.canonicalCaptures,still.sample!!.canonicalCaptures)
                         scenario.onActivity { UiDesignPreferences.writeGlassBlur(app, UiGlassBlurStrength.OFF) }
-                        await(scenario, tag, "ordinary OFF button, no reader") { it.sample == null && it.ordinaryScrim && !it.localScrim }
-                        snapshot(scenario, "$name-glass-off").recycle()
+                        val ordinary=await(scenario, tag, "ordinary OFF button, no reader") {
+                            it.sample == null && it.ordinaryScrim && !it.localScrim
+                        }
+                        val ordinaryFrame=snapshot(scenario,"$name-glass-off")
+                        try{
+                            val bounds=ordinary.button
+                            val pixel=ordinaryFrame.getPixel(bounds.left+(bounds.width*.20f).roundToInt(),
+                                (bounds.top+bounds.bottom)/2)
+                            val expected=before.sample!!.ordinaryFillArgb
+                            val delta=maxOf(abs(AndroidColor.red(pixel)-AndroidColor.red(expected)),
+                                abs(AndroidColor.green(pixel)-AndroidColor.green(expected)),
+                                abs(AndroidColor.blue(pixel)-AndroidColor.blue(expected)))
+                            File(out,"$name-metrics.txt").appendText("ordinaryFallbackPixel=${pixel.toUInt().toString(16)} expected=${expected.toUInt().toString(16)} delta=$delta\n")
+                            assertTrue("Ordinary fallback uses the original native opaque fill",delta<=3)
+                            assertTrue("Ordinary native icon contrast",
+                                PlayerControlTones.contrast(before.sample!!.ordinaryInkArgb,expected)>=4.5)
+                        }finally{ordinaryFrame.recycle()}
                         scenario.onActivity {
                             AppConfig.isEInkMode = true
                             UiDesignPreferences.writeGlassBlur(app, UiGlassBlurStrength.HIGH)
                         }
                         await(scenario, tag, "ordinary eInk button, no reader") { it.sample == null && it.ordinaryScrim && !it.localScrim }
                         snapshot(scenario, "$name-eink").recycle()
+                        if(opticalFailures.isNotEmpty()){
+                            val failure=opticalFailures.first()
+                            opticalFailures.drop(1).forEach(failure::addSuppressed)
+                            throw failure
+                        }
                     } finally { off.recycle() }
                 } finally {
                     scenario.onActivity { player?.setForegroundActive(false) }

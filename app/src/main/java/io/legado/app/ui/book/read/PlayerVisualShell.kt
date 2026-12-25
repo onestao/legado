@@ -17,6 +17,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.geometry.Offset
@@ -30,6 +31,7 @@ import io.legado.app.BuildConfig
 import io.legado.app.lib.theme.UiGlassBlurStrength
 import io.legado.app.ui.widget.compose.RawBackdropReader
 import io.legado.app.ui.widget.compose.rawInteractiveLens
+import io.legado.app.ui.widget.compose.safeBackdropTint
 import androidx.compose.runtime.key
 import androidx.compose.ui.semantics.SemanticsPropertyKey
 import androidx.compose.ui.semantics.semantics
@@ -149,7 +151,14 @@ internal data class PlayerLensDeviceSnapshot(
     val localDraws: Int,
     val sampleAvailable: Boolean,
     val sampleWindowBounds: IntRect?,
-    val actualChromatic: Boolean?
+    val actualChromatic: Boolean?,
+    val materialTintAlpha:Float?,
+    val materialFillArgb:Int,
+    val materialInkArgb:Int,
+    val ordinaryFillArgb:Int,
+    val ordinaryInkArgb:Int,
+    val pressure:Float,
+    val lightAngle:Float
 )
 
 internal val PlayerLensDiagnosticsKey = SemanticsPropertyKey<() -> PlayerLensDeviceSnapshot>("PlayerLensDiagnostics")
@@ -162,10 +171,17 @@ internal val PlayerLensDiagnosticsKey = SemanticsPropertyKey<() -> PlayerLensDev
 internal fun PlayerPrimaryOptic(
     size: Dp, shape: Shape, fill: Color, ink: Color, colors: PlayerColors,
     backdrop: LegadoBackdrop?, enabled: Boolean, exposedDock:Boolean = false,
-    content: @Composable BoxScope.(Color, Modifier) -> Unit
+    glassFill:Color=fill,glassInk:Color=ink,glassTintAlpha:Float=.35f,
+    content: @Composable BoxScope.(Color, Color, Modifier) -> Unit
 ) {
-    val reader: RawBackdropReader? = if (enabled && android.os.Build.VERSION.SDK_INT >= 33)
-        backdrop?.rawSubregionReader() else null
+    val sourceBounds=if(backdrop!=null)remember(colors,exposedDock){
+        playerAtmosphereSourceBounds(colors,exposedDock=exposedDock)
+    }else emptyList()
+    val tint=if(enabled&&backdrop!=null&&android.os.Build.VERSION.SDK_INT>=33)
+        remember(glassFill,glassInk,glassTintAlpha,sourceBounds) {
+            safeBackdropTint(glassFill,emptyList(),glassTintAlpha,listOf(glassInk),sourceBounds)
+        }else null
+    val reader: RawBackdropReader? = if(tint!=null)backdrop?.rawSubregionReader()else null
     val animate = readerMotionEnabled(LocalContext.current, reader != null)
     var pressed by remember(reader) { mutableStateOf(false) }
     val pressure by animateFloatAsState(if (animate && pressed) 1f else 0f,
@@ -194,11 +210,14 @@ internal fun PlayerPrimaryOptic(
         }
     } else Modifier
     val diagnostic = if (BuildConfig.DEBUG && reader != null && backdrop != null) {
-        val snapshot = remember(reader, backdrop) {
-            { PlayerLensDeviceSnapshot(backdrop.captureCount, reader.successfulDraws,
-                reader.lastSampleAvailable, reader.lastSampleWindowBounds, reader.lastSuccessfulChromatic) }
-        }
-        Modifier.semantics { this[PlayerLensDiagnosticsKey] = snapshot }
+        // Same actual tint solver used by rawInteractiveLens; only debug builds
+        // expose the chosen alpha/ink and real current pressure/direction.
+        Modifier.semantics { this[PlayerLensDiagnosticsKey] = {
+            PlayerLensDeviceSnapshot(backdrop.captureCount,reader.successfulDraws,
+                reader.lastSampleAvailable,reader.lastSampleWindowBounds,reader.lastSuccessfulChromatic,
+                tint?.alpha,glassFill.toArgb(),glassInk.toArgb(),fill.toArgb(),ink.toArgb(),
+                pressure,if(animate)backdrop.lightDirection else 45f)
+        } }
     } else Modifier
     Box(Modifier.size(size).then(pressureObserver), contentAlignment = Alignment.Center) {
         if (reader != null && backdrop != null) {
@@ -208,9 +227,10 @@ internal fun PlayerPrimaryOptic(
             // If contrast or coverage is insufficient the shared helper draws
             // the original opaque fill, never an invented decorative rim.
             Box(Modifier.matchParentSize().rawInteractiveLens(
-                reader, shape, fill,
-                controlForegrounds = listOf(ink),
-                sourceBackgrounds = remember(colors,exposedDock) { playerAtmosphereSourceBounds(colors,exposedDock=exposedDock) },
+                reader, shape, glassFill,
+                controlForegrounds = listOf(glassInk),
+                sourceBackgrounds = sourceBounds,
+                tintAlpha=glassTintAlpha,
                 pressure = pressure,
                 lightAngle = if (animate) backdrop.lightDirection else 45f,
                 lensDp = lensDp,
@@ -224,6 +244,7 @@ internal fun PlayerPrimaryOptic(
         // Do not cover a genuine read with the old opaque container. Before
         // a confirmed sample (or on unavailable hardware) the real native
         // button itself keeps its original background and disabled behavior.
-        content(if (reader?.lastSampleAvailable == true) Color.Transparent else fill, diagnostic)
+        val sampled=reader?.lastSampleAvailable==true
+        content(if(sampled)Color.Transparent else fill,if(sampled)glassInk else ink,diagnostic)
     }
 }

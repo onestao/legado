@@ -5862,41 +5862,48 @@ internal fun SharedPlayerTransportRow(playing: Boolean, busy: Boolean, compact: 
             val playFill = if (miuix) colors.primaryText.copy(alpha = 1f) else MaterialTheme.colorScheme.primaryContainer
             val playInk = Color(PlayerControlTones.ink(
                 if (miuix) colors.background.toArgb() else MaterialTheme.colorScheme.onPrimaryContainer.toArgb(), playFill.toArgb()))
-            val playIcon: @Composable () -> Unit = {
+            val playIcon: @Composable (Color) -> Unit = { actualInk ->
                 if (busy) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(25.dp),
                         strokeWidth = 2.5.dp,
-                        color = playInk,
-                        trackColor = playInk.copy(alpha = 0.18f)
+                        color = actualInk,
+                        trackColor = actualInk.copy(alpha = 0.18f)
                     )
                 } else {
                     Icon(
                         painter = painterResource(if (playing) R.drawable.ic_pause_24dp else R.drawable.ic_play_24dp),
                         contentDescription = if (playing) context.getString(R.string.pause) else context.getString(R.string.audio_play),
-                        tint = playInk,
+                        tint = actualInk,
                         modifier = Modifier.size(26.dp)
                     )
                 }
             }
             val playSize = if (compact) 48.dp else 56.dp
             val playShape = if (miuix) RoundedCornerShape(18.dp) else CircleShape
-            PlayerPrimaryOptic(playSize, playShape, playFill, playInk, colors, opticalBackdrop, playEnabled,exposedDock) { fill, diagnostic ->
+            // Ordinary Miuix play remains its existing inverse solid button.
+            // A genuine optical sample can instead use the already defined
+            // native same-polarity tonal surface and paired readable ink.
+            // This avoids whitening a dark cover just to support a black icon.
+            val glassFill=if(miuix)colors.selectedSurface else playFill
+            val glassInk=if(miuix)colors.selectedInk else playInk
+            PlayerPrimaryOptic(playSize,playShape,playFill,playInk,colors,opticalBackdrop,playEnabled,exposedDock,
+                glassFill,glassInk,if(miuix).25f else .35f) { fill,actualInk,diagnostic ->
                 val playModifier = Modifier.size(playSize).testTag("$tagPrefix-transport-play").then(diagnostic)
                 if (onStopLongPress != null) {
                     Box(playModifier.clip(playShape)
                         .background(fill).combinedClickable(enabled = playEnabled, role = androidx.compose.ui.semantics.Role.Button,
-                            onClick = onPlayPause, onLongClickLabel = context.getString(R.string.stop), onLongClick = onStopLongPress), contentAlignment = Alignment.Center) { playIcon() }
+                            onClick = onPlayPause, onLongClickLabel = context.getString(R.string.stop), onLongClick = onStopLongPress), contentAlignment = Alignment.Center) { playIcon(actualInk) }
                 } else if (miuix) {
                     MiuixIconButton(
                         onClick = onPlayPause, enabled = playEnabled, modifier = playModifier,
                         backgroundColor = fill, cornerRadius = 18.dp,
-                        minWidth = playSize, minHeight = playSize, content = playIcon
+                        minWidth = playSize, minHeight = playSize, content = {playIcon(actualInk)}
                     )
                 } else {
                     FilledIconButton(onClick = onPlayPause, enabled = playEnabled, modifier = playModifier, shape = playShape,
                         colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = fill, contentColor = playInk), content = playIcon)
+                            containerColor = fill, contentColor = actualInk), content = {playIcon(actualInk)})
                 }
             }
             RoundTransportButton(

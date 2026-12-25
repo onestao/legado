@@ -77,12 +77,17 @@ class NativeBackupRestorePreviewTest {
     private fun verify(engine:UiDesignEngine,width:Int,font:Int,memoryOnly:Boolean=false,executableOnly:Boolean=false) {
         check(System.getProperty("native.qa.resources.enabled")=="true")
         val app=RuntimeEnvironment.getApplication();app.injectAsAppCtx()
+        // This case explicitly exercises runtime credentials. Seed the actual
+        // device ID before AppConst initializes; synthetic data only.
+        if(executableOnly)assertTrue(android.provider.Settings.System.putString(app.contentResolver,
+            android.provider.Settings.Secure.ANDROID_ID,"0123456789abcdef"))
         @Suppress("DEPRECATION")
         val info=checkNotNull(shadowOf(app.packageManager).getInternalMutablePackageInfo(app.packageName))
         @Suppress("DEPRECATION")
         if(info.signatures.isNullOrEmpty())info.signatures=arrayOf(Signature(byteArrayOf(1,2,3,4)))
         @Suppress("DEPRECATION")
         assertTrue(!app.packageManager.getPackageInfo(app.packageName,PackageManager.GET_SIGNATURES).signatures.isNullOrEmpty())
+        if(executableOnly)assertEquals("0123456789abcdef",io.legado.app.constant.AppConst.androidId)
         app.defaultSharedPreferences.edit().clear().commit()
         AppConfig.isEInkMode=false
         AppConfig.themeMode=if(engine==UiDesignEngine.MIUIX)"2" else "1"

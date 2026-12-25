@@ -231,11 +231,20 @@ class NativeProtectedBackupHostTest {
             error("Actual selectable row missing: $tag "+describeTag(dialog,tag))
         }
         fun assertSelected(dialog:DialogFragment,tag:String,selected:Boolean,key:String?=null){
-            if(key!=null&&choiceNode(dialog,tag)==null)
-                revealChoice(dialog,"restore-preview-list",tag,key)
-            waitFor("actual selection state $tag"){
-                choiceNode(dialog,tag)?.config?.getOrNull(SemanticsProperties.Selected)==selected
+            // The selected row may reflow after its real font weight and
+            // conflict status change. Re-reveal the exact same item once
+            // after actual frames, never replay its action.
+            repeat(1200){frame->
+                pump()
+                if(choiceNode(dialog,tag)?.config?.getOrNull(SemanticsProperties.Selected)==selected)return
+                if(frame==12&&key!=null){
+                    val list=checkNotNull(tagged(dialog,"restore-preview-list"))
+                    val index=checkNotNull(list.config.getOrNull(SemanticsProperties.IndexForKey)).invoke(key)
+                    assertTrue("Exact selected lazy item still exists",index>=0)
+                    assertTrue(checkNotNull(list.config.getOrNull(SemanticsActions.ScrollToIndex)?.action).invoke(index))
+                }
             }
+            error("Actual selection state did not converge: $tag "+describeTag(dialog,tag)+" "+phase())
         }
         fun clickText(dialog:DialogFragment,label:String){
             var node:SemanticsNode?=null
@@ -264,14 +273,22 @@ class NativeProtectedBackupHostTest {
             assertTrue(checkNotNull(node?.config?.getOrNull(SemanticsActions.SetText)?.action).invoke(AnnotatedString(value)))
             pump()
         }
-        fun finishContinuation(job:Job){
-            waitFor("real continuation result"){
-                job.isCompleted||manager.fragments.filterIsInstance<ComposeConfirmDialog>().any{it.dialog?.isShowing==true}
+        fun finishContinuation(job:Job,expectedUnresolvedReason:String?=null){
+            fun currentNotice()=manager.fragments.filterIsInstance<ComposeConfirmDialog>()
+                .singleOrNull{it.dialog?.isShowing==true}
+            waitFor("real continuation result"){job.isCompleted||currentNotice()!=null}
+            val notice=currentNotice()
+            if(expectedUnresolvedReason!=null){
+                assertNotNull("Actual unresolved conflict must have a review notice",notice)
+                waitFor("actual unresolved reason"){
+                    nodes(checkNotNull(notice)).any{node->
+                        node.config.getOrNull(SemanticsProperties.Text)?.any{
+                            it.text.contains(expectedUnresolvedReason)
+                        }==true
+                    }
+                }
             }
-            if(!job.isCompleted){
-                val notice=dialog<ComposeConfirmDialog>()
-                clickText(notice,activity.getString(R.string.ok))
-            }
+            if(notice!=null)clickText(notice,activity.getString(R.string.ok))
             waitFor("continuation finished"){job.isCompleted}
         }
         override fun close(){
@@ -636,19 +653,45 @@ class NativeProtectedBackupHostTest {
                 val notChosenRoute=ui.revealChoice(preview,"restore-preview-list","restore-pending-AI_ROUTES")
                 assertEquals(false,notChosenRoute.config.getOrNull(SemanticsProperties.Selected))
                 ui.click(preview,"restore-approve-pending")
-                ui.finishContinuation(job)
-                assertEquals("archived synthetic pending prompt",app.defaultSharedPreferences.getString(PreferKey.aiSystemPrompt,null))
+                // A private non-null conflict is deliberately retained rather
+                // than overwritten, even when the domain is explicitly selected.
+                ui.finishContinuation(job,"私人AI/记忆或章节摘要仍待身份或内容核验")
+                assertEquals("current synthetic private prompt",app.defaultSharedPreferences.getString(PreferKey.aiSystemPrompt,null))
                 assertTrue(app.defaultSharedPreferences.getString(PreferKey.aiProviderList,"").orEmpty().contains(archivedProvider))
                 assertTrue(app.defaultSharedPreferences.getString(PreferKey.aiProviderList,"").orEmpty().contains(localProvider))
                 assertEquals(localModel,app.defaultSharedPreferences.getString(PreferKey.aiCurrentModelId,null))
-                // Fresh review of same retained ciphertext, completed domain no replay.
+                // Distinct user-equivalent local edit removes only this test's
+                // own conflicting value. The original archive and all other
+                // current settings remain untouched. Reopen the same owned
+                // ciphertext and authorize only the still-pending private domain.
+                assertTrue(app.defaultSharedPreferences.edit().remove(PreferKey.aiSystemPrompt).commit())
+                assertFalse(app.defaultSharedPreferences.contains(PreferKey.aiSystemPrompt))
+                val privateJob=BackupRestoreFlow.launch(ui.activity,ui.manager,ui.activity,pending=true){
+                    Restore.fetchPending(app,pending.id)
+                }
+                ui.track(privateJob)
+                val privatePassword=ui.dialog<BackupPasswordDialog>(job=privateJob)
+                ui.input(privatePassword,0,String(password));ui.click(privatePassword,"backup-password-confirm")
+                val privatePreview=ui.dialog<BackupRestorePreviewDialog>(preview,job=privateJob)
+                ui.revealChoice(privatePreview,"restore-preview-list","restore-ai-private","private-ai")
+                ui.click(privatePreview,"restore-ai-private");ui.assertSelected(privatePreview,"restore-ai-private",true,"private-ai")
+                assertEquals(false,ui.revealChoice(privatePreview,"restore-preview-list","restore-pending-AI_ROUTES")
+                    .config.getOrNull(SemanticsProperties.Selected))
+                ui.click(privatePreview,"restore-approve-pending")
+                ui.finishContinuation(privateJob)
+                assertEquals("archived synthetic pending prompt",app.defaultSharedPreferences.getString(PreferKey.aiSystemPrompt,null))
+                assertEquals(localModel,app.defaultSharedPreferences.getString(PreferKey.aiCurrentModelId,null))
+                assertTrue(app.defaultSharedPreferences.getString(PreferKey.aiProviderList,"").orEmpty().contains(archivedProvider))
+                assertTrue(app.defaultSharedPreferences.getString(PreferKey.aiProviderList,"").orEmpty().contains(localProvider))
+                assertEquals(1,gets.get());assertTrue(original.isFile)
+                // Fresh review of same retained ciphertext, completed domains no replay.
                 val second=BackupRestoreFlow.launch(ui.activity,ui.manager,ui.activity,pending=true){
                     Restore.fetchPending(app,pending.id)
                 }
                 ui.track(second)
                 val again=ui.dialog<BackupPasswordDialog>(job=second)
                 ui.input(again,0,String(password));ui.click(again,"backup-password-confirm")
-                val routes=ui.dialog<BackupRestorePreviewDialog>(preview,job=second)
+                val routes=ui.dialog<BackupRestorePreviewDialog>(privatePreview,job=second)
                 ui.revealChoice(routes,"restore-preview-list","restore-pending-AI_ROUTES")
                 ui.click(routes,"restore-pending-AI_ROUTES");ui.assertSelected(routes,"restore-pending-AI_ROUTES",true)
                 assertFalse(ui.nodes(routes).any{it.config.getOrNull(SemanticsProperties.TestTag)=="restore-pending-AI_CATALOGUE"})
