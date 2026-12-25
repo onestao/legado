@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exact 96dc diagnostic only; all 66 native and 25 core required, not acceptance."""
+"""Exact c8d8a07 diagnostic only; all 66 native and 25 core required, not acceptance."""
 import hashlib
 import json
 import os
@@ -14,16 +14,15 @@ import zipfile
 ROOT = Path.cwd()
 HERE = Path(__file__).resolve().parent
 PIN_FILE = ROOT / ".github/visual-device-diagnostic-pin.json"
-PIN_HASH = "f473f1aabd1178e8b89ef45ed5928b33725794345bf1b5572515bf358a2a856c"
+PIN_HASH = "465a6cb06f6f5911b43821f1b7962f21440b96573cfaaa3cbcf8a5539229d800"
 G = runpy.run_path(str(HERE / "compose-parallel-gate.py"))
 QA = G["QA"]
-BUILD = "96dc185676efe18fed79db1b888fd9df83d9a498"
-TREE = "d3923f2592f90fb3124eb7b70fc5a04a1f24c5c0"
-RUN = 51780496795
-JOB = 160078672994
+BUILD = "c8d8a07453c464acfcecd629c7b409d881ef320b"
+TREE = "6ffaf69c79be2d30809d31cb02b729c4ee054ef0"
+RUN = 51785933740
+JOB = 160096127525
 REQUIRED_NATIVE_PASS = 66
 MARKER_PATHS = {
-    ".github/workflows/visual-device-diagnostic.yml",
     ".github/visual-device-diagnostic-pin.json",
     ".github/scripts/verify-phase4-diagnostic.py",
 }
@@ -52,7 +51,7 @@ def read_pin(path=PIN_FILE):
             and p["required_native_pass"] == REQUIRED_NATIVE_PASS, "not the exact approved diagnostic source/run")
     require(len(p["artifacts"]) == 11 and {a["name"] for a in p["artifacts"]} == ARTIFACT_NAMES
             and len({a["id"] for a in p["artifacts"]}) == 11, "exact eleven unique artifact pins required")
-    require({j["id"] for j in p["jobs"]} == {JOB, 160078672963, 160078673026, 160078673056}
+    require({j["id"] for j in p["jobs"]} == {JOB, 160096127496, 160096127591, 160096127526}
             and len(p["jobs"]) == 4, "unexpected required producer/shard jobs")
     return p
 
@@ -76,8 +75,7 @@ def api(path):
 def verify_metadata(p, run, jobs, artifacts):
     require(run["id"] == RUN and run["head_sha"] == BUILD and run["head_branch"] == "compose"
             and run["name"] == "Cloud Check & Build" and run["event"] == "push" and run["run_attempt"] == 1
-            and ((run["status"] == "in_progress" and run["conclusion"] is None)
-                 or (run["status"] == "completed" and run["conclusion"] in ("failure", "success"))),
+            and run["status"] == "completed" and run["conclusion"] == "failure",
             "unapproved/cancelled or mismatched diagnostic producer")
     for expected in p["jobs"]:
         matches = [j for j in jobs["jobs"] if j["id"] == expected["id"]]
