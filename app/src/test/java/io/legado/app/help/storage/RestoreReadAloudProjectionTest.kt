@@ -160,7 +160,7 @@ class RestoreReadAloudProjectionTest {
                     throw ClassNotFoundException(name)
                 }
                 if (!name.startsWith(prefix)) return super.loadClass(name, resolve)
-                synchronized(getClassLoadingLock(name)) {
+                synchronized(this) {
                     val loaded = findLoadedClass(name) ?: run {
                         val bytes = parent.getResourceAsStream(name.replace('.', '/') + ".class")!!.use { it.readBytes() }
                         defineClass(name, bytes, 0, bytes.size)
