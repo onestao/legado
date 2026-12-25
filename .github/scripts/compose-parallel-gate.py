@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+"""Independent acceptance of exact same-run, same-source native/core reports."""
+import argparse
+import csv
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import subprocess
+import sys
+
+HERE = Path(__file__).resolve().parent
+QA = runpy.run_path(str(HERE / "compose-qa-verify.py"))
+OLD_PREFIX = "io.legado.app.ui.book.read.config."
+OLD_METHODS = (
+    "NativeBgmManagementMigrationTest.materialActualBgmRoomAndScope",
+    "NativeBgmManagementMigrationTest.miuixActualBgmRoomAndScope",
+    "NativeHighlightRuleManageComposeTest.materialManagement",
+    "NativeHighlightRuleManageComposeTest.miuixManagement",
+    "NativeHighlightRuleManageComposeTest.narrowMaterialManagement",
+    "NativeHighlightRuleManageComposeTest.narrowMiuixManagement",
+    "NativeHighlightRuleManageComposeTest.materialFilteredDrag",
+    "NativeHighlightRuleManageComposeTest.miuixFilteredDrag",
+    "NativeHighlightRuleManageComposeTest.materialRecreatedQuery",
+    "NativeParagraphRuleManageComposeTest.materialWideGestureAndBookOrder",
+    "NativeParagraphRuleManageComposeTest.miuixWideGestureAndBookOrder",
+    "NativeParagraphRuleManageComposeTest.materialCompactLoginInMore",
+    "NativeParagraphRuleManageComposeTest.miuixCompactLoginInMore",
+    "NativeParagraphRuleManageComposeTest.materialRecreateKeepsBookScope",
+    "io.legado.app.ui.config.NativeAiProviderDefaultManagementTest.materialActualDefaultAndOrder",
+    "io.legado.app.ui.config.NativeAiProviderDefaultManagementTest.materialActualMultiModelChoice",
+    "io.legado.app.ui.config.NativeAiProviderDefaultManagementTest.miuixActualDefaultAndOrder",
+    "io.legado.app.help.storage.NativeAiProviderBackupRoundTripTest.actualZipRestoresOrderDefaultAndExplicitFollowOverTargetOverride",
+)
+GROUPS = {"stage2": OLD_METHODS, **QA["GROUPS"]}
+AI_CORE = {
+    "io.legado.app.help.ai.AiProviderDefaultRoutingTest": {
+        "actualPreferencesDefaultOrderAndSceneIsolation",
+        "deletionPreviewNamesInheritedAndExplicitRoutesWithoutMutatingPreferences",
+        "realHttpCompletionUsesExactProviderAndNeverLeaksStaleOverride",
+    },
+    "io.legado.app.help.ai.AiMemoryFts4RetrievalTest": {
+        "generatedDaoAndRetrieverFindRareHitBeyondFirst80",
+        "boundedHanLiteralFindsSubstringInsideContinuousChineseText",
+        "literalOperatorsAndBlankInputDoNotInjectFtsSyntax",
+        "transactionUpdatesReplacementsAndDeletesKeepActualIndexInSync",
+        "failedScopedWriteRollsBackSupersededIndexCleanup",
+        "lookupErrorIsObservableWithoutSensitiveContentAndCancellationPropagates",
+    },
+}
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+def current_identity():
+    def git(*args):
+        return subprocess.check_output(["git", *args], text=True).strip()
+    head, tree = git("rev-parse", "HEAD"), git("rev-parse", "HEAD^{tree}")
+    name, code = os.environ["R2_VERSION_NAME"], os.environ["R2_VERSION_CODE"]
+    run, attempt = os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"]
+    require(head == os.environ["GITHUB_SHA"], "source HEAD mismatch")
+    require(bool(re.fullmatch(r"[0-9a-f]{40}", tree)), "invalid source tree")
+    require(bool(re.fullmatch(r"3\.[0-9]{2}\.[0-9]{8}", name)), "invalid version name")
+    require(code.isdecimal() and int(code) > 29968910, "invalid Compose version code")
+    require(run.isdecimal() and attempt.isdecimal() and int(attempt) >= 1, "invalid run/attempt")
+    return {"head": head, "tree": tree, "run": run, "attempt": attempt,
+            "version_name": name + "debug", "version_code": code, "abi": "arm64-v8a"}
+
+def save(path, value):
+    with path.open("x", encoding="utf-8") as stream:
+        json.dump(value, stream, sort_keys=True)
+        stream.write("\n")
+
+def actual_identity(path, expected):
+    require(json.loads(path.read_text()) == expected, f"mismatched provenance: {path}")
+
+def apk_entry(directory):
+    files = list(directory.rglob("*.apk"))
+    require(len(files) == 1, f"exactly one APK required: {directory}")
+    file = files[0]
+    with file.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    return {"name": file.name, "size": file.stat().st_size, "sha256": digest}
+
+def build_proof(path, app, inst):
+    save(path, {"identity": current_identity(), "app": apk_entry(app), "instrumentation": apk_entry(inst)})
+
+def verify_core(directory, expected, identity):
+    actual_identity(directory / "run-identity.json", identity)
+    reports = sorted(directory.glob("TEST-*.xml"))
+    require({p.name for p in reports} == {f"TEST-{cls}.xml" for cls in expected}, f"unexpected core reports: {directory}")
+    tests = set()
+    for cls, methods in expected.items():
+        cases = QA["report_cases"](directory / f"TEST-{cls}.xml", True)
+        require(len(cases) == len(methods) and {t.get("name") for t in cases} == methods,
+                f"missing or duplicate core method {cls}")
+        for t in cases:
+            require(t.get("classname") == cls and not QA["case_failed"](t), f"failed/skipped core method {cls}")
+            tests.add(f'{cls}.{t.get("name")}')
+    return tests
+
+def verify_group(directory, group, methods, identity):
+    actual_identity(directory / "run-identity.json", identity)
+    expected_old_identity = {"head": identity["head"], "version_name": identity["version_name"],
+                             "version_code": identity["version_code"], "abi": identity["abi"], "resources": "true"}
+    if group != "stage2":
+        expected_old_identity["gate"] = group
+    entries = [line.split("=", 1) for line in (directory / "identity.txt").read_text().splitlines()]
+    require(len(entries) == len(expected_old_identity) and dict(entries) == expected_old_identity,
+            f"old test identity mismatch: {group}")
+    with (directory / "matrix.tsv").open(newline="") as stream:
+        reader = csv.DictReader(stream, delimiter="\t")
+        require(reader.fieldnames == ["method", "gradle_exit", "verification_exit", "wall_seconds", "outcome"],
+                f"bad native matrix header: {group}")
+        rows = list(reader)
+    require(len(rows) == len(methods) and {row["method"] for row in rows} == set(methods),
+            f"missing or duplicate matrix rows: {group}")
+    require({d.name for d in directory.iterdir() if d.is_dir()} == set(methods),
+            f"unexpected native report directory: {group}")
+    executed = set()
+    for row in rows:
+        method = row["method"]
+        require(row["gradle_exit"] == row["verification_exit"] == "0" and row["outcome"] == "PASS"
+                and bool(re.fullmatch(r"[0-9]+s", row["wall_seconds"])), f"failed/skipped/timed out native row {method}")
+        qualified = method if method.startswith("io.legado.app.") else OLD_PREFIX + method
+        cls, case = qualified.rsplit(".", 1)
+        require((directory / method / "gradle-finished").is_file(), f"unfinished native worker {method}")
+        require(QA["verify_native"](directory / method, cls, case, group) == 0, f"native report rejected {method}")
+        executed.add(qualified)
+    return executed
+
+def verify(root, identity):
+    QA["validate_manifest"]()
+    proof = json.loads((root / "legado-compose-build-proof/compose-build-proof.json").read_text())
+    require(proof == {"identity": identity,
+                      "app": apk_entry(root / "legado-debug-apk-arm64-v8a"),
+                      "instrumentation": apk_entry(root / "legado-device-tests-arm64-v8a")},
+            "exact APK pair/provenance mismatch")
+    core3 = verify_core(root / "legado-compose-stage3-core/compose-stage3-core-results", AI_CORE, identity)
+    core4 = verify_core(root / "legado-compose-stage4-core/compose-stage4-core-results", QA["CORE"], identity)
+    require(len(core3) == 9 and len(core4) == 16 and not core3 & core4, "expected exact distinct 25 core methods")
+    all_native = set()
+    for group, methods in GROUPS.items():
+        tests = verify_group(root / f"legado-compose-native-{group}", group, methods, identity)
+        require(not all_native & tests, f"duplicate native methods across groups: {group}")
+        all_native |= tests
+    require(len(all_native) == 66 and not all_native & (core3 | core4), "expected exact distinct 66 native methods")
+    print("PASS full same-run acceptance: 25 exact core + 66 native, no failures/skips/timeouts")
+    print(json.dumps(proof, sort_keys=True))
+
+def main():
+    p = argparse.ArgumentParser()
+    commands = p.add_subparsers(dest="action", required=True)
+    i = commands.add_parser("identity")
+    i.add_argument("path", type=Path)
+    b = commands.add_parser("build-proof")
+    for arg in ("path", "app", "inst"):
+        b.add_argument(arg, type=Path)
+    v = commands.add_parser("verify")
+    v.add_argument("root", type=Path)
+    a = p.parse_args()
+    try:
+        if a.action == "identity":
+            save(a.path, current_identity())
+        elif a.action == "build-proof":
+            build_proof(a.path, a.app, a.inst)
+        else:
+            verify(a.root, current_identity())
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        print(f"FAIL parallel acceptance: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+if __name__ == "__main__":
+    raise SystemExit(main())

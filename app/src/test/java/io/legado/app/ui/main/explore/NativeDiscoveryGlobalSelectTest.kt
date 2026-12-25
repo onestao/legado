@@ -38,6 +38,7 @@ import io.legado.app.lib.theme.UiDesignEngine
 import io.legado.app.lib.theme.UiDesignPreferences
 import io.legado.app.lib.theme.UiDesignSettings
 import io.legado.app.ui.widget.compose.ComposeChoiceListDialog
+import io.legado.app.ui.widget.RoundedTagBarView
 import io.legado.app.utils.GSON
 import org.junit.Assert.*
 import org.junit.Test
@@ -57,6 +58,7 @@ import java.lang.ref.WeakReference
 import java.time.Duration
 import java.util.concurrent.FutureTask
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ConcurrentLinkedQueue
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeout
@@ -225,6 +227,7 @@ class NativeDiscoveryGlobalSelectTest {
         }
         fun field(name:String)=diagnosticFields.getValue(name).get(fragment)
         fun count(name:String)=(field(name) as? Collection<*>)?.size ?: -1
+        var selectionEvidence:(()->String)?=null
         fun checkpoint(step:String, iteration:Int=-1, startedNanos:Long=System.nanoTime()) {
             val runtime=Runtime.getRuntime()
             val usedMiB=(runtime.totalMemory()-runtime.freeMemory())/(1024*1024)
@@ -244,7 +247,10 @@ class NativeDiscoveryGlobalSelectTest {
                 "previousDialogId=$lastOpenedId previousShowing=${lastOpenedDialog?.get()?.dialog?.isShowing} " +
                 "previousDecorAttached=${lastOpenedDecor?.get()?.isAttachedToWindow} " +
                 "choiceFragments=${fragment.childFragmentManager.fragments.count { it is ComposeChoiceListDialog }} " +
-                "uptimeMs=${SystemClock.uptimeMillis()} nextVsyncMs=${ShadowChoreographer.getNextVsyncTime()}")
+                "uptimeMs=${SystemClock.uptimeMillis()} nextVsyncMs=${ShadowChoreographer.getNextVsyncTime()}" +
+                (selectionEvidence?.let { diagnostic -> " " + runCatching { diagnostic() }.getOrElse {
+                    "selectionDiagnosticUnavailable=${it.javaClass.simpleName}"
+                } } ?: ""))
             System.out.flush()
         }
 
@@ -328,6 +334,23 @@ class NativeDiscoveryGlobalSelectTest {
                 Thread.sleep(4)
             }
             checkpoint("FAIL $name",650,start)
+            // Observation only, once on failure: no task advancement, no arguments,
+            // private values, full memory dump or source/cache mutation.
+            if(selectionEvidence!=null) {
+                runCatching {
+                    Thread.getAllStackTraces().entries
+                        .filter { (thread,frames) -> thread!==Thread.currentThread() &&
+                            (thread.name.startsWith("DefaultDispatcher-worker") ||
+                                frames.any { it.className.startsWith("io.legado.app.help.source.") ||
+                                    it.className.startsWith("io.legado.app.ui.main.explore.") ||
+                                    it.className.startsWith("com.script.rhino.") }) }
+                        .sortedBy { it.key.name }.take(8).forEach { (thread,frames) ->
+                            println("DISCOVERY-SELECTION-STACK thread=${thread.name.take(60)} state=${thread.state} " +
+                                frames.take(18).joinToString(" <- ") { "${it.className}.${it.methodName}:${it.lineNumber}" })
+                        }
+                    System.out.flush()
+                }
+            }
             val actualText=nodes(false).asSequence().flatMap { textOf(it).asSequence() }.take(16).joinToString(" | ") { it.take(80) }
             fail("Expected $name; dialog=${dialog()!=null}; actual text=$actualText")
         }
@@ -391,6 +414,74 @@ class NativeDiscoveryGlobalSelectTest {
                 binding.topBar.setFiltersExpanded(true)
             }
             fun activeJobs()=checkNotNull(fragment.viewLifecycleOwner.lifecycleScope.coroutineContext[Job]).children.toSet()
+            // Existing actual RoundedTagBarView state before RecyclerView's next layout.
+            // Read only; never submit items or force a view update from this diagnostic.
+            val actualTagItems=runCatching {
+                RoundedTagBarView::class.java.getDeclaredField("items").apply { isAccessible=true }
+            }.getOrNull()
+            // The actual in-memory kinds map was already initialized by the loaded source.
+            // Read existing values only (no getExploreKindsKey(), no DAO/cache requery).
+            // Match our synthetic 3-label list without disclosing cache keys or other rules.
+            val kindsCacheMethod=runCatching {
+                Class.forName("io.legado.app.help.source.BookSourceExtensionsKt")
+                    .getDeclaredMethod("getExploreKindsMap").apply { isAccessible=true }
+            }.getOrNull()
+            fun fixtureCachedKinds():List<Int>? = runCatching {
+                val cache=kindsCacheMethod?.invoke(null) as? Map<*,*> ?: return@runCatching null
+                cache.values.asSequence().take(64).filterIsInstance<List<*>>().filter { rows ->
+                    rows.size==labels.size && rows.map { (it as? ExploreKind)?.title }==labels
+                }.map { System.identityHashCode(it) }.take(4).toList()
+            }.getOrNull()
+            fun observeSelection(index:Int,initial:String,next:String):()->String {
+                val started=System.nanoTime()
+                val beforeJobs=activeJobs()
+                val beforeCache=fixtureCachedKinds()
+                val observed=linkedSetOf<Job>()
+                val completed=ConcurrentLinkedQueue<String>()
+                val label=labels[index]
+                val countKey="fixture-calls-$index"
+                val expectedText="$label: $next"
+                val initialText="$label: $initial"
+                fun classify(value:String?,first:String,second:String)=when(value) {
+                    null -> "absent"
+                    first -> "initial"
+                    second -> "expected"
+                    else -> "other(length=${value.length})"
+                }
+                return {
+                    val children=activeJobs()
+                    (children-beforeJobs).take(8).forEach { job ->
+                        if(observed.size<8 && observed.add(job)) {
+                            job.invokeOnCompletion { cause ->
+                                completed.add("${System.identityHashCode(job)}:${cause?.javaClass?.simpleName ?: "success"}@" +
+                                    "${(System.nanoTime()-started)/1_000_000}ms")
+                            }
+                        }
+                    }
+                    val holder=bar.findViewHolderForAdapterPosition(index)?.itemView as? TextView
+                    val actualModel=(field("discoverSelectItems") as? List<*>)
+                        ?.getOrNull(index) as? DiscoverTagItem
+                    val item=runCatching { (actualTagItems?.get(binding.topBar.selectsBar) as? List<*>)
+                        ?.getOrNull(index) as? RoundedTagBarView.Item }.getOrNull()
+                    val currentCache=fixtureCachedKinds()
+                    val actionCount=map[countKey]
+                    val looper=shadowOf(Looper.getMainLooper())
+                    "selection index=$index mapLabel=${classify(map[label],initial,next)} " +
+                        "mapSameInstance=${ExploreAdapter.exploreInfoMapList[sourceKey]===map} " +
+                        "actionCount=${when(actionCount){null->"absent";"1"->"one";"0"->"zero";else->actionCount.toIntOrNull()?.takeIf{it in 0..99}?.toString()?:"other(length=${actionCount.length})"}} " +
+                        "cacheBefore=$beforeCache cacheNow=$currentCache " +
+                        "modelMatches=${actualModel?.kind?.title==label} modelDefaultMatches=${actualModel?.kind?.default==initial} " +
+                        "adapterText=${classify(item?.text?.toString(),initialText,expectedText)} " +
+                        "holderText=${classify(holder?.text?.toString(),initialText,expectedText)} " +
+                        "holderShown=${holder?.isShown} barLayout=${bar.isLayoutRequested} " +
+                        "barPendingUpdates=${bar.hasPendingAdapterUpdates()} barComputingLayout=${bar.isComputingLayout} " +
+                        "barChildren=${bar.childCount} modalPending=$modalPending looperIdle=${looper.isIdle()} " +
+                        "lastQueueTimeMs=${looper.getLastScheduledTaskTime().toMillis()} " +
+                        "jobsBefore=${beforeJobs.size} jobsCurrent=${children.size} newJobs=" +
+                        observed.joinToString(",") { "${System.identityHashCode(it)}:${it.isActive}/${it.isCompleted}/${it.isCancelled}" } +
+                        " completions=${completed.take(8).joinToString(",")}"
+                }
+            }
             fun open(index:Int, selected:String) {
                 bar.scrollToPosition(index)
                 await("visible real top selector $index") {
@@ -450,12 +541,15 @@ class NativeDiscoveryGlobalSelectTest {
                 assertEquals(initial,map[labels[index]])
                 assertNull(map[count])
                 open(index,initial)
+                selectionEvidence=observeSelection(index,initial,next)
                 clickDialog(next)
+                checkpoint("actual selection callback returned $index")
                 await("actual cache refresh/selection $index") {
                     dialogView()==null && map[labels[index]]==next && map[count]=="1" &&
                         (bar.findViewHolderForAdapterPosition(index)?.itemView as? TextView)
                             ?.text?.toString()=="${labels[index]}: $next"
                 }
+                selectionEvidence=null
                 open(index,next)
                 clickDialog(app.getString(R.string.cancel))
                 await("cancel reopened $index"){dialogView()==null && fragment.childFragmentManager.fragments.none{it is ComposeChoiceListDialog}}

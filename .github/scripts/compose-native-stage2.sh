@@ -35,6 +35,7 @@ grep -Eq 'version "21([."]|$)' "$RESULT_DIR/test-java.txt"
 printf 'head=%s\nversion_code=%s\nversion_name=%sdebug\nabi=%s\nresources=true\n' \
   "$GITHUB_SHA" "$R2_VERSION_CODE" "$R2_VERSION_NAME" arm64-v8a > "$RESULT_DIR/identity.txt"
 if [ "$GROUP" != stage2 ]; then printf 'gate=%s\n' "$GROUP" >> "$RESULT_DIR/identity.txt"; fi
+python3 .github/scripts/compose-parallel-gate.py identity "$RESULT_DIR/run-identity.json"
 
 # All exact methods reviewed in stage 2. The existing source names are the
 # contract: renaming/removing a method must fail, never turn into a skip.

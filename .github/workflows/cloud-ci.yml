@@ -54,11 +54,41 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'push' }}
 
 jobs:
+  compose-identity:
+    if: ${{ github.event_name == 'push' && github.ref_name == 'compose' && !contains(github.event.head_commit.message, '[visual-smoke-only]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      head: ${{ steps.identity.outputs.head }}
+      tree: ${{ steps.identity.outputs.tree }}
+      version_name: ${{ steps.identity.outputs.version_name }}
+      version_code: ${{ steps.identity.outputs.version_code }}
+      attempt: ${{ steps.identity.outputs.attempt }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - name: Resolve one immutable Compose identity
+        id: identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          VERSION_NAME="3.$(TZ=Asia/Shanghai date +%y.%m%d%H%M)"
+          VERSION_CODE=$(($(date -u +%s) / 60))
+          [[ "$VERSION_CODE" =~ ^[0-9]+$ ]] && [ "$VERSION_CODE" -gt 29968910 ]
+          printf 'head=%s\ntree=%s\nversion_name=%s\nversion_code=%s\nattempt=%s\n' \
+            "$GITHUB_SHA" "$(git rev-parse HEAD^{tree})" "$VERSION_NAME" "$VERSION_CODE" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+
   check-and-build:
     # Smoke-only commits use the retained ARM64 artifact instead of rebuilding.
-    if: ${{ !(github.event_name == 'push' && (github.ref_name == 'test/tts-ui-p5' || github.ref_name == 'compose') && contains(github.event.head_commit.message, '[visual-smoke-only]')) && (github.ref_name != 'compose' || github.event_name == 'push') }}
+    needs: compose-identity
+    if: ${{ !cancelled() && !(github.event_name == 'push' && (github.ref_name == 'test/tts-ui-p5' || github.ref_name == 'compose') && contains(github.event.head_commit.message, '[visual-smoke-only]')) && ((github.ref_name != 'compose' && needs.compose-identity.result == 'skipped') || (github.ref_name == 'compose' && github.event_name == 'push' && needs.compose-identity.result == 'success')) }}
     runs-on: ubuntu-latest
+    outputs:
+      knowledge_validation: ${{ steps.policy.outputs.knowledge_validation }}
     env:
+      KNOWLEDGE_VALIDATION: ${{ github.ref_name == 'fix/legado-tts' || (github.event_name == 'push' && startsWith(github.ref_name, 'fix/') && contains(github.event.head_commit.message, '[knowledge-ui-smoke]')) }}
       R2_TEST_PUSH: ${{ github.event_name == 'push' && (github.ref_name == 'test/tts-ui-p5' || github.ref_name == 'compose') }}
 
     steps:
@@ -66,6 +96,14 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Resolve knowledge validation policy
+        id: policy
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$KNOWLEDGE_VALIDATION" = true || "$KNOWLEDGE_VALIDATION" = false ]]
+          echo "knowledge_validation=$KNOWLEDGE_VALIDATION" >> "$GITHUB_OUTPUT"
 
       - name: Set up JDK 21 for Compose native QA only
         id: native_qa_java
@@ -122,9 +160,25 @@ jobs:
       - name: Pin isolated test build identity
         if: env.R2_TEST_PUSH == 'true'
         shell: bash
+        env:
+          COMPOSE_HEAD: ${{ needs.compose-identity.outputs.head }}
+          COMPOSE_TREE: ${{ needs.compose-identity.outputs.tree }}
+          COMPOSE_VERSION_NAME: ${{ needs.compose-identity.outputs.version_name }}
+          COMPOSE_VERSION_CODE: ${{ needs.compose-identity.outputs.version_code }}
+          COMPOSE_ATTEMPT: ${{ needs.compose-identity.outputs.attempt }}
         run: |
-          VERSION_NAME="3.$(TZ=Asia/Shanghai date +%y.%m%d%H%M)"
-          VERSION_CODE=$(($(date -u +%s) / 60))
+          set -euo pipefail
+          if [ "$GITHUB_REF_NAME" = compose ]; then
+            test "$COMPOSE_HEAD" = "$GITHUB_SHA"
+            test "$(git rev-parse HEAD)" = "$COMPOSE_HEAD"
+            test "$(git rev-parse HEAD^{tree})" = "$COMPOSE_TREE"
+            test "$COMPOSE_ATTEMPT" = "$GITHUB_RUN_ATTEMPT"
+            VERSION_NAME="$COMPOSE_VERSION_NAME"
+            VERSION_CODE="$COMPOSE_VERSION_CODE"
+          else
+            VERSION_NAME="3.$(TZ=Asia/Shanghai date +%y.%m%d%H%M)"
+            VERSION_CODE=$(($(date -u +%s) / 60))
+          fi
           # Compose milestones must upgrade the latest accepted visual APK. Other branches retain their prior gate.
           MIN_VERSION_CODE=29968417
           if [ "$GITHUB_REF_NAME" = compose ]; then MIN_VERSION_CODE=29968910; fi
@@ -160,7 +214,7 @@ jobs:
             --stacktrace
 
       - name: Verify generated Room schema
-        if: ${{ github.ref_name == 'fix/legado-tts' }}
+        if: ${{ env.KNOWLEDGE_VALIDATION == 'true' }}
         run: |
           python3 - <<'PY'
           import json
@@ -187,7 +241,7 @@ jobs:
           PY
 
       - name: Prepare isolated parser probe
-        if: ${{ github.ref_name == 'fix/legado-tts' }}
+        if: ${{ env.KNOWLEDGE_VALIDATION == 'true' }}
         shell: bash
         run: |
           # Use the exact Kotlin classes compiled above, not a second parser implementation.
@@ -211,7 +265,7 @@ jobs:
           python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["roles"] == 1' "$RUNNER_TEMP/knowledge-probe.json"
 
       - name: Upload isolated parser probe
-        if: ${{ github.ref_name == 'fix/legado-tts' }}
+        if: ${{ env.KNOWLEDGE_VALIDATION == 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: knowledge-parser-harness
@@ -219,7 +273,7 @@ jobs:
           retention-days: 14
 
       - name: Run targeted unit tests
-        if: ${{ (github.event_name == 'workflow_dispatch' && inputs.test_filter != '') || (github.event_name == 'push' && (github.ref_name == 'fix/legado-tts' || (github.ref_name == 'test/tts-ui-p5' || github.ref_name == 'compose'))) }}
+        if: ${{ (github.event_name == 'workflow_dispatch' && inputs.test_filter != '') || (github.event_name == 'push' && (env.KNOWLEDGE_VALIDATION == 'true' || (github.ref_name == 'test/tts-ui-p5' || github.ref_name == 'compose'))) }}
         env:
           TEST_FILTER: ${{ inputs.test_filter }}
           # Official Google Cloud Maven Central mirror; avoids runner-side central 429.
@@ -354,6 +408,8 @@ jobs:
                   print('PASS exact executed core method', cls, case.get('name'))
           PY
 
+          python3 .github/scripts/compose-parallel-gate.py identity compose-stage3-core-results/run-identity.json
+
       - name: Retain Compose AI core reports before native workers
         if: ${{ always() && github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' }}
         uses: actions/upload-artifact@v4
@@ -380,6 +436,8 @@ jobs:
           mkdir compose-stage4-core-results
           python3 .github/scripts/compose-qa-verify.py core app/build/test-results/testAppDebugUnitTest compose-stage4-core-results 2>&1 | tee compose-stage4-core-results/verification.txt
 
+          python3 .github/scripts/compose-parallel-gate.py identity compose-stage4-core-results/run-identity.json
+
       - name: Retain Phase4 core reports before native workers
         if: ${{ always() && github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' }}
         uses: actions/upload-artifact@v4
@@ -396,7 +454,7 @@ jobs:
           retention-days: 14
 
       - name: Upload knowledge validation reports
-        if: ${{ always() && github.ref_name == 'fix/legado-tts' }}
+        if: ${{ always() && env.KNOWLEDGE_VALIDATION == 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: knowledge-validation
@@ -409,7 +467,7 @@ jobs:
 
       - name: Build APK
         id: build_apk
-        if: ${{ (github.event_name == 'workflow_dispatch' && inputs.mode != 'check-only') || (github.event_name == 'push' && (github.ref_name == 'fix/legado-tts' || (github.ref_name == 'test/tts-ui-p5' || github.ref_name == 'compose'))) }}
+        if: ${{ (github.event_name == 'workflow_dispatch' && inputs.mode != 'check-only') || (github.event_name == 'push' && (env.KNOWLEDGE_VALIDATION == 'true' || (github.ref_name == 'test/tts-ui-p5' || github.ref_name == 'compose'))) }}
         shell: bash
         env:
           BUILD_MODE: ${{ inputs.mode || 'debug-apk' }}
@@ -496,7 +554,7 @@ jobs:
           done
 
       - name: Verify isolated TTS test package
-        if: ${{ (github.ref_name == 'fix/legado-tts' && (github.event_name == 'push' || inputs.mode == 'debug-apk')) || env.R2_TEST_PUSH == 'true' }}
+        if: ${{ (env.KNOWLEDGE_VALIDATION == 'true' && (github.event_name == 'push' || inputs.mode == 'debug-apk')) || env.R2_TEST_PUSH == 'true' }}
         shell: bash
         run: |
           AAPT=$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -type f -name aapt | sort -V | tail -n 1)
@@ -575,7 +633,7 @@ jobs:
           key: legado-inc-${{ runner.os }}-${{ github.ref_name }}-${{ github.run_id }}
 
       - name: Upload APK artifact
-        if: ${{ (github.event_name == 'workflow_dispatch' && inputs.mode != 'check-only') || (github.event_name == 'push' && (github.ref_name == 'fix/legado-tts' || (github.ref_name == 'test/tts-ui-p5' || github.ref_name == 'compose'))) }}
+        if: ${{ (github.event_name == 'workflow_dispatch' && inputs.mode != 'check-only') || (github.event_name == 'push' && (env.KNOWLEDGE_VALIDATION == 'true' || (github.ref_name == 'test/tts-ui-p5' || github.ref_name == 'compose'))) }}
         uses: actions/upload-artifact@v4
         with:
           name: legado-${{ inputs.mode || 'debug-apk' }}-${{ inputs.abi || 'arm64-v8a' }}
@@ -601,13 +659,112 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-      # Same checkout/JDK/Gradle daemon and artifact identity; each group uses
-      # fresh XML and native workers. A failed Phase4 group cannot pass the job,
-      # but the other independent groups can still report after worker cleanup.
-      # Stage3 or build/core failure blocks all additional groups.
+      - name: Record exact build and test-pair provenance
+        if: ${{ github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' }}
+        shell: bash
+        run: python3 .github/scripts/compose-parallel-gate.py build-proof compose-build-proof.json dist dist-device-test
+
+      - name: Retain exact build and test-pair provenance
+        if: ${{ github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: legado-compose-build-proof
+          path: compose-build-proof.json
+          if-no-files-found: error
+          retention-days: 14
+
+  compose-native-phase4:
+    if: ${{ github.event_name == 'push' && github.ref_name == 'compose' && !contains(github.event.head_commit.message, '[visual-smoke-only]') }}
+    needs: compose-identity
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        shard: [ac, bde]
+    env:
+      R2_TEST_PUSH: 'true'
+      R2_VERSION_NAME: ${{ needs.compose-identity.outputs.version_name }}
+      R2_VERSION_CODE: ${{ needs.compose-identity.outputs.version_code }}
+      COMPOSE_HEAD: ${{ needs.compose-identity.outputs.head }}
+      COMPOSE_TREE: ${{ needs.compose-identity.outputs.tree }}
+      COMPOSE_ATTEMPT: ${{ needs.compose-identity.outputs.attempt }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - name: Verify exact shared source and attempt
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$COMPOSE_HEAD" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$COMPOSE_HEAD"
+          test "$(git rev-parse HEAD^{tree})" = "$COMPOSE_TREE"
+          test "$COMPOSE_ATTEMPT" = "$GITHUB_RUN_ATTEMPT"
+          [[ "$R2_VERSION_CODE" =~ ^[0-9]+$ ]] && [ "$R2_VERSION_CODE" -gt 29968910 ]
+          [[ "$R2_VERSION_NAME" =~ ^3\.[0-9]{2}\.[0-9]{8}$ ]]
+
+      - name: Set up JDK 21 for Compose native QA only
+        id: native_qa_java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: gradle
+
+      - name: Cache Robolectric SDK
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric/android-all-instrumented
+          key: robolectric-sdk-9-i7-${{ runner.os }}
+
+      - name: Grant gradlew permission
+        run: chmod +x gradlew
+
+      - name: Ensure Android 37 SDK for isolated test build
+        if: env.R2_TEST_PUSH == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT=${ANDROID_SDK_ROOT:-$ANDROID_HOME}
+          if [ ! -f "$SDK_ROOT/platforms/android-37.0/android.jar" ] || [ ! -x "$SDK_ROOT/build-tools/37.0.0/aapt" ]; then
+            SDK_MANAGER=$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager | sort -V | tail -1)
+            test -x "$SDK_MANAGER"
+            "$SDK_MANAGER" --sdk_root="$SDK_ROOT" "platforms;android-37.0" "build-tools;37.0.0"
+          fi
+
+      # Resource-backed JVM tests need AGP-generated classpaths and resources.
+      # Recompile these inputs locally once per runner rather than trusting a
+      # relocatable APK or an unproven Gradle intermediates bundle. No APK is
+      # assembled here. The real test script still runs each exact fresh method.
+      - name: Prepare actual native test classpath and resources
+        id: native_prepare
+        shell: bash
+        timeout-minutes: 20
+        env:
+          NATIVE_QA_JAVA_HOME: ${{ steps.native_qa_java.outputs.path }}
+          ROBOLECTRIC_REPO_URL: https://maven-central.storage-download.googleapis.com/maven2
+        run: |
+          set -euo pipefail
+          ./gradlew :app:compileAppDebugUnitTestKotlin :app:compileAppDebugUnitTestJavaWithJavac \
+            :app:packageAppDebugUnitTestForUnitTest :app:generateAppDebugUnitTestConfig \
+            --no-build-cache -Pkotlin.incremental=false -PnativeQaResources=true \
+            "-Porg.gradle.java.installations.paths=$NATIVE_QA_JAVA_HOME" \
+            --daemon --max-workers=2 --stacktrace -Pabi=arm64-v8a \
+            "-PVERSION_NAME=$R2_VERSION_NAME" "-PVERSION_CODE=$R2_VERSION_CODE" \
+            -PRELEASE_STORE_FILE=ci-debug.keystore -PRELEASE_STORE_PASSWORD=legado-ci-debug \
+            -PRELEASE_KEY_ALIAS=legado-ci-debug -PRELEASE_KEY_PASSWORD=legado-ci-debug \
+            -Dorg.gradle.jvmargs="-XX:+UseParallelGC -Xmx4g -Xms256m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8"
 
       - name: "Verify Compose Phase4 A: AI settings and Discover"
-        if: ${{ !cancelled() && github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' && steps.stage3_native.outcome == 'success' && steps.phase4_core_verify.outcome == 'success' && steps.build_apk.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.shard == 'ac' && steps.native_prepare.outcome == 'success' }}
         shell: bash
         timeout-minutes: 30
         env:
@@ -616,7 +773,7 @@ jobs:
         run: bash .github/scripts/compose-native-stage2.sh stage4-a
 
       - name: Retain Phase4 native group A results and screenshots
-        if: ${{ always() && github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' }}
+        if: ${{ always() && matrix.shard == 'ac' }}
         uses: actions/upload-artifact@v4
         with:
           name: legado-compose-native-stage4-a
@@ -625,7 +782,7 @@ jobs:
           retention-days: 14
 
       - name: "Verify Compose Phase4 B: player, catalog, rate and media"
-        if: ${{ !cancelled() && github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' && steps.stage3_native.outcome == 'success' && steps.phase4_core_verify.outcome == 'success' && steps.build_apk.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.shard == 'bde' && steps.native_prepare.outcome == 'success' }}
         shell: bash
         timeout-minutes: 35
         env:
@@ -634,7 +791,7 @@ jobs:
         run: bash .github/scripts/compose-native-stage2.sh stage4-b
 
       - name: Retain Phase4 native group B results and screenshots
-        if: ${{ always() && github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' }}
+        if: ${{ always() && matrix.shard == 'bde' }}
         uses: actions/upload-artifact@v4
         with:
           name: legado-compose-native-stage4-b
@@ -643,7 +800,7 @@ jobs:
           retention-days: 14
 
       - name: "Verify Compose Phase4 C: existing full player, pager and audio home"
-        if: ${{ !cancelled() && github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' && steps.stage3_native.outcome == 'success' && steps.phase4_core_verify.outcome == 'success' && steps.build_apk.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.shard == 'ac' && steps.native_prepare.outcome == 'success' }}
         shell: bash
         timeout-minutes: 40
         env:
@@ -652,7 +809,7 @@ jobs:
         run: bash .github/scripts/compose-native-stage2.sh stage4-c
 
       - name: Retain Phase4 native group C results and screenshots
-        if: ${{ always() && github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' }}
+        if: ${{ always() && matrix.shard == 'ac' }}
         uses: actions/upload-artifact@v4
         with:
           name: legado-compose-native-stage4-c
@@ -661,7 +818,7 @@ jobs:
           retention-days: 14
 
       - name: "Verify Compose Phase4 D: existing retained-store lifecycle"
-        if: ${{ !cancelled() && github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' && steps.stage3_native.outcome == 'success' && steps.phase4_core_verify.outcome == 'success' && steps.build_apk.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.shard == 'bde' && steps.native_prepare.outcome == 'success' }}
         shell: bash
         timeout-minutes: 30
         env:
@@ -670,7 +827,7 @@ jobs:
         run: bash .github/scripts/compose-native-stage2.sh stage4-d
 
       - name: Retain Phase4 native group D results and screenshots
-        if: ${{ always() && github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' }}
+        if: ${{ always() && matrix.shard == 'bde' }}
         uses: actions/upload-artifact@v4
         with:
           name: legado-compose-native-stage4-d
@@ -679,7 +836,7 @@ jobs:
           retention-days: 14
 
       - name: "Verify Compose Phase4 E: exact main chrome navigation and lifecycle"
-        if: ${{ !cancelled() && github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' && steps.stage3_native.outcome == 'success' && steps.phase4_core_verify.outcome == 'success' && steps.build_apk.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.shard == 'bde' && steps.native_prepare.outcome == 'success' }}
         shell: bash
         timeout-minutes: 30
         env:
@@ -688,7 +845,7 @@ jobs:
         run: bash .github/scripts/compose-native-stage2.sh stage4-e
 
       - name: Retain Phase4 native group E results and screenshots
-        if: ${{ always() && github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' }}
+        if: ${{ always() && matrix.shard == 'bde' }}
         uses: actions/upload-artifact@v4
         with:
           name: legado-compose-native-stage4-e
@@ -696,9 +853,58 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+  compose-full-acceptance:
+    if: ${{ always() && github.event_name == 'push' && github.ref_name == 'compose' && !contains(github.event.head_commit.message, '[visual-smoke-only]') }}
+    needs: [compose-identity, check-and-build, compose-native-phase4]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      R2_VERSION_NAME: ${{ needs.compose-identity.outputs.version_name }}
+      R2_VERSION_CODE: ${{ needs.compose-identity.outputs.version_code }}
+      COMPOSE_HEAD: ${{ needs.compose-identity.outputs.head }}
+      COMPOSE_TREE: ${{ needs.compose-identity.outputs.tree }}
+      COMPOSE_ATTEMPT: ${{ needs.compose-identity.outputs.attempt }}
+    steps:
+      - name: Require every exact prerequisite (including both matrix shards)
+        shell: bash
+        env:
+          IDENTITY_RESULT: ${{ needs.compose-identity.result }}
+          BUILD_RESULT: ${{ needs.check-and-build.result }}
+          MATRIX_RESULT: ${{ needs.compose-native-phase4.result }}
+        run: |
+          set -euo pipefail
+          test "$IDENTITY_RESULT" = success
+          test "$BUILD_RESULT" = success
+          test "$MATRIX_RESULT" = success
+          test "$COMPOSE_HEAD" = "$GITHUB_SHA"
+          test "$COMPOSE_ATTEMPT" = "$GITHUB_RUN_ATTEMPT"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: legado-*
+          path: compose-acceptance-artifacts
+          merge-multiple: false
+      - name: Independently verify exact full native and core reports plus APK pair
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$COMPOSE_HEAD"
+          test "$(git rev-parse HEAD^{tree})" = "$COMPOSE_TREE"
+          python3 .github/scripts/test-compose-parallel-gate.py
+          python3 .github/scripts/compose-parallel-gate.py verify compose-acceptance-artifacts | tee compose-full-acceptance.txt
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: legado-compose-full-acceptance
+          path: compose-full-acceptance.txt
+          if-no-files-found: error
+          retention-days: 14
+
   knowledge-device-smoke:
     # Device validation is deliberately opt-in per commit; ordinary pushes do not start an emulator.
-    if: ${{ github.event_name == 'push' && github.ref_name == 'fix/legado-tts' && contains(github.event.head_commit.message, '[knowledge-ui-smoke]') }}
+    if: ${{ github.event_name == 'push' && needs.check-and-build.outputs.knowledge_validation == 'true' && contains(github.event.head_commit.message, '[knowledge-ui-smoke]') }}
     needs: check-and-build
     runs-on: ubuntu-latest
     timeout-minutes: 40
