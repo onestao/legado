@@ -76,13 +76,13 @@ class NativeProtectedSharedStyleTest {
                 ReadBookConfig.shareLayout=true
                 val source=GSON.toJson(local.copy(textSize=34,paddingTop=25,tipColor=-16711936,textFont="/foreign/no.ttf",bgStr="/foreign/no.png",readerTemplateId="foreign-template"))
                 val otherBefore=files.getValue(other).readBytes()
-                val disk=files.getValue(owner).readText()
+                val diskBefore=files.getValue(owner).readText()
                 val actualLive=ReadBookConfig.backupLayoutFiles().getValue(owner)
                 fun hash(raw:String)=java.security.MessageDigest.getInstance("SHA-256")
                     .digest(raw.toByteArray(Charsets.UTF_8)).joinToString(""){"%02x".format(it)}
-                val sameJson=ProtectedSharedStyle.exactRoundTrip(actualLive,disk)
+                val sameJson=ProtectedSharedStyle.exactRoundTrip(actualLive,diskBefore)
                 println("NATIVE-SHARED-FIXTURE engine=$engine epub=$epub sameJson=$sameJson " +
-                    "diskHash=${hash(disk)} liveHash=${hash(actualLive)} sdk=${android.os.Build.VERSION.SDK_INT}")
+                    "diskHash=${hash(diskBefore)} liveHash=${hash(actualLive)} sdk=${android.os.Build.VERSION.SDK_INT}")
                 System.out.flush()
                 assertTrue("Actual same owner loaded exact disk semantics",sameJson)
                 val p=ReadBookConfig.previewProtectedSharedTypography(owner,source)
