@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -671,14 +672,34 @@ fun LegadoMiuixChoiceRow(
     val primary = readableForeground(container, if (selected) palette.accent else palette.primaryText)
     val detail = readableForeground(container, palette.secondaryText)
     val color = primary.copy(alpha = contentAlpha)
+    // Miuix clickable Card puts OnClick on an inner Column while its outer
+    // BasicCard explicitly does not merge descendants. Put selected semantics
+    // and the sole action on the very same full-size row for radio choices.
+    val miuixRadioChoice = miuix && showSelectedMark
     val rowModifier = modifier.fillMaxWidth().heightIn(min = target)
-        .then(if (showSelectedMark) Modifier.semantics {
+        .then(if (showSelectedMark && !miuixRadioChoice) Modifier.semantics {
             this.selected = selected
             role = Role.RadioButton
         } else Modifier)
     val rowContent: @Composable () -> Unit = {
+        val rowAction = when {
+            miuixRadioChoice && enabled -> Modifier.selectable(
+                selected = selected,
+                role = Role.RadioButton,
+                onClick = onClick,
+                interactionSource = null,
+                indication = null
+            )
+            miuixRadioChoice -> Modifier.semantics(mergeDescendants = true) {
+                this.selected = selected
+                role = Role.RadioButton
+                disabled()
+            }
+            else -> Modifier
+        }
         Row(
             modifier = Modifier.fillMaxWidth().heightIn(min = target)
+                .then(rowAction)
                 .padding(horizontal = if (compact) 11.dp else 13.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -724,7 +745,11 @@ fun LegadoMiuixChoiceRow(
     }
     if (miuix) {
         val cardColors = MiuixCardDefaults.defaultColors(color = container, contentColor = color)
-        if (enabled) MiuixCard(modifier = rowModifier, cornerRadius = actionRadius,
+        if (miuixRadioChoice) {
+            // Passive native Card: only its selectable content row owns input.
+            MiuixCard(modifier = rowModifier, cornerRadius = actionRadius,
+                insideMargin = PaddingValues(0.dp), colors = cardColors) { rowContent() }
+        } else if (enabled) MiuixCard(modifier = rowModifier, cornerRadius = actionRadius,
             insideMargin = PaddingValues(0.dp), colors = cardColors, onClick = onClick) { rowContent() }
         else MiuixCard(modifier = rowModifier.semantics { disabled() }, cornerRadius = actionRadius,
             insideMargin = PaddingValues(0.dp), colors = cardColors) { rowContent() }

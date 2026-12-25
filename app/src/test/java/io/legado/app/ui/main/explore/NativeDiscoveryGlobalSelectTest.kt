@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.os.Looper
+import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -14,6 +15,7 @@ import android.widget.TextView
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
@@ -48,8 +50,10 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.LooperMode
 import org.robolectric.shadows.ShadowChoreographer
+import org.robolectric.shadows.ShadowSystemClock
 import splitties.init.injectAsAppCtx
 import java.io.File
+import java.lang.ref.WeakReference
 import java.time.Duration
 import java.util.concurrent.FutureTask
 import java.util.concurrent.CountDownLatch
@@ -210,6 +214,10 @@ class NativeDiscoveryGlobalSelectTest {
                 it.boundsInRoot.width > 0 && it.boundsInRoot.height > 0
         }
         var diagnosticBar:RecyclerView?=null
+        var dialogAttempt=0
+        var lastOpenedDialog:WeakReference<ComposeChoiceListDialog>?=null
+        var lastOpenedDecor:WeakReference<View>?=null
+        var lastOpenedId:Int?=null
         val diagnosticFields=listOf("usingModernDiscovery","discoveryModeLoaded","discoverSources",
             "selectedDiscoverSourcePart","selectedDiscoverSource","discoverAllTagItems","discoverSelectItems",
             "discoverSourceVersion","discoverKindsRequestVersion").associateWith { name ->
@@ -230,7 +238,13 @@ class NativeDiscoveryGlobalSelectTest {
                 "fullA=${selected?.bookSourceUrl==sourceKey} fullB=${selected?.bookSourceUrl==secondKey} " +
                 "global=${count("discoverAllTagItems")} selects=${count("discoverSelectItems")} adapter=${diagnosticBar?.adapter?.itemCount} " +
                 "owner=${field("discoverSourceVersion")}/${field("discoverKindsRequestVersion")} " +
-                "root=${root.width}x${root.height}/${root.isAttachedToWindow} layout=${root.isLayoutRequested} dialog=${dialogView()!=null}")
+                "root=${root.width}x${root.height}/${root.isAttachedToWindow} layout=${root.isLayoutRequested} " +
+                "attempt=$dialogAttempt dialogShowing=${dialog()!=null} currentDialogId=${dialog()?.let { System.identityHashCode(it) }} " +
+                "decorAttached=${dialogView()!=null} bodyAttached=${dialog()?.view?.isAttachedToWindow} " +
+                "previousDialogId=$lastOpenedId previousShowing=${lastOpenedDialog?.get()?.dialog?.isShowing} " +
+                "previousDecorAttached=${lastOpenedDecor?.get()?.isAttachedToWindow} " +
+                "choiceFragments=${fragment.childFragmentManager.fragments.count { it is ComposeChoiceListDialog }} " +
+                "uptimeMs=${SystemClock.uptimeMillis()} nextVsyncMs=${ShadowChoreographer.getNextVsyncTime()}")
             System.out.flush()
         }
 
@@ -251,9 +265,17 @@ class NativeDiscoveryGlobalSelectTest {
             if(checkpointFrame) checkpoint("$label before-idle",iteration,startedNanos)
             Snapshot.sendApplyNotifications()
             val looper = shadowOf(Looper.getMainLooper())
-            // Preserve the previous single-task modal attachment schedule; outside a
-            // modal manually advance the real test frame by the same 16ms.
-            if(modalPending || dialogView()!=null) looper.runOneTask() else looper.idleFor(Duration.ofMillis(16))
+            // Paused Choreographer delivers VSYNC on clock advancement, not
+            // necessarily via a queued Looper message. runOneTask() alone may
+            // repeatedly do nothing when the showing dialog awaits its first traversal.
+            // Keep the single-task modal schedule, advance only the remaining time
+            // of the same 16ms frame; no synthetic window attachment.
+            if(modalPending || dialog()!=null) {
+                val frameStart=SystemClock.uptimeMillis()
+                looper.runOneTask()
+                val elapsed=(SystemClock.uptimeMillis()-frameStart).coerceAtLeast(0L)
+                if(elapsed<16L) ShadowSystemClock.advanceBy(Duration.ofMillis(16L-elapsed))
+            } else looper.idleFor(Duration.ofMillis(16))
             if(checkpointFrame) checkpoint("$label after-idle",iteration,startedNanos)
             activity.supportFragmentManager.executePendingTransactions()
             fragment.childFragmentManager.executePendingTransactions()
@@ -377,12 +399,38 @@ class NativeDiscoveryGlobalSelectTest {
                     }==true
                 }
                 modalPending=true
+                dialogAttempt++
+                checkpoint("OPEN attempt $dialogAttempt")
+                val previousDialog=lastOpenedDialog?.get()
+                assertTrue("Previous choice window is no longer shown",previousDialog?.dialog?.isShowing!=true)
                 assertTrue(checkNotNull(bar.findViewHolderForAdapterPosition(index)).itemView.performClick())
                 await("attached actual dialog ${labels[index]}") {
                     labelNode(labels[index])!=null && actionNode(options[index][0])!=null &&
                         actionNode(options[index][1])!=null
                 }
+                val currentDialog=checkNotNull(dialog())
+                val currentDecor=checkNotNull(dialogView())
+                assertTrue("Reopen must use a new real attached DialogFragment",currentDialog!==previousDialog)
+                assertTrue("Actual previous choice remains dismissed",previousDialog?.dialog?.isShowing!=true)
+                checkpoint("ATTACHED attempt $dialogAttempt")
+                lastOpenedDialog=WeakReference(currentDialog)
+                lastOpenedDecor=WeakReference(currentDecor)
+                lastOpenedId=System.identityHashCode(currentDialog)
                 assertEquals(true,actionNode(selected)?.config?.getOrNull(SemanticsProperties.Selected))
+                val unselectedLabel=options[index].first { it!=selected }
+                for((label,expected) in listOf(selected to true,unselectedLabel to false)) {
+                    val actions=nodes().filter {
+                        label in textOf(it) && SemanticsActions.OnClick in it.config &&
+                            it.boundsInRoot.width>0 && it.boundsInRoot.height>0
+                    }
+                    assertEquals("Exactly one real action for $label",1,actions.size)
+                    val action=actions.single()
+                    assertEquals("Actual selectable action state for $label",expected,
+                        action.config.getOrNull(SemanticsProperties.Selected))
+                    assertEquals("Actual radio accessibility role for $label",Role.RadioButton,
+                        action.config.getOrNull(SemanticsProperties.Role))
+                    assertTrue("Actual selectable touch bounds for $label",action.touchBoundsInRoot.height>=47f)
+                }
                 assertTrue(checkNotNull(actionNode(options[index][0])).boundsInRoot.top <
                     checkNotNull(actionNode(options[index][1])).boundsInRoot.top)
                 val selectedIndex=options[index].indexOf(selected)
