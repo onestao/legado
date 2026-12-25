@@ -426,8 +426,8 @@ class AiConfigFragment : ComposeSettingFragment() {
         Column {
             if (section == AiSettingsSection.MCP) AppConfig.aiMcpServerList.forEach { server ->
                 key(server.id) {
-                    val spec = records["mcp:${server.id}"] ?: return@key
-                    AppManagementListRow(
+                    val spec = records["mcp:${server.id}"]
+                    if (spec != null) AppManagementListRow(
                         modifier = Modifier.testTag(spec.key), palette = palette,
                         title = server.name, subtitle = listOfNotNull(stateLabel(server.enabled),
                             runCatching { android.net.Uri.parse(server.endpoint).host }.getOrNull()?.takeIf { it.isNotBlank() }
@@ -451,8 +451,8 @@ class AiConfigFragment : ComposeSettingFragment() {
             }
             if (section == AiSettingsSection.SKILLS) AppConfig.aiSkillList.forEach { skill ->
                 key(skill.id) {
-                    val spec = records["skill:${skill.id}"] ?: return@key
-                    AppManagementListRow(
+                    val spec = records["skill:${skill.id}"]
+                    if (spec != null) AppManagementListRow(
                         modifier = Modifier.testTag(spec.key), palette = palette,
                         title = skill.name, subtitle = stateLabel(skill.enabled),
                         selectionVisible = false, drawPanelImage = false,
