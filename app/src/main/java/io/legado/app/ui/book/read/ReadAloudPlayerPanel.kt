@@ -3192,9 +3192,12 @@ private fun CoverBackdropImage(
         }
     }
     val picture = bitmap
+    val requestIdentity = if (io.legado.app.BuildConfig.DEBUG) Modifier.semantics {
+        this[PlayerCoverFallbackRequestedKey] = state.coverUrl.isNullOrBlank()
+    } else Modifier
     Box(modifier.onSizeChanged { viewport = it }.testTag(
         when { picture != null -> "player-cover-blur:ready"; failed -> "player-cover-blur:unavailable";
-            else -> "player-cover-blur:loading" })) {
+            else -> "player-cover-blur:loading" }).then(requestIdentity)) {
         if (picture != null && !picture.isRecycled) {
             Image(bitmap = picture.asImageBitmap(), contentDescription = null,
                 contentScale = ContentScale.Crop, alpha = alpha, modifier = Modifier.fillMaxSize())

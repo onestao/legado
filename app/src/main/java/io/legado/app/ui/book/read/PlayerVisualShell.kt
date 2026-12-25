@@ -167,6 +167,9 @@ internal data class PlayerLensDeviceSnapshot(
 
 internal val PlayerLensDiagnosticsKey = SemanticsPropertyKey<() -> PlayerLensDeviceSnapshot>("PlayerLensDiagnostics")
 
+// Debug-only source identity: never expose the actual path or URI.
+internal val PlayerCoverFallbackRequestedKey = SemanticsPropertyKey<Boolean>("PlayerCoverFallbackRequested")
+
 /** Direct-touch combinedClickable cancels on consumption/out-of-bounds, but
  * does not itself cancel an in-bounds long press when travel exceeds slop.
  * Arbitrate only the long-press-capable transport's physical gesture before

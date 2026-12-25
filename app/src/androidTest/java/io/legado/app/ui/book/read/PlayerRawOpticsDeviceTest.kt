@@ -80,7 +80,7 @@ class PlayerRawOpticsDeviceTest {
         exercise(false,UiDesignEngine.MIUIX,true,illustrated=true)
 
     private data class Observation(val button: IntRect, val sample: PlayerLensDeviceSnapshot?, val coverReady: Boolean,val coverUnavailable:Boolean, val localScrim:Boolean,val ordinaryScrim:Boolean,
-        val screenOffsetX: Int, val screenOffsetY: Int)
+        val screenOffsetX: Int, val screenOffsetY: Int, val coverFallbackRequested: Boolean)
 
     private fun roots(view: View): List<ViewRootForTest> = buildList {
         if (view is ViewRootForTest) add(view)
@@ -101,7 +101,8 @@ class PlayerRawOpticsDeviceTest {
                 nodes.any { it.config.getOrNull(SemanticsProperties.TestTag) == "player-cover-blur:unavailable" },
                 nodes.any { it.config.getOrNull(SemanticsProperties.TestTag) == "player-atmosphere-scrim:local" },
                 nodes.any { it.config.getOrNull(SemanticsProperties.TestTag) == "player-atmosphere-scrim:ordinary" },
-                screen[0] - location[0], screen[1] - location[1])
+                screen[0] - location[0], screen[1] - location[1],
+                nodes.any { it.config.getOrNull(PlayerCoverFallbackRequestedKey) == true })
         }
         return null
     }
@@ -457,7 +458,7 @@ class PlayerRawOpticsDeviceTest {
                         }
                     }
                     await(scenario, tag, "real cover, measured local source and initial raw sample") {
-                        it.coverReady && it.localScrim && !it.ordinaryScrim && it.sample?.sampleAvailable == true
+                        it.coverReady && !it.coverFallbackRequested && it.localScrim && !it.ordinaryScrim && it.sample?.sampleAvailable == true
                     }
                     // Allow the actual rate-limited final cover decode recording
                     // to settle, then prove the baseline didn't change during PixelCopy.
@@ -649,14 +650,20 @@ class PlayerRawOpticsDeviceTest {
                             if(reader)updateReaderCover(null)else audioCover.value=audioCover.value.copy(path=null)
                         }
                         val noCover=await(scenario,tag,"no user cover, restored full dock"){
-                            it.localScrim&&it.button==before.button&&(it.coverReady||it.coverUnavailable)&&it.sample?.sampleAvailable==true
+                            it.localScrim&&it.button==before.button&&it.coverFallbackRequested&&(it.coverReady||it.coverUnavailable)&&it.sample?.sampleAvailable==true
                         }
                         rawRect(noCover)
-                        SystemClock.sleep(250)
-                        // The loading tag can settle before its latest source revision is recorded.
-                        // Require the actual current static generation, not just an old available sample.
-                        val noCoverStable=await(scenario,tag,"settled fallback source"){
-                            it.localScrim&&it.sample?.let { d -> d.sampleAvailable&&d.sourceCurrentStatic }==true
+                        // Observe the real default image, not the static placeholder
+                        // left by a failed/null primary request. Require the actual
+                        // no-path request, restored geometry, decoded image and current
+                        // static capture. The previous fixed delay admitted a legal
+                        // final thumbnail decode during the supposedly idle window.
+                        val narrowCaptures=checkNotNull(narrow.sample).canonicalCaptures
+                        val noCoverStable=await(scenario,tag,"decoded default and current static fallback source"){
+                            it.localScrim&&it.button==before.button&&it.coverFallbackRequested&&
+                                it.coverReady&&!it.coverUnavailable&&it.sample?.let { d ->
+                                d.sampleAvailable&&d.sourceCurrentStatic&&d.canonicalCaptures>narrowCaptures
+                            }==true
                         }
                         File(out,"$name-metrics.txt").appendText("paused transition=$noCover baseline=$noCoverStable\n")
                         snapshot(scenario,"$name-default-cover-paused").recycle()
@@ -665,6 +672,7 @@ class PlayerRawOpticsDeviceTest {
                         recordOpticalFailure {
                             assertEquals("Paused source not continually recorded",noCoverStable.sample!!.canonicalCaptures,still.sample!!.canonicalCaptures)
                             assertTrue("Paused source stays current",still.sample!!.sourceCurrentStatic)
+                            assertTrue("Actual decoded default remains ready",still.coverFallbackRequested&&still.coverReady&&!still.coverUnavailable)
                         }
                         // Keep the very first exact equality; sample two additional independent
                         // idle windows rather than letting a failure hide the OFF/eInk checks.
@@ -675,6 +683,7 @@ class PlayerRawOpticsDeviceTest {
                             recordOpticalFailure {
                                 assertEquals("Paused static sample remains unchanged",noCoverStable.sample!!.canonicalCaptures,observed.sample!!.canonicalCaptures)
                                 assertTrue("Paused source stays current",observed.sample!!.sourceCurrentStatic)
+                                assertTrue("Actual decoded default remains ready",observed.coverFallbackRequested&&observed.coverReady&&!observed.coverUnavailable)
                             }
                         }
                         scenario.onActivity { UiDesignPreferences.writeGlassBlur(app, UiGlassBlurStrength.OFF) }

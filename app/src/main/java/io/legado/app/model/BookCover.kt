@@ -188,7 +188,10 @@ object BookCover {
     ): RequestBuilder<Drawable> {
         val loadBlur = ImageLoader.load(context, defaultDrawable)
             .transform(BlurTransformation(12), CenterCrop())
-        if (AppConfig.useDefaultCover && !forcePath) {
+        // With no supplied cover there is no primary request to race the
+        // real default. Loading a null model as the primary plus a default
+        // thumbnail can report failure before that thumbnail becomes ready.
+        if (path.isNullOrBlank() || (AppConfig.useDefaultCover && !forcePath)) {
             return loadBlur
         }
         var options = RequestOptions()
