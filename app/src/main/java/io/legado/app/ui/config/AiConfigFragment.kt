@@ -180,7 +180,7 @@ class AiConfigFragment : ComposeSettingFragment() {
                         SettingActionSpec(
                             key = KEY_DEFAULT_MODEL_SETTINGS,
                             title = "默认模型",
-                            summary = "问AI ${modelLabel(AppConfig.aiAskModelConfig)} / 总结 ${modelLabel(AppConfig.aiSummaryModelConfig)} / 多角色 ${modelLabel(AppConfig.aiReadAloudRoleModelConfig)} / 生图 ${imageProviderLabel()}",
+                            summary = "问AI ${sceneModelLabel(PreferKey.aiAskModelId, AppConfig.aiAskModelConfig)} / 总结 ${sceneModelLabel(PreferKey.aiSummaryModelId, AppConfig.aiSummaryModelConfig)} / 多角色 ${sceneModelLabel(PreferKey.aiReadAloudRoleModelId, AppConfig.aiReadAloudRoleModelConfig)} / 生图 ${imageProviderLabel()}",
                             onClick = ::showDefaultModelSettingsDialog
                         ),
                         SettingActionSpec(
@@ -451,9 +451,9 @@ class AiConfigFragment : ComposeSettingFragment() {
 
     private fun showDefaultModelSettingsDialog() {
         val items = listOf(
-            "正文问 AI：${modelLabel(AppConfig.aiAskModelConfig)}",
-            "文章总结：${modelLabel(AppConfig.aiSummaryModelConfig)}",
-            "多角色：${modelLabel(AppConfig.aiReadAloudRoleModelConfig)}",
+            "正文问 AI：${sceneModelLabel(PreferKey.aiAskModelId, AppConfig.aiAskModelConfig)}",
+            "文章总结：${sceneModelLabel(PreferKey.aiSummaryModelId, AppConfig.aiSummaryModelConfig)}",
+            "多角色：${sceneModelLabel(PreferKey.aiReadAloudRoleModelId, AppConfig.aiReadAloudRoleModelConfig)}",
             "图像生成供应商：${imageProviderLabel()}"
         )
         showComposeActionListDialog(
@@ -461,13 +461,13 @@ class AiConfigFragment : ComposeSettingFragment() {
             labels = items
         ) { index ->
             when (index) {
-                0 -> selectDefaultModel("正文问 AI 模型", AppConfig.aiAskModelId) {
+                0 -> selectDefaultModel("正文问 AI 模型", AppConfig.aiExplicitSceneModelId(PreferKey.aiAskModelId)) {
                     AppConfig.aiAskModelId = it
                 }
-                1 -> selectDefaultModel("文章总结模型", AppConfig.aiSummaryModelId) {
+                1 -> selectDefaultModel("文章总结模型", AppConfig.aiExplicitSceneModelId(PreferKey.aiSummaryModelId)) {
                     AppConfig.aiSummaryModelId = it
                 }
-                2 -> selectDefaultModel("多角色模型", AppConfig.aiReadAloudRoleModelId) {
+                2 -> selectDefaultModel("多角色模型", AppConfig.aiExplicitSceneModelId(PreferKey.aiReadAloudRoleModelId)) {
                     AppConfig.aiReadAloudRoleModelId = it
                 }
                 3 -> selectDefaultImageProvider()
@@ -478,7 +478,7 @@ class AiConfigFragment : ComposeSettingFragment() {
     private fun selectDefaultModel(
         title: String,
         currentId: String?,
-        onSelect: (String) -> Unit
+        onSelect: (String?) -> Unit
     ) {
         val models = AppConfig.aiModelConfigList
         if (models.isEmpty()) {
@@ -488,14 +488,14 @@ class AiConfigFragment : ComposeSettingFragment() {
         val providerNameMap = AppConfig.aiProviderList.associateBy({ it.id }, { it.name })
         showComposeActionListDialog(
             title = title,
-            labels = models.map { model ->
+            labels = listOf(getString(R.string.ai_follow_default_model) + if (currentId == null) " ✓" else "") + models.map { model ->
                 val label = providerNameMap[model.providerId]?.takeIf { it.isNotBlank() }
                     ?.let { "${model.modelId} - $it" }
                     ?: model.modelId
                 if (model.id == currentId) "$label ✓" else label
             }
         ) { index ->
-            onSelect(models[index].id)
+            if (index == 0) onSelect(null) else onSelect(models[index - 1].id)
             refreshUi()
         }
     }
@@ -518,6 +518,9 @@ class AiConfigFragment : ComposeSettingFragment() {
             refreshUi()
         }
     }
+
+    private fun sceneModelLabel(key: String, model: AiModelConfig?): String =
+        if (AppConfig.aiExplicitSceneModelId(key) == null) getString(R.string.ai_follow_default_model_summary, modelLabel(model)) else modelLabel(model)
 
     private fun modelLabel(model: AiModelConfig?): String {
         model ?: return "未配置"

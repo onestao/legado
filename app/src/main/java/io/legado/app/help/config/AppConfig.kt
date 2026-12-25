@@ -541,109 +541,182 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
             appCtx.putPrefBoolean(PreferKey.aiAssistantEnabled, value && aiCurrentModelConfig != null)
         }
 
+    private val aiConfigLock = Any()
+
     var aiProviderList: List<AiProviderConfig>
-        get() {
+        get() = synchronized(aiConfigLock) {
             val providers = readAiProviders()
             syncAiState(providers, readAiModels(providers.map { it.id }.toSet()))
-            return providers
+            providers
         }
         set(value) {
-            val providers = normalizeAiProviders(value)
-            persistAiProviders(providers)
-            val models = normalizeAiModels(
-                readAiModelsRaw(),
-                providers.map { it.id }.toSet()
-            )
-            persistAiModels(models)
-            syncAiState(providers, models)
+            synchronized(aiConfigLock) {
+                val providers = normalizeAiProviders(value)
+                persistAiProviders(providers)
+                val models = normalizeAiModels(readAiModelsRaw(), providers.map { it.id }.toSet())
+                persistAiModels(models)
+                syncAiState(providers, models)
+            }
         }
 
     var aiCurrentProviderId: String?
-        get() {
+        get() = synchronized(aiConfigLock) {
             val providers = readAiProviders()
             val models = readAiModels(providers.map { it.id }.toSet())
             syncAiState(providers, models)
-            return appCtx.getPrefString(PreferKey.aiCurrentProviderId)
+            appCtx.getPrefString(PreferKey.aiCurrentProviderId)
         }
         set(value) {
-            val providers = readAiProviders()
-            val providerId = providers.firstOrNull { it.id == value }?.id
-            if (providerId.isNullOrBlank()) {
-                appCtx.removePref(PreferKey.aiCurrentProviderId)
-                appCtx.removePref(PreferKey.aiCurrentModelId)
-            } else {
-                appCtx.putPrefString(PreferKey.aiCurrentProviderId, providerId)
-            }
-            syncAiState(providers, readAiModels(providers.map { it.id }.toSet()))
+            if (!value.isNullOrBlank()) setDefaultAiProvider(value)
         }
+
+    /** The provider and model are one user choice. Never select a provider without a model. */
+    fun setDefaultAiProvider(providerId: String, modelId: String? = null): Boolean = synchronized(aiConfigLock) {
+        val providers = readAiProviders()
+        val provider = providers.firstOrNull { it.id == providerId && it.baseUrl.isNotBlank() } ?: return@synchronized false
+        val models = readAiModels(providers.map { it.id }.toSet()).filter { it.providerId == provider.id }
+        val selected = if (modelId != null) models.firstOrNull { it.id == modelId }
+            else models.firstOrNull { it.id == appCtx.getPrefString(PreferKey.aiCurrentModelId) } ?: models.firstOrNull()
+        selected ?: return@synchronized false
+        appCtx.defaultSharedPreferences.edit()
+            .putString(PreferKey.aiCurrentProviderId, provider.id)
+            .putString(PreferKey.aiCurrentModelId, selected.id)
+            .commit()
+    }
+
+    /** Preserve every latest provider object; a stale drag cannot overwrite an edit/add/delete. */
+    fun reorderAiProviders(expectedIds: List<String>, orderedIds: List<String>): Boolean = synchronized(aiConfigLock) {
+        val providers = readAiProviders()
+        if (providers.map { it.id } != expectedIds || orderedIds.size != expectedIds.size ||
+            orderedIds.toSet() != expectedIds.toSet()) return@synchronized false
+        val byId = providers.associateBy { it.id }
+        appCtx.defaultSharedPreferences.edit()
+            .putString(PreferKey.aiProviderList, GSON.toJson(orderedIds.map { byId.getValue(it) }))
+            .commit()
+    }
+
+    /** Read-only impact preview for a confirmed deletion, using the same eligible-provider
+     * and scene fallback rules as syncAiState. Includes inherited routes and backups. */
+    internal fun aiModelDeletionImpact(removedIds: Set<String>): List<String> = synchronized(aiConfigLock) {
+        if (removedIds.isEmpty()) return@synchronized emptyList()
+        val providers = readAiProviders()
+        val models = readAiModels(providers.map { it.id }.toSet())
+        val stored = appCtx.defaultSharedPreferences.all
+        val currentProviderId = stored[PreferKey.aiCurrentProviderId] as? String
+        val currentModelId = stored[PreferKey.aiCurrentModelId] as? String
+        fun effective(available: List<AiModelConfig>): Map<String, String?> {
+            val eligible = providers.filter { p -> p.baseUrl.isNotBlank() && available.any { it.providerId == p.id } }
+            val provider = eligible.firstOrNull { it.id == currentProviderId } ?: eligible.firstOrNull()
+            val candidates = available.filter { it.providerId == provider?.id }
+            val default = candidates.firstOrNull { it.id == currentModelId }?.id ?: candidates.firstOrNull()?.id
+            fun explicit(key: String): String? = available.firstOrNull { it.id == stored[key] }?.id
+            val role = explicit(PreferKey.aiReadAloudRoleModelId) ?: default
+            val roleBackup = explicit(PreferKey.aiReadAloudRoleBackupModelId)
+            return linkedMapOf(
+                PreferKey.aiCurrentModelId to default,
+                PreferKey.aiAskModelId to (explicit(PreferKey.aiAskModelId) ?: default),
+                PreferKey.aiSummaryModelId to (explicit(PreferKey.aiSummaryModelId) ?: default),
+                PreferKey.aiReadAloudRoleModelId to role,
+                PreferKey.aiReadAloudRoleBackupModelId to roleBackup,
+                PreferKey.aiReadAloudAudioModelId to (explicit(PreferKey.aiReadAloudAudioModelId) ?: role),
+                PreferKey.aiReadAloudAudioBackupModelId to (explicit(PreferKey.aiReadAloudAudioBackupModelId) ?: roleBackup)
+            )
+        }
+        val before = effective(models)
+        val after = effective(models.filterNot { it.id in removedIds })
+        before.keys.filter { before[it] != after[it] }
+    }
+
+    /** Capture a consistent, exact endpoint. A deleted override must never use another gateway. */
+    internal fun resolveAiRequestModel(override: AiModelConfig?): Pair<AiModelConfig, AiProviderConfig> = synchronized(aiConfigLock) {
+        val providers = readAiProviders()
+        val models = readAiModels(providers.map { it.id }.toSet())
+        syncAiState(providers, models)
+        val model = if (override == null) models.firstOrNull { it.id == appCtx.getPrefString(PreferKey.aiCurrentModelId) }
+            else models.firstOrNull { it.id == override.id && it.providerId == override.providerId && it.modelId == override.modelId }
+        requireNotNull(model) { "AI model is unavailable" }
+        val provider = providers.firstOrNull { it.id == model.providerId && it.baseUrl.isNotBlank() }
+        requireNotNull(provider) { "AI provider is unavailable" }
+        model to provider
+    }
 
     val aiCurrentProvider: AiProviderConfig?
-        get() = aiProviderList.firstOrNull { it.id == aiCurrentProviderId }
-
-    var aiModelConfigList: List<AiModelConfig>
-        get() {
+        get() = synchronized(aiConfigLock) {
             val providers = readAiProviders()
             val models = readAiModels(providers.map { it.id }.toSet())
             syncAiState(providers, models)
-            return models
+            val id = appCtx.getPrefString(PreferKey.aiCurrentProviderId)
+            providers.firstOrNull { it.id == id }
+        }
+
+    var aiModelConfigList: List<AiModelConfig>
+        get() = synchronized(aiConfigLock) {
+            val providers = readAiProviders()
+            val models = readAiModels(providers.map { it.id }.toSet())
+            syncAiState(providers, models)
+            models
         }
         set(value) {
-            val providers = readAiProviders()
-            val models = normalizeAiModels(value, providers.map { it.id }.toSet())
-            persistAiModels(models)
-            syncAiState(providers, models)
+            synchronized(aiConfigLock) {
+                val providers = readAiProviders()
+                val models = normalizeAiModels(value, providers.map { it.id }.toSet())
+                persistAiModels(models)
+                syncAiState(providers, models)
+            }
         }
 
     var aiCurrentModelId: String?
-        get() {
+        get() = synchronized(aiConfigLock) {
             val providers = readAiProviders()
             val models = readAiModels(providers.map { it.id }.toSet())
             syncAiState(providers, models)
-            return appCtx.getPrefString(PreferKey.aiCurrentModelId)
+            appCtx.getPrefString(PreferKey.aiCurrentModelId)
         }
         set(value) {
-            val providers = readAiProviders()
-            val models = readAiModels(providers.map { it.id }.toSet())
-            val model = models.firstOrNull { it.id == value }
-            if (model == null) {
-                appCtx.removePref(PreferKey.aiCurrentModelId)
-            } else {
-                appCtx.putPrefString(PreferKey.aiCurrentModelId, model.id)
-                appCtx.putPrefString(PreferKey.aiCurrentProviderId, model.providerId)
+            synchronized(aiConfigLock) {
+                val providers = readAiProviders()
+                val models = readAiModels(providers.map { it.id }.toSet())
+                val model = models.firstOrNull { it.id == value } ?: return@synchronized
+                setDefaultAiProvider(model.providerId, model.id)
             }
-            syncAiState(providers, models)
         }
 
     val aiCurrentModelConfig: AiModelConfig?
-        get() = aiModelConfigList.firstOrNull { it.id == aiCurrentModelId }
+        get() = synchronized(aiConfigLock) {
+            val providers = readAiProviders()
+            val models = readAiModels(providers.map { it.id }.toSet())
+            syncAiState(providers, models)
+            val id = appCtx.getPrefString(PreferKey.aiCurrentModelId)
+            models.firstOrNull { it.id == id }
+        }
 
     var aiAskModelId: String?
         get() = sceneAiModelId(PreferKey.aiAskModelId)
         set(value) = setSceneAiModelId(PreferKey.aiAskModelId, value)
 
     val aiAskModelConfig: AiModelConfig?
-        get() = aiModelConfigList.firstOrNull { it.id == aiAskModelId }
+        get() = synchronized(aiConfigLock) { aiModelConfigList.firstOrNull { it.id == aiAskModelId } }
 
     var aiSummaryModelId: String?
         get() = sceneAiModelId(PreferKey.aiSummaryModelId)
         set(value) = setSceneAiModelId(PreferKey.aiSummaryModelId, value)
 
     val aiSummaryModelConfig: AiModelConfig?
-        get() = aiModelConfigList.firstOrNull { it.id == aiSummaryModelId }
+        get() = synchronized(aiConfigLock) { aiModelConfigList.firstOrNull { it.id == aiSummaryModelId } }
 
     var aiReadAloudRoleModelId: String?
         get() = sceneAiModelId(PreferKey.aiReadAloudRoleModelId)
         set(value) = setSceneAiModelId(PreferKey.aiReadAloudRoleModelId, value)
 
     val aiReadAloudRoleModelConfig: AiModelConfig?
-        get() = aiModelConfigList.firstOrNull { it.id == aiReadAloudRoleModelId }
+        get() = synchronized(aiConfigLock) { aiModelConfigList.firstOrNull { it.id == aiReadAloudRoleModelId } }
 
     var aiReadAloudRoleBackupModelId: String?
         get() = optionalSceneAiModelId(PreferKey.aiReadAloudRoleBackupModelId)
         set(value) = setOptionalSceneAiModelId(PreferKey.aiReadAloudRoleBackupModelId, value)
 
     val aiReadAloudRoleBackupModelConfig: AiModelConfig?
-        get() = aiModelConfigList.firstOrNull { it.id == aiReadAloudRoleBackupModelId }
+        get() = synchronized(aiConfigLock) { aiModelConfigList.firstOrNull { it.id == aiReadAloudRoleBackupModelId } }
 
     var aiReadAloudRoleFirstResponseTimeoutSeconds: Int
         get() = appCtx.getPrefInt(PreferKey.aiReadAloudRoleFirstResponseTimeoutSeconds, 18)
@@ -1477,41 +1550,42 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
         }
     }
 
-    private fun sceneAiModelId(key: String): String? {
+    // An explicit follow choice must survive merge-restoring onto a device with
+    // an older explicit scene. Missing keys in legacy backups remain no-ops.
+    internal const val AI_FOLLOW_DEFAULT = "@legado:follow-default"
+
+    internal fun aiExplicitSceneModelId(key: String): String? = synchronized(aiConfigLock) {
         val models = aiModelConfigList
         val stored = appCtx.getPrefString(key)
-        val modelId = models.firstOrNull { it.id == stored }?.id
-            ?: models.firstOrNull()?.id
-        if (modelId.isNullOrBlank()) {
-            appCtx.removePref(key)
-        } else if (modelId != stored) {
-            appCtx.putPrefString(key, modelId)
-        }
-        return modelId
+        models.firstOrNull { it.id == stored }?.id
     }
 
-    private fun optionalSceneAiModelId(key: String): String? {
+    private fun sceneAiModelId(key: String): String? = synchronized(aiConfigLock) {
+        aiExplicitSceneModelId(key) ?: aiCurrentModelId
+    }
+
+    private fun optionalSceneAiModelId(key: String): String? = synchronized(aiConfigLock) {
         val stored = appCtx.getPrefString(key)
-        if (stored.isNullOrBlank()) return null
+        if (stored.isNullOrBlank()) return@synchronized null
         val modelId = aiModelConfigList.firstOrNull { it.id == stored }?.id
         if (modelId.isNullOrBlank()) {
             appCtx.removePref(key)
-            return null
+            return@synchronized null
         }
-        return modelId
+        modelId
     }
 
-    private fun setSceneAiModelId(key: String, value: String?) {
-        val models = aiModelConfigList
-        val modelId = models.firstOrNull { it.id == value }?.id
-        if (modelId.isNullOrBlank()) {
-            appCtx.removePref(key)
-        } else {
+    private fun setSceneAiModelId(key: String, value: String?): Unit = synchronized(aiConfigLock) {
+        val modelId = aiModelConfigList.firstOrNull { it.id == value }?.id
+        if (value == null || value == AI_FOLLOW_DEFAULT) {
+            appCtx.putPrefString(key, AI_FOLLOW_DEFAULT)
+        } else if (modelId != null) {
             appCtx.putPrefString(key, modelId)
         }
+        Unit
     }
 
-    private fun setOptionalSceneAiModelId(key: String, value: String?) {
+    private fun setOptionalSceneAiModelId(key: String, value: String?) = synchronized(aiConfigLock) {
         val modelId = aiModelConfigList.firstOrNull { it.id == value }?.id
         if (modelId.isNullOrBlank()) {
             appCtx.removePref(key)
@@ -1973,42 +2047,36 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
             PreferKey.aiReadAloudAudioBackupModelId
         )
         val validModelIds = models.mapTo(hashSetOf()) { it.id }
-        val providerId = providers.firstOrNull {
-            it.id == appCtx.getPrefString(PreferKey.aiCurrentProviderId)
-        }?.id ?: providers.firstOrNull()?.id
-
-        if (providerId.isNullOrBlank()) {
-            appCtx.removePref(PreferKey.aiCurrentProviderId)
-            appCtx.removePref(PreferKey.aiCurrentModelId)
-            sceneModelKeys.forEach { appCtx.removePref(it) }
-            appCtx.putPrefBoolean(PreferKey.aiAssistantEnabled, false)
-            appCtx.putPrefBoolean(PreferKey.aiReadAloudRoleEnabled, false)
-            return
+        val prefs = appCtx.defaultSharedPreferences
+        val oldProviderId = appCtx.getPrefString(PreferKey.aiCurrentProviderId)
+        val oldModelId = appCtx.getPrefString(PreferKey.aiCurrentModelId)
+        val eligibleProviders = providers.filter { p -> p.baseUrl.isNotBlank() && models.any { it.providerId == p.id } }
+        val provider = eligibleProviders.firstOrNull { it.id == oldProviderId } ?: eligibleProviders.firstOrNull()
+        val providerId = provider?.id ?: providers.firstOrNull { it.id == oldProviderId }?.id ?: providers.firstOrNull()?.id
+        val providerModels = if (provider != null) models.filter { it.providerId == provider.id } else emptyList()
+        val modelId = providerModels.firstOrNull { it.id == oldModelId }?.id ?: providerModels.firstOrNull()?.id
+        val editor = prefs.edit()
+        var changed = false
+        fun updateString(key: String, value: String?) {
+            if (appCtx.getPrefString(key) == value) return
+            if (value == null) editor.remove(key) else editor.putString(key, value)
+            changed = true
         }
-
-        if (providerId != appCtx.getPrefString(PreferKey.aiCurrentProviderId)) {
-            appCtx.putPrefString(PreferKey.aiCurrentProviderId, providerId)
-        }
-
-        val providerModels = models.filter { it.providerId == providerId }
-        val currentModelId = providerModels.firstOrNull {
-            it.id == appCtx.getPrefString(PreferKey.aiCurrentModelId)
-        }?.id ?: providerModels.firstOrNull()?.id
-
-        if (currentModelId.isNullOrBlank()) {
-            appCtx.removePref(PreferKey.aiCurrentModelId)
-            appCtx.putPrefBoolean(PreferKey.aiAssistantEnabled, false)
-            appCtx.putPrefBoolean(PreferKey.aiReadAloudRoleEnabled, false)
-        } else if (currentModelId != appCtx.getPrefString(PreferKey.aiCurrentModelId)) {
-            appCtx.putPrefString(PreferKey.aiCurrentModelId, currentModelId)
-        }
-
-        sceneModelKeys.forEach { key ->
-            val stored = appCtx.getPrefString(key)
-            if (!stored.isNullOrBlank() && stored !in validModelIds) {
-                appCtx.removePref(key)
+        updateString(PreferKey.aiCurrentProviderId, providerId)
+        updateString(PreferKey.aiCurrentModelId, modelId)
+        if (modelId == null) {
+            for (key in listOf(PreferKey.aiAssistantEnabled, PreferKey.aiReadAloudRoleEnabled)) {
+                if (appCtx.getPrefBoolean(key, false)) { editor.putBoolean(key, false); changed = true }
             }
         }
+        sceneModelKeys.forEach { key ->
+            val stored = appCtx.getPrefString(key)
+            if (!stored.isNullOrBlank() && stored != AI_FOLLOW_DEFAULT && stored !in validModelIds) {
+                val required = key == PreferKey.aiAskModelId || key == PreferKey.aiSummaryModelId || key == PreferKey.aiReadAloudRoleModelId
+                updateString(key, if (required) AI_FOLLOW_DEFAULT else null)
+            }
+        }
+        if (changed) editor.apply()
     }
 
     private fun migrateLegacyAiConfigIfNeeded() {

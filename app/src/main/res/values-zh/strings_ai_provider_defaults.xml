@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ai_default_provider">默认供应商</string>
+    <string name="ai_set_default_provider">设为默认供应商</string>
+    <string name="ai_follow_default_model">跟随默认模型</string>
+    <string name="ai_follow_default_model_summary">跟随默认 · %1$s</string>
+    <string name="ai_affected_default">默认模型</string>
+    <string name="ai_affected_ask">正文问 AI</string>
+    <string name="ai_affected_summary">文章总结</string>
+    <string name="ai_affected_role">多角色朗读</string>
+    <string name="ai_affected_role_backup">多角色备用</string>
+    <string name="ai_affected_audio">智能音频</string>
+    <string name="ai_affected_audio_backup">智能音频备用</string>
+    <string name="ai_delete_model_affected_routes">受影响的模型设置：%1$s。删除后将跟随剩余默认模型、失去备用模型或暂不可用；删除本身不会发送 AI 请求。</string>
+</resources>

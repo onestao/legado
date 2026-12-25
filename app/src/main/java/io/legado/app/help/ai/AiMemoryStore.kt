@@ -1,11 +1,14 @@
 package io.legado.app.help.ai
 
+import io.legado.app.constant.AppLog
 import io.legado.app.data.appDb
+import io.legado.app.data.dao.AiMemoryDao
 import io.legado.app.data.entities.AiMemoryFragment
 import io.legado.app.data.entities.AiMemoryItem
 import io.legado.app.ui.main.ai.AiChatMessage
 import io.legado.app.utils.MD5Utils
 import org.json.JSONObject
+import kotlinx.coroutines.CancellationException
 
 data class AiMemoryContext(
     val scope: String = AiMemoryItem.SCOPE_GLOBAL,
@@ -58,28 +61,11 @@ object AiMemoryStore {
     }
 
     fun upsertItem(item: AiMemoryItem) {
-        val saving = item.withFingerprint()
-        appDb.aiMemoryDao.upsertItem(saving)
-        appDb.aiMemoryDao.deleteItemFts(saving.memoryId)
-        appDb.aiMemoryDao.upsertItemFts(
-            memoryId = saving.memoryId,
-            subject = saving.subject,
-            predicate = saving.predicate,
-            objectValue = saving.objectValue,
-            content = saving.content
-        )
+        appDb.aiMemoryDao.upsertItemWithFts(item.withFingerprint())
     }
 
     fun upsertFragment(fragment: AiMemoryFragment) {
-        val saving = fragment.withContentHash()
-        appDb.aiMemoryDao.upsertFragment(saving)
-        appDb.aiMemoryDao.deleteFragmentFts(saving.fragmentId)
-        appDb.aiMemoryDao.upsertFragmentFts(
-            fragmentId = saving.fragmentId,
-            title = saving.title,
-            content = saving.content,
-            chapterTitle = saving.chapterTitle
-        )
+        appDb.aiMemoryDao.upsertFragmentWithFts(fragment.withContentHash())
     }
 
     private fun AiMemoryItem.withFingerprint(): AiMemoryItem {
@@ -104,52 +90,143 @@ object AiMemoryRetriever {
         messages: List<AiChatMessage>,
         limit: Int = 8
     ): AiRetrievedMemory {
-        if (context == null) return AiRetrievedMemory()
-        val queryText = messages
-            .takeLast(6)
-            .joinToString("\n") { it.content }
-            .take(4_000)
+        if (context == null || limit <= 0) return AiRetrievedMemory()
+        return retrieveWithDao(appDb.aiMemoryDao, context, messages, limit)
+    }
+
+    /** The production path and private Room fixtures execute the same ranking. */
+    internal fun retrieveWithDao(
+        dao: AiMemoryDao,
+        context: AiMemoryContext?,
+        messages: List<AiChatMessage>,
+        limit: Int = 8,
+        onLookupFailure: (String) -> Unit = { AppLog.put(it) }
+    ): AiRetrievedMemory {
+        if (context == null || limit <= 0) return AiRetrievedMemory()
+        val queryText = messages.takeLast(6).joinToString("\n") { it.content }.take(4_000)
         if (queryText.isBlank()) return AiRetrievedMemory()
-        val ftsQuery = buildFtsQuery(queryText)
-        val ftsItems = if (ftsQuery.isBlank()) {
-            emptyList()
-        } else {
-            runCatching {
-                appDb.aiMemoryDao.searchItems(ftsQuery, context.scope, context.bookKey, context.sessionId, limit)
-            }.getOrDefault(emptyList())
+        val query = buildFtsQuery(queryText)
+        // Only one actual book/session context can request literal scans. MATCH
+        // retains the old wildcard filters for intentionally broad contexts.
+        val literals = if (context.scope.isNotBlank() &&
+            (context.bookKey.isNotBlank() || context.sessionId.isNotBlank())) {
+            hanLiteralTerms(queryText)
+        } else emptyList()
+        // Small pool lets relevance ranking distinguish matching records without
+        // bringing the entire memory table into Kotlin. The SQL DAO limit remains
+        // exact; final output never exceeds the requested limit.
+        val lexicalLimit = limit.coerceIn(1, 20) * 4
+        val reported = mutableSetOf<String>()
+        fun report(kind: String, error: Exception) {
+            if (reported.add(kind)) {
+                // Never include SQL/query, exception message/stack, or memory contents.
+                onLookupFailure("AI memory $kind search unavailable; fallback used (${error.javaClass.simpleName})")
+            }
         }
-        val ftsFragments = if (ftsQuery.isBlank()) {
-            emptyList()
-        } else {
-            runCatching {
-                appDb.aiMemoryDao.searchFragments(ftsQuery, context.scope, context.bookKey, context.sessionId, limit)
-            }.getOrDefault(emptyList())
-        }
-        val keywords = keywords(queryText)
-        val rankedItems = (ftsItems + appDb.aiMemoryDao.candidateItems(context.scope, context.bookKey, context.sessionId))
+        val matchingItems = buildList {
+            if (query.isNotBlank()) addAll(lookup({ report("item full-text", it) }) {
+                dao.searchItems(query, context.scope, context.bookKey, context.sessionId, lexicalLimit)
+            })
+            for (literal in literals) addAll(lookup({ report("item literal", it) }) {
+                dao.searchLiteralItems(literal, context.scope, context.bookKey, context.sessionId, lexicalLimit)
+            })
+        }.distinctBy { it.memoryId }
+        val matchingFragments = buildList {
+            if (query.isNotBlank()) addAll(lookup({ report("fragment full-text", it) }) {
+                dao.searchFragments(query, context.scope, context.bookKey, context.sessionId, lexicalLimit)
+            })
+            for (literal in literals) addAll(lookup({ report("fragment literal", it) }) {
+                dao.searchLiteralFragments(literal, context.scope, context.bookKey, context.sessionId, lexicalLimit)
+            })
+        }.distinctBy { it.fragmentId }
+        val rankingKeywords = (literals + keywords(queryText)).distinct().take(48)
+        val itemHits = matchingItems.mapTo(hashSetOf()) { it.memoryId }
+        val fragmentHits = matchingFragments.mapTo(hashSetOf()) { it.fragmentId }
+        val rankedItems = (matchingItems + dao.candidateItems(context.scope, context.bookKey, context.sessionId))
             .distinctBy { it.memoryId }
-            .sortedByDescending { score("${it.subject} ${it.predicate} ${it.objectValue} ${it.content}", keywords) + it.importance }
+            .sortedWith(compareByDescending<AiMemoryItem> { it.memoryId in itemHits }
+                .thenByDescending {
+                    score("${it.subject} ${it.predicate} ${it.objectValue} ${it.content}", rankingKeywords) + it.importance
+                })
             .take(limit)
-        val rankedFragments = (ftsFragments + appDb.aiMemoryDao.candidateFragments(context.scope, context.bookKey, context.sessionId))
+        val rankedFragments = (matchingFragments + dao.candidateFragments(context.scope, context.bookKey, context.sessionId))
             .distinctBy { it.fragmentId }
-            .sortedByDescending { score("${it.title} ${it.chapterTitle} ${it.content}", keywords) + it.importance }
+            .sortedWith(compareByDescending<AiMemoryFragment> { it.fragmentId in fragmentHits }
+                .thenByDescending {
+                    score("${it.title} ${it.chapterTitle} ${it.content}", rankingKeywords) + it.importance
+                })
             .take(limit)
-        if (rankedItems.isNotEmpty()) {
-            appDb.aiMemoryDao.markItemsUsed(rankedItems.map { it.memoryId })
-        }
-        if (rankedFragments.isNotEmpty()) {
-            appDb.aiMemoryDao.markFragmentsUsed(rankedFragments.map { it.fragmentId })
-        }
+        if (rankedItems.isNotEmpty()) dao.markItemsUsed(rankedItems.map { it.memoryId })
+        if (rankedFragments.isNotEmpty()) dao.markFragmentsUsed(rankedFragments.map { it.fragmentId })
         return AiRetrievedMemory(rankedItems, rankedFragments)
     }
 
-    private fun buildFtsQuery(text: String): String {
-        return Regex("[A-Za-z0-9_]{2,}")
-            .findAll(text)
-            .map { it.value.lowercase() }
+    private fun <T> lookup(onFailure: (Exception) -> Unit, block: () -> List<T>): List<T> =
+        try {
+            block()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            onFailure(error)
+            emptyList()
+        }
+
+    internal fun buildFtsQuery(text: String): String =
+        Regex("[\\p{L}\\p{N}_]{2,64}")
+            .findAll(text.take(4_000))
+            .map { it.value }
+            .filter { word -> word.any { it.isLetterOrDigit() } ||
+                word.codePoints().anyMatch { Character.isLetterOrDigit(it) } }
             .distinct()
             .take(8)
-            .joinToString(" OR ")
+            // Allowed token characters contain no quote. Quoting also makes
+            // words such as OR and NEAR literal, not user-supplied FTS operators.
+            .joinToString(" OR ") { "\"$it\"" }
+
+    /**
+     * FTS4 default tokenization doesn't split a Han sentence. Add bounded
+     * literal terms, starting with recent short phrases and then samples of
+     * longer runs. This is a heuristic, not a Chinese segmentation library.
+     */
+    internal fun hanLiteralTerms(text: String): List<String> {
+        val runs = mutableListOf<String>()
+        val source = text.take(4_000)
+        var start = -1
+        var index = 0
+        fun finishRun(end: Int) {
+            if (start >= 0) {
+                val run = source.substring(start, end)
+                if (run.codePointCount(0, run.length) >= 2) runs.add(run)
+                start = -1
+            }
+        }
+        while (index < source.length) {
+            val point = source.codePointAt(index)
+            if (Character.UnicodeScript.of(point) == Character.UnicodeScript.HAN) {
+                if (start < 0) start = index
+            } else finishRun(index)
+            index += Character.charCount(point)
+        }
+        finishRun(source.length)
+        val terms = linkedSetOf<String>()
+        val recent = runs.takeLast(4).asReversed()
+        // Exact short phrases are stronger than unrelated two-character hits.
+        for (run in recent) {
+            if (run.codePointCount(0, run.length) <= 8) terms.add(run)
+        }
+        // Anchor samples across each longer phrase, including its end and middle.
+        for (run in recent) {
+            val count = run.codePointCount(0, run.length)
+            val window = minOf(3, count)
+            val last = count - window
+            for (offset in listOf(last, last / 2, 0)) {
+                if (terms.size >= 6) break
+                val from = run.offsetByCodePoints(0, offset)
+                terms.add(run.substring(from, run.offsetByCodePoints(from, window)))
+            }
+            if (terms.size >= 6) break
+        }
+        return terms.take(6)
     }
 
     private fun keywords(text: String): List<String> {

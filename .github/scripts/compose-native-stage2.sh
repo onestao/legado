@@ -36,6 +36,10 @@ METHODS=(
   NativeParagraphRuleManageComposeTest.materialCompactLoginInMore
   NativeParagraphRuleManageComposeTest.miuixCompactLoginInMore
   NativeParagraphRuleManageComposeTest.materialRecreateKeepsBookScope
+  io.legado.app.ui.config.NativeAiProviderDefaultManagementTest.materialActualDefaultAndOrder
+  io.legado.app.ui.config.NativeAiProviderDefaultManagementTest.materialActualMultiModelChoice
+  io.legado.app.ui.config.NativeAiProviderDefaultManagementTest.miuixActualDefaultAndOrder
+  io.legado.app.help.storage.NativeAiProviderBackupRoundTripTest.actualZipRestoresOrderDefaultAndExplicitFollowOverTargetOverride
 )
 XML_DIR="$PWD/app/build/test-results/testAppDebugUnitTest"
 # Scope standard-stream logging to this one test task, so synthetic fixture
@@ -195,12 +199,19 @@ for item in "${METHODS[@]}"; do
   class="${item%.*}"
   method="${item##*.}"
   deadline=150
+  if [[ "$class" == io.legado.app.* ]]; then
+    qualified_class="$class"
+    # Added methods use already-compiled inputs; keep the existing 50-minute gate.
+    deadline=120
+  else
+    qualified_class="$prefix.$class"
+  fi
   if [ "$ran" = 0 ]; then deadline=360; fi
   started=$(date +%s)
   # Redirect rather than leave a tee pipe open after a hung child times out.
   # A separate reader follows the file while the current launcher is alive.
   : > "$out/gradle.log"
-  timeout --signal=TERM --kill-after=15 "${deadline}s" ./gradlew "${ARGS[@]}"     "-PnativeQaPreviewDir=$out/previews" --tests "$prefix.$item" > "$out/gradle.log" 2>&1 &
+  timeout --signal=TERM --kill-after=15 "${deadline}s" ./gradlew "${ARGS[@]}"     "-PnativeQaPreviewDir=$out/previews" --tests "$qualified_class.$method" > "$out/gradle.log" 2>&1 &
   launcher=$!
   tail --pid="$launcher" --sleep-interval=1 -n +1 -f "$out/gradle.log" &
   log_reader=$!
@@ -226,7 +237,7 @@ for item in "${METHODS[@]}"; do
   # when the worker fails, times out or produces screenshots before failure.
   if [ -d "$XML_DIR" ]; then find "$XML_DIR" -maxdepth 1 -type f -name 'TEST-*.xml' -exec cp {} "$out/xml/" \;; fi
   set +e
-  python3 - "$out" "$prefix.$class" "$method" <<'PY' | tee "$out/verification.txt"
+  python3 - "$out" "$qualified_class" "$method" <<'PY' | tee "$out/verification.txt"
 import pathlib, sys, xml.etree.ElementTree as ET
 folder, expected_class, expected_method = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
 reports=sorted((folder/'xml').glob('TEST-*.xml'))
@@ -252,8 +263,12 @@ if any(test.find(tag) is not None for tag in ('failure','error','skipped')):
     print('FAIL: failed/error/skipped/assumption')
     sys.exit(1)
 images=sorted((folder/'previews').glob('*.png'))
-# Actual Activity draw screenshots are part of the native gate, not optional.
-if not images:
+# All 17 visual Activity tests require actual draw evidence. Only the exact
+# resource-backed backup ZIP roundtrip is nonvisual; its fresh JUnit XML is mandatory.
+nonvisual = (expected_class, expected_method) == (
+    'io.legado.app.help.storage.NativeAiProviderBackupRoundTripTest',
+    'actualZipRestoresOrderDefaultAndExplicitFollowOverTargetOverride')
+if not images and not nonvisual:
     print('FAIL: no actual PNG evidence')
     sys.exit(1)
 for image in images:
@@ -304,5 +319,5 @@ PY_EVIDENCE
   if [ "$outcome" != PASS ]; then failed=1; fi
 done
 cat "$RESULT_DIR/matrix.tsv"
-test "$ran" = 14
+test "$ran" = 18
 test "$failed" = 0

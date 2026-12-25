@@ -13,6 +13,8 @@ import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.view.ViewTreeObserver
 import android.widget.FrameLayout
+import androidx.compose.runtime.MutableIntState
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
@@ -36,6 +38,9 @@ internal interface StableGlassRenderer {
     fun init(source: ViewGroup)
     fun updateParameters()
     fun configureCapture(intervalMs: Long, pixelBudget: Int) = Unit
+    /** G0 opt-in cache reader: never captures or retains the renderer's layer. */
+    fun drawCachedRawBackdrop(canvas: Canvas, consumer: View, windowX: Float, windowY: Float,
+        sampleWidth: Int, sampleHeight: Int): Boolean = false
     fun onReadyChanged(listener: ((Boolean) -> Unit)?) = Unit
     fun release() = Unit
 }
@@ -56,6 +61,10 @@ private class BoundedNativeGlassSource(
     private val sourcePosition = IntArray(2)
     private val proxyPosition = IntArray(2)
     private val lensPosition = IntArray(2)
+    // Read only by the G0 DrawScope; no observer/ticker is installed for ordinary hosts.
+    private var rawRevision: MutableIntState? = null
+    private val rawPosition = IntArray(2)
+    private val rawSourcePosition = IntArray(2)
     private var lastRect: Rect? = null
     private var lastCaptureMs = 0L
     private var intervalMs = 67L
@@ -124,7 +133,11 @@ private class BoundedNativeGlassSource(
 
     private fun clearCapture() {
         cancelTrailing()
-        if (layer.hasDisplayList()) layer.discardDisplayList()
+        val hadLayer = layer.hasDisplayList()
+        if (hadLayer) {
+            layer.discardDisplayList()
+            rawRevision?.let { it.intValue++ }
+        }
         setReady(false)
         lastRect = null
         capturePixels = 0
@@ -153,6 +166,44 @@ private class BoundedNativeGlassSource(
     override fun onDetachedFromWindow() {
         clearCapture()
         super.onDetachedFromWindow()
+    }
+
+    /**
+     * Draw only a covered subrectangle from the existing unprocessed GPU display list.
+     * The caller is responsible for an identity-scale window coordinate transform.
+     * No source.draw(), allocation, invalidation, or RenderNode escape.
+     */
+    fun drawCachedRawBackdrop(canvas: Canvas, consumer: View, windowX: Float, windowY: Float,
+        sampleWidth: Int, sampleHeight: Int): Boolean {
+        // Compose observes this generation in the caller's draw pass, not composition.
+        (rawRevision ?: mutableIntStateOf(0).also { rawRevision = it }).intValue
+        val content = source ?: return false
+        val captured = lastRect ?: return false
+        if (!ready || !layer.hasDisplayList() || !canvas.isHardwareAccelerated ||
+            !isAttachedToWindow || !consumer.isAttachedToWindow || !consumer.isHardwareAccelerated ||
+            !consumer.isShown || !lens.isShown || !content.isAttachedToWindow || !content.isShown ||
+            consumer.windowToken != windowToken || content.windowToken != windowToken ||
+            !windowX.isFinite() || !windowY.isFinite() || sampleWidth <= 0 || sampleHeight <= 0 ||
+            sampleWidth.toLong() * sampleHeight > 120_000L) return false
+        getLocationInWindow(rawPosition)
+        content.getLocationInWindow(rawSourcePosition)
+        // Never sample stale geometry, even if a renderer refresh is still pending.
+        if (rawPosition[0] - rawSourcePosition[0] != captured.left ||
+            rawPosition[1] - rawSourcePosition[1] != captured.top ||
+            width != captured.width() || height != captured.height()) return false
+        val localX = windowX - rawPosition[0]
+        val localY = windowY - rawPosition[1]
+        if (localX < 0f || localY < 0f || localX + sampleWidth > width ||
+            localY + sampleHeight > height) return false
+        val save = canvas.save()
+        try {
+            canvas.clipRect(0f, 0f, sampleWidth.toFloat(), sampleHeight.toFloat())
+            canvas.translate(-localX, -localY)
+            canvas.drawRenderNode(layer)
+        } finally {
+            canvas.restoreToCount(save)
+        }
+        return true
     }
 
     /** Library calls this directly (even when INVISIBLE). Normal hierarchy
@@ -223,6 +274,7 @@ private class BoundedNativeGlassSource(
             lastCaptureMs = now
             captureCount++
             capturePixels = width * height
+            rawRevision?.let { it.intValue++ }
             if (!ready || geometryChanged) Log.d("LegadoBackdrop",
                 "native source local ${width}x${height} of ${content.width}x${content.height}; intervalMs=$intervalMs")
             setReady(true)
@@ -253,6 +305,9 @@ private class NativeStableGlassRenderer(context: Context, config: Config) : Stab
         // render node is now consumer-sized instead of the entire content page.
         native.init(proxy)
     }
+    override fun drawCachedRawBackdrop(canvas: Canvas, consumer: View, windowX: Float,
+        windowY: Float, sampleWidth: Int, sampleHeight: Int): Boolean =
+        proxy.drawCachedRawBackdrop(canvas, consumer, windowX, windowY, sampleWidth, sampleHeight)
     override fun updateParameters() = native.updateParameters()
     override fun configureCapture(intervalMs: Long, pixelBudget: Int) =
         proxy.configureCapture(intervalMs, pixelBudget)
@@ -332,6 +387,10 @@ class StableLiquidGlassView @JvmOverloads constructor(
     val glassReady: Boolean get() = glass?.isReady == true && boundSource === sampleSource
     internal val nativeCaptureCount: Int get() = glass?.captureCount ?: 0
     internal val nativeCapturePixels: Int get() = glass?.capturePixels ?: 0
+
+    internal fun drawCachedRawBackdrop(canvas: Canvas, consumer: View, windowX: Float,
+        windowY: Float, sampleWidth: Int, sampleHeight: Int): Boolean =
+        glass?.drawCachedRawBackdrop(canvas, consumer, windowX, windowY, sampleWidth, sampleHeight) == true
 
     fun setCapturePolicy(intervalMs: Long, pixelBudget: Int) {
         val nextInterval = intervalMs.coerceIn(50L, 200L)

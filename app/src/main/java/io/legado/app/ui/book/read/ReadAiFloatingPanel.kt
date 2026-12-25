@@ -821,13 +821,13 @@ class ReadAiFloatingPanel @JvmOverloads constructor(
         val providerNameMap = AppConfig.aiProviderList.associateBy({ it.id }, { it.name })
         context.selector(
             context.getString(R.string.ai_current_model),
-            models.map { model ->
+            listOf(context.getString(R.string.ai_follow_default_model)) + models.map { model ->
                 providerNameMap[model.providerId]?.takeIf { it.isNotBlank() }
                     ?.let { "${model.modelId} - $it" }
                     ?: model.modelId
             }
         ) { _, _, index ->
-            AppConfig.aiAskModelId = models[index].id
+            AppConfig.aiAskModelId = if (index == 0) null else models[index - 1].id
             modelLabel = currentModelLabel()
         }
     }

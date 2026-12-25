@@ -990,7 +990,7 @@ class ReadAloudConfigDialog : DialogFragment() {
 
         private fun modelRoutingItems(): List<SettingItemSpec> {
             val options = listOf(
-                "多角色主模型：${modelLabel(AppConfig.aiReadAloudRoleModelConfig)}",
+                "多角色主模型：${if (AppConfig.aiExplicitSceneModelId(PreferKey.aiReadAloudRoleModelId) == null) getString(R.string.ai_follow_default_model_summary, modelLabel(AppConfig.aiReadAloudRoleModelConfig)) else modelLabel(AppConfig.aiReadAloudRoleModelConfig)}",
                 "多角色备用模型：${optionalModelLabel(AppConfig.aiReadAloudRoleBackupModelId, "不使用")}",
                 "首响超时：${AppConfig.aiReadAloudRoleFirstResponseTimeoutSeconds} 秒",
                 "智能音频模型：${optionalModelLabel(AppConfig.aiReadAloudAudioModelId, "跟随多角色")}",
@@ -1001,8 +1001,8 @@ class ReadAloudConfigDialog : DialogFragment() {
                 when (index) {
                     0 -> showAiModelPicker(
                         title = "多角色主模型",
-                        currentModelId = AppConfig.aiReadAloudRoleModelId,
-                        noneLabel = null
+                        currentModelId = AppConfig.aiExplicitSceneModelId(PreferKey.aiReadAloudRoleModelId),
+                        noneLabel = getString(R.string.ai_follow_default_model)
                     ) {
                         AppConfig.aiReadAloudRoleModelId = it
                         updateAiRolePreferences()

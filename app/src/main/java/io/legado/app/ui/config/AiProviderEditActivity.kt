@@ -313,7 +313,6 @@ class AiProviderEditActivity : BaseActivity<ViewBinding>() {
         val index = models.indexOfFirst { it.id == updated.id }
         if (index >= 0) models[index] = updated else models.add(updated)
         AppConfig.aiModelConfigList = models
-        AppConfig.aiCurrentModelId = updated.id
         notifyAiConfigChanged()
         reloadModels()
         toastOnUi(if (oldModel == null) R.string.ai_model_added else R.string.ai_model_saved)
@@ -347,19 +346,27 @@ class AiProviderEditActivity : BaseActivity<ViewBinding>() {
     }
 
     private fun confirmRemoveModel(model: AiModelConfig) {
+        val impact = AppConfig.aiModelDeletionImpact(setOf(model.id))
         showDialogFragment(
             ComposeConfirmDialog.create(
                 title = model.modelId,
-                message = getString(R.string.ai_remove_model_confirm),
+                message = getString(R.string.ai_remove_model_confirm) + aiModelDeletionMessage(this, impact),
                 positiveText = getString(R.string.delete),
                 negativeText = getString(R.string.cancel),
                 dangerPositive = true,
                 onPositive = {
-                    AppConfig.aiModelConfigList =
-                        AppConfig.aiModelConfigList.filterNot { it.id == model.id }
-                    notifyAiConfigChanged()
-                    reloadModels()
-                    toastOnUi(R.string.ai_model_removed)
+                    val latest = AppConfig.aiModelConfigList.firstOrNull { it.id == model.id }
+                    if (latest == null) {
+                        // The target no longer exists; never delete by another row's label.
+                        reloadModels()
+                    } else if (AppConfig.aiModelDeletionImpact(setOf(model.id)) != impact) {
+                        confirmRemoveModel(latest)
+                    } else {
+                        AppConfig.aiModelConfigList = AppConfig.aiModelConfigList.filterNot { it.id == model.id }
+                        notifyAiConfigChanged()
+                        reloadModels()
+                        toastOnUi(R.string.ai_model_removed)
+                    }
                 }
             )
         )

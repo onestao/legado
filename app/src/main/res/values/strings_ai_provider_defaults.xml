@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ai_default_provider">Default provider</string>
+    <string name="ai_set_default_provider">Set as default provider</string>
+    <string name="ai_follow_default_model">Follow default model</string>
+    <string name="ai_follow_default_model_summary">Default · %1$s</string>
+    <string name="ai_affected_default">Default model</string>
+    <string name="ai_affected_ask">Ask AI</string>
+    <string name="ai_affected_summary">Summary</string>
+    <string name="ai_affected_role">Multi-role narration</string>
+    <string name="ai_affected_role_backup">Narration backup</string>
+    <string name="ai_affected_audio">Audio assignment</string>
+    <string name="ai_affected_audio_backup">Audio backup</string>
+    <string name="ai_delete_model_affected_routes">Model routes affected: %1$s. These will follow remaining defaults, lose a backup, or become unavailable. Deletion does not send a request.</string>
+</resources>

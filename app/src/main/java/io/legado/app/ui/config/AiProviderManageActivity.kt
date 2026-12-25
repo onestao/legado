@@ -9,10 +9,12 @@ import io.legado.app.ui.widget.compose.AppChromeIconAction
 import io.legado.app.ui.widget.compose.AppChromeSearch
 import io.legado.app.ui.widget.compose.LegadoComposeTheme
 
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -27,17 +29,21 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -47,6 +53,7 @@ import androidx.compose.ui.unit.sp
 import io.legado.app.R
 import io.legado.app.base.BaseActivity
 import io.legado.app.constant.EventBus
+import io.legado.app.constant.PreferKey
 import io.legado.app.databinding.ActivityAiProviderManageBinding
 import io.legado.app.help.config.AppConfig
 import io.legado.app.ui.main.ai.AiProviderConfig
@@ -58,6 +65,9 @@ import io.legado.app.ui.widget.compose.AppManagementPalette
 import io.legado.app.ui.widget.compose.LegadoMiuixActionButton
 import io.legado.app.ui.widget.compose.rememberAppManagementPalette
 import io.legado.app.ui.widget.compose.showComposeConfirmDialog
+import io.legado.app.ui.widget.compose.showComposeChoiceListDialog
+import sh.calvin.reorderable.ReorderableItem
+import sh.calvin.reorderable.rememberReorderableLazyListState
 import io.legado.app.utils.postEvent
 import io.legado.app.utils.toastOnUi
 import io.legado.app.utils.viewbindingdelegate.viewBinding
@@ -81,6 +91,7 @@ class AiProviderManageActivity : BaseActivity<ActivityAiProviderManageBinding>()
                 onBack = { finish() },
                 onAdd = { openEdit(null) },
                 onOpenProvider = { openEdit(it) },
+                onReorder = ::saveOrder,
                 providerActions = ::providerActions
             )
         }
@@ -93,7 +104,7 @@ class AiProviderManageActivity : BaseActivity<ActivityAiProviderManageBinding>()
 
     private fun reload() {
         providersState = AppConfig.aiProviderList
-        currentProviderIdState = AppConfig.aiCurrentProviderId
+        currentProviderIdState = AppConfig.aiCurrentModelConfig?.providerId
         modelCountsState = AppConfig.aiProviderList.associate { provider ->
             provider.id to AppConfig.aiModelConfigList.count { it.providerId == provider.id }
         }
@@ -105,17 +116,58 @@ class AiProviderManageActivity : BaseActivity<ActivityAiProviderManageBinding>()
         })
     }
 
-    private fun providerActions(provider: AiProviderConfig): List<AppManagementMenuAction> {
-        return listOf(
-            AppManagementMenuAction(getString(R.string.edit)) {
-                openEdit(provider)
-            },
-            AppManagementMenuAction(
-                text = getString(R.string.delete),
-                danger = true,
-                onClick = { confirmRemoveProvider(provider) }
-            )
-        )
+    private fun saveOrder(expectedIds: List<String>, orderedIds: List<String>): Boolean {
+        val saved = AppConfig.reorderAiProviders(expectedIds, orderedIds)
+        reload()
+        if (saved) notifyAiConfigChanged()
+        return saved
+    }
+
+    private fun moveProvider(providerId: String, offset: Int) {
+        val ids = AppConfig.aiProviderList.map { it.id }
+        val from = ids.indexOf(providerId)
+        val to = from + offset
+        if (from !in ids.indices || to !in ids.indices) return
+        saveOrder(ids, ids.toMutableList().apply { add(to, removeAt(from)) })
+    }
+
+    private fun chooseDefaultProvider(provider: AiProviderConfig) {
+        val current = AppConfig.aiProviderList.firstOrNull { it.id == provider.id } ?: return
+        val models = AppConfig.aiModelConfigList.filter { it.providerId == current.id }
+        if (models.isEmpty() || current.baseUrl.isBlank()) {
+            toastOnUi(R.string.ai_no_models)
+            openEdit(current)
+            return
+        }
+        fun choose(modelId: String) {
+            if (AppConfig.setDefaultAiProvider(current.id, modelId)) {
+                notifyAiConfigChanged()
+                reload()
+            }
+        }
+        if (models.size == 1) choose(models.single().id)
+        else showComposeChoiceListDialog(
+            title = getString(R.string.ai_set_default_provider),
+            labels = models.map { it.modelId },
+            selectedIndex = models.indexOfFirst { it.id == AppConfig.aiCurrentModelId }
+        ) { index -> models.getOrNull(index)?.let { choose(it.id) } }
+    }
+
+    private fun providerActions(provider: AiProviderConfig, canReorder: Boolean): List<AppManagementMenuAction> {
+        val ids = providersState.map { it.id }
+        val index = ids.indexOf(provider.id)
+        return buildList {
+            add(AppManagementMenuAction(getString(R.string.ai_set_default_provider), checked = provider.id == currentProviderIdState) { chooseDefaultProvider(provider) })
+            if (canReorder) {
+                add(AppManagementMenuAction(getString(R.string.move_up), enabled = index > 0,
+                    onClick = { moveProvider(provider.id, -1) }))
+                add(AppManagementMenuAction(getString(R.string.move_down), enabled = index in 0 until ids.lastIndex,
+                    onClick = { moveProvider(provider.id, 1) }))
+            }
+            add(AppManagementMenuAction(getString(R.string.edit)) { openEdit(provider) })
+            add(AppManagementMenuAction(text = getString(R.string.delete), danger = true,
+                onClick = { confirmRemoveProvider(provider) }))
+        }
     }
 
     private fun providerName(provider: AiProviderConfig): String {
@@ -125,18 +177,26 @@ class AiProviderManageActivity : BaseActivity<ActivityAiProviderManageBinding>()
     }
 
     private fun confirmRemoveProvider(provider: AiProviderConfig) {
-        val relatedModelCount = AppConfig.aiModelConfigList.count { it.providerId == provider.id }
+        val removedIds = AppConfig.aiModelConfigList.filter { it.providerId == provider.id }.map { it.id }.toSet()
+        val impact = AppConfig.aiModelDeletionImpact(removedIds)
+        val relatedModelCount = removedIds.size
         showComposeConfirmDialog(
             title = providerName(provider),
             message = getString(
                 if (relatedModelCount > 0) R.string.ai_remove_provider_confirm_with_models
                 else R.string.ai_remove_provider_confirm,
                 relatedModelCount
-            ),
+            ) + aiModelDeletionMessage(this, impact),
             positiveText = getString(R.string.delete),
             negativeText = getString(R.string.cancel),
             dangerPositive = true,
             onPositive = {
+                val latest = AppConfig.aiProviderList.firstOrNull { it.id == provider.id } ?: return@showComposeConfirmDialog
+                val latestIds = AppConfig.aiModelConfigList.filter { it.providerId == provider.id }.map { it.id }.toSet()
+                if (latestIds != removedIds || AppConfig.aiModelDeletionImpact(latestIds) != impact) {
+                    confirmRemoveProvider(latest)
+                    return@showComposeConfirmDialog
+                }
                 AppConfig.aiProviderList = AppConfig.aiProviderList.filterNot { it.id == provider.id }
                 notifyAiConfigChanged()
                 reload()
@@ -150,6 +210,21 @@ class AiProviderManageActivity : BaseActivity<ActivityAiProviderManageBinding>()
     }
 }
 
+internal fun aiModelDeletionMessage(context: Context, impact: List<String>): String {
+    if (impact.isEmpty()) return ""
+    val labels = mapOf(
+        PreferKey.aiCurrentModelId to R.string.ai_affected_default,
+        PreferKey.aiAskModelId to R.string.ai_affected_ask,
+        PreferKey.aiSummaryModelId to R.string.ai_affected_summary,
+        PreferKey.aiReadAloudRoleModelId to R.string.ai_affected_role,
+        PreferKey.aiReadAloudRoleBackupModelId to R.string.ai_affected_role_backup,
+        PreferKey.aiReadAloudAudioModelId to R.string.ai_affected_audio,
+        PreferKey.aiReadAloudAudioBackupModelId to R.string.ai_affected_audio_backup
+    )
+    val names = impact.mapNotNull { labels[it]?.let(context::getString) }
+    return if (names.isEmpty()) "" else "\n\n" + context.getString(R.string.ai_delete_model_affected_routes, names.joinToString(" · "))
+}
+
 @Composable
 private fun AiProviderManageScreen(
     providers: List<AiProviderConfig>,
@@ -158,12 +233,23 @@ private fun AiProviderManageScreen(
     onBack: () -> Unit,
     onAdd: () -> Unit,
     onOpenProvider: (AiProviderConfig) -> Unit,
-    providerActions: (AiProviderConfig) -> List<AppManagementMenuAction>
+    onReorder: (List<String>, List<String>) -> Boolean,
+    providerActions: (AiProviderConfig, Boolean) -> List<AppManagementMenuAction>
 ) {
     LegadoComposeTheme {
     val palette = rememberAppManagementPalette()
     var query by rememberSaveable { mutableStateOf("") }
-    val filtered = providers.filter { provider ->
+    val listState = rememberLazyListState()
+    val allowReorder = query.isBlank() && providers.size > 1
+    val originalIds = providers.map { it.id }
+    var orderedProviders by remember { mutableStateOf(providers) }
+    LaunchedEffect(providers, allowReorder) { orderedProviders = providers }
+    val reorderState = rememberReorderableLazyListState(listState) { from, to ->
+        if (allowReorder && from.index in orderedProviders.indices && to.index in orderedProviders.indices) {
+            orderedProviders = orderedProviders.toMutableList().apply { add(to.index, removeAt(from.index)) }
+        }
+    }
+    val filtered = (if (allowReorder) orderedProviders else providers).filter { provider ->
         providerSearchMatches(query, provider.name, provider.baseUrl)
     }
     CompositionLocalProvider(
@@ -198,6 +284,7 @@ private fun AiProviderManageScreen(
                         .padding(start = 16.dp, top = 6.dp, end = 16.dp)
                 )
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth(),
@@ -213,13 +300,27 @@ private fun AiProviderManageScreen(
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 24.dp)) }
                     } else {
                         items(filtered, key = { it.id }) { provider ->
-                            AiProviderCard(
-                                provider = provider,
-                                modelCount = modelCounts[provider.id] ?: 0,
-                                current = provider.id == currentProviderId,
-                                onClick = { onOpenProvider(provider) },
-                                moreActions = providerActions(provider)
-                            )
+                            val row: @Composable ((@Composable () -> Unit)?) -> Unit = { handle ->
+                                AiProviderCard(
+                                    provider = provider,
+                                    modelCount = modelCounts[provider.id] ?: 0,
+                                    current = provider.id == currentProviderId,
+                                    onClick = { onOpenProvider(provider) },
+                                    moreActions = providerActions(provider, allowReorder),
+                                    dragHandle = handle
+                                )
+                            }
+                            if (allowReorder) ReorderableItem(reorderState, key = provider.id) {
+                                row {
+                                    Box(Modifier.size(48.dp).testTag("ai-provider-drag-${provider.id}").draggableHandle(onDragStopped = {
+                                        val ids = orderedProviders.map { it.id }
+                                        if (ids != originalIds && !onReorder(originalIds, ids)) orderedProviders = providers
+                                    }), contentAlignment = Alignment.Center) {
+                                        Icon(painterResource(R.drawable.ic_drag_handle), stringResource(R.string.sort),
+                                            tint = palette.settings.secondaryText, modifier = Modifier.size(22.dp))
+                                    }
+                                }
+                            } else row(null)
                         }
                     }
                 }
@@ -247,13 +348,14 @@ private fun AiProviderCard(
     modelCount: Int,
     current: Boolean,
     onClick: () -> Unit,
-    moreActions: List<AppManagementMenuAction>
+    moreActions: List<AppManagementMenuAction>,
+    dragHandle: (@Composable () -> Unit)? = null
 ) {
     val palette = rememberAppManagementPalette()
     AppManagementCard(
         palette = palette,
         modifier = Modifier
-            .fillMaxWidth(),
+            .fillMaxWidth().testTag("ai-provider-row-${provider.id}"),
         onClick = onClick,
         insidePadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
     ) {
@@ -289,21 +391,13 @@ private fun AiProviderCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = stringResource(if (current) R.string.ai_current_provider else R.string.ai_provider),
-                    color = if (current) palette.settings.accent else palette.settings.secondaryText,
-                    fontSize = 12.sp,
-                    fontWeight = if (current) FontWeight.Medium else FontWeight.Normal,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
             }
-            Spacer(modifier = Modifier.width(10.dp))
+            dragHandle?.invoke()
+            Spacer(modifier = Modifier.width(4.dp))
             AppManagementMoreActionButton(
                 actionsProvider = { moreActions },
                 palette = palette,
-                contentDescription = stringResource(R.string.more)
+                contentDescription = "${provider.name} · ${stringResource(R.string.more)}"
             )
         }
     }
@@ -319,7 +413,7 @@ private fun AiProviderCurrentBadge(palette: AppManagementPalette) {
         shadowElevation = 0.dp
     ) {
         Text(
-            text = stringResource(R.string.ai_current_provider),
+            text = stringResource(R.string.ai_default_provider),
             color = palette.settings.accent,
             fontSize = 11.sp,
             fontWeight = FontWeight.Medium,

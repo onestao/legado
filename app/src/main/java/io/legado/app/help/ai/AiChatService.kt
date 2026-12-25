@@ -214,9 +214,7 @@ object AiChatService {
         modelConfigOverride: AiModelConfig?,
         promptCacheKeyOverride: String?
     ): CompletionEndpoint {
-        val modelConfig = modelConfigOverride ?: AppConfig.aiCurrentModelConfig
-        val provider = modelConfigOverride?.let { AppConfig.aiProviderForModel(it) }
-            ?: AppConfig.aiCurrentProvider
+        val (modelConfig, provider) = AppConfig.resolveAiRequestModel(modelConfigOverride)
         val baseUrl = provider?.baseUrl?.trim().orEmpty()
         val model = modelConfig?.modelId?.trim().orEmpty()
         val apiMode = normalizeApiMode(provider?.apiMode)
@@ -294,9 +292,7 @@ object AiChatService {
         memoryContext: AiMemoryContext? = null,
         agentMode: AiAgentMode = AiAgentMode.NORMAL
     ): String {
-        val modelConfig = modelConfigOverride ?: AppConfig.aiCurrentModelConfig
-        val provider = modelConfigOverride?.let { AppConfig.aiProviderForModel(it) }
-            ?: AppConfig.aiCurrentProvider
+        val (modelConfig, provider) = AppConfig.resolveAiRequestModel(modelConfigOverride)
         val baseUrl = provider?.baseUrl?.trim().orEmpty()
         val model = modelConfig?.modelId?.trim().orEmpty()
         val apiMode = normalizeApiMode(provider?.apiMode)

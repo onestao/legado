@@ -257,6 +257,15 @@ jobs:
                 --tests 'io.legado.app.ui.widget.StableLiquidGlassLifecycleTest'
                 --tests 'io.legado.app.ui.book.read.config.BgmManagementProjectionTest'
                 --tests 'io.legado.app.ui.book.read.config.ParagraphRuleActionsTest'
+                --tests 'io.legado.app.help.ai.AiProviderDefaultRoutingTest.actualPreferencesDefaultOrderAndSceneIsolation'
+                --tests 'io.legado.app.help.ai.AiProviderDefaultRoutingTest.deletionPreviewNamesInheritedAndExplicitRoutesWithoutMutatingPreferences'
+                --tests 'io.legado.app.help.ai.AiProviderDefaultRoutingTest.realHttpCompletionUsesExactProviderAndNeverLeaksStaleOverride'
+                --tests 'io.legado.app.help.ai.AiMemoryFts4RetrievalTest.generatedDaoAndRetrieverFindRareHitBeyondFirst80'
+                --tests 'io.legado.app.help.ai.AiMemoryFts4RetrievalTest.boundedHanLiteralFindsSubstringInsideContinuousChineseText'
+                --tests 'io.legado.app.help.ai.AiMemoryFts4RetrievalTest.literalOperatorsAndBlankInputDoNotInjectFtsSyntax'
+                --tests 'io.legado.app.help.ai.AiMemoryFts4RetrievalTest.transactionUpdatesReplacementsAndDeletesKeepActualIndexInSync'
+                --tests 'io.legado.app.help.ai.AiMemoryFts4RetrievalTest.failedScopedWriteRollsBackSupersededIndexCleanup'
+                --tests 'io.legado.app.help.ai.AiMemoryFts4RetrievalTest.lookupErrorIsObservableWithoutSensitiveContentAndCancellationPropagates'
               )
             fi
           else
@@ -276,6 +285,13 @@ jobs:
               -PRELEASE_KEY_PASSWORD=legado-ci-debug
             )
           fi
+          if [ "$GITHUB_REF_NAME" = compose ] && [ "$R2_TEST_PUSH" = true ]; then
+            # Never verify stale XML retained by an earlier task/attempt.
+            XML_DIR="$PWD/app/build/test-results/testAppDebugUnitTest"
+            if [ -d "$XML_DIR" ]; then
+              find "$XML_DIR" -maxdepth 1 -type f -name 'TEST-*.xml' -delete
+            fi
+          fi
           ./gradlew :app:testAppDebugUnitTest "${FILTERS[@]}" \
             -Dorg.gradle.jvmargs="-XX:+UseParallelGC -Xmx4g -Xms256m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
             "${CACHE_ARGS[@]}" \
@@ -283,6 +299,56 @@ jobs:
             --no-daemon \
             --max-workers=2 \
             --stacktrace
+
+      - name: Verify exact new Compose AI core methods (no skipped tests)
+        if: ${{ github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir compose-stage3-core-results
+          python3 - <<'PY' | tee compose-stage3-core-results/verification.txt
+          import pathlib, shutil, xml.etree.ElementTree as ET
+          expected = {
+              'io.legado.app.help.ai.AiProviderDefaultRoutingTest': {
+                  'actualPreferencesDefaultOrderAndSceneIsolation',
+                  'deletionPreviewNamesInheritedAndExplicitRoutesWithoutMutatingPreferences',
+                  'realHttpCompletionUsesExactProviderAndNeverLeaksStaleOverride',
+              },
+              'io.legado.app.help.ai.AiMemoryFts4RetrievalTest': {
+                  'generatedDaoAndRetrieverFindRareHitBeyondFirst80',
+                  'boundedHanLiteralFindsSubstringInsideContinuousChineseText',
+                  'literalOperatorsAndBlankInputDoNotInjectFtsSyntax',
+                  'transactionUpdatesReplacementsAndDeletesKeepActualIndexInSync',
+                  'failedScopedWriteRollsBackSupersededIndexCleanup',
+                  'lookupErrorIsObservableWithoutSensitiveContentAndCancellationPropagates',
+              },
+          }
+          xml_dir = pathlib.Path('app/build/test-results/testAppDebugUnitTest')
+          for cls, methods in expected.items():
+              report = xml_dir / f'TEST-{cls}.xml'
+              shutil.copy2(report, 'compose-stage3-core-results')
+              root = ET.parse(report).getroot()
+              cases = list(root.iter('testcase'))
+              assert len(cases) == len(methods)
+              assert {case.get('name') for case in cases} == methods
+              assert all(case.get('classname') == cls for case in cases)
+              assert all(int(root.attrib.get(key, '0')) == 0 for key in ('failures', 'errors', 'skipped'))
+              for case in cases:
+                  assert not any(case.find(tag) is not None for tag in ('failure', 'error', 'skipped'))
+                  print('PASS exact executed core method', cls, case.get('name'))
+          PY
+
+      - name: Retain Compose AI core reports before native workers
+        if: ${{ always() && github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: legado-compose-stage3-core
+          path: |
+            compose-stage3-core-results/
+            app/build/test-results/testAppDebugUnitTest/TEST-io.legado.app.help.ai.AiProviderDefaultRoutingTest.xml
+            app/build/test-results/testAppDebugUnitTest/TEST-io.legado.app.help.ai.AiMemoryFts4RetrievalTest.xml
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Upload knowledge validation reports
         if: ${{ always() && github.ref_name == 'fix/legado-tts' }}
