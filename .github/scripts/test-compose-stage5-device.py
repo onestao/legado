@@ -7,6 +7,7 @@ import io
 from pathlib import Path
 import runpy
 import tempfile
+import subprocess
 import unittest
 
 DEFS=runpy.run_path(str(Path(__file__).with_name("compose-stage5-device.py")))
@@ -53,8 +54,10 @@ class Stage5DeviceContract(unittest.TestCase):
             lines.extend(["INSTRUMENTATION_STATUS_CODE: 2",f"INSTRUMENTATION_STATUS: class={cls}",f"INSTRUMENTATION_STATUS: test={method}",
                 "INSTRUMENTATION_STATUS_CODE: 0","OK (1 test)","INSTRUMENTATION_CODE: -1"])
             (i/f"owner-{owner}.log").write_text("\n".join(lines)+"\n")
+            (i/f"owner-{owner}.exit.json").write_text(json.dumps({"returncode":0,"timed_out":False}))
         run="a"*32;chain="LGC5_"+run[:12];port=12345;root="/dav/"+run+"/"
-        state={"network":{"airplane":"1","ipv4_routes":"","ipv6_routes":"unreachable default dev lo"},"uid":0,"target_uids":[10001],
+        state={"network":{"airplane":"1","main_ipv4":"","main_ipv6":"","ipv4_rules":"","ipv6_rules":"",
+            "ipv4_routes":"","ipv6_routes":"unreachable default dev lo"},"uid":0,"target_uids":[10001],
             "iptables":{"output":f"-A OUTPUT -m owner --uid-owner 10001 -j {chain}",
                 "chain":f"-N {chain}\n-A {chain} -d 127.0.0.1/32 -o lo -p tcp -m tcp --dport {port} -j RETURN\n-A {chain} -j REJECT --reject-with icmp-port-unreachable"},
             "ip6tables":{"output":f"-A OUTPUT -m owner --uid-owner 10001 -j {chain}",
@@ -62,6 +65,10 @@ class Stage5DeviceContract(unittest.TestCase):
         (i/"fence.json").write_text(json.dumps({"serial":"emulator-5554","run":run,"chain":chain,"port":port,"uids":[10001],
             "identity":json.loads((self.root/"stage5-build-identity.json").read_text()),
             "states":{key:state for key in ("before-A","after-A","before-B","after-B")}}))
+        (i/"route-diagnostics.json").write_text(json.dumps({
+            "serial":"emulator-5554","identity":json.loads((self.root/"stage5-build-identity.json").read_text()),
+            "states":{key:state["network"] for key in ("before-root","after-root","root-after-remediation",
+                "before-A","after-A","before-B","after-B","after-fence-cleanup")},"deletions":[],"events":[]}))
         (i/"transport.json").write_text(json.dumps([
             {"method":"PROPFIND","path":root,"status":207,"sha256":None},
             {"method":"PUT","path":root+name,"status":201,"sha256":sha},
@@ -99,6 +106,130 @@ class Stage5DeviceContract(unittest.TestCase):
         firewall.write_text(old)
         (i/"acceptance.json").unlink()
         with self.assertRaises(OSError):self.verify(self.root)
+    def test_failed_instrumentation_and_firewall_command_outputs_are_retained(self):
+        d=DEFS["INDEPENDENT"];g=d["run_test"].__globals__;old=g["adb"]
+        def fake(serial,*args):
+            raise subprocess.CalledProcessError(17,["adb","-s",serial,*args],output="raw synthetic runner failure\n")
+        try:
+            g["adb"]=fake
+            log=self.root/"owner-X.log"
+            with self.assertRaises(subprocess.CalledProcessError):
+                d["run_test"]("emulator-5554",12345,"a"*32,"A",{},log)
+            self.assertEqual(log.read_text(),"raw synthetic runner failure\n")
+            status=json.loads(log.with_suffix(".exit.json").read_text())
+            self.assertEqual(status["returncode"],17);self.assertFalse(status["timed_out"])
+            self.assertEqual(status["output"],log.read_text())
+            # Bypass only fixture construction here: this is a parser/mock
+            # firewall failure recording test, not an actual device.
+            fence=d["Fence"].__new__(d["Fence"])
+            fence.serial="emulator-5554";fence.commands=[]
+            with self.assertRaises(subprocess.CalledProcessError):fence.rule("iptables","-S","OUTPUT")
+            self.assertEqual(fence.commands[0]["returncode"],17)
+            self.assertEqual(fence.commands[0]["output"],"raw synthetic runner failure\n")
+        finally:g["adb"]=old
+
+    def test_policy_default_parser_exact_destination_and_safe_selectors(self):
+        definitions=DEFS["INDEPENDENT"]
+        state={"airplane":"1","main_ipv4":"","main_ipv6":"","ipv4_rules":"","ipv6_rules":"",
+            "ipv4_routes":"10.0.2.0/24 dev eth0 table default proto kernel scope link",
+            "ipv6_routes":"unreachable default table 97 proto static metric 1024"}
+        definitions["validate_offline"](state) # table called default is NOT a default destination
+        for raw in ("default via 10.0.2.2 dev eth0 table 1006 proto static metric 99",
+                    "0.0.0.0/0 dev dummy0 table local_network",
+                    "mystery default dev eth0 table 1006"):
+            changed=dict(state,ipv4_routes=raw)
+            with self.assertRaisesRegex(ValueError,"usable default"):definitions["validate_offline"](changed)
+        actual=dict(state,ipv4_routes="default via 10.0.2.2 dev eth0 table 1006 proto static metric 99")
+        row=definitions["default_rows"](actual)[0]
+        self.assertEqual(definitions["delete_selector"](row),
+            ("ip","-4","route","del","unicast","default","table","1006","via","10.0.2.2","dev","eth0","metric","99","proto","static"))
+        v6=dict(state,ipv6_routes="default from 2001:db8::/64 via fe80::1 dev wlan0 table wlan0 proto ra metric 42 expires 24sec pref medium")
+        row6=definitions["default_rows"](v6)[0]
+        self.assertEqual(definitions["delete_selector"](row6),
+            ("ip","-6","route","del","unicast","default","table","wlan0","from","2001:db8::/64","via","fe80::1","dev","wlan0","metric","42","proto","ra"))
+        for raw in ("default via 10.0.2.2 dev eth0",
+                    "default dev eth0 table main","default dev eth0 table local","default dev eth0 table 255",
+                    "mystery default dev eth0 table 1006",
+                    "default dev eth0 table 1006 nexthop via 10.0.2.2",
+                    "default dev eth0 table 1006;anything"):
+            row=definitions["default_rows"](dict(state,ipv4_routes=raw))[0]
+            with self.assertRaises(ValueError):definitions["delete_selector"](row)
+        # One selector lacks metric; exact equal strings would miss wildcard ambiguity.
+        rows=definitions["default_rows"](dict(state,ipv4_routes="default via 10.0.2.2 dev eth0 table 1006\n"+
+            "default via 10.0.2.2 dev eth0 table 1006 metric 42"))
+        self.assertFalse(definitions["unique_selector"](definitions["delete_selector"](rows[0]),rows))
+        named_default=definitions["default_rows"](dict(state,ipv4_routes="default dev eth0 table default"))[0]
+        self.assertIn("default",definitions["delete_selector"](named_default)[6:])
+
+    def test_raw_pre_root_diagnostics_preserve_optional_permission_failure(self):
+        d=DEFS["INDEPENDENT"];cls=d["RouteDiagnostics"]
+        g=cls.observe.__globals__;old=g["adb"]
+        def fake(serial,*args):
+            if args==("shell","settings","get","global","airplane_mode_on"):return "1"
+            if args==("shell","ip","-6","rule","show"):
+                raise subprocess.CalledProcessError(1,args,output="RTNETLINK answers: Permission denied")
+            return ""
+        try:
+            g["adb"]=fake
+            path=self.root/"route-unprivileged.json";diagnostic=cls(path,"emulator-5554",{})
+            pre=diagnostic.observe("before-root")
+            d["validate_main_offline"](pre)
+            self.assertIsNone(pre["ipv6_rules"])
+            saved=json.loads(path.read_text());self.assertIn("Permission denied",saved["events"][0]["output"])
+            self.assertTrue(saved["events"][0]["optional_nonroot"])
+            with self.assertRaises(subprocess.CalledProcessError):diagnostic.observe("after-root")
+            self.assertFalse(json.loads(path.read_text())["events"][-1]["optional_nonroot"])
+        finally:g["adb"]=old
+
+    def test_policy_cleanup_mock_exact_once_preserves_terminal_and_rejects_reappearance(self):
+        d=DEFS["INDEPENDENT"]
+        cls=d["RouteDiagnostics"]
+        globals_ref=cls.remove_observed.__globals__;old=globals_ref["adb"]
+        terminal="unreachable default table 97 proto static metric 1024"
+        route="default via 10.0.2.2 dev eth0 table 1006 proto static"
+        state={"airplane":"1","main_ipv4":"","main_ipv6":"","ipv4_rules":"","ipv6_rules":"",
+            "ipv4_routes":route+"\n"+terminal,"ipv6_routes":""}
+        queries={tuple(v):k for k,v in d["ROUTE_QUERIES"].items()}
+        commands=[]
+        def fake(serial,*args):
+            self.assertEqual(serial,"emulator-5554")
+            if args==("shell","id","-u"):return "0"
+            if args==("shell","getprop","ro.kernel.qemu"):return "1"
+            if args[0]=="shell" and tuple(args[1:]) in queries:return state[queries[tuple(args[1:])]]
+            if args[:4]==("shell","ip","-4","route"):
+                self.assertEqual(args[4:],("del","unicast","default","table","1006","via","10.0.2.2","dev","eth0","proto","static"))
+                commands.append(args);state["ipv4_routes"]=terminal;return ""
+            raise AssertionError(args)
+        try:
+            globals_ref["adb"]=fake
+            diagnostics=cls(self.root/"route-mock.json","emulator-5554",{})
+            initial=diagnostics.observe("after-root")
+            diagnostics.remove_observed(initial)
+            self.assertEqual(len(commands),1)
+            proof=json.loads((self.root/"route-mock.json").read_text())
+            self.assertEqual(proof["states"]["delete-0-before"]["ipv4_routes"],route+"\n"+terminal)
+            self.assertEqual(proof["states"]["delete-0-after"]["ipv4_routes"],terminal)
+            self.assertEqual(proof["states"]["root-after-remediation"]["ipv4_routes"],terminal)
+            # A blocked terminal default / table-default route produces zero mutations.
+            commands.clear();diagnostics.remove_observed(diagnostics.observe("second"))
+            self.assertEqual(commands,[])
+            state["ipv4_routes"]=route
+            def no_root(serial,*args):
+                if args==("shell","id","-u"):return "2000"
+                return fake(serial,*args)
+            globals_ref["adb"]=no_root
+            with self.assertRaisesRegex(ValueError,"root/disposable"):diagnostics.remove_observed(diagnostics.observe("nonroot"))
+            self.assertEqual(commands,[])
+            def reappear(serial,*args):
+                result=fake(serial,*args)
+                if args[:4]==("shell","ip","-4","route"):
+                    state["ipv4_routes"]=route
+                return result
+            globals_ref["adb"]=reappear
+            with self.assertRaisesRegex(ValueError,"reappearance"):diagnostics.remove_observed(diagnostics.observe("reappear"))
+            self.assertEqual(len(commands),1)
+        finally:globals_ref["adb"]=old
+
     def test_missing_bgm_artifact_and_skip_are_rejected(self):
         log=self.root/"stage5-bgm.txt"
         original=log.read_text()

@@ -9,6 +9,7 @@ loopback port. No Gradle or external service calls.
 import argparse
 import base64
 import hashlib
+import ipaddress
 import http.server
 import json
 import os
@@ -140,9 +141,29 @@ class Fixture:
             do_OPTIONS = do_PATCH = do_COPY = do_MOVE = do_LOCK = do_UNLOCK = safe_dispatch
         return Handler
 
+ADB_FAILURE_LOG=None
+
+def failure_output(error):
+    output=error.output
+    if isinstance(output,bytes):return output.decode("utf-8",errors="replace")
+    return output or ""
+
+def failure_record(error,command):
+    return {"command":list(command),"returncode":error.returncode if isinstance(error,subprocess.CalledProcessError) else None,
+            "timed_out":isinstance(error,subprocess.TimeoutExpired),"output":failure_output(error)}
+
 def adb(serial, *command):
-    return subprocess.run(["adb", "-s", serial, *command], check=True,
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=240).stdout
+    cmd=["adb","-s",serial,*command]
+    try:
+        return subprocess.run(cmd,check=True,
+            stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=240).stdout
+    except (subprocess.CalledProcessError,subprocess.TimeoutExpired) as error:
+        # Official disposable synthetic fixture only; commands contain no
+        # user credentials. Retain the actual subprocess result before raising.
+        if ADB_FAILURE_LOG is not None:
+            with ADB_FAILURE_LOG.open("a") as log:
+                log.write(json.dumps(failure_record(error,cmd))+"\n")
+        raise
 
 
 def require(condition, message):
@@ -183,24 +204,252 @@ def run_test(serial, port, run, owner, extra, output):
         "-e", "fixture_owner", owner, "-e", "fixture_port", str(port)]
     for key, value in extra.items():
         cmd += ["-e", key, value]
-    log = adb(serial, *cmd, TEST_PACKAGE+"/androidx.test.runner.AndroidJUnitRunner")
+    runner=TEST_PACKAGE+"/androidx.test.runner.AndroidJUnitRunner"
+    exit_path=output.with_suffix(".exit.json")
+    try:
+        log=adb(serial,*cmd,runner)
+    except (subprocess.CalledProcessError,subprocess.TimeoutExpired) as error:
+        result=failure_record(error,["adb","-s",serial,*cmd,runner])
+        if isinstance(error.output,bytes):output.write_bytes(error.output)
+        else:output.write_text(result["output"])
+        exit_path.write_text(json.dumps(result,indent=2))
+        raise
     output.write_text(log)
+    exit_path.write_text(json.dumps({"returncode":0,"timed_out":False},indent=2))
     return test_result(log,owner)
 
+
+PRE_ROOT_OPTIONAL={"ipv4_routes","ipv6_routes","ipv4_rules","ipv6_rules"}
+ROUTE_QUERIES={
+    "airplane":("settings","get","global","airplane_mode_on"),
+    "main_ipv4":("ip","-4","route","show","default"),
+    "main_ipv6":("ip","-6","route","show","default"),
+    "ipv4_routes":("ip","-4","route","show","table","all"),
+    "ipv6_routes":("ip","-6","route","show","table","all"),
+    "ipv4_rules":("ip","-4","rule","show"),
+    "ipv6_rules":("ip","-6","rule","show"),
+}
+BLOCKED_ROUTE_TYPES={"unreachable","prohibit","blackhole","throw"}
+
 def offline_state(serial):
-    airplane = adb(serial,"shell","settings","get","global","airplane_mode_on").strip()
-    ipv4 = adb(serial,"shell","ip","-4","route","show","table","all").strip()
-    ipv6 = adb(serial,"shell","ip","-6","route","show","table","all").strip()
-    return {"airplane":airplane,"ipv4_routes":ipv4,"ipv6_routes":ipv6}
+    return {key:adb(serial,"shell",*command).strip() for key,command in ROUTE_QUERIES.items()}
+
+def default_rows(state, usable_only=True):
+    """Only the actual destination prefix, NEVER a token 'default' in a
+    table name or another attribute. Handle both display spellings of /0."""
+    rows=[]
+    for family in ("ipv4_routes","ipv6_routes"):
+        for raw in state[family].splitlines():
+            words=raw.split()
+            if not words:
+                continue
+            destinations=("default","0.0.0.0/0") if family=="ipv4_routes" else ("default","::/0")
+            if words[0] in destinations:
+                route_type="unicast";offset=0
+            elif len(words)>1 and words[1] in destinations:
+                # Unknown type followed by actual default is still unsafe,
+                # never an exemption. delete_selector refuses non-unicast.
+                route_type=words[0];offset=1
+            else:
+                continue
+            dest=words[offset]
+            if usable_only and route_type in BLOCKED_ROUTE_TYPES:
+                continue
+            rows.append({"family":family,"type":route_type,"raw":raw,"args":words[offset+1:]})
+    return rows
+
+def validate_main_offline(state):
+    require(state["airplane"]=="1","guest airplane safety lost")
+    # Retain the original official main-table checks verbatim. A newly
+    # exposed main default is not eligible for policy-table remediation.
+    require(not state["main_ipv4"] and not state["main_ipv6"],"guest main-table offline gate lost")
 
 def validate_offline(state):
-    require(state["airplane"]=="1","guest airplane safety lost")
-    for family in ("ipv4_routes","ipv6_routes"):
-        for line in state[family].splitlines():
-            tokens=line.split()
-            if "default" in tokens:
-                require(tokens[0] in ("unreachable","prohibit","blackhole","throw"),
-                        "guest has usable default route in some table")
+    validate_main_offline(state)
+    require(not default_rows(state),"guest has usable default route in some table")
+
+def route_key(row):
+    # Ignore only the elapsed timer on dynamic RA routes. Never normalize
+    # away gateway/device/table/source/metric or a destination itself.
+    words=row["args"];stable=[];i=0
+    while i<len(words):
+        if words[i]=="expires" and i+1<len(words) and re.fullmatch(r"[0-9]+sec",words[i+1]):
+            i+=2
+        else:
+            stable.append(words[i]);i+=1
+    return (row["family"],row["type"],tuple(stable))
+
+def delete_selector(row):
+    """Parse an allowlisted single unicast route, not a shell command.
+    All selectors come from an observed /0 row. Ambiguous/multipath/unknown
+    routes are a blocker. Restrict to explicit non-main, non-local table."""
+    require(row["type"]=="unicast","unsupported default route type; refusing deletion")
+    family=row["family"];version=4 if family=="ipv4_routes" else 6
+    words=row["args"];values={};i=0
+    flags={"onlink","linkdown","offload","trap","dead","cache","notify"}
+    scalar={"table","from","dev","metric","proto","scope","src","pref","expires",
+            "mtu","advmss","hoplimit","rtt","rttvar","cwnd","initcwnd","initrwnd"}
+    while i<len(words):
+        name=words[i]
+        if name in flags:
+            i+=1;continue
+        require(name in scalar or name=="via",f"unsupported default route attribute: {name}")
+        require(name not in values and i+1<len(words),"ambiguous default route attribute")
+        if name=="via" and words[i+1] in ("inet","inet6"):
+            require(i+2<len(words),"missing default gateway")
+            values[name]=(words[i+1],words[i+2]);i+=3
+        else:
+            values[name]=(words[i+1],);i+=2
+    table=values.get("table",("",))[0]
+    require(re.fullmatch(r"[A-Za-z0-9_.-]{1,32}",table) and table.lower() not in
+            ("all","0","unspec","main","254","local","255"),"default is not in an explicit eligible policy table")
+    if table.isdigit():
+        require(1<=int(table)<=4294967295,"invalid policy table")
+    require("dev" in values or "via" in values,"default target has no exact gateway or interface")
+    def integer(name):
+        value=values[name][0]
+        require(re.fullmatch(r"[0-9]{1,10}",value) and int(value)<=4294967295,"invalid route metric")
+    def literal(value,expected_version):
+        try: addr=ipaddress.ip_address(value)
+        except ValueError: raise ValueError("invalid route gateway/address") from None
+        require(addr.version==expected_version and re.fullmatch(r"[0-9A-Fa-f:.%A-Za-z0-9_-]+",value),
+                "invalid route address family")
+    if "via" in values:
+        via=values["via"]
+        literal(via[-1],6 if len(via)==2 and via[0]=="inet6" else 4 if len(via)==2 else version)
+    if "dev" in values:
+        require(re.fullmatch(r"[A-Za-z0-9_.:@-]{1,32}",values["dev"][0]),"invalid route device")
+    if "from" in values:
+        value=values["from"][0]
+        if value!="all":
+            try: prefix=ipaddress.ip_network(value,strict=False)
+            except ValueError: raise ValueError("invalid source-specific route prefix") from None
+            require(prefix.version==version and re.fullmatch(r"[0-9a-fA-F:./]+",value),"invalid source-specific address family")
+    if "metric" in values: integer("metric")
+    if "proto" in values:
+        require(re.fullmatch(r"[A-Za-z0-9_.-]{1,32}",values["proto"][0]),"invalid route protocol")
+    # Attributes such as pref/src/expires do not identify the route delete;
+    # the caller checks this selector maps to exactly one observed route.
+    command=["ip",f"-{version}","route","del","unicast","default","table",table]
+    for name in ("from","via","dev","metric","proto"):
+        if name in values:command.extend([name,*values[name]])
+    return tuple(command)
+
+def matches_selector(selector, candidate):
+    """A deletion that omits metric/proto/source etc may be less specific
+    than another route's selector. Reject subset ambiguity, not just equal
+    command tuples, before a kernel deletion."""
+    if selector[:6]!=candidate[:6]:
+        return False
+    def attributes(command):
+        result={};i=6
+        while i<len(command):
+            name=command[i];length=2 if name=="via" and command[i+1] in ("inet","inet6") else 1
+            result[name]=command[i+1:i+1+length];i+=1+length
+        return result
+    wanted=attributes(selector);other=attributes(candidate)
+    return all(other.get(key)==value for key,value in wanted.items())
+
+def unique_selector(selector, rows):
+    return sum(matches_selector(selector,delete_selector(row)) for row in rows)==1
+
+class RouteDiagnostics:
+    """Persist raw routing evidence before any validation that can fail.
+    Commands are fixed queries or a validated exact observed route deletion."""
+    def __init__(self,path,serial,proof):
+        self.path=path;self.serial=serial
+        self.data={"serial":serial,"identity":proof,"states":{},"deletions":[],"events":[]}
+        self.save()
+    def save(self):
+        temporary=self.path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(self.data,indent=2))
+        temporary.replace(self.path)
+    def observe(self,label):
+        state={}
+        self.data["states"][label]=state
+        self.save()
+        for key,command in ROUTE_QUERIES.items():
+            try:state[key]=adb(self.serial,"shell",*command).strip()
+            except (subprocess.CalledProcessError,subprocess.TimeoutExpired) as error:
+                output=error.output
+                if isinstance(output,bytes):output=output.decode(errors="replace")
+                output=output or ""
+                # Unprivileged Android may refuse policy-rule/table diagnostics.
+                # Record the refusal, never represent it as an empty table.
+                # Original main/air checks are always mandatory; after root
+                # ALL queries must succeed before any route/app operation.
+                optional=(label=="before-root" and key in PRE_ROOT_OPTIONAL and
+                          isinstance(error,subprocess.CalledProcessError))
+                self.data["events"].append({"state":label,"query":key,"error":str(error),"output":output,
+                    "optional_nonroot":optional})
+                state[key]=None
+                self.save()
+                if not optional:raise
+            self.save()
+        return state
+    def remove_observed(self,initial):
+        validate_main_offline(initial)
+        pending=default_rows(initial)
+        require(len(pending)<=32,"too many observed usable defaults; refusing broad cleanup")
+        initial_keys={route_key(row) for row in pending}
+        require(len(initial_keys)==len(pending),"duplicate observed defaults; ambiguous")
+        # Prevalidate the full plan before the first mutation. Do not delete
+        # one route and discover that another default has unsupported syntax.
+        selectors=[delete_selector(row) for row in pending]
+        require(all(unique_selector(selector,pending) for selector in selectors),"ambiguous default route deletion selector")
+        current=initial
+        for ordinal,original in enumerate(pending):
+            available=default_rows(current)
+            live_keys={route_key(row) for row in available}
+            require(live_keys<=initial_keys,"new usable default route appeared; refusing repeated cleanup")
+            initial_keys.intersection_update(live_keys)
+            matching=[row for row in available if route_key(row)==route_key(original)]
+            if not matching:
+                self.data["events"].append({"observed":original["raw"],"state":"already disappeared without deletion"})
+                self.save();continue
+            require(len(matching)==1,"duplicate live route")
+            row=matching[0];selector=delete_selector(row)
+            require(unique_selector(selector,available),"live deletion selector is ambiguous")
+            require(adb(self.serial,"shell","id","-u").strip()=="0" and
+                    adb(self.serial,"shell","getprop","ro.kernel.qemu").strip()=="1",
+                    "root/disposable emulator proof lost before deletion")
+            # Recheck immediately before executing the exact recorded command.
+            before=self.observe(f"delete-{ordinal}-before");validate_main_offline(before)
+            live=default_rows(before)
+            keys={route_key(r) for r in live}
+            require(keys<=initial_keys,"new or reappearing usable route before deletion")
+            initial_keys.intersection_update(keys)
+            current_candidates=[r for r in live if route_key(r)==route_key(row)]
+            if not current_candidates:
+                self.data["events"].append({"observed":row["raw"],"state":"disappeared immediately before deletion"})
+                self.save();current=before;continue
+            require(len(current_candidates)==1,"duplicate live route before deletion")
+            current_row=current_candidates[0]
+            require(delete_selector(current_row)==selector and unique_selector(selector,live),
+                    "route deletion selector changed")
+            record={"family":row["family"],"observed":current_row["raw"],"command":list(selector),
+                    "before":f"delete-{ordinal}-before","after":f"delete-{ordinal}-after"}
+            self.data["deletions"].append(record);self.save()
+            try:
+                record["output"]=adb(self.serial,"shell",*selector);record["status"]=0
+            except (subprocess.CalledProcessError,subprocess.TimeoutExpired) as error:
+                output=error.output
+                if isinstance(output,bytes):output=output.decode(errors="replace")
+                record["output"]=output;record["error"]=str(error)
+                self.save()
+                self.observe(record["after"])
+                raise
+            self.save()
+            current=self.observe(record["after"]);validate_main_offline(current)
+            after_keys={route_key(r) for r in default_rows(current)}
+            blocked_before={route_key(r) for r in default_rows(before,False) if r["type"] in BLOCKED_ROUTE_TYPES}
+            blocked_after={route_key(r) for r in default_rows(current,False) if r["type"] in BLOCKED_ROUTE_TYPES}
+            require(route_key(row) not in after_keys and after_keys==keys-{route_key(row)} and blocked_before<=blocked_after,
+                    "unexpected default route change/removal or reappearance")
+            initial_keys.remove(route_key(row))
+        result=self.observe("root-after-remediation")
+        validate_offline(result)
+        return result
 
 def package_uid(serial, package):
     output=adb(serial,"shell","cmd","package","list","packages","-U",package)
@@ -252,9 +501,17 @@ class Fence:
     def __init__(self,serial,port,run):
         self.serial=serial;self.port=port;self.chain="LGC5_"+run[:12]
         self.uids=sorted({package_uid(serial,PACKAGE),package_uid(serial,TEST_PACKAGE)})
-        self.created=[];self.hooks=[]
+        self.created=[];self.hooks=[];self.states={};self.commands=[]
     def rule(self, family, *parts):
-        return adb(self.serial,"shell",family,"-w","5",*parts)
+        cmd=["shell",family,"-w","5",*parts]
+        try:
+            output=adb(self.serial,*cmd)
+        except (subprocess.CalledProcessError,subprocess.TimeoutExpired) as error:
+            self.commands.append(failure_record(error,["adb","-s",self.serial,*cmd]))
+            raise
+        self.commands.append({"command":["adb","-s",self.serial,*cmd],"returncode":0,
+                              "timed_out":False,"output":output})
+        return output
     def open(self):
         for family in ("iptables","ip6tables"):
             self.rule(family,"-N",self.chain);self.created.append(family)
@@ -265,13 +522,18 @@ class Fence:
             for uid in self.uids:
                 self.rule(family,"-I","OUTPUT","1","-m","owner","--uid-owner",str(uid),"-j",self.chain)
                 self.hooks.append((family,uid))
-    def snapshot(self):
-        require(sorted({package_uid(self.serial,PACKAGE),package_uid(self.serial,TEST_PACKAGE)})==self.uids,
-                "package UID changed after fence")
-        value={"network":offline_state(self.serial),"uid":int(adb(self.serial,"shell","id","-u").strip()),"target_uids":self.uids}
+    def snapshot(self,label,route_state):
+        # Record progressively before validation. A failed readback is not
+        # an empty rule set and must not discard preceding real evidence.
+        value={"network":route_state}
+        self.states[label]=value
+        value["target_uids"]=sorted({package_uid(self.serial,PACKAGE),package_uid(self.serial,TEST_PACKAGE)})
+        require(value["target_uids"]==self.uids,"package UID changed after fence")
+        value["uid"]=int(adb(self.serial,"shell","id","-u").strip())
         for family in ("iptables","ip6tables"):
-            value[family]={"output":self.rule(family,"-S","OUTPUT"),
-                           "chain":self.rule(family,"-S",self.chain)}
+            value[family]={}
+            value[family]["output"]=self.rule(family,"-S","OUTPUT")
+            value[family]["chain"]=self.rule(family,"-S",self.chain)
         validate_fence(value,self.port,self.uids,self.chain)
         return value
     def close(self):
@@ -286,7 +548,66 @@ def clear_disposable(serial):
         adb(serial,"shell","am","force-stop",package)
         require(adb(serial,"shell","pm","clear",package).strip()=="Success","fresh owner clear failed")
 
+def verify_route_diagnostics(root,proof,fence):
+    data=json.loads((root/"route-diagnostics.json").read_text())
+    require(data["serial"]==fence["serial"] and data["identity"]==proof,"wrong route diagnostic identity")
+    states=data["states"]
+    require(set(("before-root","after-root","root-after-remediation","before-A","after-A","before-B","after-B","after-fence-cleanup"))<=set(states),
+            "missing route diagnostics")
+    for label in ("before-root","after-root"):
+        validate_main_offline(states[label])
+    for label in ("root-after-remediation","before-A","after-A","before-B","after-B","after-fence-cleanup"):
+        validate_offline(states[label])
+    for label in ("before-A","after-A","before-B","after-B"):
+        require(states[label]==fence["states"][label]["network"],"route snapshot differs from actual fence state")
+    observed=default_rows(states["after-root"]);remaining={route_key(r) for r in observed}
+    monotonic=remaining.copy()
+    for label,state in states.items():
+        if label.startswith("delete-") or label=="root-after-remediation":
+            current={route_key(r) for r in default_rows(state)}
+            require(current<=monotonic,"new/reappearing policy default in diagnostic sequence")
+            monotonic=current
+    require(len(observed)<=32 and len(remaining)==len(observed),"invalid original policy defaults")
+    planned=[delete_selector(r) for r in observed]
+    require(all(unique_selector(selector,observed) for selector in planned),"ambiguous original route selectors")
+    require(len(data["deletions"])<=len(observed),"extra route removals")
+    for deletion in data["deletions"]:
+        require(deletion.get("status")==0 and "error" not in deletion,"route delete failed")
+        before=states[deletion["before"]];after=states[deletion["after"]]
+        validate_main_offline(before);validate_main_offline(after)
+        live=default_rows(before);keys={route_key(r) for r in live}
+        require(keys<=remaining,"new or reappearing default in diagnostic")
+        matches=[r for r in live if r["family"]==deletion["family"] and r["raw"]==deletion["observed"]]
+        require(len(matches)==1,"route removal not tied to one observed default")
+        selector=delete_selector(matches[0])
+        require(list(selector)==deletion["command"] and unique_selector(selector,live),
+                "route removal selector mismatch")
+        after_keys={route_key(r) for r in default_rows(after)}
+        blocked_before={route_key(r) for r in default_rows(before,False) if r["type"] in BLOCKED_ROUTE_TYPES}
+        blocked_after={route_key(r) for r in default_rows(after,False) if r["type"] in BLOCKED_ROUTE_TYPES}
+        require(after_keys==keys-{route_key(matches[0])} and blocked_before<=blocked_after,
+                "unexpected policy default change")
+        remaining=after_keys
+    require(not any("adb-root-error" in e or ("error" in e and not (
+        e.get("optional_nonroot") is True and e.get("state")=="before-root" and e.get("query") in PRE_ROOT_OPTIONAL
+        and states["before-root"].get(e["query"]) is None))for e in data["events"]),"failed route diagnostic recorded")
+
 def verify_evidence(root,proof):
+    for owner in ("A","B"):
+        require(json.loads((root/f"owner-{owner}.exit.json").read_text())=={"returncode":0,"timed_out":False},
+                "independent Android adb command did not complete")
+    error_log=root/"runner-adb-errors.jsonl"
+    if error_log.exists():
+        # Only exact optional unprivileged route diagnostics may have nonzero
+        # command status; every other adb command failure is fatal.
+        diagnostics=json.loads((root/"route-diagnostics.json").read_text())
+        optional=[e for e in diagnostics["events"] if e.get("optional_nonroot") is True]
+        errors=[json.loads(line) for line in error_log.read_text().splitlines()]
+        require(len(errors)==len(optional),"unexpected runner adb error")
+        for error,event in zip(errors,optional):
+            require(error["command"]==["adb","-s",diagnostics["serial"],"shell",*ROUTE_QUERIES[event["query"]]]
+                    and error["timed_out"] is False and error["output"]==event["output"],
+                    "adb failure not the recorded optional pre-root query")
     a=test_result((root/"owner-A.log").read_text(),"A")
     b=test_result((root/"owner-B.log").read_text(),"B")
     sha=a["fixture_source_sha"];name=a["fixture_source_name"]
@@ -313,6 +634,9 @@ def verify_evidence(root,proof):
             all(isinstance(uid,int) and uid>=10000 for uid in fence["uids"]),"missing fence sequence")
     for state in fence["states"].values():
         validate_fence(state,fence["port"],fence["uids"],fence["chain"])
+    require(all(entry.get("returncode")==0 and entry.get("timed_out") is False for entry in fence.get("commands",[])),
+            "failed firewall command recorded")
+    verify_route_diagnostics(root,proof,fence)
     final=json.loads((root/"acceptance.json").read_text())
     require(final=={"source_sha":sha,"stored_sha":sha,"target_sha":sha,
         "independent_installations":2,"physical_emulators":1,"executed_tests":2,"skips":0},
@@ -320,6 +644,7 @@ def verify_evidence(root,proof):
     print("PASS actual WebDAV independent installations A/B 2/2 (one emulator, not two physical devices)")
 
 def main():
+    global ADB_FAILURE_LOG
     if not __debug__:
         raise RuntimeError("Do not disable fixture assertions")
     parser=argparse.ArgumentParser(description=__doc__)
@@ -332,8 +657,12 @@ def main():
     require(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("PKG")==PACKAGE,"official CI-only gate")
     require(re.fullmatch(r"emulator-[0-9]+",args.serial),"not an emulator serial")
     require(adb(args.serial,"shell","getprop","ro.kernel.qemu").strip()=="1","not an emulator guest")
-    validate_offline(offline_state(args.serial))
     proof=json.loads(args.proof.read_text())
+    root=args.evidence.resolve();root.mkdir(mode=0o700)
+    ADB_FAILURE_LOG=root/"runner-adb-errors.jsonl"
+    routes=RouteDiagnostics(root/"route-diagnostics.json",args.serial,proof)
+    pre_root=routes.observe("before-root")
+    validate_main_offline(pre_root)
     for path,kind,var in ((args.app_apk,"app","EXPECTED_APK_SHA256"),
                          (args.test_apk,"instrumentation","DEVICE_TEST_APK_SHA256")):
         require(path.stat().st_size==proof[kind]["size"] and
@@ -342,49 +671,63 @@ def main():
         adb(args.serial,"shell","am","force-stop",package)
     # Root is needed to prove/enforce an app-UID firewall on this disposable
     # userdebug emulator. Never turn on network as a replacement if unavailable.
-    adb(args.serial,"root")
-    adb(args.serial,"wait-for-device")
+    try:
+        routes.data["events"].append({"adb-root":adb(args.serial,"root")});routes.save()
+        adb(args.serial,"wait-for-device")
+    except (subprocess.CalledProcessError,subprocess.TimeoutExpired) as error:
+        output=error.output
+        if isinstance(output,bytes):output=output.decode(errors="replace")
+        routes.data["events"].append({"adb-root-error":str(error),"output":output});routes.save();raise
+    rooted=routes.observe("after-root")
     require(adb(args.serial,"shell","id","-u").strip()=="0","offline egress fence needs guest root")
-    validate_offline(offline_state(args.serial))
+    validate_main_offline(rooted)
     verify_installed(args.serial,proof)
-    root=args.evidence.resolve();root.mkdir(mode=0o700)
+    # Only now, in the verified isolated official guest with the exact
+    # installed APK pair and no app running, remove observed policy defaults.
+    routes.remove_observed(rooted)
     run=uuid.uuid4().hex;fixture=Fixture(run,root)
     server=http.server.ThreadingHTTPServer(("127.0.0.1",0),fixture.handler())
     port=server.server_address[1]
     thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
-    reverse_owned=False;fence=Fence(args.serial,port,run);states={}
+    reverse_owned=False;fence=None
     try:
+        fence=Fence(args.serial,port,run)
         fence.open()
         adb(args.serial,"reverse","--no-rebind",f"tcp:{port}",f"tcp:{port}");reverse_owned=True
         clear_disposable(args.serial);verify_installed(args.serial,proof)
-        states["before-A"]=fence.snapshot()
+        fence.snapshot("before-A",routes.observe("before-A"))
         a=run_test(args.serial,port,run,"A",{},root/"owner-A.log")
-        states["after-A"]=fence.snapshot()
+        fence.snapshot("after-A",routes.observe("after-A"))
         source_sha=a["fixture_source_sha"];source_name=a["fixture_source_name"];role_key=a["fixture_role_key"]
         require(re.fullmatch(r"[0-9a-f]{64}",source_sha) and NAME.fullmatch(source_name) and
                 re.fullmatch(r"[a-zA-Z0-9_.:-]{1,256}",role_key),"invalid source marker")
         require(source_sha==digest(fixture.get()) and source_name==fixture.name,"source vs stored archive mismatch")
         require([e["method"] for e in fixture.events]==["PROPFIND","PUT"],"unexpected source request")
         clear_disposable(args.serial);verify_installed(args.serial,proof)
-        states["before-B"]=fence.snapshot()
+        fence.snapshot("before-B",routes.observe("before-B"))
         b=run_test(args.serial,port,run,"B",{"fixture_expected_sha":source_sha,
             "fixture_expected_name":source_name,"fixture_role_key":role_key},root/"owner-B.log")
-        states["after-B"]=fence.snapshot()
+        fence.snapshot("after-B",routes.observe("after-B"))
         (root/"acceptance.json").write_text(json.dumps({"source_sha":source_sha,"stored_sha":digest(fixture.get()),
             "target_sha":b["fixture_target_sha"],"independent_installations":2,
             "physical_emulators":1,"executed_tests":2,"skips":0},indent=2))
     finally:
         (root/"transport.json").write_text(json.dumps(fixture.events,indent=2))
-        (root/"fence.json").write_text(json.dumps({"serial":args.serial,"run":run,"port":port,"chain":fence.chain,"uids":fence.uids,
-            "identity":proof,"states":states},indent=2))
         try:
             for package in (TEST_PACKAGE,PACKAGE):
                 adb(args.serial,"shell","am","force-stop",package)
             if reverse_owned:
                 adb(args.serial,"reverse","--remove",f"tcp:{port}")
-            fence.close()
-            validate_offline(offline_state(args.serial))
+            if fence is not None:fence.close()
+            validate_offline(routes.observe("after-fence-cleanup"))
         finally:
+            # Keep even a partial snapshot, all exact firewall commands and
+            # their actual result (including cleanup errors).
+            (root/"fence.json").write_text(json.dumps({"serial":args.serial,"run":run,"port":port,
+                "chain":fence.chain if fence is not None else "LGC5_"+run[:12],
+                "uids":fence.uids if fence is not None else [],"identity":proof,
+                "states":fence.states if fence is not None else {},
+                "commands":fence.commands if fence is not None else []},indent=2))
             server.shutdown();server.server_close()
     verify_evidence(root,proof)
 
