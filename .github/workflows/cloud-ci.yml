@@ -85,7 +85,8 @@ jobs:
     if: ${{ github.event_name == 'push' && github.ref_name == 'compose' && !contains(github.event.head_commit.message, '[visual-smoke-only]') && !contains(github.event.head_commit.message, '[visual-diagnostic-only]') }}
     needs: compose-identity
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    # Checkout has its own network-retry budget; verification stays bounded.
+    timeout-minutes: 12
     env:
       R2_VERSION_NAME: ${{ needs.compose-identity.outputs.version_name }}
       R2_VERSION_CODE: ${{ needs.compose-identity.outputs.version_code }}
@@ -94,9 +95,11 @@ jobs:
       COMPOSE_ATTEMPT: ${{ needs.compose-identity.outputs.attempt }}
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 8
         with:
           ref: ${{ github.sha }}
       - name: Verify exact shared source and attempt
+        timeout-minutes: 1
         shell: bash
         run: |
           set -euo pipefail
@@ -106,6 +109,7 @@ jobs:
           test "$COMPOSE_ATTEMPT" = "$GITHUB_RUN_ATTEMPT"
           python3 .github/scripts/compose-parallel-gate.py identity compose-verifier-identity.json
       - name: Verify all exact parser contracts and test declarations (no app evidence)
+        timeout-minutes: 2
         shell: bash
         run: |
           set -euo pipefail
