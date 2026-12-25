@@ -42,6 +42,7 @@ import org.robolectric.annotation.LooperMode
 import splitties.init.injectAsAppCtx
 import java.io.File
 import java.time.Duration
+import java.util.IdentityHashMap
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 
@@ -106,48 +107,94 @@ class NativeBgmManagementMigrationTest {
                 assertTrue(image.compress(Bitmap.CompressFormat.PNG,100,it))}
             image.recycle()
         }
-        // Robolectric PAUSED/native graphics does not automatically execute the
-        // complete ViewRoot traversal. Lazy rows can be visible after draw yet
-        // missing from the earlier semantics snapshot (stage2 failure PNGs).
-        // Drive the same attached views through a complete rendering frame, not
-        // a substituted model or an increased wait budget.
+        fun checkpoint(stage:String) {
+            // All labels are fixed test fixture actions, never user data.
+            println("BGM-NATIVE ${engine.name} $stage")
+            System.out.flush()
+        }
+        // The Activity's first real screen already renders with the existing
+        // normal-frame path. A DialogFragment may post immediate layout tasks
+        // before an attached window exists, so mark the transition at the action
+        // that opens/closes it, not only after detecting a PopupLayout.
+        var windowTransitionPending=false
         val frameBitmap=Bitmap.createBitmap(390,844,Bitmap.Config.ARGB_8888)
         val frameCanvas=Canvas(frameBitmap)
-        fun drawFrame(view:View) {
+        val drawnGeometry=IdentityHashMap<View,Pair<Int,Int>>()
+        fun drawFrame(view:View, force:Boolean, layoutRequested:Boolean=false) {
             if(view.isAttachedToWindow && view.width>0 && view.height>0) {
-                frameBitmap.eraseColor(android.graphics.Color.TRANSPARENT)
-                view.draw(frameCanvas)
-            }
-        }
-        fun pump() {
-            Snapshot.sendApplyNotifications()
-            // Real Android popup has repeating layout callbacks; avoid spinning
-            // idleFor when the popup exists. Otherwise advance a normal frame.
-            val looper=shadowOf(Looper.getMainLooper())
-            if(windowViews().any { it.javaClass.name=="androidx.compose.ui.window.PopupLayout" }) {
-                looper.runOneTask()
-            } else looper.idleFor(Duration.ofMillis(16))
-            manager.executePendingTransactions()
-            root.measure(View.MeasureSpec.makeMeasureSpec(390,View.MeasureSpec.EXACTLY),
-                View.MeasureSpec.makeMeasureSpec(844,View.MeasureSpec.EXACTLY))
-            root.layout(0,0,390,844)
-            drawFrame(root)
-            manager.fragments.filterIsInstance<DialogFragment>().filter { it.dialog?.isShowing==true }.forEach{
-                it.dialog?.window?.decorView?.takeIf(View::isAttachedToWindow)?.let{ view ->
-                    view.measure(View.MeasureSpec.makeMeasureSpec(360,View.MeasureSpec.EXACTLY),
-                        View.MeasureSpec.makeMeasureSpec(760,View.MeasureSpec.AT_MOST))
-                    view.layout(0,0,view.measuredWidth,view.measuredHeight)
-                    drawFrame(view)
+                val geometry=view.width to view.height
+                if(force || layoutRequested || drawnGeometry[view]!=geometry) {
+                    frameBitmap.eraseColor(android.graphics.Color.TRANSPARENT)
+                    view.draw(frameCanvas)
+                    drawnGeometry[view]=geometry
                 }
             }
-            // Let PopupLayout itself manage its measured size and screen anchor.
-            // Draw only already attached/measured real popup windows.
-            windowViews().filter { it.javaClass.name=="androidx.compose.ui.window.PopupLayout" }
-                .forEach(::drawFrame)
-            Snapshot.sendApplyNotifications()
+        }
+        fun pump(trace:Boolean=false, refresh:Boolean=true) {
+            fun step(name:String, block:()->Unit) {
+                if(trace) checkpoint("pump $name begin")
+                block()
+                if(trace) checkpoint("pump $name end")
+            }
+            step("snapshot"){Snapshot.sendApplyNotifications()}
+            val looper=shadowOf(Looper.getMainLooper())
+            val modal=windowTransitionPending ||
+                manager.fragments.any { it is DialogFragment && it.dialog?.isShowing==true } ||
+                windowViews().any { it.javaClass.name=="androidx.compose.ui.window.PopupLayout" }
+            // Advance one queued task during modal transitions (including the
+            // period before attachment); do not drain an endless set of tasks.
+            step(if(modal) "modal single task" else "normal frame"){
+                if(modal) looper.runOneTask() else looper.idleFor(Duration.ofMillis(16))
+            }
+            step("fragment transactions"){manager.executePendingTransactions()}
+            val rootLayoutRequested=root.isLayoutRequested
+            step("root measure/layout"){
+                root.measure(View.MeasureSpec.makeMeasureSpec(390,View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(844,View.MeasureSpec.EXACTLY))
+                root.layout(0,0,390,844)
+            }
+            step("root draw"){drawFrame(root,!modal || refresh,rootLayoutRequested)}
+            step("dialog attach/measure/layout/draw"){
+                manager.fragments.filterIsInstance<DialogFragment>().filter { it.dialog?.isShowing==true }.forEach{
+                    it.dialog?.window?.decorView?.takeIf(View::isAttachedToWindow)?.let{ view ->
+                        val requested=view.isLayoutRequested
+                        view.measure(View.MeasureSpec.makeMeasureSpec(360,View.MeasureSpec.EXACTLY),
+                            View.MeasureSpec.makeMeasureSpec(760,View.MeasureSpec.AT_MOST))
+                        view.layout(0,0,view.measuredWidth,view.measuredHeight)
+                        drawFrame(view,refresh,requested)
+                    }
+                }
+            }
+            // Keep the actual measured popup; never substitute anchor/geometry.
+            // Render new/changed views immediately and periodically render unchanged
+            // windows to commit frame-driven Compose placements.
+            step("popup draw"){
+                val popups=windowViews().filter { it.javaClass.name=="androidx.compose.ui.window.PopupLayout" }
+                popups.forEach { drawFrame(it,refresh,it.isLayoutRequested) }
+                val dialogs=manager.fragments.filterIsInstance<DialogFragment>()
+                    .mapNotNull { it.dialog?.window?.decorView }
+                drawnGeometry.keys.retainAll((listOf(root)+dialogs+popups).toSet())
+            }
+            step("final snapshot"){Snapshot.sendApplyNotifications()}
         }
         fun await(label:String,condition:()->Boolean) {
-            repeat(650){ pump(); if(condition())return; Thread.sleep(4) }
+            checkpoint("await $label begin")
+            repeat(650){ iteration ->
+                val trace=iteration==0 || iteration%50==0
+                // Keep the original exact condition and 650-iteration budget.
+                // An actual full draw on first/periodic frames prevents a stale
+                // semantics snapshot from turning into a false pass.
+                pump(trace=trace,refresh=iteration%8==0)
+                if(trace) checkpoint("await $label condition begin ($iteration)")
+                val reached=condition()
+                if(trace) checkpoint("await $label condition end ($iteration)")
+                if(reached) {
+                    windowTransitionPending=false
+                    checkpoint("await $label passed")
+                    return
+                }
+                Thread.sleep(4)
+            }
             val text=nodes(root,false).flatMap{it.config.getOrNull(SemanticsProperties.Text).orEmpty().map{v->v.text}}
             val tags=nodes(root,false).mapNotNull{it.config.getOrNull(SemanticsProperties.TestTag)}
             val scope=activity.javaClass.getDeclaredField("currentAssetType").apply{isAccessible=true}.get(activity)
@@ -170,11 +217,14 @@ class NativeBgmManagementMigrationTest {
             it.config.getOrNull(SemanticsProperties.Text)?.any{t->t.text==label}==true &&
                 (if(long) SemanticsActions.OnLongClick in it.config else SemanticsActions.OnClick in it.config)
         }
-        fun click(view:View,label:String,long:Boolean=false){
+        fun click(view:View,label:String,long:Boolean=false,opensWindow:Boolean=false){
+            if(opensWindow || view!==root) windowTransitionPending=true
+            checkpoint("click $label begin")
             val n=checkNotNull(action(view,label,long)){"Missing action $label"}
             assertTrue(n.touchBoundsInRoot.height>=47f)
             assertTrue(checkNotNull(if(long)n.config.getOrNull(SemanticsActions.OnLongClick)?.action
                 else n.config.getOrNull(SemanticsActions.OnClick)?.action)())
+            checkpoint("click $label end")
         }
         fun pointerTab(label:String, targetScope:String) {
             await("visible $label tab"){action(root,label)!=null}
@@ -209,8 +259,10 @@ class NativeBgmManagementMigrationTest {
         fun type(dialog:View,text:String) {
             await("text input"){nodes(dialog).any{SemanticsActions.SetText in it.config}}
             val field=nodes(dialog).first{SemanticsActions.SetText in it.config}
+            checkpoint("dialog input begin")
             assertTrue(checkNotNull(field.config.getOrNull(SemanticsActions.SetText)?.action)(AnnotatedString(text)))
-            pump()
+            checkpoint("dialog input end")
+            pump(trace=true)
         }
         fun menuItem(label:String):SemanticsNode?=windowViews().mapNotNull(::findRoot).flatMap{
             it.semanticsOwner.getAllSemanticsNodes(true)
@@ -219,13 +271,19 @@ class NativeBgmManagementMigrationTest {
                 SemanticsActions.OnClick in it.config
         }
         fun menu(label:String){
+            windowTransitionPending=true
+            checkpoint("menu $label anchor begin")
             val anchor=checkNotNull(nodes(root).firstOrNull{
                 it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains("智能音频菜单")==true &&
                     SemanticsActions.OnClick in it.config
             })
             assertTrue(checkNotNull(anchor.config.getOrNull(SemanticsActions.OnClick)?.action)())
+            checkpoint("menu $label anchor end")
             await("menu $label"){menuItem(label)!=null}
+            windowTransitionPending=true
+            checkpoint("menu $label item begin")
             assertTrue(checkNotNull(menuItem(label)!!.config.getOrNull(SemanticsActions.OnClick)?.action)())
+            checkpoint("menu $label item end")
         }
         try {
             await("loaded actual Room BGM"){contains(root,"晨间配乐")&&contains(root,"微风配乐")}
@@ -253,12 +311,13 @@ class NativeBgmManagementMigrationTest {
             click(root,"自然配乐",long=true)
             await("group selection"){action(root,"批量分组")!=null&&contains(root,"2 个配乐 · 2 个分组 · 已选 2")}
             screenshot("actual-selected-${engine.name}")
-            click(root,"批量分组")
+            checkpoint("selected screenshot saved")
+            click(root,"批量分组",opensWindow=true)
             click(dialogAction("备用分组"),"备用分组")
             await("actual persisted batch move"){dao.track(ids[3])?.groupId==ids[1]&&
                 dao.track(ids[4])?.groupId==ids[1]&&action(root,"批量分组")==null}
             await("moved rows"){contains(root,"晨间配乐")}
-            click(root,"晨间配乐")
+            click(root,"晨间配乐",opensWindow=true)
             click(dialogAction("编辑标签"),"编辑标签")
             val tags=dialogAction(app.getString(android.R.string.ok))
             type(tags,"日常， 风,日常")
@@ -282,12 +341,12 @@ class NativeBgmManagementMigrationTest {
             click(root,"取消选择");await("cancel selection"){action(root,"取消选择")==null}
             click(root,"微风配乐",long=true)
             await("selected single again"){action(root,"删除")!=null}
-            click(root,"删除")
+            click(root,"删除",opensWindow=true)
             val cancelDelete=dialogAction(app.getString(android.R.string.cancel))
             click(cancelDelete,app.getString(android.R.string.cancel))
             await("delete cancellation"){dialogRoot()==null}
             assertNotNull(dao.track(ids[4]));assertTrue(synthetic.exists())
-            click(root,"删除")
+            click(root,"删除",opensWindow=true)
             click(dialogAction(app.getString(android.R.string.ok)),app.getString(android.R.string.ok))
             await("actual synthetic file/DAO delete"){dao.track(ids[4])==null&&!synthetic.exists()&&!contains(root,"微风配乐")}
             assertNotNull(dao.track(ids[3]));assertNotNull(dao.track(ids[5]));assertTrue(sfxFile.exists())
@@ -304,19 +363,24 @@ class NativeBgmManagementMigrationTest {
                 pointerTab("配乐",ReadAloudBgmTrack.TYPE_BGM)
                 await("reloaded original BGM"){contains(root,"晨间配乐")}
                 click(root,"晨间配乐",long=true);await("select remaining BGM"){action(root,"批量分组")!=null}
-                click(root,"批量分组")
+                click(root,"批量分组",opensWindow=true)
                 val list=dialogAction("默认分组")
                 val ordered=dao.groupsByType(ReadAloudBgmTrack.TYPE_BGM).filter{it.name!="默认分组"}
                 val targetIndex=1+ordered.indexOfFirst{it.id==same.second}
                 assertTrue(targetIndex>64)
                 val scroll=checkNotNull(nodes(list).firstOrNull{SemanticsActions.ScrollToIndex in it.config})
+                checkpoint("actual >64 list scroll begin")
                 assertTrue(checkNotNull(scroll.config.getOrNull(SemanticsActions.ScrollToIndex)?.action)(targetIndex))
+                checkpoint("actual >64 list scroll end")
                 fun duplicateSecond()=nodes(list).firstOrNull{
                     val texts=it.config.getOrNull(SemanticsProperties.Text).orEmpty().map{part->part.text}
                     texts.contains("同名目标")&&texts.any{it.contains("同名分组 2/2")}&&SemanticsActions.OnClick in it.config
                 }
                 await("same-name last real option"){duplicateSecond()!=null}
+                windowTransitionPending=true
+                checkpoint("actual duplicate second choice begin")
                 assertTrue(checkNotNull(duplicateSecond()!!.config.getOrNull(SemanticsActions.OnClick)?.action)())
+                checkpoint("actual duplicate second choice end")
                 await("exact original >64 group ID"){dao.track(ids[3])?.groupId==same.second}
                 assertNotEquals(same.first,dao.track(ids[3])?.groupId)
                 assertEquals(ids[2],dao.track(ids[5])?.groupId)
