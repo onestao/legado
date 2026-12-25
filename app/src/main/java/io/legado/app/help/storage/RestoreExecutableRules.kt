@@ -9,6 +9,7 @@ import io.legado.app.data.entities.ParagraphRule
 import io.legado.app.data.entities.ParagraphRuleVar
 import io.legado.app.data.entities.ReadMenuCustomButton
 import io.legado.app.help.book.BookIdentity
+import io.legado.app.help.book.isLocal
 import io.legado.app.help.config.AtomicByteFileStore
 import io.legado.app.ui.book.read.ReadMenuButtonConfig
 import io.legado.app.utils.GSON

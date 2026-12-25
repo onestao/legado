@@ -11,6 +11,7 @@ import io.legado.app.data.entities.BookAiChapterSummary
 import io.legado.app.help.ai.AiChapterSummaryService
 import io.legado.app.help.ai.AiMemoryStore
 import io.legado.app.help.book.BookIdentity
+import io.legado.app.help.book.isLocal
 import io.legado.app.help.config.AtomicByteFileStore
 import io.legado.app.ui.book.read.ReadAiBookHistory
 import io.legado.app.ui.main.ai.AiChatSession

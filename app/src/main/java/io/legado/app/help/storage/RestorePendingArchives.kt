@@ -121,8 +121,15 @@ internal object RestorePendingArchives {
         return CharArray(raw.size*2){i->val n=raw[i/2].toInt() and 255;hex[if(i%2==0)n ushr 4 else n and 15]}
     }
     private fun syncDirectory(directory:File) {
-        val fd=Os.open(directory.absolutePath,OsConstants.O_RDONLY or OsConstants.O_DIRECTORY,0)
-        try{Os.fsync(fd)}finally{Os.close(fd)}
+        require(directory.absoluteFile==directory.canonicalFile)
+        val before=Os.lstat(directory.absolutePath)
+        require(OsConstants.S_ISDIR(before.st_mode))
+        val fd=Os.open(directory.absolutePath,OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW,0)
+        try{
+            val actual=Os.fstat(fd)
+            require(OsConstants.S_ISDIR(actual.st_mode)&&actual.st_dev==before.st_dev&&actual.st_ino==before.st_ino)
+            Os.fsync(fd)
+        }finally{Os.close(fd)}
     }
     private fun copyExact(source:File,destination:File,expectedBytes:Long,expectedSha:String,checkpoint:()->Unit) {
         require(source.isFile&&owned(source)&&source.length()==expectedBytes && destination.createNewFile())
