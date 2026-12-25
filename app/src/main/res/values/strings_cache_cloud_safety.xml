@@ -1,0 +1,3 @@
+<resources>
+    <string name="cache_cloud_delete_partial">Cache deletion incomplete. Confirmed local: %1$d; cloud: %2$d. Review the cache target and retry only unconfirmed items.</string>
+</resources>

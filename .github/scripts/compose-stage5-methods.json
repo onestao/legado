@@ -249,6 +249,14 @@
         "fullWriterMissingAssetPreservesPreviousAndNoRestoreActivation"
       ],
       "path": "app/src/test/java/io/legado/app/help/storage/NativeBgmBackupOwnershipTest.kt"
+    },
+    "io.legado.app.lib.cloud.NativeCacheCloudSafetyTest": {
+      "methods": [
+        "strictActualIndexFailureAndMissingNeverEraseMirrorOrWrite",
+        "actualDavAliasOnlyOn404AndFailedDeleteOrIndexPutRetainMirror",
+        "actualS3OverlapAndFixedRouteStopBeforeDifferentSelectionWrites"
+      ],
+      "path": "app/src/test/java/io/legado/app/lib/cloud/NativeCacheCloudSafetyTest.kt"
     }
   },
   "three": {

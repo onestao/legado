@@ -1,0 +1,3 @@
+<resources>
+    <string name="cache_cloud_delete_partial">缓存删除未全部完成。已确认本机 %1$d 项、云端 %2$d 项；请核验目标，仅重试未确认项。</string>
+</resources>

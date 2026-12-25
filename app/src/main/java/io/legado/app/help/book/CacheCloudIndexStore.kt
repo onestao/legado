@@ -1,11 +1,8 @@
 package io.legado.app.help.book
 
 import io.legado.app.data.entities.Book
-import io.legado.app.utils.GSON
-import io.legado.app.utils.MD5Utils
 import io.legado.app.utils.externalFiles
-import io.legado.app.utils.fromJsonObject
-import io.legado.app.utils.getFile
+import io.legado.app.help.config.AtomicByteFileStore
 import splitties.init.appCtx
 import java.io.File
 
@@ -39,43 +36,44 @@ object CacheCloudIndexStore {
     private const val REMOTE_FILE_NAME = "cache_index.json"
     private const val LOCAL_FILE_PREFIX = "cache_index_local_"
 
-    private val rootDir: File
-        get() = appCtx.externalFiles.getFile("cachePackages")
 
     fun remoteFileName(): String = REMOTE_FILE_NAME
 
-    fun readLocal(storageKey: String): List<CacheCloudIndexItem> {
-        val file = localFile(storageKey)
-        if (!file.exists()) return emptyList()
-        return GSON.fromJsonObject<CacheCloudIndex>(file.readText()).getOrNull()?.items.orEmpty()
+    fun readLocal(storageKey: String): List<CacheCloudIndexItem> =
+        runCatching { readLocalStrict(storageKey) }.getOrDefault(emptyList())
+
+    internal fun readLocalStrict(storageKey:String):List<CacheCloudIndexItem> {
+        val file=localFile(storageKey)
+        AtomicByteFileStore(file).recoverInterruptedCommit()
+        if(!file.exists())return emptyList()
+        require(file.isFile&&file.absoluteFile==file.canonicalFile&&file.length() in 1..CacheIndexCodec.MAX_BYTES)
+        return CacheIndexCodec.decode(file.readBytes()).items
     }
 
-    fun writeLocal(items: List<CacheCloudIndexItem>, storageKey: String) {
-        rootDir.mkdirs()
-        localFile(storageKey).writeText(
-            GSON.toJson(
-                CacheCloudIndex(items = items.sortedByDescending { it.updatedAt })
-            )
-        )
-    }
-
-    fun upsertLocal(item: CacheCloudIndexItem, storageKey: String) {
-        val merged = linkedMapOf<String, CacheCloudIndexItem>()
-        readLocal(storageKey).forEach { merged[it.cacheKey] = it }
-        val current = merged[item.cacheKey]
-        if (current == null || item.updatedAt >= current.updatedAt) {
-            merged[item.cacheKey] = item
+    internal fun writeLocal(items:List<CacheCloudIndexItem>,storageKey:String,guard:()->Unit={}){
+        guard()
+        val file=localFile(storageKey)
+        val index=CacheCloudIndex(items=items.sortedByDescending{it.updatedAt})
+        val bytes=CacheIndexCodec.encode(index)
+        guard()
+        AtomicByteFileStore(file).writeVerified(bytes){staged->
+            guard()
+            val matched=staged.length()==bytes.size.toLong()&&CacheIndexCodec.decode(staged.readBytes())==index
+            guard()
+            matched
         }
-        writeLocal(merged.values.toList(), storageKey)
-    }
-
-    fun removeLocal(cacheKey: String, storageKey: String) {
-        writeLocal(readLocal(storageKey).filterNot { it.cacheKey == cacheKey }, storageKey)
     }
 
     private fun localFile(storageKey: String): File {
-        val digest = MD5Utils.md5Encode(storageKey.ifBlank { "default" })
-        return rootDir.getFile("$LOCAL_FILE_PREFIX$digest.json")
+        require(storageKey.matches(Regex("cache-v2:[0-9a-f]{64}")))
+        val digest=storageKey.removePrefix("cache-v2:")
+        val dir=File(appCtx.externalFiles.canonicalFile,"cachePackages")
+        require(dir.absoluteFile==dir.canonicalFile)
+        val file=File(dir,"$LOCAL_FILE_PREFIX$digest.json")
+        require(listOf(file,File(dir,".${file.name}.staging"),File(dir,".${file.name}.backup")).all{
+            it.absoluteFile==it.canonicalFile
+        })
+        return file
     }
 }
 

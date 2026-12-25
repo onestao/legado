@@ -13,9 +13,10 @@ import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.help.AppCloudStorage
 import io.legado.app.help.CacheManager
-import io.legado.app.help.book.CacheCloudIndex
 import io.legado.app.help.book.CacheCloudIndexItem
 import io.legado.app.help.book.CacheCloudIndexStore
+import io.legado.app.lib.cloud.CacheCloudSession
+import io.legado.app.lib.cloud.CacheIndexRead
 import io.legado.app.help.exoplayer.ExoPlayerHelper
 import io.legado.app.help.book.BookHelp
 import io.legado.app.help.book.CacheBookManifest
@@ -109,15 +110,17 @@ class CacheManageViewModel(application: Application) : BaseViewModel(application
             val localItems = currentItems + manifestItems
             val storageKey = AppCloudStorage.cacheStorageKey()
             var remoteIndex = CacheCloudIndexStore.readLocal(storageKey)
-            if (AppCloudStorage.isOk && NetworkUtils.isAvailable()) {
-                runCatching {
-                    AppCloudStorage.downloadCacheIndex().items
-                }.onSuccess {
-                    remoteIndex = it
-                    CacheCloudIndexStore.writeLocal(it, storageKey)
-                }
+            if (NetworkUtils.isAvailable()) {
+                try {
+                    val session=AppCloudStorage.captureCacheSession()
+                    require(session.mirrorKey==storageKey)
+                    val result=session.refreshMirror()
+                    session.guard()
+                    if(result is CacheIndexRead.Found)remoteIndex=result.index.items
+                }catch(e:CancellationException){throw e}
+                catch(_:Exception){/* Keep actual local data and previous exact-route mirror. */}
             }
-            mergeRemoteItemsForBook(localItems, remoteIndex, targetMode, book)
+            mergeRemoteItemsForBook(localItems, remoteIndex, targetMode, book).map{it.withStorageKey(storageKey)}
         }
     }
 
@@ -163,15 +166,18 @@ class CacheManageViewModel(application: Application) : BaseViewModel(application
                 val storageKey = storageIdentity.storageKey
                 val mirrorItems = mergeRemoteItems(localItems, CacheCloudIndexStore.readLocal(storageKey))
                 postItems(mirrorItems, mode, generation, storageIdentity)
-                if (AppCloudStorage.isOk && NetworkUtils.isAvailable() &&
-                    canPublishDisplay(generation, storageIdentity)) {
-                    val remoteIndex = AppCloudStorage.downloadCacheIndex().items
-                    ensureActive()
-                    if (canPublishDisplay(generation, storageIdentity)) {
-                        ensureActive()
-                        CacheCloudIndexStore.writeLocal(remoteIndex, storageKey)
-                        postItems(mergeRemoteItems(localItems, remoteIndex), mode, generation, storageIdentity)
-                    }
+                if (NetworkUtils.isAvailable() && canPublishDisplay(generation, storageIdentity)) {
+                    try{
+                        val session=AppCloudStorage.captureCacheSession()
+                        require(session.mirrorKey==storageKey)
+                        val result=session.refreshMirror()
+                        ensureActive();session.guard()
+                        if(result is CacheIndexRead.Found&&canPublishDisplay(generation,storageIdentity)){
+                            ensureActive();session.guard()
+                            postItems(mergeRemoteItems(localItems,result.index.items),mode,generation,storageIdentity)
+                        }
+                    }catch(e:CancellationException){throw e}
+                    catch(_:Exception){/* Never replace the retained mirror on a failed read. */}
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -203,13 +209,21 @@ class CacheManageViewModel(application: Application) : BaseViewModel(application
 
     private fun publishItems(items: List<CacheBookItem>, mode: CacheManageMode, storageIdentity: CacheStorageIdentity?) {
         displayedStorageIdentity = storageIdentity
-        itemsLiveData.value = items
+        itemsLiveData.value = storageIdentity?.storageKey?.let{key->items.map{it.withStorageKey(key)}}?:items
         summaryLiveData.value = CacheSummary(
             bookCount = items.size,
             cachedChapterCount = items.sumOf { it.cachedCount },
             mode = mode
         )
     }
+
+    private fun CacheBookItem.withStorageKey(key:String):CacheBookItem = copy(
+        cacheStorageKey=key,sourceVariants=sourceVariants.map{it.copy(cacheStorageKey=key)})
+
+    private fun CacheBookItem.captureCloudSession():CacheCloudSession =
+        AppCloudStorage.captureCacheSession().also{
+            require(cacheStorageKey!=null&&cacheStorageKey==it.mirrorKey){context.getString(R.string.p8b_cache_storage_changed)}
+        }
 
     fun selectSource(groupKey: String, sourceKey: String) {
         selectedSourceKeys[groupKey] = sourceKey
@@ -337,94 +351,44 @@ class CacheManageViewModel(application: Application) : BaseViewModel(application
         )
     }
 
-    internal fun deleteBookCache(item: CacheBookItem, target: CacheDeleteTarget,
-        expectedStorage: CacheStorageIdentity, onDone: (CacheDeleteResult) -> Unit) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val result = runCatching {
-                check(CacheShelfUiPolicy.isSameStorage(expectedStorage, currentCacheStorageIdentity())) {
+    internal fun deleteBookCache(item:CacheBookItem,target:CacheDeleteTarget,
+        expectedStorage:CacheStorageIdentity,onDone:(CacheDeleteResult)->Unit) =
+        deleteBookCaches(listOf(item),target,expectedStorage,onDone)
+
+    internal fun deleteBookCaches(items:List<CacheBookItem>,target:CacheDeleteTarget,
+        expectedStorage:CacheStorageIdentity,onDone:(CacheDeleteResult)->Unit) {
+        viewModelScope.launch(Dispatchers.IO){
+            var deletedLocal=0;var deletedRemote=0;var failure:String?=null
+            try{
+                require(CacheShelfUiPolicy.isSameStorage(expectedStorage,currentCacheStorageIdentity())){
                     context.getString(R.string.p8b_cache_storage_changed)
                 }
-                deleteCacheItem(item, target)
-            }.getOrElse {
-                CacheDeleteResult(errorMessage = it.localizedMessage ?: context.getString(R.string.error))
-            }
-            withContext(Dispatchers.Main) {
-                onDone(result)
-            }
+                val remoteItems=if(target.deleteRemote)items.filter{it.hasRemoteCache()}else emptyList()
+                // Capture once for the entire explicit selection, never reacquire after failure.
+                val session=if(remoteItems.isNotEmpty())AppCloudStorage.captureCacheSession()else null
+                if(session!=null)require(session.mirrorKey==expectedStorage.storageKey)
+                for(item in items){
+                    ensureActive()
+                    require(CacheShelfUiPolicy.isSameStorage(expectedStorage,currentCacheStorageIdentity()))
+                    if(target.deleteLocal&&item.localCachedCount>0){deleteLocalCache(item.book);deletedLocal++}
+                    if(session!=null&&item.hasRemoteCache()){
+                        require(item.cacheStorageKey==session.mirrorKey)
+                        val name=requireNotNull(item.remoteZipFileName)
+                        if(session.delete(item.cacheKey,name,item.remoteUpdatedAt))deletedRemote++
+                    }
+                }
+            }catch(e:CancellationException){throw e}
+            catch(_:Exception){failure=context.getString(R.string.cache_cloud_delete_partial,deletedLocal,deletedRemote)}
+            val result=CacheDeleteResult(deletedLocal,deletedRemote,failure)
+            withContext(Dispatchers.Main){onDone(result)}
             load()
         }
     }
 
-    internal fun deleteBookCaches(items: List<CacheBookItem>, target: CacheDeleteTarget,
-        expectedStorage: CacheStorageIdentity, onDone: (CacheDeleteResult) -> Unit) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val result = runCatching {
-                check(CacheShelfUiPolicy.isSameStorage(expectedStorage, currentCacheStorageIdentity())) {
-                    context.getString(R.string.p8b_cache_storage_changed)
-                }
-                var deletedLocal = 0
-                var deletedRemote = 0
-                items.forEach { item ->
-                    check(CacheShelfUiPolicy.isSameStorage(expectedStorage, currentCacheStorageIdentity())) {
-                        context.getString(R.string.p8b_cache_storage_changed)
-                    }
-                    val result = deleteCacheItem(item, target, reloadRemoteIndex = false)
-                    deletedLocal += result.deletedLocal
-                    deletedRemote += result.deletedRemote
-                }
-                if (target.deleteRemote) {
-                    check(CacheShelfUiPolicy.isSameStorage(expectedStorage, currentCacheStorageIdentity())) {
-                        context.getString(R.string.p8b_cache_storage_changed)
-                    }
-                    refreshRemoteCacheIndexAfterDelete(items.map { it.cacheKey }.toSet())
-                }
-                CacheDeleteResult(deletedLocal, deletedRemote)
-            }.getOrElse {
-                CacheDeleteResult(errorMessage = it.localizedMessage ?: context.getString(R.string.error))
-            }
-            withContext(Dispatchers.Main) {
-                onDone(result)
-            }
-            load()
-        }
-    }
-
-    private suspend fun deleteCacheItem(
-        item: CacheBookItem,
-        target: CacheDeleteTarget,
-        reloadRemoteIndex: Boolean = true
-    ): CacheDeleteResult {
-        var deletedLocal = 0
-        var deletedRemote = 0
-        if (target.deleteLocal && item.localCachedCount > 0) {
-            deleteLocalCache(item.book)
-            deletedLocal = 1
-        }
-        if (target.deleteRemote && item.hasRemoteCache()) {
-            item.remoteZipFileName?.takeIf { it.isNotBlank() }?.let { zipFileName ->
-                runCatching { AppCloudStorage.deleteCachePackage(zipFileName) }
-            }
-            CacheCloudIndexStore.removeLocal(item.cacheKey, AppCloudStorage.cacheStorageKey())
-            if (reloadRemoteIndex) {
-                refreshRemoteCacheIndexAfterDelete(setOf(item.cacheKey))
-            }
-            deletedRemote = 1
-        }
-        return CacheDeleteResult(deletedLocal, deletedRemote)
-    }
-
-    private fun deleteLocalCache(book: Book) {
+    private fun deleteLocalCache(book:Book){
         deleteAudioMediaCache(book)
         BookHelp.clearCache(book)
         CacheManifestHelper.delete(book)
-    }
-
-    private suspend fun refreshRemoteCacheIndexAfterDelete(cacheKeys: Set<String>) {
-        if (cacheKeys.isEmpty()) return
-        val storageKey = AppCloudStorage.cacheStorageKey()
-        val remoteItems = AppCloudStorage.downloadCacheIndex().items.filterNot { it.cacheKey in cacheKeys }
-        AppCloudStorage.uploadCacheIndex(CacheCloudIndex(items = remoteItems))
-        CacheCloudIndexStore.writeLocal(remoteItems, storageKey)
     }
 
     suspend fun getChapterItems(book: Book, key: String? = null): List<CacheChapterItem> {
@@ -591,10 +555,10 @@ class CacheManageViewModel(application: Application) : BaseViewModel(application
         }
     }
 
-    suspend fun createCachePackage(book: Book): File {
+    suspend fun createCachePackage(book: Book, ownedOutDir:File?=null): File {
         return withContext(Dispatchers.IO) {
             val cacheDir = BookHelp.getCacheDir(book)
-            val outDir = File(appCtx.externalCache, "cache_package").apply {
+            val outDir = (ownedOutDir?:File(appCtx.externalCache, "cache_package")).apply {
                 if (!exists()) mkdirs()
             }
             val fileName = "${book.name}_${book.author}_${System.currentTimeMillis()}"
@@ -621,59 +585,50 @@ class CacheManageViewModel(application: Application) : BaseViewModel(application
         }
     }
 
-    suspend fun uploadCacheItem(
-        item: CacheBookItem,
-        strategy: CacheSyncStrategy = CacheSyncStrategy.OVERWRITE
-    ) {
-        withContext(Dispatchers.IO) {
-            val zipFile = if (strategy == CacheSyncStrategy.MERGE && item.hasRemoteCache()) {
-                createMergedUploadPackage(item)
-            } else {
-                createCachePackage(item.book)
-            }
-            val freshItem = item.withFreshLocalManifest()
-            val indexItem = createCacheIndexItem(
-                freshItem,
-                cachedCountOverride = if (strategy == CacheSyncStrategy.MERGE) readPackageCachedCount(zipFile, item.mode) else null
-            )
-            AppCloudStorage.uploadCachePackage(indexItem.zipFileName, zipFile)
-            val remoteIndex = AppCloudStorage.downloadCacheIndex().items
-            val merged = linkedMapOf<String, CacheCloudIndexItem>()
-            remoteIndex.forEach { merged[it.cacheKey] = it }
-            merged[indexItem.cacheKey] = indexItem
-            val finalItems = merged.values.sortedByDescending { it.updatedAt }
-            AppCloudStorage.uploadCacheIndex(CacheCloudIndex(items = finalItems))
-            CacheCloudIndexStore.writeLocal(finalItems, AppCloudStorage.cacheStorageKey())
-        }
+    private fun cacheWorkDirectory(prefix:String):File {
+        val parent=File(appCtx.externalCache.canonicalFile,"cache_cloud_work")
+        check(parent.isDirectory||parent.mkdirs())
+        require(parent.absoluteFile==parent.canonicalFile)
+        return File(parent,"$prefix-${java.util.UUID.randomUUID()}").apply{check(mkdir())}
     }
 
-    suspend fun downloadRemoteCache(
-        item: CacheBookItem,
-        strategy: CacheSyncStrategy = CacheSyncStrategy.OVERWRITE
-    ): Boolean {
-        val zipFileName = item.remoteZipFileName ?: return false
-        return withContext(Dispatchers.IO) {
-            val tempDir = File(appCtx.externalCache, "cache_remote_import").apply { mkdirs() }
-            val zipFile = File(tempDir, "${zipFileName.removeSuffix(".zip")}.zip").apply {
-                if (exists()) delete()
-            }
-            val unzipDir = File(tempDir, "${zipFileName.removeSuffix(".zip")}_unzipped").apply {
-                if (exists()) deleteRecursively()
-                mkdirs()
-            }
-            try {
-                AppCloudStorage.downloadCachePackage(zipFileName, zipFile)
-                SafeZipExtractor.extract(zipFile, unzipDir, CACHE_PACKAGE_ZIP_LIMITS)
-                if (item.mode == CacheManageMode.AUDIO) {
-                    restoreAudioCachePackage(item.book, unzipDir, strategy)
-                } else {
-                    restoreChapterCachePackage(item.book, unzipDir, item, strategy)
-                }
-                hasRestoredLocalCache(item.book, item.mode)
-            } finally {
-                zipFile.delete()
-                unzipDir.deleteRecursively()
-            }
+    suspend fun uploadCacheItem(item:CacheBookItem,strategy:CacheSyncStrategy=CacheSyncStrategy.OVERWRITE) =
+        withContext(Dispatchers.IO){
+            val session=item.captureCloudSession()
+            val expected=session.readIndexForMutation()
+            val row=session.rows(expected).singleOrNull{it.cacheKey==item.cacheKey}
+            require(if(item.hasRemoteCache())row!=null&&row.zipFileName==item.remoteZipFileName&&row.updatedAt==item.remoteUpdatedAt
+                else row==null){"云端缓存索引已变化，请重新加载"}
+            val work=cacheWorkDirectory("upload")
+            try{
+                val zipFile=if(strategy==CacheSyncStrategy.MERGE&&item.hasRemoteCache())
+                    createMergedUploadPackage(item,session,work) else createCachePackage(item.book,work)
+                val indexItem=createCacheIndexItem(item.withFreshLocalManifest(),
+                    cachedCountOverride=if(strategy==CacheSyncStrategy.MERGE)
+                        requireNotNull(readPackageCachedCount(zipFile,item.mode)){"缓存合并后的目录无法核验"} else null)
+                require(indexItem.cacheKey==item.cacheKey)
+                session.publish(indexItem,zipFile,expected)
+            }finally{work.deleteRecursively()}
+        }
+
+    suspend fun downloadRemoteCache(item:CacheBookItem,strategy:CacheSyncStrategy=CacheSyncStrategy.OVERWRITE):Boolean {
+        val name=item.remoteZipFileName?:return false
+        return withContext(Dispatchers.IO){
+            val session=item.captureCloudSession()
+            val state=session.readIndex()
+            val row=session.rows(state).singleOrNull{it.cacheKey==item.cacheKey}
+            require(row!=null&&row.zipFileName==name&&row.updatedAt==item.remoteUpdatedAt){"云端缓存索引已变化，请重新加载"}
+            val work=cacheWorkDirectory("download")
+            val zip=File(work,"package.zip")
+            val extracted=File(work,"payload").apply{check(mkdir())}
+            try{
+                session.downloadPackage(name,zip)
+                SafeZipExtractor.extract(zip,extracted,CACHE_PACKAGE_ZIP_LIMITS)
+                ensureActive();session.guard()
+                if(item.mode==CacheManageMode.AUDIO)restoreAudioCachePackage(item.book,extracted,strategy)
+                else restoreChapterCachePackage(item.book,extracted,item,strategy)
+                hasRestoredLocalCache(item.book,item.mode)
+            }finally{work.deleteRecursively()}
         }
     }
 
@@ -1102,26 +1057,15 @@ class CacheManageViewModel(application: Application) : BaseViewModel(application
         )
     }
 
-    private suspend fun createMergedUploadPackage(item: CacheBookItem): File {
-        val zipFileName = item.remoteZipFileName ?: return createCachePackage(item.book)
+    private suspend fun createMergedUploadPackage(item:CacheBookItem,session:CacheCloudSession,tempDir:File):File {
+        val zipFileName = item.remoteZipFileName ?: return createCachePackage(item.book,tempDir)
         return withContext(Dispatchers.IO) {
-            val tempDir = File(appCtx.externalCache, "cache_merge_upload").apply { mkdirs() }
-            val remoteZip = File(tempDir, "${zipFileName.removeSuffix(".zip")}_remote.zip").apply {
-                if (exists()) delete()
-            }
-            val remoteDir = File(tempDir, "${zipFileName.removeSuffix(".zip")}_remote").apply {
-                if (exists()) deleteRecursively()
-                mkdirs()
-            }
-            val mergeDir = File(tempDir, "${zipFileName.removeSuffix(".zip")}_merged_${System.currentTimeMillis()}").apply {
-                if (exists()) deleteRecursively()
-                mkdirs()
-            }
-            val mergedZip = File(tempDir, "${zipFileName.removeSuffix(".zip")}_merged.zip").apply {
-                if (exists()) delete()
-            }
+            val remoteZip=File(tempDir,"remote.zip")
+            val remoteDir=File(tempDir,"remote").apply{check(mkdir())}
+            val mergeDir=File(tempDir,"merged").apply{check(mkdir())}
+            val mergedZip=File(tempDir,"merged.zip")
             try {
-                AppCloudStorage.downloadCachePackage(zipFileName, remoteZip)
+                session.downloadPackage(zipFileName,remoteZip)
                 SafeZipExtractor.extract(remoteZip, remoteDir, CACHE_PACKAGE_ZIP_LIMITS)
                 if (item.mode == CacheManageMode.AUDIO) {
                     val remotePayload = resolveCachePayloadDir(remoteDir, "manifest.json")
@@ -1145,11 +1089,7 @@ class CacheManageViewModel(application: Application) : BaseViewModel(application
     }
 
     private fun readPackageCachedCount(zipFile: File, mode: CacheManageMode): Int? {
-        val tempDir = File(appCtx.externalCache, "cache_package_count").apply { mkdirs() }
-        val unzipDir = File(tempDir, "${zipFile.nameWithoutExtension}_${System.currentTimeMillis()}").apply {
-            if (exists()) deleteRecursively()
-            mkdirs()
-        }
+        val unzipDir=cacheWorkDirectory("count")
         return try {
             SafeZipExtractor.extract(zipFile, unzipDir, CACHE_PACKAGE_ZIP_LIMITS)
             if (mode == CacheManageMode.AUDIO) {
@@ -1609,7 +1549,8 @@ class CacheManageViewModel(application: Application) : BaseViewModel(application
             sourceAvailable = sourceAvailable,
             remoteAvailable = remoteAvailable,
             remoteUpdatedAt = remoteUpdatedAt,
-            remoteZipFileName = remoteZipFileName
+            remoteZipFileName = remoteZipFileName,
+            cacheStorageKey=cacheStorageKey
         )
     }
 
@@ -1635,7 +1576,8 @@ class CacheManageViewModel(application: Application) : BaseViewModel(application
             sourceAvailable = sourceAvailable,
             remoteAvailable = remoteAvailable,
             remoteUpdatedAt = remoteUpdatedAt,
-            remoteZipFileName = remoteZipFileName
+            remoteZipFileName = remoteZipFileName,
+            cacheStorageKey=cacheStorageKey
         )
     }
 }
@@ -1713,7 +1655,8 @@ data class CacheBookItem(
     val remoteAvailable: Boolean = false,
     val remoteUpdatedAt: Long = 0L,
     val remoteZipFileName: String? = null,
-    val sourceVariants: List<CacheBookSourceVariant> = emptyList()
+    val sourceVariants: List<CacheBookSourceVariant> = emptyList(),
+    val cacheStorageKey:String?=null
 )
 
 enum class CacheDeleteTarget(
@@ -1738,10 +1681,10 @@ data class CacheDeleteResult(
 ) {
     @get:StringRes
     val messageRes: Int?
-        get() = if (deletedLocal > 0 || deletedRemote > 0) {
-            R.string.delete_success
-        } else if (errorMessage != null) {
+        get() = if(errorMessage!=null) {
             null
+        } else if (deletedLocal > 0 || deletedRemote > 0) {
+            R.string.delete_success
         } else {
             R.string.cache_manage_delete_none
         }
@@ -1763,7 +1706,8 @@ data class CacheBookSourceVariant(
     val sourceAvailable: Boolean = true,
     val remoteAvailable: Boolean = false,
     val remoteUpdatedAt: Long = 0L,
-    val remoteZipFileName: String? = null
+    val remoteZipFileName: String? = null,
+    val cacheStorageKey:String?=null
 )
 
 fun CacheBookItem.hasRemoteCache(): Boolean {

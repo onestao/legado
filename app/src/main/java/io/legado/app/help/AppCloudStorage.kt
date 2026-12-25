@@ -6,8 +6,6 @@ import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookProgress
 import io.legado.app.exception.NoStackTraceException
-import io.legado.app.help.book.CacheCloudIndex
-import io.legado.app.help.book.CacheCloudIndexStore
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.storage.Backup
 import io.legado.app.help.storage.VerifiedBackupPublication
@@ -258,21 +256,10 @@ object AppCloudStorage {
 
     fun containerDisplayLabel(containerId: String?): String = containerDisplayLabel(S3ContainerManager.container(containerId))
 
-    fun cacheStorageKey(): String {
-        return when (type) {
-            CloudStorageType.WEBDAV -> listOf(
-                type.name,
-                AppConfig.webDavDir.orEmpty(),
-                appCtx.getPrefString(PreferKey.webDavUrl).orEmpty(),
-                appCtx.getPrefString(PreferKey.webDavAccount).orEmpty()
-            ).joinToString("|")
-            CloudStorageType.S3 -> listOf(
-                type.name,
-                S3ContainerScope.CACHE.key,
-                S3ContainerManager.selectedContainerId(S3ContainerScope.CACHE).orEmpty()
-            ).joinToString("|")
-        }
-    }
+    fun cacheStorageKey():String = io.legado.app.lib.cloud.CacheCloudSession.mirrorKeyOrUnavailable()
+
+    internal fun captureCacheSession():io.legado.app.lib.cloud.CacheCloudSession =
+        io.legado.app.lib.cloud.CacheCloudSession.capture()
 
     suspend fun listThemePackages(isNightTheme: Boolean, containerId: String? = null, scope: String? = null): List<CloudStorageFile> {
         return listZipFiles(getThemeTypePath(isNightTheme), scopedBackend(S3ContainerScope.THEME, containerId, scope))
@@ -353,48 +340,6 @@ object AppCloudStorage {
     suspend fun deleteBubblePackage(remoteDirName: String, containerId: String? = null, scope: String? = null) {
         deleteZip(BUBBLES_DIR, remoteDirName, scopedBackend(S3ContainerScope.BUBBLE, containerId, scope))
     }
-    suspend fun uploadCachePackage(fileName: String, zipFile: File) {
-        ensureNetwork()
-        val target = storage(S3ContainerScope.CACHE)
-        target.makeDir(EXPORTS_DIR)
-        target.upload(EXPORTS_DIR + normalizeCachePackageFileName(fileName), zipFile, "application/zip")
-    }
-
-    suspend fun downloadCachePackage(fileName: String, zipFile: File) {
-        ensureNetwork()
-        var lastError: Throwable? = null
-        cachePackageFileNameCandidates(fileName).forEach { candidate ->
-            runCatching {
-                storage(S3ContainerScope.CACHE).downloadTo(EXPORTS_DIR + candidate, zipFile, true)
-            }.onSuccess {
-                return
-            }.onFailure {
-                lastError = it
-            }
-        }
-        throw lastError ?: NoStackTraceException("Cache package not found")
-    }
-
-    suspend fun deleteCachePackage(fileName: String) {
-        ensureNetwork()
-        storage(S3ContainerScope.CACHE).delete(EXPORTS_DIR + normalizeCachePackageFileName(fileName))
-    }
-
-    suspend fun downloadCacheIndex(): CacheCloudIndex {
-        if (!NetworkUtils.isAvailable() || !storage(S3ContainerScope.CACHE).isOk) return CacheCloudIndex()
-        return kotlin.runCatching {
-            val bytes = storage(S3ContainerScope.CACHE).download(EXPORTS_DIR + CacheCloudIndexStore.remoteFileName())
-            GSON.fromJsonObject<CacheCloudIndex>(String(bytes)).getOrNull() ?: CacheCloudIndex()
-        }.getOrElse { CacheCloudIndex() }
-    }
-
-    suspend fun uploadCacheIndex(index: CacheCloudIndex) {
-        ensureNetwork()
-        val target = storage(S3ContainerScope.CACHE)
-        target.makeDir(EXPORTS_DIR)
-        target.upload(EXPORTS_DIR + CacheCloudIndexStore.remoteFileName(), GSON.toJson(index).toByteArray(), "application/json")
-    }
-
     suspend fun upBgs(files: Array<File>) {
         val target = storage(S3ContainerScope.DEFAULT)
         if (!NetworkUtils.isAvailable() || !target.isOk) return
@@ -598,23 +543,6 @@ object AppCloudStorage {
 
     private fun getProgressFileName(name: String, author: String): String {
         return UrlUtil.replaceReservedChar("${name}_${author}".normalizeFileName()) + ".json"
-    }
-
-    private fun cachePackageFileNameCandidates(fileName: String): List<String> {
-        val raw = fileName.trimEnd('/')
-        val withZip = if (raw.endsWith(".zip", ignoreCase = true)) raw else "$raw.zip"
-        val normalized = normalizeCachePackageFileName(fileName)
-        val normalizedWithZip = normalizeCachePackageFileName(withZip)
-        return linkedSetOf(withZip, raw, normalized, normalizedWithZip)
-            .filter { it.isNotBlank() }
-            .toList()
-    }
-
-    private fun normalizeCachePackageFileName(fileName: String): String {
-        val safeFileName = UrlUtil.replaceReservedChar(
-            fileName.trimEnd('/').removeSuffix(".zip").normalizeFileName()
-        ).ifBlank { "cache_${System.currentTimeMillis()}" }
-        return "$safeFileName.zip"
     }
 
     private fun ensureNetwork() {
