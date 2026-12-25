@@ -8,6 +8,7 @@ import re
 import runpy
 
 G=runpy.run_path(str(Path(__file__).with_name("compose-parallel-gate.py")))
+INDEPENDENT=runpy.run_path(str(Path(__file__).with_name("compose-stage5-independent-dav.py")))
 CASES={
     "migration":{
         "io.legado.app.BookCharacterIdentityMigrationTest#migration116To117PreservesRolesRoutesEdgesAndHistory",
@@ -65,6 +66,7 @@ def verify(root):
         require(not all_seen&expected,"duplicate Android method");all_seen|=expected
     require(len(all_seen)==7,"expected exact seven Android methods")
     print("PASS stage5 actual Android migration/keystore/protected audio 7/7 (not Stage4 optical acceptance)")
+    INDEPENDENT["verify_evidence"](root/"independent-install",proof)
 if __name__=="__main__":
     p=argparse.ArgumentParser();p.add_argument("action",choices=("prepare","verify"))
     p.add_argument("directory",type=Path);a=p.parse_args()

@@ -1257,6 +1257,18 @@ jobs:
           timeout 15 adb shell am force-stop "$PKG"
           timeout 30 adb shell pm clear "$PKG" | grep -Fx Success
           run_group bgm-integration 'io.legado.app.help.storage.ProtectedBgmAssetsDeviceTest#actualFullWriterAndExplicitRetainedContinuation'
+          # Original 7 methods retain their existing offline gates. Independent
+          # installs use the same exact APK pair and offline guest; only their
+          # private synthetic DAV path may reach the owned reverse port.
+          test "$GITHUB_ACTIONS" = true && test "$PKG" = io.legado.app.tts.test
+          test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
+          test -z "$(adb shell ip -4 route show default | tr -d '\r')"
+          test -z "$(adb shell ip -6 route show default | tr -d '\r')"
+          mapfile -t SERIALS < <(adb devices | awk '$2 == "device" && $1 ~ /^emulator-[0-9]+$/ {print $1}')
+          test "${#SERIALS[@]}" -eq 1
+          python3 .github/scripts/compose-stage5-independent-dav.py --serial "${SERIALS[0]}" \
+            --app-apk "$VISUAL_APK" --test-apk "$VISUAL_TEST_APK" \
+            --proof visual-device-results/stage5-build-identity.json --evidence visual-device-results/independent-install
           python3 .github/scripts/compose-stage5-device.py verify visual-device-results
       - name: Capture bounded device and renderer diagnostics
         if: always()

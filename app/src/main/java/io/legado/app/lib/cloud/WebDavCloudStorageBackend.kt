@@ -123,7 +123,7 @@ class WebDavCloudStorageBackend : CloudStorageBackend {
         listPrivateBackupEntries(latestConfigOrNull() ?: throw NoStackTraceException("WebDAV not configured"))
 
     private suspend fun listPrivateBackupEntries(
-        captured: WebDavConfig, onObservedCount: (Int) -> Unit = {}
+        captured: WebDavConfig, offlineFixture:WebDavConfig?=null, onObservedCount: (Int) -> Unit = {}
     ): List<CloudBackupEntry> {
         val backendSetting = appCtx.defaultSharedPreferences.getString(PreferKey.cloudStorageType, null)
         val root = captured.rootUrl.replace("davs://", "https://").replace("dav://", "http://").toHttpUrl()
@@ -133,6 +133,10 @@ class WebDavCloudStorageBackend : CloudStorageBackend {
         require(rootSegments.none { it.contains('/') || it.contains('\\') }) { "WebDAV 备份目录无效" }
         val authorization = Authorization(captured.account, captured.password)
         fun verify() {
+            offlineFixture?.let{
+                require(it==captured)
+                OfflinePrivateDavFixture.requireCurrent(it)
+            }
             require(latestConfigOrNull() == captured &&
                 backendSetting == appCtx.defaultSharedPreferences.getString(PreferKey.cloudStorageType, null)) {
                 "云备份目标已变化，请重新选择"
@@ -202,18 +206,22 @@ class WebDavCloudStorageBackend : CloudStorageBackend {
         return result
     }
 
-    internal suspend fun scanPrivateBackupTarget(): CloudBackupTargetOutcome {
+    internal suspend fun scanPrivateBackupTarget(offlineFixture:DefaultWebDavAuthority.Snapshot?=null): CloudBackupTargetOutcome {
         val captured = latestConfigOrNull()
             ?: return CloudBackupTargetOutcome.Unverifiable("WebDAV",CloudBackupScanFailure.NOT_CONFIGURED)
         val backendSetting = appCtx.defaultSharedPreferences.getString(PreferKey.cloudStorageType,null)
         fun guard() {
+            offlineFixture?.let{
+                require(it==captured)
+                OfflinePrivateDavFixture.requireCurrent(it)
+            }
             require(latestConfigOrNull() == captured &&
                 backendSetting == appCtx.defaultSharedPreferences.getString(PreferKey.cloudStorageType,null)) {
                 "云备份目标已变化，请重新选择"
             }
         }
         var observedCount = 0
-        val entries = try { listPrivateBackupEntries(captured) { observedCount = it } } catch(error:Exception) {
+        val entries = try { guard();listPrivateBackupEntries(captured,offlineFixture) { observedCount = it } } catch(error:Exception) {
             currentCoroutineContext().ensureActive()
             guard()
             return CloudBackupTargetOutcome.Failed("WebDAV",backupScanFailure(error))
@@ -321,9 +329,10 @@ class WebDavCloudStorageBackend : CloudStorageBackend {
     /** Only the main backup upload uses this path, including an explicitly
      * selected fallback from S3. Ordinary DAV cache/assets/uploads stay intact. */
     internal suspend fun uploadPrivateMainBackup(
-        fileName: String, file: File, expectedBackend: CloudStorageType
+        fileName: String, file: File, expectedBackend: CloudStorageType,
+        offlineFixture:DefaultWebDavAuthority.Snapshot?=null
     ): CloudBackupUploadReceipt.WebDavAcknowledged =
-        uploadPrivateArchive(fileName,file,expectedBackend,null)
+        uploadPrivateArchive(fileName,file,expectedBackend,null,offlineFixture)
 
     internal suspend fun uploadPrivateBasicBackup(
         fileName:String,file:File,expectedBackend:CloudStorageType,proof:VerifiedBackupPublication.Proof
@@ -331,12 +340,17 @@ class WebDavCloudStorageBackend : CloudStorageBackend {
         uploadPrivateArchive(fileName,file,expectedBackend,proof)
 
     private suspend fun uploadPrivateArchive(
-        fileName:String,file:File,expectedBackend:CloudStorageType,basicProof:VerifiedBackupPublication.Proof?
+        fileName:String,file:File,expectedBackend:CloudStorageType,basicProof:VerifiedBackupPublication.Proof?,
+        offlineFixture:DefaultWebDavAuthority.Snapshot?=null
     ):CloudBackupUploadReceipt.WebDavAcknowledged = withContext(IO) {
         require((if(basicProof==null) isBackupZipName(fileName) else isBasicBackupZipName(fileName)) &&
             fileName.none { it < ' ' || it == '\u007f' }) { "WebDAV 备份文件名无效" }
         if(basicProof!=null) require(file.isFile && file.length()==basicProof.bytes && basicProof.bytes>0) { "基础备份文件已变化" }
         val captured = privateUploadConfig()
+        offlineFixture?.let{
+            require(it==captured.authority&&expectedBackend==CloudStorageType.WEBDAV&&basicProof==null)
+            OfflinePrivateDavFixture.requireCurrent(it)
+        }
         require(CloudStorageType.from(captured.backendSetting) == expectedBackend) { "云备份目标已变化，请重新选择" }
         val base = privateUploadDirectory(captured.baseUrl)
         val root = if (captured.directory.isEmpty()) base else
@@ -350,6 +364,7 @@ class WebDavCloudStorageBackend : CloudStorageBackend {
         val context = currentCoroutineContext()
         fun guard() {
             context.ensureActive()
+            offlineFixture?.let{OfflinePrivateDavFixture.requireCurrent(it)}
             require(privateUploadConfig()==captured) { "云备份目标已变化，请重新选择" }
         }
         val auth = Authorization(captured.account,captured.password)
@@ -357,6 +372,7 @@ class WebDavCloudStorageBackend : CloudStorageBackend {
         fun request(url: HttpUrl): Request.Builder {
             guard()
             require(samePrivateOrigin(base,url)) { "WebDAV 备份请求目标无效" }
+            if(offlineFixture!=null)require(url==root||url==root.newBuilder().addPathSegment(fileName).build())
             return Request.Builder().url(url).header(auth.name,auth.data)
                 .header("Accept-Encoding","identity")
         }

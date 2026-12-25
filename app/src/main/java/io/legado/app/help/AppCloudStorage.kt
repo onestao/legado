@@ -36,6 +36,7 @@ import io.legado.app.model.remote.RemoteBookWebDav
 import io.legado.app.utils.AlphanumComparator
 import io.legado.app.utils.GSON
 import io.legado.app.utils.NetworkUtils
+import io.legado.app.lib.cloud.OfflinePrivateDavFixture
 import io.legado.app.utils.UrlUtil
 import io.legado.app.utils.externalFiles
 import io.legado.app.utils.fromJsonObject
@@ -94,10 +95,13 @@ object AppCloudStorage {
         val capturedType = type
         val prefs = appCtx.defaultSharedPreferences
         val backendSetting = prefs.getString(PreferKey.cloudStorageType,null)
-        if (!NetworkUtils.isAvailable()) return CloudBackupListing(capturedType,listOf(
+        val online=NetworkUtils.isAvailable()
+        val requiresFixture=!online||OfflinePrivateDavFixture.isActive()
+        val offlineFixture=if(requiresFixture)OfflinePrivateDavFixture.current(capturedType)else null
+        if (requiresFixture&&offlineFixture==null) return CloudBackupListing(capturedType,listOf(
             CloudBackupTargetOutcome.Failed(capturedType.name,CloudBackupScanFailure.NETWORK)))
         val outcomes = when (capturedType) {
-            CloudStorageType.WEBDAV -> listOf(webDavBackend.scanPrivateBackupTarget())
+            CloudStorageType.WEBDAV -> listOf(webDavBackend.scanPrivateBackupTarget(offlineFixture))
             CloudStorageType.S3 -> {
                 val containers = S3ContainerManager.listContainers().filter { it.enabled }
                 val capturedSelection = S3ContainerManager.selectedContainerId(S3ContainerScope.MAIN_BACKUP)
@@ -192,11 +196,14 @@ object AppCloudStorage {
     }
 
     suspend fun backup(fileName: String): CloudBackupUploadReceipt {
-        ensureNetwork()
         val expected = type
+        val online=NetworkUtils.isAvailable()
+        val requiresFixture=!online||OfflinePrivateDavFixture.isActive()
+        val offlineFixture=if(requiresFixture)OfflinePrivateDavFixture.current(expected)else null
+        if(requiresFixture&&offlineFixture==null)throw NoStackTraceException("Network unavailable")
         val zip = File(Backup.zipFilePath)
         return when(expected) {
-            CloudStorageType.WEBDAV -> webDavBackend.uploadPrivateMainBackup(fileName,zip,expected)
+            CloudStorageType.WEBDAV -> webDavBackend.uploadPrivateMainBackup(fileName,zip,expected,offlineFixture)
             CloudStorageType.S3 -> {
                 require(type==expected) { "云备份目标已变化，请重新选择" }
                 S3CloudStorageBackend(S3ContainerScope.MAIN_BACKUP).uploadMainBackup(fileName,zip)
