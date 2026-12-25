@@ -195,6 +195,11 @@ class NativeReadAloudVisualReviewTest {
             fun tag(t:String)=checkNotNull(nodes().firstOrNull { it.config.getOrNull(SemanticsProperties.TestTag)==t }) {
                 "Missing actual full-player native node $t"
             }
+            fun assertOwner(expected: PlayerBackdropOwner) {
+                // Real full-player fallback hierarchy, not hardware/optical proof.
+                val owners=nodes().mapNotNull { it.config.getOrNull(PlayerBackdropOwnerKey) }
+                assertEquals(listOf(expected.name),owners)
+            }
             fun drawFrame():Bitmap {
                 host.view.requestLayout();compose.requestLayout();root.requestLayout()
                 settle(root,4)
@@ -225,6 +230,7 @@ class NativeReadAloudVisualReviewTest {
             }
             fun assertGeometry(modeValue:ReadAloudPlayerPanel.DisplayMode,frame:Bitmap) {
                 assertRenderedAtmosphereBounds(frame)
+                assertOwner(PlayerBackdropOwner.DOCK)
                 val top=tag("player-top-bar").boundsInRoot
                 val body=tag("player-mode-pager").boundsInRoot
                 val dock=tag("player-control-dock").boundsInRoot
@@ -370,11 +376,18 @@ class NativeReadAloudVisualReviewTest {
                 try { assertGeometry(m,frame);save(frame,m.name.lowercase()) } finally { frame.recycle() }
             }
             bind(ReadAloudPlayerPanel.DisplayMode.Immersive)
+            click("player-feature-timer")
+            assertOwner(PlayerBackdropOwner.SHEET)
+            drawFrame().recycle()
+            activity.onBackPressedDispatcher.onBackPressed()
+            settle(root)
+            assertOwner(PlayerBackdropOwner.DOCK)
             // Use actual rate-chip semantics; D's new same-window inline panel
             // is in the same native semantics tree, not a mocked dialog.
             for((chip,suffix) in listOf("player-speed-global" to "global-rate",
                 "player-speed-correction" to "voice-rate")) {
                 click(chip)
+                assertOwner(PlayerBackdropOwner.MODAL)
                 val modal=drawFrame()
                 try {
                     val frame=tag("speed-popup-frame").boundsInRoot
@@ -388,6 +401,7 @@ class NativeReadAloudVisualReviewTest {
                     save(modal,suffix)
                 } finally { modal.recycle() }
                 click("speed-popup-close")
+                assertOwner(PlayerBackdropOwner.DOCK)
                 drawFrame().recycle()
                 assertTrue(nodes().none { it.config.getOrNull(SemanticsProperties.TestTag)=="speed-popup-frame" })
             }

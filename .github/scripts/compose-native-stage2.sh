@@ -7,9 +7,26 @@ test "$R2_TEST_PUSH" = true
 test -x "${JAVA_HOME}/bin/java"
 test -x "${NATIVE_QA_JAVA_HOME}/bin/java"
 test -x "${NATIVE_QA_JAVA_HOME}/bin/jcmd"
-test ! -e compose-native-stage2-results # never accept stale PNG/XML from a prior invocation
-mkdir compose-native-stage2-results
-RESULT_DIR="$PWD/compose-native-stage2-results"
+# Default is the unchanged exact 18-method Stage2/3 gate. Other groups are
+# explicit new gates, never arbitrary filters or a way to skip existing methods.
+test "$#" -le 1
+GROUP="${1:-stage2}"
+case "$GROUP" in
+  stage2) EXPECTED=18 ;;
+  stage4-a) EXPECTED=8 ;;
+  stage4-b) EXPECTED=11 ;;
+  stage4-c) EXPECTED=12 ;;
+  stage4-d) EXPECTED=8 ;;
+  stage4-e) EXPECTED=9 ;;
+  *) echo "Unknown native gate $GROUP" >&2; exit 2 ;;
+esac
+RESULT_BASENAME="compose-native-$GROUP-results"
+test ! -e "$RESULT_BASENAME" # never accept stale PNG/XML from a prior invocation
+mkdir "$RESULT_BASENAME"
+RESULT_DIR="$PWD/$RESULT_BASENAME"
+if [ "$GROUP" != stage2 ]; then
+  test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+fi
 test -d "$RESULT_DIR"
 "$JAVA_HOME/bin/java" -version 2>&1 | tee "$RESULT_DIR/gradle-java.txt"
 "$NATIVE_QA_JAVA_HOME/bin/java" -version 2>&1 | tee "$RESULT_DIR/test-java.txt"
@@ -17,6 +34,7 @@ grep -Eq 'version "17([."]|$)' "$RESULT_DIR/gradle-java.txt"
 grep -Eq 'version "21([."]|$)' "$RESULT_DIR/test-java.txt"
 printf 'head=%s\nversion_code=%s\nversion_name=%sdebug\nabi=%s\nresources=true\n' \
   "$GITHUB_SHA" "$R2_VERSION_CODE" "$R2_VERSION_NAME" arm64-v8a > "$RESULT_DIR/identity.txt"
+if [ "$GROUP" != stage2 ]; then printf 'gate=%s\n' "$GROUP" >> "$RESULT_DIR/identity.txt"; fi
 
 # All exact methods reviewed in stage 2. The existing source names are the
 # contract: renaming/removing a method must fail, never turn into a skip.
@@ -41,6 +59,12 @@ METHODS=(
   io.legado.app.ui.config.NativeAiProviderDefaultManagementTest.miuixActualDefaultAndOrder
   io.legado.app.help.storage.NativeAiProviderBackupRoundTripTest.actualZipRestoresOrderDefaultAndExplicitFollowOverTargetOverride
 )
+if [ "$GROUP" != stage2 ]; then
+  listing="$(python3 .github/scripts/compose-qa-verify.py methods "$GROUP")"
+  mapfile -t METHODS <<< "$listing"
+fi
+test "${#METHODS[@]}" = "$EXPECTED"
+test "$(printf '%s\n' "${METHODS[@]}" | sort -u | wc -l | tr -d '[:space:]')" = "$EXPECTED"
 XML_DIR="$PWD/app/build/test-results/testAppDebugUnitTest"
 # Scope standard-stream logging to this one test task, so synthetic fixture
 # checkpoints written/flushed by the native tests reach the live log. Avoid
@@ -237,47 +261,7 @@ for item in "${METHODS[@]}"; do
   # when the worker fails, times out or produces screenshots before failure.
   if [ -d "$XML_DIR" ]; then find "$XML_DIR" -maxdepth 1 -type f -name 'TEST-*.xml' -exec cp {} "$out/xml/" \;; fi
   set +e
-  python3 - "$out" "$qualified_class" "$method" <<'PY' | tee "$out/verification.txt"
-import pathlib, sys, xml.etree.ElementTree as ET
-folder, expected_class, expected_method = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
-reports=sorted((folder/'xml').glob('TEST-*.xml'))
-if not reports:
-    print('FAIL: no fresh JUnit XML, see actual Gradle log')
-    sys.exit(3)
-tests=[]
-for report in reports:
-    root=ET.parse(report).getroot()
-    tests.extend(root.iter('testcase'))
-    for key in ('failures','errors','skipped'):
-        if int(root.attrib.get(key,'0')) != 0:
-            print('FAIL:',report.name,key,root.attrib[key])
-            sys.exit(1)
-if len(tests) != 1:
-    print('FAIL: expected exactly one executed test, actual',len(tests))
-    sys.exit(1)
-test=tests[0]
-if test.get('classname') != expected_class or test.get('name') != expected_method:
-    print('FAIL: unexpected testcase',test.attrib)
-    sys.exit(1)
-if any(test.find(tag) is not None for tag in ('failure','error','skipped')):
-    print('FAIL: failed/error/skipped/assumption')
-    sys.exit(1)
-images=sorted((folder/'previews').glob('*.png'))
-# All 17 visual Activity tests require actual draw evidence. Only the exact
-# resource-backed backup ZIP roundtrip is nonvisual; its fresh JUnit XML is mandatory.
-nonvisual = (expected_class, expected_method) == (
-    'io.legado.app.help.storage.NativeAiProviderBackupRoundTripTest',
-    'actualZipRestoresOrderDefaultAndExplicitFollowOverTargetOverride')
-if not images and not nonvisual:
-    print('FAIL: no actual PNG evidence')
-    sys.exit(1)
-for image in images:
-    data=image.read_bytes()
-    if not data.startswith(b'\x89PNG\r\n\x1a\n') or len(data)<=1000:
-        print('FAIL: invalid screenshot',image.name)
-        sys.exit(1)
-print('PASS exact executed method',expected_class,expected_method,'screenshots',len(images))
-PY
+  python3 .github/scripts/compose-qa-verify.py native "$out" "$qualified_class" "$method" "$GROUP" 2>&1 | tee "$out/verification.txt"
   verified=("${PIPESTATUS[@]}")
   set -e
   verify_status="${verified[0]}"
@@ -319,5 +303,5 @@ PY_EVIDENCE
   if [ "$outcome" != PASS ]; then failed=1; fi
 done
 cat "$RESULT_DIR/matrix.tsv"
-test "$ran" = 18
+test "$ran" = "$EXPECTED"
 test "$failed" = 0

@@ -61,6 +61,16 @@ class SpeechRatePopupPolicyTest {
         }
     }
 
+    @Test fun localizedRedAccentRemainsVisibleAndPairedWithoutChangingGlass() {
+        for ((field, accent) in listOf(0xfff6f3f1.toInt() to 0xffba1a1a.toInt(),
+            0xff242120.toInt() to 0xffffb4ab.toInt())) {
+            val (fill, ink) = SpeedPopupMaterial.focus(field, accent)
+            assertEquals(255, fill ushr 24)
+            assertTrue(SpeedPopupMaterial.contrast(ink, fill) >= 4.5)
+            assertTrue((ink ushr 16 and 255) > (ink ushr 8 and 255))
+        }
+    }
+
     private fun assertPaletteContrast(colors: SpeedPopupColors) {
         val backgrounds = listOf(
             SpeedPopupMaterial.composite(colors.surface, 0xff000000.toInt()),

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="main_chrome_books">Books</string>
+    <string name="main_chrome_discover">Find</string>
+    <string name="main_chrome_rss">RSS</string>
+    <string name="main_chrome_stats">Stats</string>
+    <string name="main_chrome_me">Me</string>
+</resources>

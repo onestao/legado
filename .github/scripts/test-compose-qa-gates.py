@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+"""Test verifier logic only using disposable synthetic XML/PNG parser fixtures.
+
+None of these files is a QA screenshot, application frame, or Gradle test report.
+They are generated under a TemporaryDirectory and discarded, never uploaded.
+"""
+import pathlib
+import random
+import runpy
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+import xml.etree.ElementTree as ET
+import zlib
+
+SCRIPT = pathlib.Path(__file__).with_name("compose-qa-verify.py")
+DEFS = runpy.run_path(str(SCRIPT))
+GROUPS = DEFS["GROUPS"]
+CORE = DEFS["CORE"]
+CAPTURES = DEFS["CAPTURES"]
+
+
+def fixture_png():
+    """A small valid parser fixture with deterministic bytes, not a native preview."""
+    rng = random.Random(1924)
+    def chunk(tag, data):
+        return (struct.pack(">I", len(data)) + tag + data
+                + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff))
+    w = h = 64
+    raw = b"".join(b"\0" + bytes(rng.randrange(256) for _ in range(w * 3)) for _ in range(h))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+
+def write_report(folder, full_names, filename="TEST-fixture.xml", status=None, root_status=None):
+    root = ET.Element("testsuite", tests=str(len(full_names)), failures="0", errors="0", skipped="0")
+    if root_status:
+        root.set(root_status, "1")
+    for name in full_names:
+        cls, method = name.rsplit(".", 1)
+        case = ET.SubElement(root, "testcase", classname=cls, name=method)
+        if status:
+            ET.SubElement(case, status)
+    ET.ElementTree(root).write(folder / filename, encoding="utf-8")
+
+
+class GateTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="qa-verifier-only-")
+        self.base = pathlib.Path(self.temp.name)
+        self.xml = self.base / "xml"
+        self.images = self.base / "previews"
+        self.xml.mkdir()
+        self.images.mkdir()
+        self.visual = GROUPS["stage4-a"][0]
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def cli(self, *args):
+        return subprocess.run([sys.executable, str(SCRIPT), *map(str, args)],
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=10)
+
+    def native(self, name, group="stage4-a"):
+        cls, method = name.rsplit(".", 1)
+        return self.cli("native", self.base, cls, method, group)
+
+    def assertFails(self, result, text=None):
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        if text:
+            self.assertIn(text, result.stdout)
+
+    def test_exact_group_counts_and_mismatch(self):
+        for group, count in {"stage4-a": 8, "stage4-b": 11, "stage4-c": 12, "stage4-d": 8, "stage4-e": 9}.items():
+            listed = self.cli("methods", group)
+            self.assertEqual(listed.returncode, 0, listed.stdout)
+            self.assertEqual(len(set(listed.stdout.splitlines())), count)
+        self.assertFails(self.cli("methods", "stage4-x"))
+        write_report(self.xml, [self.visual])
+        self.assertFails(self.native(self.visual, "stage4-d"), "not in exact")
+
+    def test_phase4_main_exact_before_after_and_lifecycle_only(self):
+        main=GROUPS["stage4-e"]
+        visual=main[0]
+        write_report(self.xml,[visual])
+        names=CAPTURES[visual]
+        (self.images / next(iter(names))).write_bytes(fixture_png())
+        self.assertFails(self.native(visual,"stage4-e"), "missing exact")
+        for name in names:
+            (self.images/name).write_bytes(fixture_png())
+        self.assertEqual(self.native(visual,"stage4-e").returncode,0)
+        for image in self.images.iterdir(): image.unlink()
+        write_report(self.xml,[main[-1]])
+        self.assertEqual(self.native(main[-1],"stage4-e").returncode,0)
+        write_report(self.xml,[visual])
+        self.assertFails(self.native(visual,"stage4-e"),"no actual PNG")
+
+    def test_phase4_device_evidence_contract_rejects_missing_and_fake_metrics(self):
+        import runpy
+        defs=runpy.run_path(str(SCRIPT.with_name("verify-phase4-device.py")))
+        files, methods, verify=defs["FILES"],defs["METHODS"],defs["verify_phase4"]
+        calls=[]
+        def status(log,case):
+            calls.append((log,case))
+        # Parser fixture only; never written to production device-results directories.
+        data={"g1-compose":"actual sameRect=IntRect(0,0,100,100) chromaticPixels=20 rgbDelta=0.5 captureCount=1 successfulDraws=2 PASS",
+              "g1-main":"\n".join(f"{e} sameRect=Rect actual chromatic A/B=Fringe(before=1, after=30, increased=20, delta=0.5)\n{e} real 5 tabs; press/drag/cancel/route/tap/off; static raw=1 PASS" for e in defs["MAIN_ENGINES"]),
+              "player-tts":"rect=Rect roi=99 changed=4 chromaticDeltaPixels=2 maxChromaticDelta=3\nbefore=x\nafter=y",
+              "player-audio":"rect=Rect roi=99 changed=4 chromaticDeltaPixels=2 maxChromaticDelta=3\nbefore=x\nafter=y"}
+        for key,names in files.items():
+            for name in names:
+                f=self.base/"pixelcopy"/name
+                f.parent.mkdir(parents=True,exist_ok=True)
+                if name.endswith(".png"): f.write_bytes(fixture_png())
+                else: f.write_text(data[key])
+        verify(self.base,status)
+        self.assertEqual(calls,[(f"instrumentation-{key}.txt",{case}) for key,case in methods.items()])
+        missing=self.base/"pixelcopy"/files["g1-main"][0]
+        missing.unlink()
+        with self.assertRaises(AssertionError): verify(self.base,status)
+        missing.write_bytes(fixture_png())
+        metric=self.base/"pixelcopy"/files["g1-compose"][-1]
+        metric.write_text(data["g1-compose"].replace("rgbDelta=0.5","rgbDelta=0.1"))
+        with self.assertRaises(AssertionError): verify(self.base,status)
+
+    def test_png_alone_never_passes_and_xml_must_match(self):
+        (self.images / "fixture.png").write_bytes(fixture_png())
+        self.assertEqual(self.native(self.visual).returncode, 3)
+        write_report(self.xml, [GROUPS["stage4-a"][1]])
+        self.assertFails(self.native(self.visual), "unexpected testcase")
+        write_report(self.xml, [self.visual, self.visual])
+        self.assertFails(self.native(self.visual), "exactly one")
+
+    def test_native_skip_or_failure_rejected_even_with_png(self):
+        (self.images / "fixture.png").write_bytes(fixture_png())
+        for status in ("failure", "error", "skipped", "assumption"):
+            write_report(self.xml, [self.visual], status=status)
+            self.assertFails(self.native(self.visual))
+        write_report(self.xml, [self.visual], root_status="skipped")
+        self.assertFails(self.native(self.visual), "skipped")
+
+    def test_valid_fixture_png_and_missing_or_corrupt_png(self):
+        write_report(self.xml, [self.visual])
+        self.assertFails(self.native(self.visual), "no actual PNG")
+        f = self.images / "fixture.png"
+        f.write_bytes(fixture_png())
+        self.assertEqual(self.native(self.visual).returncode, 0)
+        f.write_bytes(fixture_png()[:-12])
+        self.assertFails(self.native(self.visual), "incomplete screenshot")
+        f.write_bytes(b"\x89PNG\r\n\x1a\n" + b"X" * 2048)
+        self.assertFails(self.native(self.visual))
+
+    def test_real_view_capture_contract_requires_three_independent_names(self):
+        method, names = next(iter(CAPTURES.items()))
+        write_report(self.xml, [method])
+        (self.images / "unrelated.png").write_bytes(fixture_png())
+        self.assertFails(self.native(method, "stage4-b"), "missing exact independently drawn")
+        for name in sorted(names)[:-1]:
+            (self.images / name).write_bytes(fixture_png())
+        self.assertFails(self.native(method, "stage4-b"), "missing exact independently drawn")
+        (self.images / sorted(names)[-1]).write_bytes(fixture_png())
+        self.assertEqual(self.native(method, "stage4-b").returncode, 0)
+
+    def test_existing_backup_and_only_exact_lifecycle_xml_only(self):
+        backup = DEFS["BACKUP_XML_ONLY"]
+        write_report(self.xml, [backup])
+        self.assertEqual(self.native(backup, "stage2").returncode, 0)
+        old_visual = "io.legado.app.ui.book.read.config.NativeBgmManagementMigrationTest.materialActualBgmRoomAndScope"
+        write_report(self.xml, [old_visual])
+        self.assertFails(self.native(old_visual, "stage2"), "no actual PNG")
+        lifecycle = GROUPS["stage4-d"][0]
+        write_report(self.xml, [lifecycle])
+        self.assertEqual(self.native(lifecycle, "stage4-d").returncode, 0)
+        self.assertFails(self.native(self.visual, "stage4-d"))
+        write_report(self.xml, [lifecycle], status="skipped")
+        self.assertFails(self.native(lifecycle, "stage4-d"))
+
+    def prepare_core(self):
+        for cls, names in CORE.items():
+            write_report(self.xml, [f"{cls}.{name}" for name in sorted(names)],
+                         filename=f"TEST-{cls}.xml")
+
+    def test_core_requires_exact_fresh_full_reports(self):
+        self.prepare_core()
+        output = self.base / "result"
+        output.mkdir()
+        passed = self.cli("core", self.xml, output)
+        self.assertEqual(passed.returncode, 0, passed.stdout)
+        self.assertEqual(passed.stdout.count("PASS exact executed core method"), 15)
+        self.assertFails(self.cli("core", self.xml, output), "stale core")
+        cls, names = next(iter(CORE.items()))
+        write_report(self.xml, [f"{cls}.{name}" for name in sorted(names)[1:]],
+                     filename=f"TEST-{cls}.xml")
+        new = self.base / "result2"
+        new.mkdir()
+        self.assertFails(self.cli("core", self.xml, new), "missing, duplicate")
+        write_report(self.xml, [f"{cls}.{name}" for name in sorted(names)],
+                     filename=f"TEST-{cls}.xml", status="skipped")
+        another = self.base / "result3"
+        another.mkdir()
+        self.assertFails(self.cli("core", self.xml, another), "skipped")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

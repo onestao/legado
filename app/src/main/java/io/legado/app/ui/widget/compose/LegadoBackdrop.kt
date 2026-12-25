@@ -284,6 +284,49 @@ internal class LegadoBackdrop(
         }
     }
 
+    // A subreader only reads the existing canonical recording. Its local geometry
+    // must not replace consumerCoordinates or request a new plan/capture.
+    private val rawReader: RawBackdropReader by lazy(LazyThreadSafetyMode.NONE) {
+        object : RawBackdropReader() {
+            override fun sample(scope: DrawScope, density: Density, coordinates: LayoutCoordinates): Boolean {
+                // Observe precisely the same generation as the canonical consumer.
+                val revision = consumerRevision
+                if (revision < 0 || !host.isAttachedToWindow || !host.isHardwareAccelerated ||
+                    !host.isShown) return false
+                val source = sourceCoordinates?.takeIf { it.isAttached } ?: return false
+                if (!distinctSource(source, coordinates) ||
+                    RawBackdropReader.root(source) !== RawBackdropReader.root(coordinates) ||
+                    RawBackdropReader.unitWindowOrigin(source) == null) return false
+                val offset = runCatching { source.localPositionOf(coordinates) }.getOrNull() ?: return false
+                val dst = coordinates.size
+                if (directMode && direct.graphicsLayer.size == sourceSize &&
+                    sourceSize != IntSize.Zero && LegadoBackdropPolicy.covers(offset.x, offset.y,
+                        dst.width, dst.height, sourceSize.width, 0, sourceSize.height)) {
+                    with(direct) { with(scope) { drawBackdrop(density, coordinates, null) } }
+                    return true
+                }
+                val plan = recordedPlan ?: return false
+                if (!stripMode || plan != capturePlan) return false
+                val rect = plan.rect
+                if (!LegadoBackdropPolicy.covers(offset.x - rect.left, offset.y, dst.width, dst.height,
+                        rect.width, rect.top, rect.height)) return false
+                with(scope) {
+                    clipRect(0f, 0f, dst.width.toFloat(), dst.height.toFloat()) {
+                        translate(left = rect.left - offset.x, top = rect.top - offset.y) {
+                            scale(rect.width.toFloat() / plan.recorded.width,
+                                rect.height.toFloat() / plan.recorded.height, pivot = Offset.Zero) {
+                                drawLayer(strip)
+                            }
+                        }
+                    }
+                }
+                return true
+            }
+        }
+    }
+
+    internal fun rawSubregionReader(): RawBackdropReader = rawReader
+
     internal fun clearSource() {
         cancelDeferredCapture()
         sourceConfigured = false

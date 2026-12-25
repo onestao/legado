@@ -18,7 +18,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -40,11 +39,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -52,6 +57,15 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
+import io.legado.app.ui.widget.StableLiquidGlassView
+import io.legado.app.ui.widget.compose.rawNativeBackdrop
+import io.legado.app.ui.widget.compose.RawBackdropReader
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -71,6 +85,7 @@ internal data class MainChromeTab(
     val badge: Int = 0,
     val longPress: Boolean = false,
     val enabled: Boolean = true,
+    val shortTitle: String = title,
 )
 
 internal data class MainChromeSnapshot(
@@ -79,6 +94,8 @@ internal data class MainChromeSnapshot(
     val standard: Boolean = false,
     val animate: Boolean = true,
     val pagerProgress: MainChromePagerProgress? = null,
+    val liquidLensReady: Boolean = false,
+    val lensDepthDp: Float = 10f,
 )
 
 /** Visual progress follows actual ViewPager content scroll; never selects a route. */
@@ -130,7 +147,12 @@ internal fun Drawable?.snapshotMainChromeIcon(context: Context, selected: Boolea
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-internal fun MainNativeChrome(snapshot: MainChromeSnapshot, onClick: (Int) -> Unit, onLongClick: (Int) -> Unit) {
+internal fun MainNativeChrome(snapshot: MainChromeSnapshot, onClick: (Int) -> Unit,
+    onLongClick: (Int) -> Unit, rawHost: StableLiquidGlassView? = null,
+    onDragCommit: (Int) -> Unit = {},
+    onRawReader: ((RawBackdropReader?) -> Unit)? = null,
+    chromatic: Boolean = true,
+) {
     LegadoComposeTheme {
         if (snapshot.tabs.isEmpty()) return@LegadoComposeTheme
         val miuix = rememberUiDesignSettings().engine == UiDesignEngine.MIUIX
@@ -139,7 +161,34 @@ internal fun MainNativeChrome(snapshot: MainChromeSnapshot, onClick: (Int) -> Un
         // rather than its ImageVector-only NavigationBarItem. The 48dp floating bar similarly needs
         // a compact slot instead of stretching the existing Floating Search geometry to 64dp.
         BoxWithConstraints(Modifier.fillMaxWidth().fillMaxHeight()) {
-        val scrollNeeded = maxWidth < (if (snapshot.standard && !miuix) 56.dp else 48.dp) * snapshot.tabs.size
+        val text = rememberTextMeasurer()
+        val density = LocalDensity.current
+        val titles = snapshot.tabs.map { it.shortTitle }
+        val labelWidth = remember(titles, density, text) {
+            titles.maxOf { title ->
+                with(density) {
+                    text.measure(AnnotatedString(title), style = TextStyle(fontSize = 11.sp),
+                        maxLines = 1, softWrap = false).size.width.toDp() + 4.dp
+                }
+            }
+        }
+        val slotWidth = if (snapshot.standard) (if (!miuix) 56.dp else 48.dp)
+            else maxOf(48.dp, labelWidth)
+        val scrollNeeded = maxWidth < slotWidth * snapshot.tabs.size
+        val motion = remember(miuix, snapshot.tabs.map { it.menuId to it.enabled }) { MainChromeOpticalMotion() }
+        val view = LocalView.current
+        val optical = rawHost != null && snapshot.liquidLensReady && !snapshot.standard && !scrollNeeded
+        val reader = if (optical && rawHost != null) remember(rawHost, view) { rawNativeBackdrop(rawHost, view) } else null
+        if (onRawReader != null) SideEffect { onRawReader(reader) }
+        DisposableEffect(optical, motion, reader) {
+            onDispose { motion.cancel(); onRawReader?.invoke(null) }
+        }
+        val longAction: (Int) -> Unit = { id -> motion.longPressed = true; motion.cancel(); onLongClick(id) }
+        val surface = if (miuix) MiuixTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.surfaceContainer
+        val ink = if (miuix) MiuixTheme.colorScheme.onSurfaceContainer else MaterialTheme.colorScheme.onSurface
+        val active = mainChromeReadableAccent(if (miuix) MiuixTheme.colorScheme.primary
+            else MaterialTheme.colorScheme.primary, surface)
+        val inactive = if (miuix) ink.copy(alpha = .70f) else MaterialTheme.colorScheme.onSurfaceVariant
         if (scrollNeeded) {
             // Foldables / very narrow multi-window: don't shrink tap areas or hide destinations.
             val scroll = rememberScrollState()
@@ -147,28 +196,37 @@ internal fun MainNativeChrome(snapshot: MainChromeSnapshot, onClick: (Int) -> Un
             val selectedIndex = snapshot.tabs.indexOfFirst { it.menuId == snapshot.selectedMenuId }
             LaunchedEffect(selectedIndex, maxWidth) {
                 if (selectedIndex >= 0) {
-                    val target = with(density) { (48.dp * selectedIndex - (maxWidth - 48.dp) / 2).roundToPx() }
+                    val target = with(density) { (slotWidth * selectedIndex - (maxWidth - slotWidth) / 2).roundToPx() }
                     scroll.scrollTo(target.coerceIn(0, scroll.maxValue))
                 }
             }
             Row(Modifier.fillMaxWidth().fillMaxHeight().horizontalScroll(scroll).selectableGroup()) {
                 snapshot.tabs.forEach { tab -> key(tab.menuId) {
-                    MainChromeSlot(tab, snapshot, miuix, Modifier.width(48.dp), onClick, onLongClick)
+                    MainChromeSlot(tab, snapshot, miuix, Modifier.width(slotWidth), onClick, longAction)
                 } }
             }
-        } else if (!snapshot.standard && !miuix) {
-            // Real M3 Expressive floating bar shell. Keep existing progress-aware slots
-            // because the native item has no long-press API for the merged discovery route.
-            ShortNavigationBar(modifier = Modifier.fillMaxWidth().fillMaxHeight(),
-                containerColor = Color.Transparent, windowInsets = WindowInsets(0, 0, 0, 0),
-                arrangement = ShortNavigationBarArrangement.EqualWeight) {
-                // ShortNavigationBar's item measurement expects native item internals;
-                // use a single full-width Row to share width for arbitrary legacy icons.
-                Row(Modifier.fillMaxWidth().fillMaxHeight().selectableGroup()) {
+        } else if (!snapshot.standard) {
+            Box(Modifier.fillMaxWidth().fillMaxHeight()
+                .then(if (optical) Modifier.onGloballyPositioned {
+                    motion.origin = it.localToWindow(Offset.Zero)
+                } else Modifier)
+                .mainChromeDrag(optical, motion, snapshot, onDragCommit)) {
+                if (reader != null) this@BoxWithConstraints.MainChromeGlassLens(
+                    motion, snapshot, reader, surface, active, ink, inactive, chromatic)
+                val slots: @Composable RowScope.() -> Unit = {
                     snapshot.tabs.forEach { tab -> key(tab.menuId) {
-                        MainChromeSlot(tab, snapshot, miuix = false, Modifier.weight(1f), onClick, onLongClick)
+                        MainChromeSlot(tab, snapshot, miuix, Modifier.weight(1f)
+                            .then(if (optical) Modifier.onGloballyPositioned {
+                                motion.slot(tab.menuId, tab.enabled, it)
+                            } else Modifier),
+                            onClick, longAction)
                     } }
                 }
+                if (!miuix) ShortNavigationBar(modifier = Modifier.fillMaxWidth().fillMaxHeight(),
+                    containerColor = Color.Transparent, windowInsets = WindowInsets(0, 0, 0, 0),
+                    arrangement = ShortNavigationBarArrangement.EqualWeight) {
+                    Row(Modifier.fillMaxWidth().fillMaxHeight().selectableGroup(), content = slots)
+                } else AppChromeNavigationSurface(false, content = slots)
             }
         } else {
             AppChromeNavigationSurface(snapshot.standard) {
@@ -200,6 +258,29 @@ private fun RowScope.MaterialStandardChromeItem(tab: MainChromeTab, snapshot: Ma
     )
 }
 
+/** Preserve the supplied theme hue, gently tone it only if text contrast
+ * needs a darker/lighter pair against the native opaque fallback surface. */
+internal fun mainChromeReadableAccent(accent: Color, surface: Color): Color {
+    val opaque = surface.copy(alpha = 1f)
+    val bg = opaque.luminance()
+    // Bound the actual selected label over the glass tint without requiring a
+    // nearly opaque fallback for an accent that's just barely AA on paper.
+    val tint = opaque.copy(alpha = .78f)
+    val backgrounds = listOf(opaque, tint.compositeOver(Color.Black), tint.compositeOver(Color.White))
+    fun contrast(color: Color): Float = backgrounds.minOf { background ->
+        val visible = background.luminance()
+        val fg = color.compositeOver(background).luminance()
+        (maxOf(visible, fg) + .05f) / (minOf(visible, fg) + .05f)
+    }
+    if (contrast(accent) >= 4.5f) return accent
+    val target = if (bg > .179f) Color.Black else Color.White
+    for (i in 1..20) {
+        val candidate = lerp(accent.copy(alpha = 1f), target, i / 20f)
+        if (contrast(candidate) >= 4.5f) return candidate
+    }
+    return target
+}
+
 /** 48dp compact target, independent stable keys, and motion only for visual selection, never pager state. */
 @Composable
 private fun MainChromeSlot(
@@ -215,11 +296,13 @@ private fun MainChromeSlot(
     val indicator = snapshot.pagerProgress?.indicator(tab.menuId) ?: animatedIndicator
     val ink = if (miuix) MiuixTheme.colorScheme.onSurfaceContainer else MaterialTheme.colorScheme.onSurface
     val inactive = if (miuix) ink.copy(alpha = .70f) else MaterialTheme.colorScheme.onSurfaceVariant
-    val active = if (miuix) ink else MaterialTheme.colorScheme.primary
+    val surface = if (miuix) MiuixTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.surfaceContainer
+    val active = mainChromeReadableAccent(if (miuix) MiuixTheme.colorScheme.primary
+        else MaterialTheme.colorScheme.primary, surface)
     // The confirmed M3 Expressive design uses the active accent family, not an
     // unrelated default secondary-purple container mixed with legacy blue icons.
     val pill = if (miuix) MiuixTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.primaryContainer
-    val activeIcon = if (miuix) ink else MaterialTheme.colorScheme.onPrimaryContainer
+    val activeIcon = if (!snapshot.standard) active else if (miuix) ink else MaterialTheme.colorScheme.onPrimaryContainer
     val iconColor = if (selected) activeIcon else inactive
     val stockTint = if (tab.tint != null) iconColor.copy(alpha = iconColor.alpha * if (tab.enabled) 1f else .38f).toArgb() else null
     val shape = RoundedCornerShape(20.dp)
@@ -239,23 +322,23 @@ private fun MainChromeSlot(
         verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
     ) {
         Box(contentAlignment = Alignment.Center, modifier = Modifier.height(32.dp)) {
-            if (!miuix || snapshot.standard) {
+            if (snapshot.standard) {
                 Box(Modifier.width(if (snapshot.standard && !miuix) 64.dp else 54.dp)
                     .height(if (snapshot.standard) 30.dp else 28.dp).clip(RoundedCornerShape(50))
                     .background(pill.copy(alpha = indicator * .88f)))
             }
             MainChromeIcon(tab, 24, selected, stockTint)
         }
-        // In floating mode reserve the same label baseline for every destination;
-        // only the selected label is visible, preserving pager/long-press hit geometry.
-        if (snapshot.standard || selected) Text(
-            tab.title,
-            color = if (selected && !miuix) active else ink,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+        // Every visible slot uses the same label baseline and weight. The
+        // full localized menu title remains its accessibility description.
+        Text(
+            if (snapshot.standard) tab.title else tab.shortTitle,
+            color = if (selected) active else ink,
+            fontWeight = FontWeight.Normal,
             fontSize = if (snapshot.standard) 12.sp else 11.sp,
             lineHeight = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 2.dp),
-        ) else Spacer(Modifier.height(with(LocalDensity.current) { 14.sp.toDp() }))
+        )
     }
 }
 

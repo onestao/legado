@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="read_aloud_player_text_size">Read-aloud text size</string>
+    <string name="read_aloud_player_text_size_value">%1$d%%</string>
+    <string name="read_aloud_player_text_size_summary">Spoken text in Immersive, Scene and Original modes only. Reader and floating window sizes are unchanged.</string>
+    <string name="read_aloud_full_catalog">Full contents</string>
+    <string name="read_aloud_catalog_page">%1$d / %2$d</string>
+    <string name="read_aloud_catalog_empty">No chapters in this range</string>
+    <string name="read_aloud_catalog_untitled">Untitled chapter</string>
+</resources>

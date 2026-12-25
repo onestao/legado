@@ -162,7 +162,14 @@ internal fun SpeechRatePopupDialog(onDismiss: () -> Unit, content: @Composable (
 
 @Composable
 internal fun SpeechRatePopupDialog(onDismiss: () -> Unit, inlineHost: Boolean,
-    inlineBackdrop: LegadoBackdrop? = null, content: @Composable (Window?, LegadoBackdrop?) -> Unit) {
+    inlineBackdrop: LegadoBackdrop? = null, content: @Composable (Window?, LegadoBackdrop?) -> Unit) =
+    PlayerControlPopupDialog(onDismiss, inlineHost, inlineBackdrop, "语速设置", "关闭语速设置", content)
+
+/** Non-optical shared popup host. Each caller supplies its actual action names. */
+@Composable
+internal fun PlayerControlPopupDialog(onDismiss: () -> Unit, inlineHost: Boolean,
+    inlineBackdrop: LegadoBackdrop? = null, modalLabel: String, dismissLabel: String,
+    content: @Composable (Window?, LegadoBackdrop?) -> Unit) {
     if (inlineHost) {
         // A real in-place modal, sibling of the caller's actual recorded page content.
         // A separate ComponentDialog has a different window token and cannot use this source.
@@ -171,12 +178,12 @@ internal fun SpeechRatePopupDialog(onDismiss: () -> Unit, inlineHost: Boolean,
         LaunchedEffect(focus) { focus.requestFocus() }
         Box(Modifier.fillMaxSize().testTag("speed-popup-inline-host").semantics {
             dialog()
-            paneTitle = "语速设置"
+            paneTitle = modalLabel
             isTraversalGroup = true
         }) {
             Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = .22f))
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null,
-                    onClickLabel = "关闭语速设置", onClick = onDismiss))
+                    onClickLabel = dismissLabel, onClick = onDismiss))
             // Padding belongs to the actual hosting Box: ordinary child width/height
             // modifiers must obey these reduced constraints in split-screen/landscape.
             Box(Modifier.align(Alignment.Center).padding(horizontal = 16.dp, vertical = 24.dp)
@@ -302,7 +309,14 @@ internal fun SpeechRatePopupFrame(window: Window, title: String, valueLabel: Str
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SpeechRatePopupFrame(window: Window?, title: String, valueLabel: String, onDismiss: () -> Unit,
-    inlineBackdrop: LegadoBackdrop?, content: @Composable (AppDialogStyle) -> Unit) {
+    inlineBackdrop: LegadoBackdrop?, content: @Composable (AppDialogStyle) -> Unit) =
+    PlayerControlPopupFrame(window, title, valueLabel, onDismiss, inlineBackdrop, "完成", R.drawable.ic_check, content)
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun PlayerControlPopupFrame(window: Window?, title: String, valueLabel: String, onDismiss: () -> Unit,
+    inlineBackdrop: LegadoBackdrop?, closeLabel: String, closeIcon: Int,
+    content: @Composable (AppDialogStyle) -> Unit) {
     val requested = rememberAppDialogStyle()
     val config = LocalConfiguration.current
     val palettes = remember(requested.surface, requested.fieldSurface, requested.primaryText,
@@ -345,11 +359,13 @@ internal fun SpeechRatePopupFrame(window: Window?, title: String, valueLabel: St
                     Text(title, color = style.primaryText, modifier = Modifier.weight(1f),
                         style = MaterialTheme.typography.titleLarge, fontFamily = style.titleFontFamily,
                         fontSize = 21.sp, fontWeight = FontWeight(650))
-                    Text(valueLabel, color = style.accent, style = MaterialTheme.typography.titleMedium,
-                        modifier = Modifier.widthIn(max = 124.dp),
+                    val focus = SpeedPopupMaterial.focus(style.fieldSurface.toArgb(), requested.accent.toArgb())
+                    if (valueLabel.isNotBlank()) Text(valueLabel, color = Color(focus.second), style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.widthIn(max = 124.dp).background(Color(focus.first), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 6.dp, vertical = 3.dp).testTag("speed-popup-value"),
                         fontSize = if (valueLabel == "跟随系统") 16.sp else 24.sp,
                         fontWeight = FontWeight.SemiBold, textAlign = TextAlign.End, maxLines = 2)
-                    RatePopupIcon(R.drawable.ic_check, "完成", "speed-popup-close", style, emphasized = true, onClick = onDismiss)
+                    RatePopupIcon(closeIcon, closeLabel, "speed-popup-close", style, emphasized = true, onClick = onDismiss)
                 }
                 // Bounded scroll, including advanced controls; the close action remains outside it.
                 Column(Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(rememberScrollState())
@@ -394,8 +410,9 @@ internal fun CompactRateSlider(value: Float, onValueChange: (Float) -> Unit,
     }
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val fraction = ((value - valueRange.start) / (valueRange.endInclusive - valueRange.start).coerceAtLeast(.001f)).coerceIn(0f, 1f)
-    val thumbColor = if (enabled) style.accent else style.secondaryText.copy(alpha = .50f)
-    val trackColor = style.secondaryText.copy(alpha = .20f)
+    val focus = SpeedPopupMaterial.focus(style.fieldSurface.toArgb(), rememberAppDialogStyle().accent.toArgb())
+    val thumbColor = if (enabled) Color(focus.second) else style.secondaryText.copy(alpha = .50f)
+    val trackColor = if (enabled) Color(focus.first) else style.secondaryText.copy(alpha = .20f)
     if (AppConfig.isEInkMode || rememberUiDesignSettings().engine == UiDesignEngine.MIUIX) {
         MiuixSlider(value = value, onValueChange = onValueChange, onValueChangeFinished = onValueChangeFinished,
             modifier = slider.heightIn(min = 48.dp).drawWithContent {

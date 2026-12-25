@@ -1,0 +1,430 @@
+package io.legado.app.ui.main.explore
+
+import android.app.Application
+import android.content.pm.PackageManager
+import android.content.pm.Signature
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.os.Looper
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.TextView
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getAllSemanticsNodes
+import androidx.compose.ui.semantics.getOrNull
+import androidx.core.graphics.ColorUtils
+import androidx.fragment.app.FragmentActivity
+import androidx.activity.ComponentDialog
+import androidx.lifecycle.lifecycleScope
+import androidx.recyclerview.widget.RecyclerView
+import io.legado.app.R
+import io.legado.app.data.appDb
+import io.legado.app.data.entities.BookSource
+import io.legado.app.data.entities.BookSourcePart
+import io.legado.app.help.source.exploreKinds
+import io.legado.app.help.source.clearExploreKindsCache
+import io.legado.app.data.entities.rule.ExploreKind
+import io.legado.app.databinding.FragmentExploreBinding
+import io.legado.app.help.config.AppConfig
+import io.legado.app.lib.theme.UiDesignColorMode
+import io.legado.app.lib.theme.UiDesignEngine
+import io.legado.app.lib.theme.UiDesignPreferences
+import io.legado.app.lib.theme.UiDesignSettings
+import io.legado.app.ui.widget.compose.ComposeChoiceListDialog
+import io.legado.app.utils.GSON
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.annotation.LooperMode
+import splitties.init.injectAsAppCtx
+import java.io.File
+import java.time.Duration
+import java.util.concurrent.FutureTask
+import java.util.concurrent.CountDownLatch
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.runBlocking
+import java.util.concurrent.TimeUnit
+
+/**
+ * Real ExploreFragment, its legacy top bar/RecyclerView, Room source and
+ * native dialog. Fixture has only select controls, no discover/search/login
+ * URLs or network JS. No live source or user credentials are involved.
+ */
+/** Local synthetic source rendezvous: the test explicitly releases each actual IO action. */
+object NativeDiscoveryAsyncFixture {
+    class Gate {
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+    }
+    @Volatile private var gate = Gate()
+    fun reset(): Gate = Gate().also { gate = it }
+    @JvmStatic fun awaitRelease() {
+        val active = gate
+        active.started.countDown()
+        check(active.release.await(12, TimeUnit.SECONDS)) { "Fixture did not release source IO" }
+    }
+    fun releaseCurrent() = gate.release.countDown()
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28], application = Application::class, manifest = Config.NONE,
+    qualifiers = "zh-rCN-w390dp-h844dp-mdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@LooperMode(LooperMode.Mode.PAUSED)
+class NativeDiscoveryGlobalSelectTest {
+    @Test fun materialLightActualSelectors() = verify(UiDesignEngine.MATERIAL_EXPRESSIVE, false, 390, 844, 10)
+    @Test fun miuixLightActualSelectors() = verify(UiDesignEngine.MIUIX, false, 390, 844, 10)
+    @Config(qualifiers = "zh-rCN-w320dp-h720dp-night-mdpi")
+    @Test fun materialDarkNarrowActualSelectors() =
+        verify(UiDesignEngine.MATERIAL_EXPRESSIVE, true, 320, 720, 12)
+    @Config(qualifiers = "zh-rCN-w320dp-h720dp-night-mdpi")
+    @Test fun miuixDarkNarrowActualSelectors() =
+        verify(UiDesignEngine.MIUIX, true, 320, 720, 12)
+
+    private fun verify(engine: UiDesignEngine, dark: Boolean, width: Int, height: Int, fontScale: Int) {
+        assertEquals("Dedicated native QA requires -PnativeQaResources=true", "true",
+            System.getProperty("native.qa.resources.enabled"))
+        val app = RuntimeEnvironment.getApplication()
+        app.injectAsAppCtx()
+        @Suppress("DEPRECATION")
+        val info = checkNotNull(shadowOf(app.packageManager).getInternalMutablePackageInfo(app.packageName))
+        @Suppress("DEPRECATION")
+        if (info.signatures.isNullOrEmpty()) info.signatures = arrayOf(Signature(byteArrayOf(1,2,3,4)))
+        @Suppress("DEPRECATION")
+        assertTrue(!app.packageManager.getPackageInfo(app.packageName,
+            PackageManager.GET_SIGNATURES).signatures.isNullOrEmpty())
+        assertEquals("取消", app.getString(R.string.cancel))
+
+        val oldDesign = UiDesignPreferences.read(app)
+        val oldMode = AppConfig.themeMode
+        val oldInk = AppConfig.isEInkMode
+        val oldDiscoveryMode = AppConfig.discoveryPageMode
+        val oldSource = AppConfig.modernDiscoverySourceUrl
+        AppConfig.themeMode = if (dark) "2" else "1"
+        AppConfig.isEInkMode = false
+        val oldDialogAlpha = AppConfig.dialogAlpha
+        AppConfig.dialogAlpha = 100
+        UiDesignPreferences.write(app, UiDesignSettings(engine=engine, colorMode=UiDesignColorMode.SEED,
+            seedArgb=0xff983b42.toInt(), uiFontScale=fontScale))
+        AppConfig.discoveryPageMode = AppConfig.DISCOVERY_PAGE_MODE_MODERN
+        assertEquals(dark, AppConfig.isNightTheme)
+
+        val sourceKey = "https://native-discovery-fixture.invalid"
+        val secondKey = "https://native-discovery-second.invalid"
+        val labels = listOf("线路","模式","频道")
+        val options = listOf(
+            List(9) { "线路${it + 1}" },
+            listOf("阅读","听书"),
+            listOf("推荐","新书","热门","完结")
+        )
+        val kinds = labels.mapIndexed { index, label ->
+            val count = "fixture-calls-$index"
+            // Local deterministic source action, no network. Prove the original
+            // action runs once before the page reloads each changed selection.
+            val pause = if (index == 0)
+                "if (String(infoMap.get('fixture-delay-action')) === '1') { Packages.io.legado.app.ui.main.explore.NativeDiscoveryAsyncFixture.awaitRelease(); };" else ""
+            val action = pause + "infoMap.put('$count', String(Number(infoMap.get('$count') || 0) + 1));"
+            ExploreKind(title=label, type=ExploreKind.Type.select, action=action,
+                chars=options[index].toTypedArray<String?>(), default=options[index][0])
+        }
+        assertTrue(kinds.all { it.url == null })
+        val source = BookSource(bookSourceUrl=sourceKey, bookSourceName="Native selector fixture",
+            exploreUrl=GSON.toJson(kinds))
+        val secondKinds= listOf(ExploreKind(title="备用线",type=ExploreKind.Type.select,
+            action="infoMap.put('fixture-b-calls', '1');",chars=arrayOf<String?>("乙一","乙二"),default="乙一"))
+        val second=BookSource(bookSourceUrl=secondKey,bookSourceName="Native second fixture",exploreUrl=
+            "@js: if (String(infoMap.get('fixture-delay-kinds')) === '1') { Packages.io.legado.app.ui.main.explore.NativeDiscoveryAsyncFixture.awaitRelease(); }; " +
+                GSON.toJson(GSON.toJson(secondKinds)))
+        assertTrue(secondKinds.all { it.url == null })
+        fun <T> worker(block: () -> T): T {
+            val task = FutureTask<T> { block() }
+            Thread(task).start()
+            return task.get(20, TimeUnit.SECONDS)
+        }
+        worker { appDb.bookSourceDao.insert(source); appDb.bookSourceDao.insert(second) }
+        AppConfig.modernDiscoverySourceUrl = sourceKey
+
+        // Real production Fragment; the host has the same Android resources
+        // without MainActivity's unrelated start-up services.
+        val owner = Robolectric.buildActivity(FragmentActivity::class.java).create()
+        val activity = owner.get()
+        activity.setTheme(if (dark) R.style.AppTheme_Dark else R.style.AppTheme_Light)
+        owner.start().resume().visible()
+        val root = FrameLayout(activity).apply { id = View.generateViewId() }
+        activity.setContentView(root)
+        val fragment = ExploreFragment(1)
+        val frame = Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(frame)
+        val previews = File(System.getProperty("native.qa.preview.dir") ?: "build/reports/native-discovery-select").apply { mkdirs() }
+        var modalPending = false
+        fun dialog() = fragment.childFragmentManager.fragments.filterIsInstance<ComposeChoiceListDialog>()
+            .lastOrNull { it.dialog?.isShowing == true }
+        fun dialogView() = dialog()?.dialog?.window?.decorView?.takeIf(View::isAttachedToWindow)
+        fun composeOwner() = dialogView()?.let(::findComposeRoot)
+        fun nodes(merged:Boolean=true) = composeOwner()?.semanticsOwner?.getAllSemanticsNodes(merged).orEmpty()
+        fun textOf(node: androidx.compose.ui.semantics.SemanticsNode) =
+            node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
+        fun labelNode(text:String) = nodes(false).firstOrNull { text in textOf(it) &&
+            it.boundsInRoot.width > 0 && it.boundsInRoot.height > 0 }
+        fun actionNode(text:String) = nodes().firstOrNull {
+            text in textOf(it) && SemanticsActions.OnClick in it.config &&
+                it.boundsInRoot.width > 0 && it.boundsInRoot.height > 0
+        }
+        fun pump(iteration:Int) {
+            Snapshot.sendApplyNotifications()
+            val looper = shadowOf(Looper.getMainLooper())
+            if(modalPending || dialogView()!=null) looper.runOneTask() else looper.idleFor(Duration.ofMillis(16))
+            activity.supportFragmentManager.executePendingTransactions()
+            fragment.childFragmentManager.executePendingTransactions()
+            root.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(height,View.MeasureSpec.EXACTLY))
+            root.layout(0,0,width,height)
+            if(iteration % 8 == 0 && root.isAttachedToWindow) {
+                frame.eraseColor(Color.TRANSPARENT)
+                root.draw(canvas)
+            }
+            dialogView()?.let { view ->
+                val candidate = dialog()?.dialog?.window?.attributes?.width ?: -1
+                val dialogWidth = if(candidate>0) candidate.coerceAtMost(width) else (width*0.88f).toInt()
+                view.measure(View.MeasureSpec.makeMeasureSpec(dialogWidth, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(height-40, View.MeasureSpec.AT_MOST))
+                view.layout(0,0,view.measuredWidth,view.measuredHeight)
+                if(iteration%8==0) {
+                    frame.eraseColor(Color.TRANSPARENT)
+                    view.draw(canvas)
+                }
+            }
+            Snapshot.sendApplyNotifications()
+        }
+        fun await(name:String, condition:()->Boolean) {
+            println("DISCOVERY-NATIVE ${engine.name} dark=$dark $name")
+            System.out.flush()
+            repeat(650) { iteration ->
+                pump(iteration)
+                if(condition()) { modalPending=false; return }
+                Thread.sleep(4)
+            }
+            fail("Expected $name; dialog=${dialog()!=null}; actual text=${nodes(false).flatMap(::textOf)}")
+        }
+        fun checkPixels(label:String, name:String) {
+            val compose = checkNotNull(composeOwner())
+            val view = compose.view
+            assertTrue(view.isAttachedToWindow && view.width>0 && view.height>0)
+            val text=checkNotNull(labelNode(label))
+            val bounds=text.boundsInRoot
+            val image=Bitmap.createBitmap(view.width,view.height,Bitmap.Config.ARGB_8888)
+            try {
+                // Actual rendered text pixels, not a palette-only calculation.
+                image.eraseColor(if(dark) Color.BLACK else Color.WHITE)
+                view.draw(Canvas(image))
+                val x0=bounds.left.toInt().coerceIn(0,image.width-1)
+                val x1=bounds.right.toInt().coerceIn(x0+1,image.width)
+                val y0=bounds.top.toInt().coerceIn(0,image.height-1)
+                val y1=bounds.bottom.toInt().coerceIn(y0+1,image.height)
+                val colors=HashMap<Int,Int>()
+                for(y in y0 until y1) for(x in x0 until x1) {
+                    val pixel=image.getPixel(x,y)
+                    if(Color.alpha(pixel)==255) colors[pixel]=(colors[pixel]?:0)+1
+                }
+                val background=checkNotNull(colors.maxByOrNull{it.value}).key
+                val readable=colors.entries.filter { ColorUtils.calculateContrast(it.key,background)>=4.5 }
+                    .sumOf{it.value}
+                assertTrue("Actual label $label contrast pixels=$readable bounds=$bounds",readable>=5)
+                assertEquals("Actual modal background light/dark",!dark,
+                    ColorUtils.calculateLuminance(background)>0.5)
+                File(previews,"$name.png").outputStream().use{
+                    assertTrue(image.compress(Bitmap.CompressFormat.PNG,100,it))
+                }
+            } finally { image.recycle() }
+        }
+        fun clickDialog(label:String) {
+            modalPending=true
+            val node=checkNotNull(actionNode(label))
+            assertTrue(node.touchBoundsInRoot.height>=47f)
+            assertTrue(checkNotNull(node.config.getOrNull(SemanticsActions.OnClick)?.action)())
+        }
+
+        try {
+            activity.supportFragmentManager.beginTransaction().add(root.id,fragment).commitNow()
+            val binding=FragmentExploreBinding.bind(fragment.requireView())
+            binding.topBar.setFiltersExpanded(true)
+            val bar=binding.topBar.selectsBar.getChildAt(0) as RecyclerView
+            await("all actual global selectors loaded") { bar.adapter?.itemCount==3 }
+            binding.topBar.setFiltersExpanded(true)
+            val map=checkNotNull(ExploreAdapter.exploreInfoMapList[sourceKey])
+            val epochField=ExploreFragment::class.java.getDeclaredField("discoverKindsRequestVersion").apply { isAccessible=true }
+            fun ownerEpoch()=epochField.getLong(fragment)
+            val switchSource=ExploreFragment::class.java.getDeclaredMethod("selectDiscoverSource",BookSourcePart::class.java)
+                .apply { isAccessible=true }
+            fun switchTo(key:String) {
+                // Invoke the actual SourceSelectDialog callback, not a test assignment of selected fields.
+                val part=worker { checkNotNull(appDb.bookSourceDao.getBookSourcePart(key)) }
+                switchSource.invoke(fragment,part)
+                binding.topBar.setFiltersExpanded(true)
+            }
+            fun activeJobs()=checkNotNull(fragment.viewLifecycleOwner.lifecycleScope.coroutineContext[Job]).children.toSet()
+            fun open(index:Int, selected:String) {
+                bar.scrollToPosition(index)
+                await("visible real top selector $index") {
+                    (bar.findViewHolderForAdapterPosition(index)?.itemView as? TextView)?.let{
+                        it.isShown && it.text.toString()=="${labels[index]}: $selected"
+                    }==true
+                }
+                modalPending=true
+                assertTrue(checkNotNull(bar.findViewHolderForAdapterPosition(index)).itemView.performClick())
+                await("attached actual dialog ${labels[index]}") {
+                    labelNode(labels[index])!=null && actionNode(options[index][0])!=null &&
+                        actionNode(options[index][1])!=null
+                }
+                assertEquals(true,actionNode(selected)?.config?.getOrNull(SemanticsProperties.Selected))
+                assertTrue(checkNotNull(actionNode(options[index][0])).boundsInRoot.top <
+                    checkNotNull(actionNode(options[index][1])).boundsInRoot.top)
+                val selectedIndex=options[index].indexOf(selected)
+                // Actual selected glyph contrast and a distinct unselected row,
+                // not merely the selected semantics marker.
+                checkPixels(selected,"${engine.name}-$dark-$index-selected-$selectedIndex")
+                val unselected=options[index].first { it!=selected }
+                checkPixels(unselected,"${engine.name}-$dark-$index-unselected-for-$selectedIndex")
+            }
+            labels.indices.forEach { index ->
+                val initial=options[index][0]
+                val next=options[index][1]
+                val count="fixture-calls-$index"
+                open(index,initial)
+                clickDialog(app.getString(R.string.cancel))
+                await("cancel closes $index"){dialogView()==null && fragment.childFragmentManager.fragments.none{it is ComposeChoiceListDialog}}
+                assertEquals(initial,map[labels[index]])
+                assertNull(map[count])
+                open(index,initial)
+                clickDialog(next)
+                await("actual cache refresh/selection $index") {
+                    dialogView()==null && map[labels[index]]==next && map[count]=="1" &&
+                        (bar.findViewHolderForAdapterPosition(index)?.itemView as? TextView)
+                            ?.text?.toString()=="${labels[index]}: $next"
+                }
+                open(index,next)
+                clickDialog(app.getString(R.string.cancel))
+                await("cancel reopened $index"){dialogView()==null && fragment.childFragmentManager.fragments.none{it is ComposeChoiceListDialog}}
+                assertEquals(next,map[labels[index]])
+                assertEquals("1",map[count])
+                // Exercise the actual dialog's registered Android Back handler,
+                // including cache identity and absence of a refresh generation.
+                val cached=worker { runBlocking { source.exploreKinds() } }
+                val beforeBack=ownerEpoch()
+                open(index,next)
+                (checkNotNull(dialog()?.dialog) as ComponentDialog).onBackPressedDispatcher.onBackPressed()
+                await("system Back closes $index"){dialogView()==null && fragment.childFragmentManager.fragments.none{it is ComposeChoiceListDialog}}
+                assertEquals(beforeBack,ownerEpoch())
+                assertEquals(next,map[labels[index]])
+                assertEquals("1",map[count])
+                assertSame(cached,worker { runBlocking { source.exploreKinds() } })
+            }
+
+            fun startBlockedAction(selected:String,newValue:String): Pair<NativeDiscoveryAsyncFixture.Gate,List<Job>> {
+                val gate=NativeDiscoveryAsyncFixture.reset()
+                map["fixture-delay-action"]="1"
+                open(0,selected)
+                val before=activeJobs()
+                clickDialog(newValue)
+                await("old source action reaches deterministic IO latch") { gate.started.count==0L && dialogView()==null }
+                val jobs=activeJobs().filter { it !in before && it.isActive }
+                assertTrue("Actual committed action coroutine still waiting",jobs.isNotEmpty())
+                map["fixture-delay-action"]="0"
+                return gate to jobs
+            }
+            fun finishBlocked(gate:NativeDiscoveryAsyncFixture.Gate,jobs:List<Job>) {
+                gate.release.countDown()
+                await("actual prior IO/action coroutine completed") { jobs.all { it.isCompleted } }
+            }
+            fun visibleTag(index:Int,text:String) = (bar.findViewHolderForAdapterPosition(index)?.itemView as? TextView)
+                ?.let { it.isShown && it.text.toString()==text }==true
+            fun visibleSourceFirstTag(count:Int,text:String): Boolean {
+                if(bar.adapter?.itemCount!=count)return false
+                binding.topBar.setFiltersExpanded(true)
+                bar.scrollToPosition(0)
+                return visibleTag(0,text)
+            }
+
+            // Same source, later explicit selection wins the UI reload generation.
+            val (firstGate,firstJobs)=startBlockedAction(options[0][1],options[0][2])
+            open(1,options[1][1]);clickDialog(options[1][0])
+            await("newer same-source choice refreshed") { dialogView()==null && map["fixture-calls-1"]=="2" &&
+                visibleTag(1,"模式: ${options[1][0]}") }
+            val sameEpoch=ownerEpoch()
+            finishBlocked(firstGate,firstJobs)
+            assertEquals("old action still executed once in own map","2",map["fixture-calls-0"])
+            assertEquals("older action must not initiate another reload",sameEpoch,ownerEpoch())
+            assertEquals(options[1][0],map[labels[1]])
+
+            // A committed action may complete on source A after the user switched to B.
+            val (oldGate,oldJobs)=startBlockedAction(options[0][2],options[0][0])
+            switchTo(secondKey)
+            await("actual source B controls loaded") { visibleSourceFirstTag(1,"备用线: 乙一") }
+            val secondMap=checkNotNull(ExploreAdapter.exploreInfoMapList[secondKey])
+            val secondSnapshot=secondMap.toMap()
+            val secondEpoch=ownerEpoch()
+            finishBlocked(oldGate,oldJobs)
+            assertEquals("3",map["fixture-calls-0"])
+            assertEquals(secondEpoch,ownerEpoch())
+            assertEquals(secondSnapshot,secondMap.toMap())
+            assertTrue(visibleTag(0,"备用线: 乙一"))
+
+            // Also cover the actual suspended source-kind read itself, not just the
+            // action callback. Refresh B with a blocked explore rule, switch to A,
+            // then complete the old B IO. Its result must not replace A's real tags.
+            val kindsGate=NativeDiscoveryAsyncFixture.reset()
+            secondMap["fixture-delay-kinds"]="1"
+            val beforeKinds=activeJobs()
+            val refresh=ExploreFragment::class.java.getDeclaredMethod("refreshModernDiscoverKinds").apply { isAccessible=true }
+            refresh.invoke(fragment)
+            await("source B actual kinds IO waiting") { kindsGate.started.count==0L }
+            val kindJobs=activeJobs().filter { it !in beforeKinds && it.isActive }
+            assertTrue(kindJobs.isNotEmpty())
+            switchTo(sourceKey)
+            await("source A restored while B kinds still suspended") {
+                visibleSourceFirstTag(3,"线路: ${options[0][0]}")
+            }
+            val finalEpoch=ownerEpoch()
+            val finalSnapshot=map.toMap()
+            finishBlocked(kindsGate,kindJobs)
+            assertEquals(finalEpoch,ownerEpoch())
+            assertEquals(finalSnapshot,map.toMap())
+            assertEquals(3,bar.adapter?.itemCount)
+            assertTrue(visibleTag(0,"线路: ${options[0][0]}"))
+        } finally {
+            NativeDiscoveryAsyncFixture.releaseCurrent()
+            frame.recycle()
+            owner.pause().stop().destroy()
+            ExploreAdapter.exploreInfoMapList.remove(sourceKey)
+            ExploreAdapter.exploreInfoMapList.remove(secondKey)
+            worker {
+                runBlocking { source.clearExploreKindsCache(); second.clearExploreKindsCache() }
+                appDb.bookSourceDao.delete(sourceKey); appDb.bookSourceDao.delete(secondKey)
+            }
+            AppConfig.modernDiscoverySourceUrl=oldSource
+            AppConfig.discoveryPageMode=oldDiscoveryMode
+            AppConfig.dialogAlpha=oldDialogAlpha
+            AppConfig.themeMode=oldMode
+            AppConfig.isEInkMode=oldInk
+            UiDesignPreferences.write(app,oldDesign)
+        }
+    }
+
+    private fun findComposeRoot(view:View):ViewRootForTest? {
+        if(view is ViewRootForTest)return view
+        if(view is ViewGroup) for(i in 0 until view.childCount)
+            findComposeRoot(view.getChildAt(i))?.let{return it}
+        return null
+    }
+}

@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ai_nav_models_services">Models and services</string>
+    <string name="ai_nav_providers">AI providers and models</string>
+    <string name="ai_nav_feature_models">Feature models</string>
+    <string name="ai_nav_models_summary">Ask AI, summaries and multi-character reading</string>
+    <string name="ai_nav_ask_model">Ask AI while reading</string>
+    <string name="ai_nav_summary_model">Article summaries</string>
+    <string name="ai_nav_role_model">Multi-character reading model</string>
+    <string name="ai_nav_image">Image generation</string>
+    <string name="ai_nav_image_default">Default image provider</string>
+    <string name="ai_nav_web_and_tools">Web and tools</string>
+    <string name="ai_nav_web">Web search</string>
+    <string name="ai_nav_web_summary">Free search: %1$s · Tavily: %2$s</string>
+    <string name="ai_nav_tools">Tools and permissions</string>
+    <string name="ai_nav_tools_summary">%1$d enabled tools</string>
+    <string name="ai_nav_mcp">MCP services</string>
+    <string name="ai_nav_knowledge_extensions">Knowledge and extensions</string>
+    <string name="ai_nav_skills">Skills</string>
+    <string name="ai_nav_advanced">Advanced</string>
+    <string name="ai_nav_conversation_performance">Conversation and performance</string>
+    <string name="ai_nav_advanced_summary">Sending, thinking and context</string>
+    <string name="ai_nav_conversation">Conversation</string>
+    <string name="ai_nav_free_search">Free search</string>
+    <string name="ai_nav_tavily">Tavily search</string>
+</resources>

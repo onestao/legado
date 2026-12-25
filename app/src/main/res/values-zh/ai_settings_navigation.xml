@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ai_nav_models_services">模型与服务</string>
+    <string name="ai_nav_providers">AI 供应商与模型</string>
+    <string name="ai_nav_feature_models">各功能模型</string>
+    <string name="ai_nav_models_summary">正文问 AI、文章总结、多角色朗读</string>
+    <string name="ai_nav_ask_model">正文问 AI 模型</string>
+    <string name="ai_nav_summary_model">文章总结模型</string>
+    <string name="ai_nav_role_model">多角色主模型</string>
+    <string name="ai_nav_image">图像生成</string>
+    <string name="ai_nav_image_default">默认图像生成供应商</string>
+    <string name="ai_nav_web_and_tools">联网与工具</string>
+    <string name="ai_nav_web">联网搜索</string>
+    <string name="ai_nav_web_summary">免费搜索：%1$s · Tavily：%2$s</string>
+    <string name="ai_nav_tools">工具与权限</string>
+    <string name="ai_nav_tools_summary">已启用 %1$d 个工具</string>
+    <string name="ai_nav_mcp">MCP 服务</string>
+    <string name="ai_nav_knowledge_extensions">知识与扩展</string>
+    <string name="ai_nav_skills">技能</string>
+    <string name="ai_nav_advanced">高级</string>
+    <string name="ai_nav_conversation_performance">会话与性能</string>
+    <string name="ai_nav_advanced_summary">发送、思考显示与上下文</string>
+    <string name="ai_nav_conversation">会话</string>
+    <string name="ai_nav_free_search">免费搜索</string>
+    <string name="ai_nav_tavily">Tavily 搜索</string>
+</resources>

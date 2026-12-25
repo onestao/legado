@@ -117,7 +117,8 @@ class NativeSpeechRatePopupInteractionTest {
                     Box(Modifier.fillMaxSize()) {
                         QuickSpeedStrip(ReadAloudPlayerPanel.PlayerUiState(speechRate = global.value,
                             followSystemSpeechRate = false, actualRoute = route, voiceSpeedCorrection = correction.value),
-                            colors, onOpenGlobalSpeed = { popup.value = 1 }, onOpenVoiceSpeed = { popup.value = 2 })
+                            colors, onOpenGlobalSpeed = { popup.value = 1 }, onOpenVoiceSpeed = { popup.value = 2 },
+                            globalEditing = popup.value == 1, correctionEditing = popup.value == 2)
                         if (popup.value == 1) GlobalSpeechRateDialog(global.value, false,
                             onApply = { value, follow -> globalCalls += value to follow; global.value = value },
                             onDismiss = { popup.value = 0 }, route = SpeechRoute(engineType = SpeechRoute.ENGINE_SYSTEM),
@@ -268,7 +269,12 @@ class NativeSpeechRatePopupInteractionTest {
                 settle()
             }
             settle()
+            assertEquals(false, tag(host, "player-speed-global").config.getOrNull(SemanticsProperties.Selected))
+            assertEquals(false, tag(host, "player-speed-correction").config.getOrNull(SemanticsProperties.Selected))
             val globalDecor = open("player-speed-global",1)
+            assertEquals(true, tag(host, "player-speed-global").config.getOrNull(SemanticsProperties.Selected))
+            assertEquals(false, tag(host, "player-speed-correction").config.getOrNull(SemanticsProperties.Selected))
+            assertTrue(tag(globalDecor, "speed-popup-value").boundsInRoot.width > 0f)
             frame(globalDecor,"speed-global-" + engine.name + (if (large) "-small" else "") + if (inline) "-inline" else "")
             assertTrue("Opening a global popup must never migrate saved rate",globalCalls.isEmpty())
             assertTrue(nodes(globalDecor).any {
@@ -280,7 +286,10 @@ class NativeSpeechRatePopupInteractionTest {
             assertEquals(0,correctionCalls)
             assertEquals(1.0f,SpeechSpeedManager.resolve(route).effectiveMultiplier,0.001f)
             close(globalDecor)
+            assertEquals(false, tag(host, "player-speed-global").config.getOrNull(SemanticsProperties.Selected))
             val voiceDecor = open("player-speed-correction",2)
+            assertEquals(true, tag(host, "player-speed-correction").config.getOrNull(SemanticsProperties.Selected))
+            assertTrue(tag(voiceDecor, "speed-correction-target").boundsInRoot.width > 0f)
             frame(voiceDecor,"speed-correction-" + engine.name + (if (large) "-small" else "") + if (inline) "-inline" else "")
             // Compact dialogs may already fit at large font size. Exercise physical scrolling
             // when necessary, not a forced drag on a fully visible non-scrolling dialog.

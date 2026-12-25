@@ -191,6 +191,16 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     private var bottomNavigationConfigSignature: String? = null
     private var bottomNavigationInset = 0
     private var mainChromeSnapshot by mutableStateOf(MainChromeSnapshot())
+    // Diagnostic reference only in a debug test package; no new source binding,
+    // state write, observation or capture. Instrumentation validates actual route
+    // and successful raw draw counts, not a mocked flag.
+    internal var mainChromeRawReaderForTest: io.legado.app.ui.widget.compose.RawBackdropReader? = null
+        private set
+    private var mainChromeDebugChromatic by mutableStateOf<Boolean?>(null)
+    internal fun setMainChromeChromaticForTest(value: Boolean?) {
+        check(BuildConfig.DEBUG && packageName == "io.legado.app.tts.test")
+        mainChromeDebugChromatic = value
+    }
     private var mainChromeBadgeCount = 0
     private val renderedEInkMode = AppConfig.isEInkMode
     private var mainPagerScrollActive = false
@@ -212,7 +222,16 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     private fun initNativeMainChrome() = binding.run {
         mainNativeChrome.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
         mainNativeChrome.setContent {
-            MainNativeChrome(mainChromeSnapshot, onClick = ::dispatchMainChromeItem, onLongClick = ::longPressMainChromeItem)
+            MainNativeChrome(mainChromeSnapshot, onClick = ::dispatchMainChromeItem,
+                onLongClick = ::longPressMainChromeItem, rawHost = bottomNavigationGlassView,
+                onDragCommit = ::commitMainChromeDrag,
+                onRawReader = if (BuildConfig.DEBUG && packageName == "io.legado.app.tts.test") {
+                    { value: io.legado.app.ui.widget.compose.RawBackdropReader? ->
+                        mainChromeRawReaderForTest = value
+                    }
+                } else null,
+                chromatic = if (BuildConfig.DEBUG && packageName == "io.legado.app.tts.test")
+                    mainChromeDebugChromatic ?: true else true)
         }
         syncNativeMainChromeVisibility()
         publishMainChromeSnapshot()
@@ -227,6 +246,18 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
             handleNavigationItemSelected(item, closeSidebar = true)
         }
     }
+
+    private fun commitMainChromeDrag(itemId: Int) {
+        // Dragging across slots is a selection, never a reselect action.
+        val item = binding.bottomNavigationView.menu.findItem(itemId) ?: return
+        if (!usesNativeMainChrome() || !item.isVisible || !item.isEnabled ||
+            itemId == getBottomNavigationItemId(pagePosition)) return
+        handleNavigationItemSelected(item, closeSidebar = true)
+    }
+
+    private fun liquidMainChromeReady() = usesNativeMainChrome() && !isStandardBottomMode() &&
+        AppConfig.bottomBarEffectMode == "glass" && UiGlassPolicy.allowed(this) &&
+        binding.bottomNavigationGlassView.isShown && binding.bottomNavigationGlassView.glassReady
 
     private fun longPressMainChromeItem(itemId: Int) {
         if (itemId == R.id.menu_discovery && isDiscoveryRssMerged()) toggleMergedDiscoveryNavTarget()
@@ -253,6 +284,23 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         }
     }
 
+    private fun shortMainChromeTitle(itemId: Int, title: String): String {
+        val locales = resources.configuration.locales
+        if (locales.isEmpty) return title
+        val language = locales[0].language
+        if (language != "en" && language != "zh") return title
+        if (itemId == R.id.menu_discovery && isDiscoveryRssMerged()) return title
+        val pair = when (itemId) {
+            R.id.menu_bookshelf -> R.string.bookshelf to R.string.main_chrome_books
+            R.id.menu_discovery -> R.string.discovery to R.string.main_chrome_discover
+            R.id.menu_rss -> R.string.rss to R.string.main_chrome_rss
+            R.id.menu_read_record -> R.string.read_record to R.string.main_chrome_stats
+            R.id.menu_my_config -> R.string.my to R.string.main_chrome_me
+            else -> return title
+        }
+        return if (getString(pair.first) == title) getString(pair.second) else title
+    }
+
     private fun publishMainChromeSnapshot() = binding.run {
         if (!usesNativeMainChrome()) return@run
         val selectedId = getBottomNavigationItemId(pagePosition)
@@ -270,6 +318,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
                     badge = if (item.itemId == R.id.menu_bookshelf) mainChromeBadgeCount else 0,
                     longPress = item.itemId == R.id.menu_discovery && isDiscoveryRssMerged(),
                     enabled = item.isEnabled,
+                    shortTitle = shortMainChromeTitle(item.itemId, item.title?.toString().orEmpty()),
                 ))
             }
         }
@@ -278,7 +327,9 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
             mainPagerScrollActive && previous.tabs.map { tab -> tab.menuId } == tabs.map { tab -> tab.menuId }
         }
         mainChromeSnapshot = MainChromeSnapshot(tabs, selectedId, isStandardBottomMode(),
-            animate = mainPageMotionEnabled(), pagerProgress = progress)
+            animate = mainPageMotionEnabled(), pagerProgress = progress,
+            liquidLensReady = liquidMainChromeReady(),
+            lensDepthDp = UiDesignPreferences.readGlassBlur(this@MainActivity).lensDp)
     }
     private val sidebarTouchSlop by lazy {
         ViewConfiguration.get(this).scaledTouchSlop
@@ -968,7 +1019,11 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
                 maxOf(it, 80.dpToPx()) else it
         }
         val floatingContentHeight = resources.getDimensionPixelSize(R.dimen.main_bottom_bar_height).let {
-            if (usesNativeMainChrome()) maxOf(it, 63.dpToPx()) else it
+            if (usesNativeMainChrome()) {
+                val labelExtra = (14f * (io.legado.app.base.AppContextWrapper.getFontScale(this@MainActivity) - 1f))
+                    .coerceAtLeast(0f).dpToPx()
+                maxOf(it, 63.dpToPx() + labelExtra.toInt())
+            } else it
         }
         bottomControls.setPadding(
             if (standardMode) 0 else outerPadding,
@@ -1580,6 +1635,8 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         binding.run {
             bottomNavigationGlassView.onGlassReadyChanged = null
             searchButtonGlassView.onGlassReadyChanged = null
+            if (mainChromeSnapshot.liquidLensReady && !liquidMainChromeReady())
+                mainChromeSnapshot = mainChromeSnapshot.copy(liquidLensReady = false)
             val standardMode = isStandardBottomMode()
             val nativeFloating = usesNativeMainChrome() && !standardMode
             val nativeMiuix = UiDesignPreferences.read(this@MainActivity).engine == UiDesignEngine.MIUIX
@@ -1733,7 +1790,11 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
                 bottomNavigationShellOverlay.background = if (ready) createLiquidGlassShellDrawable(
                     glassLevel, bottomPillRadius, oval = false, selected = false
                 ) else createSolidBottomShellDrawable(bottomPillRadius, oval = false)
+                mainChromeSnapshot = mainChromeSnapshot.copy(liquidLensReady = liquidMainChromeReady(),
+                    lensDepthDp = UiDesignPreferences.readGlassBlur(this@MainActivity).lensDp)
             }
+            mainChromeSnapshot = mainChromeSnapshot.copy(liquidLensReady = liquidMainChromeReady(),
+                lensDepthDp = blurStrength.lensDp)
             searchButtonGlassView.onGlassReadyChanged = { ready ->
                 searchButtonShellOverlay.background = if (ready) createLiquidGlassShellDrawable(
                     glassLevel, searchPillRadius, oval = true, selected = false

@@ -773,7 +773,7 @@
     <string name="ai_fetch_models_click_toggle">Tap to toggle selection</string>
     <string name="ai_fetch_models_click_add_long_select">Tap to add, long press for multi-select</string>
     <string name="ai_manage_models">Manage models</string>
-    <string name="ai_manage_models_summary">%1$d models added</string>
+    <string name="ai_manage_models_summary">Models: %1$d</string>
     <string name="ai_edit_model">Edit model</string>
     <string name="ai_model_saved">Model saved</string>
     <string name="ai_mcp">MCP 服务器</string>

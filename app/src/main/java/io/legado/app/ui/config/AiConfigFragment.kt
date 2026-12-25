@@ -1,6 +1,13 @@
 package io.legado.app.ui.config
 
 import android.content.Intent
+import android.os.Bundle
+import androidx.annotation.StringRes
+import androidx.compose.foundation.layout.Column
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.lifecycle.lifecycleScope
 import io.legado.app.R
 import io.legado.app.constant.EventBus
@@ -12,6 +19,11 @@ import io.legado.app.help.http.newCallResponse
 import io.legado.app.help.http.importHttpClient as okHttpClient
 import io.legado.app.ui.config.compose.ComposeSettingFragment
 import io.legado.app.ui.config.compose.SettingActionSpec
+import io.legado.app.ui.config.compose.SettingItemSpec
+import io.legado.app.ui.widget.compose.AppManagementListRow
+import io.legado.app.ui.widget.compose.AppManagementMenuAction
+import io.legado.app.ui.widget.compose.rememberAppManagementPalette
+import io.legado.app.ui.widget.compose.showComposeChoiceListDialog
 import io.legado.app.ui.config.compose.SettingPageSpec
 import io.legado.app.ui.config.compose.SettingSectionSpec
 import io.legado.app.ui.config.compose.SettingSwitchSpec
@@ -46,7 +58,6 @@ class AiConfigFragment : ComposeSettingFragment() {
         const val KEY_IMPORT_DEFAULT_SKILL = "aiImportDefaultSkill"
         const val KEY_MANAGE_NATIVE_TOOLS = "aiManageNativeTools"
         const val KEY_AI_WORKSPACE = "aiWorkspace"
-        const val KEY_CONTEXT_COMPRESSION = "aiContextCompression"
         const val KEY_WORLD_BOOK_MANAGE = "aiWorldBookManage"
         const val KEY_DEFAULT_MODEL_SETTINGS = "aiDefaultModelSettings"
         const val KEY_IMAGE_GALLERY = "aiImageGallery"
@@ -55,8 +66,6 @@ class AiConfigFragment : ComposeSettingFragment() {
         const val KEY_ADD_MCP_SERVER = "aiAddMcpServer"
         const val KEY_MANAGE_MCP_SERVERS = "aiManageMcpServers"
     }
-
-    override val titleRes: Int = R.string.ai_setting
 
     override fun onViewCreated(view: android.view.View, savedInstanceState: android.os.Bundle?) {
         super.onViewCreated(view, savedInstanceState)
@@ -70,285 +79,400 @@ class AiConfigFragment : ComposeSettingFragment() {
         refreshUi()
     }
 
+    private var section = AiSettingsSection.ROOT
+    private var openTargetItem = true
+    override val autoOpenTargetItem: Boolean get() = openTargetItem
+
+    override val titleRes: Int get() = section.titleRes
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val intent = requireActivity().intent
+        val target = intent.getStringExtra("targetKey")?.trim()
+        section = AiSettingsRoutes.resolve(intent.getStringExtra(AiSettingsRoutes.EXTRA_SECTION), target)
+        openTargetItem = target == null || target !in AiSettingsRoutes.landingOnlyTargets
+        // Intent is the single source of routing for recreation/process restore;
+        // consuming the one-shot search target never sends the user back to root.
+        intent.putExtra(AiSettingsRoutes.EXTRA_SECTION, section.id)
+    }
+
+    override fun normalizeTargetKey(rawKey: String): String =
+        if (rawKey == "aiContextCompression") PreferKey.aiContextCompressionEnabled else rawKey
+
+    private fun openSection(section: AiSettingsSection) {
+        startActivity(Intent(requireContext(), ConfigActivity::class.java)
+            .putExtra("configTag", ConfigTag.AI_CONFIG)
+            .putExtra(AiSettingsRoutes.EXTRA_SECTION, section.id))
+    }
+
+    private fun entrance(key: String, destination: AiSettingsSection, summary: CharSequence) =
+        SettingActionSpec(key = key, title = getString(destination.titleRes),
+            summary = summary, onClick = { openSection(destination) })
+
+    private fun group(@StringRes title: Int, vararg items: SettingItemSpec) =
+        SettingSectionSpec(title = getString(title), items = items.toList())
+
+    private fun stateLabel(enabled: Boolean) =
+        getString(if (enabled) R.string.enabled else R.string.disabled)
+
+    private fun sceneModelRow(key: String, @StringRes title: Int, model: AiModelConfig?,
+        setter: (String?) -> Unit) = SettingActionSpec(
+        key = key, title = getString(title), summary = sceneModelLabel(key, model),
+        onClick = { selectDefaultModel(getString(title), AppConfig.aiExplicitSceneModelId(key), setter) }
+    )
+
     override fun buildPageSpec(): SettingPageSpec {
         val canEnable = AppConfig.aiCurrentModelConfig != null
-        val currentProvider = AppConfig.aiCurrentProvider
         val mcpServers = AppConfig.aiMcpServerList
         val enabledMcpCount = mcpServers.count { it.enabled }
         val imageProviders = AppConfig.aiImageProviderList
         val skills = AppConfig.aiSkillList
         val enabledSkillCount = skills.count { it.enabled }
         val worldBooks = AppConfig.aiWorldBookList
-        return SettingPageSpec(
-            titleRes = titleRes,
-            sections = listOf(
-                SettingSectionSpec(
-                    title = getString(R.string.ai_assistant),
-                    items = listOf(
-                        SettingSwitchSpec(
-                            key = PreferKey.aiAssistantEnabled,
-                            title = getString(R.string.ai_enable),
-                            summary = getString(
-                                if (canEnable) {
-                                    R.string.ai_enable_summary
-                                } else {
-                                    R.string.ai_enable_summary_disabled
-                                }
-                            ),
-                            checked = AppConfig.aiAssistantEnabled,
-                            enabled = canEnable,
-                            onCheckedChange = { AppConfig.aiAssistantEnabled = it }
-                        ),
-                        SettingActionSpec(
-                            key = KEY_IMPORT_DEFAULT_SKILL,
-                            title = getString(R.string.ai_import_default_skill),
-                            summary = getString(R.string.ai_import_default_skill_summary),
-                            onClick = ::importDefaultSkill
-                        ),
-                        SettingActionSpec(
-                            key = PreferKey.aiSkillPrompt,
-                            title = getString(R.string.ai_skill_prompt),
-                            summary = if (skills.isEmpty()) {
-                                getString(R.string.ai_skill_prompt_summary_empty)
+        val sections = when (section) {
+            AiSettingsSection.ROOT -> listOf(
+                group(R.string.ai_assistant,
+                    SettingSwitchSpec(
+                        key = PreferKey.aiAssistantEnabled,
+                        title = getString(R.string.ai_enable),
+                        summary = getString(
+                            if (canEnable) {
+                                R.string.ai_enable_summary
                             } else {
-                                getString(
-                                    R.string.ai_skill_prompt_summary,
-                                    enabledSkillCount,
-                                    skills.size
-                                )
-                            },
-                            onClick = ::showManageSkillsDialog
-                        ),
-                        SettingActionSpec(
-                            key = KEY_MANAGE_NATIVE_TOOLS,
-                            title = getString(R.string.ai_manage_native_tools),
-                            summary = "${getString(R.string.ai_manage_native_tools_summary)} · ${AiToolRegistry.effectiveEnabledToolNames().size}",
-                            onClick = ::showManageNativeToolsDialog
-                        ),
-                        SettingActionSpec(
-                            key = KEY_AI_WORKSPACE,
-                            title = "AI 工作区",
-                            summary = "查看 Agent 创建、编辑和备份的文件",
-                            onClick = ::openAiWorkspace
-                        ),
-                        SettingActionSpec(
-                            key = PreferKey.aiAgentMaxToolRounds,
-                            title = "AI 工具轮次上限",
-                            summary = "${AppConfig.aiAgentMaxToolRounds} 轮",
-                            onClick = ::showAgentMaxToolRoundsDialog
-                        ),
-                        SettingActionSpec(
-                            key = PreferKey.aiReadToolMode,
-                            title = "正文问 AI 工具范围",
-                            summary = readToolModeLabel(),
-                            onClick = ::showReadToolModeDialog
-                        ),
-                        switch(
-                            key = PreferKey.aiEnterToSend,
-                            title = getString(R.string.ai_enter_to_send),
-                            summary = getString(R.string.ai_enter_to_send_summary),
-                            defaultValue = true
-                        ),
-                        switch(
-                            key = PreferKey.aiThinkingToolbarEnabled,
-                            title = "显示思考工具栏",
-                            summary = "关闭后聊天页不显示思考和工具调用过程卡片，不影响后台执行",
-                            defaultValue = true
-                        ),
-                        SettingActionSpec(
-                            key = KEY_CONTEXT_COMPRESSION,
-                            title = getString(R.string.ai_context_compression),
-                            summary = if (AppConfig.aiContextCompressionEnabled) {
-                                "${AppConfig.aiContextWindowTokens} / ${AppConfig.aiThinkingContextTokens}"
-                            } else {
-                                getString(R.string.ai_context_compression_summary_default)
-                            },
-                            onClick = ::showContextCompressionDialog
-                        ),
-                        SettingActionSpec(
-                            key = KEY_WORLD_BOOK_MANAGE,
-                            title = "世界书管理",
-                            summary = if (worldBooks.isEmpty()) {
-                                "未配置世界书"
-                            } else {
-                                "${worldBooks.count { it.enabled }}/${worldBooks.size} 启用 · ${worldBooks.sumOf { it.entries.size }} 条目"
-                            },
-                            onClick = {
-                                startActivity(Intent(requireContext(), AiWorldBookManageActivity::class.java))
+                                R.string.ai_enable_summary_disabled
                             }
                         ),
-                        SettingActionSpec(
-                            key = KEY_DEFAULT_MODEL_SETTINGS,
-                            title = "默认模型",
-                            summary = "问AI ${sceneModelLabel(PreferKey.aiAskModelId, AppConfig.aiAskModelConfig)} / 总结 ${sceneModelLabel(PreferKey.aiSummaryModelId, AppConfig.aiSummaryModelConfig)} / 多角色 ${sceneModelLabel(PreferKey.aiReadAloudRoleModelId, AppConfig.aiReadAloudRoleModelConfig)} / 生图 ${imageProviderLabel()}",
-                            onClick = ::showDefaultModelSettingsDialog
-                        ),
-                        SettingActionSpec(
-                            key = KEY_IMAGE_GALLERY,
-                            title = getString(R.string.ai_image_gallery),
-                            summary = getString(R.string.ai_image_gallery_summary),
-                            onClick = {
-                                startActivity(Intent(requireContext(), AiImageGalleryActivity::class.java))
-                            }
-                        ),
-                        SettingActionSpec(
-                            key = KEY_IMAGE_PROVIDER_MANAGE,
-                            title = getString(R.string.ai_image_provider_manage),
-                            summary = if (imageProviders.isEmpty()) {
-                                getString(R.string.ai_image_provider_summary_empty)
-                            } else {
-                                getString(
-                                    R.string.ai_image_provider_summary,
-                                    imageProviders.count { it.enabled },
-                                    imageProviders.size
-                                )
-                            },
-                            onClick = {
-                                startActivity(Intent(requireContext(), AiImageProviderManageActivity::class.java))
-                            }
-                        )
+                        checked = AppConfig.aiAssistantEnabled,
+                        enabled = canEnable,
+                        onCheckedChange = { AppConfig.aiAssistantEnabled = it }
                     )
                 ),
-                SettingSectionSpec(
-                    title = getString(R.string.ai_provider),
-                    items = listOf(
-                        SettingActionSpec(
-                            key = KEY_MANAGE_PROVIDERS,
-                            title = getString(R.string.ai_manage_providers),
-                            summary = if (AppConfig.aiProviderList.isEmpty()) {
-                                getString(R.string.ai_no_providers)
-                            } else {
-                                buildString {
-                                    append(currentProvider?.name ?: getString(R.string.ai_current_provider_summary_empty))
-                                    append(" · ")
-                                    append(getString(R.string.ai_manage_providers_summary, AppConfig.aiProviderList.size))
-                                }
-                            },
-                            onClick = {
-                                startActivity(Intent(requireContext(), AiProviderManageActivity::class.java))
+                group(R.string.ai_nav_models_services,
+                    SettingActionSpec(
+                        key = KEY_MANAGE_PROVIDERS,
+                        title = getString(R.string.ai_nav_providers),
+                        summary = if (AppConfig.aiProviderList.isEmpty()) {
+                            getString(R.string.ai_no_providers)
+                        } else {
+                            buildString {
+                                append(modelLabel(AppConfig.aiCurrentModelConfig))
+                                append(" · ")
+                                append(getString(R.string.ai_manage_providers_summary, AppConfig.aiProviderList.size))
                             }
-                        )
+                        },
+                        onClick = {
+                            startActivity(Intent(requireContext(), AiProviderManageActivity::class.java))
+                        }
+                    ),
+                    entrance(KEY_DEFAULT_MODEL_SETTINGS, AiSettingsSection.MODELS, getString(R.string.ai_nav_models_summary)),
+                    entrance(AiSettingsRoutes.IMAGE, AiSettingsSection.IMAGE, imageProviderLabel())
+                ),
+                group(R.string.ai_nav_web_and_tools,
+                    entrance(AiSettingsRoutes.WEB, AiSettingsSection.WEB,
+                        getString(R.string.ai_nav_web_summary, stateLabel(AppConfig.aiFreeSearchEnabled), stateLabel(AppConfig.aiTavilyEnabled))),
+                    entrance(AiSettingsRoutes.TOOLS, AiSettingsSection.TOOLS,
+                        getString(R.string.ai_nav_tools_summary, AiToolRegistry.effectiveEnabledToolNames().size)),
+                    entrance(KEY_MANAGE_MCP_SERVERS, AiSettingsSection.MCP,
+                        getString(R.string.ai_manage_mcp_servers_summary, enabledMcpCount, mcpServers.size))
+                ),
+                group(R.string.ai_nav_knowledge_extensions,
+                    SettingActionSpec(
+                        key = KEY_WORLD_BOOK_MANAGE,
+                        title = "世界书管理",
+                        summary = if (worldBooks.isEmpty()) {
+                            "未配置世界书"
+                        } else {
+                            "${worldBooks.count { it.enabled }}/${worldBooks.size} 启用 · ${worldBooks.sumOf { it.entries.size }} 条目"
+                        },
+                        onClick = {
+                            startActivity(Intent(requireContext(), AiWorldBookManageActivity::class.java))
+                        }
+                    ),
+                    entrance(PreferKey.aiSkillPrompt, AiSettingsSection.SKILLS,
+                        getString(R.string.ai_skill_prompt_summary, enabledSkillCount, skills.size)),
+                    SettingActionSpec(
+                        key = KEY_AI_WORKSPACE,
+                        title = "AI 工作区",
+                        summary = "查看 Agent 创建、编辑和备份的文件",
+                        onClick = ::openAiWorkspace
                     )
                 ),
-                SettingSectionSpec(
-                    title = getString(R.string.ai_mcp),
-                    items = listOf(
-                        SettingActionSpec(
-                            key = KEY_ADD_MCP_SERVER,
-                            title = getString(R.string.ai_add_mcp_server),
-                            summary = getString(R.string.ai_add_mcp_server_summary),
-                            onClick = { showEditMcpServerDialog() }
-                        ),
-                        SettingActionSpec(
-                            key = KEY_MANAGE_MCP_SERVERS,
-                            title = getString(R.string.ai_manage_mcp_servers),
-                            summary = if (mcpServers.isEmpty()) {
-                                getString(R.string.ai_no_mcp_servers)
-                            } else {
-                                getString(
-                                    R.string.ai_manage_mcp_servers_summary,
-                                    enabledMcpCount,
-                                    mcpServers.size
-                                )
-                            },
-                            onClick = ::showManageMcpServersDialog
-                        )
-                    )
-                ),
-                SettingSectionSpec(
-                    title = getString(R.string.ai_web_tools),
-                    items = listOf(
-                        SettingSwitchSpec(
-                            key = PreferKey.aiFreeSearchEnabled,
-                            title = getString(R.string.ai_free_search_enable),
-                            summary = getString(R.string.ai_free_search_enable_summary),
-                            checked = AppConfig.aiFreeSearchEnabled,
-                            onCheckedChange = { AppConfig.aiFreeSearchEnabled = it; refreshUi() }
-                        ),
-                        SettingActionSpec(
-                            key = PreferKey.aiFreeSearchEngine,
-                            title = getString(R.string.ai_free_search_engine),
-                            summary = if (AppConfig.aiFreeSearchEngine == AiFreeWebSearch.AUTO)
-                                getString(R.string.ai_free_search_auto)
-                            else AiFreeWebSearch.Engine.fromId(AppConfig.aiFreeSearchEngine)?.let(::freeSearchLabel).orEmpty(),
-                            onClick = ::showFreeSearchEngineDialog
-                        ),
-                        SettingActionSpec(
-                            key = PreferKey.aiFreeSearchPool,
-                            title = getString(R.string.ai_free_search_pool),
-                            summary = AiFreeWebSearch.engines.filter { it.id in AppConfig.aiFreeSearchPool }
-                                .joinToString(" · ") { it.label }.ifBlank { getString(R.string.ai_free_search_empty) },
-                            onClick = ::showFreeSearchPoolDialog
-                        ),
-                        SettingActionSpec(
-                            key = "aiFreeSearchTest",
-                            title = getString(R.string.ai_free_search_test),
-                            summary = getString(R.string.ai_free_search_test_summary),
-                            onClick = ::showFreeSearchTestDialog
-                        ),
-                        SettingActionSpec(
-                            key = PreferKey.aiFreeSearchSearxngUrl,
-                            title = "SearXNG",
-                            summary = AppConfig.aiFreeSearchSearxngUrl.ifBlank { getString(R.string.ai_free_search_instance) },
-                            onClick = { showFreeSearchInstanceDialog(true) }
-                        ),
-                        SettingActionSpec(
-                            key = PreferKey.aiFreeSearchDegoogUrl,
-                            title = "Degoog",
-                            summary = AppConfig.aiFreeSearchDegoogUrl.ifBlank { getString(R.string.ai_free_search_instance) },
-                            onClick = { showFreeSearchInstanceDialog(false) }
-                        ),
-                        SettingSwitchSpec(
-                            key = PreferKey.aiTavilyEnabled,
-                            title = getString(R.string.ai_tavily_enable),
-                            summary = getString(
-                                if (AppConfig.aiTavilyApiKey.isBlank()) {
-                                    R.string.ai_tavily_enable_summary_missing
-                                } else {
-                                    R.string.ai_tavily_enable_summary
-                                }
-                            ),
-                            checked = booleanSetting(PreferKey.aiTavilyEnabled, false),
-                            onCheckedChange = { updateBooleanSetting(PreferKey.aiTavilyEnabled, it) }
-                        ),
-                        SettingActionSpec(
-                            key = PreferKey.aiTavilyApiKey,
-                            title = getString(R.string.ai_tavily_api_key),
-                            summary = if (AppConfig.aiTavilyApiKey.isBlank()) {
-                                getString(R.string.ai_tavily_api_key_summary)
-                            } else {
-                                getString(R.string.ai_tavily_api_key_summary_ready)
-                            },
-                            onClick = ::showTavilyApiKeyDialog
-                        ),
-                        SettingActionSpec(
-                            key = PreferKey.aiTavilyBaseUrl,
-                            title = getString(R.string.ai_tavily_base_url),
-                            summary = AppConfig.aiTavilyBaseUrl,
-                            onClick = ::showTavilyBaseUrlDialog
-                        ),
-                        SettingActionSpec(
-                            key = PreferKey.aiTavilyTopic,
-                            title = getString(R.string.ai_tavily_topic),
-                            summary = tavilyTopicLabel(),
-                            onClick = ::showTavilyTopicDialog
-                        ),
-                        SettingActionSpec(
-                            key = PreferKey.aiTavilySearchDepth,
-                            title = getString(R.string.ai_tavily_search_depth),
-                            summary = tavilySearchDepthLabel(),
-                            onClick = ::showTavilySearchDepthDialog
-                        ),
-                        SettingActionSpec(
-                            key = PreferKey.aiTavilyMaxResults,
-                            title = getString(R.string.ai_tavily_max_results),
-                            summary = AppConfig.aiTavilyMaxResults.toString(),
-                            onClick = ::showTavilyMaxResultsDialog
-                        )
+                group(R.string.ai_nav_advanced,
+                    entrance(AiSettingsRoutes.ADVANCED, AiSettingsSection.ADVANCED, getString(R.string.ai_nav_advanced_summary))
+                )
+            )
+            AiSettingsSection.MODELS -> listOf(
+                group(R.string.ai_nav_feature_models,
+                    sceneModelRow(PreferKey.aiAskModelId, R.string.ai_nav_ask_model, AppConfig.aiAskModelConfig) { AppConfig.aiAskModelId = it },
+                    sceneModelRow(PreferKey.aiSummaryModelId, R.string.ai_nav_summary_model, AppConfig.aiSummaryModelConfig) { AppConfig.aiSummaryModelId = it },
+                    sceneModelRow(PreferKey.aiReadAloudRoleModelId, R.string.ai_nav_role_model, AppConfig.aiReadAloudRoleModelConfig) { AppConfig.aiReadAloudRoleModelId = it }
+                )
+            )
+            AiSettingsSection.IMAGE -> listOf(
+                group(R.string.ai_nav_image,
+                    SettingActionSpec(key = PreferKey.aiCurrentImageProviderId, title = getString(R.string.ai_nav_image_default),
+                        summary = imageProviderLabel(), onClick = ::selectDefaultImageProvider),
+                    SettingActionSpec(
+                        key = KEY_IMAGE_PROVIDER_MANAGE,
+                        title = getString(R.string.ai_image_provider_manage),
+                        summary = if (imageProviders.isEmpty()) {
+                            getString(R.string.ai_image_provider_summary_empty)
+                        } else {
+                            getString(
+                                R.string.ai_image_provider_summary,
+                                imageProviders.count { it.enabled },
+                                imageProviders.size
+                            )
+                        },
+                        onClick = {
+                            startActivity(Intent(requireContext(), AiImageProviderManageActivity::class.java))
+                        }
+                    ),
+                    SettingActionSpec(
+                        key = KEY_IMAGE_GALLERY,
+                        title = getString(R.string.ai_image_gallery),
+                        summary = getString(R.string.ai_image_gallery_summary),
+                        onClick = {
+                            startActivity(Intent(requireContext(), AiImageGalleryActivity::class.java))
+                        }
                     )
                 )
             )
-        )
+            AiSettingsSection.WEB -> listOf(
+                group(R.string.ai_nav_free_search,
+                    SettingSwitchSpec(
+                        key = PreferKey.aiFreeSearchEnabled,
+                        title = getString(R.string.ai_free_search_enable),
+                        summary = getString(R.string.ai_free_search_enable_summary),
+                        checked = AppConfig.aiFreeSearchEnabled,
+                        onCheckedChange = { AppConfig.aiFreeSearchEnabled = it; refreshUi() }
+                    ),
+                    SettingActionSpec(
+                        key = PreferKey.aiFreeSearchEngine,
+                        title = getString(R.string.ai_free_search_engine),
+                        summary = if (AppConfig.aiFreeSearchEngine == AiFreeWebSearch.AUTO)
+                            getString(R.string.ai_free_search_auto)
+                        else AiFreeWebSearch.Engine.fromId(AppConfig.aiFreeSearchEngine)?.let(::freeSearchLabel).orEmpty(),
+                        onClick = ::showFreeSearchEngineDialog
+                    ),
+                    SettingActionSpec(
+                        key = PreferKey.aiFreeSearchPool,
+                        title = getString(R.string.ai_free_search_pool),
+                        summary = AiFreeWebSearch.engines.filter { it.id in AppConfig.aiFreeSearchPool }
+                            .joinToString(" · ") { it.label }.ifBlank { getString(R.string.ai_free_search_empty) },
+                        onClick = ::showFreeSearchPoolDialog
+                    ),
+                    SettingActionSpec(
+                        key = "aiFreeSearchTest",
+                        title = getString(R.string.ai_free_search_test),
+                        summary = getString(R.string.ai_free_search_test_summary),
+                        onClick = ::showFreeSearchTestDialog
+                    ),
+                    SettingActionSpec(
+                        key = PreferKey.aiFreeSearchSearxngUrl,
+                        title = "SearXNG",
+                        summary = AppConfig.aiFreeSearchSearxngUrl.ifBlank { getString(R.string.ai_free_search_instance) },
+                        onClick = { showFreeSearchInstanceDialog(true) }
+                    ),
+                    SettingActionSpec(
+                        key = PreferKey.aiFreeSearchDegoogUrl,
+                        title = "Degoog",
+                        summary = AppConfig.aiFreeSearchDegoogUrl.ifBlank { getString(R.string.ai_free_search_instance) },
+                        onClick = { showFreeSearchInstanceDialog(false) }
+                    )
+                ),
+                group(R.string.ai_nav_tavily,
+                    SettingSwitchSpec(
+                        key = PreferKey.aiTavilyEnabled,
+                        title = getString(R.string.ai_tavily_enable),
+                        summary = getString(
+                            if (AppConfig.aiTavilyApiKey.isBlank()) {
+                                R.string.ai_tavily_enable_summary_missing
+                            } else {
+                                R.string.ai_tavily_enable_summary
+                            }
+                        ),
+                        checked = booleanSetting(PreferKey.aiTavilyEnabled, false),
+                        onCheckedChange = { updateBooleanSetting(PreferKey.aiTavilyEnabled, it) }
+                    ),
+                    SettingActionSpec(
+                        key = PreferKey.aiTavilyApiKey,
+                        title = getString(R.string.ai_tavily_api_key),
+                        summary = if (AppConfig.aiTavilyApiKey.isBlank()) {
+                            getString(R.string.ai_tavily_api_key_summary)
+                        } else {
+                            getString(R.string.ai_tavily_api_key_summary_ready)
+                        },
+                        onClick = ::showTavilyApiKeyDialog
+                    ),
+                    SettingActionSpec(
+                        key = PreferKey.aiTavilyBaseUrl,
+                        title = getString(R.string.ai_tavily_base_url),
+                        summary = AppConfig.aiTavilyBaseUrl,
+                        onClick = ::showTavilyBaseUrlDialog
+                    ),
+                    SettingActionSpec(
+                        key = PreferKey.aiTavilyTopic,
+                        title = getString(R.string.ai_tavily_topic),
+                        summary = tavilyTopicLabel(),
+                        onClick = ::showTavilyTopicDialog
+                    ),
+                    SettingActionSpec(
+                        key = PreferKey.aiTavilySearchDepth,
+                        title = getString(R.string.ai_tavily_search_depth),
+                        summary = tavilySearchDepthLabel(),
+                        onClick = ::showTavilySearchDepthDialog
+                    ),
+                    SettingActionSpec(
+                        key = PreferKey.aiTavilyMaxResults,
+                        title = getString(R.string.ai_tavily_max_results),
+                        summary = AppConfig.aiTavilyMaxResults.toString(),
+                        onClick = ::showTavilyMaxResultsDialog
+                    )
+                )
+            )
+            AiSettingsSection.TOOLS -> listOf(
+                group(R.string.ai_nav_tools,
+                    SettingActionSpec(
+                        key = KEY_MANAGE_NATIVE_TOOLS,
+                        title = getString(R.string.ai_manage_native_tools),
+                        summary = "${getString(R.string.ai_manage_native_tools_summary)} · ${AiToolRegistry.effectiveEnabledToolNames().size}",
+                        onClick = ::showManageNativeToolsDialog
+                    ),
+                    SettingActionSpec(
+                        key = PreferKey.aiReadToolMode,
+                        title = "正文问 AI 工具范围",
+                        summary = readToolModeLabel(),
+                        onClick = ::showReadToolModeDialog
+                    ),
+                    SettingActionSpec(
+                        key = PreferKey.aiAgentMaxToolRounds,
+                        title = "AI 工具轮次上限",
+                        summary = "${AppConfig.aiAgentMaxToolRounds} 轮",
+                        onClick = ::showAgentMaxToolRoundsDialog
+                    )
+                )
+            )
+            AiSettingsSection.MCP -> listOf(
+                SettingSectionSpec(items = mcpServers.map { server ->
+                    SettingActionSpec(key = "mcp:${server.id}", title = server.name, onClick = {
+                        AppConfig.aiMcpServerList.firstOrNull { it.id == server.id }?.let { showEditMcpServerDialog(it) }
+                    })
+                }),
+                group(R.string.ai_nav_mcp,
+                    SettingActionSpec(
+                        key = KEY_ADD_MCP_SERVER,
+                        title = getString(R.string.ai_add_mcp_server),
+                        summary = getString(R.string.ai_add_mcp_server_summary),
+                        onClick = { showEditMcpServerDialog() }
+                    )
+                )
+            )
+            AiSettingsSection.SKILLS -> listOf(
+                SettingSectionSpec(items = skills.map { skill ->
+                    SettingActionSpec(key = "skill:${skill.id}", title = skill.name, onClick = {
+                        AppConfig.aiSkillList.firstOrNull { it.id == skill.id }?.let { showSkillEditDialog(it) }
+                    })
+                }),
+                group(R.string.ai_nav_skills,
+                    SettingActionSpec(key = AiSettingsRoutes.ADD_SKILL, title = getString(R.string.ai_add_skill_manual),
+                        onClick = { showSkillEditDialog() }),
+                    SettingActionSpec(
+                        key = KEY_IMPORT_DEFAULT_SKILL,
+                        title = getString(R.string.ai_import_default_skill),
+                        summary = getString(R.string.ai_import_default_skill_summary),
+                        onClick = ::importDefaultSkill
+                    )
+                )
+            )
+            AiSettingsSection.ADVANCED -> listOf(
+                group(R.string.ai_nav_conversation,
+                    switch(
+                        key = PreferKey.aiEnterToSend,
+                        title = getString(R.string.ai_enter_to_send),
+                        summary = getString(R.string.ai_enter_to_send_summary),
+                        defaultValue = true
+                    ),
+                    switch(
+                        key = PreferKey.aiThinkingToolbarEnabled,
+                        title = "显示思考工具栏",
+                        summary = "关闭后聊天页不显示思考和工具调用过程卡片，不影响后台执行",
+                        defaultValue = true
+                    )
+                ),
+                group(R.string.ai_context_compression,
+                    SettingSwitchSpec(key = PreferKey.aiContextCompressionEnabled, title = getString(R.string.ai_context_compression_enabled),
+                        summary = getString(R.string.ai_context_compression_summary_default),
+                        checked = AppConfig.aiContextCompressionEnabled,
+                        onCheckedChange = { AppConfig.aiContextCompressionEnabled = it; refreshUi() }),
+                    SettingActionSpec(key = PreferKey.aiContextWindowTokens, title = getString(R.string.ai_context_tokens),
+                        summary = AppConfig.aiContextWindowTokens.toString(), onClick = { showTokenSelector(true) }),
+                    SettingActionSpec(key = PreferKey.aiThinkingContextTokens, title = getString(R.string.ai_thinking_context_tokens),
+                        summary = AppConfig.aiThinkingContextTokens.toString(), onClick = { showTokenSelector(false) })
+                )
+            )
+        }
+        return SettingPageSpec(titleRes = titleRes, sections = sections)
+    }
+
+    override fun pageHeaderKeys(page: SettingPageSpec): Set<String> =
+        page.sections.flatMap { it.items }.map { it.key }
+            .filter { it.startsWith("mcp:") || it.startsWith("skill:") }.toSet()
+
+    @Composable
+    override fun PageHeader(page: SettingPageSpec, onItemClick: (SettingItemSpec) -> Unit) {
+        val palette = rememberAppManagementPalette()
+        val records = page.sections.flatMap { it.items }.associateBy { it.key }
+        Column {
+            if (section == AiSettingsSection.MCP) AppConfig.aiMcpServerList.forEach { server ->
+                key(server.id) {
+                    val spec = records["mcp:${server.id}"] ?: return@key
+                    AppManagementListRow(
+                        modifier = Modifier.testTag(spec.key), palette = palette,
+                        title = server.name, subtitle = listOfNotNull(stateLabel(server.enabled),
+                            runCatching { android.net.Uri.parse(server.endpoint).host }.getOrNull()?.takeIf { it.isNotBlank() }
+                        ).joinToString(" · "),
+                        selectionVisible = false, drawPanelImage = false,
+                        onClick = { onItemClick(spec) }, switchChecked = server.enabled,
+                        onSwitchChange = { enabled ->
+                            val current = AppConfig.aiMcpServerList
+                            if (current.any { it.id == server.id && it.enabled != enabled }) {
+                                AppConfig.aiMcpServerList = current.map {
+                                    if (it.id == server.id) it.copy(enabled = enabled) else it
+                                }
+                                refreshUi()
+                            }
+                        },
+                        moreActions = listOf(AppManagementMenuAction(getString(R.string.ai_remove_mcp_server), danger = true) {
+                            AppConfig.aiMcpServerList.firstOrNull { it.id == server.id }?.let(::confirmRemoveMcpServer)
+                        })
+                    )
+                }
+            }
+            if (section == AiSettingsSection.SKILLS) AppConfig.aiSkillList.forEach { skill ->
+                key(skill.id) {
+                    val spec = records["skill:${skill.id}"] ?: return@key
+                    AppManagementListRow(
+                        modifier = Modifier.testTag(spec.key), palette = palette,
+                        title = skill.name, subtitle = stateLabel(skill.enabled),
+                        selectionVisible = false, drawPanelImage = false,
+                        onClick = { onItemClick(spec) }, switchChecked = skill.enabled,
+                        onSwitchChange = { enabled ->
+                            val current = AppConfig.aiSkillList
+                            if (current.any { it.id == skill.id && it.enabled != enabled }) {
+                                AppConfig.aiSkillList = current.map {
+                                    if (it.id == skill.id) it.copy(enabled = enabled) else it
+                                }
+                                refreshUi()
+                            }
+                        },
+                        moreActions = listOf(AppManagementMenuAction(getString(R.string.delete), danger = true) {
+                            AppConfig.aiSkillList.firstOrNull { it.id == skill.id }?.let(::confirmRemoveSkill)
+                        })
+                    )
+                }
+            }
+        }
     }
 
     override fun onSettingPreferenceChanged(key: String) {
@@ -449,53 +573,34 @@ class AiConfigFragment : ComposeSettingFragment() {
         }
     }
 
-    private fun showDefaultModelSettingsDialog() {
-        val items = listOf(
-            "正文问 AI：${sceneModelLabel(PreferKey.aiAskModelId, AppConfig.aiAskModelConfig)}",
-            "文章总结：${sceneModelLabel(PreferKey.aiSummaryModelId, AppConfig.aiSummaryModelConfig)}",
-            "多角色：${sceneModelLabel(PreferKey.aiReadAloudRoleModelId, AppConfig.aiReadAloudRoleModelConfig)}",
-            "图像生成供应商：${imageProviderLabel()}"
-        )
-        showComposeActionListDialog(
-            title = "默认模型",
-            labels = items
-        ) { index ->
-            when (index) {
-                0 -> selectDefaultModel("正文问 AI 模型", AppConfig.aiExplicitSceneModelId(PreferKey.aiAskModelId)) {
-                    AppConfig.aiAskModelId = it
-                }
-                1 -> selectDefaultModel("文章总结模型", AppConfig.aiExplicitSceneModelId(PreferKey.aiSummaryModelId)) {
-                    AppConfig.aiSummaryModelId = it
-                }
-                2 -> selectDefaultModel("多角色模型", AppConfig.aiExplicitSceneModelId(PreferKey.aiReadAloudRoleModelId)) {
-                    AppConfig.aiReadAloudRoleModelId = it
-                }
-                3 -> selectDefaultImageProvider()
-            }
-        }
-    }
-
     private fun selectDefaultModel(
         title: String,
         currentId: String?,
         onSelect: (String?) -> Unit
     ) {
-        val models = AppConfig.aiModelConfigList
+        val providers = AppConfig.aiProviderList
+        val order = providers.mapIndexed { index, provider -> provider.id to index }.toMap()
+        val models = AppConfig.aiModelConfigList.sortedBy { order[it.providerId] ?: Int.MAX_VALUE }
         if (models.isEmpty()) {
             toastOnUi(R.string.ai_no_models)
             return
         }
-        val providerNameMap = AppConfig.aiProviderList.associateBy({ it.id }, { it.name })
-        showComposeActionListDialog(
+        val providerNameMap = providers.associateBy({ it.id }, { it.name })
+        showComposeChoiceListDialog(
             title = title,
-            labels = listOf(getString(R.string.ai_follow_default_model) + if (currentId == null) " ✓" else "") + models.map { model ->
+            labels = listOf(getString(R.string.ai_follow_default_model)) + models.map { model ->
                 val label = providerNameMap[model.providerId]?.takeIf { it.isNotBlank() }
-                    ?.let { "${model.modelId} - $it" }
-                    ?: model.modelId
-                if (model.id == currentId) "$label ✓" else label
-            }
+                    ?.let { "${model.modelId} - $it" } ?: model.modelId
+                label
+            },
+            selectedIndex = if (currentId == null) 0 else models.indexOfFirst { it.id == currentId }
+                .takeIf { it >= 0 }?.plus(1) ?: -1
         ) { index ->
-            if (index == 0) onSelect(null) else onSelect(models[index - 1].id)
+            if (index == 0) onSelect(null) else {
+                val id = models.getOrNull(index - 1)?.id ?: return@showComposeChoiceListDialog
+                if (AppConfig.aiModelConfigList.none { it.id == id }) return@showComposeChoiceListDialog
+                onSelect(id)
+            }
             refreshUi()
         }
     }
@@ -585,6 +690,7 @@ class AiConfigFragment : ComposeSettingFragment() {
                     enabled = enabled
                 )
                 val targetIndex = servers.indexOfFirst { it.id == updated.id }
+                if (server != null && targetIndex < 0) return@showComposeTextFormDialogWithChecks
                 if (targetIndex >= 0) {
                     servers[targetIndex] = updated
                 } else {
@@ -595,51 +701,6 @@ class AiConfigFragment : ComposeSettingFragment() {
                 toastOnUi(R.string.ai_mcp_server_saved)
             }
         )
-    }
-
-    private fun showManageMcpServersDialog() {
-        val servers = AppConfig.aiMcpServerList
-        if (servers.isEmpty()) {
-            toastOnUi(R.string.ai_no_mcp_servers)
-            return
-        }
-        showComposeActionListDialog(
-            title = getString(R.string.ai_manage_mcp_servers),
-            labels = servers.map { server ->
-                buildString {
-                    append(server.name)
-                    if (!server.enabled) append(" (off)")
-                }
-            }
-        ) { index ->
-            val server = servers[index]
-            showComposeActionListDialog(
-                title = server.name,
-                labels = listOf(
-                    getString(
-                        if (server.enabled) {
-                            R.string.ai_disable_mcp_server
-                        } else {
-                            R.string.ai_enable_mcp_server
-                        }
-                    ),
-                    getString(R.string.ai_edit_mcp_server),
-                    getString(R.string.ai_remove_mcp_server)
-                )
-            ) { action ->
-                when (action) {
-                    0 -> {
-                        AppConfig.aiMcpServerList = AppConfig.aiMcpServerList.map {
-                            if (it.id == server.id) it.copy(enabled = !it.enabled) else it
-                        }
-                        refreshUi()
-                    }
-
-                    1 -> showEditMcpServerDialog(server)
-                    2 -> confirmRemoveMcpServer(server)
-                }
-            }
-        }
     }
 
     private fun confirmRemoveMcpServer(server: AiMcpServerConfig) {
@@ -654,27 +715,6 @@ class AiConfigFragment : ComposeSettingFragment() {
         )
     }
 
-
-    private fun showContextCompressionDialog() {
-        val enabledText = if (AppConfig.aiContextCompressionEnabled) "关闭上下文压缩" else "启用上下文压缩"
-        showComposeActionListDialog(
-            title = getString(R.string.ai_context_compression),
-            labels = listOf(
-                enabledText,
-                "上下文长度: ${AppConfig.aiContextWindowTokens}",
-                "思考上下文: ${AppConfig.aiThinkingContextTokens}"
-            )
-        ) { index ->
-            when (index) {
-                0 -> {
-                    AppConfig.aiContextCompressionEnabled = !AppConfig.aiContextCompressionEnabled
-                    refreshUi()
-                }
-                1 -> showTokenSelector(true)
-                2 -> showTokenSelector(false)
-            }
-        }
-    }
 
     private fun showTokenSelector(contextWindow: Boolean) {
         val values = if (contextWindow) {
@@ -817,12 +857,15 @@ class AiConfigFragment : ComposeSettingFragment() {
     }
 
     private fun showTavilyApiKeyDialog() {
-        showComposeTextInputDialog(
+        showComposeTextFormDialogWithChecks(
             title = getString(R.string.ai_tavily_api_key),
-            hint = getString(R.string.ai_tavily_api_key_hint),
-            initialValue = AppConfig.aiTavilyApiKey,
-            onPositive = { text ->
-                AppConfig.aiTavilyApiKey = text
+            labels = listOf(getString(R.string.ai_tavily_api_key)),
+            initialValues = listOf(AppConfig.aiTavilyApiKey),
+            passwordFields = setOf(0),
+            checkboxLabels = emptyList(),
+            checkedIndices = emptySet(),
+            onPositive = { values, _ ->
+                AppConfig.aiTavilyApiKey = values.getOrElse(0) { "" }
                 refreshUi()
             }
         )
@@ -926,55 +969,6 @@ class AiConfigFragment : ComposeSettingFragment() {
         }
     }
 
-    private fun showManageSkillsDialog() {
-        val skills = AppConfig.aiSkillList
-        val actions = mutableListOf(getString(R.string.ai_add_skill_manual))
-        actions += skills.map { skill ->
-            buildString {
-                append(skill.name)
-                append(" · ")
-                append(
-                    getString(
-                        if (skill.enabled) R.string.enabled else R.string.disabled
-                    )
-                )
-            }
-        }
-        showComposeActionListDialog(
-            title = getString(R.string.ai_manage_skills),
-            labels = actions
-        ) { index ->
-            if (index == 0) {
-                showSkillEditDialog()
-            } else {
-                showSkillActionDialog(skills[index - 1])
-            }
-        }
-    }
-
-    private fun showSkillActionDialog(skill: AiSkillConfig) {
-        showComposeActionListDialog(
-            title = skill.name,
-            labels = listOf(
-                getString(if (skill.enabled) R.string.disable else R.string.enable),
-                getString(R.string.edit),
-                getString(R.string.delete)
-            )
-        ) { action ->
-            when (action) {
-                0 -> {
-                    AppConfig.aiSkillList = AppConfig.aiSkillList.map {
-                        if (it.id == skill.id) it.copy(enabled = !it.enabled) else it
-                    }
-                    refreshUi()
-                }
-
-                1 -> showSkillEditDialog(skill)
-                2 -> confirmRemoveSkill(skill)
-            }
-        }
-    }
-
     private fun showSkillEditDialog(skill: AiSkillConfig? = null) {
         showComposeTextInputDialog(
             title = getString(R.string.ai_skill_prompt),
@@ -994,6 +988,7 @@ class AiConfigFragment : ComposeSettingFragment() {
                 val updated = parseSkillConfig(content, skill?.sourceUrl.orEmpty(), skill)
                 val skills = AppConfig.aiSkillList.toMutableList()
                 val index = skills.indexOfFirst { it.id == updated.id }
+                if (skill != null && index < 0) return@showComposeTextInputDialog
                 if (index >= 0) {
                     skills[index] = updated
                 } else {

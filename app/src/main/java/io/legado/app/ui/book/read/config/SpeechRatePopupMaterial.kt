@@ -57,6 +57,13 @@ internal object SpeedPopupMaterial {
         return checkNotNull(candidate(255, card) ?: candidate(255, base))
     }
 
+    /** A small opaque local chip, not a change to the surrounding glass alpha.
+     * Keep the requested accent as close as possible while ensuring AA on its own fill. */
+    fun focus(field: Int, requestedAccent: Int): Pair<Int, Int> {
+        val fill = composite((requestedAccent and 0x00ffffff) or (28 shl 24), field or OPAQUE)
+        return fill to checkNotNull(readable(requestedAccent, listOf(fill)))
+    }
+
     /** Find the nearest opaque tint toward a contrast-safe black or white while retaining hue as
      * far as possible. Entirely neutral fallbacks only when the requested theme requires them. */
     private fun readable(preferred: Int, backgrounds: List<Int>): Int? {

@@ -9,11 +9,12 @@ object ReadAloudPanelLayout {
         val coverWidthDp: Float
     )
 
-    fun immersiveLayout(widthDp: Float, heightDp: Float, fontScale: Float): ImmersiveLayout {
+    fun immersiveLayout(widthDp: Float, heightDp: Float, fontScale: Float, textScalePercent: Int = 100): ImmersiveLayout {
         val width = widthDp.coerceAtLeast(0f)
         val height = heightDp.coerceAtLeast(0f)
         val scale = fontScale.coerceIn(1f, 2.5f)
-        val cueBudget = 124f * scale
+        val bodyScale = scale * (ReadAloudPlayerTypography.clamp(textScalePercent) / 100f).coerceAtLeast(.8f)
+        val cueBudget = 124f * bodyScale
         val identityBudget = 56f * scale
         val coverHeightBudget = (height - cueBudget - identityBudget - 20f).coerceAtLeast(0f)
         val verticalCoverWidth = minOf(160f, width * 0.48f, coverHeightBudget * 0.75f)
@@ -22,9 +23,9 @@ object ReadAloudPanelLayout {
         }
         // When vertical cover is too expensive, compact identity shares a row; on extremely short
         // windows the spoken text comes first inside a single scroll viewport.
-        val textFirst = height < 150f * scale
+        val textFirst = height < 150f * maxOf(scale, bodyScale)
         val inlineCoverWidth = minOf(68f, width * 0.22f,
-            ((height - 94f * scale - 8f) * 0.75f).coerceAtLeast(34f))
+            ((height - 94f * bodyScale - 8f) * 0.75f).coerceAtLeast(34f))
         return ImmersiveLayout(
             inlineIdentity = true,
             textFirst = textFirst,

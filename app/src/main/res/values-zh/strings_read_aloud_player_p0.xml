@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="read_aloud_player_text_size">朗读正文字号</string>
+    <string name="read_aloud_player_text_size_value">%1$d%%</string>
+    <string name="read_aloud_player_text_size_summary">只调整沉浸、情景和原文的朗读正文，不影响主阅读器或悬浮窗字号。</string>
+    <string name="read_aloud_full_catalog">完整目录</string>
+    <string name="read_aloud_catalog_page">%1$d / %2$d 页</string>
+    <string name="read_aloud_catalog_empty">本页暂无章节</string>
+    <string name="read_aloud_catalog_untitled">未命名章节</string>
+</resources>

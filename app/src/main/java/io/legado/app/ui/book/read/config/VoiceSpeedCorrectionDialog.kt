@@ -1,5 +1,7 @@
 package io.legado.app.ui.book.read.config
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.heightIn
 import io.legado.app.ui.widget.compose.LegadoComposeTheme
 import io.legado.app.ui.widget.compose.LegadoBackdrop
@@ -33,6 +35,10 @@ import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.text.font.FontWeight
+import io.legado.app.ui.widget.compose.rememberAppDialogStyle
 import androidx.fragment.app.DialogFragment
 import androidx.activity.ComponentDialog
 import android.app.Dialog
@@ -210,20 +216,24 @@ private fun VoiceSpeedCorrectionContent(window: Window?, target: VoiceSpeedTarge
 
     val valueLabel = SpeechSpeedManager.formatMultiplier(draftMultiplier)
     SpeechRatePopupFrame(window, "语速校正", valueLabel, onDismiss, inlineBackdrop) { style ->
-        val accent = style.accent
+        val focus = SpeedPopupMaterial.focus(style.fieldSurface.toArgb(), rememberAppDialogStyle().accent.toArgb())
+        val accent = Color(focus.second)
+        val focusFill = Color(focus.first)
         val cardColor = style.fieldSurface
         val textColor = style.primaryText
         val subTextColor = style.secondaryText
         val dangerColor = style.danger
         val chipColors = FilterChipDefaults.filterChipColors(
             containerColor = cardColor, labelColor = textColor,
-            selectedContainerColor = accent, selectedLabelColor = style.onAccent)
+            selectedContainerColor = focusFill, selectedLabelColor = accent)
         // Provider/voice identity remains visible and locked for the entire edit.
         Text(buildList {
             add(lockedTarget.engineName)
             if (hasExplicitSpeaker && speakerDisplay.isNotBlank()) add(speakerDisplay)
             if (lockedTarget.isFallback) add("回退音源")
-        }.joinToString(" · "), color = textColor, style = MaterialTheme.typography.bodyMedium)
+        }.joinToString(" · "), color = accent, fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.background(focusFill, RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 4.dp)
+                .testTag("speed-correction-target"), style = MaterialTheme.typography.bodyMedium)
 
         if (hasExplicitSpeaker) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -235,7 +245,9 @@ private fun VoiceSpeedCorrectionContent(window: Window?, target: VoiceSpeedTarge
                         .testTag("speed-correction-scope-engine"), label = { Text("引擎默认") })
             }
         } else {
-            Text("引擎默认", color = subTextColor, style = MaterialTheme.typography.labelMedium)
+            Text("引擎默认", color = accent, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.background(focusFill, RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 4.dp)
+                    .testTag("speed-correction-scope-engine"), style = MaterialTheme.typography.labelMedium)
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(globalLabel, color = subTextColor, style = MaterialTheme.typography.labelMedium)

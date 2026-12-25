@@ -266,6 +266,21 @@ jobs:
                 --tests 'io.legado.app.help.ai.AiMemoryFts4RetrievalTest.transactionUpdatesReplacementsAndDeletesKeepActualIndexInSync'
                 --tests 'io.legado.app.help.ai.AiMemoryFts4RetrievalTest.failedScopedWriteRollsBackSupersededIndexCleanup'
                 --tests 'io.legado.app.help.ai.AiMemoryFts4RetrievalTest.lookupErrorIsObservableWithoutSensitiveContentAndCancellationPropagates'
+                --tests 'io.legado.app.ui.book.audio.AudioPlayerSeekPolicyTest.mediaMillisNeverCueIndexAndBoundsAreSafe'
+                --tests 'io.legado.app.ui.book.audio.AudioPlayerSeekPolicyTest.rangeUsesOneBasedInputAndActualBookBoundary'
+                --tests 'io.legado.app.ui.book.read.ReadAloudPlayerDisplayPolicyTest.scalesBodyNotItsDefaultAndProtectsLineHeight'
+                --tests 'io.legado.app.ui.book.read.ReadAloudPlayerDisplayPolicyTest.boundedPagesCoverEveryIndexExactlyOnce'
+                --tests 'io.legado.app.ui.book.read.ReadAloudPlayerDisplayPolicyTest.genuineIndexGapsVolumeAndOrderArePreserved'
+                --tests 'io.legado.app.ui.book.read.ReadAloudPlayerDisplayPolicyTest.rejectsStaleBookDuplicateAndOutsidePage'
+                --tests 'io.legado.app.ui.book.read.config.SpeechRatePopupPolicyTest.compositorGateUsesRealWindowCapabilityNotMotionOrHeap'
+                --tests 'io.legado.app.ui.book.read.config.SpeechRatePopupPolicyTest.popupLeavesMarginsInSmallAndWideWindows'
+                --tests 'io.legado.app.ui.book.read.config.SpeechRatePopupPolicyTest.lightAndDarkGlassAreVisibleAndProtectAllRolesOnExtremeBackdrops'
+                --tests 'io.legado.app.ui.book.read.config.SpeechRatePopupPolicyTest.disabledOrImpossibleGlassUsesOpaqueReadableFallback'
+                --tests 'io.legado.app.ui.book.read.config.SpeechRatePopupPolicyTest.customColorsArePairedWithoutDependingOnBehindWindowContent'
+                --tests 'io.legado.app.ui.book.read.config.SpeechRatePopupPolicyTest.localizedRedAccentRemainsVisibleAndPairedWithoutChangingGlass'
+                --tests 'io.legado.app.ui.main.MainChromeGesturePolicyTest.actualRectOwnsRtlHitAndDisabledNotSelected'
+                --tests 'io.legado.app.ui.main.MainChromeGesturePolicyTest.requireHorizontalSlopAndSingleChangedDestination'
+                --tests 'io.legado.app.ui.main.MainChromeGesturePolicyTest.missingOrAmbiguousGeometryFailsClosed'
               )
             fi
           else
@@ -347,6 +362,34 @@ jobs:
             compose-stage3-core-results/
             app/build/test-results/testAppDebugUnitTest/TEST-io.legado.app.help.ai.AiProviderDefaultRoutingTest.xml
             app/build/test-results/testAppDebugUnitTest/TEST-io.legado.app.help.ai.AiMemoryFts4RetrievalTest.xml
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Verify Phase4 gate manifest and rejection fixtures
+        if: ${{ github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' }}
+        shell: bash
+        run: python3 .github/scripts/test-compose-qa-gates.py
+
+      - name: Verify exact Phase4 core methods (no skipped tests)
+        id: phase4_core_verify
+        if: ${{ github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir compose-stage4-core-results
+          python3 .github/scripts/compose-qa-verify.py core app/build/test-results/testAppDebugUnitTest compose-stage4-core-results 2>&1 | tee compose-stage4-core-results/verification.txt
+
+      - name: Retain Phase4 core reports before native workers
+        if: ${{ always() && github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: legado-compose-stage4-core
+          path: |
+            compose-stage4-core-results/
+            app/build/test-results/testAppDebugUnitTest/TEST-io.legado.app.ui.book.audio.AudioPlayerSeekPolicyTest.xml
+            app/build/test-results/testAppDebugUnitTest/TEST-io.legado.app.ui.book.read.ReadAloudPlayerDisplayPolicyTest.xml
+            app/build/test-results/testAppDebugUnitTest/TEST-io.legado.app.ui.book.read.config.SpeechRatePopupPolicyTest.xml
+            app/build/test-results/testAppDebugUnitTest/TEST-io.legado.app.ui.main.MainChromeGesturePolicyTest.xml
           if-no-files-found: warn
           retention-days: 14
 
@@ -538,6 +581,7 @@ jobs:
           retention-days: 14
 
       - name: Verify migrated Compose screens with fresh native test workers
+        id: stage3_native
         if: ${{ github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' }}
         shell: bash
         timeout-minutes: 50
@@ -552,6 +596,101 @@ jobs:
         with:
           name: legado-compose-native-stage2
           path: compose-native-stage2-results/
+          if-no-files-found: warn
+          retention-days: 14
+
+      # Same checkout/JDK/Gradle daemon and artifact identity; each group uses
+      # fresh XML and native workers. A failed Phase4 group cannot pass the job,
+      # but the other independent groups can still report after worker cleanup.
+      # Stage3 or build/core failure blocks all additional groups.
+
+      - name: "Verify Compose Phase4 A: AI settings and Discover"
+        if: ${{ !cancelled() && github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' && steps.stage3_native.outcome == 'success' && steps.phase4_core_verify.outcome == 'success' && steps.build_apk.outcome == 'success' }}
+        shell: bash
+        timeout-minutes: 30
+        env:
+          NATIVE_QA_JAVA_HOME: ${{ steps.native_qa_java.outputs.path }}
+          ROBOLECTRIC_REPO_URL: https://maven-central.storage-download.googleapis.com/maven2
+        run: bash .github/scripts/compose-native-stage2.sh stage4-a
+
+      - name: Retain Phase4 native group A results and screenshots
+        if: ${{ always() && github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: legado-compose-native-stage4-a
+          path: compose-native-stage4-a-results/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: "Verify Compose Phase4 B: player, catalog, rate and media"
+        if: ${{ !cancelled() && github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' && steps.stage3_native.outcome == 'success' && steps.phase4_core_verify.outcome == 'success' && steps.build_apk.outcome == 'success' }}
+        shell: bash
+        timeout-minutes: 35
+        env:
+          NATIVE_QA_JAVA_HOME: ${{ steps.native_qa_java.outputs.path }}
+          ROBOLECTRIC_REPO_URL: https://maven-central.storage-download.googleapis.com/maven2
+        run: bash .github/scripts/compose-native-stage2.sh stage4-b
+
+      - name: Retain Phase4 native group B results and screenshots
+        if: ${{ always() && github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: legado-compose-native-stage4-b
+          path: compose-native-stage4-b-results/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: "Verify Compose Phase4 C: existing full player, pager and audio home"
+        if: ${{ !cancelled() && github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' && steps.stage3_native.outcome == 'success' && steps.phase4_core_verify.outcome == 'success' && steps.build_apk.outcome == 'success' }}
+        shell: bash
+        timeout-minutes: 40
+        env:
+          NATIVE_QA_JAVA_HOME: ${{ steps.native_qa_java.outputs.path }}
+          ROBOLECTRIC_REPO_URL: https://maven-central.storage-download.googleapis.com/maven2
+        run: bash .github/scripts/compose-native-stage2.sh stage4-c
+
+      - name: Retain Phase4 native group C results and screenshots
+        if: ${{ always() && github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: legado-compose-native-stage4-c
+          path: compose-native-stage4-c-results/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: "Verify Compose Phase4 D: existing retained-store lifecycle"
+        if: ${{ !cancelled() && github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' && steps.stage3_native.outcome == 'success' && steps.phase4_core_verify.outcome == 'success' && steps.build_apk.outcome == 'success' }}
+        shell: bash
+        timeout-minutes: 30
+        env:
+          NATIVE_QA_JAVA_HOME: ${{ steps.native_qa_java.outputs.path }}
+          ROBOLECTRIC_REPO_URL: https://maven-central.storage-download.googleapis.com/maven2
+        run: bash .github/scripts/compose-native-stage2.sh stage4-d
+
+      - name: Retain Phase4 native group D results and screenshots
+        if: ${{ always() && github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: legado-compose-native-stage4-d
+          path: compose-native-stage4-d-results/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: "Verify Compose Phase4 E: exact main chrome navigation and lifecycle"
+        if: ${{ !cancelled() && github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' && steps.stage3_native.outcome == 'success' && steps.phase4_core_verify.outcome == 'success' && steps.build_apk.outcome == 'success' }}
+        shell: bash
+        timeout-minutes: 30
+        env:
+          NATIVE_QA_JAVA_HOME: ${{ steps.native_qa_java.outputs.path }}
+          ROBOLECTRIC_REPO_URL: https://maven-central.storage-download.googleapis.com/maven2
+        run: bash .github/scripts/compose-native-stage2.sh stage4-e
+
+      - name: Retain Phase4 native group E results and screenshots
+        if: ${{ always() && github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: legado-compose-native-stage4-e
+          path: compose-native-stage4-e-results/
           if-no-files-found: warn
           retention-days: 14
 

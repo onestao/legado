@@ -1,0 +1,172 @@
+package io.legado.app.ui.book.read
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntRect
+import io.legado.app.BuildConfig
+import io.legado.app.lib.theme.UiGlassBlurStrength
+import io.legado.app.ui.widget.compose.RawBackdropReader
+import io.legado.app.ui.widget.compose.rawInteractiveLens
+import androidx.compose.runtime.key
+import androidx.compose.ui.semantics.SemanticsPropertyKey
+import androidx.compose.ui.semantics.semantics
+import io.legado.app.ui.widget.compose.LegadoBackdrop
+import io.legado.app.ui.widget.compose.LegadoBackdropRegion
+import io.legado.app.ui.widget.compose.rememberLegadoBackdrop
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+
+/** Pure presentation input: no TTS, media service, cue, queue, or clock. */
+internal data class PlayerAtmosphereInput(
+    val coverUrl: String?, val sourceOrigin: String?, val coverForcePath: Boolean,
+    val foregroundActive: Boolean, val playing: Boolean
+)
+
+internal data class PlayerCoverIdentity(
+    val name: String, val author: String, val path: String?, val sourceOrigin: String?,
+    val forcePath: Boolean, val allowNameOverlay: Boolean?
+)
+
+internal data class PlayerFeatureAction(
+    val tag: String, val icon: Int, val text: String, val selected: Boolean,
+    val selectedIcon: Int = icon, val enabled: Boolean = true, val onClick: () -> Unit
+)
+
+/** No overlay/card/background: the existing full-bleed atmosphere remains visible. */
+@Composable
+internal fun SharedPlayerHeaderFrame(modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) {
+    Row(modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp), content = content)
+}
+
+/** One requested optical owner per full-screen player. The renderer independently
+ * checks permission, lifecycle, hardware, geometry and budget. No capture while
+ * the player is hidden, covered by an unrelated overlay, or scene fullscreen. */
+internal enum class PlayerBackdropOwner { NONE, DOCK, SHEET, MODAL }
+
+internal val PlayerBackdropOwnerKey = SemanticsPropertyKey<String>("PlayerBackdropOwner")
+
+internal fun Modifier.playerBackdropOwner(owner: PlayerBackdropOwner): Modifier =
+    semantics { this[PlayerBackdropOwnerKey] = owner.name }
+
+/** The key retires the previous handle (including its deferred capture and
+ * GraphicsLayer) when ownership changes. Never bind two consumers to one handle. */
+@Composable
+internal fun rememberPlayerBackdrop(owner: PlayerBackdropOwner): LegadoBackdrop? =
+    if (owner == PlayerBackdropOwner.NONE) null else key(owner) {
+        rememberLegadoBackdrop(allowBoundedStripCapture = true,
+            captureRegion = if (owner == PlayerBackdropOwner.DOCK) LegadoBackdropRegion.BOTTOM
+            else LegadoBackdropRegion.CENTER)
+    }
+
+/** Debug-only, fixed-geometry chromatic A/B. No app preference or release
+ * setting; instrumentation resets the override in finally. Only the local
+ * material reads this State, never the source version or canonical recorder. */
+internal object PlayerLensDeviceProbe {
+    private val chromaticOverride = if (BuildConfig.DEBUG) mutableStateOf<Boolean?>(null) else null
+    internal fun setChromatic(value: Boolean?) {
+        check(BuildConfig.DEBUG)
+        chromaticOverride?.value = value
+    }
+    internal fun chromatic(default: Boolean): Boolean = chromaticOverride?.value ?: default
+}
+
+internal data class PlayerLensDeviceSnapshot(
+    val canonicalCaptures: Int,
+    val localDraws: Int,
+    val sampleAvailable: Boolean,
+    val sampleWindowBounds: IntRect?
+)
+
+internal val PlayerLensDiagnosticsKey = SemanticsPropertyKey<() -> PlayerLensDeviceSnapshot>("PlayerLensDiagnostics")
+
+/** The native button keeps its original click/long-click/semantics/ripple. The
+ * sole optional optical sibling reads its already-recorded dock sample, never
+ * registers a second geometry or records another source. Final-pass pressure
+ * observes (never consumes) the actual button input, including cancellation. */
+@Composable
+internal fun PlayerPrimaryOptic(
+    size: Dp, shape: Shape, fill: Color, ink: Color, colors: PlayerColors,
+    backdrop: LegadoBackdrop?, enabled: Boolean,
+    content: @Composable BoxScope.(Color, Modifier) -> Unit
+) {
+    val reader: RawBackdropReader? = if (enabled && android.os.Build.VERSION.SDK_INT >= 33)
+        backdrop?.rawSubregionReader() else null
+    val animate = readerMotionEnabled(LocalContext.current, reader != null)
+    var pressed by remember(reader) { mutableStateOf(false) }
+    val pressure by animateFloatAsState(if (animate && pressed) 1f else 0f,
+        animationSpec = readerEffectsMotion(animate), label = "playerLocalLensPressure")
+    val pressureObserver = if (reader != null && animate) Modifier.pointerInput(reader) {
+        try {
+            awaitPointerEventScope {
+                var cancelled = false
+                while (true) {
+                    val changes = awaitPointerEvent(PointerEventPass.Final).changes
+                    val pointer = changes.singleOrNull()
+                    val active = changes.any { it.pressed }
+                    if (!active) {
+                        pressed = false
+                        cancelled = false
+                    } else {
+                        if (pointer == null || !pointer.pressed ||
+                            pointer.position.x < 0f || pointer.position.x >= this.size.width ||
+                            pointer.position.y < 0f || pointer.position.y >= this.size.height) cancelled = true
+                        pressed = !cancelled
+                    }
+                }
+            }
+        } finally {
+            pressed = false
+        }
+    } else Modifier
+    val diagnostic = if (BuildConfig.DEBUG && reader != null && backdrop != null) {
+        val snapshot = remember(reader, backdrop) {
+            { PlayerLensDeviceSnapshot(backdrop.captureCount, reader.successfulDraws,
+                reader.lastSampleAvailable, reader.lastSampleWindowBounds) }
+        }
+        Modifier.semantics { this[PlayerLensDiagnosticsKey] = snapshot }
+    } else Modifier
+    Box(Modifier.size(size).then(pressureObserver), contentAlignment = Alignment.Center) {
+        if (reader != null && backdrop != null) {
+            val lensDp = backdrop.strength.lensDp
+            val chromatic = PlayerLensDeviceProbe.chromatic(backdrop.strength != UiGlassBlurStrength.LOW)
+            // Known source is identical to the canonical dock's real atmosphere.
+            // If contrast or coverage is insufficient the shared helper draws
+            // the original opaque fill, never an invented decorative rim.
+            Box(Modifier.matchParentSize().rawInteractiveLens(
+                reader, shape, fill,
+                controlForegrounds = listOf(ink),
+                sourceBackgrounds = remember(colors) { playerAtmosphereSourceBounds(colors) },
+                pressure = pressure,
+                lightAngle = if (animate) backdrop.lightDirection else 45f,
+                lensDp = lensDp,
+                chromatic = chromatic
+            ))
+        }
+        // Do not cover a genuine read with the old opaque container. Before
+        // a confirmed sample (or on unavailable hardware) the real native
+        // button itself keeps its original background and disabled behavior.
+        content(if (reader?.lastSampleAvailable == true) Color.Transparent else fill, diagnostic)
+    }
+}

@@ -43,6 +43,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import io.legado.app.ui.widget.compose.AppChromeIconAction
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -104,6 +106,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -156,8 +159,6 @@ import com.bumptech.glide.request.target.CustomTarget
 import com.bumptech.glide.request.transition.Transition
 import io.legado.app.ui.widget.compose.BookCoverImage
 import io.legado.app.ui.widget.compose.LegadoComposeTheme
-import io.legado.app.ui.widget.compose.rememberLegadoBackdrop
-import io.legado.app.ui.widget.compose.LegadoBackdropRegion
 import io.legado.app.ui.widget.compose.legadoBackdropSource
 import io.legado.app.ui.widget.compose.LegadoBackdropLayer
 import io.legado.app.ui.widget.compose.legadoBackdropInteraction
@@ -319,6 +320,7 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
         val text: String = ""
     )
 
+    // Floating-window service still uses this independent legacy payload.
     data class ChapterPreviewUi(
         val index: Int,
         val title: String,
@@ -514,7 +516,11 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
                     },
                     onPreviousChapter = { moveChapterFromPanel(-1) },
                     onNextChapter = { moveChapterFromPanel(1) },
-                    onChapterSelect = ::selectChapterFromPanel,
+                    onChapterSelect = { expectedBookUrl, index ->
+                        if (ReadBook.book?.bookUrl == expectedBookUrl && index in 0 until ReadBook.chapterSize) {
+                            selectChapterFromPanel(index)
+                        }
+                    },
                     onOpenSettings = ::openReadAloudSetting,
                     onTimerChange = ::setTimer,
                     onEngineSelect = ::selectTtsEngine,
@@ -1188,7 +1194,6 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
             chapterIndexText = "${chapterIndex + 1}/$chapterCount",
             chapterIndex = chapterIndex,
             chapterCount = chapterCount,
-            chapterPreview = buildChapterPreview(bookUrl, chapterIndex, chapterCount),
             progress = 0f,
             progressText = "0/0",
             paragraphText = "章节加载中",
@@ -1795,7 +1800,6 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
             roleCacheKey = roleCacheKey,
             roleCacheReady = roleCacheReady,
             roleCacheRunning = roleCacheRunning,
-            chapterPreview = buildChapterPreview(book.bookUrl, chapterSequence, ReadBook.chapterSize),
             characterPreview = buildCharacterPreview(
                 BookCharacterIdentityMigrator.migrate(book).ifBlank { book.characterBookKey() }
             ),
@@ -1973,7 +1977,6 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
             paragraphCount = paragraphCount,
             chapterIndex = chapterSequence.coerceAtLeast(0),
             chapterCount = model?.chapterCount ?: ReadBook.chapterSize.coerceAtLeast(chapterSequence + 1),
-            chapterPreview = model?.chapterPreview.orEmpty(),
             ttsEngines = engineOptions,
             speechRoute = speechRoute,
             voiceBookUrl = ReadBook.book?.bookUrl,
@@ -2113,32 +2116,6 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
                 chapterPosition = cue.chapterPosition
             )
         }
-    }
-
-    private fun buildChapterPreview(
-        bookUrl: String?,
-        currentIndex: Int,
-        chapterCount: Int
-    ): List<ChapterPreviewUi> {
-        if (bookUrl.isNullOrBlank() || chapterCount <= 0) return emptyList()
-        val start = (currentIndex - 5).coerceAtLeast(0)
-        val end = (currentIndex + 6).coerceAtMost(chapterCount - 1)
-        return runCatching {
-            appDb.bookChapterDao.getChapterList(bookUrl, start, end).map { chapter ->
-                ChapterPreviewUi(
-                    index = chapter.index,
-                    title = chapter.title.ifBlank { "未命名章节" },
-                    indexText = if (chapter.isVolume) {
-                        "卷"
-                    } else {
-                        "${chapter.index + 1}/$chapterCount"
-                    },
-                    current = chapter.index == currentIndex,
-                    volume = chapter.isVolume,
-                    key = "$bookUrl:${chapter.index}:${chapter.title}"
-                )
-            }
-        }.getOrDefault(emptyList())
     }
 
     private fun buildTtsEngineOptions(): List<TtsEngineUi> {
@@ -2356,7 +2333,7 @@ private fun ReadAloudPlayerContent(
     onOpenChapterList: () -> Unit,
     onPreviousChapter: () -> Unit,
     onNextChapter: () -> Unit,
-    onChapterSelect: (Int) -> Unit,
+    onChapterSelect: (String, Int) -> Unit,
     onOpenSettings: () -> Unit,
     onTimerChange: (Int) -> Unit,
     onEngineSelect: (SpeechSelectionRequest) -> Unit,
@@ -2403,6 +2380,7 @@ private fun ReadAloudPlayerContent(
     val density = LocalDensity.current
     var activeSheet by remember { mutableStateOf(PlayerSheet.None) }
     var sheetVisible by remember { mutableStateOf(false) }
+    var chapterSheetOpenToken by remember { mutableIntStateOf(0) }
     val animateTextChanges = readerMotionEnabled(context, state.foregroundActive)
     val animatePanelChanges = readerMotionEnabled(LocalContext.current, state.foregroundActive)
     val panelSpatial = readerSpatialMotion(animatePanelChanges)
@@ -2416,16 +2394,19 @@ private fun ReadAloudPlayerContent(
     var coverContentVersion by remember { mutableIntStateOf(0) }
     val coverVersion = listOf(state.coverUrl, state.coverForcePath, state.sourceOrigin, colors, coverContentVersion)
     val fluidMoving = readerMotionEnabled(context, state.foregroundActive && state.playing)
-    // A same-window modal samples the actual existing body (below, excluding
-    // the modal itself). Its bounded center source exists only while open.
-    val rateBackdrop = if (rateModalVisible && state.foregroundActive &&
-        state.panelPhase == ReadAloudPlayerPanel.PanelPhase.Expanded) {
-        rememberLegadoBackdrop(allowBoundedStripCapture = true, captureRegion = LegadoBackdropRegion.CENTER)
-    } else null
     val sceneFullscreenActive = sceneFullscreen &&
             state.mode == ReadAloudPlayerPanel.DisplayMode.Scene &&
             state.panelPhase == ReadAloudPlayerPanel.PanelPhase.Expanded &&
             !state.roleBlockingCurrentContent
+    val backdropOwner = when {
+        !state.foregroundActive || state.panelPhase != ReadAloudPlayerPanel.PanelPhase.Expanded ||
+            sceneFullscreenActive || state.roleDetailVisible || editingRoleSegment != null -> PlayerBackdropOwner.NONE
+        rateModalVisible -> PlayerBackdropOwner.MODAL
+        sheetVisible && activeSheet != PlayerSheet.None -> PlayerBackdropOwner.SHEET
+        else -> PlayerBackdropOwner.DOCK
+    }
+    val playerBackdrop = rememberPlayerBackdrop(backdropOwner)
+    val rateBackdrop = playerBackdrop.takeIf { backdropOwner == PlayerBackdropOwner.MODAL }
     val sceneFullscreenTopInset = if (sceneFullscreenActive) {
         (sceneFullscreenTopBarHeight + 8.dp).coerceAtLeast(58.dp)
     } else {
@@ -2486,33 +2467,20 @@ private fun ReadAloudPlayerContent(
             enter = slideInVertically(animationSpec = panelSpatial) { it } + fadeIn(panelEffects),
             exit = slideOutVertically(animationSpec = panelSpatial) { it } + fadeOut(panelEffects)
         ) {
+            val settledBackdrop = playerBackdrop.takeIf { !transition.isRunning }
+            val backdrop = settledBackdrop.takeIf { backdropOwner == PlayerBackdropOwner.DOCK }
             Box(modifier = Modifier.fillMaxSize()
-                .legadoBackdropSource(
-                    rateBackdrop,
-                    sourceVersion = listOf(coverVersion, state.mode, state.chapterKey, state.focusText.key,
-                        state.currentCueIndex, state.progress, state.playing, state.timerMinute,
-                        state.roleBlockingCurrentContent, sheetVisible, activeSheet),
-                    animated = fluidMoving
-                )
                 .then(if (rateModalVisible) Modifier.semantics { hideFromAccessibility() } else Modifier)) {
-                // One background source, never the outer player tree (which contains
-                // the material consumers). The actual native blurred book cover is
-                // drawn by Compose so the bounded source records it alongside the
-                // original fluid and scrim, not a separate interop View surface.
-                val backdrop = if (state.foregroundActive && !sceneFullscreenActive) {
-                    // The reader has a full-height atmosphere behind a local dock.
-                    // Explicitly permit the reviewed bounded strip capture; the
-                    // actual consumer/source coverage and capability gate own fallback.
-                    rememberLegadoBackdrop(allowBoundedStripCapture = true)
-                } else null
-                CoverAtmosphereBackdrop(
-                    state = state,
+                // The one real full-bleed atmosphere is a sibling of every consumer.
+                // It excludes reader text, dock, sheet and modal. Do not claim
+                // foreground text refraction or include transient playback clocks.
+                SharedPlayerAtmosphere(
+                    state = PlayerAtmosphereInput(state.coverUrl, state.sourceOrigin, state.coverForcePath, state.foregroundActive, state.playing),
                     colors = colors,
                     animateFluid = !sceneFullscreenActive,
-                    // While the rate modal is present, retain the last actual
-                    // dock sample; only the modal's center capture updates.
-                    modifier = Modifier.legadoBackdropSource(backdrop, freeze = rateModalVisible,
-                        sourceVersion = coverVersion, animated = fluidMoving && !sceneFullscreenActive),
+                    modifier = Modifier.playerBackdropOwner(backdropOwner)
+                        .legadoBackdropSource(settledBackdrop,
+                            sourceVersion = coverVersion, animated = fluidMoving && !sceneFullscreenActive),
                     onCoverChanged = { coverContentVersion++ }
                 )
         BoxWithConstraints(
@@ -2558,6 +2526,8 @@ private fun ReadAloudPlayerContent(
                         QuickSpeedStrip(
                             state = state,
                             colors = colors,
+                            globalEditing = globalSpeedDialogVisible,
+                            correctionEditing = voiceSpeedDialogTarget != null,
                             onOpenGlobalSpeed = { voiceSpeedDialogTarget = null; globalSpeedDialogVisible = true },
                             onOpenVoiceSpeed = {
                                 globalSpeedDialogVisible = false
@@ -2576,12 +2546,14 @@ private fun ReadAloudPlayerContent(
                             state = state,
                             colors = colors,
                             compact = landscape || veryShort,
+                            backdrop = backdrop,
                             activeSheet = if (sheetVisible) activeSheet else PlayerSheet.None,
                             onSheetChange = { sheet ->
                                 if (sheetVisible && activeSheet == sheet) {
                                     sheetVisible = false
                                 } else {
                                     if (sheet == PlayerSheet.Engine) onEngineSheetOpen()
+                                    if (sheet == PlayerSheet.Chapter) chapterSheetOpenToken++
                                     activeSheet = sheet
                                     sheetVisible = true
                                 }
@@ -2721,12 +2693,20 @@ private fun ReadAloudPlayerContent(
                 ) {
                     PlayerSheetPanel(
                         sheet = activeSheet,
+                        // Animated sheet geometry must settle before the only
+                        // consumer is attached; its outgoing frame remains ordinary.
+                        backdrop = settledBackdrop.takeIf {
+                            backdropOwner == PlayerBackdropOwner.SHEET && !transition.isRunning
+                        },
                         state = state,
                         colors = colors,
                         onOpenChapterList = onOpenChapterList,
-                        onPreviousChapter = onPreviousChapter,
-                        onNextChapter = onNextChapter,
-                        onChapterSelect = onChapterSelect,
+                        chapterOpenToken = chapterSheetOpenToken,
+                        chapterSheetVisible = sheetVisible && activeSheet == PlayerSheet.Chapter,
+                        onChapterSelect = { expectedBookUrl, index ->
+                            sheetVisible = false
+                            onChapterSelect(expectedBookUrl, index)
+                        },
                         onTimerChange = onTimerChange,
                         onEngineSelect = onEngineSelect,
                         onOpenVoiceManagement = {
@@ -2927,7 +2907,6 @@ private data class PlayerChapterModel(
     val roleCacheKey: String?,
     val roleCacheReady: Boolean,
     val roleCacheRunning: Boolean,
-    val chapterPreview: List<ReadAloudPlayerPanel.ChapterPreviewUi>,
     val characterPreview: List<ReadAloudPlayerPanel.CharacterPreviewUi>,
     val audioInfo: ReadAloudPlayerPanel.AudioInfoUi
 )
@@ -3053,8 +3032,8 @@ internal fun playerSystemBarTintAlpha(colors: PlayerColors, top: Boolean): Float
 }
 
 @Composable
-private fun CoverAtmosphereBackdrop(
-    state: ReadAloudPlayerPanel.PlayerUiState,
+internal fun SharedPlayerAtmosphere(
+    state: PlayerAtmosphereInput,
     colors: PlayerColors,
     animateFluid: Boolean,
     modifier: Modifier = Modifier,
@@ -3115,7 +3094,7 @@ private fun CoverAtmosphereBackdrop(
  * full-screen extra source copy or artificial gradient. */
 @Composable
 private fun CoverBackdropImage(
-    state: ReadAloudPlayerPanel.PlayerUiState,
+    state: PlayerAtmosphereInput,
     alpha: Float,
     modifier: Modifier = Modifier,
     onCoverChanged: () -> Unit = {}
@@ -3451,7 +3430,7 @@ internal fun ReadAloudCapsuleSurface(
 
 @Composable
 private fun FluidBackdropLayer(
-    state: ReadAloudPlayerPanel.PlayerUiState,
+    state: PlayerAtmosphereInput,
     colors: PlayerColors
 ) {
     // Honor the same motion policy as reader menus and playback controls: no
@@ -3527,15 +3506,7 @@ private fun MinimalHeader(
     onOpenSettings: () -> Unit,
     onModeChange: (ReadAloudPlayerPanel.DisplayMode) -> Unit
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("player-top-bar")
-            .heightIn(min = 56.dp)
-            .padding(horizontal = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
+    SharedPlayerHeaderFrame(Modifier.testTag("player-top-bar")) {
         HeaderIconButton(
             icon = R.drawable.ic_expand_more,
             contentDescription = "收起",
@@ -3773,7 +3744,9 @@ internal fun QuickSpeedStrip(
     state: ReadAloudPlayerPanel.PlayerUiState,
     colors: PlayerColors,
     onOpenGlobalSpeed: () -> Unit,
-    onOpenVoiceSpeed: () -> Unit
+    onOpenVoiceSpeed: () -> Unit,
+    globalEditing: Boolean = false,
+    correctionEditing: Boolean = false
 ) {
     val globalText = if (state.followSystemSpeechRate) "全局 · 系统" else
         "全局 ${GlobalSpeechRateScale.format(state.speechRate)}"
@@ -3783,8 +3756,6 @@ internal fun QuickSpeedStrip(
     } else {
         "$scope ${SpeechSpeedManager.formatMultiplier(state.voiceSpeedCorrection)}"
     }
-    val highlighted = !state.voiceSpeedFollowSystemBlocked &&
-        kotlin.math.abs(state.voiceSpeedCorrection - 1.0f) >= 0.005f
     BoxWithConstraints(Modifier.widthIn(max = 340.dp).fillMaxWidth()) {
         val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
         val minWidth = maxOf(124.dp, ((if (state.actualRouteFallback) 168f else 112f) * scale).dp)
@@ -3801,7 +3772,7 @@ internal fun QuickSpeedStrip(
             description = if (state.followSystemSpeechRate) "全局语速 跟随系统" else "全局语速 ${GlobalSpeechRateScale.format(state.speechRate)}",
             tag = "player-speed-global",
             modifier = chipModifier,
-            highlighted = false,
+            highlighted = globalEditing,
             colors = colors,
             onClick = onOpenGlobalSpeed
         )
@@ -3815,7 +3786,7 @@ internal fun QuickSpeedStrip(
             },
             tag = "player-speed-correction",
             modifier = chipModifier,
-            highlighted = highlighted,
+            highlighted = correctionEditing,
             colors = colors,
             onClick = onOpenVoiceSpeed
         )
@@ -3831,10 +3802,11 @@ private fun CompactSpeedChip(
 ) {
     val miuix = useMiuixChrome()
     val shape = RoundedCornerShape(20.dp)
-    val ink = if (highlighted) colors.selectedInk else colors.primaryText
-    val fill = if (highlighted) colors.selectedSurface else colors.panel.copy(alpha = .48f)
+    val focus = if (highlighted) io.legado.app.ui.book.read.config.SpeedPopupMaterial.focus(colors.panelStrong.toArgb(), colors.accent.toArgb()) else null
+    val ink = focus?.let { Color(it.second) } ?: colors.primaryText
+    val fill = focus?.let { Color(it.first) } ?: colors.panel.copy(alpha = .48f)
     val hit = modifier.widthIn(min = 48.dp).heightIn(min = 48.dp)
-        .testTag(tag).semantics { contentDescription = description }
+        .testTag(tag).semantics { contentDescription = description; selected = highlighted }
     val visual: @Composable () -> Unit = {
         Surface(
             modifier = Modifier.fillMaxWidth().heightIn(min = 32.dp).testTag("$tag:visual"),
@@ -4724,6 +4696,7 @@ private fun PortraitPlayerBody(
         RoleAssigningBody(state = state, colors = colors, modifier = modifier)
         return
     }
+    val textScale = rememberReadAloudPlayerTextScale()
     ReadAloudModePager(state.mode,state.multiRoleEnabled,swipeEnabled,
         readerMotionEnabled(LocalContext.current,state.foregroundActive),onSwipeModeChange,modifier) { pageMode ->
         val pageState=state.copy(mode=pageMode)
@@ -4731,6 +4704,7 @@ private fun PortraitPlayerBody(
         ReadAloudPlayerPanel.DisplayMode.Immersive -> ImmersivePlayerStage(
             state = pageState,
             colors = colors,
+            textScale = textScale,
             short = short,
             veryShort = veryShort,
             animateTextChanges = animateTextChanges,
@@ -4740,6 +4714,7 @@ private fun PortraitPlayerBody(
         ReadAloudPlayerPanel.DisplayMode.Scene -> ScenePlayerStage(
             state = pageState,
             colors = colors,
+            textScale = textScale,
             compact = short,
             fullscreen = sceneFullscreen && pageMode==state.mode,
             fullscreenTopInset = sceneFullscreenTopInset,
@@ -4750,9 +4725,9 @@ private fun PortraitPlayerBody(
         ReadAloudPlayerPanel.DisplayMode.Text -> LyricsPlayerStage(
             state = pageState,
             colors = colors,
+            textScale = textScale,
             compact = short,
             maxParagraphs = if (veryShort) 5 else 7,
-            currentMaxLines = if (veryShort) 4 else 6,
             animateTextChanges = animateTextChanges,
             onCueSelect = { index -> if(pageMode==state.mode)onCueSelect(index) },
             modifier = Modifier.fillMaxSize()
@@ -4835,6 +4810,7 @@ private fun RoleAssigningBody(
 private fun ImmersivePlayerStage(
     state: ReadAloudPlayerPanel.PlayerUiState,
     colors: PlayerColors,
+    textScale: Int,
     short: Boolean,
     veryShort: Boolean,
     animateTextChanges: Boolean,
@@ -4845,7 +4821,8 @@ private fun ImmersivePlayerStage(
         val bodyLayout = ReadAloudPanelLayout.immersiveLayout(
             widthDp = maxWidth.value,
             heightDp = maxHeight.value,
-            fontScale = fontScale
+            fontScale = fontScale,
+            textScalePercent = textScale
         )
         val inlineIdentity: @Composable () -> Unit = {
             Row(
@@ -4859,17 +4836,17 @@ private fun ImmersivePlayerStage(
                 }
             }
         }
+        val scroll = rememberScrollState()
+        LaunchedEffect(state.focusText.key) { scroll.scrollTo(0) }
         if (bodyLayout.textFirst) {
             // At extreme height/font scale, text comes first and all content is vertically reachable.
             // No nested, unbounded scroll containers.
-            val scroll = rememberScrollState()
-            LaunchedEffect(state.focusText.key) { scroll.scrollTo(0) }
             Column(
                 Modifier.fillMaxSize().verticalScroll(scroll),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                FocusSentenceBody(state, colors, true, animateTextChanges, Modifier.fillMaxWidth(),
-                    textAlign = TextAlign.Start, scrollable = false)
+                FocusSentenceBody(state, colors, textScale, true, animateTextChanges, Modifier.fillMaxWidth(),
+                    textAlign = TextAlign.Start, scrollable = false, scroll = scroll)
                 inlineIdentity()
             }
         } else {
@@ -4889,9 +4866,11 @@ private fun ImmersivePlayerStage(
                 FocusSentenceBody(
                     state = state,
                     colors = colors,
+                    textScale = textScale,
                     compact = short || veryShort || bodyLayout.inlineIdentity,
                     animateTextChanges = animateTextChanges,
                     textAlign = TextAlign.Start,
+                    scroll = scroll,
                     modifier = Modifier.fillMaxWidth().weight(1f)
                 )
             }
@@ -4903,9 +4882,9 @@ private fun ImmersivePlayerStage(
 private fun LyricsPlayerStage(
     state: ReadAloudPlayerPanel.PlayerUiState,
     colors: PlayerColors,
+    textScale: Int,
     compact: Boolean,
     maxParagraphs: Int,
-    currentMaxLines: Int,
     animateTextChanges: Boolean,
     onCueSelect: (Int) -> Unit,
     modifier: Modifier = Modifier
@@ -4924,9 +4903,9 @@ private fun LyricsPlayerStage(
         LyricCueBody(
             state = state,
             colors = colors,
+            textScale = textScale,
             compact = compact,
             maxParagraphs = maxParagraphs,
-            currentMaxLines = currentMaxLines,
             animateTextChanges = animateTextChanges,
             onCueSelect = onCueSelect,
             modifier = Modifier
@@ -4940,6 +4919,7 @@ private fun LyricsPlayerStage(
 private fun ScenePlayerStage(
     state: ReadAloudPlayerPanel.PlayerUiState,
     colors: PlayerColors,
+    textScale: Int,
     compact: Boolean,
     fullscreen: Boolean = false,
     fullscreenTopInset: Dp = 0.dp,
@@ -4997,7 +4977,11 @@ private fun ScenePlayerStage(
             LaunchedEffect(state.chapterKey, fullscreen) {
                 lastSceneTarget = null
             }
-            LaunchedEffect(state.chapterKey, currentIndex, fullscreen) {
+            var lastSceneTextScale by remember(state.chapterKey) { mutableIntStateOf(textScale) }
+            LaunchedEffect(state.chapterKey, currentIndex, fullscreen, textScale) {
+                val textChanged = lastSceneTextScale != textScale
+                lastSceneTextScale = textScale
+                if (textChanged) withFrameNanos {}
                 val userScrolling = listState.isScrollInProgress && !programmaticScroll
                 if (state.sceneSegments.isNotEmpty() && !userScrolling) {
                     val firstTarget = lastSceneTarget == null
@@ -5006,7 +4990,7 @@ private fun ScenePlayerStage(
                         ?: 0
                     try {
                         programmaticScroll = true
-                        if (firstTarget) {
+                        if (firstTarget || textChanged) {
                             listState.scrollToItem(currentIndex, scrollOffset = currentScrollOffset)
                         } else if (lastSceneTarget != currentIndex) {
                             if (AppConfig.isEInkMode || !state.foregroundActive || targetDistance > 8) {
@@ -5050,6 +5034,7 @@ private fun ScenePlayerStage(
                             segment = segment,
                             current = segment.index == currentIndex,
                             colors = colors,
+                            textScale = textScale,
                             compact = compact,
                             fullscreen = fullscreen,
                             onClick = {
@@ -5068,6 +5053,7 @@ private fun SceneSegmentRow(
     segment: ReadAloudPlayerPanel.SceneSegmentUi,
     current: Boolean,
     colors: PlayerColors,
+    textScale: Int,
     compact: Boolean,
     fullscreen: Boolean,
     onClick: () -> Unit
@@ -5088,16 +5074,11 @@ private fun SceneSegmentRow(
             Text(
                 text = segment.text,
                 color = textColor,
-                fontSize = when {
-                    compact -> 12.sp
-                    fullscreen -> 14.sp
-                    else -> 13.sp
-                },
-                lineHeight = when {
-                    compact -> 18.sp
-                    fullscreen -> 23.sp
-                    else -> 20.sp
-                },
+                fontSize = ReadAloudPlayerTypography.font(
+                    if (compact) 12f else if (fullscreen) 14f else 13f, textScale, 11f).sp,
+                lineHeight = ReadAloudPlayerTypography.line(
+                    if (compact) 12f else if (fullscreen) 14f else 13f,
+                    if (compact) 18f else if (fullscreen) 23f else 20f, textScale, 11f).sp,
                 fontWeight = if (current) FontWeight.Medium else FontWeight.Normal,
                 textAlign = TextAlign.Center,
                 modifier = Modifier
@@ -5275,16 +5256,11 @@ private fun SceneBubble(
             Text(
                 text = segment.text,
                 color = textColor,
-                fontSize = when {
-                    compact -> 14.sp
-                    fullscreen -> 16.sp
-                    else -> 15.sp
-                },
-                lineHeight = when {
-                    compact -> 21.sp
-                    fullscreen -> 24.sp
-                    else -> 23.sp
-                },
+                fontSize = ReadAloudPlayerTypography.font(
+                    if (compact) 14f else if (fullscreen) 16f else 15f, textScale, 12f).sp,
+                lineHeight = ReadAloudPlayerTypography.line(
+                    if (compact) 14f else if (fullscreen) 16f else 15f,
+                    if (compact) 21f else if (fullscreen) 24f else 23f, textScale, 12f).sp,
                 modifier = Modifier.padding(top = 5.dp)
             )
         }
@@ -5375,21 +5351,19 @@ private fun CoverArt(
     width: Dp,
     modifier: Modifier = Modifier
 ) {
+    SharedPlayerFrontCover(PlayerCoverIdentity(state.bookName, state.author, state.coverUrl, state.sourceOrigin,
+        state.coverForcePath, state.coverAllowNameOverlay), width, modifier, .75f, "player-cover-front")
+
+}
+
+@Composable
+internal fun SharedPlayerFrontCover(identity: PlayerCoverIdentity, width: Dp,
+    modifier: Modifier = Modifier, aspect: Float = .75f, tag: String = "player-cover-front") {
     BookCoverImage(
-        path = state.coverUrl,
-        name = state.bookName,
-        author = state.author,
-        sourceOrigin = state.sourceOrigin,
-        modifier = modifier
-            .width(width)
-            .aspectRatio(0.75f)
-            .testTag("player-cover-front"),
-        style = CoverImageView.CoverStyle.DETAIL,
-        loadOnlyWifi = false,
-        preferThumb = false,
-        forcePath = state.coverForcePath,
-        allowNameOverlay = state.coverAllowNameOverlay,
-        fillBounds = true
+        path = identity.path, name = identity.name, author = identity.author, sourceOrigin = identity.sourceOrigin,
+        modifier = modifier.width(width).aspectRatio(aspect).testTag(tag),
+        style = CoverImageView.CoverStyle.DETAIL, loadOnlyWifi = false, preferThumb = false,
+        forcePath = identity.forcePath, allowNameOverlay = identity.allowNameOverlay, fillBounds = true
     )
 }
 
@@ -5432,11 +5406,13 @@ private fun BookIdentity(
 private fun FocusSentenceBody(
     state: ReadAloudPlayerPanel.PlayerUiState,
     colors: PlayerColors,
+    textScale: Int,
     compact: Boolean,
     animateTextChanges: Boolean,
     modifier: Modifier = Modifier,
     textAlign: TextAlign = TextAlign.Center,
-    scrollable: Boolean = true
+    scrollable: Boolean = true,
+    scroll: androidx.compose.foundation.ScrollState
 ) {
     val focus = state.focusText.takeIf { it.text.isNotBlank() }
         ?: ReadAloudPlayerPanel.FocusTextUi(
@@ -5444,7 +5420,6 @@ private fun FocusSentenceBody(
             sequence = state.paragraphSequence,
             text = state.paragraphText.ifBlank { "暂无当前段落" }
         )
-    val scroll = rememberScrollState()
     LaunchedEffect(focus.key) { scroll.scrollTo(0) }
     val content: @Composable () -> Unit = {
         AnimatedContent(
@@ -5467,8 +5442,9 @@ private fun FocusSentenceBody(
             Text(
                 text = target.text,
                 color = colors.primaryText,
-                fontSize = if (compact) 20.sp else 23.sp,
-                lineHeight = if (compact) 29.sp else 32.sp,
+                fontSize = ReadAloudPlayerTypography.font(if (compact) 20f else 23f, textScale, 16f).sp,
+                lineHeight = ReadAloudPlayerTypography.line(
+                    if (compact) 20f else 23f, if (compact) 29f else 32f, textScale, 16f).sp,
                 fontWeight = FontWeight.Medium,
                 // The current spoken sentence must not be clipped or ellipsized.
                 textAlign = textAlign,
@@ -5490,9 +5466,9 @@ private fun FocusSentenceBody(
 private fun LyricCueBody(
     state: ReadAloudPlayerPanel.PlayerUiState,
     colors: PlayerColors,
+    textScale: Int,
     compact: Boolean,
     maxParagraphs: Int,
-    currentMaxLines: Int,
     animateTextChanges: Boolean,
     onCueSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
@@ -5534,9 +5510,12 @@ private fun LyricCueBody(
                     .firstOrNull { it.index == targetIndex }
             }
             targetItem?.let { item ->
-                val scrollDelta = ReadAloudPanelLayout.centeredScrollDelta(
-                    viewportStartOffset = listState.layoutInfo.viewportStartOffset,
-                    viewportEndOffset = listState.layoutInfo.viewportEndOffset,
+                val viewport = listState.layoutInfo
+                val scrollDelta = if (item.size > viewport.viewportEndOffset - viewport.viewportStartOffset) {
+                    (item.offset - viewport.viewportStartOffset).toFloat()
+                } else ReadAloudPanelLayout.centeredScrollDelta(
+                    viewportStartOffset = viewport.viewportStartOffset,
+                    viewportEndOffset = viewport.viewportEndOffset,
                     itemOffset = item.offset,
                     itemSize = item.size
                 )
@@ -5554,7 +5533,11 @@ private fun LyricCueBody(
             userTouching = false
             lastCenteredTarget = null
         }
-        LaunchedEffect(state.chapterKey, currentIndex) {
+        var lastLyricTextScale by remember(state.chapterKey) { mutableIntStateOf(textScale) }
+        LaunchedEffect(state.chapterKey, currentIndex, textScale) {
+            val textChanged = lastLyricTextScale != textScale
+            lastLyricTextScale = textScale
+            if (textChanged) withFrameNanos {}
             val userScrolling = listState.isScrollInProgress && !programmaticScroll
             if (!userTouching && !userScrolling && cues.isNotEmpty()) {
                 val firstTarget = lastCenteredTarget == null
@@ -5562,7 +5545,7 @@ private fun LyricCueBody(
                     programmaticScroll = true
                     centerCue(
                         index = currentIndex,
-                        animated = !firstTarget && !AppConfig.isEInkMode && state.foregroundActive
+                        animated = !firstTarget && !textChanged && !AppConfig.isEInkMode && state.foregroundActive
                     )
                 } finally {
                     programmaticScroll = false
@@ -5595,9 +5578,9 @@ private fun LyricCueBody(
                     cue = cue,
                     current = cue.index - 1 == currentIndex,
                     colors = colors,
+                    textScale = textScale,
                     compact = compact,
-                    currentMaxLines = currentMaxLines,
-                    textAlign = textAlign,
+                            textAlign = textAlign,
                     animate = animateTextChanges,
                     onClick = {
                         userTouching = false
@@ -5614,8 +5597,8 @@ private fun LyricCueLine(
     cue: ReadAloudPlayerPanel.TextCueUi,
     current: Boolean,
     colors: PlayerColors,
+    textScale: Int,
     compact: Boolean,
-    currentMaxLines: Int,
     textAlign: TextAlign,
     animate: Boolean,
     onClick: () -> Unit
@@ -5625,15 +5608,15 @@ private fun LyricCueLine(
         animationSpec = tween(if (animate) 220 else 1),
         label = "readAloudCueEmphasis"
     )
-    val fontSize = if (compact) 20.sp else 23.sp
-    val lineHeight = if (compact) 28.sp else 32.sp
+    val fontSize = ReadAloudPlayerTypography.font(if (compact) 20f else 23f, textScale, 16f).sp
+    val lineHeight = ReadAloudPlayerTypography.line(if (compact) 20f else 23f, if (compact) 28f else 32f, textScale, 16f).sp
     Text(
         text = cue.text,
         color = colors.primaryText.copy(alpha = 0.36f + emphasis * 0.58f),
         fontSize = fontSize,
         lineHeight = lineHeight,
         fontWeight = if (current) FontWeight.SemiBold else FontWeight.Normal,
-        maxLines = if (current) currentMaxLines else 2,
+        maxLines = if (current) Int.MAX_VALUE else 2,
         overflow = TextOverflow.Ellipsis,
         textAlign = textAlign,
         modifier = Modifier
@@ -5776,6 +5759,7 @@ private fun PlayerControlDock(
     state: ReadAloudPlayerPanel.PlayerUiState,
     colors: PlayerColors,
     compact: Boolean,
+    backdrop: io.legado.app.ui.widget.compose.LegadoBackdrop?,
     activeSheet: PlayerSheet,
     onSheetChange: (PlayerSheet) -> Unit,
     onPlayPause: () -> Unit,
@@ -5789,6 +5773,30 @@ private fun PlayerControlDock(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
+        SharedPlayerTransportRow(state.playing, state.playbackBusy, compact, colors,
+            onPlayPause = onPlayPause, onPreviousChapter = onPreviousChapter, onNextChapter = onNextChapter,
+            opticalBackdrop = backdrop)
+        SharedPlayerFeatureRow(listOf(
+            PlayerFeatureAction("player-feature-chapter", R.drawable.ic_toc, context.getString(R.string.chapter_list), activeSheet == PlayerSheet.Chapter) { onSheetChange(PlayerSheet.Chapter) },
+            PlayerFeatureAction("player-feature-timer", R.drawable.ic_time_add_24dp,
+                if (state.timerMinute > 0) context.getString(R.string.timer_m, state.timerMinute) else context.getString(R.string.set_timer),
+                activeSheet == PlayerSheet.Timer) { onSheetChange(PlayerSheet.Timer) },
+            PlayerFeatureAction("player-feature-engine", R.drawable.ic_settings, "引擎", activeSheet == PlayerSheet.Engine) { onSheetChange(PlayerSheet.Engine) },
+            PlayerFeatureAction("player-feature-characters", R.drawable.ic_bottom_person_e, "角色", activeSheet == PlayerSheet.Characters,
+                selectedIcon = R.drawable.ic_bottom_person_s) { onSheetChange(PlayerSheet.Characters) }
+        ), colors)
+
+    }
+}
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+internal fun SharedPlayerTransportRow(playing: Boolean, busy: Boolean, compact: Boolean, colors: PlayerColors,
+    onPlayPause: () -> Unit, onPreviousChapter: () -> Unit, onNextChapter: () -> Unit,
+    previousEnabled: Boolean = true, playEnabled: Boolean = true, nextEnabled: Boolean = true,
+    onStopLongPress: (() -> Unit)? = null, tagPrefix: String = "player",
+    opticalBackdrop: io.legado.app.ui.widget.compose.LegadoBackdrop? = null) {
+    val context = LocalContext.current
         Row(
             modifier = Modifier.widthIn(max = 280.dp).fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceEvenly,
@@ -5798,14 +5806,14 @@ private fun PlayerControlDock(
                 icon = R.drawable.ic_skip_previous,
                 contentDescription = "上一章",
                 colors = colors,
-                onClick = onPreviousChapter
+                enabled = previousEnabled, onClick = onPreviousChapter
             )
             val miuix = useMiuixChrome()
             val playFill = if (miuix) colors.primaryText.copy(alpha = 1f) else MaterialTheme.colorScheme.primaryContainer
             val playInk = Color(PlayerControlTones.ink(
                 if (miuix) colors.background.toArgb() else MaterialTheme.colorScheme.onPrimaryContainer.toArgb(), playFill.toArgb()))
             val playIcon: @Composable () -> Unit = {
-                if (state.playbackBusy) {
+                if (busy) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(25.dp),
                         strokeWidth = 2.5.dp,
@@ -5814,77 +5822,54 @@ private fun PlayerControlDock(
                     )
                 } else {
                     Icon(
-                        painter = painterResource(if (state.playing) R.drawable.ic_pause_24dp else R.drawable.ic_play_24dp),
-                        contentDescription = if (state.playing) context.getString(R.string.pause) else context.getString(R.string.audio_play),
+                        painter = painterResource(if (playing) R.drawable.ic_pause_24dp else R.drawable.ic_play_24dp),
+                        contentDescription = if (playing) context.getString(R.string.pause) else context.getString(R.string.audio_play),
                         tint = playInk,
                         modifier = Modifier.size(26.dp)
                     )
                 }
             }
             val playSize = if (compact) 48.dp else 56.dp
-            val playModifier = Modifier.size(playSize).testTag("player-transport-play")
-            if (miuix) {
-                MiuixIconButton(
-                    onClick = onPlayPause, modifier = playModifier,
-                    backgroundColor = playFill, cornerRadius = 18.dp,
-                    minWidth = playSize, minHeight = playSize, content = playIcon
-                )
-            } else {
-                FilledIconButton(onClick = onPlayPause, modifier = playModifier, shape = CircleShape,
-                    colors = IconButtonDefaults.filledIconButtonColors(
-                        containerColor = playFill, contentColor = playInk), content = playIcon)
+            val playShape = if (miuix) RoundedCornerShape(18.dp) else CircleShape
+            PlayerPrimaryOptic(playSize, playShape, playFill, playInk, colors, opticalBackdrop, playEnabled) { fill, diagnostic ->
+                val playModifier = Modifier.size(playSize).testTag("$tagPrefix-transport-play").then(diagnostic)
+                if (onStopLongPress != null) {
+                    Box(playModifier.clip(playShape)
+                        .background(fill).combinedClickable(enabled = playEnabled, role = androidx.compose.ui.semantics.Role.Button,
+                            onClick = onPlayPause, onLongClickLabel = context.getString(R.string.stop), onLongClick = onStopLongPress), contentAlignment = Alignment.Center) { playIcon() }
+                } else if (miuix) {
+                    MiuixIconButton(
+                        onClick = onPlayPause, enabled = playEnabled, modifier = playModifier,
+                        backgroundColor = fill, cornerRadius = 18.dp,
+                        minWidth = playSize, minHeight = playSize, content = playIcon
+                    )
+                } else {
+                    FilledIconButton(onClick = onPlayPause, enabled = playEnabled, modifier = playModifier, shape = playShape,
+                        colors = IconButtonDefaults.filledIconButtonColors(
+                            containerColor = fill, contentColor = playInk), content = playIcon)
+                }
             }
             RoundTransportButton(
                 icon = R.drawable.ic_skip_next,
                 contentDescription = "下一章",
                 colors = colors,
-                onClick = onNextChapter
+                enabled = nextEnabled, onClick = onNextChapter
             )
         }
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val minWidth = ReadAloudPanelLayout.featureMinWidth(LocalDensity.current.fontScale).dp
-            val scroll = maxWidth < minWidth * 4 + 18.dp
-            Row(
-                modifier = (if (scroll) Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
-                    else Modifier.fillMaxWidth()).testTag("player-features-strip"),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                val featureModifier = if (scroll) Modifier.width(minWidth) else Modifier.weight(1f)
-                FeaturePill(
-                    icon = R.drawable.ic_toc,
-                    tag = "player-feature-chapter",
-                    text = context.getString(R.string.chapter_list),
-                    selected = activeSheet == PlayerSheet.Chapter,
-                    colors = colors,
-                    modifier = featureModifier
-                ) { onSheetChange(PlayerSheet.Chapter) }
-                FeaturePill(
-                    icon = R.drawable.ic_time_add_24dp,
-                    tag = "player-feature-timer",
-                    text = if (state.timerMinute > 0) context.getString(R.string.timer_m, state.timerMinute)
-                        else context.getString(R.string.set_timer),
-                    selected = activeSheet == PlayerSheet.Timer,
-                    colors = colors,
-                    modifier = featureModifier
-                ) { onSheetChange(PlayerSheet.Timer) }
-                FeaturePill(
-                    icon = R.drawable.ic_settings,
-                    tag = "player-feature-engine",
-                    text = "引擎",
-                    selected = activeSheet == PlayerSheet.Engine,
-                    colors = colors,
-                    modifier = featureModifier
-                ) { onSheetChange(PlayerSheet.Engine) }
-                FeaturePill(
-                    icon = R.drawable.ic_bottom_person_e,
-                    tag = "player-feature-characters",
-                    selectedIcon = R.drawable.ic_bottom_person_s,
-                    text = "角色",
-                    selected = activeSheet == PlayerSheet.Characters,
-                    colors = colors,
-                    modifier = featureModifier
-                ) { onSheetChange(PlayerSheet.Characters) }
+}
+
+@Composable
+internal fun SharedPlayerFeatureRow(actions: List<PlayerFeatureAction>, colors: PlayerColors,
+    tag: String = "player-features-strip") {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val minWidth = ReadAloudPanelLayout.featureMinWidth(LocalDensity.current.fontScale).dp
+        val scroll = maxWidth < minWidth * actions.size + 6.dp * (actions.size - 1).coerceAtLeast(0)
+        Row(modifier = (if (scroll) Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()) else Modifier.fillMaxWidth()).testTag(tag),
+            horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            actions.forEach { action ->
+                FeaturePill(icon = action.icon, tag = action.tag, selectedIcon = action.selectedIcon, text = action.text,
+                    selected = action.selected, colors = colors, modifier = if (scroll) Modifier.width(minWidth) else Modifier.weight(1f),
+                    enabled = action.enabled, onClick = action.onClick)
             }
         }
     }
@@ -5895,9 +5880,11 @@ private fun RoundTransportButton(
     icon: Int,
     contentDescription: String,
     colors: PlayerColors,
+    enabled: Boolean = true,
     onClick: () -> Unit
 ) {
-    PlayerRoundIconAction(icon, contentDescription, colors, onClick)
+    if (enabled) PlayerRoundIconAction(icon, contentDescription, colors, onClick)
+    else AppChromeIconAction(icon, contentDescription, colors.primaryText, {}, enabled = false)
 }
 
 @Composable
@@ -5909,6 +5896,7 @@ private fun FeaturePill(
     selected: Boolean,
     colors: PlayerColors,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     onClick: () -> Unit
 ) {
     val contentColor = if (selected) colors.selectedInk else colors.primaryText
@@ -5931,12 +5919,12 @@ private fun FeaturePill(
         }
     }
     if (useMiuixChrome()) {
-        MiuixButton(onClick = onClick, modifier = hit, cornerRadius = 14.dp,
+        MiuixButton(onClick = onClick, enabled = enabled, modifier = hit, cornerRadius = 14.dp,
             minWidth = 0.dp, minHeight = 48.dp, insideMargin = PaddingValues(0.dp),
             colors = MiuixButtonDefaults.buttonColors(color = fill, disabledColor = fill,
                 contentColor = contentColor, disabledContentColor = contentColor.copy(alpha = 0.38f))) { body() }
     } else {
-        TextButton(onClick = onClick, modifier = hit, shape = RoundedCornerShape(16.dp),
+        TextButton(onClick = onClick, enabled = enabled, modifier = hit, shape = RoundedCornerShape(16.dp),
             colors = ButtonDefaults.textButtonColors(containerColor = fill, contentColor = contentColor),
             contentPadding = PaddingValues(0.dp)) { body() }
     }
@@ -5945,12 +5933,13 @@ private fun FeaturePill(
 @Composable
 private fun PlayerSheetPanel(
     sheet: PlayerSheet,
+    backdrop: io.legado.app.ui.widget.compose.LegadoBackdrop?,
     state: ReadAloudPlayerPanel.PlayerUiState,
     colors: PlayerColors,
     onOpenChapterList: () -> Unit,
-    onPreviousChapter: () -> Unit,
-    onNextChapter: () -> Unit,
-    onChapterSelect: (Int) -> Unit,
+    chapterOpenToken: Int,
+    chapterSheetVisible: Boolean,
+    onChapterSelect: (String, Int) -> Unit,
     onTimerChange: (Int) -> Unit,
     onEngineSelect: (SpeechSelectionRequest) -> Unit,
     onOpenVoiceManagement: () -> Unit,
@@ -5962,22 +5951,18 @@ private fun PlayerSheetPanel(
     val animate=readerMotionEnabled(LocalContext.current,state.foregroundActive)
     val panelShape = if(AppConfig.isEInkMode) RoundedCornerShape(0.dp) else RoundedCornerShape(28.dp)
     val interactionSource = remember { MutableInteractionSource() }
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .widthIn(max = 640.dp),
-        shape = panelShape,
-        color = colors.panelStrong,
-        border = BorderStroke(1.dp, colors.panelBorder),
-        shadowElevation = if(AppConfig.isEInkMode) 0.dp else 8.dp
+    Box(
+        modifier = modifier.fillMaxWidth().widthIn(max = 640.dp)
+            .shadow(if (AppConfig.isEInkMode) 0.dp else 8.dp, panelShape)
+            .clip(panelShape).border(1.dp, colors.panelBorder, panelShape)
+            .legadoBackdropInteraction(backdrop)
+            .clickable(interactionSource = interactionSource, indication = null, onClick = {})
     ) {
-        Box(
-            modifier = Modifier.clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = {}
-            )
-        ) {
+        LegadoBackdropLayer(Modifier.matchParentSize(), backdrop, panelShape, colors.panelStrong,
+            foregrounds = listOf(colors.primaryText, colors.secondaryText),
+            controlForegrounds = listOf(colors.accent),
+            sourceBackgrounds = remember(colors) { playerAtmosphereSourceBounds(colors) })
+        Box {
             AnimatedContent(
                 targetState = sheet,
                 transitionSpec = {
@@ -5993,12 +5978,15 @@ private fun PlayerSheetPanel(
                 label = "readAloudSheetContent"
             ) { targetSheet ->
                 when (targetSheet) {
-                    PlayerSheet.Chapter -> ChapterSheet(
-                        state = state,
+                    PlayerSheet.Chapter -> ReadAloudChapterBrowseSheet(
+                        bookUrl = state.voiceBookUrl,
+                        chapterCount = state.chapterCount,
+                        currentIndex = state.chapterIndex,
+                        currentTitle = state.chapterTitle,
+                        visible = chapterSheetVisible,
+                        openToken = chapterOpenToken,
                         colors = colors,
                         onOpenChapterList = onOpenChapterList,
-                        onPreviousChapter = onPreviousChapter,
-                        onNextChapter = onNextChapter,
                         onChapterSelect = onChapterSelect
                     )
                     PlayerSheet.Timer -> TimerSheet(state, colors, onTimerChange)
@@ -6013,146 +6001,6 @@ private fun PlayerSheetPanel(
                     PlayerSheet.None -> Unit
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun ChapterSheet(
-    state: ReadAloudPlayerPanel.PlayerUiState,
-    colors: PlayerColors,
-    onOpenChapterList: () -> Unit,
-    onPreviousChapter: () -> Unit,
-    onNextChapter: () -> Unit,
-    onChapterSelect: (Int) -> Unit
-) {
-    val context = LocalContext.current
-    val actionShape = context.composeActionShape()
-    val chapterCount = state.chapterCount.coerceAtLeast(1)
-    val chapters = state.chapterPreview
-    Column(
-        modifier = Modifier.padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = context.getString(R.string.chapter_list),
-                    color = colors.primaryText,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text(
-                    text = state.chapterTitle.ifBlank { state.chapterIndexText },
-                    color = colors.secondaryText,
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 4.dp)
-                )
-            }
-            Text(
-                text = "${state.chapterIndex.coerceIn(0, chapterCount - 1) + 1}/$chapterCount",
-                color = colors.primaryText,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-        }
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 96.dp, max = 188.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            items(
-                items = chapters,
-                key = { it.key }
-            ) { chapter ->
-                ChapterPreviewRow(
-                    chapter = chapter,
-                    colors = colors,
-                    shape = actionShape,
-                    onClick = { onChapterSelect(chapter.index) }
-                )
-            }
-        }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(40.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            SheetActionButton(
-                text = context.getString(R.string.previous_chapter),
-                colors = colors,
-                shape = actionShape,
-                modifier = Modifier.weight(1f),
-                onClick = onPreviousChapter
-            )
-            SheetActionButton(
-                text = context.getString(R.string.chapter_list),
-                colors = colors,
-                shape = actionShape,
-                modifier = Modifier.weight(1f),
-                onClick = onOpenChapterList
-            )
-            SheetActionButton(
-                text = context.getString(R.string.next_chapter),
-                colors = colors,
-                shape = actionShape,
-                modifier = Modifier.weight(1f),
-                onClick = onNextChapter
-            )
-        }
-    }
-}
-
-@Composable
-private fun ChapterPreviewRow(
-    chapter: ReadAloudPlayerPanel.ChapterPreviewUi,
-    colors: PlayerColors,
-    shape: Shape,
-    onClick: () -> Unit
-) {
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 48.dp)
-            .semantics { selected = chapter.current }
-            .clickable(enabled = !chapter.volume, onClick = onClick),
-        shape = shape,
-        color = when {
-            chapter.current -> colors.selectedSurface
-            chapter.volume -> colors.panel
-            else -> colors.panel
-        },
-        border = BorderStroke(1.dp, if (chapter.current) colors.selectionOutline else colors.panelBorder)
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = chapter.indexText,
-                color = if (chapter.current) colors.selectedInk else colors.subtleText,
-                fontSize = 11.sp,
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-                modifier = Modifier.width(56.dp)
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = chapter.title,
-                color = if (chapter.current) colors.selectedInk else colors.primaryText,
-                fontSize = if (chapter.volume) 12.sp else 13.sp,
-                fontWeight = if (chapter.current || chapter.volume) FontWeight.SemiBold else FontWeight.Normal,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
         }
     }
 }

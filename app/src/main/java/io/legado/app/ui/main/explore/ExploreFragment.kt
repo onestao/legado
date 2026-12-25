@@ -77,7 +77,6 @@ import io.legado.app.help.source.clearExploreKindsCache
 import io.legado.app.help.source.exploreKinds
 import io.legado.app.help.webView.WebViewPool
 import io.legado.app.lib.dialogs.alert
-import io.legado.app.lib.dialogs.selector
 import io.legado.app.lib.theme.accentColor
 import io.legado.app.lib.theme.applyUiBodyTypefaceDeep
 import io.legado.app.lib.theme.applyUiSectionTitleStyle
@@ -241,6 +240,23 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
     private var selectedDiscoverUrlIndex = -1
     private var discoverRequestVersion = 0L
     private var discoverSourceVersion = 0L
+    // Main-thread owner of the latest kinds refresh, independent of paged book requests.
+    private var discoverKindsRequestVersion = 0L
+    private data class DiscoverKindsOwner(val sourceUrl: String, val sourceVersion: Long, val requestVersion: Long)
+
+    private fun isDiscoverSourceCurrent(sourceUrl: String, sourceVersion: Long): Boolean =
+        isAdded && view != null && usingModernDiscovery && sourceVersion == discoverSourceVersion &&
+            selectedDiscoverSourcePart?.bookSourceUrl == sourceUrl && selectedDiscoverSource?.bookSourceUrl == sourceUrl
+
+    private fun beginDiscoverKindsRequest(sourceUrl: String, sourceVersion: Long = discoverSourceVersion): DiscoverKindsOwner? {
+        if (!isDiscoverSourceCurrent(sourceUrl, sourceVersion)) return null
+        return DiscoverKindsOwner(sourceUrl, sourceVersion, ++discoverKindsRequestVersion)
+    }
+
+    private fun isDiscoverKindsOwnerCurrent(owner: DiscoverKindsOwner): Boolean =
+        owner.requestVersion == discoverKindsRequestVersion &&
+            isDiscoverSourceCurrent(owner.sourceUrl, owner.sourceVersion)
+
     private var discoveryModeLoaded = false
     private var modernTopOverlaySpace = -1
     private var modernTopOverlayCanBlur: Boolean? = null
@@ -2671,6 +2687,7 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
         val binding = ItemFilletSelectorSingleBinding.inflate(layoutInflater, null, false)
         binding.spName.text = item.text
         val source = selectedDiscoverSource ?: return binding.root
+        val sourceVersion = discoverSourceVersion
         val key = item.kind.title
         val options = item.kind.chars?.filterNotNull() ?: emptyList()
         val adapter = ArrayAdapter(requireContext(), R.layout.item_text_common, options)
@@ -2686,6 +2703,7 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
                     return
                 }
                 if (position !in options.indices || key.isBlank()) return
+                val owner = beginDiscoverKindsRequest(source.bookSourceUrl, sourceVersion) ?: return
                 val infoMap = getDiscoverInfoMap(source.bookSourceUrl)
                 infoMap[key] = options[position]
                 viewLifecycleOwner.lifecycleScope.launch(IO) {
@@ -2700,7 +2718,7 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
                         }
                     }
                     withContext(kotlinx.coroutines.Dispatchers.Main) {
-                        loadDiscoverKindsAndDefault()
+                        loadDiscoverKindsAndDefault(owner)
                     }
                 }
             }
@@ -2827,27 +2845,33 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
             binding.swipeRefreshLayout.isRefreshing = false
             return
         }
+        val owner = beginDiscoverKindsRequest(source.bookSourceUrl) ?: return
         discoverActionJob?.cancel()
         discoverActionJob = viewLifecycleOwner.lifecycleScope.launch {
-            runCatching {
-                withContext(IO) {
-                    source.clearExploreKindsCache()
+            try {
+                withContext(IO) { source.clearExploreKindsCache() }
+                loadDiscoverKindsAndDefault(owner)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (isDiscoverKindsOwnerCurrent(owner)) {
+                    AppLog.put("刷新发现分类失败", error)
+                    context?.toastOnUi(error.localizedMessage ?: getString(R.string.unknown_error))
                 }
-                loadDiscoverKindsAndDefault()
-            }.onFailure {
-                AppLog.put("刷新发现分类失败", it)
-                context?.toastOnUi(it.localizedMessage ?: getString(R.string.unknown_error))
+            } finally {
+                if (isDiscoverKindsOwnerCurrent(owner)) binding.swipeRefreshLayout.isRefreshing = false
             }
-            binding.swipeRefreshLayout.isRefreshing = false
         }
     }
 
-    private suspend fun loadDiscoverKindsAndDefault() {
+    private suspend fun loadDiscoverKindsAndDefault(expectedOwner: DiscoverKindsOwner? = null) {
         val source = selectedDiscoverSource ?: return
-        val kinds = withContext(IO) {
-            source.exploreKinds()
-        }
+        val owner = expectedOwner ?: beginDiscoverKindsRequest(source.bookSourceUrl) ?: return
+        if (!isDiscoverKindsOwnerCurrent(owner)) return
+        val kinds = withContext(IO) { source.exploreKinds() }
+        if (!isDiscoverKindsOwnerCurrent(owner)) return
         val items = buildDiscoverTagItems(source, kinds)
+        if (!isDiscoverKindsOwnerCurrent(owner)) return
         discoverAllTagItems.clear()
         discoverAllTagItems.addAll(items)
         if (items.isEmpty()) {
@@ -3263,12 +3287,26 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
 
     private fun showDiscoverSelectDialog(item: DiscoverTagItem) {
         val source = selectedDiscoverSource ?: return
+        val sourceVersion = discoverSourceVersion
         val key = item.kind.title
         if (key.isBlank()) return
         val options = item.kind.chars?.filterNotNull() ?: emptyList()
         if (options.isEmpty()) return
         val infoMap = getDiscoverInfoMap(source.bookSourceUrl)
-        context?.selector(item.text, options) { _, value, _ ->
+        // Use the same native surface/foreground roles as the other discovery
+        // pickers. The old AppCompat selector installed an opaque legacy window
+        // background independently of its inherited list/title text colours.
+        var committed = false
+        showComposeChoiceListDialog(
+            title = item.text,
+            labels = options,
+            selectedIndex = options.indexOf(infoMap[key] ?: item.kind.default ?: options.first())
+        ) { index ->
+            val value = options.getOrNull(index) ?: return@showComposeChoiceListDialog
+            if (committed) return@showComposeChoiceListDialog
+            val owner = beginDiscoverKindsRequest(source.bookSourceUrl, sourceVersion)
+                ?: return@showComposeChoiceListDialog
+            committed = true
             infoMap[key] = value
             viewLifecycleOwner.lifecycleScope.launch(IO) {
                 source.clearExploreKindsCache()
@@ -3283,7 +3321,7 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
                     }
                 }
                 withContext(kotlinx.coroutines.Dispatchers.Main) {
-                    loadDiscoverKindsAndDefault()
+                    loadDiscoverKindsAndDefault(owner)
                 }
             }
         }

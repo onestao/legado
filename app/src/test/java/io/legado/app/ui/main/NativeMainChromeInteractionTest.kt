@@ -17,6 +17,12 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.material3.Text
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.graphics.Color as ComposeColor
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.luminance
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import io.legado.app.ui.widget.compose.safeBackdropTint
 import io.legado.app.ui.widget.compose.LegadoComposeTheme
 import io.legado.app.lib.theme.rememberUiDesignSettings
 import androidx.compose.ui.platform.ComposeView
@@ -154,7 +160,13 @@ class NativeMainChromeInteractionTest {
         assertEquals(mounts,disposals)
     }
 
-    private fun verifyNavigation(engine: UiDesignEngine, standard: Boolean, night: Boolean, narrowLargeFont: Boolean = false) {
+    @Test fun materialFiveFloatingLabelsAndRoutes() = verifyNavigation(
+        UiDesignEngine.MATERIAL_EXPRESSIVE, false, false, fiveTabs = true)
+    @Test fun miuixFiveFloatingLabelsAndRoutes() = verifyNavigation(
+        UiDesignEngine.MIUIX, false, true, fiveTabs = true)
+
+    private fun verifyNavigation(engine: UiDesignEngine, standard: Boolean, night: Boolean,
+        narrowLargeFont: Boolean = false, fiveTabs: Boolean = false) {
         RuntimeEnvironment.getApplication().injectAsAppCtx()
         val owner = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val activity = owner.get()
@@ -175,25 +187,43 @@ class NativeMainChromeInteractionTest {
         UiDesignPreferences.write(activity, UiDesignPreferences.read(activity).copy(
             engine = engine, colorMode = UiDesignColorMode.SEED, seedArgb = 0xff6750a4.toInt(), glass = false))
         assertEquals(engine,UiDesignPreferences.read(activity).engine)
-        val ids = listOf(R.id.menu_bookshelf, R.id.menu_discovery, R.id.menu_rss, R.id.menu_my_config)
-        val titles = listOf(R.string.bookshelf, R.string.discovery, R.string.rss, R.string.my)
-        val icons = listOf(R.drawable.ic_bottom_books, R.drawable.ic_bottom_explore, R.drawable.ic_bottom_rss_feed, R.drawable.ic_bottom_person)
+        val ids = listOf(R.id.menu_bookshelf, R.id.menu_discovery, R.id.menu_rss) +
+            (if (fiveTabs) listOf(R.id.menu_read_record) else emptyList()) + R.id.menu_my_config
+        val titles = listOf(R.string.bookshelf, R.string.discovery, R.string.rss) +
+            (if (fiveTabs) listOf(R.string.read_record) else emptyList()) + R.string.my
+        val icons = listOf(R.drawable.ic_bottom_books, R.drawable.ic_bottom_explore, R.drawable.ic_bottom_rss_feed) +
+            (if (fiveTabs) listOf(R.drawable.ic_bottom_read_record) else emptyList()) + R.drawable.ic_bottom_person
         val selected = mutableStateOf(ids.first())
         val clicked = mutableListOf<Int>()
         val longPressed = mutableListOf<Int>()
         val tabs = ids.indices.map { i -> MainChromeTab(ids[i], activity.getString(titles[i]),
-            ContextCompat.getDrawable(activity, icons[i]), if (i == 3) null else 0xff0044ee.toInt(), longPress = i == 1, enabled = i != 2) }
+            ContextCompat.getDrawable(activity, icons[i]), if (i == ids.lastIndex) null else 0xff0044ee.toInt(), longPress = i == 1, enabled = i != 2,
+            shortTitle = if (fiveTabs) listOf("Books","Find","RSS","Stats","Me")[i] else activity.getString(titles[i])) }
         val root = FrameLayout(activity)
         val bar = ComposeView(activity)
         val dp = activity.resources.displayMetrics.density
         if (narrowLargeFont) activity.resources.updateConfiguration(
             android.content.res.Configuration(oldConfig).apply { fontScale = 1.35f }, activity.resources.displayMetrics)
-        val widthDp = if (narrowLargeFont) 320 else 360
+        val widthDp = if (narrowLargeFont) 320 else if (fiveTabs) 390 else 360
         val width = (widthDp * dp).toInt().coerceAtLeast(widthDp)
         val height = ((if (standard && engine == UiDesignEngine.MATERIAL_EXPRESSIVE) 80 else if (standard) 66 else 63) * dp).toInt().coerceAtLeast(48)
         root.addView(bar, FrameLayout.LayoutParams(width, height))
         activity.setContentView(root)
+        var actualRoles: List<ComposeColor>? = null
         bar.setContent {
+            // Same real preference-derived theme as MainNativeChrome. This
+            // computes a safety policy, not proof of hardware framebuffer pixels.
+            LegadoComposeTheme {
+                val miuix = engine == UiDesignEngine.MIUIX
+                val surface = if (miuix) MiuixTheme.colorScheme.surfaceContainer
+                    else MaterialTheme.colorScheme.surfaceContainer
+                val ink = if (miuix) MiuixTheme.colorScheme.onSurfaceContainer
+                    else MaterialTheme.colorScheme.onSurface
+                val active = mainChromeReadableAccent(if (miuix) MiuixTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.primary, surface)
+                val inactive = if (miuix) ink.copy(alpha = .70f) else MaterialTheme.colorScheme.onSurfaceVariant
+                SideEffect { actualRoles = listOf(surface,active,ink,inactive) }
+            }
             MainNativeChrome(MainChromeSnapshot(tabs, selected.value, standard, animate = false),
                 onClick = { clicked += it; selected.value = it }, onLongClick = { longPressed += it })
         }
@@ -207,6 +237,19 @@ class NativeMainChromeInteractionTest {
                 }
             }
             settle()
+            val (surface,active,ink,inactive)=checkNotNull(actualRoles)
+            val tint=checkNotNull(safeBackdropTint(surface,listOf(active,ink),.35f,listOf(active,inactive))) {
+                "Actual theme foreground roles must admit a contrast-safe selected material"
+            }
+            val opaque=surface.copy(alpha=1f)
+            val backgrounds=listOf(opaque,tint.compositeOver(ComposeColor.Black),tint.compositeOver(ComposeColor.White))
+            fun minimumContrast(fg:ComposeColor):Float = backgrounds.minOf { bg ->
+                val b=bg.luminance(); val f=fg.compositeOver(bg).luminance()
+                (maxOf(b,f)+.05f)/(minOf(b,f)+.05f)
+            }
+            assertTrue("Theme text contrast policy",listOf(active,ink).all { minimumContrast(it)>=4.5f })
+            assertTrue("Theme icon contrast policy",listOf(active,inactive).all { minimumContrast(it)>=3f })
+            println("native policy roles engine=$engine active=${minimumContrast(active)} ink=${minimumContrast(ink)} icon=${minimumContrast(inactive)}; selected tint=${tint.alpha}; actual nonselected shell pixels require device visual review")
             val composeRoot = checkNotNull(findComposeRoot(bar)) { "Compose owner not attached" }
             val frameName = "chrome-${engine.name}-${if (standard) "standard" else "compact"}-${if (night) "dark" else "light"}-${widthDp}dp"
             fun assertSelected(index: Int) {
@@ -215,6 +258,9 @@ class NativeMainChromeInteractionTest {
                     val bounds = node.boundsInRoot
                     assertTrue("All four tabs must be visible in the wide test host: ${tab.title} $bounds",
                         bounds.width >= 48 * dp - 1f && bounds.height >= 48 * dp - 1f)
+                    if (!standard) assertTrue("Every slot has a visible label: ${tab.title}",
+                        node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == tab.shortTitle } == true ||
+                            node.children.any { child -> child.config.getOrNull(SemanticsProperties.Text)?.any { it.text == tab.shortTitle } == true })
                     assertEquals("Actual selected semantics for ${tab.title}", i == index,
                         node.config.getOrNull(SemanticsProperties.Selected))
                 }
@@ -261,15 +307,15 @@ class NativeMainChromeInteractionTest {
                 tapTab(2)
                 settle()
                 assertEquals(listOf(ids[1]), clicked)
-                tapTab(3)
+                tapTab(ids.lastIndex)
                 settle()
-                assertEquals(listOf(ids[1], ids[3]), clicked)
-                assertEquals(ids[3], selected.value)
+                assertEquals(listOf(ids[1], ids.last()), clicked)
+                assertEquals(ids.last(), selected.value)
                 val after = render(root, width, height, night)
                 try {
                     // Preserve both original test frames even on a subsequent visual failure.
                     saveFrame(after, frameName)
-                    assertSelected(3)
+                    assertSelected(ids.lastIndex)
                     // Actual Android Canvas frame must contain more than its opaque background.
                     assertTrue("Native chrome must render visible pixels", after.hasVisiblePixel(night))
                     assertTrue("Selected route must change the rendered frame", !before.sameAs(after))

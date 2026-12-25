@@ -1,5 +1,12 @@
 package io.legado.app.ui.book.read.config
 
+import androidx.compose.foundation.layout.Row
+import io.legado.app.ui.book.read.ReadAloudPlayerDisplayPreferences
+import io.legado.app.ui.book.read.ReadAloudPlayerTypography
+import io.legado.app.ui.book.read.rememberReadAloudPlayerTextScale
+import io.legado.app.ui.widget.compose.LegadoMiuixSlider
+import io.legado.app.ui.widget.compose.LegadoMiuixActionButton
+import kotlin.math.roundToInt
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
@@ -265,6 +272,9 @@ internal fun AudioResourceHome(onBack: () -> Unit, onSection: (AudioResourceMana
                         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = AppSettingDensity.FirstSectionTop, bottom = 24.dp),
                         verticalArrangement = Arrangement.spacedBy(AppSettingDensity.SectionTop)
                     ) {
+                        item(key = "audio-player-text-size") {
+                            ReadAloudPlayerTextSizeSetting(colors, palette.miuix)
+                        }
                         // Retain each logical destination key and original row testTag/callback.
                         audioResourceDestinationGroups.forEach { (title, group) ->
                             item(key = "audio-group:" + group.first().section.name) {
@@ -290,6 +300,42 @@ internal fun AudioResourceHome(onBack: () -> Unit, onSection: (AudioResourceMana
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+internal fun ReadAloudPlayerTextSizeSetting(colors: AppSettingPalette,
+    palette: io.legado.app.ui.widget.compose.LegadoMiuixPalette) {
+    val context = LocalContext.current
+    val value = rememberReadAloudPlayerTextScale()
+    AppNativeSectionSurface(colors, drawPanelImage = false) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp)
+            .testTag("read-aloud-player-font-setting")) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.weight(1f)) {
+                    Text(stringResource(R.string.read_aloud_player_text_size), color = colors.primaryText,
+                        style = MaterialTheme.typography.titleSmall)
+                    Text(stringResource(R.string.read_aloud_player_text_size_value, value), color = colors.secondaryText,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.testTag("read-aloud-player-font-value"))
+                }
+                LegadoMiuixActionButton(stringResource(R.string.reset), palette, onClick = {
+                    ReadAloudPlayerDisplayPreferences.write(context, ReadAloudPlayerTypography.DEFAULT)
+                }, modifier = Modifier.testTag("read-aloud-player-font-reset"), minWidth = 0.dp,
+                    minHeight = 48.dp, insidePadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp))
+            }
+            LegadoMiuixSlider(value = value.toFloat(), onValueChange = { raw ->
+                val step = ReadAloudPlayerTypography.STEP
+                ReadAloudPlayerDisplayPreferences.write(context, (raw / step).roundToInt() * step)
+            }, palette = palette,
+                modifier = Modifier.heightIn(min = 48.dp).testTag("read-aloud-player-font-slider"),
+                valueRange = ReadAloudPlayerTypography.range.first.toFloat()..ReadAloudPlayerTypography.range.last.toFloat(),
+                steps = (ReadAloudPlayerTypography.range.last - ReadAloudPlayerTypography.range.first) /
+                    ReadAloudPlayerTypography.STEP - 1, onValueChangeFinished = {})
+            Text(stringResource(R.string.read_aloud_player_text_size_summary), color = colors.secondaryText,
+                style = MaterialTheme.typography.bodySmall)
         }
     }
 }

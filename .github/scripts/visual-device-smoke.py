@@ -126,6 +126,75 @@ def visible(root, labels, *, prefix=False):
                for node in root.iter('node'))
 
 
+def appearance_row_action(root):
+    """Return safely visible actual My row or an actual scrolling rectangle.
+    UiAutomator lists covered nodes, so test the ancestor and floating chrome.
+    """
+    def rect(node):
+        m = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.get('bounds',''))
+        if not m:
+            return None
+        l,t,r,b = map(int, m.groups())
+        return (l,t,r,b) if r>l and b>t else None
+    def own(node):
+        return node.get('package') == PKG
+    def contains(outer, inner):
+        return outer[0]<=inner[0] and outer[1]<=inner[1] and outer[2]>=inner[2] and outer[3]>=inner[3]
+    hosts = [n for n in root.iter('node') if own(n) and n.get('resource-id') == PKG+':id/settings_overview_content_compose']
+    assert len(hosts)==1, 'Actual My settings compose owner unavailable/ambiguous'
+    host=hosts[0]
+    scrolls=[n for n in host.iter('node') if own(n) and n.get('scrollable')=='true' and rect(n)]
+    assert len(scrolls)==1, 'Actual My scroll owner unavailable/ambiguous'
+    scroll=scrolls[0]
+    viewport=rect(scroll)
+    bars=[rect(n) for n in root.iter('node') if own(n) and n.get('resource-id') == PKG+':id/bottom_controls' and rect(n)]
+    assert len(bars)==1, 'Actual floating navigation bounds unavailable/ambiguous'
+    l,t,r,b=viewport
+    # Scroll viewport excludes the fixed top header; exclude entire bottom owner
+    # (including search and system-safe inset), not old hardcoded tab geometry.
+    if bars[0][0]<r and bars[0][2]>l:
+        b=min(b,bars[0][1])
+    margin=max(8,(b-t)//100)
+    safe=(l+margin,t+margin,r-margin,b-margin)
+    assert safe[2]>safe[0] and safe[3]>safe[1]+80, 'No actual visible settings scroll area'
+    labels=[n for n in scroll.iter('node') if own(n) and
+            n.get('text') in {'Appearance','外观'} and rect(n)]
+    assert len(labels)<=1, 'Ambiguous actual Appearance row'
+    if not labels:
+        return None,safe
+    parents={child: parent for parent in scroll.iter() for child in parent}
+    label=labels[0]
+    row=label
+    while row is not scroll and row.get('clickable')!='true':
+        row=parents[row]
+    assert row is not scroll and own(row) and row.get('enabled')=='true', 'Appearance is not an actionable row'
+    row_bounds=rect(row)
+    assert row_bounds and contains(row_bounds,rect(label)), 'Malformed actual Appearance row bounds'
+    if not contains(safe,row_bounds):
+        return None,safe
+    # Tap actual row center only when the full row is above floating chrome.
+    rl,rt,rr,rb=row_bounds
+    return ((rl+rr)//2,(rt+rb)//2),safe
+
+
+def open_actual_appearance(root):
+    for i in range(4):
+        point, safe = appearance_row_action(root)
+        if point is not None:
+            shell('input','tap',*map(str,point))
+            time.sleep(2)
+            return
+        if i==3:
+            break
+        l,t,r,b=safe
+        x=(l+r)//2
+        shell('input','swipe',str(x),str(t+3*(b-t)//4),str(x),str(t+(b-t)//4),'400')
+        time.sleep(1)
+        root=hierarchy('my-appearance-scroll-'+str(i))
+        screenshot('my-appearance-scroll-'+str(i))
+    raise RuntimeError('Actual Appearance row cannot be fully revealed above floating navigation')
+
+
 def actual_plugin_pages():
     root=capture('05a-material-my','MainActivity')
     # Navigate actual My settings, never invoke a private Activity.
@@ -401,16 +470,9 @@ def main():
     actual = capture('01-main', 'MainActivity')
     tap(actual, {'Me', '我的'}, bottom=True)
     my = capture('02-my', 'MainActivity')
-    if not tap(my, {'Appearance', '外观'}, optional=True):
-        w, h = dimensions()
-        for i in range(3):
-            shell('input', 'swipe', str(w//2), str(h*3//4), str(w//2), str(h//3), '400')
-            time.sleep(1)
-            if tap(hierarchy('my-scroll-' + str(i)), {'Appearance', '外观'}, optional=True):
-                break
-        else:
-            raise RuntimeError('Appearance row not reachable through actual My screen')
+    open_actual_appearance(my)
     appearance = capture('03-appearance', 'ConfigActivity')
+    assert visible(appearance, {'Appearance','外观'}), 'Actual Appearance heading missing'
     if not tap(appearance, {'Material 3 Expressive'}, optional=True):
         tap(appearance, {'Interface style', '界面风格'})
         tap(hierarchy('03-style-options'), {'Material 3 Expressive'})

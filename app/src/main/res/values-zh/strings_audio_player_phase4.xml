@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="audio_player_speed_requires_playback">播放开始后可调节媒体倍速。</string>
+    <string name="audio_player_invalid_cache_range">请输入本书内有效的章节范围。</string>
+    <string name="audio_player_mode_list_stop">列表播完停止</string>
+    <string name="audio_player_mode_single">单章循环</string>
+    <string name="audio_player_mode_random">随机播放</string>
+    <string name="audio_player_mode_list_loop">列表循环</string>
+</resources>

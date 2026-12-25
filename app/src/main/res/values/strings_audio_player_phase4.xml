@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="audio_player_speed_requires_playback">Start playback to adjust media speed.</string>
+    <string name="audio_player_invalid_cache_range">Enter a valid chapter range within this book.</string>
+    <string name="audio_player_mode_list_stop">Stop at list end</string>
+    <string name="audio_player_mode_single">Repeat chapter</string>
+    <string name="audio_player_mode_random">Shuffle</string>
+    <string name="audio_player_mode_list_loop">Repeat list</string>
+</resources>

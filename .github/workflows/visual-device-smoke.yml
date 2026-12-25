@@ -13,7 +13,11 @@ jobs:
   visual-device-smoke:
     if: ${{ github.repository == 'onestao/legado' && github.event_name == 'push' && github.ref_name == 'compose' && contains(github.event.head_commit.message, '[visual-smoke-only]') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    # Same bounded old/G0 tests plus four independently bounded Phase4 methods.
+    # Cold SDK/boot caps are unchanged (10+4+4 min); up to 6 x 180 s test
+    # invocations and 8 min offline workflow need an outer cap that permits
+    # actual diagnostics after a failure rather than cancelling the runner.
+    timeout-minutes: 50
     env:
       PKG: io.legado.app.tts.test
       AVD_NAME: legado_visual_api36
@@ -34,7 +38,9 @@ jobs:
           pin=json.loads(pathlib.Path('.github/visual-device-pin.json').read_text())
           required={'build_branch','build_run','build_head','artifact_id','artifact_name','artifact_bytes',
                     'artifact_digest','apk_sha256','apk_bytes','version_code','version_name'}
-          assert set(pin)==required or set(pin)==required|{'instrumentation'}
+          assert set(pin) in (required, required|{'instrumentation'}, required|{'instrumentation','device_suite'})
+          has_phase4=pin.get('device_suite')=='phase4-g1'
+          assert ('device_suite' in pin)==has_phase4
           assert pin['build_branch'] in ('compose','test/tts-ui-p5')
           for key in ('build_run','artifact_id','artifact_bytes','apk_bytes','version_code'):
               assert type(pin[key]) is int and pin[key]>0, key
@@ -77,6 +83,15 @@ jobs:
           allowed={'.github/visual-device-pin.json','.github/workflows/cloud-ci.yml',
                    '.github/workflows/visual-device-smoke.yml','.github/scripts/visual-device-smoke.py'}
           assert changed and changed<=allowed, f'Refusing an APK built from different application source: {changed-allowed}'
+          # The Phase4 suite is defined in the exact source build, never chosen
+          # by the marker. A marker omitting the suite cannot silently run only old tests.
+          source_suite=subprocess.run(['git','cat-file','-e',pin['build_head']+':.github/scripts/verify-phase4-device.py'],capture_output=True).returncode==0
+          assert source_suite==has_phase4, 'Exact source and device suite differ'
+          if has_phase4:
+              assert pin['build_branch']=='compose' and pin['build_head']==previous
+              assert subprocess.check_output(['git','rev-parse','HEAD^'],text=True).strip()==previous
+              assert changed=={'.github/visual-device-pin.json'}, 'Phase4 accepts only its pin-only child'
+              assert pin.get('instrumentation'), 'Phase4 requires matching test APK'
           mapping={'BUILD_BRANCH':'build_branch','BUILD_RUN':'build_run','BUILD_HEAD':'build_head',
                    'BUILD_ARTIFACT':'artifact_name','BUILD_ARTIFACT_ID':'artifact_id',
                    'EXPECTED_ARTIFACT_BYTES':'artifact_bytes','EXPECTED_ARTIFACT_DIGEST':'artifact_digest',
@@ -109,7 +124,8 @@ jobs:
           with pathlib.Path(env['GITHUB_OUTPUT']).open('a') as fp:
               fp.write(f"run_id={pin['build_run']}\n")
               fp.write(f"has_instrumentation={'true' if inst else 'false'}\n")
-              fp.write(f"has_g0={'true' if has_g0 else 'false'}\n")
+              fp.write(f"has_g0={'true' if has_g0 or has_phase4 else 'false'}\n")
+              fp.write(f"has_phase4={'true' if has_phase4 else 'false'}\n")
           pathlib.Path('visual-device-results/device-pin.json').write_text(json.dumps(pin,indent=2)+'\n')
           PY
       - name: Verify exact original build and retained artifact
@@ -128,6 +144,8 @@ jobs:
           assert str(run['id']) == env['BUILD_RUN'] and run['head_sha'] == env['BUILD_HEAD']
           assert run['head_branch'] == env['BUILD_BRANCH'] and run['event'] == 'push'
           assert run['status'] == 'completed' and run['conclusion'] == 'success'
+          if json.loads(pathlib.Path('.github/visual-device-pin.json').read_text()).get('device_suite')=='phase4-g1':
+              assert run['name']=='Cloud Check & Build', 'Phase4 source must have completed full CI'
           rows = json.loads(pathlib.Path(env['RUNNER_TEMP'], 'build-artifacts.json').read_text())['artifacts']
           matches = [a for a in rows if a['name'] == env['BUILD_ARTIFACT'] and not a['expired']]
           assert len(matches) == 1 and matches[0]['size_in_bytes'] > 0, 'Expected exactly one retained original test artifact'
@@ -323,6 +341,10 @@ jobs:
           grep -Fx Success visual-device-results/instrumentation-install.txt
           adb shell pm list instrumentation | grep -F "$PKG.test/androidx.test.runner.AndroidJUnitRunner (target=$PKG)"
           adb logcat -c
+          if [ "${{ steps.pin.outputs.has_phase4 }}" = true ]; then
+            # This fresh disposable guest must have no retained device results.
+            timeout 15 adb shell run-as "$PKG" test ! -e files/visual-device-instrumentation
+          fi
           OLD_CLASS=io.legado.app.ui.widget.compose.LegadoBackdropDeviceTest
           G0_CLASS=io.legado.app.ui.widget.compose.LiquidNavigationPrototypeDeviceTest
           old_filter="$OLD_CLASS#hardwareBackdropTracksSourceAndReleasesWhenOff,$OLD_CLASS#nativeLensSamplesOnlyConsumerRegion"
@@ -348,6 +370,18 @@ jobs:
           if [ "${{ steps.pin.outputs.has_g0 }}" = true ] && [ "$cleanup_failed" = false ]; then
             run_tests "$g0_filter" visual-device-results/instrumentation-g0.txt
           fi
+          if [ "${{ steps.pin.outputs.has_phase4 }}" = true ]; then
+            PHASE4_FILTERS=(
+              'g1-compose:io.legado.app.ui.widget.compose.ComposeRawSubregionDeviceTest#composeRawReaderSharesCaptureAndRealColorFringe'
+              'g1-main:io.legado.app.ui.main.MainChromeInteractiveDeviceTest#productionMainChromeUsesRealCacheAndSingleRoute'
+              'player-tts:io.legado.app.ui.book.read.PlayerRawOpticsDeviceTest#ttsMaterialActualPrimaryOpticsAndCallbacks'
+              'player-audio:io.legado.app.ui.book.read.PlayerRawOpticsDeviceTest#audioMiuixActualPrimaryOpticsAndCallbacks'
+            )
+            for entry in "${PHASE4_FILTERS[@]}"; do
+              [ "$cleanup_failed" = false ] || break
+              run_tests "${entry#*:}" "visual-device-results/instrumentation-${entry%%:*}.txt"
+            done
+          fi
           if [ "$cleanup_failed" = true ]; then
             echo 'FAIL: unable to stop the timed-out disposable guest test runner' > visual-device-results/instrumentation-cleanup.txt
           fi
@@ -367,8 +401,12 @@ jobs:
           if [ "${{ steps.pin.outputs.has_g0 }}" = true ]; then
             for file in "${g0_files[@]}"; do pull_evidence "$file"; done
           fi
+          if [ "${{ steps.pin.outputs.has_phase4 }}" = true ]; then
+            # Exact names authored by the device methods; retain partial real evidence.
+            while IFS= read -r file; do pull_evidence "$file"; done < <(python3 .github/scripts/verify-phase4-device.py files)
+          fi
           timeout 15 adb logcat -d -s LegadoBackdrop:D LegadoG0:I AndroidRuntime:E > visual-device-results/instrumentation-renderer.txt || true
-          HAS_G0="${{ steps.pin.outputs.has_g0 }}" python3 - <<'PY'
+          HAS_G0="${{ steps.pin.outputs.has_g0 }}" HAS_PHASE4="${{ steps.pin.outputs.has_phase4 }}" python3 - <<'PY'
           import os, collections, re
           from pathlib import Path
           out=Path('visual-device-results')
@@ -426,8 +464,17 @@ jobs:
                   assert re.search(r'commits=1 cancels=1 PASS$',metrics.strip()),'G0 final actual metric missing'
               except (AssertionError,OSError,ValueError) as exc:
                   failures.append('G0 prototype: '+str(exc))
+          if os.environ['HAS_PHASE4']=='true':
+              try:
+                  import runpy
+                  phase4=runpy.run_path('.github/scripts/verify-phase4-device.py')
+                  verify_phase4=phase4['verify_phase4']
+                  verify_phase4(out, verify)
+              except (AssertionError,OSError,ValueError) as exc:
+                  failures.append('Phase4 production/backend optics: '+str(exc))
+          total=7 if os.environ['HAS_PHASE4']=='true' else (3 if os.environ['HAS_G0']=='true' else 2)
           (out/'device-instrumentation-summary.txt').write_text(
-              ('FAIL\n'+'\n'.join(failures) if failures else ('PASS exact 3 methods' if os.environ['HAS_G0']=='true' else 'PASS exact 2 methods'))+'\n')
+              ('FAIL\n'+'\n'.join(failures) if failures else f'PASS exact {total} methods')+'\n')
           assert not failures, failures
           PY
       - name: Test actual offline UI (fresh synthetic app state)
