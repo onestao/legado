@@ -112,6 +112,7 @@ jobs:
           python3 .github/scripts/test-compose-qa-gates.py
           python3 .github/scripts/test-compose-parallel-gate.py
           python3 .github/scripts/test-compose-stage5-device.py
+          python3 .github/scripts/test-compose-offline-guest.py
           python3 - <<'PY_VERIFY'
           import runpy
           qa = runpy.run_path(".github/scripts/compose-qa-verify.py")
@@ -1179,14 +1180,8 @@ jobs:
             kill -0 "$1" 2>/dev/null || { echo "Emulator exited before adb connected" >&2; tail -n 100 "$2" >&2; exit 1; }
             sleep 2
           done' _ "$EMULATOR_PID" "$RUNNER_TEMP/visual-emulator.log"
-          timeout 240 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do
-            kill -0 "$1" 2>/dev/null || { echo "Emulator exited before boot completed" >&2; tail -n 100 "$2" >&2; exit 1; }
-            sleep 3
-          done' _ "$EMULATOR_PID" "$RUNNER_TEMP/visual-emulator.log"
-          # Fresh offline synthetic QA account only; preserve the platform animation settings.
-          adb shell cmd connectivity airplane-mode enable
-          adb shell svc wifi disable
-          adb shell svc data disable
+          # Fresh offline synthetic QA account only, within the existing boot deadline.
+          timeout 240 bash .github/scripts/prepare-offline-guest.sh "$EMULATOR_PID" "$RUNNER_TEMP/visual-emulator.log"
           adb shell input keyevent 82
           adb shell getprop ro.build.version.sdk | tr -d '\r' | grep -Fx 36
           for prop in ro.product.cpu.abilist ro.product.cpu.abilist64 ro.dalvik.vm.native.bridge ro.hardware.egl; do

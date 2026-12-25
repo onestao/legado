@@ -78,17 +78,37 @@ class NativeBgmManagementMigrationTest {
         AppConfig.themeMode=if(engine==UiDesignEngine.MIUIX)"2" else "1"
         UiDesignPreferences.write(app,UiDesignSettings(engine=engine,colorMode=UiDesignColorMode.SEED,
             seedArgb=0xff983b42.toInt(),uiFontScale=10))
-        val synthetic=File(app.cacheDir,"bgm-migration-fixture.txt").apply{writeText("synthetic disposable file, not audio")}
-        val sfxFile=File(app.cacheDir,"sfx-migration-fixture.txt").apply{writeText("synthetic unrelated scope file")}
+        // The actual manager imports under filesDir/readAloudAudio/<assetType>.
+        // Deletion must remove an owned file even if its bytes are corrupt,
+        // but it must never follow an archived/foreign path into cacheDir.
+        fun ownedFixture(assetType:String,name:String,contents:String):File {
+            val directory=File(app.filesDir.canonicalFile,"readAloudAudio/$assetType")
+            check(directory.isDirectory||directory.mkdirs())
+            check(directory.absoluteFile==directory.canonicalFile)
+            assertTrue(android.system.OsConstants.S_ISDIR(android.system.Os.lstat(directory.absolutePath).st_mode))
+            return File(directory,name).apply{
+                writeText(contents)
+                check(absoluteFile==canonicalFile)
+                assertTrue(android.system.OsConstants.S_ISREG(android.system.Os.lstat(absolutePath).st_mode))
+            }
+        }
+        val synthetic=ownedFixture(ReadAloudBgmTrack.TYPE_BGM,"bgm-migration-fixture.wav","synthetic disposable file, not audio")
+        val sfxFile=ownedFixture(ReadAloudBgmTrack.TYPE_SFX,"sfx-migration-fixture.wav","synthetic unrelated scope file")
+        val foreign=File(app.cacheDir,"bgm-foreign-migration-fixture.txt").apply{writeText("synthetic unowned cache sentinel")}
+        val foreignBytes=foreign.readBytes()
+        io.legado.app.help.storage.ProtectedBgmAssets.deleteManaged(app.filesDir,
+            ReadAloudBgmTrack(assetType=ReadAloudBgmTrack.TYPE_BGM,filePath=foreign.absolutePath),emptyList())
+        assertTrue("Foreign cache files are not authorized audio assets",foreign.exists())
+        assertArrayEquals(foreignBytes,foreign.readBytes())
         val seed=FutureTask {
             val dao=appDb.readAloudBgmDao
             val group=dao.insertGroup(ReadAloudBgmGroup(name="自然配乐",sortOrder=1))
             val target=dao.insertGroup(ReadAloudBgmGroup(name="备用分组",sortOrder=2))
             val sfx=dao.insertGroup(ReadAloudBgmGroup(name="环境音效",assetType=ReadAloudBgmTrack.TYPE_SFX,sortOrder=1))
             val first=dao.insertTrack(ReadAloudBgmTrack(groupId=group,name="晨间配乐",tags="旧标签",durationMs=60000))
-            val second=dao.insertTrack(ReadAloudBgmTrack(groupId=group,name="微风配乐",filePath=synthetic.absolutePath))
+            val second=dao.insertTrack(ReadAloudBgmTrack(groupId=group,name="微风配乐",fileName=synthetic.name,filePath=synthetic.absolutePath))
             val third=dao.insertTrack(ReadAloudBgmTrack(groupId=sfx,name="开门音效",
-                assetType=ReadAloudBgmTrack.TYPE_SFX,filePath=sfxFile.absolutePath))
+                assetType=ReadAloudBgmTrack.TYPE_SFX,fileName=sfxFile.name,filePath=sfxFile.absolutePath))
             listOf(group,target,sfx,first,second,third)
         }
         Thread(seed).start()
@@ -96,6 +116,7 @@ class NativeBgmManagementMigrationTest {
         val dao=appDb.readAloudBgmDao
         val controller=Robolectric.buildActivity(ReadAloudBgmManageActivity::class.java).setup()
         val activity=controller.get()
+        assertEquals(app.filesDir.canonicalFile,activity.filesDir.canonicalFile)
         val root=activity.window.decorView
         val manager=activity.supportFragmentManager
         val previews=File(System.getProperty("native.qa.preview.dir") ?: "build/reports/native-bgm-previews").apply{mkdirs()}
@@ -350,6 +371,7 @@ class NativeBgmManagementMigrationTest {
             click(dialogAction(app.getString(android.R.string.ok)),app.getString(android.R.string.ok))
             await("actual synthetic file/DAO delete"){dao.track(ids[4])==null&&!synthetic.exists()&&!contains(root,"微风配乐")}
             assertNotNull(dao.track(ids[3]));assertNotNull(dao.track(ids[5]));assertTrue(sfxFile.exists())
+            assertTrue(foreign.exists());assertArrayEquals(foreignBytes,foreign.readBytes())
             if(engine==UiDesignEngine.MATERIAL_EXPRESSIVE){
                 val manyTask=FutureTask {
                     val firstSame=dao.insertGroup(ReadAloudBgmGroup(name="同名目标",sortOrder=10))
@@ -389,7 +411,7 @@ class NativeBgmManagementMigrationTest {
         } finally {
             frameBitmap.recycle()
             controller.pause().stop().destroy()
-            synthetic.delete();sfxFile.delete()
+            synthetic.delete();sfxFile.delete();foreign.delete()
             AppConfig.themeMode=oldMode;AppConfig.isEInkMode=oldInk;UiDesignPreferences.write(app,old)
         }
     }
