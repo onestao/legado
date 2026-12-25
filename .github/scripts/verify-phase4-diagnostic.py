@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exact c8d8a07 diagnostic only; all 66 native and 25 core required, not acceptance."""
+"""Exact 7a1ed42 diagnostic only; all 66 native and 25 core required, not acceptance."""
 import hashlib
 import json
 import os
@@ -14,13 +14,13 @@ import zipfile
 ROOT = Path.cwd()
 HERE = Path(__file__).resolve().parent
 PIN_FILE = ROOT / ".github/visual-device-diagnostic-pin.json"
-PIN_HASH = "465a6cb06f6f5911b43821f1b7962f21440b96573cfaaa3cbcf8a5539229d800"
+PIN_HASH = "e96ae493870864525d5cf1e1d1783f75763fe8239e988f797242fa71d039f777"
 G = runpy.run_path(str(HERE / "compose-parallel-gate.py"))
 QA = G["QA"]
-BUILD = "c8d8a07453c464acfcecd629c7b409d881ef320b"
-TREE = "6ffaf69c79be2d30809d31cb02b729c4ee054ef0"
-RUN = 51785933740
-JOB = 160096127525
+BUILD = "7a1ed4254d738b841a5081bdcae81bef820c7b28"
+TREE = "70ccb94efaf448a2dc27265cfe4e9314b4853a5f"
+RUN = 51791711864
+JOB = 160114444137
 REQUIRED_NATIVE_PASS = 66
 MARKER_PATHS = {
     ".github/visual-device-diagnostic-pin.json",
@@ -51,7 +51,7 @@ def read_pin(path=PIN_FILE):
             and p["required_native_pass"] == REQUIRED_NATIVE_PASS, "not the exact approved diagnostic source/run")
     require(len(p["artifacts"]) == 11 and {a["name"] for a in p["artifacts"]} == ARTIFACT_NAMES
             and len({a["id"] for a in p["artifacts"]}) == 11, "exact eleven unique artifact pins required")
-    require({j["id"] for j in p["jobs"]} == {JOB, 160096127496, 160096127591, 160096127526}
+    require({j["id"] for j in p["jobs"]} == {JOB, 160114444125, 160114444123, 160114444101}
             and len(p["jobs"]) == 4, "unexpected required producer/shard jobs")
     return p
 

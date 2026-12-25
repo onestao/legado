@@ -1,92 +1,296 @@
 {
   "mode": "DIAGNOSTIC_ONLY",
-  "build_head": "c8d8a07453c464acfcecd629c7b409d881ef320b",
-  "build_tree": "6ffaf69c79be2d30809d31cb02b729c4ee054ef0",
-  "run": 51785933740,
+  "build_head": "7a1ed4254d738b841a5081bdcae81bef820c7b28",
+  "build_tree": "70ccb94efaf448a2dc27265cfe4e9314b4853a5f",
+  "run": 51791711864,
   "attempt": 1,
-  "version_code": 29970035,
-  "version_name": "3.26.12252035debug",
+  "version_code": 29970082,
+  "version_name": "3.26.12252122debug",
   "required_native_pass": 66,
   "artifacts": [
     {
-      "id": 17850005009,
-      "name": "legado-debug-apk-arm64-v8a",
-      "size": 59463291,
-      "digest": "sha256:f297f9475543e8125abce7fd88c3378e262bda59dd4c61a16b1c92eb2e3d560e"
+      "id": 17851775430,
+      "name": "legado-compose-stage3-core",
+      "size": 3870,
+      "digest": "sha256:538b891b4bbfdeab76f6752d19112a36138b8c087462a52f0f6cfa340c2703c6"
     },
     {
-      "id": 17849577079,
+      "id": 17851182513,
+      "name": "legado-compose-stage4-core",
+      "size": 7796,
+      "digest": "sha256:067d4ac046816ff45e71243dc0e1250a7a85df62c16b8b3a278a5b3bea7c93e4"
+    },
+    {
+      "id": 17851955933,
+      "name": "legado-compose-native-stage4-d",
+      "size": 31631,
+      "digest": "sha256:f7c256440c87e8881d4072be20187dc9d5823e2f4502789698577e7d7d799b54"
+    },
+    {
+      "id": 17851826633,
+      "name": "legado-debug-apk-arm64-v8a",
+      "size": 59465365,
+      "digest": "sha256:c8470a79c396939378323580135e8682cde97af1a6d888ba2bfe76e4144e52e1"
+    },
+    {
+      "id": 17851737327,
+      "name": "legado-compose-native-stage4-c",
+      "size": 4538835,
+      "digest": "sha256:5ce83edd2550a6c3974b90f4aa818ca5a9ba2d9afe8e8362c96ce3826fe8d43c"
+    },
+    {
+      "id": 17851697493,
+      "name": "legado-device-tests-arm64-v8a",
+      "size": 1825324,
+      "digest": "sha256:2c1773cafd0ea700756762a5f44a51142a961d10c76de5b47313ada411328701"
+    },
+    {
+      "id": 17851127501,
+      "name": "legado-compose-native-stage4-e",
+      "size": 130421,
+      "digest": "sha256:54a9faac5bf04d5c44b85aaec8587a45db31863b7e05907f532a11b103c5044c"
+    },
+    {
+      "id": 17851073301,
       "name": "legado-compose-build-proof",
       "size": 501,
-      "digest": "sha256:487d7aabb63132dfd67a6db37f963405e9ca82c69dc132d48982f378d3b82966"
+      "digest": "sha256:bbcbd4990e25317e0d4d89abd2d7649d429707b0c367dbf1d0391633f7c4aa70"
     },
     {
-      "id": 17849360495,
-      "name": "legado-compose-native-stage4-b",
-      "size": 2124072,
-      "digest": "sha256:5162b3de09e00be1e7725f53f06e07a311703c1b55286c09321b6a50c77b35dc"
-    },
-    {
-      "id": 17849343003,
-      "name": "legado-compose-native-stage4-c",
-      "size": 4539053,
-      "digest": "sha256:08eb3db4190ac8fe9e29182f01f7741acf503be7658c9b5112049e6d5e1a197e"
-    },
-    {
-      "id": 17849321248,
-      "name": "legado-compose-native-stage4-e",
-      "size": 130415,
-      "digest": "sha256:91c14b7dee159b13ce8af6bfa728dc5aa2cfe1472d870d9f0b6510f089c847c1"
-    },
-    {
-      "id": 17849126436,
-      "name": "legado-compose-stage4-core",
-      "size": 7799,
-      "digest": "sha256:2a62053915a9a519776f62117d57e5c98cdd8fe8b5248d2c1f8d0dc6a0dd13a1"
-    },
-    {
-      "id": 17849063156,
-      "name": "legado-compose-native-stage4-d",
-      "size": 31627,
-      "digest": "sha256:e816f4fd3dea1c93d34b260833dd2dc5f729d46195812d683ba7a27cd1406d20"
-    },
-    {
-      "id": 17848837276,
+      "id": 17850858520,
       "name": "legado-compose-native-stage4-a",
-      "size": 2248620,
-      "digest": "sha256:e34c70bcf287b182a1e6768751475e0a4e44a8d2e9d477c04209c70d0e72c57c"
+      "size": 2248544,
+      "digest": "sha256:78b14dbee9032c480aa3588891b4e9936abe39dccd1e967d2c2ff9d05939195b"
     },
     {
-      "id": 17848577959,
-      "name": "legado-compose-stage3-core",
-      "size": 3871,
-      "digest": "sha256:867552bf6e68a7499a346582d28cff5072d1a159727aa02c7edbdd433fee2aa6"
+      "id": 17850598394,
+      "name": "legado-compose-native-stage4-b",
+      "size": 2124139,
+      "digest": "sha256:10bc70bdcfce9d10b2f74acbb4082e6b0cfe56b0dfe987971cc90823c4c7850e"
     },
     {
-      "id": 17848409919,
-      "name": "legado-device-tests-arm64-v8a",
-      "size": 1814370,
-      "digest": "sha256:409ed0426fceef7476fc0129240e2f971318d68cff12b5069c60dc422149ab87"
-    },
-    {
-      "id": 17848599002,
+      "id": 17851925809,
       "name": "legado-compose-native-stage2",
-      "size": 1400358,
-      "digest": "sha256:32c0cab96e695f1824f2728e0778d82f9895f88505ce0276d77054e383f2265d"
+      "size": 1400371,
+      "digest": "sha256:dac5ace8ab0591e53e2c9194309c4ab8e9fbab79c28af1fbea125cccf87763fe"
     }
   ],
   "app": {
-    "sha256": "bc128854b4ef28e5e3731b6c03add2568c95c552375866220e14c50d4dd8a20d",
-    "bytes": 65677820
+    "sha256": "13ae0bc0b8c0ac484f618f35da25d8990009514bde0047cdd8fc01d00002db12",
+    "bytes": 65677797
   },
   "instrumentation": {
-    "sha256": "d34dbbe33e8b003fa8bb57fb345ba63c26ed69626bcc68bf1e2299ce455e9daf",
-    "bytes": 1923927,
+    "sha256": "cf9c42629d7e57a9e2a3aa75a323c5e58fcc58540d6a334953322e13a4cda74a",
+    "bytes": 1935012,
     "test_class": "io.legado.app.ui.widget.compose.LegadoBackdropDeviceTest"
   },
   "jobs": [
     {
-      "id": 160096127496,
+      "id": 160114444101,
+      "name": "compose-native-phase4 (bde)",
+      "conclusion": "success",
+      "steps": [
+        {
+          "number": 1,
+          "name": "Set up job",
+          "conclusion": "success"
+        },
+        {
+          "number": 2,
+          "name": "Run actions/checkout@v4",
+          "conclusion": "success"
+        },
+        {
+          "number": 3,
+          "name": "Verify exact shared source and attempt",
+          "conclusion": "success"
+        },
+        {
+          "number": 4,
+          "name": "Set up JDK 21 for Compose native QA only",
+          "conclusion": "success"
+        },
+        {
+          "number": 5,
+          "name": "Set up JDK 17",
+          "conclusion": "success"
+        },
+        {
+          "number": 6,
+          "name": "Cache Robolectric SDK",
+          "conclusion": "success"
+        },
+        {
+          "number": 7,
+          "name": "Grant gradlew permission",
+          "conclusion": "success"
+        },
+        {
+          "number": 8,
+          "name": "Ensure Android 37 SDK for isolated test build",
+          "conclusion": "success"
+        },
+        {
+          "number": 9,
+          "name": "Prepare actual native test classpath and resources",
+          "conclusion": "success"
+        },
+        {
+          "number": 12,
+          "name": "Verify Compose Phase4 B: player, catalog, rate and media",
+          "conclusion": "success"
+        },
+        {
+          "number": 13,
+          "name": "Retain Phase4 native group B results and screenshots",
+          "conclusion": "success"
+        },
+        {
+          "number": 16,
+          "name": "Verify Compose Phase4 D: existing retained-store lifecycle",
+          "conclusion": "success"
+        },
+        {
+          "number": 17,
+          "name": "Retain Phase4 native group D results and screenshots",
+          "conclusion": "success"
+        },
+        {
+          "number": 18,
+          "name": "Verify Compose Phase4 E: exact main chrome navigation and lifecycle",
+          "conclusion": "success"
+        },
+        {
+          "number": 19,
+          "name": "Retain Phase4 native group E results and screenshots",
+          "conclusion": "success"
+        },
+        {
+          "number": 35,
+          "name": "Post Cache Robolectric SDK",
+          "conclusion": "success"
+        },
+        {
+          "number": 36,
+          "name": "Post Set up JDK 17",
+          "conclusion": "success"
+        },
+        {
+          "number": 37,
+          "name": "Post Set up JDK 21 for Compose native QA only",
+          "conclusion": "success"
+        },
+        {
+          "number": 38,
+          "name": "Post Run actions/checkout@v4",
+          "conclusion": "success"
+        },
+        {
+          "number": 39,
+          "name": "Complete job",
+          "conclusion": "success"
+        }
+      ]
+    },
+    {
+      "id": 160114444123,
+      "name": "compose-native-phase4 (ac)",
+      "conclusion": "success",
+      "steps": [
+        {
+          "number": 1,
+          "name": "Set up job",
+          "conclusion": "success"
+        },
+        {
+          "number": 2,
+          "name": "Run actions/checkout@v4",
+          "conclusion": "success"
+        },
+        {
+          "number": 3,
+          "name": "Verify exact shared source and attempt",
+          "conclusion": "success"
+        },
+        {
+          "number": 4,
+          "name": "Set up JDK 21 for Compose native QA only",
+          "conclusion": "success"
+        },
+        {
+          "number": 5,
+          "name": "Set up JDK 17",
+          "conclusion": "success"
+        },
+        {
+          "number": 6,
+          "name": "Cache Robolectric SDK",
+          "conclusion": "success"
+        },
+        {
+          "number": 7,
+          "name": "Grant gradlew permission",
+          "conclusion": "success"
+        },
+        {
+          "number": 8,
+          "name": "Ensure Android 37 SDK for isolated test build",
+          "conclusion": "success"
+        },
+        {
+          "number": 9,
+          "name": "Prepare actual native test classpath and resources",
+          "conclusion": "success"
+        },
+        {
+          "number": 10,
+          "name": "Verify Compose Phase4 A: AI settings and Discover",
+          "conclusion": "success"
+        },
+        {
+          "number": 11,
+          "name": "Retain Phase4 native group A results and screenshots",
+          "conclusion": "success"
+        },
+        {
+          "number": 14,
+          "name": "Verify Compose Phase4 C: existing full player, pager and audio home",
+          "conclusion": "success"
+        },
+        {
+          "number": 15,
+          "name": "Retain Phase4 native group C results and screenshots",
+          "conclusion": "success"
+        },
+        {
+          "number": 35,
+          "name": "Post Cache Robolectric SDK",
+          "conclusion": "success"
+        },
+        {
+          "number": 36,
+          "name": "Post Set up JDK 17",
+          "conclusion": "success"
+        },
+        {
+          "number": 37,
+          "name": "Post Set up JDK 21 for Compose native QA only",
+          "conclusion": "success"
+        },
+        {
+          "number": 38,
+          "name": "Post Run actions/checkout@v4",
+          "conclusion": "success"
+        },
+        {
+          "number": 39,
+          "name": "Complete job",
+          "conclusion": "success"
+        }
+      ]
+    },
+    {
+      "id": 160114444125,
       "name": "compose-verifier-contracts",
       "conclusion": "success",
       "steps": [
@@ -123,7 +327,7 @@
       ]
     },
     {
-      "id": 160096127525,
+      "id": 160114444137,
       "name": "check-and-build",
       "conclusion": "success",
       "steps": [
@@ -279,210 +483,6 @@
         },
         {
           "number": 65,
-          "name": "Complete job",
-          "conclusion": "success"
-        }
-      ]
-    },
-    {
-      "id": 160096127526,
-      "name": "compose-native-phase4 (bde)",
-      "conclusion": "success",
-      "steps": [
-        {
-          "number": 1,
-          "name": "Set up job",
-          "conclusion": "success"
-        },
-        {
-          "number": 2,
-          "name": "Run actions/checkout@v4",
-          "conclusion": "success"
-        },
-        {
-          "number": 3,
-          "name": "Verify exact shared source and attempt",
-          "conclusion": "success"
-        },
-        {
-          "number": 4,
-          "name": "Set up JDK 21 for Compose native QA only",
-          "conclusion": "success"
-        },
-        {
-          "number": 5,
-          "name": "Set up JDK 17",
-          "conclusion": "success"
-        },
-        {
-          "number": 6,
-          "name": "Cache Robolectric SDK",
-          "conclusion": "success"
-        },
-        {
-          "number": 7,
-          "name": "Grant gradlew permission",
-          "conclusion": "success"
-        },
-        {
-          "number": 8,
-          "name": "Ensure Android 37 SDK for isolated test build",
-          "conclusion": "success"
-        },
-        {
-          "number": 9,
-          "name": "Prepare actual native test classpath and resources",
-          "conclusion": "success"
-        },
-        {
-          "number": 12,
-          "name": "Verify Compose Phase4 B: player, catalog, rate and media",
-          "conclusion": "success"
-        },
-        {
-          "number": 13,
-          "name": "Retain Phase4 native group B results and screenshots",
-          "conclusion": "success"
-        },
-        {
-          "number": 16,
-          "name": "Verify Compose Phase4 D: existing retained-store lifecycle",
-          "conclusion": "success"
-        },
-        {
-          "number": 17,
-          "name": "Retain Phase4 native group D results and screenshots",
-          "conclusion": "success"
-        },
-        {
-          "number": 18,
-          "name": "Verify Compose Phase4 E: exact main chrome navigation and lifecycle",
-          "conclusion": "success"
-        },
-        {
-          "number": 19,
-          "name": "Retain Phase4 native group E results and screenshots",
-          "conclusion": "success"
-        },
-        {
-          "number": 35,
-          "name": "Post Cache Robolectric SDK",
-          "conclusion": "success"
-        },
-        {
-          "number": 36,
-          "name": "Post Set up JDK 17",
-          "conclusion": "success"
-        },
-        {
-          "number": 37,
-          "name": "Post Set up JDK 21 for Compose native QA only",
-          "conclusion": "success"
-        },
-        {
-          "number": 38,
-          "name": "Post Run actions/checkout@v4",
-          "conclusion": "success"
-        },
-        {
-          "number": 39,
-          "name": "Complete job",
-          "conclusion": "success"
-        }
-      ]
-    },
-    {
-      "id": 160096127591,
-      "name": "compose-native-phase4 (ac)",
-      "conclusion": "success",
-      "steps": [
-        {
-          "number": 1,
-          "name": "Set up job",
-          "conclusion": "success"
-        },
-        {
-          "number": 2,
-          "name": "Run actions/checkout@v4",
-          "conclusion": "success"
-        },
-        {
-          "number": 3,
-          "name": "Verify exact shared source and attempt",
-          "conclusion": "success"
-        },
-        {
-          "number": 4,
-          "name": "Set up JDK 21 for Compose native QA only",
-          "conclusion": "success"
-        },
-        {
-          "number": 5,
-          "name": "Set up JDK 17",
-          "conclusion": "success"
-        },
-        {
-          "number": 6,
-          "name": "Cache Robolectric SDK",
-          "conclusion": "success"
-        },
-        {
-          "number": 7,
-          "name": "Grant gradlew permission",
-          "conclusion": "success"
-        },
-        {
-          "number": 8,
-          "name": "Ensure Android 37 SDK for isolated test build",
-          "conclusion": "success"
-        },
-        {
-          "number": 9,
-          "name": "Prepare actual native test classpath and resources",
-          "conclusion": "success"
-        },
-        {
-          "number": 10,
-          "name": "Verify Compose Phase4 A: AI settings and Discover",
-          "conclusion": "success"
-        },
-        {
-          "number": 11,
-          "name": "Retain Phase4 native group A results and screenshots",
-          "conclusion": "success"
-        },
-        {
-          "number": 14,
-          "name": "Verify Compose Phase4 C: existing full player, pager and audio home",
-          "conclusion": "success"
-        },
-        {
-          "number": 15,
-          "name": "Retain Phase4 native group C results and screenshots",
-          "conclusion": "success"
-        },
-        {
-          "number": 35,
-          "name": "Post Cache Robolectric SDK",
-          "conclusion": "success"
-        },
-        {
-          "number": 36,
-          "name": "Post Set up JDK 17",
-          "conclusion": "success"
-        },
-        {
-          "number": 37,
-          "name": "Post Set up JDK 21 for Compose native QA only",
-          "conclusion": "success"
-        },
-        {
-          "number": 38,
-          "name": "Post Run actions/checkout@v4",
-          "conclusion": "success"
-        },
-        {
-          "number": 39,
           "name": "Complete job",
           "conclusion": "success"
         }
