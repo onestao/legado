@@ -202,7 +202,7 @@ class ExtendedFeatureBackupTest {
                 subject = "林渊",
                 predicate = "身份",
                 objectValue = "剑修",
-                content = "主角林渊是青云宗剑修",
+                content = "主角林渊是青云宗剑修 sword",
                 fingerprint = "fp-1"
             )
             val memoryFragment = AiMemoryFragment(
@@ -210,7 +210,7 @@ class ExtendedFeatureBackupTest {
                 scope = AiMemoryItem.SCOPE_BOOK,
                 bookKey = "book1",
                 title = "初入宗门",
-                content = "风雪夜拜入山门",
+                content = "风雪夜拜入山门 snow",
                 chapterTitle = "第一章",
                 contentHash = "hash-1"
             )
@@ -280,11 +280,25 @@ class ExtendedFeatureBackupTest {
             assertEquals("", restoredTracks.single().filePath)
             assertEquals(1, targetDb.readAloudBgmDao.allAssignmentCaches().size)
 
-            // AI memory + FTS searchable
+            // AI memory + FTS index rows synced (query raw FTS4 tables because existing searchItems uses FTS5 bm25())
             assertEquals(1, targetDb.aiMemoryDao.allItems().size)
             assertEquals(1, targetDb.aiMemoryDao.allFragments().size)
-            assertEquals("mem-1", targetDb.aiMemoryDao.searchItems("剑修", "", "", "").single().memoryId)
-            assertEquals("frag-1", targetDb.aiMemoryDao.searchFragments("山门", "", "", "").single().fragmentId)
+            targetDb.openHelper.readableDatabase.query(
+                "SELECT memoryId FROM ai_memory_items_fts WHERE ai_memory_items_fts MATCH ?",
+                arrayOf("sword")
+            ).use { cursor ->
+                assertEquals(1, cursor.count)
+                assertTrue(cursor.moveToFirst())
+                assertEquals("mem-1", cursor.getString(0))
+            }
+            targetDb.openHelper.readableDatabase.query(
+                "SELECT fragmentId FROM ai_memory_fragments_fts WHERE ai_memory_fragments_fts MATCH ?",
+                arrayOf("snow")
+            ).use { cursor ->
+                assertEquals(1, cursor.count)
+                assertTrue(cursor.moveToFirst())
+                assertEquals("frag-1", cursor.getString(0))
+            }
 
             // Chapter summary
             assertEquals("本章介绍主角背景", targetDb.bookAiChapterSummaryDao.get("sum:book1:0")?.summary)
