@@ -33,6 +33,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -83,13 +84,18 @@ class LiquidNavigationPrototypeDeviceTest {
     private val output = File(app.filesDir, "visual-device-instrumentation/g0").apply { mkdirs() }
     private val metrics get() = File(output, "metrics.txt")
 
-    private class RawBackdrop(private val host: StableLiquidGlassView, private val consumer: View) : Backdrop {
+    private class RawBackdrop(private val host: StableLiquidGlassView, private val consumer: View,
+        private val state: State) : Backdrop {
         override val isCoordinatesDependent = true
         var successfulDraws = 0
             private set
         var refusedDraws = 0
             private set
         var invalidCoverageChecks = 0
+            private set
+        var lastDrawEffectPass = 0
+            private set
+        var lastDrawChromatic: Boolean? = null
             private set
         override fun DrawScope.drawBackdrop(density: Density, coordinates: LayoutCoordinates?,
             layerBlock: (GraphicsLayerScope.() -> Unit)?) {
@@ -111,6 +117,10 @@ class LiquidNavigationPrototypeDeviceTest {
             if (host.drawCachedRawBackdrop(canvas, consumer, p.x, p.y,
                     coordinates.size.width, coordinates.size.height)) {
                 successfulDraws++
+                // Record the actual effect callback generation associated with
+                // this real successful local sample, never a hypothetical frame.
+                lastDrawEffectPass = state.effectPasses
+                lastDrawChromatic = state.lastEffectChromatic
                 if (invalidCoverageChecks == 0) {
                     // Actual same-window hardware record, invalid extent must be
                     // refused without traversing the source or changing capture.
@@ -138,6 +148,10 @@ class LiquidNavigationPrototypeDeviceTest {
         var lastProgress = 0f
         var lastCenter = 1f / 6f
         var lensRect = Rect()
+        // Plain diagnostic fields only; a draw/effect must not mutate snapshot state.
+        var effectPasses = 0
+        var lastEffectChromatic: Boolean? = null
+        var lastLocalDrawChromatic: Boolean? = null
     }
 
     // Actual Android MotionEvents, one owner in the isolated fixture. No
@@ -234,7 +248,12 @@ class LiquidNavigationPrototypeDeviceTest {
         Box(Modifier.fillMaxSize()) {
             if (state.enabled && state.ready) {
                 val view = LocalView.current
-                val source = remember(host, view) { RawBackdrop(host, view).also(onBackdrop) }
+                val source = remember(host, view, state) { RawBackdrop(host, view, state).also(onBackdrop) }
+                // 1.0.6 updates the GraphicsLayer effect in observeReads but
+                // does not explicitly invalidate a static consumer's draw node.
+                // Capture the toggle in this *local* composition and observe it
+                // in the local draw scope; no new root capture or timer.
+                val chromaticMode = state.chromatic
                 val progress by animateFloatAsState(if (state.pressed) 1f else 0f,
                     spring(dampingRatio = .78f, stiffness = 490f), label = "G0 pressure")
                 val position by animateFloatAsState(state.center,
@@ -254,6 +273,11 @@ class LiquidNavigationPrototypeDeviceTest {
                         state.lensRect = Rect(pos.x.roundToInt(), pos.y.roundToInt(),
                             (pos.x + it.size.width).roundToInt(), (pos.y + it.size.height).roundToInt())
                     }
+                    .drawWithContent {
+                        val requested = state.chromatic
+                        drawContent()
+                        state.lastLocalDrawChromatic = requested
+                    }
                     .drawBackdrop(
                         backdrop = source,
                         shape = { shape },
@@ -261,7 +285,12 @@ class LiquidNavigationPrototypeDeviceTest {
                             // Same genuine 1.0.6 pressure-driven optical effect as catalog.
                             val amount = progress.coerceIn(0f, 1f)
                             lens(10.dp.toPx() * amount, 14.dp.toPx() * amount,
-                                chromaticAberration = state.chromatic)
+                                chromaticAberration = chromaticMode)
+                            if (amount > 0f && renderEffect != null && size.width.isFinite() &&
+                                size.height.isFinite() && size.width > 0f && size.height > 0f) {
+                                state.effectPasses++
+                                state.lastEffectChromatic = chromaticMode
+                            }
                         },
                         highlight = {
                             Highlight.Default.copy(alpha = .18f + .82f * progress.coerceIn(0f, 1f),
@@ -461,17 +490,62 @@ class LiquidNavigationPrototypeDeviceTest {
             }
             // Freeze pointer; compare exactly the same geometry/lighting with genuine
             // shader dispersion disabled and enabled. A tint/outline cannot pass this gate.
-            scenario.onActivity { state.chromatic=false }
-            val noChroma=snapshot(scenario,"drag-no-dispersion")
-            try {
-                lateinit var r:Rect
+            waitFor(scenario,"steady pressed lens before optical comparison") {
+                state.pressed && state.lastProgress >= .9999f &&
+                    abs(state.lastCenter-state.center) < .0001f
+            }
+            lateinit var r:Rect
+            scenario.onActivity {
+                r=Rect(state.lensRect)
+                assertTrue(r.width()*r.height()<=120_000)
+                assertEquals(0,state.commits)
+            }
+            fun captureRealChromaticMode(requested: Boolean, name: String): Bitmap {
+                var beforeDraws=0
+                var beforeEffects=0
                 scenario.onActivity {
-                    r=Rect(state.lensRect)
-                    assertTrue(r.width()*r.height()<=120_000)
-                    assertEquals(0,state.commits)
-                    state.chromatic=true
+                    assertEquals(r,state.lensRect)
+                    assertEquals(rawCount,host.nativeCaptureCount)
+                    assertNotEquals("Mode must actually change", requested,state.chromatic)
+                    beforeDraws=adapter!!.successfulDraws
+                    beforeEffects=state.effectPasses
+                    state.chromatic=requested
                 }
-                val chromatic=snapshot(scenario,"drag-dispersion")
+                try {
+                    waitFor(scenario,"new local hardware sample with chromatic=$requested") {
+                        state.lensRect==r && state.pressed && state.lastProgress>=.9999f &&
+                            state.effectPasses>beforeEffects && state.lastEffectChromatic==requested &&
+                            state.lastLocalDrawChromatic==requested &&
+                            adapter!!.successfulDraws>beforeDraws &&
+                            adapter!!.lastDrawEffectPass==state.effectPasses &&
+                            adapter!!.lastDrawChromatic==requested
+                    }
+                } catch (failure: AssertionError) {
+                    scenario.onActivity {
+                        note("FAILED optical mode=$requested effects=$beforeEffects->${state.effectPasses} applied=${state.lastEffectChromatic} local=${state.lastLocalDrawChromatic} samples=$beforeDraws->${adapter!!.successfulDraws} sampledMode=${adapter!!.lastDrawChromatic} sampledGeneration=${adapter!!.lastDrawEffectPass} expectedGeometry=$r actualGeometry=${state.lensRect} rawCaptures=${host.nativeCaptureCount}")
+                    }
+                    throw failure
+                }
+                val pixels=snapshot(scenario,name)
+                try {
+                    scenario.onActivity {
+                        assertEquals("No geometry change allowed in optical A/B",r,state.lensRect)
+                        assertEquals("Mode changes cannot recapture the raw source",rawCount,host.nativeCaptureCount)
+                        assertEquals("Actual applied shader mode",requested,state.lastEffectChromatic)
+                        assertEquals("Applied mode for the actual sampled draw",requested,adapter!!.lastDrawChromatic)
+                        assertEquals(state.effectPasses,adapter!!.lastDrawEffectPass)
+                        assertTrue(adapter!!.successfulDraws>beforeDraws)
+                        note("actual optical mode=$requested effects=$beforeEffects->${state.effectPasses} samples=$beforeDraws->${adapter!!.successfulDraws} rawCaptures=$rawCount fixedGeometry=$r")
+                    }
+                } catch (failure: Throwable) {
+                    pixels.recycle()
+                    throw failure
+                }
+                return pixels
+            }
+            val noChroma=captureRealChromaticMode(false,"drag-no-dispersion")
+            try {
+                val chromatic=captureRealChromaticMode(true,"drag-dispersion")
                 try {
                     scenario.onActivity { assertEquals(r,state.lensRect) }
                     val a=chroma(noChroma,r);val b=chroma(chromatic,r)

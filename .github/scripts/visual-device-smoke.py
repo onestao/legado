@@ -266,13 +266,77 @@ def handle_local_first_run(root):
     return root
 
 
+def handle_local_first_help(root):
+    # MainActivity.upVersion() opens its bundled TextDialog (isCancelable=false).
+    # The real API36 dump shows Help plus Close and Edit Content. Back cannot
+    # dismiss it. Never press Edit Content or an unrelated dialog.
+    help_titles = {'Help', '帮助'}
+    own = [n for n in root.iter('node') if n.get('package') == PKG]
+    titles = [n for n in own if n.get('text') in help_titles]
+    # Wait for the expected navigation or known dialog to materialize, never
+    # touch an unknown screen while first-launch initialization is pending.
+    for i in range(3):
+        if titles or locate(root, {'Me', '我的'}, bottom=True):
+            break
+        time.sleep(1)
+        root = hierarchy('first-run-help-wait-' + str(i))
+        own = [n for n in root.iter('node') if n.get('package') == PKG]
+        titles = [n for n in own if n.get('text') in help_titles]
+    if not titles:
+        return root
+    assert len(titles) == 1, 'Ambiguous first-run Help title'
+    text = [n for n in own if all(word in n.get('text', '') for word in
+            ('帮助文档', '新人必读', '阅读只是一个转码工具'))]
+    assert len(text) == 1, 'Not the known bundled Legado first-run Help content'
+    assert os.environ.get('GITHUB_ACTIONS') == 'true' and PKG == 'io.legado.app.tts.test'
+    assert shell('settings', 'get', 'global', 'airplane_mode_on').strip() == '1'
+    assert not shell('ip', '-4', 'route', 'show', 'default').strip()
+    assert not shell('ip', '-6', 'route', 'show', 'default').strip()
+    closes = [n for n in own if n.get('text') in {'Close', '关闭'}]
+    edits = [n for n in own if n.get('text') in {'Edit Content', '编辑内容'}]
+    assert len(closes) == 1 and len(edits) == 1, 'Known Help controls not uniquely visible'
+    parents = {child: parent for parent in root.iter() for child in parent}
+    def action_parent(node):
+        while node is not None and node.get('package') == PKG:
+            if node.get('enabled') == 'true' and node.get('clickable') == 'true':
+                return node
+            node = parents.get(node)
+        raise RuntimeError('Help label lacks its same-package enabled clickable control')
+    def bounds(node):
+        match = re.fullmatch(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', node.get('bounds', ''))
+        assert match, 'Help control missing real coordinates'
+        l, t, r, b = map(int, match.groups())
+        assert r > l and b > t
+        return l, t, r, b
+    close_action, edit_action = action_parent(closes[0]), action_parent(edits[0])
+    assert close_action is not edit_action, 'Close and Edit Content must be distinct controls'
+    l, t, r, b = bounds(close_action)
+    cl, ct, cr, cb = bounds(closes[0])
+    assert l <= cl < cr <= r and t <= ct < cb <= b, 'Close label is not inside its own control'
+    el, et, er, eb = bounds(edit_action)
+    assert r <= el or er <= l or b <= et or eb <= t, 'Close overlaps Edit Content'
+    foreground('first-run-help', 'MainActivity')
+    screenshot('first-run-help')
+    shell('input', 'tap', str((l + r) // 2), str((t + b) // 2))
+    # One actual tap only. Bounded read-only checks for the known dialog going away.
+    for i in range(4):
+        time.sleep(1)
+        root = hierarchy('first-run-after-help-' + str(i))
+        remaining = [n for n in root.iter('node') if n.get('package') == PKG]
+        # A later toolbar may have a Help content-description; only the known
+        # dialog's title/body/controls count as an actual lingering modal.
+        if not any(n.get('text') in help_titles for n in remaining) and not any(
+                all(word in n.get('text', '') for word in ('帮助文档', '新人必读', '阅读只是一个转码工具'))
+                for n in remaining):
+            mark('PASS bundled non-cancelable Legado Help dialog closed by its own Close control')
+            return root
+    raise RuntimeError('Own first-run Help did not disappear after actual Close')
+
+
 def main():
     start('io.legado.app.ui.main.MainActivity')
     root = handle_local_first_run(hierarchy('first-run'))
-    # MainActivity.upVersion() displays the bundled first-run Help dialog. Dismiss it, not an unknown prompt.
-    if locate(root, {'Help', '帮助'}) and not locate(root, {'Me', '我的'}, bottom=True):
-        shell('input', 'keyevent', '4')
-        time.sleep(1)
+    handle_local_first_help(root)
     actual = capture('01-main', 'MainActivity')
     tap(actual, {'Me', '我的'}, bottom=True)
     my = capture('02-my', 'MainActivity')
