@@ -22,7 +22,7 @@ internal object RestoreRoleCacheReferences {
     const val EVIDENCE_FILE="restoreRoleCacheEvidenceV1.json"
     private const val PROOF_PREFIX="readaloud.role.local-proof.v1."
     private const val MAX_ROWS=4096
-    private const val MAX_PROOF=256*1024
+    private const val MAX_PROOF=256L*1024
     private const val MAX_METADATA=16L*1024*1024
     private const val MAX_PENDING=8L*1024*1024
     private const val MAX_QUEUE=512
@@ -121,7 +121,7 @@ internal object RestoreRoleCacheReferences {
         val proofs=mutableListOf<Evidence>();var total=0L
         db.query("""SELECT `key`,CASE WHEN length(CAST(value AS BLOB))<=? THEN value ELSE NULL END FROM caches
                     WHERE substr(`key`,1,length(?))=? ORDER BY `key` LIMIT 30001""",
-            arrayOf(MAX_PROOF,PROOF_PREFIX,PROOF_PREFIX)).use{cursor->
+            arrayOf<Any>(MAX_PROOF,PROOF_PREFIX,PROOF_PREFIX)).use{cursor->
             while(cursor.moveToNext()){
                 val row=rowMap[cursor.getString(0)]?:continue
                 if(cursor.isNull(1))continue
