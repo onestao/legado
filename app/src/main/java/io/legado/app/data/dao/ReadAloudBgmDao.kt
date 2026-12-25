@@ -23,6 +23,9 @@ interface ReadAloudBgmDao {
     fun groupsByType(assetType: String): List<ReadAloudBgmGroup>
 
     @Query("SELECT * FROM read_aloud_bgm_tracks ORDER BY groupId ASC, sortOrder ASC, id ASC")
+    fun tracks(): List<ReadAloudBgmTrack>
+
+    @Query("SELECT * FROM read_aloud_bgm_tracks ORDER BY groupId ASC, sortOrder ASC, id ASC")
     fun flowTracks(): Flow<List<ReadAloudBgmTrack>>
 
     @Query("SELECT * FROM read_aloud_bgm_tracks WHERE assetType = :assetType ORDER BY groupId ASC, sortOrder ASC, id ASC")
@@ -138,6 +141,9 @@ interface ReadAloudBgmDao {
         bookUrl: String,
         chapterIndex: Int
     ): ReadAloudBgmAssignmentCache?
+
+    @Query("SELECT * FROM read_aloud_bgm_assignment_caches ORDER BY bookUrl, chapterIndex, updatedAt")
+    fun allAssignmentCaches(): List<ReadAloudBgmAssignmentCache>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun upsertAssignmentCache(cache: ReadAloudBgmAssignmentCache)

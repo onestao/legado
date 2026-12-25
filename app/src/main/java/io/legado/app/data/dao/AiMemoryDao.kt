@@ -13,8 +13,14 @@ interface AiMemoryDao {
     @Query("SELECT * FROM ai_memory_items WHERE memoryId = :memoryId LIMIT 1")
     fun item(memoryId: String): AiMemoryItem?
 
+    @Query("SELECT * FROM ai_memory_items ORDER BY updatedAt DESC, memoryId ASC")
+    fun allItems(): List<AiMemoryItem>
+
     @Query("SELECT * FROM ai_memory_fragments WHERE fragmentId = :fragmentId LIMIT 1")
     fun fragment(fragmentId: String): AiMemoryFragment?
+
+    @Query("SELECT * FROM ai_memory_fragments ORDER BY updatedAt DESC, fragmentId ASC")
+    fun allFragments(): List<AiMemoryFragment>
 
     @Query(
         """

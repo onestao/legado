@@ -1,6 +1,7 @@
 package io.legado.app.help.storage
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.database.sqlite.SQLiteConstraintException
 import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
@@ -217,6 +218,14 @@ object Restore {
             }
         }
         restoreBookCharacters(path)
+        val restoredPlugins = ExtendedFeatureBackup.restoreAll(
+            db = appDb,
+            backupDir = File(path),
+            decrypt = { raw -> aes.decryptStr(raw) },
+            onError = { label, error ->
+                AppLog.put("恢复${label}出错\n${error.localizedMessage}", error)
+            }
+        )
         File(path, "servers.json").takeIf {
             it.exists()
         }?.runCatching {
@@ -313,13 +322,7 @@ object Restore {
                             edit.putString(key, S3ContainerManager.restoreEncryptedBackupJson(value.toString(), aes))
                         }
 
-                        else -> when (value) {
-                            is Int -> edit.putInt(key, value)
-                            is Boolean -> edit.putBoolean(key, value)
-                            is Long -> edit.putLong(key, value)
-                            is Float -> edit.putFloat(key, value)
-                            is String -> edit.putString(key, value)
-                        }
+                        else -> putPreferenceValue(edit, key, value)
                     }
                 }
             }
@@ -347,15 +350,16 @@ object Restore {
         appCtx.getSharedPreferences(path, "videoConfig")?.all?.let { map ->
             appCtx.getSharedPreferences(VIDEO_PREF_NAME, Context.MODE_PRIVATE).edit().apply {
                 map.forEach { (key, value) ->
-                    when (value) {
-                        is Int -> putInt(key, value)
-                        is Boolean -> putBoolean(key, value)
-                        is Long -> putLong(key, value)
-                        is Float -> putFloat(key, value)
-                        is String -> putString(key, value)
-                    }
+                    putPreferenceValue(this, key, value)
                 }
                 apply()
+            }
+        }
+        if (restoredPlugins) {
+            runCatching {
+                io.legado.app.help.readaloud.plugin.TtsPluginManager.refreshPlugins(notifyReadAloud = true)
+            }.onFailure {
+                AppLog.put("恢复后刷新 TTS 插件状态出错\n${it.localizedMessage}", it)
             }
         }
         AutoTask.refreshSchedule()
@@ -366,6 +370,21 @@ object Restore {
                 LauncherIconHelp.changeIcon(appCtx.getPrefString(PreferKey.launcherIcon))
             }
             ThemeConfig.applyDayNight(appCtx)
+        }
+    }
+
+    internal fun putPreferenceValue(
+        edit: SharedPreferences.Editor,
+        key: String,
+        value: Any?
+    ) {
+        when (value) {
+            is Int -> edit.putInt(key, value)
+            is Boolean -> edit.putBoolean(key, value)
+            is Long -> edit.putLong(key, value)
+            is Float -> edit.putFloat(key, value)
+            is String -> edit.putString(key, value)
+            is Set<*> -> edit.putStringSet(key, value.mapNotNull { it?.toString() }.toSet())
         }
     }
 

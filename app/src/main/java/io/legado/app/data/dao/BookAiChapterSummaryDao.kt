@@ -12,6 +12,9 @@ interface BookAiChapterSummaryDao {
     @Query("SELECT * FROM book_ai_chapter_summaries WHERE cacheKey = :cacheKey LIMIT 1")
     fun get(cacheKey: String): BookAiChapterSummary?
 
+    @Query("SELECT * FROM book_ai_chapter_summaries ORDER BY bookUrl, chapterIndex, updatedAt")
+    fun all(): List<BookAiChapterSummary>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun upsert(summary: BookAiChapterSummary)
 

@@ -104,6 +104,7 @@ object Backup {
             bookCharacterRelationsFileName,
             knowledgeRecordsFileName,
             knowledgeSpeakerGroupsFileName,
+            *ExtendedFeatureBackup.backupFileNames,
             "servers.json",
             "autoTask.json",
             DirectLinkUpload.ruleFileName,
@@ -204,6 +205,9 @@ object Backup {
         writeListToJson(knowledgeSnapshot.second, bookCharacterRelationsFileName, backupPath)
         writeListToJson(knowledgeSnapshot.third.first, knowledgeRecordsFileName, backupPath)
         writeListToJson(knowledgeSnapshot.third.second, knowledgeSpeakerGroupsFileName, backupPath)
+        ExtendedFeatureBackup.exportAll(appDb, File(backupPath)) { plain ->
+            aes.runCatching { encryptBase64(plain) }.getOrDefault(plain)
+        }
         AutoTask.all().takeIf { it.isNotEmpty() }?.let { rules ->
             FileUtils.createFileIfNotExist(backupPath + File.separator + "autoTask.json")
                 .writeText(AutoTaskImport.exportJson(rules), Charsets.UTF_8)
@@ -284,6 +288,7 @@ object Backup {
                         is Long -> putLong(key, value)
                         is Float -> putFloat(key, value)
                         is String -> putString(key, value)
+                        is Set<*> -> putStringSet(key, value.mapNotNull { it?.toString() }.toSet())
                     }
                 }
             }

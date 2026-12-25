@@ -46,6 +46,9 @@ interface ParagraphRuleDao {
     @Query("SELECT * FROM book_paragraph_rules WHERE bookUrl = :bookUrl ORDER BY sortOrder ASC, ruleId ASC")
     fun bookRules(bookUrl: String): List<BookParagraphRule>
 
+    @Query("SELECT * FROM book_paragraph_rules ORDER BY bookUrl, sortOrder ASC, ruleId ASC")
+    fun allBookRules(): List<BookParagraphRule>
+
     @Query("SELECT ruleId FROM book_paragraph_rules WHERE bookUrl = :bookUrl AND enabled = 1 ORDER BY sortOrder ASC, ruleId ASC")
     fun enabledRuleIdsForBook(bookUrl: String): List<Long>
 
@@ -63,6 +66,9 @@ interface ParagraphRuleDao {
 
     @Query("SELECT * FROM paragraph_rule_vars WHERE ruleId = :ruleId ORDER BY name ASC")
     fun vars(ruleId: Long): List<ParagraphRuleVar>
+
+    @Query("SELECT * FROM paragraph_rule_vars ORDER BY ruleId ASC, name ASC")
+    fun allVars(): List<ParagraphRuleVar>
 
     @Query("SELECT value FROM paragraph_rule_vars WHERE ruleId = :ruleId AND name = :name")
     fun varValue(ruleId: Long, name: String): String?
