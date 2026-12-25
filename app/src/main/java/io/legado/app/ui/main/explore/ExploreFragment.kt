@@ -2035,7 +2035,11 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
         ).filter { it.isVisible }.sumOf { it.measuredWidth.takeIf { width -> width > 0 } ?: it.layoutParams.width }
         val spacing = 36.dpToPx()
         val maxWidth = (rowWidth - actionsWidth - spacing).coerceIn(96.dpToPx(), 190.dpToPx())
-        binding.topBar.titleText.maxWidth = maxWidth
+        // TextView.setMaxWidth requests layout even if the value is unchanged.
+        // This method is also a layout listener: avoid a second-pass feedback loop.
+        if (binding.topBar.titleText.maxWidth != maxWidth) {
+            binding.topBar.titleText.maxWidth = maxWidth
+        }
     }
 
     private fun openSelectedSourceLogin() {
