@@ -620,4 +620,5 @@ data class BookDisplayInfo(
 }
 
 /** Read-only projection for restore identity and stale-preview checks. */
+@TypeConverters(Book.Converters::class)
 data class BookRestoreRouteSnapshot(val bookUrl: String, val readConfig: Book.ReadConfig?)
