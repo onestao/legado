@@ -37,6 +37,7 @@ class Fixture:
         self.root = f"/dav/{run}/"
         self.directory = directory
         self.events = []
+        self.wire = []
         self.name = None
         self.lock = threading.Lock()
 
@@ -46,26 +47,42 @@ class Fixture:
     def handler(self):
         fixture = self
         class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version="HTTP/1.1"
+
             def log_message(self, *_):
                 # Never log credentials, raw request or body.
                 pass
 
             def read_body(self, limit):
                 assert self.headers.get("Transfer-Encoding") is None
-                size = int(self.headers.get("Content-Length", "0"))
-                assert 0 <= size <= limit
-                body = self.rfile.read(size)
-                assert len(body) == size
+                raw=self.headers.get_all("Content-Length",[])
+                assert len(raw)<=1 and (not raw or re.fullmatch(r"[0-9]{1,10}",raw[0]))
+                size=int(raw[0]) if raw else 0
+                assert 0<=size<=limit
+                body=self.rfile.read(size)
+                self.observed["body_read_bytes"]=len(body)
+                assert len(body)==size
                 return body
 
             def answer(self, status, body=b"", headers=None):
+                # The fixture intentionally does not reuse TCP connections.
+                # Its former default HTTP/1.0 response implicitly closed while
+                # the actual app sent Connection: Keep-Alive. Explicitly
+                # frame every HTTP/1.1 response and truthfully announce close.
+                self.close_connection=True
+                self.observed["response_status"]=status
+                self.observed["response_bytes"]=len(body)
+                self.observed["response_started"]=True
                 self.send_response(status)
-                for key, val in (headers or {}).items():
-                    self.send_header(key, val)
-                self.send_header("Content-Length", str(len(body)))
+                for key,val in (headers or {}).items():
+                    self.send_header(key,val)
+                self.send_header("Content-Length",str(len(body)))
+                self.send_header("Connection","close")
                 self.end_headers()
-                if body and self.command != "HEAD":
+                if body and self.command!="HEAD":
                     self.wfile.write(body)
+                self.wfile.flush()
+                self.observed["response_flushed"]=True
 
             def event(self, status, sha=None):
                 fixture.events.append({"method": self.command,
@@ -114,6 +131,7 @@ class Fixture:
                             self.event(201, sha)
                             return self.answer(201, headers={"ETag": '"' + sha + '"'})
                         if self.command == "GET" and suffix == fixture.name:
+                            self.read_body(0)
                             data = fixture.get()
                             sha = digest(data)
                             tag = '"' + sha + '"'
@@ -127,15 +145,30 @@ class Fixture:
                     self.answer(403)
 
             def safe_dispatch(self):
+                suffix=self.path.removeprefix(fixture.root)
+                raw=self.headers.get_all("Content-Length",[])
+                declared=int(raw[0]) if len(raw)==1 and re.fullmatch(r"[0-9]{1,10}",raw[0]) else (0 if not raw else None)
+                self.observed={"method":self.command if self.command in ("PROPFIND","PUT","GET","HEAD","MKCOL","DELETE","POST","OPTIONS","PATCH","COPY","MOVE","LOCK","UNLOCK")else "other",
+                    "route":"root" if self.path==fixture.root else "object" if self.path.startswith(fixture.root) and NAME.fullmatch(suffix) else "outside",
+                    "request_protocol":self.request_version if self.request_version in ("HTTP/1.0","HTTP/1.1") else "other",
+                    "declared_request_bytes":declared,"body_read_bytes":None,
+                    "response_protocol":"HTTP/1.1","response_connection":"close",
+                    "response_status":None,"response_bytes":None,"response_started":False,"response_flushed":False}
+                with fixture.lock:
+                    fixture.wire.append(self.observed)
                 try:
                     self.dispatch()
-                except Exception:
+                except Exception as error:
+                    self.observed["failure"]=type(error).__name__ if type(error).__name__ in (
+                        "BrokenPipeError","ConnectionResetError","TimeoutError","OSError","AssertionError","ValueError") else "other"
+                    self.close_connection=True
                     with fixture.lock:
                         self.event(500)
-                    try:
-                        self.answer(500)
-                    except OSError:
-                        pass
+                    # Never append a second HTTP response to a partially
+                    # transmitted original response on this connection.
+                    if not self.observed["response_started"]:
+                        try:self.answer(500)
+                        except OSError:pass
 
             do_PROPFIND = do_PUT = do_GET = do_MKCOL = do_DELETE = do_HEAD = do_POST = safe_dispatch
             do_OPTIONS = do_PATCH = do_COPY = do_MOVE = do_LOCK = do_UNLOCK = safe_dispatch
@@ -627,6 +660,20 @@ def verify_evidence(root,proof):
         {"method":"PROPFIND","path":root_path,"status":207,"sha256":None},
         {"method":"GET","path":root_path+name,"status":200,"sha256":sha}],
         "unexpected transport request or digest")
+    wire=json.loads((root/"wire.json").read_text())
+    require(len(wire)==4,"unexpected host wire request count")
+    for record,event,route in zip(wire,events,("root","object","root","object")):
+        require(record["method"]==event["method"] and record["route"]==route and
+            record["request_protocol"]=="HTTP/1.1" and
+            isinstance(record["declared_request_bytes"],int) and
+            record["declared_request_bytes"]==record["body_read_bytes"] and
+            record["response_protocol"]=="HTTP/1.1" and record["response_connection"]=="close" and
+            record["response_status"]==event["status"] and record["response_started"] is True and
+            record["response_flushed"] is True and isinstance(record["response_bytes"],int) and
+            "failure" not in record,"incomplete host wire/body framing")
+    require(wire[1]["body_read_bytes"]==(root/"stored-protected.zip").stat().st_size and
+        wire[3]["response_bytes"]==(root/"stored-protected.zip").stat().st_size,
+        "host wire bytes differ from stored archive")
     require(0<(root/"stored-protected.zip").stat().st_size<=MAX,"stored archive size invalid")
     require(digest((root/"stored-protected.zip").read_bytes())==sha,"stored archive SHA mismatch")
     require(set(fence["states"])=={"before-A","after-A","before-B","after-B"} and
@@ -713,6 +760,7 @@ def main():
             "physical_emulators":1,"executed_tests":2,"skips":0},indent=2))
     finally:
         (root/"transport.json").write_text(json.dumps(fixture.events,indent=2))
+        (root/"wire.json").write_text(json.dumps(fixture.wire,indent=2))
         try:
             for package in (TEST_PACKAGE,PACKAGE):
                 adb(args.serial,"shell","am","force-stop",package)

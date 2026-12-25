@@ -347,6 +347,9 @@ class WebDavCloudStorageBackend : CloudStorageBackend {
             fileName.none { it < ' ' || it == '\u007f' }) { "WebDAV 备份文件名无效" }
         if(basicProof!=null) require(file.isFile && file.length()==basicProof.bytes && basicProof.bytes>0) { "基础备份文件已变化" }
         val captured = privateUploadConfig()
+        fun note(point:OfflineDavTracePoint,first:Long?=null,second:Long?=null,error:Throwable?=null){
+            offlineFixture?.let{runCatching{OfflinePrivateDavFixture.note(it,point,first,second,error)}}
+        }
         offlineFixture?.let{
             require(it==captured.authority&&expectedBackend==CloudStorageType.WEBDAV&&basicProof==null)
             OfflinePrivateDavFixture.requireCurrent(it)
@@ -389,7 +392,14 @@ class WebDavCloudStorageBackend : CloudStorageBackend {
             return consume(find) { response ->
                 when(response.code) {
                     404 -> false
-                    207 -> { verifyPrivateCollection(url,response.readBoundedBackupListing(1024L*1024)); true }
+                    207 -> {
+                        note(OfflineDavTracePoint.ROOT_HTTP_STATUS,response.code.toLong(),response.body.contentLength())
+                        val listing=response.readBoundedBackupListing(1024L*1024)
+                        note(OfflineDavTracePoint.ROOT_BODY_READ,listing.length.toLong())
+                        verifyPrivateCollection(url,listing)
+                        note(OfflineDavTracePoint.ROOT_COLLECTION_ACCEPTED)
+                        true
+                    }
                     else -> throw PrivateBackupHttpException(response.code)
                 }
             }
@@ -407,12 +417,24 @@ class WebDavCloudStorageBackend : CloudStorageBackend {
         require(file.isFile && file.length() in 1..policy.maxArchiveBytes) { "WebDAV 备份文件大小无效" }
         val size=file.length()
         val modified=file.lastModified()
+        if(offlineFixture!=null)note(OfflineDavTracePoint.FILE_READY,size,policy.reservedFreeBytes)
         // Authorization/actual collection probe first; no directory mutation
         // or private data upload if it fails or the local source cannot seal.
-        val rootExists=existsDirectory(root)
+        note(OfflineDavTracePoint.ROOT_PROBE_BEGIN)
+        val rootExists=try{existsDirectory(root)}
+            catch(error:Exception){note(OfflineDavTracePoint.ROOT_PROBE_FAILED,error=error);throw error}
+        note(OfflineDavTracePoint.ROOT_PROBE_END,if(rootExists)1L else 0L)
         require(file.isFile && file.length()==size && file.lastModified()==modified) { "WebDAV 备份文件已变化" }
-        S3PreparedPayload.fromStream(size,File(appCtx.cacheDir,"webdav-main-upload-stage"),
-            policy.reservedFreeBytes,policy.maxArchiveBytes,::guard) { file.inputStream() }.use { payload ->
+        val stageDirectory=File(appCtx.cacheDir,"webdav-main-upload-stage")
+        if(offlineFixture!=null)note(OfflineDavTracePoint.STAGE_PAYLOAD_BEGIN,size,appCtx.cacheDir.usableSpace)
+        val prepared=try{S3PreparedPayload.fromStream(size,stageDirectory,
+            policy.reservedFreeBytes,policy.maxArchiveBytes,::guard) { file.inputStream() }}
+        catch(error:Exception){
+            if(offlineFixture!=null)note(OfflineDavTracePoint.STAGE_PAYLOAD_FAILED,size,appCtx.cacheDir.usableSpace,error)
+            throw error
+        }
+        prepared.use { payload ->
+            if(offlineFixture!=null)note(OfflineDavTracePoint.STAGE_PAYLOAD_COMPLETE,payload.size,stageDirectory.usableSpace)
             require(file.isFile && file.length()==size && file.lastModified()==modified) { "WebDAV 备份文件已变化" }
             if(basicProof!=null) {
                 require(payload.size==basicProof.bytes && payload.digest==basicProof.sha256) { "基础备份文件已变化" }
@@ -441,15 +463,25 @@ class WebDavCloudStorageBackend : CloudStorageBackend {
             val body=object:RequestBody() {
                 override fun contentType()=CloudStorageBackend.DEFAULT_CONTENT_TYPE.toMediaType()
                 override fun contentLength()=payload.size
-                override fun writeTo(sink:BufferedSink) { payload.writeTo(sink.outputStream(), ::guard) }
+                override fun writeTo(sink:BufferedSink) {
+                    note(OfflineDavTracePoint.PUT_BODY_BEGIN,payload.size)
+                    try{payload.writeTo(sink.outputStream(),::guard)}
+                    catch(error:Exception){note(OfflineDavTracePoint.PUT_BODY_FAILED,error=error);throw error}
+                    note(OfflineDavTracePoint.PUT_BODY_COMPLETE,payload.size)
+                }
             }
-            val put=request(objectUrl).apply { if(basicProof!=null) header("If-None-Match","*") }.put(body).build()
-            val receipt=consume(put) {
+            note(OfflineDavTracePoint.PUT_PREPARE)
+            val put=try{request(objectUrl).apply { if(basicProof!=null) header("If-None-Match","*") }.put(body).build()}
+                catch(error:Exception){note(OfflineDavTracePoint.PUT_PREPARE_FAILED,error=error);throw error}
+            note(OfflineDavTracePoint.PUT_BUILT)
+            val receipt=try{consume(put) {
+                note(OfflineDavTracePoint.PUT_HTTP_STATUS,it.code.toLong())
                 if(it.code !in setOf(200,201,204)) throw PrivateBackupHttpException(it.code)
                 CloudBackupUploadReceipt.WebDavAcknowledged(fileName,payload.size,payload.digest,it.code,it.header("ETag"),
                     if(basicProof==null) CloudBackupPurpose.FULL else CloudBackupPurpose.BASIC)
-            }
+            }}catch(error:Exception){note(OfflineDavTracePoint.PUT_FAILED,error=error);throw error}
             guard()
+            note(OfflineDavTracePoint.PUT_ACK,payload.size)
             receipt
         }
     }

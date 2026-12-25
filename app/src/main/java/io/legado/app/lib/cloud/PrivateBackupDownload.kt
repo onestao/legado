@@ -36,15 +36,27 @@ internal suspend fun <T> consumePrivateBackupResponse(
         verify()
         val result = suspendCancellableCoroutine<T> { continuation ->
             continuation.invokeOnCancellation { call.cancel() }
+            if(OfflinePrivateDavFixture.isActive())runCatching{
+                OfflinePrivateDavFixture.transport(call.request(),OfflineDavTracePoint.CALL_ENQUEUE)
+            }
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
+                    if(OfflinePrivateDavFixture.isActive())runCatching{
+                        OfflinePrivateDavFixture.transport(call.request(),OfflineDavTracePoint.CALL_FAILURE,error=e)
+                    }
                     if (continuation.isActive) continuation.resumeWithException(IOException("云备份请求失败"))
                 }
                 override fun onResponse(call: Call, response: Response) {
+                    if(OfflinePrivateDavFixture.isActive())runCatching{
+                        OfflinePrivateDavFixture.transport(call.request(),OfflineDavTracePoint.CALL_RESPONSE,response.code.toLong())
+                    }
                     try {
                         val value = response.use { verify(); consume(it).also { verify() } }
                         if (continuation.isActive) continuation.resume(value) { _, _, _ -> }
                     } catch (error: Throwable) {
+                        if(OfflinePrivateDavFixture.isActive())runCatching{
+                            OfflinePrivateDavFixture.transport(call.request(),OfflineDavTracePoint.CALL_CONSUME_FAILED,error=error)
+                        }
                         if (continuation.isActive) continuation.resumeWithException(error)
                     }
                 }

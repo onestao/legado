@@ -2,6 +2,8 @@
 """Parser-only fixtures. Never count these as actual Android evidence."""
 import json
 import hashlib
+import http.client
+import threading
 import contextlib
 import io
 from pathlib import Path
@@ -74,6 +76,13 @@ class Stage5DeviceContract(unittest.TestCase):
             {"method":"PUT","path":root+name,"status":201,"sha256":sha},
             {"method":"PROPFIND","path":root,"status":207,"sha256":None},
             {"method":"GET","path":root+name,"status":200,"sha256":sha}]))
+        (i/"wire.json").write_text(json.dumps([
+            {"method":method,"route":route,"request_protocol":"HTTP/1.1","declared_request_bytes":size,
+                "body_read_bytes":size,"response_protocol":"HTTP/1.1","response_connection":"close",
+                "response_status":status,"response_bytes":length,"response_started":True,"response_flushed":True}
+            for method,route,size,status,length in (
+                ("PROPFIND","root",40,207,80),("PUT","object",len(payload),201,0),
+                ("PROPFIND","root",40,207,100),("GET","object",0,200,len(payload)))]))
         (i/"acceptance.json").write_text(json.dumps({"source_sha":sha,"stored_sha":sha,"target_sha":sha,
             "independent_installations":2,"physical_emulators":1,"executed_tests":2,"skips":0}))
     def tearDown(self):
@@ -104,6 +113,10 @@ class Stage5DeviceContract(unittest.TestCase):
         firewall.write_text(json.dumps(state))
         with self.assertRaisesRegex(ValueError,"egress rejection"):self.verify(self.root)
         firewall.write_text(old)
+        wire=i/"wire.json";old=wire.read_text();failed=json.loads(old);failed[0]["response_flushed"]=False
+        wire.write_text(json.dumps(failed))
+        with self.assertRaisesRegex(ValueError,"wire/body framing"):self.verify(self.root)
+        wire.write_text(old)
         (i/"acceptance.json").unlink()
         with self.assertRaises(OSError):self.verify(self.root)
     def test_failed_instrumentation_and_firewall_command_outputs_are_retained(self):
@@ -127,6 +140,41 @@ class Stage5DeviceContract(unittest.TestCase):
             self.assertEqual(fence.commands[0]["returncode"],17)
             self.assertEqual(fence.commands[0]["output"],"raw synthetic runner failure\n")
         finally:g["adb"]=old
+
+    def test_host_fixture_http11_explicit_close_roundtrip_and_negative_paths(self):
+        # Actual host-only HTTP fixture; NOT an Android app or device pass.
+        d=DEFS["INDEPENDENT"];fixture=d["Fixture"]("a"*32,self.root)
+        server=d["http"].server.ThreadingHTTPServer(("127.0.0.1",0),fixture.handler())
+        thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+        client=http.client.HTTPConnection("127.0.0.1",server.server_address[1],timeout=5)
+        auth={"Authorization":d["AUTH"],"Connection":"Keep-Alive"}
+        body=b"PKsynthetic-not-a-user-archive"
+        name="backup2026-12-25-independent-fixture.zip";remote=fixture.root+name
+        def request(method,path,body=b"",headers=None):
+            # Same client object deliberately issues consecutive requests;
+            # explicit close prevents stale socket reuse. No retry wrapper.
+            client.request(method,path,body=body,headers=auth if headers is None else headers)
+            response=client.getresponse();data=response.read()
+            self.assertEqual(response.version,11);self.assertEqual(response.getheader("Connection"),"close")
+            self.assertEqual(response.getheader("Content-Length"),str(len(data)))
+            return response.status,data
+        try:
+            self.assertEqual(request("PROPFIND",fixture.root,b"<fixture/>",auth|{"Depth":"0"})[0],207)
+            self.assertEqual(request("PUT",remote,body)[0],201)
+            sha=hashlib.sha256(fixture.get()).hexdigest()
+            self.assertEqual(request("PROPFIND",fixture.root,b"<fixture/>",auth|{"Depth":"1"})[0],207)
+            self.assertEqual(request("GET",remote,headers=auth|{"If-Match":'"'+sha+'"'}),(200,body))
+            self.assertEqual([event["method"] for event in fixture.events],["PROPFIND","PUT","PROPFIND","GET"])
+            self.assertEqual([event["status"] for event in fixture.events],[207,201,207,200])
+            self.assertTrue(all(wire["response_flushed"] and wire["response_connection"]=="close" for wire in fixture.wire))
+            self.assertEqual(fixture.wire[1]["body_read_bytes"],len(body))
+            self.assertEqual(fixture.wire[3]["response_bytes"],len(body))
+            self.assertEqual(request("PUT",remote,b"PKother")[0],412)
+            self.assertEqual(request("GET",remote,headers=auth|{"If-Match":'"wrong"'})[0],412)
+            self.assertEqual(request("GET","/outside")[0],403)
+            self.assertEqual(request("GET",remote,headers={})[0],403)
+            self.assertEqual(fixture.get(),body)
+        finally:client.close();server.shutdown();server.server_close()
 
     def test_policy_default_parser_exact_destination_and_safe_selectors(self):
         definitions=DEFS["INDEPENDENT"]

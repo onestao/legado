@@ -152,7 +152,16 @@ class ProtectedCloudIndependentInstallDeviceTest {
         }
         offlineDenied()
         val lease=OfflinePrivateDavFixture.begin(context,run,port)
-        val result=try{block()}finally{lease.close()}
+        val result=try{block()}catch(error:Exception){
+            // The production BackupGenerationFailed deliberately hides the
+            // cause. Preserve fixed, synthetic lease-only trace before close,
+            // then rethrow the original failure unchanged.
+            runCatching{status("fixture_failure_trace" to OfflinePrivateDavFixture.diagnosticSummary())}
+            throw error
+        }finally{
+            runCatching{android.util.Log.i("LegadoFixtureDAV",OfflinePrivateDavFixture.diagnosticSummary())}
+            lease.close()
+        }
         offlineDenied()
         return result
     }
@@ -176,7 +185,17 @@ class ProtectedCloudIndependentInstallDeviceTest {
         val out=File(context.cacheDir,"independent-source-local").apply{check(mkdir())}
         val key=password()
         val result=try{throughExactOfflineFixture{Backup.backupLocked(context,out.absolutePath,BackupProtection.Full.authorized(key),uploadCloud=true)}}
-            finally{key.fill('\u0000')}
+            catch(error:BackupGenerationFailed){
+                // Only the synthetic fixture local publication: no path,
+                // prefs, user archive or raw transport exception emitted.
+                runCatching{
+                    val local=out.listFiles()?.singleOrNull{it.isFile&&it.extension=="zip"&&it.length() in 1..64L*1024*1024}
+                    status("fixture_failure_local_sha" to (local?.let{digest(it.readBytes())}?:"missing"),
+                        "fixture_failure_local_size" to (local?.length()?:0L).toString(),
+                        "fixture_failure_cache_free" to context.cacheDir.usableSpace.toString())
+                }
+                throw error
+            }finally{key.fill('\u0000')}
         assertFalse(result.basicOnly)
         val file=File(out,result.fileName)
         assertTrue(file.isFile)
