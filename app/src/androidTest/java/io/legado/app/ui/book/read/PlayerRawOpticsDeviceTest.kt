@@ -653,10 +653,30 @@ class PlayerRawOpticsDeviceTest {
                         }
                         rawRect(noCover)
                         SystemClock.sleep(250)
-                        val noCoverStable=await(scenario,tag,"settled fallback source"){it.localScrim&&it.sample?.sampleAvailable==true}
+                        // The loading tag can settle before its latest source revision is recorded.
+                        // Require the actual current static generation, not just an old available sample.
+                        val noCoverStable=await(scenario,tag,"settled fallback source"){
+                            it.localScrim&&it.sample?.let { d -> d.sampleAvailable&&d.sourceCurrentStatic }==true
+                        }
+                        File(out,"$name-metrics.txt").appendText("paused transition=$noCover baseline=$noCoverStable\n")
                         snapshot(scenario,"$name-default-cover-paused").recycle()
                         val still=await(scenario,tag,"idle fallback source"){it.localScrim&&it.sample?.sampleAvailable==true}
-                        assertEquals("Paused source not continually recorded",noCoverStable.sample!!.canonicalCaptures,still.sample!!.canonicalCaptures)
+                        File(out,"$name-metrics.txt").appendText("paused first=$still\n")
+                        recordOpticalFailure {
+                            assertEquals("Paused source not continually recorded",noCoverStable.sample!!.canonicalCaptures,still.sample!!.canonicalCaptures)
+                            assertTrue("Paused source stays current",still.sample!!.sourceCurrentStatic)
+                        }
+                        // Keep the very first exact equality; sample two additional independent
+                        // idle windows rather than letting a failure hide the OFF/eInk checks.
+                        repeat(2){ index ->
+                            SystemClock.sleep(500)
+                            val observed=await(scenario,tag,"paused fallback observation ${index+1}"){it.localScrim&&it.sample?.sampleAvailable==true}
+                            File(out,"$name-metrics.txt").appendText("paused subsequent=$observed\n")
+                            recordOpticalFailure {
+                                assertEquals("Paused static sample remains unchanged",noCoverStable.sample!!.canonicalCaptures,observed.sample!!.canonicalCaptures)
+                                assertTrue("Paused source stays current",observed.sample!!.sourceCurrentStatic)
+                            }
+                        }
                         scenario.onActivity { UiDesignPreferences.writeGlassBlur(app, UiGlassBlurStrength.OFF) }
                         val ordinary=await(scenario, tag, "ordinary OFF button, no reader") {
                             it.sample == null && it.ordinaryScrim && !it.localScrim

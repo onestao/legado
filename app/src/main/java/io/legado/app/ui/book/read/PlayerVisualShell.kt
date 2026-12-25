@@ -160,7 +160,9 @@ internal data class PlayerLensDeviceSnapshot(
     val ordinaryFillArgb:Int,
     val ordinaryInkArgb:Int,
     val pressure:Float,
-    val lightAngle:Float
+    val lightAngle:Float,
+    val sourceCurrentStatic:Boolean,
+    val sourceCaptureState:String
 )
 
 internal val PlayerLensDiagnosticsKey = SemanticsPropertyKey<() -> PlayerLensDeviceSnapshot>("PlayerLensDiagnostics")
@@ -242,7 +244,8 @@ internal fun PlayerPrimaryOptic(
             PlayerLensDeviceSnapshot(backdrop.captureCount,reader.successfulDraws,
                 reader.lastSampleAvailable,reader.lastSampleWindowBounds,reader.lastSuccessfulChromatic,
                 tint?.alpha,glassFill.toArgb(),glassInk.toArgb(),fill.toArgb(),ink.toArgb(),
-                pressure,if(animate)backdrop.lightDirection else 45f)
+                pressure,if(animate)backdrop.lightDirection else 45f,
+                backdrop.isCurrentStaticCaptureForTest(),backdrop.captureStateForTest())
         } }
     } else Modifier
     Box(Modifier.size(size).then(pressureObserver), contentAlignment = Alignment.Center) {

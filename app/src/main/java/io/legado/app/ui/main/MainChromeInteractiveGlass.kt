@@ -21,6 +21,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.platform.LocalDensity
@@ -91,7 +92,9 @@ internal fun Modifier.mainChromeDrag(
                             (!claimed && change.isConsumed)) break
                         val delta = change.position - down.position
                         if (!change.pressed) {
-                            if (claimed) {
+                            // Compose dispatches cancellation as a consumed synthetic up.
+                            // Only a genuine, unconsumed release can commit a claimed drag.
+                            if (claimed && change.changedToUp()) {
                                 change.consume()
                                 MainChromeGesturePolicy.commitTarget(slots,
                                     change.position.x + origin.x, change.position.y + origin.y,

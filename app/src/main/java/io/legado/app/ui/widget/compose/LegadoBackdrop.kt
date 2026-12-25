@@ -64,6 +64,7 @@ import com.kyant.backdrop.effects.blur
 import com.kyant.backdrop.effects.lens
 import com.kyant.backdrop.highlight.Highlight
 import com.kyant.backdrop.highlight.HighlightStyle
+import io.legado.app.BuildConfig
 import io.legado.app.help.config.AppConfig
 import io.legado.app.lib.theme.rememberUiDesignSettings
 import io.legado.app.lib.theme.rememberUiGlassBlurStrength
@@ -170,6 +171,14 @@ internal class LegadoBackdrop(
     private var pendingRefresh = false
     internal var captureCount = 0
         private set
+    private var debugLastCaptureReason = "none"
+    internal fun isCurrentStaticCaptureForTest(): Boolean = capturePlan != null &&
+        recordedPlan == capturePlan && capturedRevision == sourceRevision &&
+        !sourceDynamic && !pendingRefresh
+    // Numeric state only: no cover, content key, pixel or user data.
+    internal fun captureStateForTest(): String =
+        "source=$sourceRevision captured=$capturedRevision planCurrent=${recordedPlan == capturePlan} " +
+            "dynamic=$sourceDynamic frozen=$sourceFrozen deferred=$pendingRefresh last=$debugLastCaptureReason"
     internal var consumerDrawCount = 0
         private set
     private val deferredCapture = Runnable {
@@ -412,6 +421,8 @@ internal class LegadoBackdrop(
             capturedRevision = requestedRevision
             lastCaptureMs = now
             captureCount++
+            if (BuildConfig.DEBUG) debugLastCaptureReason =
+                "geometry=$geometryChanged content=$contentChanged dynamic=$sourceDynamic"
             consumerRevision++
         } else {
             if (recordedPlan != null) consumerRevision++

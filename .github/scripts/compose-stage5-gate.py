@@ -16,6 +16,7 @@ HERE=Path(__file__).resolve().parent
 G=runpy.run_path(str(HERE/"compose-parallel-gate.py"))
 QA=G["QA"]
 MANIFEST=json.loads((HERE/"compose-stage5-methods.json").read_text())
+SHARDS=("one","two","three","four")
 METHOD_ISOLATION={
     "io.legado.app.help.storage.NativeProtectedAppearanceJournalTest",
     "io.legado.app.help.storage.NativeProtectedSharedStyleTest",
@@ -32,7 +33,7 @@ PROTOCOL={
 def require(ok,message):
     if not ok:raise ValueError(message)
 def validate_manifest():
-    require(set(MANIFEST)=={"one","two"},"wrong shard names")
+    require(set(MANIFEST)==set(SHARDS),"wrong shard names")
     union={}
     for group in MANIFEST.values():
         require(not set(union)&set(group),"duplicate test class across shards")
@@ -154,7 +155,7 @@ def verify(shard,root,identity):
 def main():
     p=argparse.ArgumentParser()
     p.add_argument("action",choices=("run","verify"))
-    p.add_argument("shard",choices=("one","two"))
+    p.add_argument("shard",choices=SHARDS)
     p.add_argument("directory",type=Path)
     a=p.parse_args()
     if a.action=="run":run(a.shard,a.directory)

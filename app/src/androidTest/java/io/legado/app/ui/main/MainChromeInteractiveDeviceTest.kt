@@ -42,6 +42,7 @@ import io.legado.app.utils.defaultSharedPreferences
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.FutureTask
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
@@ -102,6 +103,10 @@ class MainChromeInteractiveDeviceTest {
                 val elapsed=SystemClock.uptimeMillis()-started
                 if(elapsed>250)checkpoint("main Handler $label latencyMs=$elapsed")
             }
+        }catch(failure:ExecutionException){
+            // Preserve the real assertion from the UI thread so an independent
+            // theme can run. Non-assertion failures remain fatal.
+            throw (failure.cause ?: failure)
         }catch(_:TimeoutException){
             mainHandler.removeCallbacks(task)
             task.cancel(false) // never interrupt Android's actual main thread
