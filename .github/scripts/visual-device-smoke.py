@@ -233,12 +233,42 @@ def mark(text):
     print(text)
 
 
+def handle_local_first_run(root):
+    # Match only Legado's own bundled agreement in a disposable offline CI fixture.
+    # AppCompat displays the English button as uppercase AGREE on the API 36 guest.
+    titles = {'User Privacy and Agreement', '用户隐私与协议'}
+    title = [n for n in root.iter('node') if n.get('package') == PKG
+             and n.get('resource-id') == PKG + ':id/alertTitle'
+             and n.get('text') in titles]
+    if not title:
+        return root
+    assert len(title) == 1, 'Ambiguous own first-run agreement title'
+    assert os.environ.get('GITHUB_ACTIONS') == 'true' and PKG == 'io.legado.app.tts.test'
+    airplane = shell('settings', 'get', 'global', 'airplane_mode_on').strip()
+    assert airplane == '1' and not shell('ip', '-4', 'route', 'show', 'default').strip()
+    assert not shell('ip', '-6', 'route', 'show', 'default').strip()
+    buttons = [n for n in root.iter('node') if n.get('package') == PKG
+               and n.get('resource-id') == 'android:id/button1'
+               and n.get('class') == 'android.widget.Button'
+               and n.get('clickable') == 'true' and n.get('enabled') == 'true'
+               and n.get('text') in {'Agree', 'AGREE', '同意'}]
+    assert len(buttons) == 1, 'Own first-run agreement positive button is not uniquely accessible'
+    m = re.fullmatch(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', buttons[0].get('bounds', ''))
+    assert m, 'Own first-run agreement positive button lacks bounds'
+    l, t, r, b = map(int, m.groups())
+    assert r > l and b > t
+    screenshot('first-run-agreement')
+    shell('input', 'tap', str((l + r) // 2), str((t + b) // 2))
+    time.sleep(2)
+    root = hierarchy('first-run-after-agree')
+    assert not visible(root, titles), 'Own first-run agreement did not disappear'
+    mark('PASS bundled Legado agreement handled in disposable offline CI fixture')
+    return root
+
+
 def main():
-    # Local first-run agreement belongs only to the fresh offline QA emulator, not a user's phone.
     start('io.legado.app.ui.main.MainActivity')
-    root = hierarchy('first-run')
-    if tap(root, {'Agree', '同意'}, optional=True):
-        root = hierarchy('first-run-after-agree')
+    root = handle_local_first_run(hierarchy('first-run'))
     # MainActivity.upVersion() displays the bundled first-run Help dialog. Dismiss it, not an unknown prompt.
     if locate(root, {'Help', '帮助'}) and not locate(root, {'Me', '我的'}, bottom=True):
         shell('input', 'keyevent', '4')

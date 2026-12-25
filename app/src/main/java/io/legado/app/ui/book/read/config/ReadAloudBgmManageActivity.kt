@@ -4,49 +4,31 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Bundle
 import androidx.compose.ui.platform.ComposeView
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.viewbinding.ViewBinding
+import io.legado.app.ui.widget.compose.setLegadoContent
+import io.legado.app.ui.widget.compose.showComposeActionListDialog
+import io.legado.app.ui.widget.compose.showComposeChoiceListDialog
+import io.legado.app.ui.widget.compose.showComposeConfirmDialog
+import io.legado.app.ui.widget.compose.showComposeNumberPickerDialog
 import io.legado.app.ui.management.SecondaryListEpoch
-import io.legado.app.ui.widget.compose.LegadoComposeTheme
-import io.legado.app.ui.widget.compose.AppManagementListRow
-import io.legado.app.ui.widget.compose.rememberAppManagementPalette
 import io.legado.app.ui.widget.compose.showComposeTextInputDialog
 import android.provider.OpenableColumns
-import android.view.Gravity
-import android.view.Menu
-import android.view.MenuItem
 import android.view.View
-import android.view.ViewGroup
-import android.widget.LinearLayout
-import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.lifecycleScope
-import androidx.recyclerview.widget.LinearLayoutManager
-import androidx.recyclerview.widget.RecyclerView
-import androidx.recyclerview.widget.SimpleItemAnimator
 import io.legado.app.R
 import io.legado.app.base.BaseActivity
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.ReadAloudBgmGroup
 import io.legado.app.data.entities.ReadAloudBgmTrack
-import io.legado.app.databinding.ActivityThemeManageBinding
 import io.legado.app.help.readaloud.ReadAloudConfigChangeNotifier
-import io.legado.app.lib.dialogs.alert
-import io.legado.app.lib.dialogs.selector
-import io.legado.app.lib.theme.UiCorner
-import io.legado.app.lib.theme.applyUiBodyTypefaceDeep
-import io.legado.app.lib.theme.accentColor
-import io.legado.app.lib.theme.primaryTextColor
-import io.legado.app.lib.theme.secondaryTextColor
-import io.legado.app.lib.theme.themeCardColorOrDefault
-import io.legado.app.lib.theme.themeMutedColorOrDefault
-import io.legado.app.lib.theme.uiTypeface
 import io.legado.app.ui.file.HandleFileContract
 import io.legado.app.utils.MD5Utils
-import io.legado.app.utils.dpToPx
 import io.legado.app.utils.toastOnUi
-import io.legado.app.utils.viewbindingdelegate.viewBinding
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -57,11 +39,19 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
-class ReadAloudBgmManageActivity : BaseActivity<ActivityThemeManageBinding>() {
+class ReadAloudBgmManageActivity : BaseActivity<ViewBinding>() {
+    private lateinit var composeView: ComposeView
+    override val binding: ViewBinding by lazy {
+        composeView = ComposeView(this).apply {
+            id = R.id.compose_root
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        }
+        object : ViewBinding { override fun getRoot(): View = composeView }
+    }
 
-    override val binding by viewBinding(ActivityThemeManageBinding::inflate)
-
-    private val adapter = BgmAdapter()
+    // UI projection; the existing Activity remains the only mutable
+    // owner of DAO data, expansion, selection and scope.
+    private var presentation by mutableStateOf(BgmManagementPresentation())
     private var groups: List<ReadAloudBgmGroup> = emptyList()
     private var tracks: List<ReadAloudBgmTrack> = emptyList()
     private val selectedIds = linkedSetOf<Long>()
@@ -73,7 +63,6 @@ class ReadAloudBgmManageActivity : BaseActivity<ActivityThemeManageBinding>() {
     private var pendingExportPackageFile: File? = null
     private var importing = false
     private var importingText = ""
-    private lateinit var batchActionBar: LinearLayout
 
     private val currentAssetLabel: String
         get() = assetLabel(currentAssetType)
@@ -141,7 +130,29 @@ class ReadAloudBgmManageActivity : BaseActivity<ActivityThemeManageBinding>() {
     }
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
-        initView()
+        composeView.setLegadoContent {
+            ReadAloudBgmManageScreen(
+                state = presentation,
+                onBack = ::finish,
+                onAssetType = ::switchAssetType,
+                onImport = ::showImportActions,
+                onExport = ::exportCurrentAudioPackage,
+                onAddGroup = { showGroupEditor() },
+                onManageGroups = ::showGroupManage,
+                onToggleGroup = ::toggleGroup,
+                onSelectGroup = ::toggleGroupSelection,
+                onTrackClick = { scope, id -> onVisibleTrack(scope, id, longPress = false) },
+                onTrackLongClick = { scope, id -> onVisibleTrack(scope, id, longPress = true) },
+                onToggleTrack = { scope, id -> onVisibleTrack(scope, id, longPress = true) },
+                onMoveSelected = ::moveSelected,
+                onDeleteSelected = ::deleteSelected,
+                onCancelSelection = {
+                    selectedIds.clear()
+                    publish()
+                    load()
+                }
+            )
+        }
         load()
     }
 
@@ -151,105 +162,12 @@ class ReadAloudBgmManageActivity : BaseActivity<ActivityThemeManageBinding>() {
         super.onDestroy()
     }
 
-    private fun initView() = binding.run {
-        titleBar.title = "智能音频"
-        tabBar.visibility = View.VISIBLE
-        tabBar.layoutParams = tabBar.layoutParams.apply { height = ViewGroup.LayoutParams.WRAP_CONTENT }
-        tabBar.minimumHeight = 56.dpToPx()
-        listOf(btnDay, btnNight).forEach { button ->
-            button.layoutParams = button.layoutParams.apply { height = ViewGroup.LayoutParams.WRAP_CONTENT }
-            button.minimumHeight = 48.dpToPx()
-        }
-        tabBar.background = UiCorner.opaqueRounded(
-            themeCardColorOrDefault(),
-            UiCorner.actionRadius(this@ReadAloudBgmManageActivity)
-        )
-        btnDay.text = "配乐"
-        btnNight.text = "音效"
-        btnDay.setOnClickListener { switchAssetType(ReadAloudBgmTrack.TYPE_BGM) }
-        btnNight.setOnClickListener { switchAssetType(ReadAloudBgmTrack.TYPE_SFX) }
-        btnAdd.visibility = View.GONE
-        initBatchActionBar(root)
-        tvSummary.setTextColor(secondaryTextColor)
-        recyclerView.layoutManager = LinearLayoutManager(this@ReadAloudBgmManageActivity)
-        recyclerView.adapter = adapter
-        (recyclerView.itemAnimator as? SimpleItemAnimator)?.supportsChangeAnimations = false
-        root.applyUiBodyTypefaceDeep(uiTypeface())
-        updateAssetTabs()
-    }
-
-    override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
-        menu.add(0, MENU_IMPORT, 0, "导入").setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
-        menu.add(0, MENU_EXPORT_PACKAGE, 1, "导出 ZIP").setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
-        menu.add(0, MENU_ADD_GROUP, 2, "新增分组").setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
-        menu.add(0, MENU_MANAGE_GROUPS, 3, "管理分组").setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
-        return super.onCompatCreateOptionsMenu(menu)
-    }
-
-    override fun onCompatOptionsItemSelected(item: MenuItem): Boolean {
-        when (item.itemId) {
-            MENU_IMPORT -> showImportActions()
-            MENU_EXPORT_PACKAGE -> exportCurrentAudioPackage()
-            MENU_ADD_GROUP -> showGroupEditor()
-            MENU_MANAGE_GROUPS -> showGroupManage()
-        }
-        return true
-    }
-
-    private fun initBatchActionBar(root: View) {
-        val parent = root as? LinearLayout ?: return
-        batchActionBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            visibility = View.GONE
-            addView(batchActionButton("批量分组") { moveSelected() })
-            addView(batchActionButton("删除") { deleteSelected() })
-            addView(batchActionButton("取消选择") {
-                selectedIds.clear()
-                load()
-            })
-        }
-        parent.addView(
-            batchActionBar,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply {
-                leftMargin = 16.dpToPx()
-                rightMargin = 16.dpToPx()
-                bottomMargin = 16.dpToPx()
-            }
-        )
-    }
-
-    private fun batchActionButton(text: String, action: () -> Unit): TextView {
-        return TextView(this).apply {
-            this.text = text
-            gravity = Gravity.CENTER
-            textSize = 14f
-            typeface = uiTypeface()
-            setTextColor(primaryTextColor)
-            background = UiCorner.actionSelector(
-                themeCardColorOrDefault(),
-                themeMutedColorOrDefault(),
-                UiCorner.actionRadius(this@ReadAloudBgmManageActivity)
-            )
-            setOnClickListener { action() }
-            minHeight = 48.dpToPx()
-            setPadding(6.dpToPx(), 10.dpToPx(), 6.dpToPx(), 10.dpToPx())
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                leftMargin = 4.dpToPx()
-                rightMargin = 4.dpToPx()
-            }
-        }
-    }
-
     private fun showImportActions() {
         if (importing) {
             toastOnUi(importingText.ifBlank { "正在导入，请稍候" })
             return
         }
-        selector(
+        showComposeActionListDialog(
             "导入智能音频",
             listOf(
                 "批量导入${currentAssetLabel}",
@@ -259,7 +177,7 @@ class ReadAloudBgmManageActivity : BaseActivity<ActivityThemeManageBinding>() {
                 "新增分组",
                 "管理分组"
             )
-        ) { _, index ->
+        ) { index ->
             when (index) {
                 0 -> importAudios.launch("audio/*")
                 1 -> importAudio.launch {
@@ -288,13 +206,14 @@ class ReadAloudBgmManageActivity : BaseActivity<ActivityThemeManageBinding>() {
     private fun confirmImportAudioPackage(uri: Uri, assetType: String) {
         val normalized = ReadAloudBgmTrack.normalizeAssetType(assetType)
         val label = assetLabel(normalized)
-        selector(
+        showComposeActionListDialog(
             "导入${label} ZIP",
             listOf(
                 "清空旧${label}并导入",
                 "追加导入"
-            )
-        ) { _, index ->
+            ),
+            dangerIndices = setOf(0)
+        ) { index ->
             val replaceOld = index == 0
             lifecycleScope.launch {
                 setImporting(true, "正在导入${label} ZIP…")
@@ -304,10 +223,13 @@ class ReadAloudBgmManageActivity : BaseActivity<ActivityThemeManageBinding>() {
                     }
                 }.onSuccess { count ->
                     currentAssetType = normalized
+                    listGeneration.begin()
+                    groups = emptyList()
+                    tracks = emptyList()
                     selectedIds.clear()
                     expandedGroupIds.clear()
                     expandedGroupsInitialized = false
-                    updateAssetTabs()
+                    publish(emptyList(), importingText)
                     notifyAudioChanged()
                     finishImportingAndLoad()
                     toastOnUi("已导入 $count 个${label}")
@@ -361,55 +283,48 @@ class ReadAloudBgmManageActivity : BaseActivity<ActivityThemeManageBinding>() {
             groups = data.first
             tracks = data.second
             selectedIds.retainAll(tracks.map { it.id }.toSet())
-            adapter.submit(buildRows())
-            updateBatchActionBar()
-            binding.tvSummary.text = if (importing) {
-                importingText.ifBlank { "正在导入…" }
-            } else if (tracks.isEmpty()) {
-                if (currentAssetType == ReadAloudBgmTrack.TYPE_SFX) {
-                    "暂无音效。导入短音频并添加标签后，AI 可以为开门、脚步、撞击等候选事件选择音效。"
-                } else {
-                    "暂无配乐。导入音乐后，AI 可以按段落范围选择配乐。"
-                }
-            } else {
-                "${tracks.size} 个${currentAssetLabel} · ${groups.size.coerceAtLeast(1)} 个分组 · 已选 ${selectedIds.size}"
-            }
+            publish()
         }
+    }
+
+    private fun summaryText(): String = if (importing) {
+        importingText.ifBlank { "正在导入…" }
+    } else if (tracks.isEmpty()) {
+        if (currentAssetType == ReadAloudBgmTrack.TYPE_SFX) {
+            "暂无音效。导入短音频并添加标签后，AI 可以为开门、脚步、撞击等候选事件选择音效。"
+        } else {
+            "暂无配乐。导入音乐后，AI 可以按段落范围选择配乐。"
+        }
+    } else {
+        "${tracks.size} 个${currentAssetLabel} · ${groups.size.coerceAtLeast(1)} 个分组 · 已选 ${selectedIds.size}"
+    }
+
+    private fun publish(rows: List<BgmAudioRow> = buildRows(), summary: String = summaryText()) {
+        presentation = BgmManagementPresentation(
+            assetType = currentAssetType, summary = summary, rows = rows,
+            selectedIds = selectedIds.toSet(), importing = importing
+        )
     }
 
     private fun switchAssetType(assetType: String) {
+        if (importing) return
         val normalized = ReadAloudBgmTrack.normalizeAssetType(assetType)
         if (currentAssetType == normalized) return
         currentAssetType = normalized
-        adapter.submit(emptyList())
-        binding.tvSummary.setText(R.string.loading)
+        groups = emptyList()
+        tracks = emptyList()
         selectedIds.clear()
         expandedGroupIds.clear()
         expandedGroupsInitialized = false
-        updateAssetTabs()
+        publish(emptyList(), getString(R.string.loading))
         load()
-    }
-
-    private fun updateAssetTabs() = binding.run {
-        val bgmSelected = currentAssetType == ReadAloudBgmTrack.TYPE_BGM
-        btnDay.isSelected = bgmSelected
-        btnNight.isSelected = !bgmSelected
-        btnDay.setTextColor(if (bgmSelected) accentColor else secondaryTextColor)
-        btnNight.setTextColor(if (!bgmSelected) accentColor else secondaryTextColor)
-    }
-
-    private fun updateBatchActionBar() {
-        if (::batchActionBar.isInitialized) {
-            batchActionBar.visibility = if (selectedIds.isEmpty() || importing) View.GONE else View.VISIBLE
-        }
     }
 
     private fun setImporting(value: Boolean, text: String = "") {
         importing = value
         importingText = if (value) text else ""
-        binding.recyclerView.alpha = if (value) 0.45f else 1f
-        binding.tvSummary.text = if (value) text.ifBlank { "正在导入…" } else binding.tvSummary.text
-        updateBatchActionBar()
+        // Do not initialize expansion before authoritative DAO rows arrive.
+        publish(if (presentation.rows.isNotEmpty()) buildRows() else emptyList())
     }
 
     private fun finishImportingAndLoad() {
@@ -430,6 +345,7 @@ class ReadAloudBgmManageActivity : BaseActivity<ActivityThemeManageBinding>() {
     }
 
     private fun showGroupEditor(group: ReadAloudBgmGroup? = null) {
+        val editAssetType = group?.assetType ?: currentAssetType
         showComposeTextInputDialog(
             title = if (group == null) "新增分组" else "编辑分组",
             hint = "分组名称",
@@ -448,8 +364,8 @@ class ReadAloudBgmManageActivity : BaseActivity<ActivityThemeManageBinding>() {
                         appDb.readAloudBgmDao.insertGroup(
                             ReadAloudBgmGroup(
                                 name = name,
-                                assetType = currentAssetType,
-                                sortOrder = (appDb.readAloudBgmDao.maxGroupOrderByType(currentAssetType) ?: 0) + 1,
+                                assetType = editAssetType,
+                                sortOrder = (appDb.readAloudBgmDao.maxGroupOrderByType(editAssetType) ?: 0) + 1,
                                 createdAt = now,
                                 updatedAt = now
                             )
@@ -470,9 +386,12 @@ class ReadAloudBgmManageActivity : BaseActivity<ActivityThemeManageBinding>() {
             toastOnUi("暂无分组")
             return
         }
-        selector("管理分组", managedGroups.map { it.displayName() }) { _, index ->
+        showComposeChoiceListDialog(
+            "管理分组", managedGroups.map { it.displayName() },
+            descriptions = bgmGroupChoiceDescriptions(managedGroups, tracks, currentAssetLabel)
+        ) { index ->
             val group = managedGroups[index]
-            selector(group.displayName(), listOf("编辑分组", "删除分组")) { _, action ->
+            showComposeActionListDialog(group.displayName(), listOf("编辑分组", "删除分组"), dangerIndices = setOf(1)) { action ->
                 when (action) {
                     0 -> showGroupEditor(group)
                     1 -> confirmDeleteGroup(group)
@@ -486,12 +405,14 @@ class ReadAloudBgmManageActivity : BaseActivity<ActivityThemeManageBinding>() {
             toastOnUi("默认分组不能删除")
             return
         }
-        alert("删除分组") {
-            setMessage("确定删除“${group.displayName()}”？组内${currentAssetLabel}会移回默认分组，本地文件不会删除。")
-            okButton {
+        showComposeConfirmDialog(
+            title = "删除分组",
+            message = "确定删除“${group.displayName()}”？组内${currentAssetLabel}会移回默认分组，本地文件不会删除。",
+            dangerPositive = true,
+            onPositive = {
                 lifecycleScope.launch(Dispatchers.IO) {
-                    appDb.readAloudBgmDao.resetTrackGroup(group.id, currentAssetType)
-                    appDb.readAloudBgmDao.deleteGroup(group.id, currentAssetType)
+                    appDb.readAloudBgmDao.resetTrackGroup(group.id, group.assetType)
+                    appDb.readAloudBgmDao.deleteGroup(group.id, group.assetType)
                     notifyAudioChanged()
                     withContext(Dispatchers.Main) {
                         selectedIds.clear()
@@ -499,8 +420,7 @@ class ReadAloudBgmManageActivity : BaseActivity<ActivityThemeManageBinding>() {
                     }
                 }
             }
-            cancelButton()
-        }
+        )
     }
 
     private suspend fun importTrack(uri: Uri) {
@@ -819,7 +739,7 @@ class ReadAloudBgmManageActivity : BaseActivity<ActivityThemeManageBinding>() {
     }
 
     private fun showTrackActions(track: ReadAloudBgmTrack) {
-        selector(track.displayName(), listOf("编辑标签", "默认音量", "移动分组", "删除")) { _, index ->
+        showComposeActionListDialog(track.displayName(), listOf("编辑标签", "默认音量", "移动分组", "删除"), dangerIndices = setOf(3)) { index ->
             when (index) {
                 0 -> showTagsEditor(track)
                 1 -> showVolumeEditor(track)
@@ -852,12 +772,12 @@ class ReadAloudBgmManageActivity : BaseActivity<ActivityThemeManageBinding>() {
 
     private fun showVolumeEditor(track: ReadAloudBgmTrack) {
         val current = (track.defaultVolume * 100).toInt().coerceIn(0, 100)
-        io.legado.app.ui.widget.number.NumberPickerDialog(this)
-            .setTitle("${track.assetTypeLabel()}默认音量")
-            .setMinValue(0)
-            .setMaxValue(100)
-            .setValue(current)
-            .show { value ->
+        showComposeNumberPickerDialog(
+            title = "${track.assetTypeLabel()}默认音量",
+            value = current,
+            minValue = 0,
+            maxValue = 100,
+            onValue = { value ->
                 lifecycleScope.launch(Dispatchers.IO) {
                     appDb.readAloudBgmDao.updateTrack(
                         track.copy(
@@ -869,6 +789,7 @@ class ReadAloudBgmManageActivity : BaseActivity<ActivityThemeManageBinding>() {
                     launch(Dispatchers.Main) { load() }
                 }
             }
+        )
     }
 
     private fun moveSelected() {
@@ -883,7 +804,10 @@ class ReadAloudBgmManageActivity : BaseActivity<ActivityThemeManageBinding>() {
     private fun moveTracks(ids: List<Long>) {
         val options = listOf(ReadAloudBgmGroup(id = 0L, name = "默认分组", assetType = currentAssetType)) +
             groups.filterNot { it.isDefaultGroup() }
-        selector("选择分组", options.map { it.displayName() }) { _, index ->
+        showComposeChoiceListDialog(
+            "选择分组", options.map { it.displayName() },
+            descriptions = bgmGroupChoiceDescriptions(options, tracks, currentAssetLabel)
+        ) { index ->
             val groupId = options[index].id
             lifecycleScope.launch(Dispatchers.IO) {
                 appDb.readAloudBgmDao.moveTracks(ids, groupId)
@@ -906,9 +830,11 @@ class ReadAloudBgmManageActivity : BaseActivity<ActivityThemeManageBinding>() {
     }
 
     private fun confirmDelete(ids: List<Long>) {
-        alert("删除${currentAssetLabel}") {
-            setMessage("确定删除选中的 ${ids.size} 个${currentAssetLabel}？文件也会从本地移除。")
-            okButton {
+        showComposeConfirmDialog(
+            title = "删除${currentAssetLabel}",
+            message = "确定删除选中的 ${ids.size} 个${currentAssetLabel}？文件也会从本地移除。",
+            dangerPositive = true,
+            onPositive = {
                 lifecycleScope.launch(Dispatchers.IO) {
                     ids.mapNotNull { appDb.readAloudBgmDao.track(it) }.forEach { track ->
                         runCatching { File(track.filePath).delete() }
@@ -921,8 +847,7 @@ class ReadAloudBgmManageActivity : BaseActivity<ActivityThemeManageBinding>() {
                     }
                 }
             }
-            cancelButton()
-        }
+        )
     }
 
     private fun String.toSafeFileName(extension: String): String {
@@ -980,57 +905,32 @@ class ReadAloudBgmManageActivity : BaseActivity<ActivityThemeManageBinding>() {
         return ext in supportedAudioExtensions
     }
 
-    private fun groupName(groupId: Long): String {
-        if (groupId == 0L) return "默认分组"
-        return groups.firstOrNull { it.id == groupId }?.displayName() ?: "默认分组"
-    }
-
     private fun ReadAloudBgmGroup.isDefaultGroup(): Boolean {
         return id == 0L || name == "默认分组"
     }
 
-    private fun buildRows(): List<AudioRow> {
-        val tracksByGroup = tracks.groupBy { it.groupId }
-        val rowGroups = (listOf(ReadAloudBgmGroup(id = 0L, name = "默认分组", assetType = currentAssetType, sortOrder = Int.MIN_VALUE)) + groups)
-            .distinctBy { it.id }
-            .filter { group -> group.id != 0L || tracksByGroup.containsKey(0L) || tracks.isEmpty() }
-            .sortedWith(compareBy<ReadAloudBgmGroup> { it.sortOrder }.thenBy { it.id })
-        if (!expandedGroupsInitialized) {
-            expandedGroupIds.clear()
-            expandedGroupIds.addAll(rowGroups.filterNot { it.isDefaultGroup() }.map { it.id })
-            expandedGroupsInitialized = true
-        } else {
-            expandedGroupIds.retainAll(rowGroups.map { it.id }.toSet())
-        }
-        return buildList {
-            rowGroups.forEach { group ->
-                val groupTracks = tracksByGroup[group.id].orEmpty()
-                val expanded = group.id in expandedGroupIds
-                add(
-                    AudioRow.GroupHeader(
-                        group = group,
-                        count = groupTracks.size,
-                        selectedCount = groupTracks.count { it.id in selectedIds },
-                        expanded = expanded
-                    )
-                )
-                if (expanded) {
-                    groupTracks.forEach { track ->
-                        add(AudioRow.TrackItem(track))
-                    }
-                }
-            }
-        }
+    private fun buildRows(): List<BgmAudioRow> {
+        val result = projectBgmRows(
+            assetType = currentAssetType, groups = groups, tracks = tracks,
+            expanded = expandedGroupIds, expansionInitialized = expandedGroupsInitialized,
+            selected = selectedIds
+        )
+        expandedGroupIds.clear()
+        expandedGroupIds.addAll(result.expanded)
+        expandedGroupsInitialized = true
+        return result.rows
     }
 
-    private fun toggleGroup(groupId: Long) {
+    private fun toggleGroup(expectedAssetType: String, groupId: Long) {
+        if (expectedAssetType != currentAssetType || importing || presentation.rows.none { it is BgmAudioRow.GroupHeader && it.group.id == groupId }) return
         if (!expandedGroupIds.add(groupId)) {
             expandedGroupIds.remove(groupId)
         }
-        adapter.submit(buildRows())
+        publish()
     }
 
-    private fun toggleGroupSelection(groupId: Long) {
+    private fun toggleGroupSelection(expectedAssetType: String, groupId: Long) {
+        if (expectedAssetType != currentAssetType || importing || presentation.rows.none { it is BgmAudioRow.GroupHeader && it.group.id == groupId }) return
         val ids = tracks.filter { it.groupId == groupId }.map { it.id }
         if (ids.isEmpty()) return
         if (ids.all { it in selectedIds }) {
@@ -1038,107 +938,24 @@ class ReadAloudBgmManageActivity : BaseActivity<ActivityThemeManageBinding>() {
         } else {
             selectedIds.addAll(ids)
         }
+        publish()
         load()
     }
 
-    private sealed class AudioRow {
-        data class GroupHeader(
-            val group: ReadAloudBgmGroup,
-            val count: Int,
-            val selectedCount: Int,
-            val expanded: Boolean
-        ) : AudioRow()
-
-        data class TrackItem(val track: ReadAloudBgmTrack) : AudioRow()
-    }
-
-    private inner class BgmAdapter : RecyclerView.Adapter<AudioHolder>() {
-        private var items: List<AudioRow> = emptyList()
-
-        fun submit(value: List<AudioRow>) {
-            items = value
-            notifyDataSetChanged()
-        }
-
-        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): AudioHolder =
-            AudioHolder(ComposeView(parent.context).apply {
-                layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-            })
-
-        override fun getItemCount(): Int = items.size
-
-        override fun onBindViewHolder(holder: AudioHolder, position: Int) {
-            val row = items[position]
-            val assetType = currentAssetType
-            fun stillBound(): Boolean {
-                if (assetType != currentAssetType) return false
-                val current = items.getOrNull(holder.bindingAdapterPosition)
-                return when (row) {
-                    is AudioRow.GroupHeader -> current is AudioRow.GroupHeader && current.group.id == row.group.id
-                    is AudioRow.TrackItem -> current is AudioRow.TrackItem && current.track.id == row.track.id
-                }
-            }
-            holder.content.setContent {
-                LegadoComposeTheme {
-                    val palette = rememberAppManagementPalette()
-                    when (row) {
-                        is AudioRow.GroupHeader -> AppManagementListRow(
-                            title = (if (row.expanded) "▼ " else "▶ ") + row.group.displayName(),
-                            subtitle = buildList {
-                                add("${row.count} 个${currentAssetLabel}")
-                                if (row.selectedCount > 0) add("已选 ${row.selectedCount}")
-                            }.joinToString(" · "),
-                            palette = palette, modifier = Modifier.padding(bottom = 8.dp),
-                            selectionVisible = false, titleMaxLines = 3, subtitleMaxLines = 2,
-                            minHeight = 56.dp, drawPanelImage = false,
-                            onClick = { if (stillBound()) toggleGroup(row.group.id) },
-                            onLongClick = { if (stillBound()) toggleGroupSelection(row.group.id) }
-                        )
-                        is AudioRow.TrackItem -> {
-                            val track = row.track
-                            val selected = track.id in selectedIds
-                            val toggle: () -> Unit = {
-                                if (stillBound()) {
-                                    if (!selectedIds.add(track.id)) selectedIds.remove(track.id)
-                                    load()
-                                }
-                            }
-                            AppManagementListRow(
-                                title = track.displayName(),
-                                subtitle = buildList {
-                                    add(groupName(track.groupId))
-                                    add(track.assetTypeLabel())
-                                    if (track.tags.isNotBlank()) add(track.tags)
-                                    add("音量 ${(track.defaultVolume * 100).toInt().coerceIn(0, 100)}%")
-                                    if (track.durationMs > 0) add("${track.durationMs / 1000}s")
-                                }.joinToString(" · "),
-                                palette = palette, modifier = Modifier.padding(start = 12.dp, bottom = 8.dp),
-                                selected = selected, selectionVisible = selectedIds.isNotEmpty(),
-                                onToggleSelection = toggle, titleMaxLines = 3, subtitleMaxLines = Int.MAX_VALUE,
-                                minHeight = 64.dp, drawPanelImage = false,
-                                onClick = {
-                                    if (stillBound()) {
-                                        if (selectedIds.isNotEmpty()) toggle() else showTrackActions(track)
-                                    }
-                                },
-                                onLongClick = toggle
-                            )
-                        }
-                    }
-                }
-            }
+    private fun onVisibleTrack(expectedAssetType: String, id: Long, longPress: Boolean) {
+        if (expectedAssetType != currentAssetType || importing ||
+            presentation.rows.none { it is BgmAudioRow.TrackItem && it.track.id == id }) return
+        val track = tracks.firstOrNull { it.id == id && it.normalizedAssetType() == currentAssetType } ?: return
+        if (longPress || selectedIds.isNotEmpty()) {
+            if (!selectedIds.add(id)) selectedIds.remove(id)
+            publish()
+            load()
+        } else {
+            showTrackActions(track)
         }
     }
-
-    private class AudioHolder(val content: ComposeView) : RecyclerView.ViewHolder(content)
 
     companion object {
-        private const val MENU_IMPORT = 1
-        private const val MENU_EXPORT_PACKAGE = 2
-        private const val MENU_ADD_GROUP = 3
-        private const val MENU_MANAGE_GROUPS = 4
-        private const val VIEW_TYPE_GROUP = 1
-        private const val VIEW_TYPE_TRACK = 2
         private const val MAX_AUDIO_PACKAGE_CONFIG_BYTES = 1024 * 1024
         private val supportedAudioExtensions = setOf("mp3", "wav", "m4a", "aac", "ogg", "flac")
     }

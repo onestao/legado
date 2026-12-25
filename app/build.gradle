@@ -207,6 +207,10 @@ android {
                 exclude '**/NativeReadAloudModePagerTest.class'
                 exclude '**/NativeUiDesignPlatformPaletteTest.class'
                 exclude '**/NativeSpeechRatePopupInteractionTest.class'
+                // These migrated screens require real Android resources and the native QA JDK.
+                exclude '**/NativeBgmManagementMigrationTest.class'
+                exclude '**/NativeHighlightRuleManageComposeTest.class'
+                exclude '**/NativeParagraphRuleManageComposeTest.class'
             }
             def previewDir = project.findProperty('nativeQaPreviewDir') ?: System.getProperty('native.qa.preview.dir')
             if (previewDir != null) systemProperty 'native.qa.preview.dir', previewDir.toString()

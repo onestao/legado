@@ -1,90 +1,82 @@
 package io.legado.app.ui.book.read.config
 
-import android.graphics.Color
 import android.os.Bundle
-import android.view.LayoutInflater
-import android.view.Menu
-import android.view.MenuItem
 import android.view.View
-import android.view.ViewGroup
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.lifecycle.lifecycleScope
-import androidx.recyclerview.widget.ItemTouchHelper
-import androidx.recyclerview.widget.LinearLayoutManager
-import androidx.recyclerview.widget.RecyclerView
-import androidx.recyclerview.widget.SimpleItemAnimator
+import androidx.viewbinding.ViewBinding
 import com.google.gson.reflect.TypeToken
 import io.legado.app.R
 import io.legado.app.base.BaseActivity
 import io.legado.app.data.appDb
-import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookParagraphRule
 import io.legado.app.data.entities.ParagraphRule
 import io.legado.app.data.entities.ParagraphRuleVar
-import io.legado.app.databinding.ActivityThemeManageBinding
-import io.legado.app.databinding.ItemThemePackageBinding
 import io.legado.app.help.http.newCallResponseBody
 import io.legado.app.help.http.importHttpClient as okHttpClient
-import io.legado.app.lib.theme.UiCorner
-import io.legado.app.lib.theme.accentColor
-import io.legado.app.lib.theme.applyUiBodyTypefaceDeep
-import io.legado.app.lib.theme.applyUiLabelStyle
-import io.legado.app.lib.theme.applyUiSectionTitleStyle
-import io.legado.app.lib.theme.primaryTextColor
-import io.legado.app.lib.theme.secondaryTextColor
-import io.legado.app.lib.theme.themeCardColorOrDefault
-import io.legado.app.lib.theme.themeMutedColorOrDefault
-import io.legado.app.lib.theme.uiTypeface
 import io.legado.app.model.ReadBook
 import io.legado.app.ui.file.HandleFileContract
 import io.legado.app.ui.association.ParagraphRuleImportPolicy
 import io.legado.app.ui.association.ParagraphRulePackageParser
 import io.legado.app.ui.association.readLimitedImportText
 import io.legado.app.ui.login.SourceLoginActivity
+import io.legado.app.ui.widget.compose.setLegadoContent
 import io.legado.app.ui.widget.compose.showComposeChoiceListDialog
 import io.legado.app.ui.widget.compose.showComposeConfirmDialog
 import io.legado.app.ui.widget.compose.showComposeTextInputDialog
-import io.legado.app.ui.widget.recycler.ItemTouchCallback
 import io.legado.app.utils.GSON
 import io.legado.app.utils.readBytes
 import io.legado.app.utils.sendToClip
 import io.legado.app.utils.showHelp
 import io.legado.app.utils.startActivity
 import io.legado.app.utils.toastOnUi
-import io.legado.app.utils.viewbindingdelegate.viewBinding
-import io.legado.app.utils.writeText
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.Callable
 
-class ParagraphRuleManageActivity : BaseActivity<ActivityThemeManageBinding>(), ItemTouchCallback.Callback {
-
-    override val binding by viewBinding(ActivityThemeManageBinding::inflate)
-    private val adapter = RuleAdapter()
+/** The paragraph-rule DAO and reader refresh path remain authoritative. */
+class ParagraphRuleManageActivity : BaseActivity<ViewBinding>() {
+    private val composeRoot by lazy {
+        ComposeView(this).apply {
+            // Do not restore the old RecyclerView's incompatible view state.
+            id = R.id.compose_root
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        }
+    }
+    override val binding by lazy {
+        object : ViewBinding { override fun getRoot(): View = composeRoot }
+    }
+    private var rules by mutableStateOf<List<ParagraphRule>>(emptyList())
+    private var enabledIds by mutableStateOf<Set<Long>>(emptySet())
     private var bookUrl: String? = null
-    private var book: Book? = null
-    private var enabledIds: Set<Long> = emptySet()
     private var refreshOnResume = false
+    private var loaded by mutableStateOf(false)
+    private var loading by mutableStateOf(true)
+    private var busy by mutableStateOf(false)
+    private var dragging by mutableStateOf(false)
+    private var orderChanged = false
+    private var loadVersion = 0
+    private var loadJob: Job? = null
+    private val canInteract get() = loaded && !loading && !busy && !dragging
 
     private val importDoc = registerForActivityResult(HandleFileContract()) { result ->
         result.uri?.let { uri ->
-            lifecycleScope.launch {
-                kotlin.runCatching {
-                    val bytes = uri.readBytes(
-                        this@ParagraphRuleManageActivity,
-                        ParagraphRuleImportPolicy.MAX_PACKAGE_BYTES
-                    )
-                    parseImportedRules(bytes.toString(Charsets.UTF_8))
-                }.onSuccess { rules ->
-                    if (rules.isEmpty()) {
-                        toastOnUi(R.string.wrong_format)
-                    } else {
-                        withContext(Dispatchers.IO) { insertImportedRules(rules) }
-                        load()
-                        toastOnUi(R.string.success)
-                    }
-                }.onFailure {
-                    toastOnUi(it.localizedMessage ?: getString(R.string.wrong_format))
+            work {
+                val count = withContext(Dispatchers.IO) {
+                    val bytes = uri.readBytes(this@ParagraphRuleManageActivity, ParagraphRuleImportPolicy.MAX_PACKAGE_BYTES)
+                    val imported = parseImportedRules(bytes.toString(Charsets.UTF_8))
+                    if (imported.isNotEmpty()) insertImportedRules(imported)
+                    imported.size
                 }
+                toastOnUi(if (count == 0) R.string.wrong_format else R.string.success)
             }
         }
     }
@@ -111,9 +103,17 @@ class ParagraphRuleManageActivity : BaseActivity<ActivityThemeManageBinding>(), 
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
         bookUrl = intent.getStringExtra("bookUrl") ?: ReadBook.book?.bookUrl
-        book = bookUrl?.let { appDb.bookDao.getBook(it) }
-        initView()
-        load()
+        refreshOnResume = savedInstanceState?.getBoolean("refreshOnResume") == true
+        composeRoot.setLegadoContent {
+            ParagraphRuleManageScreen(
+                rules = rules, enabledIds = enabledIds, hasBook = bookUrl != null,
+                loaded = loaded, loading = loading, busy = busy, dragging = dragging,
+                onBack = { finish() }, onAdd = ::showAddActions, onRetry = ::load,
+                onImport = ::showImportActions, onHelp = { showHelp("paragraphRuleHelp") },
+                onToggle = ::toggle, onLogin = ::login, onActions = ::showActions,
+                onBeginDrag = ::beginDrag, onMove = ::swap, onEndDrag = ::finishDrag
+            )
+        }
     }
 
     override fun onResume() {
@@ -125,42 +125,13 @@ class ParagraphRuleManageActivity : BaseActivity<ActivityThemeManageBinding>(), 
         load()
     }
 
-    private fun initView() = binding.run {
-        titleBar.title = getString(R.string.paragraph_rule_manage)
-        tabBar.visibility = View.GONE
-        btnAdd.text = getString(R.string.add)
-        btnAdd.background = UiCorner.actionSelector(
-            themeCardColorOrDefault(),
-            themeMutedColorOrDefault(),
-            UiCorner.actionRadius(this@ParagraphRuleManageActivity)
-        )
-        btnAdd.setOnClickListener { showAddActions() }
-        tvSummary.applyUiLabelStyle(this@ParagraphRuleManageActivity)
-        tvSummary.setTextColor(secondaryTextColor)
-        recyclerView.layoutManager = LinearLayoutManager(this@ParagraphRuleManageActivity)
-        recyclerView.adapter = adapter
-        (recyclerView.itemAnimator as? SimpleItemAnimator)?.supportsChangeAnimations = false
-        ItemTouchHelper(ItemTouchCallback(this@ParagraphRuleManageActivity).apply {
-            isCanDrag = true
-        }).attachToRecyclerView(recyclerView)
-        root.applyUiBodyTypefaceDeep(this@ParagraphRuleManageActivity.uiTypeface())
-    }
-
-    override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
-        menu.add(0, MENU_IMPORT, 0, R.string.import_str).setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
-        menu.add(0, MENU_HELP, 1, R.string.help).setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
-        return super.onCompatCreateOptionsMenu(menu)
-    }
-
-    override fun onCompatOptionsItemSelected(item: MenuItem): Boolean {
-        when (item.itemId) {
-            MENU_IMPORT -> showImportActions()
-            MENU_HELP -> showHelp("paragraphRuleHelp")
-        }
-        return true
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("refreshOnResume", refreshOnResume)
+        super.onSaveInstanceState(outState)
     }
 
     private fun showAddActions() {
+        if (!canInteract) return
         showComposeChoiceListDialog(
             title = getString(R.string.paragraph_rule_manage),
             labels = listOf(getString(R.string.add), getString(R.string.import_str), getString(R.string.import_on_line))
@@ -174,6 +145,7 @@ class ParagraphRuleManageActivity : BaseActivity<ActivityThemeManageBinding>(), 
     }
 
     private fun showImportActions() {
+        if (!canInteract) return
         showComposeChoiceListDialog(
             title = getString(R.string.import_str),
             labels = listOf(getString(R.string.import_str), getString(R.string.import_on_line))
@@ -186,6 +158,7 @@ class ParagraphRuleManageActivity : BaseActivity<ActivityThemeManageBinding>(), 
     }
 
     private fun launchImportFile() {
+        if (!canInteract) return
         importDoc.launch {
             mode = HandleFileContract.FILE
             title = getString(R.string.import_str)
@@ -194,6 +167,7 @@ class ParagraphRuleManageActivity : BaseActivity<ActivityThemeManageBinding>(), 
     }
 
     private fun showImportUrlDialog() {
+        if (!canInteract) return
         showComposeTextInputDialog(
             title = getString(R.string.import_on_line),
             hint = "https://...",
@@ -205,65 +179,107 @@ class ParagraphRuleManageActivity : BaseActivity<ActivityThemeManageBinding>(), 
     }
 
     private fun importRulesFromUrl(url: String) {
-        lifecycleScope.launch {
-            kotlin.runCatching {
-                val text = withContext(Dispatchers.IO) {
-                    okHttpClient.newCallResponseBody { url(url) }.use {
-                        it.readLimitedImportText(ParagraphRuleImportPolicy.MAX_PACKAGE_BYTES)
-                    }
+        if (!canInteract) return
+        work {
+            val count = withContext(Dispatchers.IO) {
+                val raw = okHttpClient.newCallResponseBody { url(url) }.use {
+                    it.readLimitedImportText(ParagraphRuleImportPolicy.MAX_PACKAGE_BYTES)
                 }
-                parseImportedRules(text)
-            }.onSuccess { rules ->
-                if (rules.isEmpty()) {
-                    toastOnUi(R.string.wrong_format)
-                } else {
-                    withContext(Dispatchers.IO) { insertImportedRules(rules) }
-                    load()
-                    toastOnUi(R.string.success)
-                }
-            }.onFailure {
-                toastOnUi(it.localizedMessage ?: getString(R.string.wrong_format))
+                val imported = parseImportedRules(raw)
+                if (imported.isNotEmpty()) insertImportedRules(imported)
+                imported.size
+            }
+            toastOnUi(if (count == 0) R.string.wrong_format else R.string.success)
+        }
+    }
+
+    /** Read a coherent model on IO; publish only on Main after cancellation/version check. */
+    private suspend fun readModel(): Pair<List<ParagraphRule>, Set<Long>> = withContext(Dispatchers.IO) {
+        appDb.runInTransaction(Callable {
+            val dao = appDb.paragraphRuleDao
+            dao.all() to bookUrl?.let { dao.enabledRuleIdsForBook(it).toSet() }.orEmpty()
+        })
+    }
+
+    private fun acceptModel(model: Pair<List<ParagraphRule>, Set<Long>>) {
+        rules = model.first
+        enabledIds = model.second
+        loaded = true
+    }
+
+    private fun cancelLoad() {
+        loadVersion++
+        loadJob?.cancel()
+        loadJob = null
+        loading = false
+    }
+
+    private fun load() {
+        if (busy || dragging) return
+        cancelLoad()
+        loading = true
+        val version = loadVersion
+        loadJob = lifecycleScope.launch {
+            try {
+                val model = readModel()
+                if (version == loadVersion) acceptModel(model)
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                if (version == loadVersion) loaded = false
+                toastOnUi(error.localizedMessage ?: getString(R.string.wrong_format))
+            } finally {
+                if (version == loadVersion) loading = false
             }
         }
     }
 
-    private fun load() {
+    private fun work(block: suspend () -> Unit) {
+        if (busy || dragging) return
+        busy = true
+        cancelLoad()
         lifecycleScope.launch {
-            val rules = withContext(Dispatchers.IO) {
-                bookUrl?.let { enabledIds = appDb.paragraphRuleDao.enabledRuleIdsForBook(it).toSet() }
-                appDb.paragraphRuleDao.all()
-            }
-            adapter.items = rules
-            binding.tvSummary.text = when {
-                bookUrl == null -> getString(R.string.paragraph_rule_no_book_hint)
-                rules.isEmpty() -> getString(R.string.paragraph_rule_empty)
-                else -> getString(R.string.paragraph_rule_manage_summary)
+            try {
+                block()
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                toastOnUi(error.localizedMessage ?: getString(R.string.wrong_format))
+            } finally {
+                try {
+                    if (isActive) acceptModel(readModel())
+                } catch (error: Exception) {
+                    if (error is CancellationException) throw error
+                    loaded = false
+                    toastOnUi(error.localizedMessage ?: getString(R.string.wrong_format))
+                } finally {
+                    busy = false
+                }
             }
         }
     }
 
     private fun toggle(rule: ParagraphRule, enable: Boolean) {
+        if (!canInteract) return
         val url = bookUrl
         if (url == null) {
             toastOnUi(R.string.paragraph_rule_no_book_hint)
             return
         }
-        lifecycleScope.launch {
+        val index = rules.indexOfFirst { it.id == rule.id }
+        if (index < 0) return
+        work {
             withContext(Dispatchers.IO) {
                 if (enable) {
-                    appDb.paragraphRuleDao.insertBookRule(
-                        BookParagraphRule(url, rule.id, true, adapter.items.indexOfFirst { it.id == rule.id })
-                    )
+                    appDb.paragraphRuleDao.insertBookRule(BookParagraphRule(url, rule.id, true, index))
                 } else {
                     appDb.paragraphRuleDao.deleteBookRule(url, rule.id)
                 }
             }
             refreshReadBookIfNeeded()
-            load()
         }
     }
 
     private fun login(rule: ParagraphRule) {
+        if (!canInteract) return
         refreshOnResume = true
         startActivity<SourceLoginActivity> {
             putExtra("bookType", -1)
@@ -275,37 +291,33 @@ class ParagraphRuleManageActivity : BaseActivity<ActivityThemeManageBinding>(), 
     }
 
     private fun openEditRule(ruleId: Long? = null) {
+        if (!canInteract) return
         refreshOnResume = true
         startActivity<ParagraphRuleEditActivity> {
             ruleId?.let { putExtra("id", it) }
         }
     }
 
-    private fun showActions(rule: ParagraphRule) {
-        val editable = ParagraphRuleImportPolicy.isEditable(rule)
-        val actions = buildList {
-            if (editable) add(Action.EDIT)
-            add(Action.EXPORT)
-            if (editable) {
-                add(Action.COPY)
-                add(Action.VARS)
-            }
-            add(Action.DELETE)
-        }
-        val title = if (editable) rule.displayName() else "${rule.displayName()} · ${getString(R.string.read_only)}"
+    private fun showActions(rule: ParagraphRule, includeLogin: Boolean) {
+        if (!canInteract) return
+        val actions = paragraphRuleActions(rule, includeLogin)
+        val title = if (ParagraphRuleAction.EDIT in actions) rule.displayName()
+            else "${rule.displayName()} · ${getString(R.string.read_only)}"
         showComposeChoiceListDialog(title, actions.map { getString(it.titleRes) }) { index ->
             when (actions.getOrNull(index)) {
-                Action.EDIT -> openEditRule(rule.id)
-                Action.EXPORT -> exportRule(rule)
-                Action.COPY -> sendToClip(serializeRule(rule))
-                Action.VARS -> editVars(rule)
-                Action.DELETE -> deleteRule(rule)
+                ParagraphRuleAction.EDIT -> openEditRule(rule.id)
+                ParagraphRuleAction.EXPORT -> exportRule(rule)
+                ParagraphRuleAction.COPY -> sendToClip(serializeRule(rule))
+                ParagraphRuleAction.VARS -> editVars(rule)
+                ParagraphRuleAction.LOGIN -> login(rule)
+                ParagraphRuleAction.DELETE -> deleteRule(rule)
                 null -> Unit
             }
         }
     }
 
     private fun editVars(rule: ParagraphRule) {
+        if (!canInteract) return
         lifecycleScope.launch {
             val raw = withContext(Dispatchers.IO) {
                 GSON.toJson(appDb.paragraphRuleDao.vars(rule.id).associate { it.name to it.value })
@@ -320,22 +332,20 @@ class ParagraphRuleManageActivity : BaseActivity<ActivityThemeManageBinding>(), 
     }
 
     private fun saveVars(ruleId: Long, raw: String) {
-        lifecycleScope.launch {
-            kotlin.runCatching {
-                val type = object : TypeToken<Map<String, String>>() {}.type
-                val values: Map<String, String> = if (raw.isBlank()) emptyMap() else GSON.fromJson(raw, type)
-                withContext(Dispatchers.IO) {
+        if (!canInteract) return
+        work {
+            val type = object : TypeToken<Map<String, String>>() {}.type
+            val values: Map<String, String> = if (raw.isBlank()) emptyMap() else GSON.fromJson(raw, type)
+            withContext(Dispatchers.IO) {
+                appDb.runInTransaction {
                     appDb.paragraphRuleDao.deleteVars(ruleId)
                     values.forEach { (key, value) ->
                         appDb.paragraphRuleDao.putVar(ParagraphRuleVar(ruleId, key, value))
                     }
                 }
-            }.onSuccess {
-                toastOnUi(R.string.success)
-                refreshReadBookIfNeeded()
-            }.onFailure {
-                toastOnUi(it.localizedMessage ?: getString(R.string.wrong_format))
             }
+            toastOnUi(R.string.success)
+            refreshReadBookIfNeeded()
         }
     }
 
@@ -352,6 +362,7 @@ class ParagraphRuleManageActivity : BaseActivity<ActivityThemeManageBinding>(), 
     }
 
     private fun exportRule(rule: ParagraphRule) {
+        if (!canInteract) return
         exportRuleResult.launch {
             mode = HandleFileContract.EXPORT
             fileData = HandleFileContract.FileData(
@@ -365,45 +376,62 @@ class ParagraphRuleManageActivity : BaseActivity<ActivityThemeManageBinding>(), 
     private fun serializeRule(rule: ParagraphRule): String = GSON.toJson(rule)
 
     private fun deleteRule(rule: ParagraphRule) {
+        if (!canInteract) return
         showComposeConfirmDialog(
             title = getString(R.string.draw),
             message = getString(R.string.sure_del) + "\n" + rule.displayName(),
             positiveText = getString(R.string.yes),
             negativeText = getString(R.string.no),
             onPositive = {
-                lifecycleScope.launch {
+                work {
                     withContext(Dispatchers.IO) { appDb.paragraphRuleDao.deleteWithRelations(rule) }
                     refreshReadBookIfNeeded()
-                    load()
                 }
             }
         )
     }
 
-    override fun swap(srcPosition: Int, targetPosition: Int): Boolean {
-        if (srcPosition !in adapter.items.indices || targetPosition !in adapter.items.indices) return false
-        val mutable = adapter.items.toMutableList()
-        val item = mutable.removeAt(srcPosition)
-        mutable.add(targetPosition, item)
-        adapter.items = mutable
-        adapter.notifyItemMoved(srcPosition, targetPosition)
-        return true
+    private fun beginDrag() {
+        if (!canInteract) return
+        dragging = true
+        orderChanged = false
+        cancelLoad()
     }
 
-    override fun onClearView(recyclerView: RecyclerView, viewHolder: RecyclerView.ViewHolder) {
-        lifecycleScope.launch {
+    private fun swap(srcPosition: Int, targetPosition: Int) {
+        if (!dragging || busy || loading || srcPosition !in rules.indices || targetPosition !in rules.indices ||
+            srcPosition == targetPosition) return
+        rules = rules.toMutableList().apply { add(targetPosition, removeAt(srcPosition)) }
+        orderChanged = true
+    }
+
+    private fun finishDrag() {
+        if (!dragging) return
+        dragging = false
+        if (!orderChanged) {
+            load()
+            return
+        }
+        orderChanged = false
+        val orderedIds = rules.map { it.id }
+        val currentBook = bookUrl
+        work {
             withContext(Dispatchers.IO) {
-                adapter.items.forEachIndexed { index, rule ->
-                    if (rule.order != index) appDb.paragraphRuleDao.update(rule.copy(order = index, updateTime = System.currentTimeMillis()))
-                    bookUrl?.let { url ->
-                        if (enabledIds.contains(rule.id)) {
-                            appDb.paragraphRuleDao.insertBookRule(BookParagraphRule(url, rule.id, true, index))
+                appDb.runInTransaction {
+                    val dao = appDb.paragraphRuleDao
+                    val currentEnabled = currentBook?.let { dao.enabledRuleIdsForBook(it).toSet() }.orEmpty()
+                    // Keep the existing global order and the active book's enabled order
+                    // in one write; update the latest rule record, not a stale script copy.
+                    orderedIds.forEachIndexed { index, id ->
+                        val latest = dao.get(id) ?: return@forEachIndexed
+                        if (latest.order != index) dao.update(latest.copy(order = index, updateTime = System.currentTimeMillis()))
+                        if (currentBook != null && id in currentEnabled) {
+                            dao.insertBookRule(BookParagraphRule(currentBook, id, true, index))
                         }
                     }
                 }
             }
             refreshReadBookIfNeeded()
-            load()
         }
     }
 
@@ -414,77 +442,26 @@ class ParagraphRuleManageActivity : BaseActivity<ActivityThemeManageBinding>(), 
         ReadBook.loadContent(resetPageOffset = false)
     }
 
-    private inner class RuleAdapter : RecyclerView.Adapter<RuleAdapter.Holder>() {
-        var items: List<ParagraphRule> = emptyList()
-            set(value) {
-                field = value
-                notifyDataSetChanged()
-            }
+}
 
-        init { setHasStableIds(true) }
+/** Identical edit/copy/vars size gate, with login moved into More only on narrow layouts. */
+internal enum class ParagraphRuleAction(val titleRes: Int) {
+    EDIT(R.string.edit),
+    EXPORT(R.string.export_str),
+    COPY(R.string.copy_rule),
+    VARS(R.string.paragraph_rule_vars),
+    LOGIN(R.string.login),
+    DELETE(R.string.delete)
+}
 
-        override fun getItemId(position: Int): Long = items[position].id
-        override fun getItemCount(): Int = items.size
-
-        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
-            return Holder(ItemThemePackageBinding.inflate(LayoutInflater.from(parent.context), parent, false))
-        }
-
-        override fun onBindViewHolder(holder: Holder, position: Int) {
-            holder.bind(items[position])
-        }
-
-        inner class Holder(private val itemBinding: ItemThemePackageBinding) : RecyclerView.ViewHolder(itemBinding.root) {
-            fun bind(rule: ParagraphRule) = itemBinding.run {
-                val enabled = enabledIds.contains(rule.id)
-                root.background = UiCorner.panelRounded(
-                    this@ParagraphRuleManageActivity,
-                    themeCardColorOrDefault(),
-                    UiCorner.panelRadius(this@ParagraphRuleManageActivity)
-                )
-                cardPreview.visibility = View.GONE
-                tvSource.visibility = View.GONE
-                (layInfo.layoutParams as? ViewGroup.MarginLayoutParams)?.let {
-                    it.marginStart = 0
-                    layInfo.layoutParams = it
-                }
-                tvName.text = rule.displayName()
-                tvInfo.text = getString(if (enabled) R.string.paragraph_rule_enabled_for_book else R.string.paragraph_rule_disabled_for_book)
-                tvName.applyUiSectionTitleStyle(this@ParagraphRuleManageActivity)
-                tvInfo.applyUiLabelStyle(this@ParagraphRuleManageActivity)
-                tvInfo.setTextColor(secondaryTextColor)
-                listOf(btnApply, btnEdit, btnMore).forEach {
-                    it.background = UiCorner.actionSelector(
-                        Color.TRANSPARENT,
-                        themeMutedColorOrDefault(),
-                        UiCorner.actionRadius(this@ParagraphRuleManageActivity)
-                    )
-                    it.typeface = this@ParagraphRuleManageActivity.uiTypeface()
-                }
-                btnApply.text = getString(if (enabled) R.string.disable else R.string.enable)
-                btnEdit.text = getString(R.string.login)
-                btnMore.text = getString(R.string.more)
-                btnApply.setTextColor(accentColor)
-                btnEdit.setTextColor(primaryTextColor)
-                btnMore.setTextColor(primaryTextColor)
-                btnApply.setOnClickListener { toggle(rule, !enabled) }
-                btnEdit.setOnClickListener { login(rule) }
-                btnMore.setOnClickListener { showActions(rule) }
-                root.setOnClickListener { showActions(rule) }
-            }
-        }
+internal fun paragraphRuleActions(rule: ParagraphRule, includeLogin: Boolean): List<ParagraphRuleAction> = buildList {
+    val editable = ParagraphRuleImportPolicy.isEditable(rule)
+    if (editable) add(ParagraphRuleAction.EDIT)
+    add(ParagraphRuleAction.EXPORT)
+    if (editable) {
+        add(ParagraphRuleAction.COPY)
+        add(ParagraphRuleAction.VARS)
     }
-
-    private enum class Action(val titleRes: Int) {
-        EDIT(R.string.edit),
-        EXPORT(R.string.export_str),
-        COPY(R.string.copy_rule),
-        VARS(R.string.paragraph_rule_vars),
-        DELETE(R.string.delete)
-    }
-
-    companion object {
-        private const val MENU_IMPORT = 1
-        private const val MENU_HELP = 2
-    }
+    if (includeLogin) add(ParagraphRuleAction.LOGIN)
+    add(ParagraphRuleAction.DELETE)
 }

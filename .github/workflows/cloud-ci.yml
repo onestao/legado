@@ -67,6 +67,14 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Set up JDK 21 for Compose native QA only
+        id: native_qa_java
+        if: ${{ github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' }}
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
@@ -247,6 +255,8 @@ jobs:
               FILTERS+=(
                 --tests 'io.legado.app.ui.config.UiDesignSettingsRoundTripTest'
                 --tests 'io.legado.app.ui.widget.StableLiquidGlassLifecycleTest'
+                --tests 'io.legado.app.ui.book.read.config.BgmManagementProjectionTest'
+                --tests 'io.legado.app.ui.book.read.config.ParagraphRuleActionsTest'
               )
             fi
           else
@@ -459,6 +469,24 @@ jobs:
         with:
           name: legado-${{ inputs.mode || 'debug-apk' }}-${{ inputs.abi || 'arm64-v8a' }}
           path: dist/*.apk
+          retention-days: 14
+
+      - name: Verify migrated Compose screens with fresh native test workers
+        if: ${{ github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' }}
+        shell: bash
+        timeout-minutes: 50
+        env:
+          NATIVE_QA_JAVA_HOME: ${{ steps.native_qa_java.outputs.path }}
+          ROBOLECTRIC_REPO_URL: https://maven-central.storage-download.googleapis.com/maven2
+        run: bash .github/scripts/compose-native-stage2.sh
+
+      - name: Retain native Compose test results and screenshots
+        if: ${{ always() && github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: legado-compose-native-stage2
+          path: compose-native-stage2-results/
+          if-no-files-found: warn
           retention-days: 14
 
   knowledge-device-smoke:
