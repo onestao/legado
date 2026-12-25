@@ -68,8 +68,11 @@ class NativeAudioPlayerScreenTest {
             val previews=java.io.File(checkNotNull(System.getProperty("native.qa.preview.dir"))).canonicalFile
             val result=checkNotNull(previews.parentFile)
             check(result==java.io.File(workspace,"compose-native-stage4-b-results/$fullName").canonicalFile)
-            val pid=ProcessHandle.current().pid()
-            val stat=java.io.File("/proc/self/stat").readText().substringAfterLast(')').trim().split(Regex("\\s+"))
+            // Android's unit-test compilation classpath does not expose ProcessHandle.
+            // PID and start ticks come from the same real kernel self-stat snapshot.
+            val selfStat=java.io.File("/proc/self/stat").readText()
+            val pid=selfStat.substringBefore(' ').toLong();check(pid>1)
+            val stat=selfStat.substringAfterLast(')').trim().split(Regex("\\s+"))
             val ticks=stat[19];check(ticks.all(Char::isDigit) && ticks.isNotEmpty())
             val marker=java.io.File(result,"native-known-worker.tsv")
             check(!marker.exists())
