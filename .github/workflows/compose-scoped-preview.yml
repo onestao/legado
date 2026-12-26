@@ -1,0 +1,151 @@
+name: Compose Scoped Development Preview (not release)
+
+on:
+  push:
+    branches: [compose-preview, 'compose-preview/**']
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: "Needing full? push reviewed candidate to compose instead. Scoped profiles never release."
+        type: choice
+        default: auto
+        options: [auto, development-preview, module, full]
+
+permissions:
+  contents: read
+concurrency:
+  group: compose-scoped-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  scoped-plan-and-run:
+    if: ${{ github.ref_name == 'compose-preview' || startsWith(github.ref_name, 'compose-preview/') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    outputs:
+      base: ${{ steps.plan.outputs.base }}
+      version_name: ${{ steps.plan.outputs.version_name }}
+      version_code: ${{ steps.plan.outputs.version_code }}
+    env:
+      R2_TEST_PUSH: 'true'
+      NATIVE_QA_TEST_SIGNING: legado-ci-debug
+      GITHUB_PROFILE: ${{ inputs.profile || 'auto' }}
+      ROBOLECTRIC_REPO_URL: https://maven-central.storage-download.googleapis.com/maven2
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - name: Resolve frozen compose baseline and classify actual cumulative diff
+        id: plan
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git fetch --no-tags origin +refs/heads/compose:refs/remotes/origin/compose
+          BASE=$(git rev-parse refs/remotes/origin/compose)
+          NAME="3.$(TZ=Asia/Shanghai date +%y.%m%d%H%M)"
+          CODE=$(($(date -u +%s) / 60))
+          printf 'base=%s\nversion_name=%s\nversion_code=%s\n' "$BASE" "$NAME" "$CODE" >> "$GITHUB_OUTPUT"
+          printf 'R2_VERSION_NAME=%s\nR2_VERSION_CODE=%s\n' "$NAME" "$CODE" >> "$GITHUB_ENV"
+          export R2_VERSION_NAME="$NAME" R2_VERSION_CODE="$CODE"
+          mkdir scoped-evidence
+          python3 .github/scripts/compose-tier.py plan "$BASE" "$GITHUB_PROFILE" scoped-evidence/plan.json
+          python3 .github/scripts/test-compose-tier.py
+      - uses: actions/setup-java@v4
+        id: native_qa_java
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: gradle
+      - uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric/android-all-instrumented
+          key: robolectric-sdk-9-i7-${{ runner.os }}
+      - name: Prepare exact resource-backed classpath once (not APK)
+        shell: bash
+        env:
+          NATIVE_QA_JAVA_HOME: ${{ steps.native_qa_java.outputs.path }}
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          SDK_ROOT=${ANDROID_SDK_ROOT:-$ANDROID_HOME}
+          if [ ! -f "$SDK_ROOT/platforms/android-37.0/android.jar" ] || [ ! -x "$SDK_ROOT/build-tools/37.0.0/aapt" ]; then
+            SDK_MANAGER=$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager | sort -V | tail -1)
+            test -x "$SDK_MANAGER"
+            "$SDK_MANAGER" --sdk_root="$SDK_ROOT" "platforms;android-37.0" "build-tools;37.0.0"
+          fi
+          bash .github/scripts/prepare-native-gradle.sh :app:compileAppDebugUnitTestKotlin :app:compileAppDebugUnitTestJavaWithJavac \
+            :app:packageAppDebugUnitTestForUnitTest :app:generateAppDebugUnitTestConfig \
+            --no-build-cache -Pkotlin.incremental=false -PnativeQaResources=true \
+            "-Porg.gradle.java.installations.paths=$NATIVE_QA_JAVA_HOME" \
+            --daemon --max-workers=2 --stacktrace -Pabi=arm64-v8a \
+            "-PVERSION_NAME=$R2_VERSION_NAME" "-PVERSION_CODE=$R2_VERSION_CODE" \
+            -PRELEASE_STORE_FILE=ci-debug.keystore -PRELEASE_STORE_PASSWORD=legado-ci-debug \
+            -PRELEASE_KEY_ALIAS=legado-ci-debug -PRELEASE_KEY_PASSWORD=legado-ci-debug \
+            -Dorg.gradle.jvmargs="-XX:+UseParallelGC -Xmx4g -Xms256m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8"
+      - name: Execute all 25 core assertions and exact selected native groups
+        shell: bash
+        env:
+          NATIVE_QA_JAVA_HOME: ${{ steps.native_qa_java.outputs.path }}
+        run: |
+          set -euo pipefail
+          export COMPOSE_TIER_PLAN="$PWD/scoped-evidence/plan.json"
+          listing=$(python3 .github/scripts/compose-tier.py core-filters "$COMPOSE_TIER_PLAN")
+          mapfile -t METHODS <<< "$listing"
+          test "${#METHODS[@]}" = 25
+          FILTERS=()
+          for m in "${METHODS[@]}"; do FILTERS+=(--tests "$m"); done
+          XML=app/build/test-results/testAppDebugUnitTest
+          if [ -d "$XML" ]; then find "$XML" -maxdepth 1 -type f -name 'TEST-*.xml' -delete; fi
+          mkdir scoped-evidence/core
+          ./gradlew :app:testAppDebugUnitTest "${FILTERS[@]}" \
+            --no-build-cache -Pkotlin.incremental=false -PnativeQaResources=true \
+            "-Porg.gradle.java.installations.paths=$NATIVE_QA_JAVA_HOME" \
+            --daemon --max-workers=2 --stacktrace -Pabi=arm64-v8a \
+            "-PVERSION_NAME=$R2_VERSION_NAME" "-PVERSION_CODE=$R2_VERSION_CODE" \
+            -PRELEASE_STORE_FILE=ci-debug.keystore -PRELEASE_STORE_PASSWORD=legado-ci-debug \
+            -PRELEASE_KEY_ALIAS=legado-ci-debug -PRELEASE_KEY_PASSWORD=legado-ci-debug \
+            -Dorg.gradle.jvmargs="-XX:+UseParallelGC -Xmx4g -Xms256m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8"
+          cp "$XML"/TEST-*.xml scoped-evidence/core/
+          python3 .github/scripts/compose-parallel-gate.py identity scoped-evidence/core/run-identity.json
+          listing=$(python3 .github/scripts/compose-tier.py groups "$COMPOSE_TIER_PLAN")
+          mapfile -t GROUPS_SELECTED <<< "$listing"
+          failed=0
+          for group in "${GROUPS_SELECTED[@]}"; do
+            if ! bash .github/scripts/compose-native-stage2.sh "$group"; then failed=1; fi
+            mv "compose-native-$group-results" scoped-evidence/
+          done
+          test "$failed" = 0
+          python3 .github/scripts/compose-tier.py seal scoped-evidence "${{ steps.plan.outputs.base }}"
+      - name: Retain scoped evidence (never full acceptance or APK)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: compose-scoped-preview-evidence
+          path: scoped-evidence/
+          retention-days: 14
+          if-no-files-found: warn
+  independently-verify-scoped:
+    needs: scoped-plan-and-run
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      R2_VERSION_NAME: ${{ needs.scoped-plan-and-run.outputs.version_name }}
+      R2_VERSION_CODE: ${{ needs.scoped-plan-and-run.outputs.version_code }}
+      BASE_COMMIT: ${{ needs.scoped-plan-and-run.outputs.base }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: compose-scoped-preview-evidence
+          path: scoped-evidence
+      - name: Recompute actual source changes and verify exact selected receipts
+        run: python3 .github/scripts/compose-tier.py verify scoped-evidence "$BASE_COMMIT"

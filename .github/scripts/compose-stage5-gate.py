@@ -75,8 +75,21 @@ def protocol_log(path):
     actual=re.findall(r"^(test_\w+) \(test_cloud_roundtrip_fixture\.FixtureTest\.\w+\) \.\.\. ok$",text,re.M)
     require(len(actual)==5 and set(actual)==PROTOCOL and re.search(r"^Ran 5 tests in ",text,re.M)
             and re.search(r"^OK$",text,re.M),"missing/skipped/failed synthetic protocol fixture")
+def execution_profile():
+    # Exact modern duplicate's execution conditions. Do not infer JDK/resource
+    # equivalence from test method names or historical artifacts alone.
+    def version(home,expected):
+        result=subprocess.run([str(Path(os.environ[home])/"bin/java"),"-version"],capture_output=True,text=True,check=True)
+        lines=(result.stdout+result.stderr).splitlines()
+        require(bool(lines) and re.search(r'version "'+str(expected)+r'([."]|$)',lines[0]),"wrong actual Java "+home)
+        return expected
+    return {"task":":app:testAppDebugUnitTest","resources":True,"gradle_java":version("JAVA_HOME",17),
+            "test_java":version("NATIVE_QA_JAVA_HOME",21),"abi":"arm64-v8a","build_cache":False,
+            "kotlin_incremental":False,"isolation":"fresh-class-worker","identity":G["current_identity"]()}
+
 def run(shard,root):
     validate_manifest();root.mkdir();G["save"](root/"run-identity.json",G["current_identity"]())
+    G["save"](root/"execution-profile.json",execution_profile())
     protocol_ok=True
     if shard=="one":
         try:

@@ -116,6 +116,7 @@ jobs:
           python3 .github/scripts/test-compose-qa-gates.py
           python3 .github/scripts/test-compose-parallel-gate.py
           python3 .github/scripts/test-compose-stage5-device.py
+          python3 .github/scripts/test-compose-tier.py
           python3 .github/scripts/test-compose-offline-guest.py
           python3 .github/scripts/test-compose-reader-glass-device.py
           python3 - <<'PY_VERIFY'
@@ -792,6 +793,7 @@ jobs:
         shell: bash
         timeout-minutes: 50
         env:
+          COMPOSE_FULL_DEDUP: "1"
           NATIVE_QA_JAVA_HOME: ${{ steps.native_qa_java.outputs.path }}
           ROBOLECTRIC_REPO_URL: https://maven-central.storage-download.googleapis.com/maven2
         run: bash .github/scripts/compose-native-stage2.sh

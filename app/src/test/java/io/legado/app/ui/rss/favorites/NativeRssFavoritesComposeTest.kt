@@ -135,24 +135,27 @@ class NativeRssFavoritesComposeTest {
         val dRows=List(20){index->star("d$index","D",1000L-index)}
         rssIo{appDb.rssStarDao.insert(b,*dRows.toTypedArray())}
         RssHost(app,UiDesignEngine.MATERIAL_EXPRESSIVE,false,390,820).use{host->
-            host.awaitGroup("B",listOf(b))
-            host.clickGroup("D");host.awaitGroup("D",dRows)
+            host.awaitGroup("B",listOf(b),expectedGroups=listOf("B","D"))
+            host.clickGroup("D");host.awaitGroup("D",dRows,expectedGroups=listOf("B","D"))
             val anchor=host.scrollToAnchor(8)
             rssIo{appDb.rssStarDao.insert(a)}
-            host.awaitGroup("D",dRows)
+            // D/its rows and scroll anchor are already valid on the OLD [B,D]
+            // adapter. Wait for the real Room groups publication [A,B,D] as
+            // part of the same bounded assertion before inspecting its index.
+            host.awaitGroup("D",dRows,expectedGroups=listOf("A","B","D"))
             host.await("stable selected anchor after reorder"){host.anchorKey()==anchor}
             assertEquals(2,host.pager().currentItem)
             host.recreate()
-            host.awaitGroup("D",dRows)
+            host.awaitGroup("D",dRows,expectedGroups=listOf("A","B","D"))
             host.await("stable selected anchor after recreation"){host.anchorKey()==anchor}
             assertTrue(host.groupSelected("D"))
             assertEquals(2,host.pager().currentItem)
             rssIo{dRows.forEach{appDb.rssStarDao.delete(it.origin,it.link)}}
-            host.awaitGroup("B",listOf(b))
+            host.awaitGroup("B",listOf(b),expectedGroups=listOf("A","B"))
             assertEquals(1,host.pager().currentItem)
             assertTrue(host.groupSelected("B"))
             host.swipeToPrevious()
-            host.awaitGroup("A",listOf(a))
+            host.awaitGroup("A",listOf(a),expectedGroups=listOf("A","B"))
             assertTrue(host.groupSelected("A"))
             assertEquals(0,host.pager().currentItem)
             assertEquals(setOf(a,b),rssIo{appDb.rssStarDao.all.toSet()})
@@ -338,11 +341,18 @@ private class RssHost(private val app:Application,engine:UiDesignEngine,dark:Boo
     private fun visibleGroup()=activity.supportFragmentManager.fragments.filterIsInstance<RssFavoritesFragment>()
         .singleOrNull{it.isAdded&&it.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)}
     private fun recycler()=visibleGroup()?.view?.findViewById<RecyclerView>(R.id.recycler_view)
-    fun awaitGroup(group:String,expected:List<RssStar>){
-        await("native pager $group / real Recycler rows"){
-            pager().isShown&&pager().adapter?.getPageTitle(pager().currentItem)==group&&
+    fun awaitGroup(group:String,expected:List<RssStar>,expectedGroups:List<String>?=null){
+        await("native pager $group / real Recycler rows / expected groups $expectedGroups"){
+            val pager=pager()
+            val adapter=pager.adapter
+            // Observe the actual native adapter's complete authoritative title
+            // order, not a DAO read or the index that is asserted by the test.
+            pager.isShown&&adapter!=null&&pager.currentItem in 0 until adapter.count&&
+            (expectedGroups==null||List(adapter.count){adapter.getPageTitle(it)?.toString()}==expectedGroups)&&
+            adapter.getPageTitle(pager.currentItem)==group&&
             visibleGroup()?.arguments?.getString("group")==group&&
-            (recycler()?.adapter as? RssFavoritesAdapter)?.getItems()==expected
+            (recycler()?.adapter as? RssFavoritesAdapter)?.getItems()==expected&&
+            (expectedGroups==null||expectedGroups.size<=1||groupSelected(group))
         }
     }
     fun groupSelected(group:String)=tag("rss-group:$group")?.config?.getOrNull(SemanticsProperties.Selected)==true

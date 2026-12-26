@@ -195,6 +195,44 @@ def verify_engine_archive(root, identity, existing):
     return actual
 
 
+STAGE2_DEDUP_METHOD = "io.legado.app.help.storage.NativeAiProviderBackupRoundTripTest.actualZipRestoresOrderDefaultAndExplicitFollowOverTargetOverride"
+
+def verify_stage2_modern(root, identity):
+    """Only modern explicit same-run receipt may discharge one old logical
+    Stage2 XML-only method. No invented Stage2 XML or old-run artifact reuse."""
+    stage2=root/"legado-compose-native-stage2"
+    ref=stage2/"stage5-dedup-ref.txt"
+    if not ref.exists():
+        return verify_group(stage2,"stage2",OLD_METHODS,identity)
+    require(ref.read_text()==STAGE2_DEDUP_METHOD+"\n","invalid exact duplicate reference")
+    require(STAGE2_DEDUP_METHOD in OLD_METHODS and QA["BACKUP_XML_ONLY"]==STAGE2_DEDUP_METHOD,
+            "duplicate lacks historical explicit XML-only contract")
+    # Both exact producer configurations must be resource enabled and use the
+    # Java 17 Gradle / Java 21 test launcher. Stage5 still runs its original
+    # class worker and verifies both authored methods, not a reduced substitute.
+    for file,version in (("gradle-java.txt",17),("test-java.txt",21)):
+        require(re.search(r'version "'+str(version)+r'([."]|$)',(stage2/file).read_text()),
+                "wrong Stage2 Java execution environment")
+    stage5=root/"legado-compose-stage5-two"
+    profile={"task":":app:testAppDebugUnitTest","resources":True,"gradle_java":17,"test_java":21,
+             "abi":"arm64-v8a","build_cache":False,"kotlin_incremental":False,
+             "isolation":"fresh-class-worker","identity":identity}
+    require(json.loads((stage5/"execution-profile.json").read_text())==profile,
+            "unverified Stage5 execution equivalence")
+    stage5_gate=runpy.run_path(str(HERE/"compose-stage5-gate.py"))
+    stage5_gate["verify"]("two",stage5,identity)
+    cls,case=STAGE2_DEDUP_METHOD.rsplit(".",1)
+    worker=stage5_gate["workers"]("two")
+    require(cls in worker and worker[cls][0]==cls and case in worker[cls][1],
+            "exact duplicate method absent from Stage5 verified class worker")
+    # Stage5.verify checked all methods, actual XML, no skips/failures, run tree
+    # and attempt. The old logical 66 count is preserved without duplicating
+    # execution or synthesizing another worker result.
+    actual=verify_group(stage2,"stage2",tuple(m for m in OLD_METHODS if m!=STAGE2_DEDUP_METHOD),identity)
+    require(len(actual)==17 and STAGE2_DEDUP_METHOD not in actual,"unexpected duplicate Stage2 worker")
+    print("PASS same-run Stage2/Stage5 XML-only dedup: 17 native executions + 1 verified shared receipt")
+    return actual|{STAGE2_DEDUP_METHOD}
+
 def verify(root, identity):
     QA["validate_manifest"]()
     proof = json.loads((root / "legado-compose-build-proof/compose-build-proof.json").read_text())
@@ -207,7 +245,8 @@ def verify(root, identity):
     require(len(core3) == 9 and len(core4) == 16 and not core3 & core4, "expected exact distinct 25 core methods")
     all_native = set()
     for group, methods in GROUPS.items():
-        tests = verify_group(root / f"legado-compose-native-{group}", group, methods, identity)
+        tests = (verify_stage2_modern(root,identity) if group=="stage2" else
+                 verify_group(root / f"legado-compose-native-{group}", group, methods, identity))
         require(not all_native & tests, f"duplicate native methods across groups: {group}")
         all_native |= tests
     require(len(all_native) == 66 and not all_native & (core3 | core4), "expected exact distinct 66 native methods")

@@ -2,7 +2,6 @@
 # Real, resource-backed Robolectric tests of the migrated Activities. Each
 # method gets an isolated Gradle Test worker, not an emulator/GPU claim.
 set -euo pipefail
-test "${GITHUB_REF_NAME}" = compose
 test "$R2_TEST_PUSH" = true
 test -x "${JAVA_HOME}/bin/java"
 test -x "${NATIVE_QA_JAVA_HOME}/bin/java"
@@ -11,6 +10,10 @@ test -x "${NATIVE_QA_JAVA_HOME}/bin/jcmd"
 # explicit new gates, never arbitrary filters or a way to skip existing methods.
 test "$#" -le 1
 GROUP="${1:-stage2}"
+if [ "${GITHUB_REF_NAME}" != compose ]; then
+  [[ "${GITHUB_REF_NAME}" = compose-preview || "${GITHUB_REF_NAME}" = compose-preview/* ]]
+  python3 .github/scripts/compose-tier.py allow-group "${COMPOSE_TIER_PLAN:?missing verified scoped plan}" "$GROUP"
+fi
 case "$GROUP" in
   stage2) EXPECTED=18 ;;
   stage4-a) EXPECTED=8 ;;
@@ -77,6 +80,17 @@ METHODS=(
 if [ "$GROUP" != stage2 ]; then
   listing="$(python3 .github/scripts/compose-qa-verify.py methods "$GROUP")"
   mapfile -t METHODS <<< "$listing"
+fi
+# Modern full only: the exact XML-only archive method is independently
+# executed in Stage5 shard two using the same resource-backed JDK21 test task.
+# Historical/default stage2 still runs 18 and keeps its prior artifact shape.
+if [ "$GROUP" = stage2 ] && [ "${COMPOSE_FULL_DEDUP:-0}" = 1 ]; then
+  test "$GITHUB_REF_NAME" = compose
+  method=io.legado.app.help.storage.NativeAiProviderBackupRoundTripTest.actualZipRestoresOrderDefaultAndExplicitFollowOverTargetOverride
+  test "${METHODS[-1]}" = "$method"
+  unset 'METHODS[-1]'
+  EXPECTED=17
+  printf '%s\n' "$method" > "$RESULT_DIR/stage5-dedup-ref.txt"
 fi
 test "${#METHODS[@]}" = "$EXPECTED"
 test "$(printf '%s\n' "${METHODS[@]}" | sort -u | wc -l | tr -d '[:space:]')" = "$EXPECTED"

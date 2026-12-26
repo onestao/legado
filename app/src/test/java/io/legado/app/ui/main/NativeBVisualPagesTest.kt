@@ -159,7 +159,8 @@ class NativeBVisualPagesTest {
     private inner class AppearanceModalPump(
         private val root: View,
         private val executeTransactions: () -> Unit,
-        private val dialogs: () -> List<android.app.Dialog>
+        private val dialogs: () -> List<android.app.Dialog>,
+        private val naturalChoiceWindow: Boolean = false
     ) : AutoCloseable {
         private val bitmap = Bitmap.createBitmap(390, 820, Bitmap.Config.ARGB_8888)
         private val canvas = Canvas(bitmap)
@@ -185,22 +186,85 @@ class NativeBVisualPagesTest {
             }
         }
 
+        // Only the SDK35 Miuix choice fixture uses natural dialog dimensions.
+        // The actual floating Window is WRAP_CONTENT and has a capped width;
+        // forcing 390x820 on that decor is not its real layout contract.
+        private fun renderChoice(dialog: android.app.Dialog, periodic: Boolean) {
+            val window = dialog.window ?: return
+            val decor = window.decorView
+            if (!dialog.isShowing || !decor.isAttachedToWindow) return
+            val configured = window.attributes.width
+            val width = if (configured > 0) configured.coerceAtMost(390) else (390 * .88f).toInt()
+            val configuredHeight = window.attributes.height
+            val height = if (configuredHeight > 0) configuredHeight.coerceAtMost(820) else 780
+            val mode = if (configuredHeight > 0) View.MeasureSpec.EXACTLY else View.MeasureSpec.AT_MOST
+            val previous = drawn[decor]
+            // Native dialog Compose children can request their first measured
+            // traversal without propagating isLayoutRequested up to the decor.
+            // Force only real ancestors of a requested attached child.
+            val descendantsRequested = viewRoots(decor).map { it.view }
+                .filter { it.isAttachedToWindow && it.isLayoutRequested }
+            descendantsRequested.forEach { child ->
+                val ancestors = generateSequence(child) { it.parent as? View }
+                    .take(64).takeWhile { it !== decor }.toList()
+                if (ancestors.lastOrNull()?.parent === decor) {
+                    ancestors.forEach(View::forceLayout)
+                    decor.forceLayout()
+                }
+            }
+            val requested = decor.isLayoutRequested || descendantsRequested.isNotEmpty() ||
+                previous == null || decor.width != width || decor.height <= 0
+            if (requested) {
+                decor.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(height, mode))
+                decor.layout(0, 0, decor.measuredWidth, decor.measuredHeight)
+            }
+            val geometry = decor.width to decor.height
+            if (geometry.first > 0 && geometry.second > 0 && (requested || periodic || geometry != previous)) {
+                bitmap.eraseColor(0)
+                decor.draw(canvas)
+                drawn[decor] = geometry
+            }
+        }
+
+        private fun dialogState(): String = dialogs().joinToString(" | ") { dialog ->
+            val decor = dialog.window?.decorView
+            "showing=${dialog.isShowing} attached=${decor?.isAttachedToWindow} " +
+                "window=${dialog.window?.attributes?.width}x${dialog.window?.attributes?.height} " +
+                "decor=${decor?.width}x${decor?.height} " +
+                "merged=${decor?.let { texts(it) }} " +
+                "unmerged=${decor?.let { view -> viewRoots(view).flatMap { root ->
+                    root.semanticsOwner.getAllSemanticsNodes(false)
+                        .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty() }.map { it.text }
+                } }}"
+        }
+
         fun pump(turns: Int = 24) {
             repeat(turns) {
                 Snapshot.sendApplyNotifications()
                 // As in the corrected Discovery native fixture: paused Choreographer
                 // may need clock advancement without draining additional queued tasks.
+                if (naturalChoiceWindow) executeTransactions()
                 val frameStart = SystemClock.uptimeMillis()
                 shadowOf(Looper.getMainLooper()).runOneTask()
                 val elapsed = (SystemClock.uptimeMillis() - frameStart).coerceAtLeast(0L)
                 if (elapsed < 16L) ShadowSystemClock.advanceBy(Duration.ofMillis(16L - elapsed))
                 executeTransactions()
-                val realDecors = dialogs().filter { it.isShowing }.mapNotNull { dialog ->
+                val showing = dialogs().filter { it.isShowing }
+                val realDecors = showing.mapNotNull { dialog ->
                     dialog.window?.decorView?.takeIf(View::isAttachedToWindow)
                 }.distinct()
                 val periodic = frame++ % 8 == 0
-                render(root, periodic)
-                realDecors.forEach { render(it, periodic) }
+                if (naturalChoiceWindow) {
+                    // Do not repeatedly draw the obscured activity and its
+                    // animation callbacks while the newly attached modal
+                    // awaits its first layout. Resume it as soon as modal closes.
+                    if (realDecors.isEmpty()) render(root, periodic)
+                    showing.forEach { renderChoice(it, periodic) }
+                } else {
+                    render(root, periodic)
+                    realDecors.forEach { render(it, periodic) }
+                }
                 drawn.keys.retainAll((listOf(root) + realDecors).toSet())
                 Snapshot.sendApplyNotifications()
             }
@@ -211,14 +275,16 @@ class NativeBVisualPagesTest {
             // backoff. The modal pump is bounded even if a task keeps reposting.
             repeat(60) { iteration ->
                 if (iteration % 20 == 0) {
-                    println("APPEARANCE-MODAL-NATIVE await $label $iteration")
+                    println("APPEARANCE-MODAL-NATIVE await $label $iteration" +
+                        if (naturalChoiceWindow) " dialogs=${dialogState()}" else "")
                     System.out.flush()
                 }
                 pump(3)
                 if (check()) return
                 Thread.sleep(20)
             }
-            fail("Actual modal page missing $label, texts=${texts(view)}")
+            fail("Actual modal page missing $label, texts=${texts(view)}" +
+                if (naturalChoiceWindow) ", dialogs=${dialogState()}" else "")
         }
 
         override fun close() {
@@ -488,7 +554,24 @@ class NativeBVisualPagesTest {
                 }, {
                     fragment.childFragmentManager.fragments.filterIsInstance<ComposeChoiceListDialog>()
                         .mapNotNull { it.dialog }
-                })
+                }, naturalChoiceWindow = true)
+                // Use the actual attached child dialog exclusively. Miuix may
+                // put label and row action on different semantics nodes.
+                fun choiceAction(decor: View, label: String): (() -> Boolean)? =
+                    viewRoots(decor).flatMap { owner ->
+                        owner.semanticsOwner.getAllSemanticsNodes(true) +
+                            owner.semanticsOwner.getAllSemanticsNodes(false)
+                    }.filter { node ->
+                        node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == label } == true &&
+                            node.boundsInRoot.width > 0f && node.boundsInRoot.height > 0f
+                    }.firstNotNullOfOrNull { node ->
+                        generateSequence(node) { it.parent }.firstNotNullOfOrNull { row ->
+                            if (row.config.getOrNull(SemanticsProperties.Selected) != null &&
+                                SemanticsProperties.Disabled !in row.config &&
+                                row.boundsInRoot.width > 0f && row.boundsInRoot.height > 0f)
+                                row.config.getOrNull(SemanticsActions.OnClick)?.action else null
+                        }
+                    }
                 try {
                     for (mode in listOf("SYSTEM", "EXISTING", "SEED")) {
                         val tag = "appearance-head:" + UiDesignPreferences.COLOR_MODE
@@ -497,6 +580,17 @@ class NativeBVisualPagesTest {
                         assertFalse(nodes(root).any { it.config.getOrNull(SemanticsProperties.TestTag) == "appearance-dynamic-switch" })
                         val selector = nodes(root).single { it.config.getOrNull(SemanticsProperties.TestTag) == tag }
                         assertTrue(checkNotNull(selector.config.getOrNull(SemanticsActions.OnClick)?.action)())
+                        // Execute the real transaction queued by that exact
+                        // semantic click before servicing potentially recurring
+                        // layout/vsync work. No synthetic Dialog construction.
+                        activity.supportFragmentManager.executePendingTransactions()
+                        fragment.childFragmentManager.executePendingTransactions()
+                        val realPicker = fragment.childFragmentManager.findFragmentByTag("ComposeChoiceListDialog")
+                            as? ComposeChoiceListDialog
+                        println("APPEARANCE-MODAL-NATIVE pending mode=$mode fragment=${realPicker != null} " +
+                            "dialog=${realPicker?.dialog != null} " +
+                            "latestSame=${realPicker?.dialog != null && ShadowDialog.getLatestDialog() === realPicker?.dialog}")
+                        assertNotNull("Actual choice click must install its child DialogFragment", realPicker)
                         val label = choice.options.single { it.value == mode }.label.toString()
                         // One original await budget covers both actual attachment and
                         // real label readiness, not an extra timeout for each phase.
@@ -505,16 +599,12 @@ class NativeBVisualPagesTest {
                                 as? ComposeChoiceListDialog)?.dialog
                             val decor = dialog?.window?.decorView
                             dialog?.isShowing == true && decor?.isAttachedToWindow == true &&
-                                texts(decor).contains(label)
+                                choiceAction(decor, label) != null
                         }
                         val picker = checkNotNull(fragment.childFragmentManager.findFragmentByTag("ComposeChoiceListDialog") as? ComposeChoiceListDialog)
                         val popup = checkNotNull(picker.requireDialog().window).decorView
-                        val textNode = nodes(popup).first { n ->
-                            n.config.getOrNull(SemanticsProperties.Text)?.any { it.text == label } == true
-                        }
-                        val action = generateSequence(textNode) { it.parent }
-                            .firstNotNullOfOrNull { it.config.getOrNull(SemanticsActions.OnClick)?.action }
-                        assertTrue(checkNotNull(action)())
+                        assertTrue(popup.isAttachedToWindow && picker.requireDialog().isShowing)
+                        assertTrue(checkNotNull(choiceAction(popup, label))())
                         modal.pump()
                         assertEquals(UiDesignColorMode.valueOf(mode), UiDesignPreferences.read(app).colorMode)
                         screenshot(root, "actual-appearance-fragment-$engine-$mode-api35")
