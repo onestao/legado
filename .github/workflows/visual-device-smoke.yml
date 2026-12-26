@@ -57,11 +57,19 @@ jobs:
                             previous=='31895fad6dcdb480572ce402088a7ea557ec39e2' and
                             pin['build_head']=='c3d6152eb6e8d03957f162dd3958b184a9385e36' and
                             pin['build_run']==51729657372)
+          # One exact same-APK workflow-only recovery after two guest disconnects.
+          isolated_guest_retry=(pin['build_branch']=='compose' and
+                                previous=='b5f6969f6d47d135f67086479101a71b404810bb' and
+                                pin['build_head']=='b87f602f43864eb81e6ce4b9186be76a74b3437d' and
+                                pin['build_run']==51913758797)
           if pin['build_branch']=='compose':
               if previous!=pin['build_head']:
                   git=lambda *args: subprocess.check_output(['git',*args],text=True).strip()
                   assert git('rev-parse','HEAD^')==previous and git('rev-parse',previous+'^')==pin['build_head']
-                  if r2_fixture_retry:
+                  if isolated_guest_retry:
+                      assert git('diff','--name-only',pin['build_head'],previous)=='.github/visual-device-pin.json'
+                      assert git('diff','--name-only',previous,'HEAD')=='.github/workflows/visual-device-smoke.yml'
+                  elif r2_fixture_retry:
                       assert set(git('diff','--name-only',pin['build_head'],previous).splitlines())=={
                           '.github/visual-device-pin.json','.github/workflows/visual-device-smoke.yml'}
                       assert set(git('diff','--name-only',previous,'HEAD').splitlines())=={
@@ -91,9 +99,11 @@ jobs:
           reader_suite=subprocess.run(['git','cat-file','-e',pin['build_head']+':.github/scripts/verify-reader-glass-device.py'],capture_output=True).returncode==0
           assert reader_suite==has_reader_glass, 'Exact source requires its reader-glass diagnostic suite'
           if has_phase4:
-              assert pin['build_branch']=='compose' and pin['build_head']==previous
+              assert pin['build_branch']=='compose' and (pin['build_head']==previous or isolated_guest_retry)
               assert subprocess.check_output(['git','rev-parse','HEAD^'],text=True).strip()==previous
-              assert changed=={'.github/visual-device-pin.json'}, 'Phase4 accepts only its pin-only child'
+              expected_changed={'.github/visual-device-pin.json'}
+              if isolated_guest_retry: expected_changed.add('.github/workflows/visual-device-smoke.yml')
+              assert changed==expected_changed, 'Phase4 requires exact pin-only child or approved workflow-only guest recovery'
               assert pin.get('instrumentation'), 'Phase4 requires matching test APK'
           mapping={'BUILD_BRANCH':'build_branch','BUILD_RUN':'build_run','BUILD_HEAD':'build_head',
                    'BUILD_ARTIFACT':'artifact_name','BUILD_ARTIFACT_ID':'artifact_id',
@@ -294,6 +304,7 @@ jobs:
           grep -Fx "$AVD_NAME" visual-device-results/avd-list.txt
           nohup "$SDK_ROOT/emulator/emulator" -avd "$AVD_NAME" -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader -memory 3072 -cores 2 > "$RUNNER_TEMP/visual-emulator.log" 2>&1 &
           EMULATOR_PID=$!
+          printf 'VISUAL_EMULATOR_PID=%s\nANDROID_USER_HOME=%s\nANDROID_EMULATOR_HOME=%s\nANDROID_AVD_HOME=%s\n' "$EMULATOR_PID" "$ANDROID_USER_HOME" "$ANDROID_EMULATOR_HOME" "$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
           # Preserve the existing wait budgets; surface immediate process exit instead of timing out.
           timeout 240 bash -c 'until adb get-state 2>/dev/null | grep -qx device; do
             kill -0 "$1" 2>/dev/null || { echo "Emulator exited before adb connected" >&2; tail -n 100 "$2" >&2; exit 1; }
@@ -350,13 +361,134 @@ jobs:
           # Run the two measured material tests and the new experimental G0
           # independently; a failed material test must not erase G0 evidence.
           cleanup_failed=false
+          # Preserve whatever actual hardware-window captures exist, even when
+          # assertions fail. No fake substitute PNG or missing-results success.
+          mkdir -p visual-device-results/pixelcopy
+          old_files=(compose-initial-ready.png compose-changed-source.png compose-high.png compose-miuix.png compose-blur-off.png compose-metrics.txt native-initial-ready.png native-changed-source.png native-renderer-off.png native-metrics.txt)
+          g0_files=(g0/initial.png g0/down.png g0/drag-no-dispersion.png g0/drag-dispersion.png g0/released.png g0/cancel-before.png g0/cancel-after.png g0/source-inverted.png g0/off.png g0/metrics.txt)
+          pull_evidence() {
+            local file="$1" dest="visual-device-results/pixelcopy/$1"
+            [ ! -s "$dest" ] || return 0
+            if timeout 15 adb shell run-as "$PKG" test -f "files/visual-device-instrumentation/$file" </dev/null; then
+              mkdir -p "visual-device-results/pixelcopy/$(dirname "$file")"
+              if timeout 15 adb exec-out run-as "$PKG" cat "files/visual-device-instrumentation/$file" </dev/null > "$dest.partial" && test -s "$dest.partial"; then
+                mv "$dest.partial" "$dest"
+              fi
+            fi
+          }
+          pull_method_evidence() {
+            local log="$1" group file
+            group=${log##*/instrumentation-}
+            group=${group%.txt}
+            if [ "$log" = visual-device-results/instrumentation.txt ]; then
+              for file in "${old_files[@]}"; do pull_evidence "$file"; done
+            elif [ "$group" = g0 ]; then
+              for file in "${g0_files[@]}"; do pull_evidence "$file"; done
+            else
+              while IFS= read -r file; do pull_evidence "$file"; done < <(python3 - "$group" <<'PYFILES'
+          import runpy, sys
+          group=sys.argv[1]
+          phase4=runpy.run_path('.github/scripts/verify-phase4-device.py')
+          if group in phase4['FILES']:
+              print('\n'.join(phase4['FILES'][group]))
+              if group=='g1-main':
+                  print('g1-main/main-deadline.txt')
+                  for engine in ('miuix','material_expressive'):
+                      for suffix in ('idle-source-1.png','idle-source-2.png','idle-source-trace.txt'):
+                          print(f'g1-main/{engine}-{suffix}')
+          else:
+              reader=runpy.run_path('.github/scripts/verify-reader-glass-device.py')
+              if group=='reader-capsule':
+                  print('\n'.join((*reader['CAPSULE_IMAGES'],reader['METRICS'][0])))
+              elif group in ('rate-global','rate-correction'):
+                  prefix=reader['RATE_PREFIXES'][0 if group=='rate-global' else 1]
+                  print('\n'.join(n for n in (*reader['RATE_IMAGES'],*reader['METRICS']) if prefix in n))
+          PYFILES
+              )
+            fi
+          }
+          host_sample() {
+            local label="$1" path="visual-device-results/host-resource-$1.txt"
+            { date -u; free -m; ps -p "$VISUAL_EMULATOR_PID" -o pid,ppid,stat,rss,vsz,etimes,comm || true
+              for f in /sys/fs/cgroup/memory.current /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory.events; do
+                if [ -r "$f" ]; then printf '%s:\n' "$f"; cat "$f"; fi
+              done
+              timeout 5 adb devices -l || true
+            } > "$path" 2>&1
+          }
+          fresh_group() {
+            local label="$1" oldpid="$VISUAL_EMULATOR_PID" sdk="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+            host_sample "before-restart-$label"
+            # Stop only this disposable runner's previously recorded emulator.
+            if kill -0 "$oldpid" 2>/dev/null; then
+              timeout 10 adb emu kill || true
+              for _ in $(seq 1 15); do kill -0 "$oldpid" 2>/dev/null || break; sleep 1; done
+              if kill -0 "$oldpid" 2>/dev/null; then
+                # Confirm the PID is still the expected emulator, never an arbitrary process.
+                if [ -r "/proc/$oldpid/cmdline" ] && tr '\0' ' ' < "/proc/$oldpid/cmdline" | grep -Fq -- "-avd $AVD_NAME"; then
+                  kill -TERM "$oldpid" || true
+                  for _ in $(seq 1 15); do kill -0 "$oldpid" 2>/dev/null || break; sleep 1; done
+                fi
+              fi
+              if kill -0 "$oldpid" 2>/dev/null && ! ps -p "$oldpid" -o stat= | grep -q '^Z'; then return 1; fi
+            fi
+            # A new process, wiped synthetic guest, exact same image/viewport/renderer.
+            local devices
+            for _ in $(seq 1 15); do
+              devices=$(adb devices | awk 'NR>1 && NF {print $1}') || return 1
+              [ -z "$devices" ] && break
+              sleep 1
+            done
+            [ -z "$devices" ] || return 1
+            unset ANDROID_SDK_HOME
+            nohup "$sdk/emulator/emulator" -avd "$AVD_NAME" -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader -memory 3072 -cores 2 -wipe-data > "$RUNNER_TEMP/visual-emulator-$label.log" 2>&1 &
+            VISUAL_EMULATOR_PID=$!
+            printf 'VISUAL_EMULATOR_PID=%s\n' "$VISUAL_EMULATOR_PID" >> "$GITHUB_ENV"
+            timeout 240 bash -c 'until adb get-state 2>/dev/null | grep -qx device; do
+              kill -0 "$1" 2>/dev/null || exit 1
+              sleep 2
+            done' _ "$VISUAL_EMULATOR_PID" || return 1
+            timeout 240 bash .github/scripts/prepare-offline-guest.sh "$VISUAL_EMULATOR_PID" "$RUNNER_TEMP/visual-emulator-$label.log" || return 1
+            adb shell input keyevent 82 || return 1
+            [ "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 36 ] || return 1
+            [ "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1 ] || return 1
+            local route4 route6 abi bridge
+            route4=$(adb shell ip -4 route show default | tr -d '\r') || return 1
+            route6=$(adb shell ip -6 route show default | tr -d '\r') || return 1
+            [ -z "$route4" ] && [ -z "$route6" ] || return 1
+            abi=$(adb shell getprop ro.product.cpu.abilist64 | tr -d '\r') || return 1
+            bridge=$(adb shell getprop ro.dalvik.vm.native.bridge | tr -d '\r') || return 1
+            grep -Eq '(^|,)arm64-v8a(,|$)' <<< "$abi" && [ -n "$bridge" ] && [ "$bridge" != 0 ] || return 1
+            adb shell wm size > "visual-device-results/group-$label-viewport.txt" || return 1
+            adb shell wm density >> "visual-device-results/group-$label-viewport.txt" || return 1
+            printf '%s  %s\n' "$EXPECTED_APK_SHA256" "$VISUAL_APK" | sha256sum -c - || return 1
+            printf '%s  %s\n' "$DEVICE_TEST_APK_SHA256" "$VISUAL_TEST_APK" | sha256sum -c - || return 1
+            adb install -r "$VISUAL_APK" | tee "visual-device-results/group-$label-app-install.txt" || return 1
+            adb install -r "$VISUAL_TEST_APK" | tee "visual-device-results/group-$label-test-install.txt" || return 1
+            grep -Fxq Success "visual-device-results/group-$label-app-install.txt" && grep -Fxq Success "visual-device-results/group-$label-test-install.txt" || return 1
+            adb shell pm list instrumentation | grep -F "$PKG.test/androidx.test.runner.AndroidJUnitRunner (target=$PKG)" || return 1
+            timeout 15 adb shell run-as "$PKG" test ! -e files/visual-device-instrumentation || return 1
+            adb logcat -c || return 1
+            host_sample "ready-$label"
+            return 0
+          }
+          # A group can fail without preventing fresh independent groups; final verifier retains all failures.
+          mark_group_failure() {
+            printf '%s\n' "$1" >> visual-device-results/instrumentation-cleanup.txt
+          }
           run_tests() {
             local filter="$1" log="$2"
+            host_sample "before-${log##*/}"
             set +e
             timeout --kill-after=15 180 adb shell -T am instrument -w -r -e class "$filter" "$PKG.test/androidx.test.runner.AndroidJUnitRunner" </dev/null | tr -d '\r' | tee "$log"
             local result=("${PIPESTATUS[@]}")
             set -e
             printf '%s\n' "${result[@]}" > "$log.exit"
+            host_sample "after-${log##*/}"
+            if timeout 5 adb get-state 2>/dev/null | grep -qx device; then
+              pull_method_evidence "$log"
+              timeout 15 adb logcat -d -t 800 -s AndroidRuntime:E LegadoPlayerOptics:I LegadoG1Main:I > "$log.renderer.txt" || true
+            fi
             if [ "$log" = visual-device-results/instrumentation-g1-main.txt ]; then
               # Keep bounded fixture-time system evidence before any force-stop or later optical tests.
               timeout 15 adb logcat -d -t 800 -s LegadoG1Main:V AndroidRuntime:E ActivityTaskManager:I ActivityManager:I </dev/null > visual-device-results/g1-main-fixture-system.txt || true
@@ -383,11 +515,18 @@ jobs:
               'player-audio-illustrated:io.legado.app.ui.book.read.PlayerRawOpticsDeviceTest#audioMiuixIllustratedCoverPrimaryOpticsAndCallbacks'
             )
             for entry in "${PHASE4_FILTERS[@]}"; do
-              [ "$cleanup_failed" = false ] || break
-              run_tests "${entry#*:}" "visual-device-results/instrumentation-${entry%%:*}.txt"
+              if [ "${entry%%:*}" = player-tts ]; then
+                if [ "$cleanup_failed" = true ]; then mark_group_failure "initial guest cleanup unconfirmed"; fi
+                if fresh_group player; then cleanup_failed=false; else mark_group_failure "fresh player guest unavailable"; cleanup_failed=true; fi
+              fi
+              if [ "$cleanup_failed" = false ]; then
+                run_tests "${entry#*:}" "visual-device-results/instrumentation-${entry%%:*}.txt"
+              fi
             done
           fi
           if [ "${{ steps.pin.outputs.has_reader_glass }}" = true ]; then
+            if [ "$cleanup_failed" = true ]; then mark_group_failure "player guest cleanup unconfirmed"; fi
+            if fresh_group reader; then cleanup_failed=false; else mark_group_failure "fresh reader guest unavailable"; cleanup_failed=true; fi
             # Load the entire exact manifest before invoking any adb client;
             # never let an instrumentation subprocess consume the next filter.
             reader_filter_text=$(python3 .github/scripts/verify-reader-glass-device.py filters)
@@ -399,20 +538,9 @@ jobs:
             done
           fi
           if [ "$cleanup_failed" = true ]; then
-            echo 'FAIL: unable to stop the timed-out disposable guest test runner' > visual-device-results/instrumentation-cleanup.txt
+            mark_group_failure 'FAIL: unable to stop the timed-out disposable guest test runner'
           fi
-          # Preserve whatever actual hardware-window captures exist, even when
-          # assertions fail. No fake substitute PNG or missing-results success.
-          mkdir -p visual-device-results/pixelcopy
-          old_files=(compose-initial-ready.png compose-changed-source.png compose-high.png compose-miuix.png compose-blur-off.png compose-metrics.txt native-initial-ready.png native-changed-source.png native-renderer-off.png native-metrics.txt)
-          g0_files=(g0/initial.png g0/down.png g0/drag-no-dispersion.png g0/drag-dispersion.png g0/released.png g0/cancel-before.png g0/cancel-after.png g0/source-inverted.png g0/off.png g0/metrics.txt)
-          pull_evidence() {
-            local file="$1"
-            if timeout 15 adb shell run-as "$PKG" test -f "files/visual-device-instrumentation/$file" </dev/null; then
-              mkdir -p "visual-device-results/pixelcopy/$(dirname "$file")"
-              timeout 15 adb exec-out run-as "$PKG" cat "files/visual-device-instrumentation/$file" </dev/null > "visual-device-results/pixelcopy/$file" || true
-            fi
-          }
+          # Final bounded pull only fills missing evidence; earlier real captures remain sealed.
           for file in "${old_files[@]}"; do pull_evidence "$file"; done
           if [ "${{ steps.pin.outputs.has_g0 }}" = true ]; then
             for file in "${g0_files[@]}"; do pull_evidence "$file"; done
@@ -545,6 +673,10 @@ jobs:
         run: |
           mkdir -p visual-device-results
           if test -f "$RUNNER_TEMP/visual-emulator.log"; then tail -n 1000 "$RUNNER_TEMP/visual-emulator.log" > visual-device-results/emulator.log; fi
+          for label in player reader; do
+            if test -f "$RUNNER_TEMP/visual-emulator-$label.log"; then tail -n 1000 "$RUNNER_TEMP/visual-emulator-$label.log" > "visual-device-results/emulator-$label.log"; fi
+          done
+          sudo -n dmesg 2>/dev/null | grep -Ei 'out of memory|oom-kill|killed process|segfault' | tail -40 > visual-device-results/host-kernel-memory.txt || true
           SDK_ROOT=${ANDROID_SDK_ROOT:-$ANDROID_HOME}
           ADB="$SDK_ROOT/platform-tools/adb"
           if test -x "$ADB" && timeout 10 "$ADB" get-state 2>/dev/null | grep -qx device; then
