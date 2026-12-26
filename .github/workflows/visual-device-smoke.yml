@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   visual-device-smoke:
-    name: ${{ contains(github.event.head_commit.message, '[a3-ordinary-route-only]') && 'A3 ordinary route proof (NOT full optical acceptance)' || 'visual-device-smoke' }}
+    name: ${{ contains(github.event.head_commit.message, '[a4-app-a3-warm-route-only]') && 'A3 route proof on A4 app (NOT full optical acceptance)' || contains(github.event.head_commit.message, '[a3-ordinary-route-only]') && 'A3 ordinary route proof (NOT full optical acceptance)' || 'visual-device-smoke' }}
     if: ${{ github.repository == 'onestao/legado' && github.event_name == 'push' && github.ref_name == 'compose' && contains(github.event.head_commit.message, '[visual-smoke-only]') }}
     runs-on: ubuntu-latest
     # Same bounded old/G0 tests plus four independently bounded Phase4 methods.
@@ -58,6 +58,8 @@ jobs:
           previous=event['before']
           a3_ordinary_only='[a3-ordinary-route-only]' in event['head_commit']['message']
           a3_startup_retry='[a3-route-startup-retry]' in event['head_commit']['message']
+          a4_route_warm='[a4-app-a3-warm-route-only]' in event['head_commit']['message']
+          assert not a4_route_warm or (a3_ordinary_only and not a3_startup_retry), 'A4-app A3 warm route marker requires exact route-only mode, not old startup retry'
           assert not a3_startup_retry or a3_ordinary_only, 'Startup recovery requires the exact A3 route-only marker'
           # One explicitly reviewed offline-fixture-only retry of the same Stage3 R2 APK.
           r2_fixture_retry=(pin['build_branch']=='compose' and
@@ -136,7 +138,34 @@ jobs:
               for path,sha in expected_source.items():
                   assert git('rev-parse',pin['build_head']+':'+path)==git('rev-parse',previous+':'+path)==git('rev-parse','HEAD:'+path)==git('hash-object',path)==sha,path
               return expected_source
-          if a3_ordinary_only:
+          def verify_exact_a4_app_a3_route(pin,previous,event,env,git,has_phase4,has_reader_glass):
+              assert '[visual-smoke-only]' in event['head_commit']['message']
+              assert '[a3-ordinary-route-only]' in event['head_commit']['message']
+              assert '[a4-app-a3-warm-route-only]' in event['head_commit']['message']
+              assert '[a3-route-startup-retry]' not in event['head_commit']['message']
+              assert pin['build_branch']=='compose' and pin['build_run']==52020550713
+              assert pin['build_head']==previous=='3f2f092412f2773fcc15c29580b97f327c03ec93'
+              assert git('rev-parse','HEAD^')==previous
+              assert git('rev-parse',previous+'^{tree}')=='b7a0113695335c83be9123039da1008a6efb5c79'
+              assert event['after']==env['GITHUB_SHA']==git('rev-parse','HEAD')
+              pin_path='.github/visual-device-pin.json'
+              workflow_path='.github/workflows/visual-device-smoke.yml'
+              assert set(git('diff','--name-only',previous,'HEAD').splitlines())=={pin_path,workflow_path}
+              assert git('rev-parse',previous+':'+workflow_path)=='d46637e36b3ce2787fdd6912ffa8559cdac27010'
+              assert git('rev-parse',previous+':'+pin_path)=='4e1ac0b09170450cfef6fc979814e45d52fcd143'
+              assert git('rev-parse','HEAD:'+pin_path)==git('hash-object',pin_path)=='d0eed7878e4ed2615c61c95f57a3fd0ef83513ec'
+              assert has_phase4 and has_reader_glass and pin.get('instrumentation')
+              expected_source={
+                  '.github/scripts/run-ordinary-predictive-device.sh':'9ba5c9cb3efdbb5076f564f2f3a74723cbaede6b',
+                  '.github/scripts/verify-ordinary-predictive-device.py':'76a319869771002d0a45238a2e5efe1679eecf76',
+                  'app/src/androidTest/java/io/legado/app/ui/main/MainChromeInteractiveDeviceTest.kt':'ea6412e5518174d45ad9f95ac984da9a03e3c953',
+                  '.github/scripts/visual-device-smoke.py':'02e817372a29c847b318f3a319ba14f845e63f05'}
+              for path,sha in expected_source.items():
+                  assert git('rev-parse',pin['build_head']+':'+path)==git('rev-parse','HEAD:'+path)==git('hash-object',path)==sha,path
+              return expected_source
+          if a4_route_warm:
+              expected_source=verify_exact_a4_app_a3_route(pin,previous,event,env,git,has_phase4,has_reader_glass)
+          elif a3_ordinary_only:
               expected_source=verify_exact_a3_route(pin,previous,event,env,git,has_phase4,has_reader_glass,a3_startup_retry)
           if pin['build_branch']=='compose':
               if previous!=pin['build_head']:
@@ -256,6 +285,7 @@ jobs:
               fp.write(f"offset_control_retry={'true' if offset_control_retry else 'false'}\n")
               fp.write(f"a3_ordinary_only={'true' if a3_ordinary_only else 'false'}\n")
               fp.write(f"a3_startup_retry={'true' if a3_startup_retry else 'false'}\n")
+              fp.write(f"a4_route_warm={'true' if a4_route_warm else 'false'}\n")
               boundary_path='app/src/androidTest/java/io/legado/app/model/ReadBookBoundaryDiagnosticDeviceTest.kt'
               boundary_exists=subprocess.run(['git','cat-file','-e',pin['build_head']+':'+boundary_path],capture_output=True).returncode==0
               fp.write(f"has_boundary_diagnostic={'true' if boundary_exists else 'false'}\n")
@@ -276,13 +306,14 @@ jobs:
           pathlib.Path('visual-device-results/device-pin.json').write_text(json.dumps(pin,indent=2)+'\n')
           if a3_ordinary_only:
               import hashlib
-              evidence={'mode':'A3_ORDINARY_ROUTE_ONLY_NOT_FULL_OPTICAL_ACCEPTANCE',
+              evidence={'mode':'A4_APP_A3_WARM_ROUTE_ONLY_NOT_FULL_OPTICAL_ACCEPTANCE' if a4_route_warm else 'A3_ORDINARY_ROUTE_ONLY_NOT_FULL_OPTICAL_ACCEPTANCE',
                         'source_commit':pin['build_head'],'source_tree':git('rev-parse',pin['build_head']+'^{tree}'),
                         'source_ci_run':pin['build_run'],'workflow_commit':git('rev-parse','HEAD'),
                         'workflow_tree':git('rev-parse','HEAD^{tree}'),'pin_blob':git('rev-parse','HEAD:.github/visual-device-pin.json'),
                         'workflow_sha256':hashlib.sha256(pathlib.Path('.github/workflows/visual-device-smoke.yml').read_bytes()).hexdigest(),
                         'source_verifiers':expected_source,
-                        'startup_recovery':a3_startup_retry,
+                        'startup_recovery':a3_startup_retry or a4_route_warm,
+                        'warm_activity_receipt_gate':a4_route_warm,
                         'prior_runner_commit':previous}
               pathlib.Path('visual-device-results/ordinary-proof-provenance.json').write_text(json.dumps(evidence,indent=2)+'\n')
           if offset_control_retry:
@@ -561,7 +592,7 @@ jobs:
               printf '%s\n' 'no deadline file observed (not a pass)' > "$out/main-deadline-$label.status.txt"
             fi
           }
-          if [ "${{ steps.pin.outputs.a3_startup_retry }}" = true ]; then
+          if [ "${{ steps.pin.outputs.a3_startup_retry }}" = true ] || [ "${{ steps.pin.outputs.a4_route_warm }}" = true ]; then
             # Exactly this already-verified disposable guest and source helper.
             test "$(adb -s "$serial" shell getprop ro.kernel.qemu | tr -d '\r')" = 1
             test "$(adb -s "$serial" shell am get-current-user | tr -d '\r')" = 0
@@ -571,6 +602,7 @@ jobs:
             test -z "$route4" && test -z "$route6"
             export ANDROID_SERIAL="$serial"
             export A3_STARTUP_OUT="$out/startup"
+            export A4_ROUTE_WARM="${{ steps.pin.outputs.a4_route_warm }}"
             mkdir -p "$A3_STARTUP_OUT"
             startup_receipt before-warm
             adb -s "$serial" logcat -c
@@ -593,9 +625,65 @@ jobs:
           root=scope['capture']('warm-main','MainActivity')
           assert scope['locate'](root,{'Me','我的'},bottom=True), 'Actual Main navigation not visible'
           assert scope['locate'](root,{'Books','书架','Bookshelf'},bottom=True), 'Actual Books navigation not visible'
-          focus=[line.strip() for line in scope['shell']('dumpsys','window','windows').splitlines() if 'mCurrentFocus=' in line]
-          assert len(focus)==1 and (scope['PKG']+'/io.legado.app.ui.main.MainActivity') in focus[0], 'Actual Main window not focused'
-          pathlib.Path(os.environ['A3_STARTUP_OUT'],'focus.txt').write_text(focus[0]+'\n')
+          def verify_warm_activity_receipt(path, package):
+              import re, hashlib
+              raw=path.read_bytes()
+              state=raw.decode('utf-8')
+              expected=package+'/io.legado.app.ui.main.MainActivity'
+              def normalized(component):
+                  pkg,cls=component.split('/',1)
+                  return pkg+'/'+(pkg+cls if cls.startswith('.') else cls)
+              def identities(keys,record):
+                  rows=[line.strip() for line in state.splitlines() if any(re.match(r'^'+key+r'\s*[:=]',line.strip()) for key in keys)]
+                  assert rows, 'Missing captured '+str(keys)
+                  found=set()
+                  for line in rows:
+                      match=re.fullmatch(r'[A-Za-z]+\s*[:=]\s*'+record+r'\{([0-9a-fA-F]+)\s+u0\s+([^\s}]+)(?:\s+t\d+)?\}',line)
+                      assert match, 'Unrecognized or empty captured record: '+line
+                      assert normalized(match[2])==expected,'Conflicting captured component: '+line
+                      found.add(match[1])
+                  assert len(found)==1,'Conflicting captured record identities: '+str(rows)
+                  return next(iter(found)),rows
+              resumed,resumed_rows=identities(('topResumedActivity','mResumedActivity','ResumedActivity','Resumed'),'ActivityRecord')
+              focused_app,app_rows=identities(('mFocusedApp',),'ActivityRecord')
+              assert focused_app==resumed,'Focused app differs from resumed record'
+              current,focus_rows=identities(('mCurrentFocus',),'Window')
+              focused_window,window_rows=identities(('mFocusedWindow',),'Window')
+              assert current==focused_window,'Current focus differs from focused window'
+              lines=state.splitlines()
+              records=[]
+              for i,line in enumerate(lines):
+                  match=re.match(r'^(\s*)\* Hist\s+#\d+:\s+ActivityRecord\{([0-9a-fA-F]+)\s+u0\s+([^\s}]+)\s+t\d+\}',line)
+                  if not match or match[2]!=resumed:
+                      continue
+                  assert normalized(match[3])==expected
+                  indent=len(match[1]); body=[]
+                  for child in lines[i+1:]:
+                      if child.strip() and len(child)-len(child.lstrip())<=indent:
+                          break
+                      body.append(child)
+                  records.append('\n'.join(body))
+              assert records,'Resumed Main history record missing'
+              flags=('state=RESUMED','finishing=false','idle=true','mVisibleRequested=true','mVisible=true','mClientVisible=true','reportedDrawn=true','reportedVisible=true','allDrawn=true','firstWindowDrawn=true','nowVisible=true')
+              for record in records:
+                  assert all(re.search(r'(?<!\w)'+re.escape(flag)+r'(?!\w)',record) for flag in flags),'Captured resumed Main record not fully visible/drawn/idle'
+                  windows=re.findall(r'Window\{([0-9a-fA-F]+)\s+u0\s+([^\s}]+)\}',record)
+                  assert any(ident==current and normalized(component)==expected for ident,component in windows),'Focused Main window not associated with resumed record'
+              return {'component':expected,'activity_token':resumed,'focused_window_token':current,'flags':flags,
+                      'activity_receipt_sha256':hashlib.sha256(raw).hexdigest(),'resumed_rows':resumed_rows,
+                      'focused_app_rows':app_rows,'current_focus_rows':focus_rows,'focused_window_rows':window_rows}
+          if os.environ['A4_ROUTE_WARM']=='true':
+              import json, hashlib
+              output=pathlib.Path(os.environ['A3_STARTUP_OUT'])
+              ready=verify_warm_activity_receipt(output/'warm-main-activities.txt',scope['PKG'])
+              ready['xml_sha256']=hashlib.sha256((output/'warm-main.xml').read_bytes()).hexdigest()
+              ready['screenshot_sha256']=hashlib.sha256((output/'warm-main.png').read_bytes()).hexdigest()
+              ready['actual_visible_navigation']=['Books','Me']
+              (output/'warm-main-readiness.json').write_text(json.dumps(ready,indent=2)+'\n')
+          else:
+              focus=[line.strip() for line in scope['shell']('dumpsys','window','windows').splitlines() if 'mCurrentFocus=' in line]
+              assert len(focus)==1 and (scope['PKG']+'/io.legado.app.ui.main.MainActivity') in focus[0], 'Actual Main window not focused'
+              pathlib.Path(os.environ['A3_STARTUP_OUT'],'focus.txt').write_text(focus[0]+'\n')
           offline()
           scope['mark']('PASS actual warm Main resumed, visible navigation, focused window; route proof still pending')
           PY_WARM
@@ -605,6 +693,9 @@ jobs:
             startup_receipt after-warm
             cat "$out/startup.log"
             test "$warm_code" = 0
+            if [ "${{ steps.pin.outputs.a4_route_warm }}" = true ]; then
+              test -s "$A3_STARTUP_OUT/warm-main-readiness.json"
+            fi
             timeout 15 adb -s "$serial" shell run-as "$PKG" test ! -e files/visual-device-instrumentation
           fi
           set +e
@@ -612,7 +703,7 @@ jobs:
           code=$?
           set -e
           printf '%s\n' "$code" > "$out/wrapper.exit"
-          if [ "${{ steps.pin.outputs.a3_startup_retry }}" = true ]; then
+          if [ "${{ steps.pin.outputs.a3_startup_retry }}" = true ] || [ "${{ steps.pin.outputs.a4_route_warm }}" = true ]; then
             startup_receipt after-wrapper
           fi
           cat "$out/wrapper.log"
@@ -1162,7 +1253,7 @@ jobs:
         uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ${{ steps.pin.outputs.a3_ordinary_only == 'true' && 'ordinary-a3-route-results-api36' || 'visual-device-results-api36' }}
+          name: ${{ steps.pin.outputs.a4_route_warm == 'true' && 'ordinary-a3-route-on-a4-warm-results-api36' || steps.pin.outputs.a3_ordinary_only == 'true' && 'ordinary-a3-route-results-api36' || 'visual-device-results-api36' }}
           path: visual-device-results/
           if-no-files-found: warn
           retention-days: 3
