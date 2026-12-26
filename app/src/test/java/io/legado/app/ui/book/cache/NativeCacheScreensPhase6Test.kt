@@ -210,7 +210,7 @@ class NativeCacheScreensPhase6Test {
                 assertTrue(checkNotNull(recycler().findViewHolderForAdapterPosition(0))
                     .itemView.findViewById<View>(R.id.tv_export).performClick())
                 await(root(), width, height, "actual folder picker launch") {
-                    shadowOf(activity()).peekNextStartedActivityForResult != null
+                    shadowOf(activity()).peekNextStartedActivityForResult() != null
                 }
                 return checkNotNull(shadowOf(activity()).nextStartedActivityForResult).also {
                     assertEquals(HandleFileActivity::class.java.name, it.intent.component?.className)
