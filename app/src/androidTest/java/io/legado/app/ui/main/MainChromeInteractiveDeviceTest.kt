@@ -485,10 +485,11 @@ class MainChromeInteractiveDeviceTest {
         val automation = inst.uiAutomation
         val captureLog = File(evidence,"capture-log.txt")
         captureLog.writeText("device=${Build.FINGERPRINT} sdk=${Build.VERSION.SDK_INT} source=GLOBAL_TOUCHSCREEN\n")
-        fun <T> bounded(label: String, action: () -> T): T {
+        fun <T> bounded(label: String, timeoutMs: Long = 6_000L, action: () -> T): T {
+            check(timeoutMs > 0L) { "No remaining system predictive operation budget: $label" }
             val work = FutureTask(java.util.concurrent.Callable { action() })
             Thread(work,"legado-predictive-$label").apply { isDaemon = true; start() }
-            try { return work.get(6,TimeUnit.SECONDS) }
+            try { return work.get(timeoutMs,TimeUnit.MILLISECONDS) }
             catch (failure: ExecutionException) { throw (failure.cause ?: failure) }
             catch (_: TimeoutException) { work.cancel(true); throw AssertionError("System predictive operation timed out: $label") }
         }
@@ -506,13 +507,100 @@ class MainChromeInteractiveDeviceTest {
                 bytes.toByteArray()
             }
         }
-        fun systemSnapshot(name: String): Pair<Int, Int> = bounded("display-screenshot") {
-            val bitmap = checkNotNull(automation.takeScreenshot()) { "No actual composed display screenshot: $name" }
+        fun systemSnapshot(name: String): Pair<Int, Int> {
+            val started = SystemClock.uptimeMillis()
+            // Capture the exact composed display before encoding it. A
+            // separate capture receipt distinguishes SurfaceFlinger/automation
+            // failure from CPU/PNG encoding failure (run 51990309739).
+            // Release even a late bitmap if the native screenshot returns
+            // after the capture deadline and its FutureTask was cancelled.
+            val captureLock = Any()
+            var captureAbandoned = false
+            var captured: Bitmap? = null
+            val bitmap = try {
+                bounded("display-capture:$name") {
+                    val b = checkNotNull(automation.takeScreenshot()) { "No actual composed display screenshot: $name" }
+                    synchronized(captureLock) {
+                        if (captureAbandoned) {
+                            b.recycle()
+                            error("Abandoned display capture: $name")
+                        }
+                        captured = b
+                    }
+                    b
+                }.also { synchronized(captureLock) { captured = null } }
+            } catch (failure: Throwable) {
+                synchronized(captureLock) {
+                    captureAbandoned = true
+                    captured?.recycle()
+                    captured = null
+                }
+                throw failure
+            }
+            val geometry = bitmap.width to bitmap.height
+            val encodeLock = Any()
+            var encodeAbandoned = false
+            var encodeOwnsBitmap = false
+            var partial: File? = null
             try {
-                File(evidence,"$name.png").outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG,100,it)) }
-                captureLog.appendText("display=$name uptimeMs=${SystemClock.uptimeMillis()} geometry=${bitmap.width}x${bitmap.height}\n")
-                bitmap.width to bitmap.height
-            } finally { bitmap.recycle() }
+                captureLog.appendText("capture=$name uptimeMs=${SystemClock.uptimeMillis()} geometry=${geometry.first}x${geometry.second}\n")
+                // Only launcher-before is an OS HOME setup picture, before
+                // Main launch or any pointer. Its native capture remains 6s,
+                // but PNG encoding can use its own bounded 12s. Every other
+                // screenshot retains the original combined 6s budget, so
+                // held gesture timing and genuine WM evidence stay strict.
+                val temp = File.createTempFile("snapshot-$name-", ".partial", evidence)
+                partial = temp
+                val finalFile = File(evidence,"$name.png")
+                assertFalse("Never overwrite base physical evidence: $name", finalFile.exists())
+                val encodeBudget = if (name == "launcher-before") 12_000L
+                    else 6_000L - (SystemClock.uptimeMillis() - started)
+                assertTrue("No remaining display encode budget: $name", encodeBudget > 0L)
+                bounded("display-encode:$name",encodeBudget) {
+                    synchronized(encodeLock) {
+                        check(!encodeAbandoned) { "Abandoned display encode: $name" }
+                        encodeOwnsBitmap = true
+                    }
+                    try {
+                        temp.outputStream().use {
+                            assertTrue("Actual PNG compression failed: $name",
+                                bitmap.compress(Bitmap.CompressFormat.PNG,100,it))
+                        }
+                        // Native PNG encoding can be interrupted mid-IDAT;
+                        // require the real encoder's terminal IEND chunk before
+                        // the caller atomically publishes the exact filename.
+                        val iend = byteArrayOf(0,0,0,0,73,69,78,68,-82,66,96,-126)
+                        java.io.RandomAccessFile(temp,"r").use { input ->
+                            assertTrue("PNG missing terminal chunk: $name",input.length() >= iend.size)
+                            input.seek(input.length()-iend.size)
+                            val tail = ByteArray(iend.size)
+                            input.readFully(tail)
+                            assertArrayEquals("PNG terminal IEND: $name",iend,tail)
+                        }
+                    } finally {
+                        bitmap.recycle()
+                        synchronized(encodeLock) { if (encodeAbandoned) temp.delete() }
+                    }
+                }
+                assertTrue("Atomic publication of complete display: $name",temp.renameTo(finalFile))
+                captureLog.appendText("display=$name uptimeMs=${SystemClock.uptimeMillis()} geometry=${geometry.first}x${geometry.second}\n")
+                if (name != "launcher-before") {
+                    assertTrue("Combined display operation exceeded original 6s: $name",
+                        SystemClock.uptimeMillis() - started <= 6_000L)
+                }
+                return geometry
+            } finally {
+                synchronized(encodeLock) {
+                    encodeAbandoned = true
+                    // If cancellation won before worker acquisition, the
+                    // caller still owns the bitmap. Otherwise only the worker
+                    // recycles it; no race with native compression.
+                    if (!encodeOwnsBitmap) bitmap.recycle()
+                    // No timed-out worker is ever authorized to rename. A
+                    // running native encode can only use an unpublishable temp.
+                    partial?.delete()
+                }
+            }
         }
         fun wm(name: String) {
             val bytes = shell("dumpsys window --proto")
@@ -1076,6 +1164,74 @@ class MainChromeInteractiveDeviceTest {
                 gesture(w,h,MotionEvent.ACTION_UP) {capture("list-commit-held");dump("list-commit-held")}
                 waitFor(scenario,"Actual Main survives bookmark list return") {it.hasWindowFocus()}
                 SystemClock.sleep(320);capture("main-return");dump("main-return")
+
+                // A2: eight actual quiet Activity roots. The two physical
+                // representatives retain their real Activity predecessor;
+                // the other six prove the application's runtime callback
+                // ownership and ordinary terminal Back, not OS-held pixels.
+                val mainHost=awaitPage(MainActivity::class.java)
+                fun launchA2(from:Activity,type:Class<out androidx.activity.ComponentActivity>):
+                    androidx.activity.ComponentActivity {
+                    main("launch A2 ${type.simpleName}") { from.startActivity(Intent(from,type)) }
+                    return (awaitPage(type) as androidx.activity.ComponentActivity).also { assertQuiet(it) }
+                }
+                fun awaitA2Return(from:Activity,section:String?,child:Activity) {
+                    assertSame(from,awaitPage(from.javaClass,section))
+                    main("A2 exact terminal ownership") {
+                        assertTrue(child.isFinishing || child.isDestroyed)
+                    }
+                    if(from is ConfigActivity) assertQuiet(from)
+                }
+                fun ordinaryA2(from:Activity,section:String?,type:Class<out androidx.activity.ComponentActivity>) {
+                    val child=launchA2(from,type)
+                    bounded("A2 ordinary system Back key") {
+                        val down=SystemClock.uptimeMillis()
+                        for(action in intArrayOf(android.view.KeyEvent.ACTION_DOWN,android.view.KeyEvent.ACTION_UP)) {
+                            val event=android.view.KeyEvent(down,SystemClock.uptimeMillis(),action,
+                                android.view.KeyEvent.KEYCODE_BACK,0)
+                            assertTrue(automation.injectInputEvent(event,true))
+                        }
+                    }
+                    awaitA2Return(from,section,child)
+                    log.appendText("A2_RUNTIME_QUIET=${type.simpleName} TERMINAL_RETURN=PASS\n")
+                }
+                fun physicalA2(from:Activity,section:String?,type:Class<out androidx.activity.ComponentActivity>,name:String) {
+                    capture("$name-parent-before")
+                    val child=launchA2(from,type)
+                    capture("$name-before");dump("$name-before")
+                    gesture(w,h,MotionEvent.ACTION_CANCEL) { capture("$name-held");dump("$name-held") }
+                    assertSame(child,awaitPage(type));assertQuiet(child)
+                    SystemClock.sleep(320);capture("$name-cancelled");dump("$name-cancelled")
+                    gesture(w,h,MotionEvent.ACTION_UP) { capture("$name-commit-held");dump("$name-commit-held") }
+                    awaitA2Return(from,section,child)
+                    SystemClock.sleep(320);capture("$name-return");dump("$name-return")
+                    log.appendText("A2_RUNTIME_QUIET=${type.simpleName} TERMINAL_RETURN=PASS PHYSICAL_CANCEL_COMMIT=PASS\n")
+                }
+                // Main directly owns the actual list Activity predecessor.
+                physicalA2(mainHost,null,io.legado.app.ui.dict.rule.DictRuleActivity::class.java,"a2-dict")
+                for(type in listOf(
+                    io.legado.app.ui.main.bookshelf.BookshelfTagManageActivity::class.java,
+                    io.legado.app.ui.rss.subscription.RuleSubActivity::class.java,
+                    io.legado.app.ui.autoTask.AutoTaskActivity::class.java,
+                    io.legado.app.ui.book.toc.rule.TxtTocRuleActivity::class.java,
+                    io.legado.app.ui.config.CoverCollectionManageActivity::class.java
+                )) ordinaryA2(mainHost,null,type)
+                main("open actual appearance reader section") {
+                    mainHost.startActivity(Intent(mainHost,ConfigActivity::class.java)
+                        .putExtra("configTag",ConfigTag.THEME_CONFIG)
+                        .putExtra(AppearanceSettingsRoutes.SECTION_EXTRA,AppearanceSection.READER.name))
+                }
+                val readerAppearance=awaitPage(ConfigActivity::class.java,AppearanceSection.READER.name) as ConfigActivity
+                assertQuiet(readerAppearance)
+                physicalA2(readerAppearance,AppearanceSection.READER.name,
+                    io.legado.app.ui.config.BubbleManageActivity::class.java,"a2-bubble")
+                ordinaryA2(readerAppearance,AppearanceSection.READER.name,
+                    io.legado.app.ui.config.EpubLoadingTemplateManageActivity::class.java)
+                // Close the fixture's parent only after its two child routes
+                // returned, so no leftover window can invalidate the next case.
+                main("close A2 reader appearance parent") { readerAppearance.finish() }
+                assertSame(mainHost,awaitPage(MainActivity::class.java))
+                log.appendText("A2_ACTUAL_ROOTS_RUNTIME_QUIET_AND_TERMINAL=8/8 PHYSICAL_REPRESENTATIVES=2/2\n")
                 log.appendText("ACTUAL_ORDINARY_ACTIVITY_CROSS_ACTIVITY_CANCEL_AND_COMMIT=PASS\nWM_TYPE_AND_WHOLE_DISPLAY_HELD_REVIEW=REQUIRED\n")
             }
         } finally {

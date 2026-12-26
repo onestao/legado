@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="backup_auto_switch">自动备份</string>
+    <string name="backup_auto_type">自动备份类型</string>
+    <string name="backup_auto_type_help">独立于开关选择；暂停时更改类型不会启动备份。</string>
+    <string name="backup_auto_schedule_help">使用应用时检查，约每天一次；暂停阻止后续自动尝试。</string>
+    <string name="backup_auto_credential">保存的备份口令</string>
+    <string name="backup_auto_credential_ready">已验证本机保存的口令；通过自动备份开关启用或暂停。</string>
+    <string name="backup_auto_credential_missing">没有可用的已保存口令；自动完整备份需要设置口令。</string>
+    <string name="backup_auto_credential_checking">正在核验本机加密口令…</string>
+    <string name="backup_auto_full_blocked">已选择自动完整备份，但保存的口令不可用。请重新配置，不会上传未加密的完整备份。</string>
+    <string name="backup_auto_full_enable_help">启用自动完整保护备份，使用本机核验的加密保存口令及现有备份位置配置。口令不可用时需重新设置，不会自动降级为基础备份。</string>
+    <string name="backup_auto_new_help">至少 15 个字符，口令在本机加密保存。单独设置口令不会启用备份；确认启用自动备份时可同时配置。</string>
+    <string name="backup_auto_reuse_help">明确将符合要求的应用密码复制为独立加密备份口令。暂停的自动备份仍保持暂停。</string>
+    <string name="backup_auto_generate">生成便于抄录的随机口令</string>
+    <string name="backup_auto_generated_save">请在安全的地方记录这四组字符（含连字符）。仅在本弹窗显示；重新设置口令无法解锁旧备份。</string>
+    <string name="backup_auto_generated_saved">我已安全记录生成的口令</string>
+    <string name="backup_auto_type_full">完整（加密）</string>
+    <string name="backup_auto_type_basic">基础（不含隐私数据）</string>
+</resources>

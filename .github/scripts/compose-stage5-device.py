@@ -22,6 +22,7 @@ CASES={
     "pending":{"io.legado.app.help.storage.PendingArchiveKeystoreDeviceTest#exactLegacyArchiveRetainedEncryptedAndMissingKeyNeverRegenerated"},
     "legacy":{"io.legado.app.help.storage.PendingArchiveKeystoreDeviceTest#actualLegacyRestoreKeepsLocalDataAndRetainsOriginalWithDeviceKey"},
     "bgm":{"io.legado.app.help.storage.ProtectedBgmAssetsDeviceTest#actualProtectedAudioBytesDormantNoAliasAndNoResurrection"},
+    "backup-recall":{"io.legado.app.help.storage.BackupRecallCredentialDeviceTest#actualScreenCredentialCancelSuccessAndSecureReveal"},
     "bgm-integration":{"io.legado.app.help.storage.ProtectedBgmAssetsDeviceTest#actualFullWriterAndExplicitRetainedContinuation"},
 }
 def require(ok,message):
@@ -68,10 +69,12 @@ def verify(root):
         require(re.search(rf"^OK \({len(expected)} tests?\)$",text,re.M) and
                 re.search(r"^INSTRUMENTATION_CODE: -1$",text,re.M),"missing successful instrumentation completion")
         require(not all_seen&expected,"duplicate Android method");all_seen|=expected
-    require(len(all_seen-CASES["rss-migration"])==7,"expected exact seven original Android methods")
-    require(len(CASES["rss-migration"])==2 and len(all_seen)==9,"expected exact two additional RSS migration methods")
+    require(len(all_seen-CASES["rss-migration"]-CASES["backup-recall"])==7,"expected exact seven original Android methods")
+    require(len(CASES["rss-migration"])==2 and len(CASES["backup-recall"])==1 and len(all_seen)==10,"expected exact two RSS migration and one actual recall methods")
+    require((root/"stage5-backup-recall-cleanup.txt").read_text().splitlines()==["PASS synthetic credential cleared by verified test"],"missing verified synthetic credential cleanup")
     print("PASS stage5 actual Android migration/keystore/protected audio 7/7 (not Stage4 optical acceptance)")
     print("PASS Phase6 actual Android RSS history schema migration 2/2 (not Stage4 optical acceptance)")
+    print("PASS actual OS screen credential cancel/success and secure reveal 1/1 (not synthetic JVM authorization)")
     INDEPENDENT["verify_evidence"](root/"independent-install",proof)
 if __name__=="__main__":
     p=argparse.ArgumentParser();p.add_argument("action",choices=("prepare","verify"))

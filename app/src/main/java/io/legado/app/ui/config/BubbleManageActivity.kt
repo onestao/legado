@@ -58,6 +58,7 @@ import java.util.Locale
 
 class BubbleManageActivity : BaseActivity<ActivityThemeManageBinding>(),
     ColorPickerDialogListener {
+    override val usePlatformRootBack get() = !io.legado.app.help.config.AppConfig.isEInkMode
 
     override val binding by viewBinding(ActivityThemeManageBinding::inflate)
 

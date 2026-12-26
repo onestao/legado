@@ -697,8 +697,8 @@ class PlayerRawOpticsDeviceTest {
     }
 
     private fun await(scenario: ActivityScenario<AudioResourceManagementActivity>, tag: String, label: String,
+        deadline: Long = SystemClock.uptimeMillis() + 15_000,
         predicate: (Observation) -> Boolean): Observation {
-        val deadline = SystemClock.uptimeMillis() + 15_000
         var observation: Observation? = null
         while (SystemClock.uptimeMillis() < deadline) {
             scenario.onActivity { observation = observe(it, tag) }
@@ -708,8 +708,13 @@ class PlayerRawOpticsDeviceTest {
         throw AssertionError("Actual player did not reach $label: $observation")
     }
 
-    private fun snapshot(scenario: ActivityScenario<AudioResourceManagementActivity>, name: String): Bitmap {
+    private fun snapshot(scenario: ActivityScenario<AudioResourceManagementActivity>, name: String,
+        save: Boolean = true, receiptTag: String? = null,
+        receipt: ((Observation?,Observation?) -> Unit)? = null): Bitmap {
         lateinit var window: Window
+        lateinit var copyActivity: AudioResourceManagementActivity
+        var copyBefore: Observation? = null
+        var copyAfter: Observation? = null
         lateinit var decor: View
         lateinit var observer: android.view.ViewTreeObserver
         var width = 0; var height = 0
@@ -764,6 +769,8 @@ class PlayerRawOpticsDeviceTest {
                 assertTrue("Committed Window remains attached and hardware accelerated",decor.isAttachedToWindow&&decor.isHardwareAccelerated)
                 assertEquals("Window width changed after frame commit",width,decor.width)
                 assertEquals("Window height changed after frame commit",height,decor.height)
+                copyActivity=it
+                if(receiptTag!=null)copyBefore=observe(it,receiptTag)
             }
             // Keep the original instrumentation-thread copy request (the
             // legacy PixelCopy call may block in the native copy before it
@@ -773,7 +780,10 @@ class PlayerRawOpticsDeviceTest {
             PixelCopy.request(window, bitmap, { status ->
                 result.set(status)
                 copyAt.set(SystemClock.uptimeMillis())
-                done.countDown()
+                try {
+                    if(status==PixelCopy.SUCCESS&&receiptTag!=null)
+                        copyAfter=runCatching{observe(copyActivity,receiptTag)}.getOrNull()
+                }finally{done.countDown()}
             }, mainHandler)
             // Preserve the original 8s PixelCopy callback deadline; an actual
             // native ERROR_TIMEOUT (2) is still a hard failure, not retried.
@@ -783,7 +793,8 @@ class PlayerRawOpticsDeviceTest {
                 "result=${result.get()} frameCommitted=${commitAt.get()}")
             assertTrue("Actual PixelCopy deadline: $name",completed)
             assertEquals("Actual PixelCopy result: $name",PixelCopy.SUCCESS,result.get())
-            File(out, "$name.png").outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            receipt?.invoke(copyBefore,copyAfter)
+            if(save)saveSnapshot(name,bitmap)
             success=true
             return bitmap
         } finally {
@@ -792,6 +803,10 @@ class PlayerRawOpticsDeviceTest {
             // their own bitmap immediately; no failed image is published.
             if (!success && (!requested || done.count == 0L)) bitmap.recycle()
         }
+    }
+
+    private fun saveSnapshot(name:String,bitmap:Bitmap) {
+        File(out,"$name.png").outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG,100,it)) }
     }
 
     private fun rawRect(observation: Observation): IntRect {
@@ -1127,34 +1142,93 @@ class PlayerRawOpticsDeviceTest {
                     await(scenario, tag, "real cover, measured local source and initial raw sample") {
                         it.coverReady && !it.coverFallbackRequested && it.localScrim && !it.ordinaryScrim && it.sample?.sampleAvailable == true
                     }
-                    // Allow the actual rate-limited final cover decode recording
-                    // to settle, then prove the baseline didn't change during PixelCopy.
-                    if (!reader) SystemClock.sleep(250)
-                    var stableSource: Pair<Int,String>? = null
-                    var stableSince = 0L
-                    val before = await(scenario, tag, "stable source and actual chromatic-off sample") {
-                        val sample = it.sample
-                        val ready = it.coverReady && sample?.let { d ->
-                            d.sampleAvailable && d.actualChromatic == false
-                        } == true
-                        if (!reader) ready else {
-                            // A newly composed body can still publish a legitimate
-                            // source revision after the initial cover-ready sample.
-                            // Establish one stable actual source/capture identity
-                            // for a full second, with the original 15s deadline.
-                            val signature = sample?.takeIf { ready && it.sourceCurrentStatic }
-                                ?.let { d -> d.canonicalCaptures to d.sourceCaptureState }
-                            val now = SystemClock.uptimeMillis()
-                            if (signature == null || signature != stableSource) {
-                                stableSource = signature
-                                stableSince = now
-                                false
-                            } else now - stableSince >= 1000L
+                    // The reader's source can legitimately advance while a
+                    // native frame is queued; establish an actual stationary
+                    // copy/toggle transaction instead of counting work after
+                    // PNG compression/preflight as part of the neutral frame.
+                    fun stableBefore(deadline:Long):Observation {
+                        var stableSource: Pair<Int,String>? = null
+                        var stableSince = 0L
+                        return await(scenario, tag, "stable source and actual chromatic-off sample",deadline) {
+                            val sample=it.sample
+                            val ready=it.coverReady&&sample?.let{d->d.sampleAvailable&&d.actualChromatic==false}==true
+                            if(!reader)ready else {
+                                val signature=sample?.takeIf{ready&&it.sourceCurrentStatic}
+                                    ?.let{d->d.canonicalCaptures to d.sourceCaptureState}
+                                val now=SystemClock.uptimeMillis()
+                                if(signature==null||signature!=stableSource) {
+                                    stableSource=signature
+                                    stableSince=now
+                                    false
+                                } else now-stableSince>=1000L
+                            }
                         }
                     }
-                    val rect = rawRect(before)
-                    assertTrue(before.localScrim && !before.ordinaryScrim)
-                    scenario.onActivity { activity ->
+                    fun revision(o:Observation):Int=checkNotNull(
+                        Regex("source=(\\d+)").find(checkNotNull(o.sample).sourceCaptureState)
+                    ).groupValues[1].toInt()
+                    fun sameSource(reference:Observation,actual:Observation):Boolean {
+                        val first=checkNotNull(reference.sample);val next=checkNotNull(actual.sample)
+                        return actual.coverReady&&next.sampleAvailable&&next.sourceCurrentStatic&&
+                            first.canonicalCaptures==next.canonicalCaptures&&
+                            first.sourceCaptureState==next.sourceCaptureState&&
+                            rawRect(actual)==rawRect(reference)
+                    }
+                    data class ReaderNeutral(val before:Observation,val request:Observation,
+                        val copied:Observation,val preToggle:Observation,val frame:Bitmap)
+                    fun acquireReaderNeutral():ReaderNeutral {
+                        val deadline=SystemClock.uptimeMillis()+15_000
+                        var rejected=0
+                        while(SystemClock.uptimeMillis()<deadline) {
+                            val first=stableBefore(deadline)
+                            assertTrue(first.localScrim&&!first.ordinaryScrim)
+                            var request:Observation?=null
+                            var copied:Observation?=null
+                            val frame=snapshot(scenario,"$name-chromatic-off",save=false,receiptTag=tag) {a,b->
+                                request=a;copied=b
+                            }
+                            var accepted=false
+                            try {
+                                val pre=checkNotNull(request){"Missing actual neutral copy request receipt"}
+                                val post=checkNotNull(copied){"Missing actual neutral PixelCopy callback receipt"}
+                                var toggle:Observation?=null
+                                scenario.onActivity { activity->
+                                    toggle=observe(activity,tag)
+                                    val current=checkNotNull(toggle){"Missing actual pre-toggle receipt"}
+                                    val observations=listOf(pre,post,current)
+                                    assertTrue("Neutral transaction uses the exact mounted control",
+                                        observations.all { o->o.coverReady&&rawRect(o)==rawRect(first)&&
+                                            o.sample?.actualChromatic==false })
+                                    if(observations.all{sameSource(first,it)}) {
+                                        assertTrue("Neutral copy transaction must close within original 15s",
+                                            SystemClock.uptimeMillis()<=deadline)
+                                        PlayerLensDeviceProbe.setChromatic(true)
+                                        accepted=true
+                                    }
+                                }
+                                if(accepted) return ReaderNeutral(first,pre,post,checkNotNull(toggle),frame)
+                                val last=checkNotNull(toggle)
+                                // Only an observed monotonic real source revision
+                                // BEFORE the chromatic toggle invalidates a baseline.
+                                // No PixelCopy error or A/B effect failure is retried.
+                                val revs=listOf(first,pre,post,last).map(::revision)
+                                val counts=listOf(first,pre,post,last).map{checkNotNull(it.sample).canonicalCaptures}
+                                assertTrue("Invalid neutral receipt must be a known real upstream source revision, not an optical failure",
+                                    revs.zipWithNext().all{(x,y)->y>=x}&&revs.last()>revs.first()&&
+                                        counts.zipWithNext().all{(x,y)->y>=x})
+                                rejected++
+                                File(out,"$name-metrics.txt").appendText(
+                                    "rejected-neutral-source-precondition attempt=$rejected revisions=$revs captures=$counts beforeAnyToggle=true\n")
+                            }finally{if(!accepted)frame.recycle()}
+                        }
+                        throw AssertionError("Actual neutral source never stationary through PixelCopy and pre-toggle within original 15s; rejected=$rejected")
+                    }
+                    if(!reader)SystemClock.sleep(250)
+                    val readerBaseline=if(reader)acquireReaderNeutral() else null
+                    val before=readerBaseline?.before ?: stableBefore(SystemClock.uptimeMillis()+15_000)
+                    val rect=rawRect(before)
+                    assertTrue(before.localScrim&&!before.ordinaryScrim)
+                    fun verifyColors()=scenario.onActivity { activity ->
                         val baseColors=playerColorsForPalette(ReaderSheetStyle.resolve(activity))
                         val opacity=if(reader)UiDesignPreferences.readGlassSurface(app,UiGlassSurface.PLAYER_DOCK).opacityPercent else null
                         val colors=if(opacity!=null)playerRealGlassControlColors(baseColors,opacity) else baseColors
@@ -1185,34 +1259,62 @@ class PlayerRawOpticsDeviceTest {
                         val msg="realDockTintAlpha=${tint!!.alpha} realLocalTintAlpha=${localTint.alpha} sourceBounds=${bounds.map{it.toArgb().toUInt().toString(16)}} localFill=${sample.materialFillArgb.toUInt().toString(16)} localInk=${sample.materialInkArgb.toUInt().toString(16)}"
                         File(out,"$name-metrics.txt").appendText("$msg\n")
                     }
-                    android.util.Log.i("LegadoPlayerOptics","$name neutral ready $before")
-                    println("PLAYER-RAW-OPTICS $name neutral ready $before")
-                    System.out.flush()
-                    val off = snapshot(scenario, "$name-chromatic-off")
+                    if(!reader) {
+                        verifyColors()
+                        android.util.Log.i("LegadoPlayerOptics","$name neutral ready $before")
+                        println("PLAYER-RAW-OPTICS $name neutral ready $before")
+                        System.out.flush()
+                    }
+                    val off = readerBaseline?.frame ?: snapshot(scenario, "$name-chromatic-off")
                     try {
-                        coverGradientPreflight(cover,off.width,off.height,rect,illustrated,name)
-                        val offObserved = await(scenario, tag, "unchanged actual neutral shader baseline") {
+                        if(!reader)coverGradientPreflight(cover,off.width,off.height,rect,illustrated,name)
+                        val offObserved = readerBaseline?.copied ?: await(scenario, tag, "unchanged actual neutral shader baseline") {
                             it.coverReady && it.sample?.let { sample -> sample.sampleAvailable && sample.actualChromatic == false } == true
                         }
                         // Persist both actual producer receipts BEFORE any baseline assertion.
                         // sourceCaptureState already reports the real source/captured revisions,
                         // current plan and deferred/cause flags; do not trigger another draw.
                         val neutralReceipt="neutral-baseline-before=$before\nneutral-baseline-after-copy=$offObserved"
-                        File(out,"$name-metrics.txt").appendText("$neutralReceipt\n")
-                        android.util.Log.i("LegadoPlayerOptics","$name $neutralReceipt")
+                        if(!reader){
+                            File(out,"$name-metrics.txt").appendText("$neutralReceipt\n")
+                            android.util.Log.i("LegadoPlayerOptics","$name $neutralReceipt")
+                        }
                         assertEquals(false,offObserved.sample!!.actualChromatic)
                         assertEquals(rect, rawRect(offObserved))
                         assertEquals(before.sample!!.canonicalCaptures, offObserved.sample!!.canonicalCaptures)
-                        scenario.onActivity { PlayerLensDeviceProbe.setChromatic(true) }
+                        if(!reader)scenario.onActivity { PlayerLensDeviceProbe.setChromatic(true) }
                         val ready = await(scenario, tag, "real new local optical draw") {
                             it.sample?.let { d -> d.sampleAvailable && d.actualChromatic == true && d.localDraws > checkNotNull(offObserved.sample).localDraws } == true
                         }
-                        val on = snapshot(scenario, "$name-chromatic-on")
+                        var onRequest:Observation?=null
+                        var onCopied:Observation?=null
+                        val on = if(reader)snapshot(scenario,"$name-chromatic-on",save=false,receiptTag=tag){a,b->
+                            onRequest=a;onCopied=b
+                        } else snapshot(scenario,"$name-chromatic-on")
                         try {
-                            val after = await(scenario, tag, "actual chromatic-on sample after PixelCopy") {
+                            val after = if(reader)checkNotNull(onCopied){"Missing actual chromatic PixelCopy callback receipt"}
+                            else await(scenario, tag, "actual chromatic-on sample after PixelCopy") {
                                 it.sample?.let { sample -> sample.sampleAvailable && sample.actualChromatic == true } == true
                             }
                             assertEquals(true,after.sample!!.actualChromatic)
+                            if(reader) {
+                                val request=checkNotNull(onRequest){"Missing actual chromatic copy request receipt"}
+                                // Native copy has completed, so these writes cannot
+                                // affect the observed source receipts. Retain both
+                                // originals even for a genuine failed A/B.
+                                saveSnapshot("$name-chromatic-off",off)
+                                saveSnapshot("$name-chromatic-on",on)
+                                val neutral=checkNotNull(readerBaseline)
+                                val transactionReceipt="$neutralReceipt\nneutral-copy-request=${neutral.request}\n"+
+                                    "neutral-pre-toggle=${neutral.preToggle}\nchromatic-transaction-ready=$ready\n"+
+                                    "chromatic-copy-request=$request\nchromatic-copy-callback=$after\n"
+                                File(out,"$name-metrics.txt").appendText(transactionReceipt)
+                                android.util.Log.i("LegadoPlayerOptics","$name $transactionReceipt")
+                                assertTrue("The one chromatic A/B pair retains the exact neutral source at request and callback",
+                                    listOf(ready,request,after).all{sameSource(before,it)&&it.sample?.actualChromatic==true})
+                                coverGradientPreflight(cover,off.width,off.height,rect,illustrated,name)
+                                verifyColors()
+                            }
                             assertEquals(rect, rawRect(ready)); assertEquals(rect, rawRect(after))
                             assertEquals("Control-only change must not re-record the source", before.sample!!.canonicalCaptures, after.sample!!.canonicalCaptures)
                             val modes="before=$before\nafter=$after"
@@ -1521,7 +1623,14 @@ class PlayerRawOpticsDeviceTest {
                             opticalFailures.drop(1).forEach(failure::addSuppressed)
                             throw failure
                         }
-                    } finally { off.recycle() }
+                    } finally {
+                        // A failed actual ON capture is not retried; preserve
+                        // the successfully copied neutral frame for diagnosis.
+                        try {
+                            if(reader&&!File(out,"$name-chromatic-off.png").isFile)
+                                saveSnapshot("$name-chromatic-off",off)
+                        }finally{off.recycle()}
+                    }
                 } finally {
                     scenario.onActivity { player?.setForegroundActive(false) }
                 }

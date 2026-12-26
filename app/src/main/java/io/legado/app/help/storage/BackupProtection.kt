@@ -26,6 +26,16 @@ internal sealed class BackupProtection : Closeable {
     object BasicExplicit:BackupProtection() { override fun close()=Unit }
     companion object {
         const val MIN_CODE_POINTS=15
+        private const val GENERATED_ALPHABET="0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+        /** 12 independent uniform Base32 symbols (60 bits), grouped to ease transcription.
+         * Separators are part of the exact passphrase; no normalization on restore. */
+        fun generatePassphrase():CharArray {
+            val random=java.security.SecureRandom()
+            return CharArray(15){ index->
+                if(index==3||index==7||index==11)'-'
+                else GENERATED_ALPHABET[random.nextInt(GENERATED_ALPHABET.length)]
+            }
+        }
         fun eligible(password:CharArray):Boolean {
             if(password.isEmpty()||password.size>4096 ||
                 !Charsets.UTF_8.newEncoder().canEncode(java.nio.CharBuffer.wrap(password)))return false

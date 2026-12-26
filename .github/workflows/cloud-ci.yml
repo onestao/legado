@@ -1773,8 +1773,9 @@ jobs:
           grep -Fx Success visual-device-results/stage5-instrumentation-install.txt
           run_group() {
             local group="$1" filter="$2"
+            shift 2
             set +e
-            timeout 180 adb shell am instrument -w -r -e class "$filter" "$PKG.test/androidx.test.runner.AndroidJUnitRunner" | tee "visual-device-results/stage5-$group.txt"
+            timeout 180 adb shell am instrument -w -r -e class "$filter" "$@" "$PKG.test/androidx.test.runner.AndroidJUnitRunner" | tee "visual-device-results/stage5-$group.txt"
             local results=("${PIPESTATUS[@]}")
             set -e
             printf '%s\n' "${results[@]}" > "visual-device-results/stage5-$group.exit"
@@ -1814,6 +1815,38 @@ jobs:
           test -z "$(adb shell ip -6 route show default | tr -d '\r')"
           mapfile -t SERIALS < <(adb devices | awk '$2 == "device" && $1 ~ /^emulator-[0-9]+$/ {print $1}')
           test "${#SERIALS[@]}" -eq 1
+          # Separate actual OS-authentication case, on exactly the disposable offline guest.
+          # If the test is interrupted, recover only its proven synthetic lock.
+          test "${#SERIALS[@]}" -eq 1
+          test "$(adb devices | awk '$2=="device"{n++} END{print n+0}')" = 1
+          serial="${SERIALS[0]}"
+          marker=/data/local/tmp/legado-backup-recall-fixture
+          test "$(adb -s "$serial" shell "test ! -e $marker && echo absent" | tr -d '\r')" = absent
+          timeout 15 adb -s "$serial" shell am force-stop "$PKG.test"
+          timeout 15 adb -s "$serial" shell am force-stop "$PKG"
+          timeout 30 adb -s "$serial" shell pm clear "$PKG" | grep -Fx Success
+          cleanup_recall() {
+            # Close any secure reveal before routine diagnostics, even on timeout.
+            timeout 15 adb -s "$serial" shell am force-stop "$PKG.test" >/dev/null || return 1
+            timeout 15 adb -s "$serial" shell am force-stop "$PKG" >/dev/null || return 1
+            local state
+            state=$(timeout 15 adb -s "$serial" shell "if test -f $marker; then cat $marker; else echo absent; fi" | tr -d '\r') || return 1
+            if [[ "$state" == owned ]]; then
+              # Only the test writes this marker after confirming an insecure baseline.
+              # A failed verify is NOT permission to clear any other credential.
+              timeout 15 adb -s "$serial" shell locksettings verify --old 739482 >/dev/null 2>&1 || return 1
+              timeout 15 adb -s "$serial" shell locksettings clear --old 739482 >/dev/null 2>&1 || return 1
+              timeout 15 adb -s "$serial" shell rm "$marker" >/dev/null || return 1
+              return 1 # Recovery is cleanup, not successful authentication evidence.
+            fi
+            [[ "$state" == cleared ]] || return 1
+            timeout 15 adb -s "$serial" shell rm "$marker" >/dev/null || return 1
+            printf '%s\n' 'PASS synthetic credential cleared by verified test' > visual-device-results/stage5-backup-recall-cleanup.txt
+          }
+          trap 'cleanup_recall || true' EXIT
+          run_group backup-recall 'io.legado.app.help.storage.BackupRecallCredentialDeviceTest#actualScreenCredentialCancelSuccessAndSecureReveal' -e backup_recall_fixture disposable-emulator-only
+          cleanup_recall
+          trap - EXIT
           python3 .github/scripts/compose-stage5-independent-dav.py --serial "${SERIALS[0]}" \
             --app-apk "$VISUAL_APK" --test-apk "$VISUAL_TEST_APK" \
             --proof visual-device-results/stage5-build-identity.json --evidence visual-device-results/independent-install

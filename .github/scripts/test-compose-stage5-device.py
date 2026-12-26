@@ -42,6 +42,8 @@ class Stage5DeviceContract(unittest.TestCase):
                 "INSTRUMENTATION_CODE: -1"])
             (self.root/f"stage5-{group}.txt").write_text("\n".join(lines)+"\n")
             (self.root/f"stage5-{group}.exit").write_text("0\n0\n")
+        # Synthetic parser receipt only; actual cleanup is emitted by CI after the real test.
+        (self.root/"stage5-backup-recall-cleanup.txt").write_text("PASS synthetic credential cleared by verified test\n")
         # Parser-only independent-owner evidence; no actual device use.
         i=self.root/"independent-install";i.mkdir()
         cls=DEFS["INDEPENDENT"]["CLASS"]
@@ -91,7 +93,8 @@ class Stage5DeviceContract(unittest.TestCase):
     def test_exact_new_methods_and_successful_parser_fixture(self):
         for group,method in BGM_GROUPS.items():
             self.assertEqual(CASES[group],{method})
-        self.assertEqual(sum(len(v) for k,v in CASES.items() if k!="rss-migration"),7)
+        self.assertEqual(sum(len(v) for k,v in CASES.items() if k not in ("rss-migration","backup-recall")),7)
+        self.assertEqual(CASES["backup-recall"], {"io.legado.app.help.storage.BackupRecallCredentialDeviceTest#actualScreenCredentialCancelSuccessAndSecureReveal"})
         self.assertEqual(CASES["rss-migration"],{
             "io.legado.app.RssReadHistoryIdentityMigrationTest#migration118To119PreservesAllFieldsAndIndependentSourceHistoryAndArticleReadState",
             "io.legado.app.RssReadHistoryIdentityMigrationTest#migration117Through119RetainsRolePolicyDefaultsAndLegacyHistory",
@@ -100,6 +103,15 @@ class Stage5DeviceContract(unittest.TestCase):
             self.verify(self.root)
         self.assertIn("7/7",output.getvalue())
         self.assertIn("RSS history schema migration 2/2",output.getvalue())
+        self.assertIn("actual OS screen credential cancel/success and secure reveal 1/1",output.getvalue())
+        receipt=self.root/"stage5-backup-recall-cleanup.txt"
+        original=receipt.read_text()
+        receipt.write_text("recovery only\n")
+        with self.assertRaisesRegex(ValueError,"missing verified synthetic credential cleanup"):self.verify(self.root)
+        receipt.write_text(original)
+        recall=self.root/"stage5-backup-recall.txt"
+        recall.write_text(recall.read_text().replace("STATUS_CODE: 0","STATUS_CODE: -3",1))
+        with self.assertRaisesRegex(ValueError,"failure/skip backup-recall"):self.verify(self.root)
     def test_rss_migration_missing_or_skipped_is_rejected(self):
         p=self.root/"stage5-rss-migration.txt"
         old=p.read_text()

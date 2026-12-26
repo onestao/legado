@@ -52,6 +52,7 @@ class TxtTocRuleActivity : VMBaseActivity<ActivityTxtTocRuleBinding, TxtTocRuleV
     SelectActionBar.CallBack,
     TxtTocRuleEditComposeDialog.Callback,
     MenuItem.OnMenuItemClickListener {
+    override val usePlatformRootBack get() = !io.legado.app.help.config.AppConfig.isEInkMode
 
     override val viewModel by viewModels<TxtTocRuleViewModel>()
     override val binding by viewBinding(ActivityTxtTocRuleBinding::inflate)

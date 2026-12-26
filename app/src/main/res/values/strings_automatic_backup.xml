@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="backup_auto_switch">Automatic backup</string>
+    <string name="backup_auto_type">Automatic backup type</string>
+    <string name="backup_auto_type_help">Choose independently of the switch. Changing the type while paused does not start backup.</string>
+    <string name="backup_auto_schedule_help">Checks when the app is used, approximately once per day. Pausing stops future automatic attempts.</string>
+    <string name="backup_auto_credential">Saved backup passphrase</string>
+    <string name="backup_auto_credential_ready">Saved passphrase verified on this device. Use the automatic backup switch to enable or pause.</string>
+    <string name="backup_auto_credential_missing">No usable saved passphrase. Required for automatic full backup.</string>
+    <string name="backup_auto_credential_checking">Checking the local encrypted passphrase…</string>
+    <string name="backup_auto_full_blocked">Automatic full backup selected, but the saved passphrase is unavailable. Reconfigure it; nothing will be uploaded unprotected.</string>
+    <string name="backup_auto_full_enable_help">Enable automatic full backup with a validated, locally protected passphrase. Backups use your existing destination configuration. If the saved credential is unavailable, set a new one; no automatic fallback to basic.</string>
+    <string name="backup_auto_new_help">At least 15 characters. The password is encrypted on this device. Setting it separately does not enable automatic backup; configuring it after confirming enablement does.</string>
+    <string name="backup_auto_reuse_help">Explicitly copy the eligible app password into the independent encrypted backup credential. A paused automatic backup stays paused.</string>
+    <string name="backup_auto_generate">Generate easy-to-copy passphrase</string>
+    <string name="backup_auto_generated_save">Save the displayed four groups securely offline, including the hyphens. This is shown only in this dialog. A new password cannot unlock old backups.</string>
+    <string name="backup_auto_generated_saved">I have saved the generated password</string>
+    <string name="backup_auto_type_full">Full (encrypted)</string>
+    <string name="backup_auto_type_basic">Basic (no private data)</string>
+</resources>

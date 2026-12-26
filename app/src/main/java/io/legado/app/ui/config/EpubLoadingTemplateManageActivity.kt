@@ -33,6 +33,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class EpubLoadingTemplateManageActivity : BaseActivity<ActivityThemeManageBinding>() {
+    override val usePlatformRootBack get() = !io.legado.app.help.config.AppConfig.isEInkMode
     override val binding by viewBinding(ActivityThemeManageBinding::inflate)
     private val templates = mutableStateOf(EpubLoadingTemplate.builtins)
     private val selectedId = mutableStateOf(EpubLoadingTemplate.default.id)

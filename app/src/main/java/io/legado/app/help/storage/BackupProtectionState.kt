@@ -25,6 +25,7 @@ internal object BackupProtectionState {
     private const val ALIAS="legado.backup.password.v1"
     private const val BLOB="password_v1"
     private const val MODE="automatic_mode"
+    private const val SELECTED="automatic_preferred_mode"
     private const val LAST_BASIC="last_basic_backup"
     private const val VERSION:Byte=1
     private val aad=ALIAS.toByteArray(Charsets.US_ASCII)
@@ -38,31 +39,71 @@ internal object BackupProtectionState {
         AutomaticMode.entries.firstOrNull{it.name==raw}?:AutomaticMode.PAUSED
     }
 
-    fun configureNewPassword(context:Context,password:CharArray,confirmation:CharArray)=synchronized(lock){
+    /** Active mode is authoritative for old installations. Paused selection never enables a job. */
+    fun preferredAutomaticMode(context:Context):AutomaticMode=synchronized(lock) {
+        val active=automaticMode(context)
+        if(active!=AutomaticMode.PAUSED)return@synchronized active
+        val selected=try{prefs(context).getString(SELECTED,null)}catch(_:Exception){null}
+        AutomaticMode.entries.firstOrNull{it!=AutomaticMode.PAUSED&&it.name==selected}
+            ?: if(try{prefs(context).contains(BLOB)}catch(_:Exception){false})AutomaticMode.FULL
+            else AutomaticMode.BASIC_ONLY
+    }
+
+    fun selectPausedMode(context:Context,mode:AutomaticMode)=synchronized(lock) {
+        require(mode!=AutomaticMode.PAUSED)
+        check(automaticMode(context)==AutomaticMode.PAUSED)
+        persistenceUncertain=true
+        check(prefs(context).edit().putString(MODE,AutomaticMode.PAUSED.name)
+            .putString(SELECTED,mode.name).commit()) {"备份设置保存失败"}
+        persistenceUncertain=false
+    }
+
+    /** A stored credential is only considered ready after actual Keystore verification.
+     * This is called on IO; never expose or log decrypted material. */
+    fun fullCredentialReady(context:Context):Boolean=synchronized(lock) {
+        if(persistenceUncertain)return@synchronized false
+        try{storedFull(context).use{};true}catch(_:Exception){false}
+    }
+
+    fun resumeAutomaticFull(context:Context,explicitlyConfirmed:Boolean)=synchronized(lock) {
+        require(explicitlyConfirmed) {"完整备份需要明确启用"}
+        storedFull(context).use{}
+        persistenceUncertain=true
+        check(prefs(context).edit().putString(MODE,AutomaticMode.FULL.name)
+            .putString(SELECTED,AutomaticMode.FULL.name).commit()) {"备份设置保存失败"}
+        persistenceUncertain=false
+    }
+
+    fun configureNewPassword(context:Context,password:CharArray,confirmation:CharArray,
+        activateAutomatic:Boolean=true)=synchronized(lock){
         val snapshot=password.copyOf()
         val confirmed=confirmation.copyOf()
         try{
             if(!BackupProtection.eligible(snapshot)||!snapshot.contentEquals(confirmed))throw BackupProtectionRequired()
-            persist(context,snapshot)
+            persist(context,snapshot,activateAutomatic)
         }finally{snapshot.fill('\u0000');confirmed.fill('\u0000')}
     }
-    fun configureReuseExistingPassword(context:Context,explicitlyConfirmed:Boolean)=synchronized(lock){
+    fun configureReuseExistingPassword(context:Context,explicitlyConfirmed:Boolean,
+        activateAutomatic:Boolean=true)=synchronized(lock){
         if(!explicitlyConfirmed)throw BackupProtectionRequired()
         val password=LocalConfig.password?.toCharArray()?:throw BackupProtectionRequired()
         try{
             if(!BackupProtection.eligible(password))throw BackupProtectionRequired()
-            persist(context,password)
+            persist(context,password,activateAutomatic)
         }finally{password.fill('\u0000')}
     }
     fun chooseAutomaticBasic(context:Context,explicitlyConfirmed:Boolean)=synchronized(lock){
         require(explicitlyConfirmed) {"基础设置备份需要明确选择"}
         persistenceUncertain=true
-        check(prefs(context).edit().putString(MODE,AutomaticMode.BASIC_ONLY.name).commit()) {"备份设置保存失败"}
+        check(prefs(context).edit().putString(MODE,AutomaticMode.BASIC_ONLY.name)
+            .putString(SELECTED,AutomaticMode.BASIC_ONLY.name).commit()) {"备份设置保存失败"}
         persistenceUncertain=false
     }
     fun pauseAutomatic(context:Context)=synchronized(lock){
+        val selected=preferredAutomaticMode(context)
         persistenceUncertain=true
-        check(prefs(context).edit().putString(MODE,AutomaticMode.PAUSED.name).commit()) {"备份设置保存失败"}
+        check(prefs(context).edit().putString(MODE,AutomaticMode.PAUSED.name)
+            .putString(SELECTED,selected.name).commit()) {"备份设置保存失败"}
         persistenceUncertain=false
     }
     fun lastBasicBackup(context:Context):Long=synchronized(lock){
@@ -75,10 +116,27 @@ internal object BackupProtectionState {
     // Existing generic manual backup callers are never silently downgraded to basic.
     fun configuredFull(context:Context):BackupProtection.Full=synchronized(lock){
         if(automaticMode(context)!=AutomaticMode.FULL)throw BackupProtectionRequired()
+        storedFull(context)
+    }
+
+    /** Metadata only; used to warn before overwriting an existing local credential. */
+    fun hasSavedCredential(context:Context):Boolean=synchronized(lock){
+        // If the existence check itself fails, insist on replacement confirmation.
+        try{prefs(context).contains(BLOB)}catch(_:Exception){true}
+    }
+
+    /** One use, only after the actual OS-credential result has issued a fresh grant.
+     * The caller owns the array and must wipe it even if its view is cancelled. */
+    fun readForAuthenticatedReveal(context:Context,grant:BackupRevealRequestGate.Grant):CharArray=synchronized(lock){
+        if(!grant.consume()||persistenceUncertain)throw BackupProtectionRequired()
+        storedFull(context).use{it.takePassword()}
+    }
+
+    private fun storedFull(context:Context):BackupProtection.Full {
         val encoded=try{prefs(context).getString(BLOB,null)}catch(_:Exception){null}
             ?:throw BackupProtectionRequired()
         val password=try{decrypt(encoded)}catch(_:Exception){throw BackupProtectionRequired()}
-        try{BackupProtection.Full.authorized(password)}finally{password.fill('\u0000')}
+        return try{BackupProtection.Full.authorized(password)}finally{password.fill('\u0000')}
     }
 
     fun automaticProtection(context:Context,mode:AutomaticMode):BackupProtection=synchronized(lock) {
@@ -104,7 +162,7 @@ internal object BackupProtectionState {
             generateKey()
         }
     }
-    private fun persist(context:Context,password:CharArray) {
+    private fun persist(context:Context,password:CharArray,activateAutomatic:Boolean) {
         try{
             val encoded=Charsets.UTF_8.newEncoder().encode(CharBuffer.wrap(password))
             val bytes=ByteArray(encoded.remaining())
@@ -121,8 +179,18 @@ internal object BackupProtectionState {
             val verified=decrypt(sealed)
             try{require(verified.contentEquals(password))}finally{verified.fill('\u0000')}
             // Publish only after actual key use + readback. No plaintext/default SP or LocalConfig writes.
+            val wasUncertain=persistenceUncertain
+            val previousSelection=preferredAutomaticMode(context)
             persistenceUncertain=true
-            check(prefs(context).edit().putString(BLOB,sealed).putString(MODE,AutomaticMode.FULL.name).commit())
+            check(prefs(context).edit().putString(BLOB,sealed).apply {
+                if(activateAutomatic)putString(MODE,AutomaticMode.FULL.name)
+                    .putString(SELECTED,AutomaticMode.FULL.name)
+                else {
+                    // Save the paused choice before the new credential changes legacy fallback.
+                    putString(SELECTED,previousSelection.name)
+                    if(wasUncertain)putString(MODE,AutomaticMode.PAUSED.name)
+                }
+            }.commit())
             check(prefs(context).getString(BLOB,null)==sealed)
             persistenceUncertain=false
         }catch(_:Exception){throw BackupProtectionRequired()}

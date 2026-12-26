@@ -195,6 +195,7 @@
             android:launchMode="singleTask" />
         <activity
             android:name=".ui.main.bookshelf.BookshelfTagManageActivity"
+            android:enableOnBackInvokedCallback="true"
             android:launchMode="singleTask" />
         <!-- 音频播放界面 -->
         <activity
@@ -216,6 +217,7 @@
         <!-- 规则订阅 -->
         <activity
             android:name=".ui.rss.subscription.RuleSubActivity"
+            android:enableOnBackInvokedCallback="true"
             android:launchMode="singleTask" />
         <!-- 书源编辑 -->
         <activity
@@ -249,6 +251,7 @@
             android:launchMode="standard" />
         <activity
             android:name=".ui.autoTask.AutoTaskActivity"
+            android:enableOnBackInvokedCallback="true"
             android:launchMode="singleTop"
             android:screenOrientation="behind" />
         <activity
@@ -332,6 +335,7 @@
             android:launchMode="standard" />
         <activity
             android:name=".ui.config.BubbleManageActivity"
+            android:enableOnBackInvokedCallback="true"
             android:launchMode="standard" />
         <activity
             android:name=".ui.config.ReadAloudCapsuleStyleActivity"
@@ -351,6 +355,7 @@
             android:launchMode="standard" />
         <activity
             android:name=".ui.config.EpubLoadingTemplateManageActivity"
+            android:enableOnBackInvokedCallback="true"
             android:label="@string/epub_loading_templates"
             android:exported="false" />
         <activity
@@ -380,6 +385,7 @@
             android:windowSoftInputMode="adjustResize|stateHidden" />
         <activity
             android:name=".ui.config.CoverCollectionManageActivity"
+            android:enableOnBackInvokedCallback="true"
             android:launchMode="standard" />
         <activity
             android:name=".ui.config.CoverCollectionDetailActivity"
@@ -442,6 +448,7 @@
         <!-- txt目录规则管理 -->
         <activity
             android:name=".ui.book.toc.rule.TxtTocRuleActivity"
+            android:enableOnBackInvokedCallback="true"
             android:launchMode="singleTop"
             android:screenOrientation="behind" />
         <!-- 替换规则界面 -->
@@ -540,6 +547,7 @@
         <!-- 字典管理 -->
         <activity
             android:name=".ui.dict.rule.DictRuleActivity"
+            android:enableOnBackInvokedCallback="true"
             android:configChanges="orientation|screenSize"
             android:hardwareAccelerated="true" />
         <!-- 文件管理 -->

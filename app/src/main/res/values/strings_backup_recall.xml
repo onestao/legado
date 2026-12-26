@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="backup_reveal_title">Find saved passphrase on this device</string>
+    <string name="backup_reveal_menu_help">Verify with your screen lock to view the currently saved passphrase for 30 seconds. This cannot recover older overwritten passphrases or a missing device key.</string>
+    <string name="backup_reveal_auth_description">Confirm your device screen lock to view the saved backup passphrase.</string>
+    <string name="backup_reveal_auth_unavailable">Secure device credential verification is unavailable. No passphrase was revealed.</string>
+    <string name="backup_reveal_failed">Unable to read the saved passphrase after verification. Old encrypted backups still require their original passphrase.</string>
+    <string name="backup_reveal_notice">Keep this passphrase securely offline. This window hides after 30 seconds or when you leave the app. It shows only the current saved passphrase, not previous ones. A new device requires the original passphrase; resetting it cannot unlock old backups.</string>
+    <string name="backup_reveal_hidden_accessibility">Passphrase shown visually, intentionally excluded from accessibility text.</string>
+    <string name="backup_reveal_replace_title">Replace the saved passphrase?</string>
+    <string name="backup_reveal_replace_warning">Existing encrypted backups still require their original passphrase. Replacing the saved passphrase cannot recover old backups. If the current passphrase still works, find it on this device and save it before replacing it.</string>
+</resources>

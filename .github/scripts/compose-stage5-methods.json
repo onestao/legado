@@ -552,6 +552,15 @@
         "actualProtectedContinuationPreservesRoutesAndDeletedAccount"
       ],
       "path": "app/src/test/java/io/legado/app/help/storage/NativeCloudAccountPendingRestoreTest.kt"
+    },
+    "io.legado.app.help.storage.BackupRevealRequestGateTest": {
+      "methods": [
+        "noRequestCanceledAndReplayedResultCannotIssueGrant",
+        "destroyedViewRejectsLateResultAndWillNotReusePendingSlot",
+        "expiredChallengeAndExpiredOrRevokedGrantFailClosed",
+        "synchronousLaunchFailureCannotAuthorizeWithoutNewRequest"
+      ],
+      "path": "app/src/test/java/io/legado/app/help/storage/BackupRevealRequestGateTest.kt"
     }
   }
 }

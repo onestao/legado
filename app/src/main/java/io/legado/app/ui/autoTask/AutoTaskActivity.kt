@@ -32,6 +32,7 @@ import io.legado.app.utils.CronSchedule
 import kotlinx.coroutines.launch
 
 class AutoTaskActivity : VMBaseActivity<ActivityAutoTaskBinding, AutoTaskViewModel>() {
+    override val usePlatformRootBack get() = !io.legado.app.help.config.AppConfig.isEInkMode
 
     override val binding by viewBinding(ActivityAutoTaskBinding::inflate)
     override val viewModel by viewModels<AutoTaskViewModel>()

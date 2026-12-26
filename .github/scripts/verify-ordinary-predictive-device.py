@@ -12,10 +12,17 @@ from pathlib import Path
 decode = runpy.run_path(str(Path(__file__).with_name("decode-predictive-wm-back.py")))["decode"]
 NAMES = ("settings-child-before","settings-child-held","settings-child-cancelled",
          "settings-child-commit-held","settings-parent-return","settings-parent-held",
-         "list-before","list-held","list-cancelled","list-commit-held","main-return")
+         "list-before","list-held","list-cancelled","list-commit-held","main-return",
+         *tuple(prefix+"-"+stage for prefix in ("a2-dict","a2-bubble")
+                for stage in ("before","held","cancelled","commit-held","return")))
 HELD = {"settings-child-held":"ConfigActivity","settings-child-commit-held":"ConfigActivity",
-        "settings-parent-held":"MainActivity","list-held":"MainActivity","list-commit-held":"MainActivity"}
-PNG_ONLY=("settings-parent-before","main-before-list")
+        "settings-parent-held":"MainActivity","list-held":"MainActivity","list-commit-held":"MainActivity",
+        "a2-dict-held":"MainActivity","a2-dict-commit-held":"MainActivity",
+        "a2-bubble-held":"ConfigActivity","a2-bubble-commit-held":"ConfigActivity"}
+PNG_ONLY=("settings-parent-before","main-before-list","a2-dict-parent-before","a2-bubble-parent-before")
+A2_PHYSICAL={"DictRuleActivity","BubbleManageActivity"}
+A2_ORDINARY={"BookshelfTagManageActivity","RuleSubActivity","AutoTaskActivity","TxtTocRuleActivity",
+             "CoverCollectionManageActivity","EpubLoadingTemplateManageActivity"}
 
 def verify(path):
     p=Path(path)
@@ -23,6 +30,13 @@ def verify(path):
     assert {f.name for f in p.iterdir() if f.is_file()} == expected, "missing or unexpected actual ordinary Activity evidence"
     log=(p/"metrics.txt").read_text()
     assert "source=GLOBAL_TOUCHSCREEN" in log and "ACTUAL_ORDINARY_ACTIVITY_CROSS_ACTIVITY_CANCEL_AND_COMMIT=PASS" in log
+    # Fail closed on missing/duplicate A2 route receipts. Physical evidence is
+    # separately decoded below; no receipt claims held pixels for other roots.
+    a2=[line for line in log.splitlines() if line.startswith("A2_RUNTIME_QUIET=")]
+    expected_a2={f"A2_RUNTIME_QUIET={name} TERMINAL_RETURN=PASS" for name in A2_ORDINARY}|{
+        f"A2_RUNTIME_QUIET={name} TERMINAL_RETURN=PASS PHYSICAL_CANCEL_COMMIT=PASS" for name in A2_PHYSICAL}
+    assert len(a2)==8 and set(a2)==expected_a2,"missing/duplicate A2 quiet/return receipt"
+    assert "A2_ACTUAL_ROOTS_RUNTIME_QUIET_AND_TERMINAL=8/8 PHYSICAL_REPRESENTATIVES=2/2" in log
     geometry=set()
     data={}
     for name in NAMES+PNG_ONLY:
@@ -43,7 +57,9 @@ def verify(path):
         if data[name].get("animation_in_progress",False):
             failures.append(name+":not_idle")
     print(json.dumps({"os_server_cross_activity_gate":"PASS" if not failures else "NOT_PROVED",
-                      "whole_display_previous_page_visual_review":"REQUIRED","failed":failures,
+                      "whole_display_previous_page_visual_review":"REQUIRED",
+                      "a2_runtime_quiet_ordinary_roots":sorted(A2_ORDINARY),
+                      "a2_physical_representatives":sorted(A2_PHYSICAL),"failed":failures,
                       "decoded":data},indent=2))
     return not failures
 

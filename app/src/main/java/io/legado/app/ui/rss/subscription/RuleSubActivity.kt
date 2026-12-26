@@ -40,6 +40,7 @@ import kotlinx.coroutines.withContext
  */
 class RuleSubActivity : BaseActivity<ActivityRuleSubBinding>(),
     RuleSubEditComposeDialog.Callback {
+    override val usePlatformRootBack get() = !io.legado.app.help.config.AppConfig.isEInkMode
 
     override val binding by viewBinding(ActivityRuleSubBinding::inflate)
 

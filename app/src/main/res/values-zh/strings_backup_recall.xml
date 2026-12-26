@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="backup_reveal_title">找回本机已保存口令</string>
+    <string name="backup_reveal_menu_help">通过系统锁屏密码验证，查看本机当前保存的口令，30 秒后自动隐藏。无法找回曾被覆盖的旧口令或已失效的设备密钥。</string>
+    <string name="backup_reveal_auth_description">验证系统锁屏密码后查看保存的备份口令。</string>
+    <string name="backup_reveal_auth_unavailable">本机无法进行安全的系统身份验证，未显示口令。</string>
+    <string name="backup_reveal_failed">身份验证后仍无法读取本机口令。已有加密备份仍需要其原始口令。</string>
+    <string name="backup_reveal_notice">请安全地离线保存口令。本窗口将在 30 秒后或离开应用时隐藏。仅显示当前保存的口令，无法显示被覆盖的旧口令。更换设备仍需原始口令，重置不能解锁旧备份。</string>
+    <string name="backup_reveal_hidden_accessibility">口令仅视觉显示，出于安全考虑不通过无障碍文本提供。</string>
+    <string name="backup_reveal_replace_title">替换已保存的口令？</string>
+    <string name="backup_reveal_replace_warning">已有加密备份仍需要各自的原始口令。替换本机口令不会解锁旧备份。如果当前口令仍可用，请先通过本机找回并安全记录，再进行替换。</string>
+</resources>

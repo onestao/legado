@@ -27,6 +27,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class BookshelfTagManageActivity : BaseActivity<ActivityBookshelfTagManageBinding>() {
+    override val usePlatformRootBack get() = !io.legado.app.help.config.AppConfig.isEInkMode
 
     override val binding by viewBinding(ActivityBookshelfTagManageBinding::inflate)
     private val focusGroupId by lazy { intent.getLongExtra("groupId", BookGroup.IdAll) }

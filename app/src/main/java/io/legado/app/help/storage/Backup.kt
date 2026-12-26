@@ -179,7 +179,7 @@ object Backup {
         val local=AtomicReference<LocalOutcome?>()
         Coroutine.async {
             val initial=BackupProtectionState.automaticMode(appContext)
-            if(!shouldBackup(appContext,initial))return@async
+            if(initial==BackupProtectionState.AutomaticMode.PAUSED||!shouldBackup(appContext,initial))return@async
             delay(5000)
             runAutomaticBackupIfDue(appContext,local::set)?.let{outcome->
                 if(outcome.retainedPrevious||outcome.basicOnly)appContext.toastOnUi(outcome.localMessage(),Toast.LENGTH_LONG)
@@ -201,10 +201,11 @@ object Backup {
         mutex.withLock {
             withContext(IO) {
                 val mode=BackupProtectionState.automaticMode(context)
-                if(!shouldBackup(context,mode))return@withContext null
+                if(mode==BackupProtectionState.AutomaticMode.PAUSED||!shouldBackup(context,mode))return@withContext null
                 val protection=try{BackupProtectionState.automaticProtection(context,mode)}
                 catch(e:BackupProtectionRequired){
-                    promptProtection(context,e.message.orEmpty())
+                    if(BackupProtectionState.automaticMode(context)!=BackupProtectionState.AutomaticMode.PAUSED)
+                        promptProtection(context,e.message.orEmpty())
                     return@withContext null
                 }
                 try{

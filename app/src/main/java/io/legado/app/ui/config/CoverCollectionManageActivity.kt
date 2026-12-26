@@ -32,6 +32,7 @@ import java.io.File
 import java.io.FileOutputStream
 
 class CoverCollectionManageActivity : BaseActivity<ActivityCoverCollectionManageBinding>() {
+    override val usePlatformRootBack get() = !io.legado.app.help.config.AppConfig.isEInkMode
 
     override val binding by viewBinding(ActivityCoverCollectionManageBinding::inflate)
 

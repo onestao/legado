@@ -69,10 +69,12 @@ internal class BackupPasswordDialog : ComposeDialogFragment() {
                     // Deliberately transient, not rememberSaveable or EditText view state.
                     var first by remember{mutableStateOf("")}
                     var second by remember{mutableStateOf("")}
+                    var generatedVisible by remember{mutableStateOf(false)}
+                    var generatedSaved by remember{mutableStateOf(false)}
                     var invalid by remember{mutableStateOf(false)}
                     var firstTooLong by remember{mutableStateOf(false)}
                     var secondTooLong by remember{mutableStateOf(false)}
-                    DisposableEffect(Unit){onDispose{first="";second=""}}
+                    DisposableEffect(Unit){onDispose{first="";second="";generatedVisible=false}}
                     AppDialogFrame(
                         title=stringResource(when(actual){
                             Mode.NEW->R.string.backup_protection_new
@@ -81,7 +83,7 @@ internal class BackupPasswordDialog : ComposeDialogFragment() {
                             Mode.LEGACY->R.string.backup_protection_legacy_password
                         }),
                         message=stringResource(when{
-                            actual==Mode.NEW->R.string.backup_protection_new_help
+                            actual==Mode.NEW->R.string.backup_auto_new_help
                             actual==Mode.MANUAL->R.string.backup_protection_once_help
                             actual==Mode.LEGACY->R.string.backup_protection_legacy_password_help
                             rejected->R.string.backup_protection_wrong_password
@@ -89,10 +91,24 @@ internal class BackupPasswordDialog : ComposeDialogFragment() {
                         }),
                         content={
                             Column(verticalArrangement=Arrangement.spacedBy(10.dp)) {
-                                PasswordField(first,{firstTooLong=it.length>4096;first=if(firstTooLong)"" else it;invalid=false},
+                                if(actual==Mode.NEW||actual==Mode.MANUAL){
+                                    LegadoMiuixActionButton(stringResource(R.string.backup_auto_generate),palette,onClick={
+                                        val generated=BackupProtection.generatePassphrase()
+                                        try{
+                                            first=String(generated);second=first
+                                            firstTooLong=false;secondTooLong=false;invalid=false;generatedVisible=true;generatedSaved=false
+                                        }finally{generated.fill('\u0000')}
+                                    },modifier=Modifier.testTag("backup-password-generate"))
+                                    if(generatedVisible){
+                                        Text(first,color=style.primaryText)
+                                        Text(stringResource(R.string.backup_auto_generated_save),color=style.primaryText)
+                                        if(!generatedSaved)LegadoMiuixActionButton(stringResource(R.string.backup_auto_generated_saved),palette,onClick={generatedSaved=true},modifier=Modifier.testTag("backup-password-generated-saved"))
+                                    }
+                                }
+                                PasswordField(first,{generatedVisible=false;firstTooLong=it.length>4096;first=if(firstTooLong)"" else it;invalid=false},
                                     stringResource(R.string.backup_protection_password),"backup-password")
                                 if(actual==Mode.NEW||actual==Mode.MANUAL) PasswordField(second,
-                                    {secondTooLong=it.length>4096;second=if(secondTooLong)"" else it;invalid=false},
+                                    {generatedVisible=false;secondTooLong=it.length>4096;second=if(secondTooLong)"" else it;invalid=false},
                                     stringResource(R.string.backup_protection_confirm_password),"backup-confirm-password")
                                 if(firstTooLong||secondTooLong)Text(stringResource(R.string.backup_protection_password_too_long),color=style.primaryText)
                                 else if(invalid) Text(stringResource(if(actual==Mode.NEW||actual==Mode.MANUAL)R.string.backup_protection_password_invalid
@@ -102,7 +118,7 @@ internal class BackupPasswordDialog : ComposeDialogFragment() {
                         actions={
                             LegadoMiuixActionButton(stringResource(R.string.cancel),palette,onClick={dismissAllowingStateLoss()},modifier=Modifier.testTag("backup-password-cancel"))
                             LegadoMiuixActionButton(stringResource(R.string.ok),palette,primary=true,onClick={
-                                if(firstTooLong||secondTooLong)return@LegadoMiuixActionButton
+                                if(firstTooLong||secondTooLong||(generatedVisible&&!generatedSaved))return@LegadoMiuixActionButton
                                 val input=Input(first.toCharArray(),if(actual==Mode.NEW||actual==Mode.MANUAL)second.toCharArray() else null)
                                 val valid=when(actual){
                                     Mode.NEW,Mode.MANUAL->BackupProtection.eligible(input.password)&&input.password.contentEquals(checkNotNull(input.confirmation))
@@ -112,7 +128,7 @@ internal class BackupPasswordDialog : ComposeDialogFragment() {
                                 if(!valid){input.close();invalid=true;return@LegadoMiuixActionButton}
                                 val deliver=callback
                                 if(consumed||deliver==null){input.close();return@LegadoMiuixActionButton}
-                                consumed=true;callback=null;first="";second=""
+                                consumed=true;callback=null;first="";second="";generatedVisible=false
                                 dismissAllowingStateLoss()
                                 deliver(input)
                             },modifier=Modifier.testTag("backup-password-confirm"))

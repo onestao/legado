@@ -1,6 +1,11 @@
 package io.legado.app.ui.config
 
+import android.app.KeyguardManager
+import android.content.ComponentName
 import android.content.Context
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
+import androidx.activity.result.contract.ActivityResultContracts
 import android.os.Bundle
 import android.view.Menu
 import android.view.MenuInflater
@@ -9,6 +14,7 @@ import android.view.View
 import androidx.core.content.edit
 import androidx.core.view.MenuProvider
 import androidx.fragment.app.activityViewModels
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import io.legado.app.R
 import io.legado.app.lib.webdav.DefaultWebDavAuthority
@@ -26,6 +32,7 @@ import io.legado.app.help.storage.BackupConfig
 import io.legado.app.help.storage.BackupProtection
 import io.legado.app.help.storage.BackupProtectionState
 import io.legado.app.help.storage.BackupProtectionRequired
+import io.legado.app.help.storage.BackupRevealRequestGate
 import io.legado.app.help.storage.ImportOldData
 import io.legado.app.help.storage.Restore
 import io.legado.app.lib.permission.Permissions
@@ -80,6 +87,13 @@ class BackupConfigFragment : ComposeSettingFragment(), MenuProvider {
     private val viewModel by activityViewModels<ConfigViewModel>()
     private var backupJob:Job?=null
     private var restoreJob:Job?=null
+    private var automaticCredentialReady:Boolean?=null
+    private var credentialCheckEpoch=0L
+    private val revealGate=BackupRevealRequestGate()
+    private var revealJob:Job?=null
+    private val revealLauncher=registerForActivityResult(ActivityResultContracts.StartActivityForResult()){result->
+        if(revealGate.acceptDeviceResult(result.resultCode))showAuthenticatedRevealIfResumed()
+    }
     private class PendingBackup(val basic:Boolean)
     private var pendingBackup:PendingBackup?=null
 
@@ -128,6 +142,7 @@ class BackupConfigFragment : ComposeSettingFragment(), MenuProvider {
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
         activity?.addMenuProvider(this, viewLifecycleOwner)
+        refreshAutomaticCredentialStatus()
         if (!LocalConfig.backupHelpVersionIsLast) {
             showHelp("webDavHelp")
         }
@@ -268,13 +283,15 @@ class BackupConfigFragment : ComposeSettingFragment(), MenuProvider {
                             summary = AppConfig.backupPath ?: getString(R.string.select_backup_path),
                             onClick = { selectBackupPath.launch() }
                         ),
+                        automaticBackupSwitch(),
+                        automaticBackupType(),
                         SettingActionSpec(
                             key="protectedBackupMode",
-                            title=getString(R.string.backup_protection_setup),
-                            summary=getString(when(BackupProtectionState.automaticMode(requireContext())){
-                                BackupProtectionState.AutomaticMode.FULL->R.string.backup_protection_auto_full
-                                BackupProtectionState.AutomaticMode.BASIC_ONLY->R.string.backup_protection_auto_basic
-                                BackupProtectionState.AutomaticMode.PAUSED->R.string.backup_protection_auto_pause
+                            title=getString(R.string.backup_auto_credential),
+                            summary=getString(when(automaticCredentialReady){
+                                true->R.string.backup_auto_credential_ready
+                                false->R.string.backup_auto_credential_missing
+                                null->R.string.backup_auto_credential_checking
                             }),
                             onClick=::showProtectionSettings
                         ),
@@ -567,44 +584,225 @@ class BackupConfigFragment : ComposeSettingFragment(), MenuProvider {
 
     private fun dialogHost()=BackupDialogHost(requireContext(),viewLifecycleOwner,childFragmentManager)
 
+    private fun refreshAutomaticCredentialStatus(){
+        val epoch=++credentialCheckEpoch
+        automaticCredentialReady=null
+        refreshSettings()
+        viewLifecycleOwner.lifecycleScope.launch{
+            val ready=withContext(IO){BackupProtectionState.fullCredentialReady(appCtx)}
+            if(epoch==credentialCheckEpoch&&isAdded&&view!=null){
+                automaticCredentialReady=ready
+                refreshSettings()
+            }
+        }
+    }
+
+    private fun automaticBackupSwitch():SettingSwitchSpec {
+        val mode=BackupProtectionState.automaticMode(requireContext())
+        val status=when(mode){
+            BackupProtectionState.AutomaticMode.PAUSED->R.string.backup_protection_auto_pause
+            BackupProtectionState.AutomaticMode.BASIC_ONLY->R.string.backup_protection_auto_basic
+            BackupProtectionState.AutomaticMode.FULL->when(automaticCredentialReady){
+                false->R.string.backup_auto_full_blocked
+                null->R.string.backup_auto_credential_checking
+                true->R.string.backup_protection_auto_full
+            }
+        }
+        return SettingSwitchSpec(
+            key="automaticBackupEnabled",
+            title=getString(R.string.backup_auto_switch),
+            checked=mode!=BackupProtectionState.AutomaticMode.PAUSED,
+            summary=getString(status)+" · "+getString(R.string.backup_auto_schedule_help),
+            onCheckedChange={enabled->
+                changeProtection {
+                    if(!enabled)withContext(IO){BackupProtectionState.pauseAutomatic(appCtx)}
+                    else enableAutomatic(dialogHost(),BackupProtectionState.preferredAutomaticMode(appCtx))
+                }
+            }
+        )
+    }
+
+    private fun automaticBackupType():SettingChoiceSpec {
+        val selected=BackupProtectionState.preferredAutomaticMode(requireContext())
+        return SettingChoiceSpec(
+            key="automaticBackupType",
+            title=getString(R.string.backup_auto_type),
+            selectedValue=selected.name,
+            options=listOf(
+                SettingChoiceOption(value=BackupProtectionState.AutomaticMode.FULL.name,
+                    label=getString(R.string.backup_auto_type_full),description=getString(R.string.backup_protection_full_help)),
+                SettingChoiceOption(value=BackupProtectionState.AutomaticMode.BASIC_ONLY.name,
+                    label=getString(R.string.backup_auto_type_basic),description=getString(R.string.backup_protection_basic_help))
+            ),
+            summary=getString(R.string.backup_auto_type_help),
+            onSelected={raw->
+                val requested=BackupProtectionState.AutomaticMode.entries.firstOrNull{
+                    it!=BackupProtectionState.AutomaticMode.PAUSED&&it.name==raw}
+                if(requested!=null && requested!=BackupProtectionState.preferredAutomaticMode(requireContext()))
+                    changeProtection{
+                        if(BackupProtectionState.automaticMode(appCtx)==BackupProtectionState.AutomaticMode.PAUSED)
+                            withContext(IO){BackupProtectionState.selectPausedMode(appCtx,requested)}
+                        else enableAutomatic(dialogHost(),requested)
+                    }
+            }
+        )
+    }
+
+    private fun changeProtection(action:suspend ()->Unit){
+        if(!isAdded||view==null)return
+        if(backupJob?.isActive==true||restoreJob?.isActive==true||revealJob?.isActive==true||pendingBackup!=null){
+            toastOnUi(R.string.backup_protection_busy)
+            refreshSettings()
+            return
+        }
+        backupJob=viewLifecycleOwner.lifecycleScope.launch{
+            try{action()}
+            catch(cancelled:CancellationException){throw cancelled}
+            catch(_:Exception){toastOnUi(R.string.backup_protection_setup_failed)}
+            finally{if(isAdded&&view!=null){refreshSettings();refreshAutomaticCredentialStatus()}}
+        }
+    }
+
+    private suspend fun enableAutomatic(host:BackupDialogHost,mode:BackupProtectionState.AutomaticMode) {
+        when(mode){
+            BackupProtectionState.AutomaticMode.BASIC_ONLY->{
+                if(host.confirm(R.string.backup_protection_auto_basic,R.string.backup_protection_auto_basic_help)==1)
+                    withContext(IO){BackupProtectionState.chooseAutomaticBasic(appCtx,true)}
+            }
+            BackupProtectionState.AutomaticMode.FULL->{
+                if(host.confirm(R.string.backup_protection_auto_full,R.string.backup_auto_full_enable_help)!=1)return
+                try{
+                    withContext(IO){BackupProtectionState.resumeAutomaticFull(appCtx,true)}
+                }catch(_:BackupProtectionRequired){
+                    configureNew(host,activateAutomatic=true)
+                }
+            }
+            BackupProtectionState.AutomaticMode.PAUSED->Unit
+        }
+    }
+
+    /** Password configuration and automatic-job opt-in are separate user actions. */
     private fun showProtectionSettings(){
-        if(backupJob?.isActive==true||pendingBackup!=null){toastOnUi(R.string.backup_protection_busy);return}
-        showComposeActionListDialog(title=getString(R.string.backup_protection_setup),
-            labels=listOf(R.string.backup_protection_new,R.string.backup_protection_reuse,
-                R.string.backup_protection_auto_basic,R.string.backup_protection_auto_pause).map{getString(it)},
-            descriptions=listOf(R.string.backup_protection_new_help,R.string.backup_protection_reuse_help,
-                R.string.backup_protection_auto_basic_help,R.string.backup_protection_auto_pause_help).map{getString(it)},
-            onSelected={ index->
-                if(!isAdded||view==null||backupJob?.isActive==true)return@showComposeActionListDialog
-                backupJob=viewLifecycleOwner.lifecycleScope.launch {
+        if(backupJob?.isActive==true||restoreJob?.isActive==true||revealJob?.isActive==true||pendingBackup!=null){
+            toastOnUi(R.string.backup_protection_busy);return
+        }
+        showComposeActionListDialog(title=getString(R.string.backup_auto_credential),
+            labels=listOf(R.string.backup_protection_new,R.string.backup_protection_reuse,R.string.backup_reveal_title).map{getString(it)},
+            descriptions=listOf(R.string.backup_auto_new_help,R.string.backup_auto_reuse_help,R.string.backup_reveal_menu_help).map{getString(it)},
+            onSelected={index->
+                if(index==2)requestSavedReveal()
+                else changeProtection{
                     val host=dialogHost()
-                    try{
-                        when(index){
-                            0->configureNew(host)
-                            1->configureReuse(host)
-                            2->if(host.confirm(R.string.backup_protection_auto_basic,R.string.backup_protection_auto_basic_help)==1)
-                                withContext(IO){BackupProtectionState.chooseAutomaticBasic(appCtx,true)}
-                            3->if(host.confirm(R.string.backup_protection_auto_pause,R.string.backup_protection_auto_pause_help)==1)
-                                withContext(IO){BackupProtectionState.pauseAutomatic(appCtx)}
-                        }
-                        refreshSettings()
-                    }catch(cancelled:CancellationException){throw cancelled}
-                    catch(_:Exception){toastOnUi(R.string.backup_protection_setup_failed)}
+                    when(index){
+                        0->configureNew(host,activateAutomatic=false)
+                        1->configureReuse(host)
+                        else->Unit
+                    }
                 }
             })
     }
 
-    private suspend fun configureNew(host:BackupDialogHost):Boolean{
+
+    /** Only a genuine Android credential activity result can authorize reveal.
+     * No device authentication, no reveal; a missing key cannot be regenerated here. */
+    @Suppress("DEPRECATION")
+    private fun requestSavedReveal(){
+        if(!isAdded||view==null||!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))return
+        if(backupJob?.isActive==true||restoreJob?.isActive==true||revealJob?.isActive==true||pendingBackup!=null){
+            toastOnUi(R.string.backup_protection_busy);return
+        }
+        if(automaticCredentialReady!=true){
+            toastOnUi(if(automaticCredentialReady==null)R.string.backup_auto_credential_checking else R.string.backup_auto_credential_missing)
+            return
+        }
+        val context=requireContext()
+        val challenge=try{
+            val keyguard=context.getSystemService(KeyguardManager::class.java)
+            if(keyguard==null||!keyguard.isDeviceSecure){
+                toastOnUi(R.string.backup_reveal_auth_unavailable);return
+            }
+            val intent=keyguard.createConfirmDeviceCredentialIntent(
+                getString(R.string.backup_reveal_title),getString(R.string.backup_reveal_auth_description))
+            if(intent==null){
+                toastOnUi(R.string.backup_reveal_auth_unavailable);return
+            }
+            // Pin the resolved system activity; refuse a third-party resolver.
+            val resolved=intent.resolveActivityInfo(context.packageManager,PackageManager.MATCH_DEFAULT_ONLY)
+            val systemFlags=ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP
+            val expectedPackage=intent.component?.packageName?:intent.`package`
+            if(resolved==null||expectedPackage==null||resolved.packageName!=expectedPackage||
+                (resolved.applicationInfo.flags and systemFlags)==0){
+                toastOnUi(R.string.backup_reveal_auth_unavailable);return
+            }
+            intent.apply{component=ComponentName(resolved.packageName,resolved.name)}
+        }catch(_:Exception){
+            toastOnUi(R.string.backup_reveal_auth_unavailable);return
+        }
+        if(!revealGate.begin()){
+            toastOnUi(R.string.backup_protection_busy);return
+        }
+        try{revealLauncher.launch(challenge)}
+        catch(_:Exception){
+            revealGate.launchFailed()
+            toastOnUi(R.string.backup_reveal_auth_unavailable)
+        }
+    }
+
+    private fun showAuthenticatedRevealIfResumed(){
+        if(!isAdded||view==null||!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))return
+        val grant=revealGate.takeGrant() ?: return
+        if(backupJob?.isActive==true||restoreJob?.isActive==true||revealJob?.isActive==true||pendingBackup!=null){
+            grant.revoke();toastOnUi(R.string.backup_protection_busy);return
+        }
+        revealJob=viewLifecycleOwner.lifecycleScope.launch{
+            val held=java.util.concurrent.atomic.AtomicReference<CharArray?>()
+            try{
+                withContext(IO){held.set(BackupProtectionState.readForAuthenticatedReveal(appCtx,grant))}
+                currentCoroutineContext().ensureActive()
+                if(!isAdded||view==null||!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))return@launch
+                val words=held.getAndSet(null)?:return@launch
+                val dialog=SavedBackupPassphraseDialog.create(words)
+                try{dialog.showNow(childFragmentManager,"saved-backup-reveal")}
+                catch(error:Exception){dialog.clearSecret();throw error}
+            }catch(cancelled:CancellationException){throw cancelled}
+            catch(_:Exception){toastOnUi(R.string.backup_reveal_failed)}
+            finally{grant.revoke();held.getAndSet(null)?.fill('\u0000')}
+        }
+    }
+
+    override fun onResume(){
+        super.onResume()
+        // ActivityResult can be delivered at ON_START, before Fragment ON_RESUME.
+        view?.post{showAuthenticatedRevealIfResumed()}
+    }
+
+    override fun onPause(){
+        revealGate.cancelAuthorized()
+        revealJob?.cancel()
+        (childFragmentManager.findFragmentByTag("saved-backup-reveal") as? SavedBackupPassphraseDialog)
+            ?.dismissAllowingStateLoss()
+        super.onPause()
+    }
+
+    private suspend fun confirmCredentialReplacement(host:BackupDialogHost):Boolean{
+        if(!withContext(IO){BackupProtectionState.hasSavedCredential(appCtx)})return true
+        return host.confirm(R.string.backup_reveal_replace_title,R.string.backup_reveal_replace_warning)==1
+    }
+
+    private suspend fun configureNew(host:BackupDialogHost,activateAutomatic:Boolean):Boolean{
+        if(!confirmCredentialReplacement(host))return false
         val input=host.password(BackupPasswordDialog.Mode.NEW) ?: return false
         input.use {
-            withContext(IO){BackupProtectionState.configureNewPassword(appCtx,it.password,checkNotNull(it.confirmation))}
+            withContext(IO){BackupProtectionState.configureNewPassword(appCtx,it.password,
+                checkNotNull(it.confirmation),activateAutomatic)}
         }
         return true
     }
 
     private suspend fun configureReuse(host:BackupDialogHost):Boolean{
-        if(host.confirm(R.string.backup_protection_reuse,R.string.backup_protection_reuse_help)!=1)return false
-        withContext(IO){BackupProtectionState.configureReuseExistingPassword(appCtx,true)}
+        if(!confirmCredentialReplacement(host))return false
+        if(host.confirm(R.string.backup_protection_reuse,R.string.backup_auto_reuse_help)!=1)return false
+        withContext(IO){BackupProtectionState.configureReuseExistingPassword(appCtx,true,activateAutomatic=false)}
         return true
     }
 
@@ -765,6 +963,8 @@ class BackupConfigFragment : ComposeSettingFragment(), MenuProvider {
     }
 
     override fun onDestroyView(){
+        revealGate.invalidateView()
+        revealJob?.cancel();revealJob=null
         pendingBackup=null
         backupJob?.cancel();backupJob=null
         restoreJob?.cancel();restoreJob=null
