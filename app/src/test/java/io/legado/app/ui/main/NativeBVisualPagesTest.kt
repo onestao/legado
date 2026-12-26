@@ -572,155 +572,56 @@ class NativeBVisualPagesTest {
                                 row.config.getOrNull(SemanticsActions.OnClick)?.action else null
                         }
                     }
-                // ComposeDialogFragment.show catches and logs synchronous
-                // manager failures. Its logger is silent when recordLog=false.
-                // Enable only this disposable fixture's filtered warning sink,
-                // not a saved preference or file logger.
-                val logger = io.legado.app.utils.LogUtils.logger
-                val savedRecordLog = AppConfig.recordLog
-                val savedLoggerLevel = logger.level
-                val savedParentHandlers = logger.useParentHandlers
-                val warnings = java.util.concurrent.CopyOnWriteArrayList<String>()
-                val diagnosticHandler = object : java.util.logging.Handler() {
-                    override fun publish(record: java.util.logging.LogRecord) {
-                        val message = record.message.orEmpty()
-                        if (message.startsWith("ComposeDialogFragment ")) {
-                            warnings += message
-                            println("APPEARANCE-MODAL-NATIVE swallowed dialog warning: $message")
-                            System.out.flush()
-                        }
-                    }
-                    override fun flush() = Unit
-                    override fun close() = Unit
-                }
-                diagnosticHandler.level = java.util.logging.Level.WARNING
                 val childManager = fragment.childFragmentManager
-                val lifecycleTrace = object : androidx.fragment.app.FragmentManager.FragmentLifecycleCallbacks() {
-                    override fun onFragmentPreAttached(fm: androidx.fragment.app.FragmentManager,
-                        f: androidx.fragment.app.Fragment, context: android.content.Context) {
-                        if (f is ComposeChoiceListDialog) println("APPEARANCE-MODAL-NATIVE choice onPreAttached")
-                    }
-                    override fun onFragmentStarted(fm: androidx.fragment.app.FragmentManager,
-                        f: androidx.fragment.app.Fragment) {
-                        if (f is ComposeChoiceListDialog) println("APPEARANCE-MODAL-NATIVE choice onStarted")
-                    }
-                }
-                logger.useParentHandlers = false
-                logger.level = java.util.logging.Level.WARNING
-                logger.addHandler(diagnosticHandler)
-                AppConfig.recordLog = true
-                childManager.registerFragmentLifecycleCallbacks(lifecycleTrace, false)
+                fun choices() = childManager.fragments.filterIsInstance<ComposeChoiceListDialog>()
+                fun showingChoices() = choices().filter { it.isAdded && it.dialog?.isShowing == true }
                 try {
                     for (mode in listOf("SYSTEM", "EXISTING", "SEED")) {
                         val tag = "appearance-head:" + UiDesignPreferences.COLOR_MODE
                         modal.await(root, tag) { nodes(root).any { it.config.getOrNull(SemanticsProperties.TestTag) == tag } }
                         assertEquals(1, nodes(root).count { it.config.getOrNull(SemanticsProperties.TestTag) == tag })
                         assertFalse(nodes(root).any { it.config.getOrNull(SemanticsProperties.TestTag) == "appearance-dynamic-switch" })
-                        val (composeOwner, selector) = viewRoots(root).flatMap { owner ->
-                            owner.semanticsOwner.getAllSemanticsNodes(true)
-                                .filter { it.config.getOrNull(SemanticsProperties.TestTag) == tag }
-                                .map { owner to it }
-                        }.single()
-                        val unmerged = composeOwner.semanticsOwner.getAllSemanticsNodes(false)
-                            .filter { it.config.getOrNull(SemanticsProperties.TestTag) == tag }
-                        println("APPEARANCE-MODAL-NATIVE click mode=$mode selector=${selector.id} " +
-                            "bounds=${selector.boundsInRoot} touch=${selector.touchBoundsInRoot} " +
-                            "merged=${selector.config} unmerged=${unmerged.map { it.config }} " +
-                            "ownerAttached=${composeOwner.view.isAttachedToWindow} " +
-                            "fragmentAdded=${fragment.isAdded} resumed=${fragment.isResumed} " +
-                            "managerSaved=${childManager.isStateSaved} destroyed=${childManager.isDestroyed}")
-                        val titleMatches = selector.config.getOrNull(SemanticsProperties.Text)?.any {
-                            it.text == app.getString(R.string.ui_design_color_mode)
-                        } == true || unmerged.any { row ->
-                            row.config.getOrNull(SemanticsProperties.Text)?.any {
-                                it.text == app.getString(R.string.ui_design_color_mode)
-                            } == true
-                        } || composeOwner.semanticsOwner.getAllSemanticsNodes(false).any { leaf ->
-                            leaf.config.getOrNull(SemanticsProperties.Text)?.any {
-                                it.text == app.getString(R.string.ui_design_color_mode)
-                            } == true && generateSequence(leaf) { it.parent }.any { it.id == selector.id }
-                        }
-                        // Record abnormal lifecycle/geometry/title without adding
-                        // a premature gate that might hide the actual callback.
-                        println("APPEARANCE-MODAL-NATIVE selector titleMatches=$titleMatches " +
-                            "disabled=${SemanticsProperties.Disabled in selector.config}")
+                        val selector = nodes(root).single { it.config.getOrNull(SemanticsProperties.TestTag) == tag }
+                        // Snapshot all prior instances (including retired ones).
+                        // The real child DialogFragment may have a null tag in
+                        // the native SDK35 fixture; a tag lookup is not its
+                        // contract. Only the unique newly admitted, showing,
+                        // attached instance from this exact real click can act.
+                        val before = choices().toList()
+                        assertTrue("No stale showing choice before $mode", showingChoices().isEmpty())
                         assertTrue(checkNotNull(selector.config.getOrNull(SemanticsActions.OnClick)?.action)())
-                        // Execute the real transaction queued by that exact
-                        // semantic click before servicing potentially recurring
-                        // layout/vsync work. No synthetic Dialog construction.
                         activity.supportFragmentManager.executePendingTransactions()
-                        fragment.childFragmentManager.executePendingTransactions()
-                        val realPicker = fragment.childFragmentManager.findFragmentByTag("ComposeChoiceListDialog")
-                            as? ComposeChoiceListDialog
-                        println("APPEARANCE-MODAL-NATIVE pending mode=$mode fragment=${realPicker != null} " +
-                            "dialog=${realPicker?.dialog != null} " +
-                            "latestSame=${realPicker?.dialog != null && ShadowDialog.getLatestDialog() === realPicker?.dialog}")
-                        // A dialog may still attach asynchronously. The original
-                        // bounded real-window await remains the acceptance gate.
+                        childManager.executePendingTransactions()
                         val label = choice.options.single { it.value == mode }.label.toString()
-                        // One original await budget covers both actual attachment and
-                        // real label readiness, not an extra timeout for each phase.
-                        try {
-                            modal.await(root, "attached actual color choice: $label") {
-                                val dialog = (childManager.findFragmentByTag("ComposeChoiceListDialog")
-                                    as? ComposeChoiceListDialog)?.dialog
-                                val decor = dialog?.window?.decorView
-                                dialog?.isShowing == true && decor?.isAttachedToWindow == true &&
-                                    choiceAction(decor, label) != null
+                        var admitted: ComposeChoiceListDialog? = null
+                        // Keep exactly the existing budget for actual window
+                        // attachment and exact enabled real radio-row action.
+                        modal.await(root, "attached actual color choice: $label") {
+                            val picker = showingChoices().singleOrNull()?.takeIf { candidate ->
+                                before.none { old -> old === candidate }
                             }
-                        } catch (failure: AssertionError) {
-                            // Diagnostic only after the original acceptance
-                            // budget has failed. Compare a real native touch
-                            // against the same current row's semantic action.
-                            // Never turn a failed semantic activation into PASS.
-                            if (childManager.findFragmentByTag("ComposeChoiceListDialog") == null &&
-                                !childManager.isStateSaved && !childManager.isDestroyed && fragment.isResumed) {
-                                runCatching {
-                                    val current = composeOwner.semanticsOwner.getAllSemanticsNodes(true)
-                                        .single { it.config.getOrNull(SemanticsProperties.TestTag) == tag }
-                                    val view = composeOwner.view
-                                    val hit = current.boundsInRoot
-                                    check(view.isAttachedToWindow && hit.width > 0f && hit.height > 0f)
-                                    val point = hit.center
-                                    check(point.x in 0f..view.width.toFloat() && point.y in 0f..view.height.toFloat())
-                                    val at = SystemClock.uptimeMillis()
-                                    val down = MotionEvent.obtain(at, at, MotionEvent.ACTION_DOWN, point.x, point.y, 0)
-                                    val up = MotionEvent.obtain(at, at + 16L, MotionEvent.ACTION_UP, point.x, point.y, 0)
-                                    try {
-                                        val handledDown = view.dispatchTouchEvent(down)
-                                        val handledUp = view.dispatchTouchEvent(up)
-                                        childManager.executePendingTransactions()
-                                        modal.pump(24)
-                                        val actual = childManager.findFragmentByTag("ComposeChoiceListDialog")
-                                            as? ComposeChoiceListDialog
-                                        println("APPEARANCE-MODAL-NATIVE diagnostic pointer " +
-                                            "down=$handledDown up=$handledUp fragment=${actual != null} " +
-                                            "showing=${actual?.dialog?.isShowing} attached=${actual?.dialog?.window?.decorView?.isAttachedToWindow}")
-                                    } finally { down.recycle(); up.recycle() }
-                                }.onFailure { failure.addSuppressed(it) }
-                            }
-                            println("APPEARANCE-MODAL-NATIVE failure warning count=${warnings.size} " +
-                                "childFragments=${childManager.fragments.map { it.javaClass.simpleName + ':' + it.tag }}")
-                            System.out.flush()
-                            throw failure
+                            val decor = picker?.dialog?.window?.decorView
+                            if (decor?.isAttachedToWindow == true && choiceAction(decor, label) != null) {
+                                admitted = picker
+                                true
+                            } else false
                         }
-                        val picker = checkNotNull(fragment.childFragmentManager.findFragmentByTag("ComposeChoiceListDialog") as? ComposeChoiceListDialog)
-                        val popup = checkNotNull(picker.requireDialog().window).decorView
-                        assertTrue(popup.isAttachedToWindow && picker.requireDialog().isShowing)
+                        val picker = checkNotNull(admitted)
+                        assertSame("Exactly one new showing child", picker, showingChoices().single())
+                        assertTrue("This click created a new child identity", before.none { it === picker })
+                        val dialog = picker.requireDialog()
+                        val popup = checkNotNull(dialog.window).decorView
+                        assertTrue(picker.isAdded && popup.isAttachedToWindow && dialog.isShowing)
                         assertTrue(checkNotNull(choiceAction(popup, label))())
                         modal.pump()
                         assertEquals(UiDesignColorMode.valueOf(mode), UiDesignPreferences.read(app).colorMode)
+                        assertFalse("Selected real choice dismissed", dialog.isShowing)
+                        assertTrue("No showing child remains after $mode", showingChoices().isEmpty())
+                        println("APPEARANCE-MODAL-NATIVE committed mode=$mode new child tag=${picker.tag} dismissed=true")
                         screenshot(root, "actual-appearance-fragment-$engine-$mode-api35")
                         if (mode == "SYSTEM") screenshot(root, "actual-appearance-fragment-dynamic-switch-$engine-api35")
                     }
-                } finally {
-                    childManager.unregisterFragmentLifecycleCallbacks(lifecycleTrace)
-                    AppConfig.recordLog = savedRecordLog
-                    logger.removeHandler(diagnosticHandler)
-                    logger.level = savedLoggerLevel
-                    logger.useParentHandlers = savedParentHandlers
-                    modal.close()
-                }
+                } finally { modal.close() }
             }
         } finally { (fragment.view as? ComposeView)?.disposeComposition(); owner.pause().stop().destroy() }
     }
