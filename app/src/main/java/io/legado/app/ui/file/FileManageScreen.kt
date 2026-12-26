@@ -47,6 +47,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -65,15 +66,16 @@ import java.io.File
 @Composable
 internal fun FileManageScreen(
     title: String,
-    currentFiles: List<File>,
+    currentFiles: List<FileManageEntry>,
     loading: Boolean,
     loadError: String?,
+    operationNotice: String?,
     onRetry: () -> Unit,
     subDocs: List<File>,
     searchQuery: String,
     onSearchQueryChange: (String) -> Unit,
-    onFileClick: (File) -> Unit,
-    onFileLongClick: (File) -> Unit,
+    onFileClick: (FileManageEntry) -> Unit,
+    onFileLongClick: (FileManageEntry) -> Unit,
     onBreadcrumbClick: (Int) -> Unit,
     onRootBreadcrumbClick: () -> Unit,
     onBackClick: () -> Unit
@@ -88,7 +90,7 @@ internal fun FileManageScreen(
     val filteredFiles = remember(currentFiles, searchQuery) {
         if (searchQuery.isNotEmpty()) {
             currentFiles.filter {
-                it.name == ".." || it.name.contains(searchQuery, ignoreCase = true)
+                it.file.name.contains(searchQuery, ignoreCase = true)
             }
         } else {
             currentFiles
@@ -125,6 +127,19 @@ internal fun FileManageScreen(
             dialogStyle = dialogStyle
         )
 
+        // Operation failure is deliberately distinct from an empty / failed
+        // directory listing. A false delete or stale confirmation remains visible.
+        operationNotice?.let { message ->
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(message, color = palette.primaryText, modifier = Modifier.testTag("file-operation-notice"))
+                if (!loading && loadError == null) {
+                    LegadoMiuixActionButton(stringResource(R.string.p7b_file_retry), dialogStyle.toMiuixPalette(),
+                        onRetry, modifier = Modifier.testTag("file-notice-refresh"), minHeight = 48.dp)
+                }
+            }
+        }
+
         // File list
         val listState = rememberLazyListState()
         if (loading || loadError != null || filteredFiles.isEmpty()) {
@@ -137,10 +152,12 @@ internal fun FileManageScreen(
                         loadError != null -> stringResource(R.string.p7b_file_read_failed)
                         searchQuery.isNotBlank() -> stringResource(R.string.p7b_file_no_matches)
                         else -> stringResource(R.string.p7b_file_empty)
-                    }, color = palette.primaryText, fontSize = 15.sp)
+                    }, color = palette.primaryText, fontSize = 15.sp,
+                        modifier = Modifier.testTag("file-picker-state"))
                     if (loadError != null && !loading) {
                         Text(loadError, color = palette.secondaryText, fontSize = 13.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
-                        LegadoMiuixActionButton(stringResource(R.string.p7b_file_retry), dialogStyle.toMiuixPalette(), onRetry, minHeight = 48.dp, primary = true)
+                        LegadoMiuixActionButton(stringResource(R.string.p7b_file_retry), dialogStyle.toMiuixPalette(), onRetry,
+                            modifier = Modifier.testTag("file-retry"), minHeight = 48.dp, primary = true)
                     }
                 }
             }
@@ -157,15 +174,13 @@ internal fun FileManageScreen(
             ) {
                 items(
                     items = filteredFiles,
-                    key = { it.absolutePath }
-                ) { file ->
+                    key = { it.file.absolutePath }
+                ) { entry ->
                     FileItemRow(
-                        file = file,
+                        entry = entry,
                         palette = palette,
-                        onClick = { onFileClick(file) },
-                        onLongClick = if (file.name == "..") null else {
-                            { onFileLongClick(file) }
-                        }
+                        onClick = { onFileClick(entry) },
+                        onLongClick = { onFileLongClick(entry) }
                     )
                 }
             }
@@ -187,7 +202,8 @@ private fun SearchBar(
         onValueChange = onQueryChange,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .testTag("file-search"),
         placeholder = {
             Text(
                 text = stringResource(R.string.search),
@@ -275,7 +291,8 @@ private fun BreadcrumbBar(
             selected = subDocs.isEmpty(),
             palette = palette,
             headerTextColor = headerTextColor,
-            onClick = onRootClick
+            onClick = onRootClick,
+            tag = "file-breadcrumb:root"
         )
 
         subDocs.forEachIndexed { index, dir ->
@@ -289,7 +306,8 @@ private fun BreadcrumbBar(
                 selected = index == subDocs.lastIndex,
                 palette = palette,
                 headerTextColor = headerTextColor,
-                onClick = { onBreadcrumbClick(index) }
+                onClick = { onBreadcrumbClick(index) },
+                tag = "file-breadcrumb:$index"
             )
         }
     }
@@ -301,9 +319,10 @@ private fun BreadcrumbItem(
     selected: Boolean,
     palette: AppSettingPalette,
     headerTextColor: Color,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    tag: String
 ) {
-    Box(Modifier.heightIn(min = 48.dp).clickable(onClick = onClick).padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
+    Box(Modifier.heightIn(min = 48.dp).testTag(tag).clickable(onClick = onClick).padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
     Text(
         text = text,
         color = if (selected) headerTextColor else palette.secondaryText,
@@ -318,13 +337,14 @@ private fun BreadcrumbItem(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FileItemRow(
-    file: File,
+    entry: FileManageEntry,
     palette: AppSettingPalette,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)?
 ) {
+    val file = entry.file
     val isUpDir = file.name == ".."
-    val isDir = file.isDirectory
+    val isDir = entry.directory
 
     val icon = when {
         isUpDir -> R.drawable.ic_arrow_drop_up
@@ -340,6 +360,7 @@ private fun FileItemRow(
     val modifier = Modifier
         .fillMaxWidth()
         .heightIn(min = 64.dp)
+        .testTag("file-row:${file.name}")
         .background(Color(palette.row))
         .then(
             if (onLongClick != null) {
@@ -367,7 +388,7 @@ private fun FileItemRow(
             if (!isUpDir) Text(type, color = palette.secondaryText, fontSize = 12.sp, maxLines = 2)
         }
         // The existing destructive action remains behind its original explicit confirmation.
-        if (onLongClick != null) IconButton(onClick = onLongClick) {
+        if (onLongClick != null) IconButton(onClick = onLongClick, modifier = Modifier.testTag("file-delete:${file.name}")) {
             Icon(painterResource(R.drawable.ic_more_vert), contentDescription = stringResource(R.string.p7b_file_actions), tint = palette.secondaryText)
         }
     }

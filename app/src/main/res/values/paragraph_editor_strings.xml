@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="paragraph_editor_draft_lost">The unsaved draft is no longer in memory. Reopen the rule to see the stored data.</string>
+    <string name="paragraph_editor_transfer_lost">The code editor transfer is unavailable. The original field has been kept.</string>
+    <string name="paragraph_editor_conflict">The paragraph rule was changed or removed. Reopen it to avoid overwriting newer data.</string>
+    <string name="paragraph_editor_save_failed">Could not save the paragraph rule. Your draft is still open.</string>
+    <string name="paragraph_editor_size_limit">This rule exceeds the 4 MiB edit limit. Keep the original data and use import/export for larger rules.</string>
+</resources>

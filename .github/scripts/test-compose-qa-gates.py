@@ -8,6 +8,7 @@ import pathlib
 import random
 import re
 import runpy
+import shutil
 import struct
 import subprocess
 import sys
@@ -81,6 +82,62 @@ class GateTests(unittest.TestCase):
         self.assertFails(self.cli("methods", "stage4-x"))
         write_report(self.xml, [self.visual])
         self.assertFails(self.native(self.visual, "stage4-d"), "not in exact")
+
+    def test_phase6_exact_visual_and_xml_only_contracts(self):
+        phase_groups=DEFS["PHASE6_GROUPS"]
+        captures=DEFS["PHASE6_CAPTURES"]
+        xml_only=DEFS["PHASE6_XML_ONLY"]
+        self.assertEqual({g:len(v) for g,v in phase_groups.items()}, {"stage6-a":6,"stage6-b":6,"stage6-c":5,"stage6-d":6})
+        self.assertEqual(len(captures),13)
+        self.assertEqual(len(xml_only),10)
+        self.assertEqual(sum(map(len,captures.values())),16)
+        for group,names in phase_groups.items():
+            listed=self.cli("methods",group)
+            self.assertEqual(listed.returncode,0)
+            self.assertEqual(listed.stdout.splitlines(),list(names))
+            for method in names:
+                for image in self.images.iterdir(): image.unlink()
+                write_report(self.xml,[method])
+                self.assertFails(self.native(method,"stage4-a"),"not in exact")
+                expected=captures.get(method,{})
+                if method in xml_only:
+                    self.assertFalse(expected)
+                    self.assertEqual(self.native(method,group).returncode,0)
+                    (self.images/"unexpected.png").write_bytes(fixture_png())
+                    self.assertFails(self.native(method,group),"wrong exact Phase6 capture")
+                    (self.images/"unexpected.png").unlink()
+                else:
+                    self.assertTrue(expected)
+                    self.assertFails(self.native(method,group),"no actual PNG")
+                    for name,size in expected.items():
+                        (self.images/name).write_bytes(fixture_png(*size))
+                    self.assertEqual(self.native(method,group).returncode,0)
+                    for name,(w,h) in expected.items():
+                        (self.images/name).unlink()
+                        self.assertFails(self.native(method,group))
+                        (self.images/name).write_bytes(fixture_png(w-1,h))
+                        self.assertFails(self.native(method,group),"invalid exact screenshot size")
+                        (self.images/name).write_bytes(fixture_png(w,h))
+                    (self.images/"unexpected.png").write_bytes(fixture_png())
+                    self.assertFails(self.native(method,group),"wrong exact Phase6 capture")
+                    (self.images/"unexpected.png").unlink()
+                write_report(self.xml,[method],status="skipped")
+                self.assertFails(self.native(method,group),"failed/error/skipped")
+
+    def test_phase6_source_declarations_missing_or_renamed_rejected(self):
+        verify=DEFS["validate_phase6_source"]
+        actual=SCRIPT.parent.parent.parent
+        verify(actual)
+        for rel in set(DEFS["PHASE6_SOURCE_FILES"].values()):
+            dest=self.base/rel
+            dest.parent.mkdir(parents=True,exist_ok=True)
+            shutil.copy2(actual/rel,dest)
+        verify(self.base)
+        source=self.base/DEFS["PHASE6_SOURCE_FILES"][DEFS["RSS_FAILURE"]]
+        value=source.read_text()
+        source.write_text(value.replace("actualClosedRoomLoadFailureAndRetryStayExplicit","wrongTestName"))
+        with self.assertRaisesRegex(ValueError,"wrong exact Phase6 source method declarations"):
+            verify(self.base)
 
     def test_phase4_main_exact_before_after_and_lifecycle_only(self):
         main=GROUPS["stage4-e"]

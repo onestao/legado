@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="paragraph_editor_draft_lost">未保存的草稿已不在内存中，请重新打开规则查看已保存的数据。</string>
+    <string name="paragraph_editor_transfer_lost">代码编辑器的传输内容不可用，已保留原字段。</string>
+    <string name="paragraph_editor_conflict">段落规则已变更或删除，请重新打开，避免覆盖新的数据。</string>
+    <string name="paragraph_editor_save_failed">无法保存段落规则，已保留当前草稿。</string>
+    <string name="paragraph_editor_size_limit">该规则超过 4 MiB 编辑限制。原数据已保留，较大规则请使用导入或导出。</string>
+</resources>

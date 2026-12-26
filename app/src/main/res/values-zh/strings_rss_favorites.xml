@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="rss_favorites_unnamed_group">未命名分组</string>
+    <string name="rss_favorites_load_failed">无法加载收藏文章。</string>
+    <string name="rss_favorites_changed">收藏内容已变化，请核对后重试。</string>
+    <string name="rss_favorites_delete_failed">取消收藏失败。</string>
+    <string name="rss_favorites_open_failed">无法打开这篇收藏文章。</string>
+    <string name="rss_favorites_delete_count">%1$d 篇收藏文章</string>
+</resources>

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="file_manage_stale_selection">The selected file or folder changed or is no longer safely accessible. Refresh this folder and select it again.</string>
+    <string name="file_manage_delete_failed">Could not delete %1$s. The deletion did not complete; check the folder and try again.</string>
+    <string name="file_manage_open_failed">Could not open the selected file.</string>
+</resources>

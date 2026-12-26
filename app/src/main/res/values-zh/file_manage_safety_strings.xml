@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="file_manage_stale_selection">选中的文件或文件夹已经变化，或无法安全访问。请刷新后重新选择。</string>
+    <string name="file_manage_delete_failed">无法删除 %1$s，删除未完成，请检查文件夹后重试。</string>
+    <string name="file_manage_open_failed">无法打开选中的文件。</string>
+</resources>

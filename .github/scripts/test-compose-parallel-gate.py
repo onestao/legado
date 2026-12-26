@@ -72,5 +72,28 @@ class FailClosedTests(unittest.TestCase):
         self.assertEqual(sum(map(len,G["AI_CORE"].values())),9)
         self.assertEqual(sum(map(len,G["QA"]["CORE"].values())),16)
 
+    def test_phase6_additive_counts_preserve_legacy_diagnostic(self):
+        qa = G["QA"]
+        self.assertEqual({k:len(v) for k,v in qa["PHASE6_GROUPS"].items()},
+                         {"stage6-a":6,"stage6-b":6,"stage6-c":5,"stage6-d":6})
+        self.assertEqual(sum(map(len,G["GROUPS"].values())),66)
+        legacy = {n if n.startswith("io.legado.app.") else G["OLD_PREFIX"]+n
+                  for names in G["GROUPS"].values() for n in names}
+        new = {n for names in qa["PHASE6_GROUPS"].values() for n in names}
+        self.assertEqual(len(legacy|new),89)
+        self.assertEqual(qa["PHASE6_GROUPS"]["stage6-b"][-1],
+                         qa["RSS_FAILURE"]+".actualClosedRoomLoadFailureAndRetryStayExplicit")
+
+    def test_missing_phase6_group_rejects_full_new_source_acceptance(self):
+        with self.assertRaises(FileNotFoundError):
+            G["verify_phase6_native"](self.root,I,set())
+
+    def test_phase6_group_attempt_mismatch_rejected(self):
+        g = self.root / "legado-compose-native-stage6-a"
+        g.mkdir()
+        G["save"](g / "run-identity.json", {**I,"attempt":"2"})
+        with self.assertRaisesRegex(ValueError,"mismatched provenance"):
+            G["verify_phase6_native"](self.root,I,set())
+
 if __name__ == "__main__":
     unittest.main()

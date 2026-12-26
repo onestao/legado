@@ -132,6 +132,17 @@ def verify_group(directory, group, methods, identity):
         executed.add(qualified)
     return executed
 
+def verify_phase6_native(root, identity, existing):
+    """New source-only A/B/C/D acceptance; legacy diagnostic GROUPS unchanged."""
+    phase6 = set()
+    for group, methods in QA["PHASE6_GROUPS"].items():
+        tests = verify_group(root / f"legado-compose-native-{group}", group, methods, identity)
+        require(not phase6 & tests and not existing & tests,
+                f"duplicate Phase6 methods across gates: {group}")
+        phase6 |= tests
+    require(len(phase6) == 23, "expected exact 23 additional distinct Phase6 native methods")
+    return phase6
+
 def verify(root, identity):
     QA["validate_manifest"]()
     proof = json.loads((root / "legado-compose-build-proof/compose-build-proof.json").read_text())
@@ -148,7 +159,12 @@ def verify(root, identity):
         require(not all_native & tests, f"duplicate native methods across groups: {group}")
         all_native |= tests
     require(len(all_native) == 66 and not all_native & (core3 | core4), "expected exact distinct 66 native methods")
+    phase6 = verify_phase6_native(root, identity, all_native | core3 | core4)
+    require(len(all_native | phase6) == 89, "wrong complete native method count")
+    # Keep the established receipt line for old evidence consumers. The extra
+    # line is mandatory only for new source runs containing these Phase6 gates.
     print("PASS full same-run acceptance: 25 exact core + 66 native, no failures/skips/timeouts")
+    print("PASS Phase6 A/B/C/D same-run acceptance: 23 exact additional native methods (13 visual / 10 XML-only; 16 exact captures), no failures/skips/timeouts")
     print(json.dumps(proof, sort_keys=True))
 
 def main():

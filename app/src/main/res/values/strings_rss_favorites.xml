@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="rss_favorites_unnamed_group">Unnamed group</string>
+    <string name="rss_favorites_load_failed">Could not load favorites.</string>
+    <string name="rss_favorites_changed">Favorites changed. Please review and try again.</string>
+    <string name="rss_favorites_delete_failed">Could not remove favorites.</string>
+    <string name="rss_favorites_open_failed">Could not open this favorite.</string>
+    <string name="rss_favorites_delete_count">%1$d favorite articles</string>
+</resources>

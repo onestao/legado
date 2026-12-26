@@ -8,6 +8,10 @@ import android.view.View
 import android.widget.CheckBox
 import android.widget.LinearLayout
 import androidx.activity.viewModels
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.appcompat.widget.SearchView
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.ItemTouchHelper
@@ -35,7 +39,7 @@ import io.legado.app.ui.book.group.GroupManageDialog
 import io.legado.app.ui.book.group.GroupSelectDialog
 import io.legado.app.ui.book.info.BookInfoNavigator
 import io.legado.app.ui.file.HandleFileContract
-import io.legado.app.ui.widget.SelectActionBar
+import io.legado.app.ui.widget.compose.LegadoComposeTheme
 import io.legado.app.ui.widget.dialog.WaitDialog
 import io.legado.app.ui.widget.recycler.DragSelectTouchHelper
 import io.legado.app.ui.widget.recycler.ItemTouchCallback
@@ -65,8 +69,6 @@ import kotlin.math.max
  */
 class BookshelfManageActivity :
     VMBaseActivity<ActivityArrangeBookBinding, BookshelfManageViewModel>(),
-    MenuItem.OnMenuItemClickListener,
-    SelectActionBar.CallBack,
     BookAdapter.CallBack,
     SourcePickerDialog.Callback,
     GroupSelectDialog.CallBack {
@@ -77,7 +79,10 @@ class BookshelfManageActivity :
     private val groupRequestCode = 22
     private val addToGroupRequestCode = 34
     private val removeToGroupRequestCode = 42
-    private val adapter by lazy { BookAdapter(this, this) }
+    private val adapter by lazy { BookAdapter(this, this, viewModel.selectedBooks) }
+    private var selectedUrls by mutableStateOf<List<String>>(emptyList())
+    private var totalCount by mutableStateOf(0)
+    private var listLoaded = false
     private val itemTouchCallback by lazy { ItemTouchCallback(adapter) }
     private var booksFlowJob: Job? = null
     private var menu: Menu? = null
@@ -105,7 +110,10 @@ class BookshelfManageActivity :
     }
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
-        viewModel.groupId = intent.getLongExtra("groupId", -1)
+        if (!viewModel.scopeInitialized) {
+            viewModel.groupId = intent.getLongExtra("groupId", -1)
+            viewModel.scopeInitialized = true
+        }
         lifecycleScope.launch {
             viewModel.groupName = withContext(IO) {
                 appDb.bookGroupDao.getByID(viewModel.groupId)?.groupName
@@ -113,9 +121,9 @@ class BookshelfManageActivity :
             }
             upTitle()
         }
-        initSearchView()
-        initRecyclerView()
         initOtherView()
+        initRecyclerView()
+        initSearchView()
         initGroupData()
         upBookDataByGroupId()
     }
@@ -147,15 +155,15 @@ class BookshelfManageActivity :
         return super.onPrepareOptionsMenu(menu)
     }
 
-    override fun selectAll(selectAll: Boolean) {
+    private fun selectAll(selectAll: Boolean) {
         adapter.selectAll(selectAll)
     }
 
-    override fun revertSelection() {
+    private fun revertSelection() {
         adapter.revertSelection()
     }
 
-    override fun onClickSelectBarMainAction() {
+    private fun onClickSelectBarMainAction() {
         selectGroup(groupRequestCode, 0)
     }
 
@@ -166,12 +174,14 @@ class BookshelfManageActivity :
     private fun initSearchView() {
         searchView.applyTint(primaryTextColor)
         searchView.isSubmitButtonEnabled = true
+        searchView.setQuery(viewModel.searchQuery, false)
         searchView.setOnQueryTextListener(object : SearchView.OnQueryTextListener {
             override fun onQueryTextSubmit(query: String?): Boolean {
                 return false
             }
 
             override fun onQueryTextChange(newText: String?): Boolean {
+                viewModel.searchQuery = newText.orEmpty()
                 upBookData()
                 return false
             }
@@ -194,10 +204,25 @@ class BookshelfManageActivity :
     }
 
     private fun initOtherView() {
-        binding.selectActionBar.setMainActionText(R.string.move_to_group)
-        binding.selectActionBar.inflateMenu(R.menu.bookshelf_menage_sel)
-        binding.selectActionBar.setOnMenuItemClickListener(this)
-        binding.selectActionBar.setCallBack(this)
+        binding.summaryCompose.apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setContent { LegadoComposeTheme { BookshelfManageSummary(totalCount, selectedUrls.size) } }
+        }
+        binding.emptyCompose.apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setContent { LegadoComposeTheme { BookshelfManageEmpty() } }
+        }
+        binding.actionsCompose.apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setContent {
+                LegadoComposeTheme {
+                    BookshelfManageActions(
+                        totalCount, selectedUrls, ::selectAll, ::revertSelection,
+                        ::onClickSelectBarMainAction, ::onSelectionAction
+                    )
+                }
+            }
+        }
         waitDialog.setOnCancelListener {
             viewModel.batchChangeSourceCoroutine?.cancel()
         }
@@ -219,6 +244,9 @@ class BookshelfManageActivity :
 
     private fun upBookDataByGroupId() {
         booksFlowJob?.cancel()
+        listLoaded = false
+        books = null
+        adapter.setItems(emptyList())
         booksFlowJob = lifecycleScope.launch {
             val bookSort = AppConfig.getBookSortByGroupId(viewModel.groupId)
             appDb.bookDao.flowByGroup(viewModel.groupId).map { list ->
@@ -248,6 +276,7 @@ class BookshelfManageActivity :
             }.flowOn(IO)
                 .conflate().collect {
                     books = it
+                    listLoaded = true
                     upBookData()
                     itemTouchCallback.isCanDrag = bookSort == 3
                 }
@@ -256,7 +285,7 @@ class BookshelfManageActivity :
 
     private fun upBookData() {
         books?.let { books ->
-            val searchKey = searchView.query
+            val searchKey = viewModel.searchQuery
             if (searchKey.isNullOrEmpty()) {
                 adapter.setItems(books)
             } else {
@@ -299,8 +328,9 @@ class BookshelfManageActivity :
         return super.onCompatOptionsItemSelected(item)
     }
 
-    override fun onMenuItemClick(item: MenuItem): Boolean {
-        when (item.itemId) {
+    private fun onSelectionAction(action: Int) {
+        if (adapter.selection.isEmpty()) return
+        when (action) {
             R.id.menu_del_selection -> alertDelSelection()
             R.id.menu_update_enable ->
                 viewModel.upCanUpdate(adapter.selection, true)
@@ -315,7 +345,6 @@ class BookshelfManageActivity :
             R.id.menu_check_selected_interval -> adapter.checkSelectedInterval()
             R.id.menu_batch_auto_task_update -> showBatchAutoTaskDialog()
         }
-        return false
     }
 
     private fun showBatchAutoTaskDialog() {
@@ -391,6 +420,8 @@ class BookshelfManageActivity :
     }
 
     private fun alertDelSelection() {
+        val confirmedBooks = adapter.selection.toList()
+        if (confirmedBooks.isEmpty()) return
         alert(titleResource = R.string.draw, messageResource = R.string.sure_del) {
             val checkBox = CheckBox(this@BookshelfManageActivity).apply {
                 setText(R.string.delete_book_file)
@@ -403,7 +434,7 @@ class BookshelfManageActivity :
             customView { view }
             okButton {
                 LocalConfig.deleteBookOriginal = checkBox.isChecked
-                viewModel.deleteBook(adapter.selection, checkBox.isChecked)
+                viewModel.deleteBook(confirmedBooks, checkBox.isChecked)
             }
             noButton()
         }
@@ -449,11 +480,10 @@ class BookshelfManageActivity :
     }
 
     override fun upSelectCount() {
-        val total = adapter.getItems().size
-        val selected = adapter.selection.size
-        binding.selectActionBar.upCountView(selected, total)
-        binding.tvSummary.text = getString(R.string.p8b_selected_books, total, selected)
-        binding.tvEmpty.visibility = if (total == 0) View.VISIBLE else View.GONE
+        totalCount = adapter.getItems().size
+        selectedUrls = adapter.selection.map(Book::bookUrl)
+        binding.emptyCompose.visibility =
+            if (listLoaded && totalCount == 0) View.VISIBLE else View.GONE
     }
 
     override fun updateBook(vararg book: Book) {

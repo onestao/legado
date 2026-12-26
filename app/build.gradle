@@ -211,6 +211,11 @@ android {
                 exclude '**/NativeBgmManagementMigrationTest.class'
                 exclude '**/NativeHighlightRuleManageComposeTest.class'
                 exclude '**/NativeParagraphRuleManageComposeTest.class'
+                exclude '**/NativeParagraphRuleEditComposeTest.class'
+                exclude '**/NativeRssFavoritesComposeTest.class'
+                exclude '**/NativeRssFavoritesLoadFailureTest.class'
+                exclude '**/NativeFileManageComposeTest.class'
+                exclude '**/NativeBookshelfManagePhase6Test.class'
             }
             def previewDir = project.findProperty('nativeQaPreviewDir') ?: System.getProperty('native.qa.preview.dir')
             if (previewDir != null) systemProperty 'native.qa.preview.dir', previewDir.toString()

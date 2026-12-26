@@ -1,30 +1,44 @@
 package io.legado.app.ui.book.read.config
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
-import android.view.Menu
-import android.view.MenuItem
+import android.text.InputType
+import android.text.TextWatcher
 import android.view.View
 import android.widget.EditText
+import androidx.activity.addCallback
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.core.widget.addTextChangedListener
 import androidx.lifecycle.lifecycleScope
+import androidx.viewbinding.ViewBinding
 import io.legado.app.R
 import io.legado.app.base.BaseActivity
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.ParagraphRule
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.Book
-import io.legado.app.databinding.ActivityParagraphRuleEditBinding
+import io.legado.app.help.CacheManager
 import io.legado.app.help.book.BookHelp
 import io.legado.app.help.book.ParagraphRuleProcessor
+import io.legado.app.lib.theme.view.ThemeEditText
 import io.legado.app.model.ReadBook
 import io.legado.app.model.webBook.WebBook
 import io.legado.app.utils.stackTraceStr
 import io.legado.app.ui.code.CodeEditActivity
 import io.legado.app.ui.association.ParagraphRuleImportPolicy
+import io.legado.app.ui.widget.compose.setLegadoContent
 import io.legado.app.ui.widget.compose.showComposeChoiceListDialog
 import io.legado.app.ui.widget.compose.showComposeConfirmDialog
+import io.legado.app.ui.widget.code.CodeView
 import io.legado.app.ui.widget.code.addJsPattern
 import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonObject
@@ -32,160 +46,271 @@ import io.legado.app.utils.getClipText
 import io.legado.app.utils.sendToClip
 import io.legado.app.utils.showHelp
 import io.legado.app.utils.toastOnUi
-import io.legado.app.utils.viewbindingdelegate.viewBinding
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.UUID
 
-class ParagraphRuleEditActivity : BaseActivity<ActivityParagraphRuleEditBinding>() {
-
-    override val binding by viewBinding(ActivityParagraphRuleEditBinding::inflate)
-    private var rule = ParagraphRule()
-    private var focusedEditText: EditText? = null
+/** Compose shell around the existing professional native editors. */
+class ParagraphRuleEditActivity : BaseActivity<ViewBinding>() {
+    private val composeRoot by lazy {
+        ComposeView(this).apply {
+            id = R.id.compose_root
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        }
+    }
+    override val binding by lazy { object : ViewBinding { override fun getRoot(): View = composeRoot } }
+    private val draft by viewModels<ParagraphRuleEditDraft>()
+    private val editors = mutableMapOf<ParagraphEditField, EditText>()
+    private val listeners = mutableMapOf<EditText, TextWatcher>()
+    private var ready by mutableStateOf(false)
+    private var loading by mutableStateOf(true)
+    private var loadFailed by mutableStateOf(false)
+    private var parsingPaste by mutableStateOf(false)
     private var bindToken = 0
-    private var bindingLargeRuleFields = false
+    private var loadJob: Job? = null
 
     private val textEditLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            val view = focusedEditText ?: return@registerForActivityResult
-            result.data?.getStringExtra("text")?.let { view.setText(it) }
-            result.data?.getIntExtra("cursorPosition", -1)
-                ?.takeIf { it in 0..view.text.length }
-                ?.let { view.setSelection(it) }
+        val request = draft.pending ?: return@registerForActivityResult
+        val data = result.data
+        // CodeEditActivity uses a memory-cache reference for large edited payloads.
+        // An absent/evicted result is not a request to replace the field with empty text.
+        val cacheKey = data?.getStringExtra("cacheKey")
+        val returnedKey = cacheKey?.takeIf { it.startsWith("code_edit_result_") && it != request.cacheKey }
+        try {
+            if (result.resultCode == Activity.RESULT_OK && draft.original != null) {
+                val value = if (cacheKey != null) {
+                    returnedKey?.let(CacheManager::getFromMemory) as? String
+                } else data?.getStringExtra("text")
+                if (cacheKey != null && value == null) {
+                    toastOnUi(R.string.paragraph_editor_transfer_lost)
+                    return@registerForActivityResult
+                }
+                val field = request.field
+                val old = draft.text(field)
+                if (value != null) {
+                    draft.setText(field, value)
+                    if (!ParagraphRuleImportPolicy.isEditable(draft.snapshot())) {
+                        draft.setText(field, old)
+                        toastOnUi(R.string.paragraph_editor_size_limit)
+                        return@registerForActivityResult
+                    }
+                }
+                data?.getIntExtra("cursorPosition", -1)?.takeIf { it in 0..draft.text(field).length }
+                    ?.let { draft.setCursor(field, it, it) }
+                draft.focused = field
+                // The result may arrive whilst the recreated view tree is still binding.
+                // Rebind from the retained draft, invalidating any earlier posted work.
+                scheduleBind()
+            }
+        } finally {
+            draft.pending = null
+            CacheManager.deleteMemory(request.cacheKey)
+            returnedKey?.let(CacheManager::deleteMemory)
+            updateEditorEnabled()
         }
     }
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
-        initView()
+        onBackPressedDispatcher.addCallback(this) { if (!draft.saving) finish() }
+        if (savedInstanceState?.getBoolean("hadParagraphDraft") == true && draft.original == null) {
+            toastOnUi(R.string.paragraph_editor_draft_lost)
+            finish()
+            return
+        }
+        composeRoot.setLegadoContent {
+            LaunchedEffect(draft.saved) {
+                if (draft.saved && !isFinishing) {
+                    setResult(Activity.RESULT_OK)
+                    finish()
+                }
+            }
+            LaunchedEffect(draft.saveError) {
+                draft.saveError?.let { error ->
+                    toastOnUi(if (error == ParagraphRuleEditDraft.CONFLICT) R.string.paragraph_editor_conflict
+                        else R.string.paragraph_editor_save_failed)
+                    draft.clearSaveError()
+                }
+            }
+            ParagraphRuleEditScreen(
+                ready = canInteract(), loading = loading || parsingPaste, saving = draft.saving,
+                cookie = draft.cookie, loadFailed = loadFailed,
+                onMount = ::createEditor, onRelease = ::releaseEditor,
+                onCookie = { if (canInteract()) draft.cookie = it },
+                onExpand = ::onFullEditClicked, onSave = ::save,
+                onDebug = ::debugRule, onCopy = ::copyRule, onPaste = ::pasteRule,
+                onHelp = { showHelp("paragraphRuleHelp") },
+                onBack = { if (!draft.saving) finish() }, onRetry = ::loadRule
+            )
+        }
+        loadRule()
+    }
+
+    private fun canInteract(): Boolean = ready && draft.original != null && !draft.saving &&
+        !draft.saved && !parsingPaste && draft.pending == null && !isFinishing && !isDestroyed
+
+    private fun loadRule() {
+        if (draft.original != null) {
+            scheduleBind()
+            return
+        }
+        if (loadJob?.isActive == true || isFinishing) return
+        loading = true
+        loadFailed = false
         val id = intent.getLongExtra("id", 0L)
-        lifecycleScope.launch {
-            rule = withContext(Dispatchers.IO) { appDb.paragraphRuleDao.get(id) } ?: ParagraphRule()
-            if (id > 0L && !ParagraphRuleImportPolicy.isEditable(rule)) {
-                toastOnUi(R.string.large_config_read_only)
-                finish()
-                return@launch
-            }
-            bindRule()
-        }
-    }
-
-    override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
-        menuInflater.inflate(R.menu.paragraph_rule_edit, menu)
-        updateActionItems(menu)
-        return super.onCompatCreateOptionsMenu(menu)
-    }
-
-    override fun onPrepareOptionsMenu(menu: Menu): Boolean {
-        updateActionItems(menu)
-        return super.onPrepareOptionsMenu(menu)
-    }
-
-    override fun onCompatOptionsItemSelected(item: MenuItem): Boolean {
-        if (bindingLargeRuleFields && item.itemId != R.id.menu_help) {
-            toastOnUi(R.string.data_loading)
-            return true
-        }
-        when (item.itemId) {
-            R.id.menu_fullscreen_edit -> onFullEditClicked()
-            R.id.menu_save -> save()
-            R.id.menu_debug_rule -> debugRule()
-            R.id.menu_copy_rule -> sendToClip(GSON.toJson(getRule()))
-            R.id.menu_paste_rule -> pasteRule()
-            R.id.menu_help -> showHelp("paragraphRuleHelp")
-        }
-        return true
-    }
-
-    private fun updateActionItems(menu: Menu) {
-        val enabled = !bindingLargeRuleFields
-        listOf(
-            R.id.menu_fullscreen_edit,
-            R.id.menu_save,
-            R.id.menu_debug_rule,
-            R.id.menu_copy_rule,
-            R.id.menu_paste_rule
-        ).forEach { id ->
-            menu.findItem(id)?.isEnabled = enabled
-        }
-    }
-
-    private fun initView() = binding.run {
-        listOf(etLoginUrl, etLoginUi, etScript, etJsLib).forEach { codeView ->
-            codeView.addJsPattern()
-            codeView.setOnFocusChangeListener { v, hasFocus ->
-                if (hasFocus && v is EditText) focusedEditText = v
+        loadJob = lifecycleScope.launch {
+            try {
+                val rule = withContext(Dispatchers.IO) {
+                    if (id > 0L) appDb.paragraphRuleDao.get(id) else ParagraphRule()
+                }
+                if (rule == null) {
+                    toastOnUi(R.string.paragraph_editor_conflict)
+                    finish()
+                    return@launch
+                }
+                if (id > 0L && !ParagraphRuleImportPolicy.isEditable(rule)) {
+                    toastOnUi(R.string.paragraph_editor_size_limit)
+                    finish()
+                    return@launch
+                }
+                draft.initialize(rule)
+                scheduleBind()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                loadFailed = true
+                loading = false
             }
         }
-        etName.setOnFocusChangeListener { v, hasFocus ->
-            if (hasFocus && v is EditText) focusedEditText = v
+    }
+
+    private fun createEditor(context: Context, field: ParagraphEditField): EditText {
+        val view = if (field.code) CodeView(context).apply { addJsPattern() } else ThemeEditText(context)
+        view.id = field.viewId
+        // Retained draft handles recreation; Android must not put long code into
+        // hierarchy saved-state parcels in addition to its own text buffer.
+        view.isSaveEnabled = false
+        view.inputType = when {
+            field == ParagraphEditField.TIMEOUT -> InputType.TYPE_CLASS_NUMBER
+            field.code -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            else -> InputType.TYPE_CLASS_TEXT
         }
-        etTimeout.setOnFocusChangeListener { v, hasFocus ->
-            if (hasFocus && v is EditText) focusedEditText = v
+        view.setSingleLine(field.lines == 1)
+        view.maxLines = field.lines
+        view.minLines = 1
+        view.contentDescription = field.labelRes?.let { getString(it) } ?: "jsLib"
+        view.isEnabled = false
+        editors[field] = view
+        listeners[view] = view.addTextChangedListener(afterTextChanged = { text ->
+            if (canInteract() && editors[field] === view) {
+                draft.setText(field, text?.toString().orEmpty())
+            }
+        })
+        view.setOnFocusChangeListener { v, hasFocus ->
+            if (hasFocus && canInteract() && editors[field] === v) draft.focused = field
+        }
+        if (allMounted() && draft.original != null) scheduleBind()
+        return view
+    }
+
+    private fun releaseEditor(field: ParagraphEditField, view: EditText) {
+        listeners.remove(view)?.let(view::removeTextChangedListener)
+        view.onFocusChangeListener = null
+        (view as? CodeView)?.cancelHighlighterRender()
+        if (editors[field] === view) {
+            editors.remove(field)
+            ++bindToken
+            ready = false
         }
     }
 
-    private fun bindRule() = binding.run {
+    private fun allMounted() = editors.size == ParagraphEditField.entries.size
+
+    private fun updateEditorEnabled() {
+        val enabled = canInteract()
+        editors.values.forEach { it.isEnabled = enabled }
+    }
+
+    private fun scheduleBind() {
         val token = ++bindToken
-        bindingLargeRuleFields = true
-        setLargeEditorsEnabled(false)
-        invalidateOptionsMenu()
-        etName.setText(rule.name)
-        etLoginUrl.setText(rule.loginUrl)
-        etLoginUi.setText(rule.loginUi)
-        cbIsEnableCookie.isChecked = rule.enabledCookieJar
-        etTimeout.setText(rule.validTimeout().toString())
-        etScript.setText("")
-        etJsLib.setText("")
-        val script = rule.script
-        val jsLib = rule.jsLib
-        root.post {
-            if (!isActiveBind(token)) return@post
-            etScript.setText(script)
-            etScript.post {
-                if (!isActiveBind(token)) return@post
-                etJsLib.setText(jsLib)
-                bindingLargeRuleFields = false
-                setLargeEditorsEnabled(true)
-                invalidateOptionsMenu()
+        ready = false
+        loadFailed = false
+        loading = true
+        updateEditorEnabled()
+        if (!allMounted() || draft.original == null) return
+        fun active() = token == bindToken && allMounted() && !isFinishing && !isDestroyed
+        fun assign(field: ParagraphEditField) {
+            val view = checkNotNull(editors[field])
+            val value = draft.text(field)
+            if (view.text.toString() != value) {
+                if (view is CodeView && value.isNotEmpty()) view.setTextHighlighted(value)
+                else view.setText(value)
+            }
+            val selection = draft.cursor(field)
+            view.setSelection(selection.start.coerceIn(0, view.text.length), selection.end.coerceIn(0, view.text.length))
+        }
+        composeRoot.post bindSmall@ {
+            if (!active()) return@bindSmall
+            ParagraphEditField.entries.filter { it != ParagraphEditField.SCRIPT && it != ParagraphEditField.LIBRARY }
+                .forEach(::assign)
+            // Keep large script/library text installation in separate looper
+            // turns and reject actions until the exact current generation ends.
+            composeRoot.post bindScript@ {
+                if (!active()) return@bindScript
+                assign(ParagraphEditField.SCRIPT)
+                composeRoot.post bindLibrary@ {
+                    if (!active()) return@bindLibrary
+                    assign(ParagraphEditField.LIBRARY)
+                    loading = false
+                    ready = true
+                    updateEditorEnabled()
+                    if (canInteract()) draft.focused?.let { editors[it]?.requestFocus() }
+                }
             }
         }
     }
 
-    private fun isActiveBind(token: Int): Boolean {
-        return token == bindToken && !isFinishing && !isDestroyed
-    }
-
-    private fun setLargeEditorsEnabled(enabled: Boolean) = binding.run {
-        etScript.isEnabled = enabled
-        etJsLib.isEnabled = enabled
+    private fun captureCursors() {
+        if (!ready) return
+        editors.forEach { (field, view) ->
+            draft.setCursor(field, view.selectionStart, view.selectionEnd)
+        }
     }
 
     private fun onFullEditClicked() {
-        val view = (window.decorView.findFocus() as? EditText) ?: focusedEditText
-        if (view == null) {
+        if (!canInteract()) return
+        val focused = window.decorView.findFocus()
+        val field = editors.entries.firstOrNull { it.value === focused }?.key ?: draft.focused
+        if (field == null) {
             toastOnUi(R.string.please_focus_cursor_on_textbox)
             return
         }
-        focusedEditText = view
-        textEditLauncher.launch(Intent(this, CodeEditActivity::class.java).apply {
-            putExtra("text", view.text.toString())
-            putExtra("title", hintFor(view))
-            putExtra("cursorPosition", view.selectionStart)
-        })
-    }
-
-    private fun hintFor(view: View): String? = when (view.id) {
-        R.id.et_name -> getString(R.string.name)
-        R.id.et_login_url -> getString(R.string.login_url)
-        R.id.et_login_ui -> getString(R.string.login_ui)
-        R.id.et_timeout -> getString(R.string.timeout_millisecond)
-        R.id.et_script -> getString(R.string.paragraph_rule_script)
-        R.id.et_js_lib -> "jsLib"
-        else -> null
+        captureCursors()
+        draft.focused = field
+        val key = "paragraph_edit_" + UUID.randomUUID().toString()
+        CacheManager.putMemory(key, draft.text(field))
+        draft.pending = ParagraphRuleEditDraft.EditorRequest(field, key)
+        updateEditorEnabled()
+        try {
+            textEditLauncher.launch(Intent(this, CodeEditActivity::class.java).apply {
+                putExtra("cacheKey", key)
+                putExtra("writable", true)
+                putExtra("title", field.labelRes?.let { getString(it) } ?: "jsLib")
+                putExtra("cursorPosition", draft.cursor(field).start)
+            })
+        } catch (error: RuntimeException) {
+            draft.pending = null
+            CacheManager.deleteMemory(key)
+            updateEditorEnabled()
+            toastOnUi(R.string.paragraph_editor_transfer_lost)
+        }
     }
 
     private fun debugRule() {
-        val debugRule = getRule()
+        if (!canInteract()) return
+        val debugRule = draft.snapshot()
         lifecycleScope.launch {
             val pair = withContext(Dispatchers.IO) {
                 val book = ReadBook.book ?: return@withContext null
@@ -259,47 +384,76 @@ class ParagraphRuleEditActivity : BaseActivity<ActivityParagraphRuleEditBinding>
         }
     }
 
+    private fun copyRule() {
+        if (!canInteract()) return
+        runCatching { sendToClip(GSON.toJson(draft.snapshot())) }
+            .onFailure { toastOnUi(R.string.paragraph_editor_transfer_lost) }
+    }
+
     private fun pasteRule() {
-        val raw = getClipText()
-        val imported = GSON.fromJsonObject<ParagraphRule>(raw).getOrNull()
-        if (imported == null) {
+        if (!canInteract()) return
+        val raw = runCatching { getClipText() }.getOrNull()
+        if (raw == null) {
             toastOnUi(R.string.wrong_format)
             return
         }
-        rule = imported.copy(id = rule.id, order = rule.order, updateTime = System.currentTimeMillis())
-        bindRule()
-    }
-
-    private fun getRule(): ParagraphRule = binding.run {
-        rule.copy(
-            name = etName.text?.toString().orEmpty().trim(),
-            loginUrl = etLoginUrl.text?.toString().orEmpty(),
-            loginUi = etLoginUi.text?.toString().orEmpty(),
-            enabledCookieJar = cbIsEnableCookie.isChecked,
-            timeoutMillisecond = etTimeout.text?.toString()?.toLongOrNull() ?: 3000L,
-            script = etScript.text?.toString().orEmpty(),
-            jsLib = etJsLib.text?.toString().orEmpty(),
-            updateTime = System.currentTimeMillis()
-        )
+        parsingPaste = true
+        updateEditorEnabled()
+        lifecycleScope.launch {
+            try {
+                val parsed = withContext(Dispatchers.Default) {
+                    ParagraphRuleImportPolicy.requirePackageText(raw)
+                    val imported = checkNotNull(GSON.fromJsonObject<ParagraphRule>(raw).getOrNull())
+                    imported to ParagraphRuleImportPolicy.isEditable(imported)
+                }
+                if (!parsed.second) {
+                    toastOnUi(R.string.paragraph_editor_size_limit)
+                    return@launch
+                }
+                // The retained original row owns id and order; imported data never does.
+                draft.replaceFields(parsed.first)
+                scheduleBind()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                toastOnUi(R.string.wrong_format)
+            } finally {
+                parsingPaste = false
+                updateEditorEnabled()
+            }
+        }
     }
 
     private fun save() {
-        val edited = getRule()
-        if (edited.name.isBlank() || edited.script.isBlank()) {
+        if (!canInteract()) return
+        val value = draft.snapshot()
+        if (value.name.isBlank() || value.script.isBlank()) {
             toastOnUi(R.string.paragraph_rule_save_invalid)
             return
         }
-        lifecycleScope.launch {
-            withContext(Dispatchers.IO) {
-                if (edited.id == 0L) {
-                    val order = (appDb.paragraphRuleDao.maxOrder() ?: 0) + 1
-                    appDb.paragraphRuleDao.insert(edited.copy(order = order))
-                } else {
-                    appDb.paragraphRuleDao.update(edited)
-                }
-            }
-            setResult(Activity.RESULT_OK)
-            finish()
+        if (!ParagraphRuleImportPolicy.isEditable(value)) {
+            toastOnUi(R.string.paragraph_editor_size_limit)
+            return
         }
+        draft.commit(value)
+        updateEditorEnabled()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        captureCursors()
+        outState.putBoolean("hadParagraphDraft", draft.original != null)
+        super.onSaveInstanceState(outState)
+    }
+
+    override fun onDestroy() {
+        ++bindToken
+        listeners.forEach { (view, watcher) ->
+            view.removeTextChangedListener(watcher)
+            view.onFocusChangeListener = null
+            (view as? CodeView)?.cancelHighlighterRender()
+        }
+        listeners.clear()
+        editors.clear()
+        super.onDestroy()
     }
 }

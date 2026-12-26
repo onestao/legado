@@ -3,192 +3,235 @@
 package io.legado.app.ui.rss.favorites
 
 import android.os.Bundle
-import android.view.Menu
-import android.view.MenuItem
-import android.view.SubMenu
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.core.view.isVisible
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.FragmentStatePagerAdapter
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.room.withTransaction
 import androidx.viewpager.widget.ViewPager
 import io.legado.app.R
-import io.legado.app.ui.management.RemainingToolsUiPolicy
 import io.legado.app.base.BaseActivity
 import io.legado.app.constant.AppLog
 import io.legado.app.data.appDb
+import io.legado.app.data.entities.RssStar
 import io.legado.app.databinding.ActivityRssFavoritesBinding
-import io.legado.app.lib.dialogs.alert
-import io.legado.app.lib.theme.accentColor
-import io.legado.app.utils.gone
+import io.legado.app.ui.management.RemainingToolsUiPolicy
+import io.legado.app.ui.widget.compose.setLegadoContent
+import io.legado.app.ui.widget.compose.showComposeConfirmDialog
+import io.legado.app.utils.toastOnUi
 import io.legado.app.utils.viewbindingdelegate.viewBinding
-import io.legado.app.utils.visible
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers.IO
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
-/**
- * 收藏夹
- */
+/** Native Compose chrome, existing real pager and per-group RSS Fragments. */
 class RssFavoritesActivity : BaseActivity<ActivityRssFavoritesBinding>() {
 
     override val binding by viewBinding(ActivityRssFavoritesBinding::inflate)
-    private val adapter by lazy { TabFragmentPageAdapter() }
-    private var groupList = mutableListOf<String>()
-    private var groupsMenu: SubMenu? = null
-    private var currentGroup = ""
+    private var groups by mutableStateOf<List<String>>(emptyList())
+    private var selectedGroup by mutableStateOf<String?>(null)
+    private var loadState by mutableStateOf(RssFavoriteLoad.Loading)
+    private var busy by mutableStateOf(false)
+    private var position=0
+    private var savedAnchor:RssFavoriteAnchor?=null
+    private var replacingPager=false
+    private var groupJob:Job?=null
+    private val ready get()=loadState==RssFavoriteLoad.Ready
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
-        initView()
-        upFragments()
-    }
-
-    override fun onResume() {
-        super.onResume()
-        //从ReadRssActivity退出时，判断是否需要重新定位tabLayout选中项
-        if (currentGroup.isNotEmpty() && groupList.isNotEmpty()) {
-            var item = groupList.indexOf(currentGroup)
-            val currentItem = binding.viewPager.currentItem
-            //如果坐标没有变化，则结束
-            if (item == currentItem) {
-                return
-            }
-            if (item == -1) {
-                item = currentItem.coerceIn(groupList.indices)
-            }
-            lifecycleScope.launch {
-                delay(100)
-                binding.tabLayout.getTabAt(item)?.select()
-            }
+        selectedGroup=savedInstanceState?.getString(SELECTED)
+        position=savedInstanceState?.getInt(POSITION)?:0
+        savedAnchor=savedInstanceState?.let{saved->
+            val origin=saved.getString(ANCHOR_ORIGIN)
+            val link=saved.getString(ANCHOR_LINK)
+            if(origin!=null&&link!=null)RssFavoriteAnchor(origin,link,saved.getInt(ANCHOR_OFFSET))else null
         }
-    }
-
-    private fun initView() {
-        binding.viewPager.adapter = adapter
-        binding.viewPager.addOnPageChangeListener(object : ViewPager.OnPageChangeListener {
-            override fun onPageScrolled(
-                position: Int,
-                positionOffset: Float,
-                positionOffsetPixels: Int
-            ) {
+        // Native ViewPager state is position keyed, whereas favorites are
+        // keyed by group string. Re-create only our owned restored pages and
+        // restore selected group by identity after Room emits fresh groups.
+        binding.viewPager.isSaveFromParentEnabled=false
+        val restored=supportFragmentManager.fragments.filter{
+            it is RssFavoritesFragment && it.id==R.id.view_pager
+        }
+        if(restored.isNotEmpty())supportFragmentManager.beginTransaction().apply{
+            restored.forEach{remove(it)}
+        }.commitNow()
+        binding.viewPager.addOnPageChangeListener(object:ViewPager.SimpleOnPageChangeListener(){
+            override fun onPageSelected(index:Int) {
+                if(!replacingPager && ready){
+                    groups.getOrNull(index)?.let{selectedGroup=it;position=index}
+                }
             }
-
-            override fun onPageSelected(position: Int) {
-                currentGroup = groupList.getOrNull(position).orEmpty()
-            }
-
-            override fun onPageScrollStateChanged(state: Int) {}
-
         })
-        binding.tabLayout.setupWithViewPager(binding.viewPager)
-        binding.tabLayout.setSelectedTabIndicatorColor(accentColor)
-    }
-
-    override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
-        menuInflater.inflate(R.menu.rss_favorites, menu)
-        groupsMenu = menu.findItem(R.id.menu_group)?.subMenu
-        upGroupsMenu()
-        return super.onCompatCreateOptionsMenu(menu)
-    }
-
-    private fun upGroupsMenu() = groupsMenu?.let { subMenu ->
-        subMenu.removeGroup(R.id.menu_group)
-        groupList.forEachIndexed { index, it ->
-            subMenu.add(R.id.menu_group, Menu.NONE, index, it)
+        binding.rssFavoritesHeader.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        binding.rssFavoritesHeader.setLegadoContent {
+            RssFavoritesHeader(groups,selectedGroup,ready&&!busy,::finish,::selectGroup,
+                onDeleteGroup={group->if(group==selectedGroup)confirmDelete(group)},onDeleteAll={confirmDelete(null)})
         }
+        binding.rssFavoritesState.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        binding.rssFavoritesState.setLegadoContent {
+            RssFavoriteState(loadState,::loadGroups,"rss-favorites-state")
+        }
+        loadGroups()
     }
 
-    override fun onCompatOptionsItemSelected(item: MenuItem): Boolean {
-        if (item.groupId == R.id.menu_group) {
-            binding.viewPager.setCurrentItem(item.order)
-        } else {
-            when (item.itemId) {
-                R.id.menu_del_group -> deleteGroup()
-                R.id.menu_del_all -> deleteAll()
+    override fun onSaveInstanceState(outState:Bundle) {
+        outState.putString(SELECTED,selectedGroup)
+        outState.putInt(POSITION,position)
+        (captureSelectedAnchor()?:savedAnchor)?.let{anchor->
+            outState.putString(ANCHOR_ORIGIN,anchor.origin)
+            outState.putString(ANCHOR_LINK,anchor.link)
+            outState.putInt(ANCHOR_OFFSET,anchor.offset)
+        }
+        super.onSaveInstanceState(outState)
+    }
+
+    private fun showState(value:RssFavoriteLoad) {
+        loadState=value
+        binding.viewPager.isVisible=value==RssFavoriteLoad.Ready
+        binding.rssFavoritesState.isVisible=value!=RssFavoriteLoad.Ready
+    }
+
+    private fun loadGroups() {
+        groupJob?.cancel()
+        showState(RssFavoriteLoad.Loading)
+        groupJob=lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                try{
+                    appDb.rssStarDao.flowGroups().distinctUntilChanged().flowOn(IO).collect{fresh->
+                        if(!supportFragmentManager.isStateSaved)acceptGroups(fresh)
+                    }
+                }catch(error:CancellationException){throw error}
+                catch(error:Exception){
+                    AppLog.put("订阅分组数据获取失败",error)
+                    showState(RssFavoriteLoad.Failed)
+                }
             }
         }
-        return super.onCompatOptionsItemSelected(item)
     }
 
-    private fun upFragments() {
+    private fun captureSelectedAnchor()=supportFragmentManager.fragments.filterIsInstance<RssFavoritesFragment>()
+        .firstOrNull{it.arguments?.getString("group")==selectedGroup&&it.isAdded}
+        ?.captureAnchor()
+
+    private fun acceptGroups(fresh:List<String>) {
+        val newGroups=fresh.distinct()
+        val desired=RemainingToolsUiPolicy.favoriteGroupPosition(newGroups,selectedGroup,position)
+        if(newGroups!=groups||binding.viewPager.adapter==null){
+            val anchoredGroup=selectedGroup?.takeIf{desired!=null&&newGroups[desired]==it}
+            val anchor=if(anchoredGroup!=null)captureSelectedAnchor()?:savedAnchor else null
+            savedAnchor=null
+            replacingPager=true
+            try{
+                // Dispose old position-keyed pages before publishing the new
+                // order. Never transfer a saved Fragment to another group.
+                binding.viewPager.adapter=null
+                groups=newGroups
+                binding.viewPager.adapter=TabFragmentPageAdapter(newGroups,anchoredGroup,anchor)
+                if(desired!=null)binding.viewPager.setCurrentItem(desired,false)
+            }finally{replacingPager=false}
+        }else if(desired!=null&&binding.viewPager.currentItem!=desired){
+            replacingPager=true
+            try{binding.viewPager.setCurrentItem(desired,false)}finally{replacingPager=false}
+        }
+        position=desired?:0
+        selectedGroup=desired?.let(newGroups::get)
+        showState(if(newGroups.isEmpty())RssFavoriteLoad.Empty else RssFavoriteLoad.Ready)
+    }
+
+    private fun selectGroup(group:String) {
+        if(!ready||busy)return
+        val index=groups.indexOf(group)
+        if(index<0)return
+        selectedGroup=group
+        position=index
+        binding.viewPager.setCurrentItem(index)
+    }
+
+    /** A dialog confirms the actual captured scope plus exact row versions.
+     * A newly added/moved/replaced favorite must not be swept up by an old
+     * group/all confirmation. No change on cancellation or stale selection. */
+    private fun confirmDelete(group:String?) {
+        if(!ready||busy||supportFragmentManager.isStateSaved||group!=null&&group!=selectedGroup)return
+        busy=true
         lifecycleScope.launch {
-            appDb.rssStarDao.flowGroups().catch {
-                AppLog.put("订阅分组数据获取失败\n${it.localizedMessage}", it)
-            }.distinctUntilChanged().flowOn(IO).collect {
-                val preferred = currentGroup.ifBlank { groupList.getOrNull(binding.viewPager.currentItem).orEmpty() }
-                val oldPosition = binding.viewPager.currentItem
-                groupList.clear()
-                groupList.addAll(it)
-                if (groupList.size <= 1) binding.tabLayout.gone() else binding.tabLayout.visible()
-                if (groupList.isEmpty()) {
-                    binding.viewPager.gone()
-                    binding.tvEmptyFavorites.visible()
-                } else {
-                    binding.tvEmptyFavorites.gone()
-                    binding.viewPager.visible()
+            try {
+                val rows=withContext(IO){scopeRows(group)}
+                if(rows.isEmpty()||!ready||supportFragmentManager.isStateSaved||
+                    group!=null&&group!=selectedGroup){
+                    busy=false;return@launch
                 }
-                if (groupsMenu != null) {
-                    upGroupsMenu()
+                val label=if(group==null)getString(R.string.all)else group.ifBlank{
+                    getString(R.string.rss_favorites_unnamed_group)
                 }
-                adapter.notifyDataSetChanged()
-                RemainingToolsUiPolicy.favoriteGroupPosition(groupList, preferred, oldPosition)?.let { position ->
-                    binding.viewPager.setCurrentItem(position, false)
-                    currentGroup = groupList[position]
-                } ?: run { currentGroup = "" }
+                showComposeConfirmDialog(
+                    title=getString(R.string.draw),
+                    message=getString(R.string.sure_del)+"\n<"+label+">\n"+
+                        getString(R.string.rss_favorites_delete_count,rows.size),
+                    positiveText=getString(R.string.delete),
+                    negativeText=getString(R.string.cancel),
+                    dangerPositive=true,
+                    onPositive={commitDelete(group,rows)},
+                    onNegative={busy=false},
+                    onDismissAction={busy=false})
+            }catch(error:CancellationException){throw error}
+            catch(error:Exception){
+                busy=false
+                AppLog.put("RSS favorites confirmation failed",error)
+                toastOnUi(R.string.rss_favorites_delete_failed)
             }
         }
     }
 
-    private fun deleteGroup() {
-        if (groupList.isEmpty()) {
-            return
-        }
-        alert(R.string.draw) {
-            val item = binding.viewPager.currentItem
-            val group = groupList.getOrNull(item) ?: return@alert
-            setMessage(
-                getString(R.string.sure_del) + "\n<" + group + ">" + getString(R.string.group)
-            )
-            noButton()
-            yesButton {
-                appDb.rssStarDao.deleteByGroup(group)
-            }
-        }
-    }
+    private fun scopeRows(group:String?):Set<RssStar> =
+        appDb.rssStarDao.all.asSequence().filter{group==null||it.group==group}.map{it.copy()}.toSet()
 
-    private fun deleteAll() {
-        alert(R.string.draw) {
-            setMessage(
-                getString(R.string.sure_del) + "\n<" + getString(R.string.all) + ">"
-                        + getString(R.string.favorite)
-            )
-            noButton()
-            yesButton {
-                appDb.rssStarDao.deleteAll()
-            }
+    private fun commitDelete(group:String?,expected:Set<RssStar>) {
+        lifecycleScope.launch {
+            try{
+                val current=withContext(IO){
+                    appDb.withTransaction{
+                        if(scopeRows(group)!=expected)false else{
+                            // Exact original composite keys only; never a newly
+                            // added row in the same named group.
+                            expected.forEach{appDb.rssStarDao.delete(it.origin,it.link)}
+                            true
+                        }
+                    }
+                }
+                if(!current)toastOnUi(R.string.rss_favorites_changed)
+            }catch(error:CancellationException){throw error}
+            catch(error:Exception){
+                AppLog.put("RSS favorites deletion failed",error)
+                toastOnUi(R.string.rss_favorites_delete_failed)
+            }finally{busy=false}
         }
     }
 
-    private inner class TabFragmentPageAdapter :
-        FragmentStatePagerAdapter(supportFragmentManager, BEHAVIOR_RESUME_ONLY_CURRENT_FRAGMENT) {
+    private inner class TabFragmentPageAdapter(private val pageGroups:List<String>,
+        private val anchoredGroup:String?,private val anchor:RssFavoriteAnchor?) :
+        FragmentStatePagerAdapter(supportFragmentManager,BEHAVIOR_RESUME_ONLY_CURRENT_FRAGMENT) {
+        override fun getItem(position:Int):Fragment=RssFavoritesFragment(pageGroups[position],
+            anchor.takeIf{pageGroups[position]==anchoredGroup})
+        override fun getCount():Int=pageGroups.size
+        override fun getPageTitle(position:Int):CharSequence=pageGroups[position]
+    }
 
-        override fun getItemPosition(`object`: Any): Int {
-            return POSITION_NONE
-        }
-
-        override fun getPageTitle(position: Int): CharSequence {
-            return groupList[position]
-        }
-
-        override fun getItem(position: Int): Fragment {
-            val group = groupList[position]
-            return RssFavoritesFragment(group)
-        }
-
-        override fun getCount(): Int {
-            return groupList.size
-        }
-
+    private companion object {
+        const val SELECTED="rss-favorites:selected-group"
+        const val POSITION="rss-favorites:position"
+        const val ANCHOR_ORIGIN="rss-favorites:anchor-origin"
+        const val ANCHOR_LINK="rss-favorites:anchor-link"
+        const val ANCHOR_OFFSET="rss-favorites:anchor-offset"
     }
 }

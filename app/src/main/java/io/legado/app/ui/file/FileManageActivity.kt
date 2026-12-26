@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.core.content.FileProvider
+import io.legado.app.R
 import io.legado.app.constant.AppConst
 import io.legado.app.databinding.ActivityFileManageBinding
 import io.legado.app.utils.openFileUri
@@ -25,26 +26,26 @@ class FileManageActivity : io.legado.app.base.VMBaseActivity<ActivityFileManageB
 
     override val binding by viewBinding(ActivityFileManageBinding::inflate)
     override val viewModel by viewModels<FileManageViewModel>()
-    private val dirParent = ".."
     private val pageTitle by lazy {
-        intent.getStringExtra(EXTRA_TITLE).orEmpty().ifBlank { getString(io.legado.app.R.string.file_manage) }
+        intent.getStringExtra(EXTRA_TITLE).orEmpty().ifBlank { getString(R.string.file_manage) }
     }
 
     private val browseState = mutableStateOf<FileBrowseState>(FileBrowseState.Loading)
     private val subDocsState = mutableStateOf<List<File>>(emptyList())
     private val searchQueryState = mutableStateOf("")
+    private val deleteBusy = mutableStateOf(false)
+    private val operationNotice = mutableStateOf<String?>(null)
+    private var pendingTicket: FileDeleteTicket? = null
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
-        intent.getStringExtra(EXTRA_ROOT_PATH)
-            ?.takeIf { it.isNotBlank() }
-            ?.let { File(it) }
-            ?.apply { mkdirs() }
-            ?.let(viewModel::setRoot)
+        viewModel.initializeRoot(intent.getStringExtra(EXTRA_ROOT_PATH))
+        searchQueryState.value = viewModel.searchQuery
+        subDocsState.value = viewModel.subDocs
         initComposeContent()
         onBackPressedDispatcher.addCallback(this) {
             handleBack()
         }
-        viewModel.upFiles(viewModel.rootDoc)
+        viewModel.reloadRetained()
     }
 
     private fun initComposeContent() {
@@ -59,18 +60,22 @@ class FileManageActivity : io.legado.app.base.VMBaseActivity<ActivityFileManageB
             setContent {
                 FileManageScreen(
                     title = pageTitle,
-                    currentFiles = (browseState.value as? FileBrowseState.Ready)?.files.orEmpty(),
-                    loading = browseState.value is FileBrowseState.Loading,
+                    currentFiles = (browseState.value as? FileBrowseState.Ready)?.listing?.entries.orEmpty(),
+                    loading = browseState.value is FileBrowseState.Loading || deleteBusy.value,
                     loadError = (browseState.value as? FileBrowseState.Failed)?.message,
-                    onRetry = { viewModel.upFiles(viewModel.lastDir) },
+                    operationNotice = operationNotice.value,
+                    onRetry = viewModel::reload,
                     subDocs = subDocsState.value,
                     searchQuery = searchQueryState.value,
-                    onSearchQueryChange = { searchQueryState.value = it },
+                    onSearchQueryChange = {
+                        viewModel.setSearch(it)
+                        searchQueryState.value = viewModel.searchQuery
+                    },
                     onFileClick = ::onFileClick,
                     onFileLongClick = ::onFileLongClick,
-                    onBreadcrumbClick = ::onBreadcrumbClick,
-                    onRootBreadcrumbClick = ::onRootBreadcrumbClick,
-                    onBackClick = { finish() }
+                    onBreadcrumbClick = viewModel::goBreadcrumb,
+                    onRootBreadcrumbClick = viewModel::goRoot,
+                    onBackClick = { if (viewModel.deleteBusy.value != true) finish() }
                 )
             }
         }
@@ -78,76 +83,63 @@ class FileManageActivity : io.legado.app.base.VMBaseActivity<ActivityFileManageB
     }
 
     private fun handleBack() {
-        if (viewModel.lastDir != viewModel.rootDoc) {
-            gotoLastDir()
-        } else {
-            finish()
+        if (viewModel.deleteBusy.value == true) return
+        if (!viewModel.atRoot) viewModel.goParent() else finish()
+    }
+
+    private fun onFileClick(entry: FileManageEntry) {
+        val file = viewModel.select(entry) ?: return
+        // Preserve the original FileProvider / ACTION_VIEW path for a genuine
+        // local row; never pass an unverified or symlink target.
+        try {
+            openFileUri(FileProvider.getUriForFile(this, AppConst.authority, file))
+        } catch (_: Exception) {
+            viewModel.openFailed()
         }
     }
 
-    private fun onFileClick(file: File) {
-        if (!viewModel.isCurrentVisibleFile(file)) return
-        if (file.name == dirParent) {
-            gotoLastDir()
-        } else if (file.isDirectory && !file.isHiddenWorkspaceBackupDir()) {
-            viewModel.subDocs.add(file)
-            subDocsState.value = viewModel.subDocs.toList()
-            viewModel.upFiles(file)
-        } else if (file.isDirectory) {
-            return
-        } else {
-            openFileUri(
-                FileProvider.getUriForFile(
-                    this,
-                    AppConst.authority,
-                    file
+    private fun onFileLongClick(entry: FileManageEntry) {
+        val ticket = viewModel.captureDelete(entry) ?: return
+        pendingTicket = ticket
+        val cancel = {
+            if (pendingTicket === ticket) pendingTicket = null
+            viewModel.cancelDelete(ticket)
+        }
+        try {
+            showDialogFragment(
+                ComposeConfirmDialog.create(
+                    title = entry.file.name,
+                    message = entry.file.absolutePath,
+                    positiveText = getString(R.string.delete),
+                    negativeText = getString(R.string.cancel),
+                    dangerPositive = true,
+                    onPositive = {
+                        if (pendingTicket === ticket) pendingTicket = null
+                        viewModel.confirmDelete(ticket)
+                    },
+                    onNegative = cancel,
+                    onDismissAction = cancel
                 )
             )
+        } catch (_: Exception) {
+            cancel()
         }
-    }
-
-    private fun onFileLongClick(file: File) {
-        if (file.name == dirParent || !viewModel.isCurrentVisibleFile(file)) return
-        showDialogFragment(
-            ComposeConfirmDialog.create(
-                title = file.name,
-                message = file.absolutePath,
-                positiveText = getString(io.legado.app.R.string.delete),
-                negativeText = getString(io.legado.app.R.string.cancel),
-                dangerPositive = true,
-                onPositive = { viewModel.delFile(file) }
-            )
-        )
-    }
-
-    private fun onBreadcrumbClick(index: Int) {
-        if (index !in viewModel.subDocs.indices) return
-        viewModel.subDocs = viewModel.subDocs.subList(0, index + 1).toMutableList()
-        subDocsState.value = viewModel.subDocs.toList()
-        viewModel.upFiles(viewModel.subDocs.lastOrNull())
-    }
-
-    private fun onRootBreadcrumbClick() {
-        viewModel.subDocs.clear()
-        subDocsState.value = emptyList()
-        viewModel.upFiles(viewModel.rootDoc)
-    }
-
-    private fun gotoLastDir() {
-        viewModel.subDocs.removeLastOrNull()
-        subDocsState.value = viewModel.subDocs.toList()
-        viewModel.upFiles(viewModel.lastDir)
     }
 
     override fun observeLiveBus() {
         viewModel.browseState.observe(this) {
             browseState.value = it
-            subDocsState.value = viewModel.subDocs.toList()
+            subDocsState.value = viewModel.subDocs
         }
+        viewModel.operationNotice.observe(this) { operationNotice.value = it }
+        viewModel.deleteBusy.observe(this) { deleteBusy.value = it }
     }
 
-}
-
-private fun File.isHiddenWorkspaceBackupDir(): Boolean {
-    return name.lowercase() in setOf(".backup", ".backups")
+    override fun onDestroy() {
+        // ComposeConfirmDialog callbacks are deliberately transient. A new
+        // Activity cannot inherit destructive authority from an old dialog.
+        pendingTicket?.let(viewModel::cancelDelete)
+        pendingTicket = null
+        super.onDestroy()
+    }
 }

@@ -30,6 +30,9 @@ import java.io.File
 
 
 class BookshelfManageViewModel(application: Application) : BaseViewModel(application) {
+    var scopeInitialized = false
+    var searchQuery = ""
+    val selectedBooks = hashSetOf<Book>()
     var groupId: Long = -1L
     var groupName: String? = null
     val batchChangeSourceState = MutableLiveData<Boolean>()

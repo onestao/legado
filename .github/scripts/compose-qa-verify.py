@@ -6,6 +6,7 @@ Stage2 verification policy is unchanged; Phase4 explicitly pins additional metho
 """
 import argparse
 import pathlib
+import re
 import shutil
 import struct
 import sys
@@ -81,6 +82,120 @@ GROUPS["stage4-e"] = methods(MAIN + "NativeMainChromeInteractionTest",
     "themeRepeatedUpdatesAndEngineSwitchKeepOneLiveSubtree")
 MAIN_LIFECYCLE = MAIN + "NativeMainChromeInteractionTest.themeRepeatedUpdatesAndEngineSwitchKeepOneLiveSubtree"
 GROUP_COUNTS = {"stage4-a": 8, "stage4-b": 11, "stage4-c": 12, "stage4-d": 8, "stage4-e": 9}
+# Keep the historical Phase4 GROUPS and CAPTURES unchanged: old diagnostic
+# pins consume their exact 66 native/25 core artifacts. Phase6 is separately
+# mandatory for new full source runs, not retroactively part of that pin.
+PARAGRAPH_EDITOR = READ + "config.NativeParagraphRuleEditComposeTest"
+RSS_FAVORITES = "io.legado.app.ui.rss.favorites.NativeRssFavoritesComposeTest"
+RSS_FAILURE = "io.legado.app.ui.rss.favorites.NativeRssFavoritesLoadFailureTest"
+FILE_MANAGER = "io.legado.app.ui.file.NativeFileManageComposeTest"
+BOOKSHELF_MANAGER = "io.legado.app.ui.main.bookshelf.NativeBookshelfManagePhase6Test"
+PHASE6_GROUPS = {
+    "stage6-a": methods(PARAGRAPH_EDITOR,
+        "materialExistingRuleProfessionalFieldsSaveRealRoom",
+        "miuixDarkNarrowProfessionalFieldsSaveRealRoom",
+        "largeEditorResultAndRecreateKeepExactFieldAndOriginalRoom",
+        "pasteInvalidatesStaleSaveAndKeepsIdentityOrder",
+        "deletedOrChangedRowCannotBeOverwrittenAndLargeRuleReadOnly",
+        "newRuleValidationAndMissingEditorPayloadNeverWriteWrongField"),
+    "stage6-b": (
+        *methods(RSS_FAVORITES,
+            "materialGroupAndExactFavoriteOpenDelete",
+            "miuixDarkGroupAndExactFavoriteOpenDelete",
+            "groupReorderRemovalRecreationAndRealSwipePreserveIdentity",
+            "actualLocalImageRebindToBlankCannotLeakAcrossRows",
+            "confirmGroupAndAllCapturedScopeRejectsNewMembership"),
+        # This test intentionally closes appDb. The runner launches every
+        # method in a fresh Gradle Test worker; never run this with class-wide
+        # or another method's filter. Put the closed-Room test last as well.
+        *methods(RSS_FAILURE, "actualClosedRoomLoadFailureAndRetryStayExplicit"),
+    ),
+    "stage6-c": methods(FILE_MANAGER,
+        "materialBrowseSearchOpenAndExactConfirmedDelete",
+        "miuixDarkFalseDeleteAndDirectoryFailureRetryStayExplicit",
+        "samePathReplacementWhileConfirmationOpenCannotDeleteEitherOwner",
+        "recreatedBrowserRetainsScopeAndNeverReusesOldConfirmation",
+        "staleListingRowAndSymlinkCannotActOutsideCurrentOwner"),
+    "stage6-d": methods(BOOKSHELF_MANAGER,
+        "materialManageActualRowsSearchSelectionAndGroupWrite",
+        "miuixDarkManageActualRowsSearchSelectionAndRecreate",
+        "materialStyle1RealPagerAndGroupRailScope",
+        "miuixDarkStyle1RealPagerAndGroupRailScope",
+        "materialStyle2RealFolderAndBackScope",
+        "miuixDarkStyle2RealFolderAndBackScope"),
+}
+PHASE6_COUNTS = {"stage6-a": 6, "stage6-b": 6, "stage6-c": 5, "stage6-d": 6}
+ALL_GROUPS = {**GROUPS, **PHASE6_GROUPS}
+PHASE6_SOURCE_FILES = {
+    PARAGRAPH_EDITOR: "app/src/test/java/io/legado/app/ui/book/read/config/NativeParagraphRuleEditComposeTest.kt",
+    RSS_FAVORITES: "app/src/test/java/io/legado/app/ui/rss/favorites/NativeRssFavoritesComposeTest.kt",
+    RSS_FAILURE: "app/src/test/java/io/legado/app/ui/rss/favorites/NativeRssFavoritesComposeTest.kt",
+    FILE_MANAGER: "app/src/test/java/io/legado/app/ui/file/NativeFileManageComposeTest.kt",
+    BOOKSHELF_MANAGER: "app/src/test/java/io/legado/app/ui/main/bookshelf/NativeBookshelfManagePhase6Test.kt",
+}
+PHASE6_CAPTURES = {
+    PARAGRAPH_EDITOR + ".materialExistingRuleProfessionalFieldsSaveRealRoom": {
+        "paragraph-editor-actual-MATERIAL_EXPRESSIVE-390.png": (390, 820),
+    },
+    PARAGRAPH_EDITOR + ".miuixDarkNarrowProfessionalFieldsSaveRealRoom": {
+        "paragraph-editor-actual-MIUIX-320.png": (320, 640),
+    },
+    PARAGRAPH_EDITOR + ".largeEditorResultAndRecreateKeepExactFieldAndOriginalRoom": {
+        "paragraph-editor-large-return.png": (390, 820),
+    },
+    RSS_FAVORITES + ".materialGroupAndExactFavoriteOpenDelete": {
+        "actual-rss-favorites-MATERIAL_EXPRESSIVE-390.png": (390, 820),
+        "actual-rss-favorites-after-group-MATERIAL_EXPRESSIVE-390.png": (390, 820),
+    },
+    RSS_FAVORITES + ".miuixDarkGroupAndExactFavoriteOpenDelete": {
+        "actual-rss-favorites-MIUIX-320.png": (320, 640),
+        "actual-rss-favorites-after-group-MIUIX-320.png": (320, 640),
+    },
+    FILE_MANAGER + ".materialBrowseSearchOpenAndExactConfirmedDelete": {
+        "file-manager-search-MATERIAL_EXPRESSIVE-390.png": (390, 820),
+    },
+    FILE_MANAGER + ".miuixDarkFalseDeleteAndDirectoryFailureRetryStayExplicit": {
+        "file-manager-delete-failed-MIUIX-320.png": (320, 640),
+        "file-manager-retry-MIUIX-320.png": (320, 640),
+    },
+    BOOKSHELF_MANAGER + ".materialManageActualRowsSearchSelectionAndGroupWrite": {
+        "bookshelf-manage-MATERIAL_EXPRESSIVE-390.png": (390, 820),
+    },
+    BOOKSHELF_MANAGER + ".miuixDarkManageActualRowsSearchSelectionAndRecreate": {
+        "bookshelf-manage-MIUIX-320.png": (320, 640),
+    },
+    BOOKSHELF_MANAGER + ".materialStyle1RealPagerAndGroupRailScope": {
+        "bookshelf-style1-MATERIAL_EXPRESSIVE-390.png": (390, 820),
+    },
+    BOOKSHELF_MANAGER + ".miuixDarkStyle1RealPagerAndGroupRailScope": {
+        "bookshelf-style1-MIUIX-390.png": (390, 820),
+    },
+    BOOKSHELF_MANAGER + ".materialStyle2RealFolderAndBackScope": {
+        "bookshelf-style2-MATERIAL_EXPRESSIVE-390.png": (390, 820),
+    },
+    BOOKSHELF_MANAGER + ".miuixDarkStyle2RealFolderAndBackScope": {
+        "bookshelf-style2-MIUIX-390.png": (390, 820),
+    },
+}
+# Exact semantics/Room/lifecycle tests only. These methods have no authored
+# preview captures; XML verifies actual execution but not visual appearance.
+# Never grant a class-wide exception, and never promote these to visual proof.
+PHASE6_XML_ONLY = {
+    *methods(PARAGRAPH_EDITOR,
+        "pasteInvalidatesStaleSaveAndKeepsIdentityOrder",
+        "deletedOrChangedRowCannotBeOverwrittenAndLargeRuleReadOnly",
+        "newRuleValidationAndMissingEditorPayloadNeverWriteWrongField"),
+    *methods(RSS_FAVORITES,
+        "groupReorderRemovalRecreationAndRealSwipePreserveIdentity",
+        "actualLocalImageRebindToBlankCannotLeakAcrossRows",
+        "confirmGroupAndAllCapturedScopeRejectsNewMembership"),
+    *methods(RSS_FAILURE, "actualClosedRoomLoadFailureAndRetryStayExplicit"),
+    *methods(FILE_MANAGER,
+        "samePathReplacementWhileConfirmationOpenCannotDeleteEitherOwner",
+        "recreatedBrowserRetainsScopeAndNeverReusesOldConfirmation",
+        "staleListingRowAndSymlinkCannotActOutsideCurrentOwner"),
+}
+
 BACKUP_XML_ONLY = ("io.legado.app.help.storage.NativeAiProviderBackupRoundTripTest."
                    "actualZipRestoresOrderDefaultAndExplicitFollowOverTargetOverride")
 
@@ -162,6 +277,39 @@ def validate_manifest():
         raise ValueError("unexpected exact Main capture methods")
     if not set(CAPTURES).issubset(GROUPS["stage4-b"] + GROUPS["stage4-e"]):
         raise ValueError("capture belongs to a different group")
+    phase6 = [name for names in PHASE6_GROUPS.values() for name in names]
+    if ({k: len(v) for k, v in PHASE6_GROUPS.items()} != PHASE6_COUNTS
+            or len(phase6) != 23 or len(set(phase6)) != 23 or set(phase6) & set(flattened)):
+        raise ValueError("wrong exact Phase6 group/method count or overlap")
+    if (set(PHASE6_CAPTURES) & PHASE6_XML_ONLY
+            or set(PHASE6_CAPTURES) | PHASE6_XML_ONLY != set(phase6)
+            or len(PHASE6_CAPTURES) != 13 or len(PHASE6_XML_ONLY) != 10
+            or sum(map(len, PHASE6_CAPTURES.values())) != 16):
+        raise ValueError("wrong exact Phase6 visual/XML-only partition")
+    if PHASE6_GROUPS["stage6-b"][-1] != RSS_FAILURE + ".actualClosedRoomLoadFailureAndRetryStayExplicit":
+        raise ValueError("closed-Room fixture must be its own final worker")
+
+
+def validate_phase6_source(root):
+    """Verify these exact Kotlin test declarations in the checked-out source.
+    This is a manifest consistency check only, not Android execution evidence.
+    """
+    for cls, path in PHASE6_SOURCE_FILES.items():
+        simple = cls.rsplit(".", 1)[1]
+        text = (pathlib.Path(root) / path).read_text()
+        # All authored test classes are top-level. Restrict the
+        # declaration lookup to that precise class, not the whole shared file.
+        starts = list(re.finditer(r"(?m)^class (\w+)\s*[{(:]", text))
+        matches = [i for i, match in enumerate(starts) if match.group(1) == simple]
+        if len(matches) != 1:
+            raise ValueError(f"missing or duplicate Phase6 source class: {cls}")
+        i = matches[0]
+        part = text[starts[i].start():starts[i + 1].start() if i + 1 < len(starts) else len(text)]
+        declared = re.findall(r"(?m)^    @Test(?:[ \t]+@Config\([^)]*\))?\s+fun\s+(\w+)\s*\(", part)
+        expected = {m.rsplit(".", 1)[1] for group in PHASE6_GROUPS.values() for m in group
+                    if m.rsplit(".", 1)[0] == cls}
+        if len(declared) != len(expected) or set(declared) != expected:
+            raise ValueError(f"wrong exact Phase6 source method declarations: {cls}")
 
 
 def case_failed(case):
@@ -227,7 +375,7 @@ def validate_png(image, strict, exact_size=None):
 def verify_native(folder, cls, method, group):
     key = f"{cls}.{method}"
     strict = group != "stage2"
-    if strict and key not in GROUPS[group]:
+    if strict and key not in ALL_GROUPS[group]:
         raise ValueError(f"method not in exact {group} gate: {key}")
     reports = sorted((folder / "xml").glob("TEST-*.xml"))
     if not reports:
@@ -248,14 +396,21 @@ def verify_native(folder, cls, method, group):
     # retained-store methods and one exact Main theme lifecycle stress are XML-only.
     nonvisual = ((group == "stage2" and key == BACKUP_XML_ONLY)
                  or (group == "stage4-d" and key in GROUPS["stage4-d"])
-                 or (group == "stage4-e" and key == MAIN_LIFECYCLE))
+                 or (group == "stage4-e" and key == MAIN_LIFECYCLE)
+                 or (group in PHASE6_GROUPS and key in PHASE6_XML_ONLY))
     if not images and not nonvisual:
         raise ValueError("no actual PNG evidence")
     required = CAPTURES.get(key, set())
     if not required.issubset({image.name for image in images}):
         raise ValueError(f"missing exact independently drawn capture(s): {sorted(required - {image.name for image in images})}")
+    if group in PHASE6_GROUPS:
+        expected_names = set(PHASE6_CAPTURES.get(key, {}))
+        if {image.name for image in images} != expected_names:
+            raise ValueError(f"wrong exact Phase6 capture set: {key}, expected {sorted(expected_names)}")
     for image in images:
-        validate_png(image, strict, MAIN_CAPTURE_DIMS.get(key, {}).get(image.name) if group=="stage4-e" else None)
+        exact_size = (PHASE6_CAPTURES.get(key, {}).get(image.name) if group in PHASE6_GROUPS
+                      else MAIN_CAPTURE_DIMS.get(key, {}).get(image.name) if group == "stage4-e" else None)
+        validate_png(image, strict, exact_size)
     print("PASS exact executed method", cls, method, "screenshots", len(images))
     return 0
 
@@ -280,19 +435,19 @@ def main():
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="action", required=True)
     listing = sub.add_parser("methods")
-    listing.add_argument("group", choices=GROUPS)
+    listing.add_argument("group", choices=ALL_GROUPS)
     native = sub.add_parser("native")
     native.add_argument("folder", type=pathlib.Path)
     native.add_argument("cls")
     native.add_argument("method")
-    native.add_argument("group", choices=("stage2", *GROUPS))
+    native.add_argument("group", choices=("stage2", *ALL_GROUPS))
     core = sub.add_parser("core")
     core.add_argument("xml_dir", type=pathlib.Path)
     core.add_argument("result", type=pathlib.Path)
     args = parser.parse_args()
     try:
         if args.action == "methods":
-            print("\n".join(GROUPS[args.group]))
+            print("\n".join(ALL_GROUPS[args.group]))
             return 0
         if args.action == "native":
             return verify_native(args.folder, args.cls, args.method, args.group)

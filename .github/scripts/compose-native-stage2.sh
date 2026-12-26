@@ -18,6 +18,10 @@ case "$GROUP" in
   stage4-c) EXPECTED=12 ;;
   stage4-d) EXPECTED=8 ;;
   stage4-e) EXPECTED=9 ;;
+  stage6-a) EXPECTED=6 ;;
+  stage6-b) EXPECTED=6 ;;
+  stage6-c) EXPECTED=5 ;;
+  stage6-d) EXPECTED=6 ;;
   *) echo "Unknown native gate $GROUP" >&2; exit 2 ;;
 esac
 RESULT_BASENAME="compose-native-$GROUP-results"

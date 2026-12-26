@@ -26,12 +26,13 @@ import io.legado.app.ui.widget.recycler.DragSelectTouchHelper
 import io.legado.app.ui.widget.recycler.ItemTouchCallback
 import java.util.Collections
 
-class BookAdapter(context: Context, val callBack: CallBack) :
+class BookAdapter(context: Context, val callBack: CallBack,
+    private val selectedBooks: HashSet<Book> = hashSetOf()
+) :
     RecyclerAdapter<Book, ItemArrangeBookBinding>(context),
 
     ItemTouchCallback.Callback {
     val groupRequestCode = 12
-    private val selectedBooks: HashSet<Book> = hashSetOf()
     var actionItem: Book? = null
 
     val selection: List<Book>
@@ -103,11 +104,10 @@ class BookAdapter(context: Context, val callBack: CallBack) :
                     callBack.upSelectCount()
                 }
             }
-            if (AppConfig.openBookInfoByClickTitle) {
-                tvName.setOnClickListener {
-                    getItem(holder.bindingAdapterPosition)?.takeIf { it.bookUrl == root.tag }?.let {
-                        callBack.openBook(it)
-                    }
+            tvName.setOnClickListener {
+                getItem(holder.bindingAdapterPosition)?.takeIf { it.bookUrl == root.tag }?.let {
+                    if (AppConfig.openBookInfoByClickTitle) callBack.openBook(it)
+                    else root.performClick()
                 }
             }
             tvDelete.setOnClickListener {
