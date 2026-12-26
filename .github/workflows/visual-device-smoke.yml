@@ -25,7 +25,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: 4
+          fetch-depth: 5
       - name: Read and validate explicit device artifact pin
         id: pin
         shell: bash
@@ -59,7 +59,7 @@ jobs:
                             pin['build_run']==51729657372)
           # One exact same-APK workflow-only recovery after two guest disconnects.
           isolated_guest_retry=(pin['build_branch']=='compose' and
-                                previous in ('b5f6969f6d47d135f67086479101a71b404810bb','04e8417c4ffab25a882893143206faae6c475d28') and
+                                previous in ('b5f6969f6d47d135f67086479101a71b404810bb','04e8417c4ffab25a882893143206faae6c475d28','64c0f543c971b0b7a383930ae7efa58ea2832550') and
                                 pin['build_head']=='b87f602f43864eb81e6ce4b9186be76a74b3437d' and
                                 pin['build_run']==51913758797)
           if pin['build_branch']=='compose':
@@ -67,7 +67,13 @@ jobs:
                   git=lambda *args: subprocess.check_output(['git',*args],text=True).strip()
                   assert git('rev-parse','HEAD^')==previous
                   if isolated_guest_retry:
-                      if previous=='04e8417c4ffab25a882893143206faae6c475d28':
+                      if previous=='64c0f543c971b0b7a383930ae7efa58ea2832550':
+                          assert git('rev-parse',previous+'^')=='04e8417c4ffab25a882893143206faae6c475d28'
+                          assert git('rev-parse',previous+'~2')=='b5f6969f6d47d135f67086479101a71b404810bb'
+                          assert git('rev-parse',previous+'~3')==pin['build_head']
+                          assert set(git('diff','--name-only',pin['build_head'],previous).splitlines())=={
+                              '.github/visual-device-pin.json','.github/workflows/visual-device-smoke.yml'}
+                      elif previous=='04e8417c4ffab25a882893143206faae6c475d28':
                           assert git('rev-parse',previous+'^')=='b5f6969f6d47d135f67086479101a71b404810bb'
                           assert git('rev-parse',previous+'~2')==pin['build_head']
                           assert set(git('diff','--name-only',pin['build_head'],previous).splitlines())=={
@@ -259,7 +265,7 @@ jobs:
             test "$CERT_DIGESTS" = "d6441f18d3413a81c0e82e51f550c558c5d79213e921b02dec30bd3473d4f2b6"
             echo "VISUAL_TEST_APK=$TEST_APK" >> "$GITHUB_ENV"
           fi
-      - name: Start official Android 16 standard emulator (SwiftShader)
+      - name: Start official Android 16 standard emulator (explicit software ANGLE)
         shell: bash
         run: |
           set -euo pipefail
@@ -300,6 +306,11 @@ jobs:
             exit 1
           fi
           "$SDK_ROOT/emulator/emulator" -version | tee visual-device-results/emulator-version.txt
+          # Exact repeatable backend, not automatic fallback. Upstream docs:
+          # https://developer.android.com/studio/run/emulator-acceleration
+          # SwiftShader native emulator process segfaults were confirmed twice in
+          # the isolated player/reader groups; try its supported ANGLE backend instead.
+          printf '%s\n' 'swangle (SwiftShader software drivers with ANGLE backend)' > visual-device-results/gpu-mode-requested.txt
           "$SDK_ROOT/emulator/emulator" -accel-check | tee visual-device-results/accel.txt
           # Share one explicit AVD location between avdmanager and emulator in this shell.
           export ANDROID_USER_HOME="$RUNNER_TEMP/legado-android-home"
@@ -311,7 +322,7 @@ jobs:
           test -s "$ANDROID_AVD_HOME/$AVD_NAME.ini"
           "$SDK_ROOT/emulator/emulator" -list-avds | tee visual-device-results/avd-list.txt
           grep -Fx "$AVD_NAME" visual-device-results/avd-list.txt
-          nohup "$SDK_ROOT/emulator/emulator" -avd "$AVD_NAME" -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader -memory 3072 -cores 2 > "$RUNNER_TEMP/visual-emulator.log" 2>&1 &
+          nohup "$SDK_ROOT/emulator/emulator" -avd "$AVD_NAME" -no-window -no-audio -no-snapshot -no-boot-anim -gpu swangle -memory 3072 -cores 2 > "$RUNNER_TEMP/visual-emulator.log" 2>&1 &
           EMULATOR_PID=$!
           printf 'VISUAL_EMULATOR_PID=%s\nANDROID_USER_HOME=%s\nANDROID_EMULATOR_HOME=%s\nANDROID_AVD_HOME=%s\n' "$EMULATOR_PID" "$ANDROID_USER_HOME" "$ANDROID_EMULATOR_HOME" "$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
           # Preserve the existing wait budgets; surface immediate process exit instead of timing out.
@@ -462,7 +473,7 @@ jobs:
               "$sdk/emulator/emulator" -accel-check || return 1
             } > "visual-device-results/group-$label-kvm.txt" 2>&1
             unset ANDROID_SDK_HOME
-            nohup "$sdk/emulator/emulator" -avd "$AVD_NAME" -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader -memory 3072 -cores 2 -wipe-data > "$RUNNER_TEMP/visual-emulator-$label.log" 2>&1 &
+            nohup "$sdk/emulator/emulator" -avd "$AVD_NAME" -no-window -no-audio -no-snapshot -no-boot-anim -gpu swangle -memory 3072 -cores 2 -wipe-data > "$RUNNER_TEMP/visual-emulator-$label.log" 2>&1 &
             VISUAL_EMULATOR_PID=$!
             printf 'VISUAL_EMULATOR_PID=%s\n' "$VISUAL_EMULATOR_PID" >> "$GITHUB_ENV"
             timeout 240 bash -c 'until adb get-state 2>/dev/null | grep -qx device; do
@@ -481,6 +492,7 @@ jobs:
             bridge=$(adb shell getprop ro.dalvik.vm.native.bridge | tr -d '\r') || return 1
             grep -Eq '(^|,)arm64-v8a(,|$)' <<< "$abi" && [ -n "$bridge" ] && [ "$bridge" != 0 ] || return 1
             adb shell wm size > "visual-device-results/group-$label-viewport.txt" || return 1
+            adb shell dumpsys SurfaceFlinger > "visual-device-results/group-$label-surfaceflinger.txt" || return 1
             adb shell wm density >> "visual-device-results/group-$label-viewport.txt" || return 1
             printf '%s  %s\n' "$EXPECTED_APK_SHA256" "$VISUAL_APK" | sha256sum -c - || return 1
             printf '%s  %s\n' "$DEVICE_TEST_APK_SHA256" "$VISUAL_TEST_APK" | sha256sum -c - || return 1
