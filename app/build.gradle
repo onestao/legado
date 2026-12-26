@@ -216,6 +216,8 @@ android {
                 exclude '**/NativeRssFavoritesLoadFailureTest.class'
                 exclude '**/NativeFileManageComposeTest.class'
                 exclude '**/NativeBookshelfManagePhase6Test.class'
+                exclude '**/NativeCacheScreensPhase6Test.class'
+                exclude '**/NativeReaderAssetPreviewComposeTest.class'
             }
             def previewDir = project.findProperty('nativeQaPreviewDir') ?: System.getProperty('native.qa.preview.dir')
             if (previewDir != null) systemProperty 'native.qa.preview.dir', previewDir.toString()

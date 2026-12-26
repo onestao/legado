@@ -6,12 +6,15 @@ import android.content.pm.Signature
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.Looper
+import android.os.SystemClock
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.appcompat.widget.SearchView
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getAllSemanticsNodes
@@ -257,6 +260,39 @@ class NativeBookshelfManagePhase6Test {
         } finally { owner.pause().stop().destroy() }
     }
 
+    // Existing Miuix TabRowWithContour exposes Role.Tab and text rather than the
+    // Material-only testTag. Hit the actual Compose node in its own view root.
+    private fun railTarget(view: View, engine: UiDesignEngine, id: Long, title: String) =
+        roots(view).flatMap { root ->
+            root.semanticsOwner.getAllSemanticsNodes(true).filter { node ->
+                if (engine == UiDesignEngine.MATERIAL_EXPRESSIVE) {
+                    node.config.getOrNull(SemanticsProperties.TestTag) == "shelf-group-$id"
+                } else {
+                    node.config.getOrNull(SemanticsProperties.Role) == Role.Tab &&
+                        node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == title } == true
+                }
+            }.map { root to it }
+        }.singleOrNull()
+
+    private fun folderTarget(view: View, title: String) =
+        roots(view).flatMap { root ->
+            root.semanticsOwner.getAllSemanticsNodes(true).filter { node ->
+                node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == title } == true &&
+                    node.config.getOrNull(SemanticsActions.OnClick)?.action != null
+            }.map { root to it }
+        }.singleOrNull()
+
+    private fun tap(root: ViewRootForTest, node: androidx.compose.ui.semantics.SemanticsNode) {
+        val bounds = node.boundsInRoot
+        assertTrue("actual target must be visible: $bounds", bounds.width > 0 && bounds.height > 0)
+        val time = SystemClock.uptimeMillis()
+        for ((action, offset) in listOf(MotionEvent.ACTION_DOWN to 0L, MotionEvent.ACTION_UP to 50L)) {
+            val event = MotionEvent.obtain(time, time + offset, action, bounds.center.x, bounds.center.y, 0)
+            try { root.view.dispatchTouchEvent(event) } finally { event.recycle() }
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(60))
+        }
+    }
+
     private fun host(engine: UiDesignEngine, dark: Boolean, folders: Boolean) {
         setupFixture(engine, dark)
         val owner = Robolectric.buildActivity(FragmentActivity::class.java).create()
@@ -270,13 +306,12 @@ class NativeBookshelfManagePhase6Test {
                 val fragment = BookshelfFragment2()
                 activity.supportFragmentManager.beginTransaction().add(root.id, fragment).commitNow()
                 await(root, 390, 820, "style2 folder root") {
-                    fragment.groupId == BookGroup.IdRoot && texts(root).contains("QA 分组甲")
+                    fragment.groupId == BookGroup.IdRoot && folderTarget(root, "QA 分组甲") != null &&
+                        texts(root).contains("QA 分组乙")
                 }
-                val folder = nodes(root).firstOrNull {
-                    it.config.getOrNull(SemanticsProperties.Text).orEmpty().any { t -> t.text == "QA 分组甲" } &&
-                        it.config.getOrNull(SemanticsActions.OnClick)?.action != null
-                }
-                assertTrue(checkNotNull(folder?.config?.getOrNull(SemanticsActions.OnClick)?.action)())
+                // Both root folders must appear despite all three books having a group.
+                val (_, folderNode) = checkNotNull(folderTarget(root, "QA 分组甲"))
+                assertTrue(checkNotNull(folderNode.config.getOrNull(SemanticsActions.OnClick)?.action)())
                 await(root, 390, 820, "style2 group content") {
                     fragment.groupId == 1L && texts(root).contains("QA Alpha") && texts(root).contains("QA Beta")
                 }
@@ -291,15 +326,19 @@ class NativeBookshelfManagePhase6Test {
                 activity.supportFragmentManager.beginTransaction().add(root.id, fragment).commitNow()
                 val pager = fragment.requireView().findViewById<ViewPager>(R.id.view_pager_bookshelf)
                 await(root, 390, 820, "style1 real group rail and pager") {
-                    tag(root, "shelf-group-1") != null
+                    railTarget(root, engine, 1L, "QA 分组甲") != null
                 }
-                click(root, "shelf-group-1")
+                val (firstRoot, firstNode) = checkNotNull(railTarget(root, engine, 1L, "QA 分组甲"))
+                if (engine == UiDesignEngine.MATERIAL_EXPRESSIVE) click(root, "shelf-group-1")
+                else tap(firstRoot, firstNode)
                 await(root, 390, 820, "style1 group 1 content") {
                     fragment.groupId == 1L && texts(root).contains("QA Alpha")
                 }
                 val first = pager.currentItem
-                await(root, 390, 820, "style1 second rail choice") { tag(root, "shelf-group-2") != null }
-                click(root, "shelf-group-2")
+                await(root, 390, 820, "style1 second rail choice") { railTarget(root, engine, 2L, "QA 分组乙") != null }
+                val (secondRoot, secondNode) = checkNotNull(railTarget(root, engine, 2L, "QA 分组乙"))
+                if (engine == UiDesignEngine.MATERIAL_EXPRESSIVE) click(root, "shelf-group-2")
+                else tap(secondRoot, secondNode)
                 await(root, 390, 820, "style1 group 2 content") {
                     fragment.groupId == 2L && pager.currentItem != first && texts(root).contains("QA Gamma")
                 }

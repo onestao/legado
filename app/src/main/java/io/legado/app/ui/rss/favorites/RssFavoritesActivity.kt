@@ -107,10 +107,17 @@ class RssFavoritesActivity : BaseActivity<ActivityRssFavoritesBinding>() {
         showState(RssFavoriteLoad.Loading)
         groupJob=lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                try{
-                    appDb.rssStarDao.flowGroups().distinctUntilChanged().flowOn(IO).collect{fresh->
-                        if(!supportFragmentManager.isStateSaved)acceptGroups(fresh)
-                    }
+                try {
+                    appDb.rssStarDao.flowGroups().distinctUntilChanged().flowOn(IO)
+                        .collectFavoritesWithInitialResult(onValue={fresh->
+                            if(supportFragmentManager.isStateSaved)false else {
+                                acceptGroups(fresh)
+                                true
+                            }
+                        },onFailure={error->
+                            AppLog.put("订阅分组数据获取失败",error)
+                            showState(RssFavoriteLoad.Failed)
+                        })
                 }catch(error:CancellationException){throw error}
                 catch(error:Exception){
                     AppLog.put("订阅分组数据获取失败",error)

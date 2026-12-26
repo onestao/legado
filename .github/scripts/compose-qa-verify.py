@@ -125,7 +125,6 @@ PHASE6_GROUPS = {
         "miuixDarkStyle2RealFolderAndBackScope"),
 }
 PHASE6_COUNTS = {"stage6-a": 6, "stage6-b": 6, "stage6-c": 5, "stage6-d": 6}
-ALL_GROUPS = {**GROUPS, **PHASE6_GROUPS}
 PHASE6_SOURCE_FILES = {
     PARAGRAPH_EDITOR: "app/src/test/java/io/legado/app/ui/book/read/config/NativeParagraphRuleEditComposeTest.kt",
     RSS_FAVORITES: "app/src/test/java/io/legado/app/ui/rss/favorites/NativeRssFavoritesComposeTest.kt",
@@ -195,6 +194,57 @@ PHASE6_XML_ONLY = {
         "recreatedBrowserRetainsScopeAndNeverReusesOldConfirmation",
         "staleListingRowAndSymlinkCannotActOutsideCurrentOwner"),
 }
+
+
+# E/F are a distinct additive receipt. Keep A-D manifests and historical
+# Phase4/legacy consumers exact; an A-D pass alone is not E/F evidence.
+CACHE_SCREENS = "io.legado.app.ui.book.cache.NativeCacheScreensPhase6Test"
+READER_ASSET_PREVIEW = READ + "config.NativeReaderAssetPreviewComposeTest"
+PHASE6_EF_GROUPS = {
+    "stage6-e": methods(CACHE_SCREENS,
+        "materialOfflineCachePickerRecreationAndExactCancellation",
+        "miuixDarkOfflineCacheRejectsWrongPickerToken",
+        "materialCacheManageFilteredBatchCancelAndDeleteExactLocalOwner",
+        "miuixDarkCacheManageModeSearchAndRecreateKeepExactScope",
+        "sameIdentityAfterModeRoundtripAndChangedRouteCannotReuseConfirmation"),
+    "stage6-f": methods(READER_ASSET_PREVIEW,
+        "materialImagePreviewExactLocalResourceAndRecreateReleasesOldRenderer",
+        "miuixDarkNarrowFontPreviewKeepsNativeSampleAndSafeLocalWebView",
+        "missingAssetFinishesWithoutNativeRendererOrStoreMutation"),
+}
+PHASE6_EF_COUNTS = {"stage6-e": 5, "stage6-f": 3}
+PHASE6_EF_SOURCE_FILES = {
+    CACHE_SCREENS: "app/src/test/java/io/legado/app/ui/book/cache/NativeCacheScreensPhase6Test.kt",
+    READER_ASSET_PREVIEW: "app/src/test/java/io/legado/app/ui/book/read/config/NativeReaderAssetPreviewComposeTest.kt",
+}
+PHASE6_EF_CAPTURES = {
+    CACHE_SCREENS + ".materialOfflineCachePickerRecreationAndExactCancellation": {
+        "offline-cache-MATERIAL_EXPRESSIVE-390.png": (390, 820),
+    },
+    CACHE_SCREENS + ".miuixDarkOfflineCacheRejectsWrongPickerToken": {
+        "offline-cache-MIUIX-320.png": (320, 640),
+    },
+    CACHE_SCREENS + ".materialCacheManageFilteredBatchCancelAndDeleteExactLocalOwner": {
+        "cache-manage-MATERIAL_EXPRESSIVE-390.png": (390, 820),
+    },
+    CACHE_SCREENS + ".miuixDarkCacheManageModeSearchAndRecreateKeepExactScope": {
+        "cache-manage-MIUIX-320.png": (320, 640),
+    },
+    READER_ASSET_PREVIEW + ".materialImagePreviewExactLocalResourceAndRecreateReleasesOldRenderer": {
+        "reader-asset-preview-material-image.png": (390, 820),
+    },
+    READER_ASSET_PREVIEW + ".miuixDarkNarrowFontPreviewKeepsNativeSampleAndSafeLocalWebView": {
+        "reader-asset-preview-miuix-font.png": (320, 640),
+    },
+}
+PHASE6_EF_XML_ONLY = {
+    CACHE_SCREENS + ".sameIdentityAfterModeRoundtripAndChangedRouteCannotReuseConfirmation",
+    READER_ASSET_PREVIEW + ".missingAssetFinishesWithoutNativeRendererOrStoreMutation",
+}
+PHASE6_NATIVE_GROUPS = {**PHASE6_GROUPS, **PHASE6_EF_GROUPS}
+PHASE6_NATIVE_CAPTURES = {**PHASE6_CAPTURES, **PHASE6_EF_CAPTURES}
+PHASE6_NATIVE_XML_ONLY = PHASE6_XML_ONLY | PHASE6_EF_XML_ONLY
+ALL_GROUPS = {**GROUPS, **PHASE6_NATIVE_GROUPS}
 
 BACKUP_XML_ONLY = ("io.legado.app.help.storage.NativeAiProviderBackupRoundTripTest."
                    "actualZipRestoresOrderDefaultAndExplicitFollowOverTargetOverride")
@@ -289,12 +339,25 @@ def validate_manifest():
     if PHASE6_GROUPS["stage6-b"][-1] != RSS_FAILURE + ".actualClosedRoomLoadFailureAndRetryStayExplicit":
         raise ValueError("closed-Room fixture must be its own final worker")
 
+    phase6_ef = [name for names in PHASE6_EF_GROUPS.values() for name in names]
+    if ({k: len(v) for k, v in PHASE6_EF_GROUPS.items()} != PHASE6_EF_COUNTS
+            or len(phase6_ef) != 8 or len(set(phase6_ef)) != 8
+            or set(phase6_ef) & (set(phase6) | set(flattened))):
+        raise ValueError("wrong exact Phase6 E/F group/method count or overlap")
+    if (set(PHASE6_EF_CAPTURES) & PHASE6_EF_XML_ONLY
+            or set(PHASE6_EF_CAPTURES) | PHASE6_EF_XML_ONLY != set(phase6_ef)
+            or len(PHASE6_EF_CAPTURES) != 6 or len(PHASE6_EF_XML_ONLY) != 2
+            or sum(map(len, PHASE6_EF_CAPTURES.values())) != 6):
+        raise ValueError("wrong exact Phase6 E/F visual/XML-only partition")
+    if set(PHASE6_EF_SOURCE_FILES) != {name.rsplit(".", 1)[0] for name in phase6_ef}:
+        raise ValueError("wrong Phase6 E/F exact source class scope")
 
-def validate_phase6_source(root):
+
+def validate_phase6_source(root, groups=PHASE6_GROUPS, sources=PHASE6_SOURCE_FILES):
     """Verify these exact Kotlin test declarations in the checked-out source.
     This is a manifest consistency check only, not Android execution evidence.
     """
-    for cls, path in PHASE6_SOURCE_FILES.items():
+    for cls, path in sources.items():
         simple = cls.rsplit(".", 1)[1]
         text = (pathlib.Path(root) / path).read_text()
         # All authored test classes are top-level. Restrict the
@@ -306,10 +369,15 @@ def validate_phase6_source(root):
         i = matches[0]
         part = text[starts[i].start():starts[i + 1].start() if i + 1 < len(starts) else len(text)]
         declared = re.findall(r"(?m)^    @Test(?:[ \t]+@Config\([^)]*\))?\s+fun\s+(\w+)\s*\(", part)
-        expected = {m.rsplit(".", 1)[1] for group in PHASE6_GROUPS.values() for m in group
+        expected = {m.rsplit(".", 1)[1] for group in groups.values() for m in group
                     if m.rsplit(".", 1)[0] == cls}
         if len(declared) != len(expected) or set(declared) != expected:
             raise ValueError(f"wrong exact Phase6 source method declarations: {cls}")
+
+
+def validate_phase6_ef_source(root):
+    """Separate E/F source declaration manifest; never Android execution proof."""
+    validate_phase6_source(root, PHASE6_EF_GROUPS, PHASE6_EF_SOURCE_FILES)
 
 
 def case_failed(case):
@@ -397,18 +465,18 @@ def verify_native(folder, cls, method, group):
     nonvisual = ((group == "stage2" and key == BACKUP_XML_ONLY)
                  or (group == "stage4-d" and key in GROUPS["stage4-d"])
                  or (group == "stage4-e" and key == MAIN_LIFECYCLE)
-                 or (group in PHASE6_GROUPS and key in PHASE6_XML_ONLY))
+                 or (group in PHASE6_NATIVE_GROUPS and key in PHASE6_NATIVE_XML_ONLY))
     if not images and not nonvisual:
         raise ValueError("no actual PNG evidence")
     required = CAPTURES.get(key, set())
     if not required.issubset({image.name for image in images}):
         raise ValueError(f"missing exact independently drawn capture(s): {sorted(required - {image.name for image in images})}")
-    if group in PHASE6_GROUPS:
-        expected_names = set(PHASE6_CAPTURES.get(key, {}))
+    if group in PHASE6_NATIVE_GROUPS:
+        expected_names = set(PHASE6_NATIVE_CAPTURES.get(key, {}))
         if {image.name for image in images} != expected_names:
             raise ValueError(f"wrong exact Phase6 capture set: {key}, expected {sorted(expected_names)}")
     for image in images:
-        exact_size = (PHASE6_CAPTURES.get(key, {}).get(image.name) if group in PHASE6_GROUPS
+        exact_size = (PHASE6_NATIVE_CAPTURES.get(key, {}).get(image.name) if group in PHASE6_NATIVE_GROUPS
                       else MAIN_CAPTURE_DIMS.get(key, {}).get(image.name) if group == "stage4-e" else None)
         validate_png(image, strict, exact_size)
     print("PASS exact executed method", cls, method, "screenshots", len(images))

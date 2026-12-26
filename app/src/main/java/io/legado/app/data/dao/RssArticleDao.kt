@@ -17,7 +17,7 @@ interface RssArticleDao {
         """select t1.link, t1.sort, t1.origin, t1.`order`, t1.title, t1.content, 
             t1.description, t1.image, t1.`group`, t1.pubDate, t1.variable, t1.type, t1.durPos, ifNull(t2.read, 0) as read
         from rssArticles as t1 left join rssReadRecords as t2
-        on t1.link = t2.record  where t1.origin = :origin and t1.sort = :sort
+        on t1.link = t2.record and t1.origin = t2.origin where t1.origin = :origin and t1.sort = :sort
         order by `order` desc"""
     )
     fun flowByOriginSort(origin: String, sort: String): Flow<List<RssArticle>>

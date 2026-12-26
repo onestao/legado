@@ -7,6 +7,11 @@ import android.view.MenuItem
 import android.view.View
 import androidx.activity.viewModels
 import androidx.appcompat.app.AlertDialog
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import io.legado.app.ui.widget.compose.LegadoComposeTheme
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.google.android.material.textfield.TextInputLayout
@@ -77,7 +82,16 @@ class CacheActivity : VMBaseActivity<ActivityCacheBookBinding, CacheViewModel>()
     private val exportBookPathKey = "exportBookPath"
     private val exportTypes = arrayListOf("txt", "epub")
     private val layoutManager by lazy { LinearLayoutManager(this) }
-    private val adapter by lazy { CacheAdapter(this, this) }
+    private val adapter by lazy { CacheAdapter(this, this) { book ->
+        !listLoading && !listFailed && acceptedBooks.any { it === book }
+    } }
+    private var acceptedBooks: List<Book> = emptyList()
+    private var listGeneration = 0L
+    private var listLoading by mutableStateOf(true)
+    private var listFailed by mutableStateOf(false)
+    private var summaryText by mutableStateOf("")
+    private var pendingExportGroup: Long? = null
+    private var deferredExport: Pair<String, CacheExportTarget>? = null
     private var booksFlowJob: Job? = null
     private var menu: Menu? = null
     private var modernMenuPopup: ModernActionPopup.Handle? = null
@@ -89,10 +103,12 @@ class CacheActivity : VMBaseActivity<ActivityCacheBookBinding, CacheViewModel>()
     private val exportDir = registerForActivityResult(HandleFileContract()) { result ->
         val pending = pendingExport
         val token = pendingExportToken
+        val exportGroup = pendingExportGroup
+        pendingExportGroup = null
         pendingExport = null
         pendingExportToken = null
         if (result.uri == null) return@registerForActivityResult
-        if (pending == null || !CacheShelfUiPolicy.matchesFolderResult(token, result.value)) {
+        if (pending == null || exportGroup != groupId || !CacheShelfUiPolicy.matchesFolderResult(token, result.value)) {
             toastOnUi(R.string.p8b_export_unavailable)
             return@registerForActivityResult
         }
@@ -115,10 +131,15 @@ class CacheActivity : VMBaseActivity<ActivityCacheBookBinding, CacheViewModel>()
             return@registerForActivityResult
         }
         if (pending.requestCode == -1) return@registerForActivityResult
-        dispatchExport(dirPath, pending)
+        // A picker can return before the recreated Activity's Room list arrives.
+        // Defer only the already authorized exact target, never resolve by index.
+        if (listLoading && !listFailed) deferredExport = dirPath to pending
+        else dispatchExport(dirPath, pending)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
+        outState.putLong("cacheGroupId", groupId)
+        pendingExportGroup?.let { outState.putLong("cacheExportGroupId", it) }
         pendingExport?.let {
             outState.putString("cacheExportToken", pendingExportToken)
             outState.putInt("cacheExportRequestCode", it.requestCode)
@@ -134,12 +155,19 @@ class CacheActivity : VMBaseActivity<ActivityCacheBookBinding, CacheViewModel>()
                 CacheExportTarget(state.getInt("cacheExportRequestCode"), urls)
             }
         }
-        groupId = intent.getLongExtra("groupId", -1)
+        groupId = savedInstanceState?.getLong("cacheGroupId", intent.getLongExtra("groupId", -1))
+            ?: intent.getLongExtra("groupId", -1)
+        pendingExportGroup = savedInstanceState?.takeIf { it.containsKey("cacheExportGroupId") }
+            ?.getLong("cacheExportGroupId")
+        summaryText = getString(R.string.loading)
+        initChrome()
+        val requestedGroup = groupId
         lifecycleScope.launch {
-            binding.titleBar.subtitle = withContext(IO) {
-                appDb.bookGroupDao.getByID(groupId)?.groupName
+            val title = withContext(IO) {
+                appDb.bookGroupDao.getByID(requestedGroup)?.groupName
                     ?: getString(R.string.no_group)
             }
+            if (groupId == requestedGroup) binding.titleBar.subtitle = title
         }
         initRecyclerView()
         initGroupData()
@@ -196,8 +224,8 @@ class CacheActivity : VMBaseActivity<ActivityCacheBookBinding, CacheViewModel>()
         when (item.itemId) {
             R.id.menu_download,
             R.id.menu_download_after -> {
-                if (!CacheBook.isRun) sureCacheBook {
-                    adapter.getItems().forEach { book ->
+                if (!CacheBook.isRun) sureCacheBook { books ->
+                    books.forEach { book ->
                         CacheBook.start(
                             this@CacheActivity,
                             book,
@@ -211,8 +239,8 @@ class CacheActivity : VMBaseActivity<ActivityCacheBookBinding, CacheViewModel>()
             }
 
             R.id.menu_download_all -> {
-                if (!CacheBook.isRun) sureCacheBook {
-                    adapter.getItems().forEach { book ->
+                if (!CacheBook.isRun) sureCacheBook { books ->
+                    books.forEach { book ->
                         CacheBook.start(
                             this@CacheActivity,
                             book,
@@ -244,6 +272,7 @@ class CacheActivity : VMBaseActivity<ActivityCacheBookBinding, CacheViewModel>()
             else -> if (item.groupId == R.id.menu_group) {
                 binding.titleBar.subtitle = item.title
                 groupId = appDb.bookGroupDao.getByName(item.title.toString())?.groupId ?: 0
+                deferredExport = null
                 initBookData()
             }
         }
@@ -260,14 +289,44 @@ class CacheActivity : VMBaseActivity<ActivityCacheBookBinding, CacheViewModel>()
         binding.recyclerView.applyNavigationBarPadding()
     }
 
+    private fun initChrome() {
+        binding.cacheSummaryCompose.apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setContent { LegadoComposeTheme { CacheScreenSummary(summaryText) } }
+        }
+        binding.cacheStatusCompose.apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setContent {
+                LegadoComposeTheme {
+                    CacheScreenStatus(listLoading,
+                        getString(if (listLoading) R.string.loading else if (listFailed) R.string.error else R.string.p8b_no_books),
+                        if (listFailed) ::initBookData else null)
+                }
+            }
+        }
+    }
+
+    private fun updateCacheStatus() {
+        binding.cacheStatusCompose.visibility = if (listLoading || listFailed || acceptedBooks.isEmpty())
+            View.VISIBLE else View.GONE
+    }
+
     private fun initBookData() {
         booksFlowJob?.cancel()
+        acceptedBooks = emptyList()
+        listLoading = true
+        listFailed = false
+        summaryText = getString(R.string.loading)
+        adapter.setItems(emptyList())
+        updateCacheStatus()
+        val requestedGroup = groupId
+        val generation = ++listGeneration
         booksFlowJob = lifecycleScope.launch {
-            appDb.bookDao.flowByGroup(groupId).map { books ->
+            appDb.bookDao.flowByGroup(requestedGroup).map { books ->
                 val booksDownload = books.filter {
                     !it.isAudio
                 }
-                when (AppConfig.getBookSortByGroupId(groupId)) {
+                when (AppConfig.getBookSortByGroupId(requestedGroup)) {
                     1 -> booksDownload.sortedByDescending { it.latestChapterTime }
                     2 -> booksDownload.sortedWith { o1, o2 ->
                         o1.name.cnCompare(o2.name)
@@ -282,13 +341,35 @@ class CacheActivity : VMBaseActivity<ActivityCacheBookBinding, CacheViewModel>()
                 }
             }.flowWithLifecycleAndDatabaseChange(
                 lifecycle, table = AppDatabase.BOOK_TABLE_NAME
-            ).catch {
+            ).map { Result.success(it) }.catch {
                 AppLog.put("缓存管理界面获取书籍列表失败\n${it.localizedMessage}", it)
-            }.flowOn(IO).conflate().collect { books ->
+                emit(Result.failure(it))
+            }.flowOn(IO).conflate().collect { result ->
+                if (groupId != requestedGroup || generation != listGeneration) return@collect
+                // Serialize success/failure through the same collector. A buffered
+                // old success cannot override a newer upstream failure.
+                val books = result.getOrNull()
+                if (books == null) {
+                    listLoading = false
+                    listFailed = true
+                    summaryText = getString(R.string.error)
+                    acceptedBooks = emptyList()
+                    deferredExport = null
+                    adapter.setItems(emptyList())
+                    updateCacheStatus()
+                    return@collect
+                }
+                acceptedBooks = books
+                listLoading = false
+                listFailed = false
                 adapter.setItems(books)
-                binding.tvSummary.text = getString(R.string.p8b_cache_list_count, books.size)
-                binding.tvEmpty.visibility = if (books.isEmpty()) View.VISIBLE else View.GONE
+                summaryText = getString(R.string.p8b_cache_list_count, books.size)
+                updateCacheStatus()
                 viewModel.loadCacheFiles(books)
+                deferredExport?.let { (path, target) ->
+                    deferredExport = null
+                    dispatchExport(path, target)
+                }
             }
         }
     }
@@ -350,17 +431,21 @@ class CacheActivity : VMBaseActivity<ActivityCacheBookBinding, CacheViewModel>()
     }
 
     override fun export(bookUrl: String) {
+        if (listLoading || listFailed || acceptedBooks.none { it.bookUrl == bookUrl }) return
         val target = CacheExportTarget(0, listOf(bookUrl))
+        val scope = groupId
         val path = ACache.get().getAsString(exportBookPathKey)
         lifecycleScope.launch {
-            if (path.isNullOrEmpty() || withContext(IO) { !FileDoc.fromDir(path).checkWrite() }) {
+            val needsFolder = path.isNullOrEmpty() || withContext(IO) { !FileDoc.fromDir(path).checkWrite() }
+            if (scope != groupId || resolveExportBooks(target) == null) return@launch
+            if (needsFolder || path == null) {
                 selectExportFolder(target.requestCode, target.bookUrls)
             } else dispatchExport(path, target)
         }
     }
 
     private fun exportAll() {
-        val target = CacheExportTarget(-10, adapter.getItems().map { it.bookUrl })
+        val target = CacheExportTarget(-10, acceptedBooks.map { it.bookUrl })
         if (target.bookUrls.isEmpty()) {
             toastOnUi(R.string.no_book)
             return
@@ -371,7 +456,7 @@ class CacheActivity : VMBaseActivity<ActivityCacheBookBinding, CacheViewModel>()
     }
 
     private fun resolveExportBooks(target: CacheExportTarget): List<Book>? {
-        val books = adapter.getItems()
+        val books = if (!listLoading && !listFailed) acceptedBooks else emptyList()
         val urls = CacheShelfUiPolicy.resolveExportUrls(target.bookUrls, books.map { it.bookUrl })
         if (urls == null) {
             toastOnUi(R.string.p8b_export_unavailable)
@@ -522,6 +607,7 @@ class CacheActivity : VMBaseActivity<ActivityCacheBookBinding, CacheViewModel>()
             default.add(SelectItem(path, -1))
         }
         pendingExport = CacheExportTarget(exportPosition, bookUrls.toList())
+        pendingExportGroup = groupId
         val token = java.util.UUID.randomUUID().toString()
         pendingExportToken = token
         exportDir.launch {
@@ -588,12 +674,16 @@ class CacheActivity : VMBaseActivity<ActivityCacheBookBinding, CacheViewModel>()
         }
     }
 
-    private fun sureCacheBook(action: () -> Unit) {
+    private fun sureCacheBook(action: (List<Book>) -> Unit) {
+        val scope = groupId
+        val targets = acceptedBooks.map { it.bookUrl }
+        if (targets.isEmpty() || listLoading || listFailed) return
         alert(R.string.draw) {
             setMessage(R.string.sure_cache_book)
             noButton()
             yesButton {
-                action.invoke()
+                if (scope != groupId) return@yesButton
+                resolveExportBooks(CacheExportTarget(0, targets))?.let(action)
             }
         }
     }

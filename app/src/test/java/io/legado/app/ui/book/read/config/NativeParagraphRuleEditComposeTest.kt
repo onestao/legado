@@ -17,6 +17,7 @@ import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
 import io.legado.app.R
@@ -110,10 +111,10 @@ class NativeParagraphRuleEditComposeTest {
             return (type.getDeclaredField("mViews").apply { isAccessible = true }.get(global) as List<*>)
                 .filterIsInstance<View>()
         }
-        fun nodes() = (views(root) + windowViews().filter {
-            it.javaClass.name == "androidx.compose.ui.window.PopupLayout"
+        fun nodes(merged: Boolean = true) = (views(root) + windowViews().filter {
+            it.isAttachedToWindow && it.javaClass.name == "androidx.compose.ui.window.PopupLayout"
         }.flatMap(::views)).filterIsInstance<ViewRootForTest>().distinct()
-            .flatMap { it.semanticsOwner.getAllSemanticsNodes(false) }
+            .flatMap { it.semanticsOwner.getAllSemanticsNodes(merged) }
         fun settle() {
             repeat(4) {
                 Snapshot.sendApplyNotifications()
@@ -134,13 +135,46 @@ class NativeParagraphRuleEditComposeTest {
                 if (cond()) return
                 Thread.sleep(20)
             }
-            fail("missing actual $label, semantics=${nodes().map { it.config }}")
+            val native = ParagraphEditField.entries.map { field ->
+                val view = activity.findViewById<EditText>(field.viewId)
+                "${field.name}:attached=${view?.isAttachedToWindow},enabled=${view?.isEnabled},length=${view?.text?.length}"
+            }
+            val chrome = nodes(true).filter { SemanticsActions.OnClick in it.config }.map {
+                "${it.config.getOrNull(SemanticsProperties.ContentDescription)}" +
+                    " text=${it.config.getOrNull(SemanticsProperties.Text)}" +
+                    " disabled=${SemanticsProperties.Disabled in it.config} bounds=${it.boundsInRoot}"
+            }
+            // Compact diagnostic retains the exact field and chrome state but not
+            // synthetic script bytes or an entire repeated semantics dump.
+            fail("missing actual $label, native=$native, merged actions=$chrome")
         }
         fun edit(field: ParagraphEditField): EditText = checkNotNull(activity.findViewById<EditText>(field.viewId))
-        fun action(label: Int): (() -> Boolean)? = nodes().firstNotNullOfOrNull { node ->
-            val matches = node.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(app.getString(label)) == true ||
-                node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == app.getString(label) } == true
-            if (matches) node.config.getOrNull(SemanticsActions.OnClick)?.action else null
+        fun action(label: Int): (() -> Boolean)? {
+            val exact = activity.getString(label)
+            fun matches(node: SemanticsNode): Boolean =
+                node.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(exact) == true ||
+                    node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == exact } == true
+            fun actionable(node: SemanticsNode): Boolean =
+                SemanticsProperties.Disabled !in node.config &&
+                    node.config.getOrNull(SemanticsActions.OnClick)?.action != null &&
+                    node.boundsInRoot.width > 0f && node.boundsInRoot.height > 0f
+
+            // Production icon buttons publish their name on the Icon child and
+            // OnClick on its parent. User-visible merged semantics combines both;
+            // the six failed XML trees were unmerged and could never match.
+            val merged = nodes(true).filter { matches(it) && actionable(it) }
+            if (merged.size > 1) return null // never guess among duplicate controls
+            merged.singleOrNull()?.let { return it.config.getOrNull(SemanticsActions.OnClick)?.action }
+
+            // Some engine/interop controls keep an unmerged text/icon child.
+            // Follow that exact named descendant to its nearest action owner;
+            // do not select a generic sibling button or invoke an Activity method.
+            val owners = nodes(false).filter(::matches).mapNotNull { labelNode ->
+                generateSequence(labelNode) { it.parent }
+                    .firstOrNull { SemanticsActions.OnClick in it.config }
+                    ?.takeIf(::actionable)
+            }.distinctBy { it.id }
+            return owners.singleOrNull()?.config?.getOrNull(SemanticsActions.OnClick)?.action
         }
         fun click(label: Int) {
             await("action " + app.getString(label)) { action(label) != null }
@@ -151,14 +185,19 @@ class NativeParagraphRuleEditComposeTest {
             assertTrue(checkNotNull(action(R.string.more) ?: action(R.string.more_menu))())
         }
         fun awaitBindingStarts() {
-            repeat(400) {
+            repeat(1000) {
                 Snapshot.sendApplyNotifications()
+                // One real main-Looper turn: don't idle across all three staged
+                // bind posts, or the busy window would disappear before the probe.
                 shadowOf(Looper.getMainLooper()).runOneTask()
                 if (activity.findViewById<EditText>(R.id.et_script)?.isEnabled == false) return
+                Thread.sleep(2)
             }
             fail("new binding did not disable native actions")
         }
-        fun ready() = activity.findViewById<EditText>(R.id.et_script)?.isEnabled == true && action(R.string.action_save) != null
+        fun ready() = ParagraphEditField.entries.all { field ->
+            activity.findViewById<EditText>(field.viewId)?.let { it.isAttachedToWindow && it.isEnabled } == true
+        } && action(R.string.action_save) != null
         fun waitReady() = await("editable fields and save") { ready() }
         fun screenshot(name: String) {
             System.getProperty("native.qa.preview.dir")?.let { path ->

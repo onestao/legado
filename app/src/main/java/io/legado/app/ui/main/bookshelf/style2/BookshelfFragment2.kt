@@ -100,7 +100,7 @@ class BookshelfFragment2() : BaseBookshelfFragment(R.layout.fragment_bookshelf2)
 
     private val binding by viewBinding(FragmentBookshelf2Binding::bind)
     private var bookshelfLayout by mutableIntStateOf(AppConfig.bookshelfLayout)
-    private var bookGroups: List<BookGroup> = emptyList()
+    @Volatile private var bookGroups: List<BookGroup> = emptyList()
     private var booksFlowJob: Job? = null
     override var groupId = BookGroup.IdRoot
     override var books: List<Book> = emptyList()
@@ -369,11 +369,13 @@ class BookshelfFragment2() : BaseBookshelfFragment(R.layout.fragment_bookshelf2)
     override fun upGroup(data: List<BookGroup>) {
         if (data != bookGroups) {
             bookGroups = data
-            if (shelfDisplays.isEmpty() && composeItems.isEmpty()) {
+            // Root folders belong to the group query even when the root book query is empty.
+            // Do not publish a partial book snapshot before the active book query is ready.
+            if (composeQueryLoaded || groupId == BookGroup.IdRoot) {
+                updateComposeItems(if (composeQueryLoaded) shelfDisplays else emptyList())
+                if (composeQueryLoaded) saveComposeSnapshot(currentComposeSnapshotKey(), composeItems)
+            } else if (shelfDisplays.isEmpty() && composeItems.isEmpty()) {
                 restoreComposeSnapshot(currentComposeSnapshotKey())
-            } else {
-                updateComposeItems(shelfDisplays)
-                saveComposeSnapshot(currentComposeSnapshotKey(), composeItems)
             }
             itemCount = getItemCount()
             binding.tvEmptyMsg.isGone = useComposeBookshelf || itemCount > 0
@@ -408,18 +410,20 @@ class BookshelfFragment2() : BaseBookshelfFragment(R.layout.fragment_bookshelf2)
         composeQueryFailed = false
         booksFlowJob = viewLifecycleOwner.lifecycleScope.launch {
             if (useComposeBookshelf) {
+                val queryGroupId = groupId
                 val snapshotKey = currentComposeSnapshotKey()
                 restoreComposeSnapshot(snapshotKey)
-                appDb.bookDao.flowShelfByGroup(groupId).map { list ->
-                    val sortedList = sortShelfDisplays(list, AppConfig.getBookSortByGroupId(groupId))
+                appDb.bookDao.flowShelfByGroup(queryGroupId).map { list ->
+                    val sortedList = sortShelfDisplays(list, AppConfig.getBookSortByGroupId(queryGroupId))
+                    val groupsAtCalculation = bookGroups
                     val items = buildBookshelfItems(
-                        groups = bookGroups,
+                        groups = groupsAtCalculation,
                         books = sortedList,
-                        isRootGroup = groupId == BookGroup.IdRoot,
-                        groupId = groupId,
+                        isRootGroup = queryGroupId == BookGroup.IdRoot,
+                        groupId = queryGroupId,
                         isUpdating = ::isUpdate
                     )
-                    sortedList to items
+                    Triple(sortedList, groupsAtCalculation, items)
                 }.flowWithLifecycleAndDatabaseChangeFirst(
                     viewLifecycleOwner.lifecycle,
                     Lifecycle.State.RESUMED,
@@ -427,19 +431,26 @@ class BookshelfFragment2() : BaseBookshelfFragment(R.layout.fragment_bookshelf2)
                 ).catch {
                     AppLog.put("涔︽灦鏇存柊鍑洪敊", it)
                     withContext(Dispatchers.Main) {
-                        if (currentComposeSnapshotKey() == snapshotKey) composeQueryFailed = true
+                        if (groupId == queryGroupId) composeQueryFailed = true
                     }
-                }.conflate().flowOn(Dispatchers.Default).collect { (list, items) ->
+                }.conflate().flowOn(Dispatchers.Default).collect { (list, groupsAtCalculation, items) ->
+                    if (groupId != queryGroupId) return@collect
                     shelfDisplays = list
                     books = list.map { it.toMinimalBook() }
-                    composeItems = items
+                    // The normal list build stays on Default. Reconcile only when a
+                    // newer group publication arrived before the calculated result.
+                    if (groupsAtCalculation != bookGroups) {
+                        updateComposeItems(list)
+                    } else {
+                        composeItems = items
+                        composeDataVersion++
+                    }
                     composeQueryLoaded = true
                     composeQueryFailed = false
-                    composeDataVersion++
                     itemCount = getItemCount()
                     binding.tvEmptyMsg.isGone = useComposeBookshelf || itemCount > 0
                     binding.refreshLayout.isEnabled = enableRefresh && itemCount > 0
-                    saveComposeSnapshot(snapshotKey, items)
+                    saveComposeSnapshot(currentComposeSnapshotKey(), composeItems)
                     delay(100)
                 }
                 return@launch
@@ -601,6 +612,8 @@ class BookshelfFragment2() : BaseBookshelfFragment(R.layout.fragment_bookshelf2)
             composeGroupId = targetGroupId
             composePendingScrollRestoreGroupId = targetGroupId
             composeItems = emptyList()
+            shelfDisplays = emptyList()
+            books = emptyList()
             composeQueryLoaded = false
             composeQueryFailed = false
             composeDataVersion = 0

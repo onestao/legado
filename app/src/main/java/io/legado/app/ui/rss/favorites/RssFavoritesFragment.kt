@@ -101,17 +101,24 @@ class RssFavoritesFragment() : VMBaseFragment<RssFavoritesViewModel>(R.layout.fr
         articlesJob=viewLifecycleOwner.lifecycleScope.launch{
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED){
                 try{
-                    appDb.rssStarDao.flowByGroup(group).flowOn(IO).collect{loaded->
-                        rows=loaded.map{it.copy()}
-                        adapter?.setItems(rows)
-                        showState(if(rows.isEmpty())RssFavoriteLoad.Empty else RssFavoriteLoad.Ready)
-                        pendingAnchor?.let{anchor->
-                            pendingAnchor=null
-                            val index=rows.indexOfFirst{it.origin==anchor.origin&&it.link==anchor.link}
-                            if(index>=0)(binding.recyclerView.layoutManager as? LinearLayoutManager)
-                                ?.scrollToPositionWithOffset(index,anchor.offset)
-                        }
-                    }
+                    appDb.rssStarDao.flowByGroup(group).flowOn(IO)
+                        .collectFavoritesWithInitialResult(onValue={loaded->
+                            rows=loaded.map{it.copy()}
+                            adapter?.setItems(rows)
+                            showState(if(rows.isEmpty())RssFavoriteLoad.Empty else RssFavoriteLoad.Ready)
+                            pendingAnchor?.let{anchor->
+                                pendingAnchor=null
+                                val index=rows.indexOfFirst{it.origin==anchor.origin&&it.link==anchor.link}
+                                if(index>=0)(binding.recyclerView.layoutManager as? LinearLayoutManager)
+                                    ?.scrollToPositionWithOffset(index,anchor.offset)
+                            }
+                            true
+                        },onFailure={error->
+                            rows=emptyList()
+                            adapter?.setItems(rows)
+                            AppLog.put("订阅文章界面获取数据失败",error)
+                            showState(RssFavoriteLoad.Failed)
+                        })
                 }catch(error:CancellationException){throw error}
                 catch(error:Exception){
                     rows=emptyList()

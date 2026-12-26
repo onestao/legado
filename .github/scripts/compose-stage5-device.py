@@ -14,6 +14,10 @@ CASES={
         "io.legado.app.BookCharacterIdentityMigrationTest#migration116To117PreservesRolesRoutesEdgesAndHistory",
         "io.legado.app.BookCharacterIdentityMigrationTest#migration117To118PreservesBindingsTiersIdentityEdgesAndLegacyUnknown",
     },
+    "rss-migration":{
+        "io.legado.app.RssReadHistoryIdentityMigrationTest#migration118To119PreservesAllFieldsAndIndependentSourceHistoryAndArticleReadState",
+        "io.legado.app.RssReadHistoryIdentityMigrationTest#migration117Through119RetainsRolePolicyDefaultsAndLegacyHistory",
+    },
     "protection":{"io.legado.app.help.storage.BackupProtectionKeystoreDeviceTest#realIndependentEncryptedCredentialAndMissingKeyFailClosed"},
     "pending":{"io.legado.app.help.storage.PendingArchiveKeystoreDeviceTest#exactLegacyArchiveRetainedEncryptedAndMissingKeyNeverRegenerated"},
     "legacy":{"io.legado.app.help.storage.PendingArchiveKeystoreDeviceTest#actualLegacyRestoreKeepsLocalDataAndRetainsOriginalWithDeviceKey"},
@@ -64,8 +68,10 @@ def verify(root):
         require(re.search(rf"^OK \({len(expected)} tests?\)$",text,re.M) and
                 re.search(r"^INSTRUMENTATION_CODE: -1$",text,re.M),"missing successful instrumentation completion")
         require(not all_seen&expected,"duplicate Android method");all_seen|=expected
-    require(len(all_seen)==7,"expected exact seven Android methods")
+    require(len(all_seen-CASES["rss-migration"])==7,"expected exact seven original Android methods")
+    require(len(CASES["rss-migration"])==2 and len(all_seen)==9,"expected exact two additional RSS migration methods")
     print("PASS stage5 actual Android migration/keystore/protected audio 7/7 (not Stage4 optical acceptance)")
+    print("PASS Phase6 actual Android RSS history schema migration 2/2 (not Stage4 optical acceptance)")
     INDEPENDENT["verify_evidence"](root/"independent-install",proof)
 if __name__=="__main__":
     p=argparse.ArgumentParser();p.add_argument("action",choices=("prepare","verify"))

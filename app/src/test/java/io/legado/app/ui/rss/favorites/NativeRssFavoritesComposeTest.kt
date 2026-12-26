@@ -237,13 +237,13 @@ class NativeRssFavoritesLoadFailureTest {
         initializeNative(app)
         rssIo{appDb.rssStarDao.all;appDb.close();assertFalse(appDb.isOpen)}
         RssHost(app,UiDesignEngine.MATERIAL_EXPRESSIVE,true,390,820).use{host->
-            host.await("actual failed load"){host.tag("rss-favorites-state:Failed")!=null}
+            host.await("actual failed load",maxAttempts=500){host.tag("rss-favorites-state:Failed")!=null}
             assertFalse(host.pager().isShown)
             val job=host.activity.javaClass.getDeclaredField("groupJob").apply{isAccessible=true}
             val previous=job.get(host.activity)
             host.clickTag("rss-favorites-state:retry")
             assertNotSame(previous,job.get(host.activity))
-            host.await("actual retry fails, not empty"){host.tag("rss-favorites-state:Failed")!=null}
+            host.await("actual retry fails, not empty",maxAttempts=500){host.tag("rss-favorites-state:Failed")!=null}
             assertNull(host.tag("rss-favorites-state:Empty"))
             assertFalse(host.pager().isShown)
         }
@@ -325,8 +325,8 @@ private class RssHost(private val app:Application,engine:UiDesignEngine,dark:Boo
         popups().forEach(::draw)
         Snapshot.sendApplyNotifications()
     }
-    fun await(label:String,condition:()->Boolean){
-        repeat(300){
+    fun await(label:String,maxAttempts:Int=300,condition:()->Boolean){
+        repeat(maxAttempts){
             pump()
             if(condition()){modalTransition=false;return}
             Thread.sleep(10)

@@ -91,10 +91,24 @@ class Stage5DeviceContract(unittest.TestCase):
     def test_exact_new_methods_and_successful_parser_fixture(self):
         for group,method in BGM_GROUPS.items():
             self.assertEqual(CASES[group],{method})
-        self.assertEqual(sum(map(len,CASES.values())),7)
+        self.assertEqual(sum(len(v) for k,v in CASES.items() if k!="rss-migration"),7)
+        self.assertEqual(CASES["rss-migration"],{
+            "io.legado.app.RssReadHistoryIdentityMigrationTest#migration118To119PreservesAllFieldsAndIndependentSourceHistoryAndArticleReadState",
+            "io.legado.app.RssReadHistoryIdentityMigrationTest#migration117Through119RetainsRolePolicyDefaultsAndLegacyHistory",
+        })
         with contextlib.redirect_stdout(io.StringIO()) as output:
             self.verify(self.root)
         self.assertIn("7/7",output.getvalue())
+        self.assertIn("RSS history schema migration 2/2",output.getvalue())
+    def test_rss_migration_missing_or_skipped_is_rejected(self):
+        p=self.root/"stage5-rss-migration.txt"
+        old=p.read_text()
+        p.write_text(old.replace("STATUS_CODE: 0","STATUS_CODE: -3",1))
+        with self.assertRaisesRegex(ValueError,"failure/skip rss-migration"):self.verify(self.root)
+        p.write_text(old.replace("OK (2 tests)","OK (1 test)"))
+        with self.assertRaisesRegex(ValueError,"successful instrumentation completion"):self.verify(self.root)
+        p.unlink()
+        with self.assertRaises(OSError):self.verify(self.root)
     def test_independent_missing_skip_wrong_digest_or_fence_is_rejected(self):
         i=self.root/"independent-install";log=i/"owner-B.log";content=log.read_text()
         log.write_text(content.replace("STATUS_CODE: 0","STATUS_CODE: -3"))

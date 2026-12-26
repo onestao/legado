@@ -8,6 +8,9 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.Bundle
 import android.os.Looper
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
 import android.view.View
 import android.view.ViewGroup
 import androidx.compose.runtime.snapshots.Snapshot
@@ -31,6 +34,7 @@ import io.legado.app.utils.defaultSharedPreferences
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Before
+import org.junit.After
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -48,7 +52,8 @@ import java.time.Duration
 /** Actual FileManage Activity/Compose host and disposable real files.
  * No external intent is launched outside Robolectric, no user's local files. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [28], qualifiers = "zh-rCN-w390dp-h820dp-mdpi", application = Application::class, manifest = Config.NONE)
+@Config(sdk = [28], qualifiers = "zh-rCN-w390dp-h820dp-mdpi", application = Application::class, manifest = Config.NONE,
+    shadows = [HostFileManageOs::class])
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @LooperMode(LooperMode.Mode.PAUSED)
 class NativeFileManageComposeTest {
@@ -63,8 +68,57 @@ class NativeFileManageComposeTest {
         if (fixture.signatures.isNullOrEmpty()) fixture.signatures = arrayOf(Signature(byteArrayOf(11, 12, 13)))
     }
 
+    @After fun stopHostFileSyscalls() = HostFileManageOs.stop()
+
     private fun fixtureRoot() = File(app.filesDir.canonicalFile, "file-manager-fixture").apply {
         check(mkdir()) { "native fixture requires an empty private test root" }
+        HostFileManageOs.start(this)
+        // Verify the test boundary itself, before observing product UI. The
+        // original inode remains open when its name is replaced; actual lstat
+        // never follows a symlink; directory open and errno are genuine.
+        val probe = File(this, "syscall-probe").apply { writeText("old") }
+        val moved = File(this, "syscall-probe-moved")
+        val link = File(this, "syscall-probe-link")
+        val flags = OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW or
+            OsConstants.O_NONBLOCK or OsConstants.O_CLOEXEC
+        val rootStamp = FileManageStamp.at(this)
+        assertTrue(rootStamp.directory && rootStamp.supported)
+        val parentFd = Os.open(absolutePath, flags, 0)
+        try {
+            assertTrue(rootStamp.sameDirectory(FileManageStamp.from(Os.fstat(parentFd))))
+            val original = FileManageStamp.at(probe)
+            assertTrue(original.regular && original.supported)
+            val fd = Os.open(probe.absolutePath, flags, 0)
+            try {
+                assertEquals(original, FileManageStamp.from(Os.fstat(fd)))
+                assertTrue(probe.renameTo(moved))
+                probe.writeText("new")
+                assertEquals(original.inode, Os.fstat(fd).st_ino)
+                assertNotEquals(original.inode, Os.lstat(probe.absolutePath).st_ino)
+                Files.createSymbolicLink(link.toPath(), moved.toPath())
+                assertTrue(OsConstants.S_ISLNK(Os.lstat(link.absolutePath).st_mode))
+                try {
+                    val unexpected = Os.open(link.absolutePath, flags, 0)
+                    Os.close(unexpected)
+                    fail("O_NOFOLLOW must reject the fixture symlink")
+                } catch (error: ErrnoException) {
+                    assertEquals(OsConstants.ELOOP, error.errno)
+                }
+            } finally {
+                Os.close(fd)
+            }
+        } finally {
+            Os.close(parentFd)
+            Files.deleteIfExists(link.toPath())
+            Files.deleteIfExists(moved.toPath())
+            Files.deleteIfExists(probe.toPath())
+        }
+        try {
+            Os.lstat(probe.absolutePath)
+            fail("actual missing fixture entry must return ENOENT")
+        } catch (error: ErrnoException) {
+            assertEquals(OsConstants.ENOENT, error.errno)
+        }
     }
 
     private fun installFileProviderFixture() {

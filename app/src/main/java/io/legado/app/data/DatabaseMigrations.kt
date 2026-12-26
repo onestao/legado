@@ -30,7 +30,47 @@ object DatabaseMigrations {
             MIGRATION_115_116,
             MIGRATION_116_117,
             MIGRATION_117_118,
+            MIGRATION_118_119,
         )
+    }
+
+    // History readers and writers already supply (record, origin). Preserve
+    // every old row, including the historical empty-origin value; never guess
+    // which other sources may have lost a same-link row under the old PK.
+    val MIGRATION_118_119 = object : Migration(118, 119) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            val before = db.query("SELECT COUNT(*) FROM rssReadRecords").use {
+                check(it.moveToFirst()); it.getLong(0)
+            }
+            db.execSQL("""
+                CREATE TABLE `rssReadRecords_119` (
+                    `record` TEXT NOT NULL,
+                    `title` TEXT,
+                    `readTime` INTEGER,
+                    `read` INTEGER NOT NULL,
+                    `origin` TEXT NOT NULL DEFAULT '',
+                    `sort` TEXT NOT NULL DEFAULT '',
+                    `image` TEXT,
+                    `type` INTEGER NOT NULL DEFAULT 0,
+                    `durPos` INTEGER NOT NULL DEFAULT 0,
+                    `pubDate` TEXT,
+                    PRIMARY KEY(`record`, `origin`)
+                )
+            """.trimIndent())
+            db.execSQL("""
+                INSERT INTO `rssReadRecords_119`
+                    (`record`, `title`, `readTime`, `read`, `origin`, `sort`, `image`, `type`, `durPos`, `pubDate`)
+                SELECT `record`, `title`, `readTime`, `read`, `origin`, `sort`, `image`, `type`, `durPos`, `pubDate`
+                FROM `rssReadRecords`
+            """.trimIndent())
+            val after = db.query("SELECT COUNT(*) FROM rssReadRecords_119").use {
+                check(it.moveToFirst()); it.getLong(0)
+            }
+            check(before == after) { "RSS history migration row count mismatch" }
+            db.execSQL("DROP TABLE `rssReadRecords`")
+            db.execSQL("ALTER TABLE `rssReadRecords_119` RENAME TO `rssReadRecords`")
+            db.execSQL("CREATE INDEX `index_rssReadRecords_origin` ON `rssReadRecords` (`origin`)")
+        }
     }
 
     // No speculative legacy backfill: old empty routes and tier values have unknown provenance.

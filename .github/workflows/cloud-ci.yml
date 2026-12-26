@@ -122,6 +122,7 @@ jobs:
           qa = runpy.run_path(".github/scripts/compose-qa-verify.py")
           qa["validate_manifest"]()
           qa["validate_phase6_source"](".")
+          qa["validate_phase6_ef_source"](".")
           stage5 = runpy.run_path(".github/scripts/compose-stage5-gate.py")
           stage5["validate_manifest"]()
           for shard in stage5["SHARDS"]:
@@ -262,7 +263,7 @@ jobs:
             --max-workers=2 \
             --stacktrace
 
-      - name: Verify actual generated Stage5 Room schema 118
+      - name: Reverify retained actual generated Stage5 Room schema 118
         if: ${{ github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' }}
         shell: bash
         run: |
@@ -272,7 +273,13 @@ jobs:
           root=pathlib.Path("app/schemas/io.legado.app.data.AppDatabase")
           old=json.loads(subprocess.check_output(["git","show",f"HEAD:{root}/117.json"]))
           assert json.loads((root/"117.json").read_bytes())==old
-          new=json.loads((root/"118.json").read_bytes())
+          # Exact historical 118 exported by the previous green KSP step.
+          # Current compilation generates 119, not 118.
+          import hashlib
+          retained=(root/"118.json").read_bytes()
+          assert retained==subprocess.check_output(["git","show",f"HEAD:{root}/118.json"])
+          assert hashlib.sha256(retained).hexdigest()=="dff2c6288d5403880454a491a148f8a1f3bac9ca3751d7a4a639ddb21ffd2fa9"
+          new=json.loads(retained)
           assert new["database"]["version"]==118
           a={e["tableName"]:e for e in old["database"]["entities"]}
           b={e["tableName"]:e for e in new["database"]["entities"]}
@@ -284,7 +291,7 @@ jobs:
           tail=y["fields"][-2:]
           assert [f["columnName"] for f in tail]==["voiceBindingPolicy","roleLevelSource"]
           assert all(f["affinity"]=="INTEGER" and f["notNull"] and str(f["defaultValue"])=="0" for f in tail)
-          print("PASS actual generated additive Room schema 118")
+          print("PASS retained actual generated additive Room schema 118")
           PY_SCHEMA
 
       - name: Retain actual generated Stage5 schema
@@ -294,6 +301,43 @@ jobs:
           name: legado-compose-schema118
           path: app/schemas/io.legado.app.data.AppDatabase/118.json
           if-no-files-found: warn
+          retention-days: 14
+
+      - name: Verify actual generated Phase6 RSS composite Room schema 119
+        if: ${{ github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY_SCHEMA_119'
+          import copy, json, pathlib, subprocess
+          root=pathlib.Path("app/schemas/io.legado.app.data.AppDatabase")
+          retained=(root/"118.json").read_bytes()
+          assert retained==subprocess.check_output(["git","show",f"HEAD:{root}/118.json"])
+          old=json.loads(retained)
+          new=json.loads((root/"119.json").read_bytes())
+          assert old["database"]["version"]==118 and new["database"]["version"]==119
+          a={e["tableName"]:e for e in old["database"]["entities"]}
+          b={e["tableName"]:e for e in new["database"]["entities"]}
+          assert set(a)==set(b)
+          assert all(a[k]==b[k] for k in a if k!="rssReadRecords")
+          expected=copy.deepcopy(a["rssReadRecords"])
+          assert expected["primaryKey"]=={"autoGenerate":False,"columnNames":["record"]}
+          assert expected["createSql"].endswith("PRIMARY KEY(`record`))")
+          expected["primaryKey"]["columnNames"]=["record","origin"]
+          expected["createSql"]=expected["createSql"].replace("PRIMARY KEY(`record`))","PRIMARY KEY(`record`, `origin`))")
+          assert b["rssReadRecords"]==expected, "RSS schema changes beyond composite record+origin key"
+          assert new["database"].get("views",[])==old["database"].get("views",[])
+          assert new["database"]["identityHash"]!=old["database"]["identityHash"]
+          print("PASS actual generated Room 119; only RSS read identity changed")
+          PY_SCHEMA_119
+
+      - name: Retain actual generated Phase6 RSS schema
+        if: ${{ always() && github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: legado-compose-schema119
+          path: app/schemas/io.legado.app.data.AppDatabase/119.json
+          if-no-files-found: error
           retention-days: 14
 
       - name: Verify generated Room schema
@@ -1009,6 +1053,44 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+      # Reuse both existing precompiled native classpaths. Existing A-D brings
+      # ac=37, bde=34; F(3) on ac and E(5) on bde balance 40/39 exact workers.
+      - name: "Verify Compose Phase6 E: actual cache entrances and scoped confirmation"
+        if: ${{ !cancelled() && matrix.shard == 'bde' && steps.native_prepare.outcome == 'success' }}
+        shell: bash
+        timeout-minutes: 25
+        env:
+          NATIVE_QA_JAVA_HOME: ${{ steps.native_qa_java.outputs.path }}
+          ROBOLECTRIC_REPO_URL: https://maven-central.storage-download.googleapis.com/maven2
+        run: bash .github/scripts/compose-native-stage2.sh stage6-e
+
+      - name: Retain exact Phase6 E receipts and captures
+        if: ${{ always() && matrix.shard == 'bde' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: legado-compose-native-stage6-e
+          path: compose-native-stage6-e-results/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: "Verify Compose Phase6 F: local reader asset preview and native renderer lifecycle"
+        if: ${{ !cancelled() && matrix.shard == 'ac' && steps.native_prepare.outcome == 'success' }}
+        shell: bash
+        timeout-minutes: 25
+        env:
+          NATIVE_QA_JAVA_HOME: ${{ steps.native_qa_java.outputs.path }}
+          ROBOLECTRIC_REPO_URL: https://maven-central.storage-download.googleapis.com/maven2
+        run: bash .github/scripts/compose-native-stage2.sh stage6-f
+
+      - name: Retain exact Phase6 F receipts and captures
+        if: ${{ always() && matrix.shard == 'ac' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: legado-compose-native-stage6-f
+          path: compose-native-stage6-f-results/
+          if-no-files-found: warn
+          retention-days: 14
+
   compose-stage5-native:
     if: ${{ github.event_name == 'push' && github.ref_name == 'compose' && !contains(github.event.head_commit.message, '[visual-smoke-only]') && !contains(github.event.head_commit.message, '[visual-diagnostic-only]') }}
     needs: compose-identity
@@ -1311,6 +1393,7 @@ jobs:
             # Exact final verifier rejects timeouts, failures and missing methods.
           }
           run_group migration 'io.legado.app.BookCharacterIdentityMigrationTest#migration116To117PreservesRolesRoutesEdgesAndHistory,io.legado.app.BookCharacterIdentityMigrationTest#migration117To118PreservesBindingsTiersIdentityEdgesAndLegacyUnknown'
+          run_group rss-migration 'io.legado.app.RssReadHistoryIdentityMigrationTest#migration118To119PreservesAllFieldsAndIndependentSourceHistoryAndArticleReadState,io.legado.app.RssReadHistoryIdentityMigrationTest#migration117Through119RetainsRolePolicyDefaultsAndLegacyHistory'
           run_group protection 'io.legado.app.help.storage.BackupProtectionKeystoreDeviceTest#realIndependentEncryptedCredentialAndMissingKeyFailClosed'
           run_group pending 'io.legado.app.help.storage.PendingArchiveKeystoreDeviceTest#exactLegacyArchiveRetainedEncryptedAndMissingKeyNeverRegenerated'
           # Fresh real target UID/owner for the separate legacy positive path. This

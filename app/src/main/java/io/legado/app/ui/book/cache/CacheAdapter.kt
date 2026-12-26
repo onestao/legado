@@ -24,7 +24,9 @@ import io.legado.app.lib.theme.uiTypeface
 import io.legado.app.utils.gone
 import io.legado.app.utils.visible
 
-class CacheAdapter(context: Context, private val callBack: CallBack) :
+class CacheAdapter(context: Context, private val callBack: CallBack,
+    private val isCurrent: (Book) -> Boolean = { true }
+) :
     DiffRecyclerAdapter<Book, ItemDownloadBinding>(context) {
 
     override val diffItemCallback: DiffUtil.ItemCallback<Book>
@@ -96,7 +98,7 @@ class CacheAdapter(context: Context, private val callBack: CallBack) :
     override fun registerListener(holder: ItemViewHolder, binding: ItemDownloadBinding) {
         binding.run {
             ivDownload.setOnClickListener {
-                getItem(holder.bindingAdapterPosition)?.takeIf { it.bookUrl == root.tag }?.let { book ->
+                getItem(holder.bindingAdapterPosition)?.takeIf { it.bookUrl == root.tag && isCurrent(it) }?.let { book ->
                     CacheBook.cacheBookMap[book.bookUrl]?.let {
                         if (!it.isStop()) {
                             CacheBook.remove(context, book.bookUrl)
@@ -109,7 +111,7 @@ class CacheAdapter(context: Context, private val callBack: CallBack) :
                 }
             }
             tvExport.setOnClickListener {
-                getItem(holder.bindingAdapterPosition)?.takeIf { it.bookUrl == root.tag }?.let { callBack.export(it.bookUrl) }
+                getItem(holder.bindingAdapterPosition)?.takeIf { it.bookUrl == root.tag && isCurrent(it) }?.let { callBack.export(it.bookUrl) }
             }
         }
     }

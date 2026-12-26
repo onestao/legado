@@ -95,5 +95,51 @@ class FailClosedTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"mismatched provenance"):
             G["verify_phase6_native"](self.root,I,set())
 
+    def test_phase6_ef_additive_exact_counts_preserve_all_prior(self):
+        qa=G["QA"]
+        self.assertEqual({k:len(v) for k,v in qa["PHASE6_EF_GROUPS"].items()},
+                         {"stage6-e":5,"stage6-f":3})
+        legacy={n if n.startswith("io.legado.app.") else G["OLD_PREFIX"]+n
+                for names in G["GROUPS"].values() for n in names}
+        abcd={n for names in qa["PHASE6_GROUPS"].values() for n in names}
+        ef={n for names in qa["PHASE6_EF_GROUPS"].values() for n in names}
+        self.assertEqual((len(legacy),len(abcd),len(ef),len(legacy|abcd|ef)),(66,23,8,97))
+        self.assertEqual((len(qa["PHASE6_EF_CAPTURES"]),len(qa["PHASE6_EF_XML_ONLY"])),(6,2))
+
+    def test_phase6_ef_requires_both_complete_same_attempt_receipts(self):
+        # Disposable parser fixtures only, not Android screenshots/worker outputs.
+        qa=G["QA"]
+        helpers=runpy.run_path(str(Path(__file__).with_name("test-compose-qa-gates.py")))
+        with self.assertRaises(FileNotFoundError):
+            G["verify_phase6_ef_native"](self.root,I,set())
+        for group,methods in qa["PHASE6_EF_GROUPS"].items():
+            directory=self.root / ("legado-compose-native-"+group)
+            directory.mkdir()
+            G["save"](directory/"run-identity.json",I)
+            old={k:I[k] for k in ("head","version_name","version_code","abi")}
+            old.update(resources="true",gate=group)
+            (directory/"identity.txt").write_text("".join(f"{k}={v}\n" for k,v in old.items()))
+            (directory/"matrix.tsv").write_text(HEADER+"".join(f"{m}\t0\t0\t1s\tPASS\n" for m in methods))
+            for method in methods:
+                out=directory/method
+                (out/"xml").mkdir(parents=True)
+                (out/"previews").mkdir()
+                (out/"gradle-finished").touch()
+                helpers["write_report"](out/"xml",[method])
+                for name,size in qa["PHASE6_EF_CAPTURES"].get(method,{}).items():
+                    (out/"previews"/name).write_bytes(helpers["fixture_png"](*size))
+            if group=="stage6-e":
+                with self.assertRaises(FileNotFoundError):
+                    G["verify_phase6_ef_native"](self.root,I,set())
+        expected={m for methods in qa["PHASE6_EF_GROUPS"].values() for m in methods}
+        self.assertEqual(G["verify_phase6_ef_native"](self.root,I,set()),expected)
+        with self.assertRaisesRegex(ValueError,"duplicate Phase6 E/F methods"):
+            G["verify_phase6_ef_native"](self.root,I,{next(iter(expected))})
+        f=self.root/"legado-compose-native-stage6-f"
+        # Deliberately corrupt this disposable receipt; production save() remains exclusive-create.
+        (f/"run-identity.json").write_text(json.dumps({**I,"attempt":"2"}))
+        with self.assertRaisesRegex(ValueError,"mismatched provenance"):
+            G["verify_phase6_ef_native"](self.root,I,set())
+
 if __name__ == "__main__":
     unittest.main()

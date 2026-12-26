@@ -6,6 +6,8 @@ import android.view.MenuItem
 import android.view.View
 import androidx.activity.viewModels
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import io.legado.app.ui.widget.compose.LegadoComposeTheme
 import androidx.appcompat.R as AppCompatR
@@ -55,13 +57,27 @@ class CacheManageActivity :
     private val adapter by lazy { CacheManageAdapter(this, this, ::isDisplayedItem) }
     private val selectedCacheMode = mutableStateOf(CacheManageMode.BOOK)
     private var displayedItems: List<CacheBookItem> = emptyList()
-    private var cacheLoading = true
+    private var cacheLoading by mutableStateOf(true)
+    private var summaryText by mutableStateOf("")
+    private var canUpload by mutableStateOf(false)
+    private var canDelete by mutableStateOf(false)
+    private var presentationGeneration = 0L
 
-    private fun isDisplayedItem(item: CacheBookItem): Boolean =
-        CacheShelfUiPolicy.isVisibleCacheIdentity(selectedCacheMode.value.name, item.uiIdentity(), displayedItems.map { it.uiIdentity() })
+    /** The VM owns transport generation. UI leases are invalid whenever an
+     * accepted list changes or a reload starts; a modal cannot outlive its owner. */
+    private fun storageReady(): Boolean =
+        !cacheLoading && CacheShelfUiPolicy.isSameStorage(
+            viewModel.displayedStorageIdentity, currentCacheStorageIdentity()
+        )
+
+    private fun isDisplayedItem(item: CacheBookItem): Boolean = currentItem(item) === item
 
     private fun currentItem(item: CacheBookItem): CacheBookItem? =
-        displayedItems.firstOrNull { it.uiIdentity() == item.uiIdentity() && it.mode == selectedCacheMode.value }
+        if (!storageReady() || item.cacheStorageKey != viewModel.displayedStorageIdentity?.storageKey) null
+        else displayedItems.firstOrNull { it.uiIdentity() == item.uiIdentity() &&
+            it.mode == selectedCacheMode.value && it.cacheStorageKey == item.cacheStorageKey }
+    private fun currentLease(generation: Long): Boolean =
+        generation == presentationGeneration && storageReady()
     private var audioTaskReloadJob: Job? = null
     private var lastMissingTaskReloadAt = 0L
     private val handledTerminalTaskReloads = hashSetOf<String>()
@@ -73,15 +89,27 @@ class CacheManageActivity :
     private var searchKey: String = ""
     private var sortMode: CacheManageSortMode = CacheManageSortMode.RECENT
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("cacheMode", selectedCacheMode.value.name)
+        outState.putString("cacheSearch", searchKey)
+        outState.putString("cacheSort", sortMode.name)
+        super.onSaveInstanceState(outState)
+    }
+
     override fun onActivityCreated(savedInstanceState: Bundle?) {
+        selectedCacheMode.value = savedInstanceState?.getString("cacheMode")
+            ?.let { value -> CacheManageMode.entries.firstOrNull { it.name == value } }
+            ?: CacheManageMode.BOOK
+        sortMode = savedInstanceState?.getString("cacheSort")
+            ?.let { value -> CacheManageSortMode.entries.firstOrNull { it.name == value } }
+            ?: CacheManageSortMode.RECENT
+        searchKey = savedInstanceState?.getString("cacheSearch")
+            ?: intent.getStringExtra(EXTRA_INITIAL_SEARCH_KEY).orEmpty().trim()
+        summaryText = getString(R.string.loading)
         initView()
         observeData()
         observeTasks()
-        val initialSearchKey = intent.getStringExtra(EXTRA_INITIAL_SEARCH_KEY).orEmpty().trim()
-        if (initialSearchKey.isNotBlank()) {
-            searchKey = initialSearchKey
-        }
-        viewModel.load(CacheManageMode.BOOK)
+        viewModel.load(selectedCacheMode.value)
     }
 
     override fun onResume() {
@@ -97,9 +125,21 @@ class CacheManageActivity :
         recyclerView.layoutManager = LinearLayoutManager(this@CacheManageActivity)
         recyclerView.adapter = adapter
         (recyclerView.itemAnimator as? SimpleItemAnimator)?.supportsChangeAnimations = false
-        btnUploadAll.setOnClickListener { uploadAll() }
-        btnDeleteAll.setOnClickListener { deleteAll() }
-        updateTabs(CacheManageMode.BOOK)
+        cacheSummaryCompose.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        cacheSummaryCompose.setContent { LegadoComposeTheme { CacheScreenSummary(summaryText) } }
+        cacheStatusCompose.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        cacheStatusCompose.setContent {
+            LegadoComposeTheme {
+                CacheScreenStatus(cacheLoading,
+                    if (cacheLoading) getString(R.string.loading) else getString(
+                        R.string.cache_manage_empty, getString(selectedCacheMode.value.titleRes)))
+            }
+        }
+        cacheActionsCompose.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        cacheActionsCompose.setContent {
+            LegadoComposeTheme { CacheManageBatchActions(canUpload, canDelete, ::uploadAll, ::deleteAll) }
+        }
+        showEmptyState()
         updateSortButton()
     }
 
@@ -109,7 +149,10 @@ class CacheManageActivity :
             actionView = SearchView(this@CacheManageActivity).also(::setupSearchView)
             setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS or MenuItem.SHOW_AS_ACTION_COLLAPSE_ACTION_VIEW)
             setOnActionExpandListener(object : MenuItem.OnActionExpandListener {
-                override fun onMenuItemActionExpand(item: MenuItem): Boolean = true
+                override fun onMenuItemActionExpand(item: MenuItem): Boolean {
+                    (item.actionView as? SearchView)?.setQuery(searchKey, false)
+                    return true
+                }
 
                 override fun onMenuItemActionCollapse(item: MenuItem): Boolean {
                     updateSearchKey("")
@@ -148,6 +191,7 @@ class CacheManageActivity :
         view.isSubmitButtonEnabled = false
         view.maxWidth = Int.MAX_VALUE
         hideSearchActionButtons(view)
+        view.setQuery(searchKey, false)
         view.setOnQueryTextListener(object : SearchView.OnQueryTextListener {
             override fun onQueryTextSubmit(query: String?): Boolean {
                 updateSearchKey(query.orEmpty())
@@ -202,6 +246,7 @@ class CacheManageActivity :
                 AppCloudStorage.selectContainer(S3ContainerScope.CACHE, container.id)
                 cloudContainerId = container.id
                 updateContainerMenu()
+                invalidatePresentation()
                 viewModel.clearDisplay()
                 viewModel.load()
             }
@@ -213,12 +258,13 @@ class CacheManageActivity :
             val currentItems = items.filter { it.mode == selectedCacheMode.value }
             // Ignore old nonempty mode results, without blanking a current accepted list.
             if (items.isNotEmpty() && currentItems.isEmpty()) return@observe
+            presentationGeneration++
             rawItems = currentItems
             applyFilters()
         }
         viewModel.summaryLiveData.observe(this) { summary ->
             if (summary.mode != selectedCacheMode.value) return@observe
-            binding.tvSummary.text = getString(
+            summaryText = getString(
                 R.string.cache_manage_summary_state,
                 summary.bookCount,
                 summary.cachedChapterCount
@@ -226,7 +272,7 @@ class CacheManageActivity :
         }
         viewModel.loadingLiveData.observe(this) { loading ->
             cacheLoading = loading
-            if (loading) binding.rotateLoading.visible() else binding.rotateLoading.gone()
+            if (loading) presentationGeneration++
             showEmptyState()
         }
     }
@@ -264,17 +310,33 @@ class CacheManageActivity :
         showEmptyState()
     }
 
-    private fun showEmptyState() = binding.tvEmpty.run {
-        if (displayedItems.isEmpty() && !cacheLoading) {
-            text = getString(R.string.cache_manage_empty, getString(selectedCacheMode.value.titleRes))
-            visible()
-        } else gone()
+    private fun showEmptyState() {
+        binding.cacheStatusCompose.visibility =
+            if (cacheLoading || displayedItems.isEmpty()) View.VISIBLE else View.GONE
+        updateBatchAvailability()
+    }
+
+    private fun updateBatchAvailability() {
+        val ready = storageReady()
+        canUpload = ready && displayedItems.any { it.cachedCount > 0 && !it.hasLockedCacheTask() }
+        canDelete = ready && displayedItems.any {
+            !it.hasLockedCacheTask() && (it.localCachedCount > 0 || it.hasRemoteCache())
+        }
+    }
+
+    private fun invalidatePresentation() {
+        presentationGeneration++
+        cacheLoading = true
+        summaryText = getString(R.string.loading)
+        rawItems = emptyList()
+        applyFilters()
     }
 
     private fun observeTasks() {
         lifecycleScope.launch {
             AudioCacheTaskManager.states.collectLatest { states ->
                 adapter.updateTaskStates(states)
+                updateBatchAvailability()
                 if (viewModel.mode == CacheManageMode.AUDIO) {
                     reloadAudioItemsWhenNeeded(states)
                 }
@@ -283,6 +345,7 @@ class CacheManageActivity :
         lifecycleScope.launch {
             WebDavTaskManager.states.collectLatest { states ->
                 adapter.updateWebDavTaskStates(states)
+                updateBatchAvailability()
                 reloadItemsWhenWebDavTaskFinished(states)
             }
         }
@@ -345,11 +408,7 @@ class CacheManageActivity :
     private fun switchMode(mode: CacheManageMode) {
         if (selectedCacheMode.value == mode) return
         updateTabs(mode)
-        cacheLoading = true
-        binding.rotateLoading.visible()
-        binding.tvSummary.setText(R.string.loading)
-        rawItems = emptyList()
-        applyFilters()
+        invalidatePresentation()
         viewModel.load(mode)
     }
 
@@ -366,30 +425,48 @@ class CacheManageActivity :
     }
 
     override fun upload(item: CacheBookItem) {
+        if (currentItem(item) == null) return
+        val generation = presentationGeneration
         selectSyncStrategy(R.string.cache_manage_upload_strategy_title) { strategy ->
-            val queued = WebDavTaskManager.enqueueCacheUpload(item) {
-                viewModel.uploadCacheItem(item, strategy)
+            val current = currentItem(item)?.takeIf { currentLease(generation) && !it.hasLockedCacheTask() }
+            if (current == null) {
+                toastOnUi(R.string.p8b_cache_item_changed)
+                return@selectSyncStrategy
+            }
+            val queued = WebDavTaskManager.enqueueCacheUpload(current) {
+                viewModel.uploadCacheItem(current, strategy)
             }
             toastOnUi(if (queued) R.string.cache_manage_upload_queued else R.string.cache_manage_webdav_task_duplicate)
         }
     }
 
     override fun download(item: CacheBookItem) {
+        if (currentItem(item) == null) return
+        val generation = presentationGeneration
         selectSyncStrategy(R.string.cache_manage_download_strategy_title) { strategy ->
-            val queued = WebDavTaskManager.enqueueCacheDownload(item) {
-                viewModel.downloadRemoteCache(item, strategy)
+            val current = currentItem(item)?.takeIf { currentLease(generation) && !it.hasLockedCacheTask() }
+            if (current == null) {
+                toastOnUi(R.string.p8b_cache_item_changed)
+                return@selectSyncStrategy
+            }
+            val queued = WebDavTaskManager.enqueueCacheDownload(current) {
+                viewModel.downloadRemoteCache(current, strategy)
             }
             toastOnUi(if (queued) R.string.cache_manage_download_queued else R.string.cache_manage_webdav_task_duplicate)
         }
     }
 
     override fun selectSyncAction(item: CacheBookItem) {
+        if (currentItem(item) == null) return
+        val generation = presentationGeneration
         val actions = listOf(
             R.string.cache_manage_upload to { upload(item) },
             R.string.action_download to { download(item) }
         )
         selector(getString(R.string.cache_manage_sync_action), actions.map { getString(it.first) }) { _, index ->
-            actions.getOrNull(index)?.second?.invoke()
+            if (currentLease(generation) && currentItem(item) != null)
+                actions.getOrNull(index)?.second?.invoke()
+            else toastOnUi(R.string.p8b_cache_item_changed)
         }
     }
 
@@ -414,6 +491,8 @@ class CacheManageActivity :
     }
 
     override fun deleteBookCache(item: CacheBookItem) {
+        if (currentItem(item) == null) return
+        val generation = presentationGeneration
         val expectedStorage = viewModel.displayedStorageIdentity
         if (!CacheShelfUiPolicy.isSameStorage(expectedStorage, currentCacheStorageIdentity()) || expectedStorage == null) {
             toastOnUi(R.string.p8b_cache_storage_changed)
@@ -425,6 +504,10 @@ class CacheManageActivity :
             remoteAvailable = item.hasRemoteCache()
         ) { target ->
             confirmDeleteTarget(target, 1) {
+                if (!currentLease(generation)) {
+                    toastOnUi(R.string.p8b_cache_item_changed)
+                    return@confirmDeleteTarget
+                }
                 if (!CacheShelfUiPolicy.isSameStorage(expectedStorage, currentCacheStorageIdentity())) {
                     toastOnUi(R.string.p8b_cache_storage_changed)
                     return@confirmDeleteTarget
@@ -446,6 +529,8 @@ class CacheManageActivity :
     }
 
     override fun selectSource(item: CacheBookItem) {
+        if (currentItem(item) == null) return
+        val generation = presentationGeneration
         val variants = item.sourceVariants
         if (variants.size <= 1) return
         val labels: List<CharSequence> = variants.map { variant ->
@@ -464,7 +549,7 @@ class CacheManageActivity :
         selector(getString(R.string.cache_manage_select_source), labels) { _, index ->
             val variant = variants.getOrNull(index) ?: return@selector
             val current = currentItem(item)
-            if (current == null || current.sourceVariants.none { it.sourceKey == variant.sourceKey }) {
+            if (!currentLease(generation) || current == null || current.sourceVariants.none { it.sourceKey == variant.sourceKey }) {
                 toastOnUi(R.string.p8b_cache_item_changed)
                 return@selector
             }
@@ -473,6 +558,7 @@ class CacheManageActivity :
     }
 
     private fun uploadAll() {
+        if (!storageReady()) return
         val items = displayedItems.filter { it.cachedCount > 0 && !it.hasLockedCacheTask() }
         if (items.isEmpty()) {
             toastOnUi(R.string.cache_manage_batch_empty)
@@ -487,6 +573,8 @@ class CacheManageActivity :
     }
 
     private fun deleteAll() {
+        if (!storageReady()) return
+        val generation = presentationGeneration
         val expectedStorage = viewModel.displayedStorageIdentity
         if (!CacheShelfUiPolicy.isSameStorage(expectedStorage, currentCacheStorageIdentity()) || expectedStorage == null) {
             toastOnUi(R.string.p8b_cache_storage_changed)
@@ -508,6 +596,10 @@ class CacheManageActivity :
                 return@selectDeleteTarget
             }
             confirmDeleteTarget(target, targets.size) {
+                if (!currentLease(generation)) {
+                    toastOnUi(R.string.p8b_cache_item_changed)
+                    return@confirmDeleteTarget
+                }
                 if (!CacheShelfUiPolicy.isSameStorage(expectedStorage, currentCacheStorageIdentity())) {
                     toastOnUi(R.string.p8b_cache_storage_changed)
                     return@confirmDeleteTarget
