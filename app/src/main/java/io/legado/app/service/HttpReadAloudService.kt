@@ -5,6 +5,7 @@ import android.annotation.SuppressLint
 import android.app.PendingIntent
 import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import androidx.core.net.toUri
@@ -61,6 +62,11 @@ import io.legado.app.help.readaloud.speech.CuePlaybackAttribution
 import io.legado.app.help.readaloud.speech.CueRatePlan
 import io.legado.app.help.readaloud.speech.AtomicSpeakCache
 import io.legado.app.help.readaloud.speech.CueRatePlanner
+import io.legado.app.help.readaloud.speech.preferredChapterAudioRoute
+import io.legado.app.help.readaloud.speech.orderedNextChapterAudioRequests
+import io.legado.app.help.readaloud.speech.NextAudioQueueOwner
+import io.legado.app.help.readaloud.speech.NextAudioPrefetchAdmission
+import io.legado.app.help.readaloud.speech.cachedStartupBatch
 import io.legado.app.help.readaloud.speech.ReadAloudQueueEpoch
 import io.legado.app.help.readaloud.speech.SpeechSpeedManager
 import io.legado.app.help.readaloud.speech.SpeechVoiceCatalogRepository
@@ -79,6 +85,7 @@ import io.legado.app.utils.servicePendingIntent
 import io.legado.app.utils.toastOnUi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.Dispatchers.Main
 import kotlinx.coroutines.Job
@@ -216,6 +223,7 @@ class HttpReadAloudService : BaseReadAloudService(),
 
     override fun onDestroy() {
         queueEpoch.next()
+        clearAudioPrefetchState()
         waitingForCue = null
         super.onDestroy()
         TtsPluginManager.cancelScope(TtsPluginManager.SCOPE_READ_ALOUD)
@@ -246,6 +254,7 @@ class HttpReadAloudService : BaseReadAloudService(),
 
     override fun playStop() {
         queueEpoch.next()
+        clearAudioPrefetchState()
         waitingForCue = null
         TtsPluginManager.cancelScope(TtsPluginManager.SCOPE_READ_ALOUD)
         downloadTask?.cancel()
@@ -306,6 +315,7 @@ class HttpReadAloudService : BaseReadAloudService(),
             }
             exoPlayer.play()
             postExoPlaybackPhase()
+            resumeFileAudioPrefetchIfReady()
         } else {
             exoPlayer.pause()
             super.pauseReadAloud(abandonFocus = false)
@@ -445,6 +455,7 @@ class HttpReadAloudService : BaseReadAloudService(),
 
     private fun downloadAndPlayAudios(startCueIndex: Int = nowSpeak, appendOnly: Boolean = false) {
         val generation = queueEpoch.next()
+        clearAudioPrefetchState()
         if (!appendOnly) {
             waitingForCue = null
             exoPlayer.clearMediaItems()
@@ -464,10 +475,12 @@ class HttpReadAloudService : BaseReadAloudService(),
                     return@execute
                 }
                 val chunkSize = maxSynthesisThreadCount(requests)
-                requests.chunked(chunkSize).forEach { chunk ->
-                    ensureActive()
-                    val prepared = prepareAudioRequestsWithResults(chunk, pauseOnFailure = true, generation = generation)
-                    if (prepared == null) return@execute
+                val startupTime = SystemClock.elapsedRealtime()
+                fun enqueue(
+                    chunk: List<SpeakAudioRequest>,
+                    prepared: Map<Int, SynthesisResult>,
+                    startupMode: String? = null
+                ) {
                     launch(Main) {
                         if (!queueEpoch.isCurrent(generation)) return@launch
                         chunk.forEach { request ->
@@ -487,9 +500,40 @@ class HttpReadAloudService : BaseReadAloudService(),
                             )
                         }
                         resumeWaitingCue(generation)
+                        startupMode?.let {
+                            AppLog.putDebug("TTS first queue: mode=$it elapsedMs=${SystemClock.elapsedRealtime() - startupTime}")
+                        }
                     }
                 }
-                preDownloadAudios(httpTts)
+                requests.chunked(chunkSize).forEachIndexed { batchIndex, chunk ->
+                    ensureActive()
+                    val split = cachedStartupBatch(chunk, batchIndex == 0,
+                        ready = { SpeechRouteAvailability.isPlayable(it.route) && hasSpeakFile(it.fileName) },
+                        key = { it.fileName })
+                    if (split != null) {
+                        val firstResult = prepareAudioRequestWithResult(split.first, true, generation)
+                            ?: return@execute
+                        enqueue(listOf(split.first), mapOf(split.first.index to firstResult), "readyObserved")
+                        val prepared = prepareAudioRequestsWithResults(
+                            split.remainingToPrepare, pauseOnFailure = true, generation = generation
+                        ) ?: return@execute
+                        val ordered = split.remaining.associate { request ->
+                            request.index to if (request.fileName == split.first.fileName) {
+                                firstResult
+                            } else checkNotNull(prepared[request.index])
+                        }
+                        enqueue(split.remaining, ordered)
+                    } else {
+                        val prepared = prepareAudioRequestsWithResults(
+                            chunk, pauseOnFailure = true, generation = generation
+                        ) ?: return@execute
+                        enqueue(chunk, prepared, if (batchIndex == 0) "normalBatch" else null)
+                    }
+                }
+                createAudioPrefetchState(generation, fileMode = true)?.let { state ->
+                    audioPrefetchState = state
+                    preDownloadAudios(httpTts, state)
+                }
             }
         }.onError {
             if (it is CancellationException || !queueEpoch.isCurrent(generation)) return@onError
@@ -497,36 +541,134 @@ class HttpReadAloudService : BaseReadAloudService(),
         }
     }
 
-    @Volatile private var nextAudioPrefetchJob: kotlinx.coroutines.Job? = null
+    private class AudioPrefetchState(val owner: NextAudioQueueOwner, val fileMode: Boolean) {
+        // Both fields below are accessed only under downloadTaskActiveLock.
+        val admission = NextAudioPrefetchAdmission()
+        var target: TextChapter? = null
+    }
+
+    @Volatile private var audioPrefetchState: AudioPrefetchState? = null
+    @Volatile private var nextAudioPrefetchJob: Job? = null
+    @Volatile private var resumeAudioPrefetchJob: Job? = null
+
+    private fun clearAudioPrefetchState() {
+        audioPrefetchState = null
+        nextAudioPrefetchJob?.cancel()
+        resumeAudioPrefetchJob?.cancel()
+    }
 
     override fun onNextRoleWorkInvalidated() {
         nextAudioPrefetchJob?.cancel()
+        resumeAudioPrefetchJob?.cancel()
     }
 
-    private suspend fun preDownloadAudios(httpTts: HttpTTS?) = coroutineScope {
-        val bookUrl = ReadBook.book?.bookUrl ?: return@coroutineScope
-        val source = ReadBook.durChapterIndex
-        val session = currentReadAloudSessionId
-        val task = launch {
-            val requests = waitForNextChapterAudioRequests(httpTts)
+    private fun createAudioPrefetchState(generation: Long, fileMode: Boolean): AudioPrefetchState? {
+        if (!queueEpoch.isCurrent(generation)) return null
+        val bookUrl = ReadBook.book?.bookUrl ?: return null
+        return AudioPrefetchState(NextAudioQueueOwner(
+            bookUrl, ReadBook.durChapterIndex, currentReadAloudSessionId, generation
+        ), fileMode)
+    }
+
+    private fun isAudioPrefetchOwnerCurrent(state: AudioPrefetchState): Boolean =
+        audioPrefetchState === state && BaseReadAloudService.isPlay() &&
+            state.owner.matches(ReadBook.book?.bookUrl, ReadBook.durChapterIndex,
+                currentReadAloudSessionId, queueEpoch.current()) &&
+            isCurrentReadAloudSession(state.owner.session)
+
+    // Only file mode has finished all current synthesis here. Do not admit new speculative
+    // streaming work from resume until the independent ExoPlayer stream producer shares a lease.
+    private fun resumeFileAudioPrefetchIfReady() {
+        val state = audioPrefetchState ?: return
+        if (!state.fileMode || AppConfig.streamReadAloudAudio ||
+            !isAudioPrefetchOwnerCurrent(state) || resumeAudioPrefetchJob?.isActive == true) return
+        val task = lifecycleScope.launch(IO, start = CoroutineStart.LAZY) {
+            try {
+                downloadTaskActiveLock.withLock {
+                    ensureActive()
+                    if (!isAudioPrefetchOwnerCurrent(state) || state.admission.finished) return@withLock
+                    preDownloadAudios(ReadAloud.httpTTS, state)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                AppLog.putDebug("TTS next prefetch resume stopped")
+            }
+        }
+        resumeAudioPrefetchJob = task
+        task.start()
+    }
+
+    private suspend fun preDownloadAudios(httpTts: HttpTTS?, state: AudioPrefetchState) = coroutineScope {
+        if (!isAudioPrefetchOwnerCurrent(state) || state.admission.finished) return@coroutineScope
+        val task = launch(start = CoroutineStart.LAZY) {
+            val requests = waitForNextChapterAudioRequests(httpTts, state)
+            val target = requests.firstOrNull()?.chapter ?: return@launch
+            if (!isAudioPrefetchOwnerCurrent(state) || target.chapter.index != state.owner.sourceChapter + 1 ||
+                ReadBook.nextTextChapter !== target) return@launch
+            if (state.target != null && state.target !== target) {
+                state.admission.finish()
+                return@launch
+            }
+            state.target = target
             fun allowed(request: SpeakAudioRequest): Boolean =
-                isCurrentReadAloudSession(session) && BaseReadAloudService.isPlay() &&
-                    ReadBook.book?.bookUrl == bookUrl && ReadBook.durChapterIndex == source &&
-                    ReadBook.nextTextChapter === request.chapter &&
+                isAudioPrefetchOwnerCurrent(state) && ReadBook.nextTextChapter === target &&
+                    request.chapter === target &&
                     (request.nextCandidate?.let { candidate ->
                         nextRolePrefetchOwner(candidate.chapter) &&
                             AiReadAloudRoleService.nextCandidateStillValid(candidate)
                     } ?: true)
-            prepareAudioRequestsWithResults(requests, pauseOnFailure = false, prefetchAllowed = ::allowed)
+            val ordered = orderedNextChapterAudioRequests(requests, state.fileMode) { it.fileName }
+            if (!state.admission.bind(ordered.map { it.fileName })) {
+                state.admission.finish()
+                return@launch
+            }
+            val started = SystemClock.elapsedRealtime()
+            var completed = 0
+            for ((position, request) in ordered.withIndex()) {
+                ensureActive()
+                if (!allowed(request)) return@launch
+                val ready = SpeechRouteAvailability.isPlayable(request.route) && hasSpeakFile(request.fileName)
+                when (state.admission.decide(request.fileName, ready)) {
+                    NextAudioPrefetchAdmission.Decision.READY -> completed++
+                    NextAudioPrefetchAdmission.Decision.STOP -> break
+                    NextAudioPrefetchAdmission.Decision.START -> {
+                        if (prepareAudioRequestsWithResults(
+                                listOf(request), pauseOnFailure = false, prefetchAllowed = ::allowed
+                            ) == null) {
+                            if (!allowed(request)) return@launch
+                            break
+                        }
+                        completed++
+                    }
+                }
+                if (position == 0 && allowed(request)) {
+                    val firstReady = SpeechRouteAvailability.isPlayable(request.route) && hasSpeakFile(request.fileName)
+                    AppLog.putDebug("TTS next first: exactReady=$firstReady elapsedMs=${SystemClock.elapsedRealtime() - started}")
+                }
+            }
+            ensureActive()
+            if (isAudioPrefetchOwnerCurrent(state)) {
+                state.admission.finish()
+                ordered.firstOrNull()?.takeIf(::allowed)?.let { first ->
+                    val exactFirstReady = SpeechRouteAvailability.isPlayable(first.route) && hasSpeakFile(first.fileName)
+                    AppLog.putDebug("TTS next warm: fileMode=${state.fileMode} requested=${ordered.size} completed=$completed " +
+                        "exactFirstReady=$exactFirstReady elapsedMs=${SystemClock.elapsedRealtime() - started}")
+                }
+            }
         }
         nextAudioPrefetchJob = task
-        try { task.join() } finally {
+        try {
+            if (!isAudioPrefetchOwnerCurrent(state)) task.cancel() else task.start()
+            task.join()
+        } finally {
             if (nextAudioPrefetchJob === task) nextAudioPrefetchJob = null
         }
     }
 
     private fun downloadAndPlayAudiosStream(startCueIndex: Int = nowSpeak, appendOnly: Boolean = false) {
         val generation = queueEpoch.next()
+        clearAudioPrefetchState()
         if (!appendOnly) {
             waitingForCue = null
             exoPlayer.clearMediaItems()
@@ -564,7 +706,10 @@ class HttpReadAloudService : BaseReadAloudService(),
                 }
                 // Prefetch the next chapter using distinct file synthesis/cache keys.
                 // A fallback is written only to its own actual-route key, never the primary stream key.
-                preDownloadAudios(httpTts)
+                createAudioPrefetchState(generation, fileMode = false)?.let { state ->
+                    audioPrefetchState = state
+                    preDownloadAudios(httpTts, state)
+                }
             }
         }.onError {
             if (it is CancellationException || !queueEpoch.isCurrent(generation)) return@onError
@@ -572,14 +717,12 @@ class HttpReadAloudService : BaseReadAloudService(),
         }
     }
 
-    private suspend fun waitForNextChapterAudioRequests(httpTts: HttpTTS?): List<SpeakAudioRequest> {
-        val bookUrl = ReadBook.book?.bookUrl ?: return emptyList()
-        val currentChapterIndex = ReadBook.durChapterIndex
+    private suspend fun waitForNextChapterAudioRequests(
+        httpTts: HttpTTS?, state: AudioPrefetchState
+    ): List<SpeakAudioRequest> {
         repeat(120) { attempt ->
             currentCoroutineContext().ensureActive()
-            if (!BaseReadAloudService.isPlay() || ReadBook.book?.bookUrl != bookUrl || ReadBook.durChapterIndex != currentChapterIndex) {
-                return emptyList()
-            }
+            if (!isAudioPrefetchOwnerCurrent(state)) return emptyList()
             val requests = buildNextChapterAudioRequests(httpTts)
             if (requests.isNotEmpty()) return requests
             if (attempt < 119) delay(5_000)
@@ -617,8 +760,14 @@ class HttpReadAloudService : BaseReadAloudService(),
     private fun buildNextChapterAudioRequests(httpTts: HttpTTS?): List<SpeakAudioRequest> {
         val nextPlan = buildNextChapterSpeechPlan() ?: return emptyList()
         val httpById = appDb.httpTTSDao.all.associateBy { it.id }
+        val defaultRoute = ReadAloud.speechRoute.takeIf { it.isConfigured }
+        val multiRoleEnabled = AppConfig.aiReadAloudRoleEnabled
         return nextPlan.plan.cues.mapIndexed { index, cue ->
-            val plannedRoute = nextPlan.plan.routes.getOrNull(index)
+            val speechItem = nextPlan.plan.items.getOrNull(index)
+            val plannedRoute = preferredChapterAudioRoute(
+                defaultRoute, multiRoleEnabled, speechItem?.roleType,
+                nextPlan.plan.routes.getOrNull(index), provisional = nextPlan.candidate != null
+            ) { freshSpeechRouteForItem(speechItem) }
             val (playableRoute, isFallback) = resolveInitialPlayableRoute(plannedRoute, httpById)
             buildAudioRequest(
                 index = index,
@@ -627,7 +776,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                 plannedRoute = plannedRoute,
                 route = playableRoute,
                 isFallback = isFallback,
-                speechItem = nextPlan.plan.items.getOrNull(index),
+                speechItem = speechItem,
                 httpTts = httpTtsForRoute(httpTts, playableRoute)
             ).copy(nextCandidate = nextPlan.candidate)
         }
@@ -1210,11 +1359,12 @@ class HttpReadAloudService : BaseReadAloudService(),
         val defaultRoute = ReadAloud.speechRoute.takeIf { it.isConfigured }
         if (!AppConfig.aiReadAloudRoleEnabled) return defaultRoute
         val speechItem = speechItems.getOrNull(index)
-        if (speechItem?.roleType == "character" || speechItem?.roleType == "thought") {
-            return freshSpeechRouteForItem(speechItem) ?: defaultRoute
-        }
-        if (index in speechRoutes.indices) {
-            return speechRoutes[index] ?: defaultRoute
+        if (speechItem?.roleType == "character" || speechItem?.roleType == "thought" ||
+            index in speechRoutes.indices) {
+            return preferredChapterAudioRoute(
+                defaultRoute, true, speechItem?.roleType,
+                speechRoutes.getOrNull(index)
+            ) { freshSpeechRouteForItem(speechItem) }
         }
         val book = ReadBook.book ?: return null
         val chapter = textChapter ?: return null
@@ -1502,6 +1652,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                 exoPlayer.play()
                 postExoPlaybackPhase()
                 upPlayPos()
+                resumeFileAudioPrefetchIfReady()
             }
         }
     }
@@ -1650,6 +1801,7 @@ class HttpReadAloudService : BaseReadAloudService(),
 
     private fun retryCurrentCue() {
         queueEpoch.next()
+        clearAudioPrefetchState()
         waitingForCue = null
         TtsPluginManager.cancelScope(TtsPluginManager.SCOPE_READ_ALOUD)
         playIndexJob?.cancel()

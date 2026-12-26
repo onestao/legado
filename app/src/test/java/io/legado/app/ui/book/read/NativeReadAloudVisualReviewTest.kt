@@ -297,6 +297,14 @@ class NativeReadAloudVisualReviewTest {
                 assertTrue("Actual safe top inset respected: $top",top.top>=39f)
                 assertTrue("Top is above actual reading body",top.bottom<=body.top+1)
                 assertTrue("Reading body remains visible",body.height>0f&&body.bottom<=dock.top+1)
+                val strip=nodes().firstOrNull { it.config.getOrNull(SemanticsProperties.TestTag)=="player-dock-transition-strip" }
+                if(modeValue==ReadAloudPlayerPanel.DisplayMode.Immersive) assertNull(strip)
+                else {
+                    val transition=checkNotNull(strip).boundsInRoot
+                    assertEquals("Actual text/scene transition meets unchanged dock",dock.top,transition.bottom,1.1f)
+                    assertTrue("Actual text/scene transition is a short strip",transition.height in 22f..26f)
+                    assertNull(strip.config.getOrNull(SemanticsActions.OnClick))
+                }
                 assertTrue("Actual progress is before rate controls",progress.bottom<=minOf(rate.top,correction.top)+1)
                 assertTrue("Bottom dock inside safe screen",dock.bottom<=821f&&dock.left>=0&&dock.right<=390)
                 for(t in listOf("player-transport-play","player-feature-chapter","player-feature-timer",

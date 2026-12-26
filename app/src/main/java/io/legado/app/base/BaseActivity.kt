@@ -55,6 +55,9 @@ abstract class BaseActivity<VB : ViewBinding>(
 ) : AppCompatActivity() {
 
     protected abstract val binding: VB
+    /** Opt in only after auditing a host's own routes and guarded exit behavior.
+     * The other hosts retain the historical finish callback. */
+    protected open val usePlatformRootBack: Boolean get() = false
     private var lastThemeValuesChanged = 0L
     private var lastNightMode = false
     private val themeActivityRecreationGate = ThemeActivityRecreationGate()
@@ -151,8 +154,10 @@ abstract class BaseActivity<VB : ViewBinding>(
             findViewById<TitleBar>(R.id.title_bar)
                 ?.onMultiWindowModeChanged(isInMultiWindowMode, fullScreen)
         }
-        onBackPressedDispatcher.addCallback(this) {
-            finish()
+        if (!usePlatformRootBack || Build.VERSION.SDK_INT < 34) {
+            onBackPressedDispatcher.addCallback(this) {
+                finish()
+            }
         }
         observeLiveBus()
         onActivityCreated(savedInstanceState)

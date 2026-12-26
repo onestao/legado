@@ -30,6 +30,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -124,6 +125,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.compositeOver
+import io.legado.app.ui.widget.compose.safeBackdropTint
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
@@ -140,6 +142,8 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.hideFromAccessibility
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.Role
@@ -2513,7 +2517,21 @@ private fun ReadAloudPlayerContent(
             val sidePadding = if (landscape) 16.dp else if (maxWidth < 360.dp) 12.dp else 16.dp
             val bottomPadding = if (veryShort) 8.dp else 12.dp
             val dockSidePadding = if (maxWidth < 360.dp) 10.dp else 12.dp
+            val dockVisibility = remember { MutableTransitionState(!sceneFullscreenActive) }
+                .apply { targetState = !sceneFullscreenActive }
             var measuredControlsHeight by remember { mutableStateOf(0.dp) }
+            val dockUnderlap = playerDockUnderlapHeight(landscape, veryShort, AppConfig.isEInkMode,
+                dockVisibility.isIdle && dockVisibility.currentState && !sceneFullscreenActive &&
+                    viewportHeight - measuredControlsHeight > 200.dp && !state.roleBlockingCurrentContent &&
+                    state.mode != ReadAloudPlayerPanel.DisplayMode.Immersive)
+            val stripSolid = colors.panelStrong.copy(alpha = 1f)
+            val stripLive = remember(colors, exposedRegion != null, backdrop, readerOpacityPercent) {
+                if (backdrop == null) stripSolid else (
+                    safeBackdropTint(stripSolid, listOf(colors.primaryText, colors.secondaryText), .44f,
+                        listOf(colors.accent), playerAtmosphereSourceBounds(colors, exposedDock = exposedRegion != null),
+                        readerOpacityPercent) ?: stripSolid
+                    ).compositeOver(colors.background)
+            }
 
             val controls: @Composable () -> Unit = {
                 Box(
@@ -2670,16 +2688,21 @@ private fun ReadAloudPlayerContent(
                         swipeEnabled = !sheetVisible && !sceneFullscreenActive && !state.roleDetailVisible &&
                                 !globalSpeedDialogVisible && voiceSpeedDialogTarget == null && editingRoleSegment == null &&
                                 state.panelPhase == ReadAloudPlayerPanel.PanelPhase.Expanded && state.foregroundActive && !AppConfig.isEInkMode,
+                        dockUnderlap = dockUnderlap,
                         modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = sidePadding)
+                            .playerDockUnderlapBody(dockUnderlap)
                     )
                     AnimatedVisibility(
-                        visible = !sceneFullscreenActive,
+                        visibleState = dockVisibility,
                         enter = fadeIn(tween(180, easing = FastOutSlowInEasing)) +
                                 expandVertically(tween(180, easing = FastOutSlowInEasing)),
                         exit = shrinkVertically(tween(160, easing = FastOutSlowInEasing)) +
                                 fadeOut(tween(140, easing = FastOutSlowInEasing))
                     ) {
-                        Box(Modifier.padding(horizontal = dockSidePadding)) { controls() }
+                        Column {
+                            PlayerDockTransitionStrip(dockUnderlap, dockSidePadding, stripSolid, stripLive)
+                            Box(Modifier.padding(horizontal = dockSidePadding)) { controls() }
+                        }
                     }
                 }
             }
@@ -4814,6 +4837,7 @@ private fun PortraitPlayerBody(
     onCueSelect: (Int) -> Unit,
     onSwipeModeChange:(ReadAloudPlayerPanel.DisplayMode)->Unit,
     swipeEnabled:Boolean,
+    dockUnderlap: Dp = 0.dp,
     modifier: Modifier = Modifier
 ) {
     if (state.roleBlockingCurrentContent) {
@@ -4842,6 +4866,7 @@ private fun PortraitPlayerBody(
             compact = short,
             fullscreen = sceneFullscreen && pageMode==state.mode,
             fullscreenTopInset = sceneFullscreenTopInset,
+            dockUnderlap = dockUnderlap,
             onCueSelect = { index -> if(pageMode==state.mode)onCueSelect(index) },
             modifier = Modifier.fillMaxSize()
         )
@@ -4853,6 +4878,7 @@ private fun PortraitPlayerBody(
             compact = short,
             maxParagraphs = if (veryShort) 5 else 7,
             animateTextChanges = animateTextChanges,
+            dockUnderlap = dockUnderlap,
             onCueSelect = { index -> if(pageMode==state.mode)onCueSelect(index) },
             modifier = Modifier.fillMaxSize()
         )
@@ -5011,6 +5037,7 @@ private fun LyricsPlayerStage(
     maxParagraphs: Int,
     animateTextChanges: Boolean,
     onCueSelect: (Int) -> Unit,
+    dockUnderlap: Dp = 0.dp,
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -5032,6 +5059,7 @@ private fun LyricsPlayerStage(
             maxParagraphs = maxParagraphs,
             animateTextChanges = animateTextChanges,
             onCueSelect = onCueSelect,
+            dockUnderlap = dockUnderlap,
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
@@ -5048,6 +5076,7 @@ private fun ScenePlayerStage(
     fullscreen: Boolean = false,
     fullscreenTopInset: Dp = 0.dp,
     onCueSelect: (Int) -> Unit,
+    dockUnderlap: Dp = 0.dp,
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -5086,7 +5115,8 @@ private fun ScenePlayerStage(
             val viewportTopInset = if (fullscreen) fullscreenTopInset.coerceAtLeast(58.dp) else 0.dp
             val visibleHeight = (maxHeight - viewportTopInset).coerceAtLeast(1.dp)
             val listTopPadding = 12.dp
-            val listBottomPadding = if (fullscreen) 96.dp else 12.dp
+            val listBottomPadding = if (fullscreen) 96.dp else 12.dp + dockUnderlap
+            val stripPx = with(density) { dockUnderlap.roundToPx() }
             val currentScrollOffset = if (fullscreen) {
                 with(density) {
                     -((visibleHeight * 0.5f) - if (compact) 30.dp else 36.dp)
@@ -5154,6 +5184,15 @@ private fun ScenePlayerStage(
                     )
                 ) {
                     items(state.sceneSegments, key = { it.key }) { segment ->
+                        val dockOccluded by remember(listState, segment.key, stripPx) {
+                            derivedStateOf {
+                                if (stripPx <= 0) return@derivedStateOf false
+                                val info = listState.layoutInfo
+                                info.visibleItemsInfo.firstOrNull { it.key == segment.key }?.let {
+                                    playerCueHiddenByDock(it.offset, info.viewportEndOffset, stripPx)
+                                } ?: false
+                            }
+                        }
                         SceneSegmentRow(
                             segment = segment,
                             current = segment.index == currentIndex,
@@ -5161,8 +5200,9 @@ private fun ScenePlayerStage(
                             textScale = textScale,
                             compact = compact,
                             fullscreen = fullscreen,
+                            dockOccluded = dockOccluded,
                             onClick = {
-                                onCueSelect(segment.chapterPosition)
+                                if (!dockOccluded) onCueSelect(segment.chapterPosition)
                             }
                         )
                     }
@@ -5180,8 +5220,10 @@ private fun SceneSegmentRow(
     textScale: Int,
     compact: Boolean,
     fullscreen: Boolean,
+    dockOccluded: Boolean = false,
     onClick: () -> Unit
 ) {
+    val accessibility = if (dockOccluded) Modifier.clearAndSetSemantics { hideFromAccessibility() } else Modifier
     if (segment.narrator) {
         val interactionSource = remember { MutableInteractionSource() }
         val maxWidth = if (fullscreen) 560.dp else 430.dp
@@ -5192,7 +5234,7 @@ private fun SceneSegmentRow(
             else -> colors.subtleText
         }
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().then(accessibility),
             horizontalArrangement = Arrangement.Center
         ) {
             Text(
@@ -5207,7 +5249,9 @@ private fun SceneSegmentRow(
                 textAlign = TextAlign.Center,
                 modifier = Modifier
                     .widthIn(max = maxWidth)
+                    .then(accessibility)
                     .clickable(
+                        enabled = !dockOccluded,
                         interactionSource = interactionSource,
                         indication = null,
                         onClick = onClick
@@ -5220,7 +5264,7 @@ private fun SceneSegmentRow(
         }
         return
     }
-    Box(modifier = Modifier.fillMaxWidth()) {
+    Box(modifier = Modifier.fillMaxWidth().then(accessibility)) {
         Row(
             modifier = Modifier
                 .fillMaxWidth(if (fullscreen) 0.88f else 0.86f)
@@ -5239,6 +5283,7 @@ private fun SceneSegmentRow(
                     textScale = textScale,
                     compact = compact,
                     fullscreen = fullscreen,
+                    dockOccluded = dockOccluded,
                     onClick = onClick,
                     modifier = Modifier.weight(1f, fill = false)
                 )
@@ -5250,6 +5295,7 @@ private fun SceneSegmentRow(
                     textScale = textScale,
                     compact = compact,
                     fullscreen = fullscreen,
+                    dockOccluded = dockOccluded,
                     onClick = onClick,
                     modifier = Modifier.weight(1f, fill = false)
                 )
@@ -5301,6 +5347,7 @@ private fun SceneBubble(
     textScale: Int,
     compact: Boolean,
     fullscreen: Boolean,
+    dockOccluded: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -5328,7 +5375,9 @@ private fun SceneBubble(
                 .background(bubbleColor)
                 .then(if (current) Modifier.border(1.dp,
                     Color(PlayerControlTones.ink(colors.accent.toArgb(), bubbleColor.toArgb())), actionShape) else Modifier)
+                .then(if (dockOccluded) Modifier.clearAndSetSemantics { hideFromAccessibility() } else Modifier)
                 .clickable(
+                    enabled = !dockOccluded,
                     interactionSource = interactionSource,
                     indication = null,
                     onClick = onClick
@@ -5599,7 +5648,8 @@ private fun LyricCueBody(
     animateTextChanges: Boolean,
     onCueSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
-    textAlign: TextAlign = TextAlign.Center
+    textAlign: TextAlign = TextAlign.Center,
+    dockUnderlap: Dp = 0.dp
 ) {
     val cues = state.textCues.ifEmpty {
         listOf(
@@ -5623,7 +5673,8 @@ private fun LyricCueBody(
             .fillMaxHeight()
             .widthIn(max = 720.dp)
     ) {
-        val centerPadding = (maxHeight / 2)
+        val stripPx = with(LocalDensity.current) { dockUnderlap.roundToPx() }
+        val centerPadding = ((maxHeight - dockUnderlap).coerceAtLeast(0.dp) / 2)
             .coerceAtLeast(if (compact) 42.dp else 58.dp)
 
         suspend fun centerCue(index: Int, animated: Boolean) {
@@ -5638,11 +5689,11 @@ private fun LyricCueBody(
             }
             targetItem?.let { item ->
                 val viewport = listState.layoutInfo
-                val scrollDelta = if (item.size > viewport.viewportEndOffset - viewport.viewportStartOffset) {
+                val scrollDelta = if (item.size > viewport.viewportEndOffset - stripPx - viewport.viewportStartOffset) {
                     (item.offset - viewport.viewportStartOffset).toFloat()
                 } else ReadAloudPanelLayout.centeredScrollDelta(
                     viewportStartOffset = viewport.viewportStartOffset,
-                    viewportEndOffset = viewport.viewportEndOffset,
+                    viewportEndOffset = viewport.viewportEndOffset - stripPx,
                     itemOffset = item.offset,
                     itemSize = item.size
                 )
@@ -5692,7 +5743,7 @@ private fun LyricCueBody(
                         }
                     }
                 },
-            contentPadding = PaddingValues(vertical = centerPadding),
+            contentPadding = PaddingValues(top = centerPadding, bottom = centerPadding + dockUnderlap),
             verticalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 14.dp),
             horizontalAlignment = when (textAlign) {
                 TextAlign.Start -> Alignment.Start
@@ -5701,6 +5752,15 @@ private fun LyricCueBody(
             }
         ) {
             itemsIndexed(cues, key = { _, cue -> cue.key }) { _, cue ->
+                val dockOccluded by remember(listState, cue.key, stripPx) {
+                    derivedStateOf {
+                        if (stripPx <= 0) return@derivedStateOf false
+                        val info = listState.layoutInfo
+                        info.visibleItemsInfo.firstOrNull { it.key == cue.key }?.let {
+                            playerCueHiddenByDock(it.offset, info.viewportEndOffset, stripPx)
+                        } ?: false
+                    }
+                }
                 LyricCueLine(
                     cue = cue,
                     current = cue.index - 1 == currentIndex,
@@ -5709,9 +5769,10 @@ private fun LyricCueBody(
                     compact = compact,
                             textAlign = textAlign,
                     animate = animateTextChanges,
+                    dockOccluded = dockOccluded,
                     onClick = {
                         userTouching = false
-                        onCueSelect(cue.chapterPosition)
+                        if (!dockOccluded) onCueSelect(cue.chapterPosition)
                     }
                 )
             }
@@ -5728,6 +5789,7 @@ private fun LyricCueLine(
     compact: Boolean,
     textAlign: TextAlign,
     animate: Boolean,
+    dockOccluded: Boolean = false,
     onClick: () -> Unit
 ) {
     val emphasis by animateFloatAsState(
@@ -5748,7 +5810,8 @@ private fun LyricCueLine(
         textAlign = textAlign,
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .then(if (dockOccluded) Modifier.clearAndSetSemantics { hideFromAccessibility() } else Modifier)
+            .clickable(enabled = !dockOccluded, onClick = onClick)
     )
 }
 

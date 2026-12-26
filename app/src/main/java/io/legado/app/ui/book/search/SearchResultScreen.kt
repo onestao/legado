@@ -22,6 +22,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -29,6 +31,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.hideFromAccessibility
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import io.legado.app.data.entities.SearchBook
@@ -40,6 +45,8 @@ import io.legado.app.ui.widget.compose.LegadoComposeTheme
 import io.legado.app.ui.widget.compose.SearchBookListItem
 import io.legado.app.ui.widget.compose.SearchBookPreviewOverlay
 import io.legado.app.ui.widget.compose.SearchBookPreviewState
+import io.legado.app.ui.widget.compose.AppPredictiveBackHandler
+import io.legado.app.ui.widget.compose.SearchPreviewBackHost
 import io.legado.app.utils.stableSearchBookKey
 
 /**
@@ -63,7 +70,22 @@ fun SearchResultScreen(
         val renderConfig = rememberBookshelfListRenderConfig()
         val rounded = AppConfig.bookshelfListItemStyle == BookshelfListItemStyle.RoundedCard
         val listState = rememberLazyListState()
-        var previewState by remember { mutableStateOf<SearchBookPreviewState?>(null) }
+        // A fresh search must not revive a preview from the previous result set.
+        var previewState by remember(scrollToTopSignal) {
+            mutableStateOf<SearchBookPreviewState?>(null, referentialEqualityPolicy())
+        }
+        val admittedPreview = previewState.takeIf { books.isNotEmpty() }
+        SideEffect {
+            if (books.isEmpty() && previewState != null) previewState = null
+        }
+        // Remains on this actual attached result-screen owner, even while the
+        // nonempty-result subtree is replaced. Disabled is not removed: the
+        // pinned AndroidX dispatcher can still deliver the old terminal here.
+        val previewBackHost = remember { SearchPreviewBackHost() }
+        val previewDestination = previewBackHost.destination(admittedPreview)
+        val previewBack = AppPredictiveBackHandler(enabled = admittedPreview != null,
+            destinationKey = previewDestination, motionEnabled = previewBackHost.motionReady(previewDestination),
+            onBack = { previewBackHost.commit(previewDestination) })
 
         val shouldLoadMore by remember(books, hasMore, isLoading) {
             derivedStateOf {
@@ -101,6 +123,8 @@ fun SearchResultScreen(
                 }
             }
             Box(Modifier.weight(1f)) {
+            Box(Modifier.fillMaxSize().testTag("search-book-preview-underlay")
+                .then(if (admittedPreview != null) Modifier.semantics { hideFromAccessibility() } else Modifier)) {
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
@@ -130,8 +154,9 @@ fun SearchResultScreen(
                 state = listState,
                 modifier = Modifier.align(Alignment.CenterEnd)
             )
+            }
             SearchBookPreviewOverlay(
-                state = previewState,
+                state = admittedPreview,
                 renderConfig = renderConfig,
                 fragment = null,
                 lifecycle = lifecycle,
@@ -140,7 +165,10 @@ fun SearchResultScreen(
                     previewState = null
                     onBookClick(book)
                 },
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier.fillMaxSize(),
+                predictiveBack = true,
+                backHost = previewBackHost,
+                hostedPreview = previewBack
             )
             } // result list and fast-scroller
         } // result status + list

@@ -391,9 +391,74 @@ ENGINE_ARCHIVE_CAPTURES = {
         ("MIUIX","miuixActualEngineArchiveNavigationAndRestore"),
     )
 }
-EXACT_NATIVE_GROUPS = {**PHASE6_NATIVE_GROUPS, **READER_GLASS_GROUPS, **APPEARANCE_GROUPS, **PROVIDER_PRESET_GROUPS, **PLAYER_CATALOG_GROUPS, **ENGINE_ARCHIVE_GROUPS}
-EXACT_NATIVE_CAPTURES = {**PHASE6_NATIVE_CAPTURES, **READER_GLASS_CAPTURES, **APPEARANCE_CAPTURES, **PROVIDER_PRESET_CAPTURES, **PLAYER_CATALOG_CAPTURES, **ENGINE_ARCHIVE_CAPTURES}
-EXACT_NATIVE_XML_ONLY = PHASE6_NATIVE_XML_ONLY | READER_GLASS_XML_ONLY | APPEARANCE_XML_ONLY | PROVIDER_PRESET_XML_ONLY | PLAYER_CATALOG_XML_ONLY
+# Predictive Back is additive. These are real AndroidX dispatcher / retained
+# UI assertions in software hosts only, not a platform edge-gesture receipt.
+PREDICTIVE_BINDING = "io.legado.app.ui.widget.compose.NativePredictiveBackBindingTest"
+PREDICTIVE_MAIN = MAIN + "NativeMainRootBackTest"
+PREDICTIVE_RATE = READ + "NativeSpeechRatePopupInteractionTest"
+PREDICTIVE_SEARCH = "io.legado.app.ui.book.search.NativeSearchBookPreviewBackTest"
+PREDICTIVE_GROUPS = {
+    "predictive-binding": methods(PREDICTIVE_BINDING,
+        "actualDispatchedProgressCancelAndPressUseAttachedOwner",
+        "disabledAndDisposedInterceptorsLeaveDispatcherFallback",
+        "routeReplacementDuringNativeGestureNeverCommitsNewDestination",
+        "detachingAndReattachingMovesOnlyCallbackToNewWindowOwner",
+        "motionDisabledAndReentrantCommitDoNotDoubleNavigate",
+        "lifecycleStopRollsBackAndDisablesUntilFreshStart",
+        "actualComponentDialogOwnsBackWithoutDispatchingBehindActivity",
+        "legacyApiOrdinaryPressDoesNotRequireProgress"),
+    "predictive-main": methods(PREDICTIVE_MAIN,
+        "actualFolderAndTabCancelCommitAndQuietRootRelease",
+        "actualSidebarRevealCancelCommitAndStaleTerminalLease"),
+    "predictive-rate": methods(PREDICTIVE_RATE,
+        "materialGlobalRateNativeProgressCancelAndCommit",
+        "miuixGlobalRateNativeProgressCancelAndCommit",
+        "einkGlobalRateNativeProgressDoesNotAnimate"),
+    "predictive-search": methods(PREDICTIVE_SEARCH,
+        "materialRealSearchPreviewCancelReverseAndCommit",
+        "miuixRealSearchPreviewCancelReverseAndCommit",
+        "einkRealSearchPreviewHasNoProgressMotion",
+        "replacedRealPreviewSameUrlDoesNotReceiveStaleBack",
+        "actualSearchPreviewEmptyRefillConsumesStaleTerminal"),
+}
+PREDICTIVE_COUNTS = {"predictive-binding":8,"predictive-main":2,"predictive-rate":3,"predictive-search":5}
+PREDICTIVE_XML_ONLY = {m for names in PREDICTIVE_GROUPS.values() for m in names}
+PREDICTIVE_CORE = {
+    "io.legado.app.ui.widget.compose.PredictiveBackGestureSessionTest": {
+        "nativeProgressMayReverseAndNeverCommitsBeforeTerminalPress",
+        "cancellationAndLifecycleInvalidationNeverNavigate",
+        "routeReplacementOrTemporaryDisableCannotCommitNewOwner",
+        "reducedMotionKeepsTerminalSemanticsWithoutVisualProgress",
+        "malformedProgressAndUnknownEdgeCannotCreateUnsafeVisualState",
+        "legacyButtonPressAndDisabledFallthroughRemainIndependent",
+    },
+    MAIN + "MainRootBackPolicyTest": {
+        "realChildRoutesAlwaysPrecedeExitPolicy",
+        "defaultDoubleBackAndActivePlaybackPreserveCommittedExitBehavior",
+        "onlyQuietKnownRootWithOptOutReleasesNativeSystemBack",
+    },
+    MAIN + "MainSidebarBackVisualTest": {
+        "actualPanelOffsetDeterminesDirectionAndScrimRemainsIndependent",
+        "unsettledOrInvalidPanelGeometryDoesNotTakeAnimationOwnership",
+        "sharedNativeSessionRejectsReopenedSidebarAndSameNamedReplacementRoute",
+    },
+}
+PREDICTIVE_SOURCE_FILES = {cls: "app/src/test/java/" + cls.replace(".", "/") + ".kt"
+    for cls in (PREDICTIVE_BINDING, PREDICTIVE_MAIN, PREDICTIVE_RATE, PREDICTIVE_SEARCH, *PREDICTIVE_CORE)}
+PLAYER_UNDERLAP_UI = READ + "NativePlayerDockUnderlapTest"
+PLAYER_UNDERLAP_GROUPS = {"player-underlap-ui": methods(PLAYER_UNDERLAP_UI,
+    "materialLightRealStripGeometryGradientAndTouch",
+    "miuixDarkRealStripGeometryGradientAndTouch",
+    "underlapPolicyAndAccessibleClearViewportBoundaries")}
+PLAYER_UNDERLAP_CAPTURES = {
+  PLAYER_UNDERLAP_UI+".materialLightRealStripGeometryGradientAndTouch":{"player-underlap-MATERIAL_EXPRESSIVE-false.png":(360,720)},
+  PLAYER_UNDERLAP_UI+".miuixDarkRealStripGeometryGradientAndTouch":{"player-underlap-MIUIX-true.png":(360,720)},
+}
+PLAYER_UNDERLAP_XML_ONLY = set(PLAYER_UNDERLAP_GROUPS["player-underlap-ui"]) - set(PLAYER_UNDERLAP_CAPTURES)
+PLAYER_UNDERLAP_SOURCE_FILES = {PLAYER_UNDERLAP_UI:"app/src/test/java/"+PLAYER_UNDERLAP_UI.replace(".","/")+".kt"}
+EXACT_NATIVE_GROUPS = {**PHASE6_NATIVE_GROUPS, **READER_GLASS_GROUPS, **APPEARANCE_GROUPS, **PROVIDER_PRESET_GROUPS, **PLAYER_CATALOG_GROUPS, **ENGINE_ARCHIVE_GROUPS, **PREDICTIVE_GROUPS, **PLAYER_UNDERLAP_GROUPS}
+EXACT_NATIVE_CAPTURES = {**PHASE6_NATIVE_CAPTURES, **READER_GLASS_CAPTURES, **APPEARANCE_CAPTURES, **PROVIDER_PRESET_CAPTURES, **PLAYER_CATALOG_CAPTURES, **ENGINE_ARCHIVE_CAPTURES, **PLAYER_UNDERLAP_CAPTURES}
+EXACT_NATIVE_XML_ONLY = PHASE6_NATIVE_XML_ONLY | READER_GLASS_XML_ONLY | APPEARANCE_XML_ONLY | PROVIDER_PRESET_XML_ONLY | PLAYER_CATALOG_XML_ONLY | PREDICTIVE_XML_ONLY | PLAYER_UNDERLAP_XML_ONLY
 ALL_GROUPS = {**GROUPS, **EXACT_NATIVE_GROUPS}
 
 BACKUP_XML_ONLY = ("io.legado.app.help.storage.NativeAiProviderBackupRoundTripTest."
@@ -535,6 +600,50 @@ def validate_manifest():
     if (len(archive)!=2 or archive&(set(flattened)|set(phase6)|set(phase6_ef)|set(reader_glass)|set(appearance)|set(provider)|catalog)
             or set(ENGINE_ARCHIVE_CAPTURES)!=archive or sum(map(len,ENGINE_ARCHIVE_CAPTURES.values()))!=4):
         raise ValueError("wrong exact engine archive scope or capture partition")
+    prior = set(flattened)|set(phase6)|set(phase6_ef)|set(reader_glass)|set(appearance)|set(provider)|catalog|archive
+    predictive = [m for names in PREDICTIVE_GROUPS.values() for m in names]
+    core = {f"{cls}.{name}" for cls,names in PREDICTIVE_CORE.items() for name in names}
+    if ({g:len(v) for g,v in PREDICTIVE_GROUPS.items()}!=PREDICTIVE_COUNTS
+            or len(predictive)!=18 or len(set(predictive))!=18 or set(predictive)&prior
+            or set(predictive)!=PREDICTIVE_XML_ONLY or set(predictive)&set(EXACT_NATIVE_CAPTURES)
+            or sorted(map(len,PREDICTIVE_CORE.values()))!=[3,3,6] or len(core)!=12
+            or core&(prior|set(predictive)|{f"{cls}.{m}" for cls,ms in CORE.items() for m in ms})
+            or set(PREDICTIVE_SOURCE_FILES)!={m.rsplit(".",1)[0] for m in set(predictive)|core}):
+        raise ValueError("wrong exact predictive native/core scope or XML-only partition")
+    underlap=set(PLAYER_UNDERLAP_GROUPS["player-underlap-ui"])
+    if (len(underlap)!=3 or underlap&(prior|set(predictive)|core)
+            or set(PLAYER_UNDERLAP_CAPTURES)&PLAYER_UNDERLAP_XML_ONLY
+            or set(PLAYER_UNDERLAP_CAPTURES)|PLAYER_UNDERLAP_XML_ONLY!=underlap
+            or len(PLAYER_UNDERLAP_CAPTURES)!=2 or len(PLAYER_UNDERLAP_XML_ONLY)!=1
+            or sum(map(len,PLAYER_UNDERLAP_CAPTURES.values()))!=2):
+        raise ValueError("wrong exact player underlap method/capture partition")
+
+
+
+def validate_player_underlap_source(root):
+    validate_phase6_source(root,PLAYER_UNDERLAP_GROUPS,PLAYER_UNDERLAP_SOURCE_FILES)
+
+
+def validate_predictive_source(root):
+    """Pin every declaration; shared rate class includes all five historical tests."""
+    expected = {cls:set(names) for cls,names in PREDICTIVE_CORE.items()}
+    for method in PREDICTIVE_XML_ONLY | {m for m in GROUPS["stage4-b"] if m.startswith(PREDICTIVE_RATE+".")}:
+        cls,name = method.rsplit(".",1)
+        expected.setdefault(cls,set()).add(name)
+    for cls,path in PREDICTIVE_SOURCE_FILES.items():
+        text=(pathlib.Path(root)/path).read_text()
+        package,simple=cls.rsplit(".",1)
+        if len(re.findall(r"(?m)^package "+re.escape(package)+r"\s*$",text))!=1:
+            raise ValueError("wrong predictive test package "+cls)
+        classes=list(re.finditer(r"(?m)^class (\w+)\s*[{(:]",text))
+        matches=[i for i,m in enumerate(classes) if m.group(1)==simple]
+        if len(matches)!=1:
+            raise ValueError("missing or duplicate predictive source class "+cls)
+        i=matches[0]
+        part=text[classes[i].start():classes[i+1].start() if i+1<len(classes) else len(text)]
+        declared=re.findall(r"(?m)^    @Test(?:\s+@Config\([^)]*\))?\s+fun\s+(\w+)\s*\(",part)
+        if len(declared)!=len(expected[cls]) or set(declared)!=expected[cls]:
+            raise ValueError("wrong exact predictive source method declarations "+cls)
 
 
 def validate_phase6_source(root, groups=PHASE6_GROUPS, sources=PHASE6_SOURCE_FILES):
@@ -677,6 +786,13 @@ def verify_native(folder, cls, method, group):
     if not reports:
         print("FAIL: no fresh JUnit XML, see actual Gradle log")
         return 3
+    if group in PREDICTIVE_GROUPS or group in PLAYER_UNDERLAP_GROUPS:
+        if [p.name for p in reports] != [f"TEST-{cls}.xml"]:
+            raise ValueError("wrong exact predictive XML report file")
+        suite=ET.parse(reports[0]).getroot()
+        if suite.tag!="testsuite" or any(suite.get(key)!=value for key,value in
+                {"tests":"1","failures":"0","errors":"0","skipped":"0"}.items()):
+            raise ValueError("wrong exact predictive XML counters")
     tests = []
     for report in reports:
         tests.extend(report_cases(report, strict))

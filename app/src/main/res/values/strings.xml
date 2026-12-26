@@ -548,6 +548,8 @@
     <string name="eink_theme">E-Ink</string>
     <string name="eink_theme_desc">Optimization for E-ink devices</string>
     <string name="get_storage_per">requires storage permission</string>
+    <string name="main_double_back_exit">Double-back to exit</string>
+    <string name="main_double_back_exit_summary">When off, Android 14+ uses the system back transition at the bookshelf root. Active read-aloud still moves the app to the background.</string>
     <string name="double_click_exit">Tap again to exit the program</string>
     <string name="import_book_per">Import local books requires storage permission</string>
     <string name="network_connection_unavailable">Network connection is not available</string>

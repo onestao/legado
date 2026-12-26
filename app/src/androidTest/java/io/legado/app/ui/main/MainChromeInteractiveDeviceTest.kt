@@ -12,9 +12,11 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.MotionEvent
+import android.view.InputDevice
 import android.view.PixelCopy
 import android.view.View
 import android.view.ViewGroup
@@ -34,12 +36,15 @@ import io.legado.app.R
 import io.legado.app.constant.PreferKey
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.LocalConfig
+import io.legado.app.service.BaseReadAloudService
+import io.legado.app.service.AudioPlayService
 import io.legado.app.lib.theme.UiDesignEngine
 import io.legado.app.lib.theme.UiDesignPreferences
 import io.legado.app.lib.theme.UiGlassBlurStrength
 import io.legado.app.ui.widget.StableLiquidGlassView
 import io.legado.app.utils.defaultSharedPreferences
 import java.io.File
+import java.io.ByteArrayOutputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.FutureTask
 import java.util.concurrent.ExecutionException
@@ -454,6 +459,282 @@ class MainChromeInteractiveDeviceTest {
             }
         assertTrue(n>0)
         return Fringe(before,after,increased,sum.toDouble()/n)
+    }
+
+    /** Real global InputDispatcher edge input, not AndroidX test dispatch or
+     * Activity.dispatchTouchEvent. Root visual launcher proof is the separate
+     * retained whole-display and system-WM evidence, not app-window pixels. */
+    @Test fun actualSystemEdgeSidebarCancelReverseCommitAndQuietRoot() {
+        requireFixture()
+        assertEquals("Admit only the dedicated fresh offline emulator fixture",
+            "true", InstrumentationRegistry.getArguments().getString("legadoPredictiveSystemFixture"))
+        assertTrue("Real native progress requires SDK34+", Build.VERSION.SDK_INT >= 34)
+        assertEquals("Host must verify and select actual gestural system navigation",
+            2, Settings.Secure.getInt(app.contentResolver, "navigation_mode", -1))
+        assertTrue("Device animation scale must permit motion", android.animation.ValueAnimator.areAnimatorsEnabled())
+        assertFalse("Quiet root fixture only; never interrupt an existing TTS owner", BaseReadAloudService.isRun)
+        assertFalse("Quiet root fixture only; never interrupt existing audio", AudioPlayService.isRun)
+        val evidence = File(app.filesDir,"visual-device-instrumentation/predictive-system").apply { mkdirs() }
+        val automation = inst.uiAutomation
+        val captureLog = File(evidence,"capture-log.txt")
+        captureLog.writeText("device=${Build.FINGERPRINT} sdk=${Build.VERSION.SDK_INT} source=GLOBAL_TOUCHSCREEN\n")
+        fun <T> bounded(label: String, action: () -> T): T {
+            val work = FutureTask(java.util.concurrent.Callable { action() })
+            Thread(work,"legado-predictive-$label").apply { isDaemon = true; start() }
+            try { return work.get(6,TimeUnit.SECONDS) }
+            catch (failure: ExecutionException) { throw (failure.cause ?: failure) }
+            catch (_: TimeoutException) { work.cancel(true); throw AssertionError("System predictive operation timed out: $label") }
+        }
+        fun shell(command: String): ByteArray = bounded("shell") {
+            val descriptor = automation.executeShellCommand(command)
+            ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { input ->
+                val bytes = ByteArrayOutputStream()
+                val buffer = ByteArray(8192)
+                while (true) {
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    check(bytes.size() + n <= 16 * 1024 * 1024) { "Bounded system dump exceeded 16MiB" }
+                    bytes.write(buffer,0,n)
+                }
+                bytes.toByteArray()
+            }
+        }
+        fun systemSnapshot(name: String): Pair<Int, Int> = bounded("display-screenshot") {
+            val bitmap = checkNotNull(automation.takeScreenshot()) { "No actual composed display screenshot: $name" }
+            try {
+                File(evidence,"$name.png").outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG,100,it)) }
+                captureLog.appendText("display=$name uptimeMs=${SystemClock.uptimeMillis()} geometry=${bitmap.width}x${bitmap.height}\n")
+                bitmap.width to bitmap.height
+            } finally { bitmap.recycle() }
+        }
+        fun wm(name: String) {
+            val bytes = shell("dumpsys window --proto")
+            assertTrue("Actual WindowManager proto evidence required",bytes.isNotEmpty())
+            File(evidence,"$name-window.pb").writeBytes(bytes)
+            captureLog.appendText("wm=$name uptimeMs=${SystemClock.uptimeMillis()} bytes=${bytes.size}\n")
+        }
+        fun activePackage(): String? = bounded("active-window") {
+            automation.rootInActiveWindow?.packageName?.toString()
+        }
+        fun awaitPackage(expected: String) {
+            val until = SystemClock.uptimeMillis() + 10_000
+            while (SystemClock.uptimeMillis() < until) {
+                if (activePackage() == expected) return
+                SystemClock.sleep(100)
+            }
+            fail("Actual foreground window package expected=$expected observed=" + activePackage())
+        }
+        val homeResolve = shell("cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME")
+            .toString(Charsets.UTF_8)
+        val home = checkNotNull(homeResolve.lineSequence().map { it.trim() }
+            .lastOrNull { it.matches(Regex("[A-Za-z0-9_.]+/[A-Za-z0-9_.$]+")) })
+            .substringBefore('/')
+        assertNotEquals(app.packageName,home)
+        File(evidence,"home-resolver.txt").writeText(homeResolve)
+        // HOME is setup only, NOT a replacement for either Back test.
+        shell("input keyevent KEYCODE_HOME")
+        awaitPackage(home)
+        val (screenWidth,screenHeight) = systemSnapshot("launcher-before")
+        assertTrue("Portrait actual display fixture",screenWidth > 0 && screenHeight > screenWidth)
+        val y = screenHeight / 2
+        val edge = 1
+        fun pointer(down: Long, action: Int, x: Int) {
+            assertTrue("Real system InputDispatcher rejected action=$action x=$x",bounded("global-touch") {
+                val event = MotionEvent.obtain(down,SystemClock.uptimeMillis(),action,x.toFloat(),y.toFloat(),0)
+                event.source = InputDevice.SOURCE_TOUCHSCREEN
+                try { automation.injectInputEvent(event,true) } finally { event.recycle() }
+            })
+            captureLog.appendText("touch action=$action x=$x y=$y downMs=$down uptimeMs=${SystemClock.uptimeMillis()}\n")
+        }
+        fun move(down: Long, from: Int, to: Int, steps: Int = 8) {
+            repeat(steps) { i ->
+                SystemClock.sleep(32)
+                pointer(down,MotionEvent.ACTION_MOVE,from+(to-from)*(i+1)/steps)
+            }
+        }
+        fun gesture(start: Int, action: (Long, (Int,Int)->Unit, (Int)->Unit)->Unit) {
+            val down = SystemClock.uptimeMillis()
+            var last = start
+            var ended = false
+            pointer(down,MotionEvent.ACTION_DOWN,start)
+            try {
+                action(down,{ from,to -> move(down,from,to); last=to },{ terminal ->
+                    pointer(down,terminal,last); ended=true
+                })
+            } finally {
+                if (!ended) pointer(down,MotionEvent.ACTION_CANCEL,last)
+            }
+        }
+        val prefs = app.defaultSharedPreferences
+        val keys = UiDesignPreferences.keys + setOf(PreferKey.themeMode, PreferKey.defaultHomePage,
+            PreferKey.mainDoubleBackExit, PreferKey.bookGroupStyle, PreferKey.bottomBarLayoutMode,
+            PreferKey.bottomBarSidebarGravity, PreferKey.defaultToRead, PreferKey.autoRefresh, PreferKey.autoCheckNewBackup,"autoUpdateVariant")
+        val saved = prefs.all.filterKeys { it in keys }
+        val oldEink = AppConfig.isEInkMode
+        val savedLocal = mapOf("privacyPolicyOk" to LocalConfig.contains("privacyPolicyOk"),
+            "appVersionCode" to LocalConfig.contains("appVersionCode"), "password" to LocalConfig.contains("password"))
+        val oldPrivacy = LocalConfig.privacyPolicyOk
+        val oldVersion = LocalConfig.versionCode
+        assertTrue(LocalConfig.password.isNullOrEmpty())
+        val oldPasswordPresent = LocalConfig.password != null
+        try {
+            LocalConfig.privacyPolicyOk = true
+            LocalConfig.versionCode = app.packageManager.getPackageInfo(app.packageName,0).longVersionCode
+            LocalConfig.password = ""
+            prefs.edit().putString(PreferKey.themeMode,"1").putString(PreferKey.defaultHomePage,"bookshelf")
+                .putBoolean(PreferKey.mainDoubleBackExit,false).putInt(PreferKey.bookGroupStyle,0)
+                .putString(PreferKey.bottomBarLayoutMode,"sidebar").putString(PreferKey.bottomBarSidebarGravity,"start")
+                .putBoolean(PreferKey.defaultToRead,false).putBoolean(PreferKey.autoRefresh,false).putBoolean(PreferKey.autoCheckNewBackup,false)
+                .putBoolean("autoUpdateVariant",false).commit()
+            AppConfig.isEInkMode=false
+            UiDesignPreferences.write(app,UiDesignPreferences.read(app).copy(engine=UiDesignEngine.MIUIX,glass=false))
+            MainSession().use { scenario ->
+                val launch = checkNotNull(app.packageManager.getLaunchIntentForPackage(app.packageName))
+                assertEquals(app.packageName, launch.component?.packageName)
+                assertTrue("Actual Welcome/launcher alias must hand off to Main",
+                    checkNotNull(launch.component?.className).startsWith("io.legado.app.ui.welcome."))
+                assertEquals(Intent.ACTION_MAIN,launch.action)
+                assertTrue(launch.hasCategory(Intent.CATEGORY_LAUNCHER))
+                // Actual Welcome starts singleTask Main and finishes itself;
+                // no fabricated previous Activity or override of root route.
+                scenario.launch(launch)
+                lateinit var originalContent: ViewGroup
+                var originalPage = -1
+                var panelWidth = 0
+                scenario.onActivity { a ->
+                    originalContent = a.findViewById(R.id.content_container)
+                    originalPage = a.findViewById<ViewPager>(R.id.view_pager_main).currentItem
+                }
+                waitFor(scenario,"initial quiet root with no app Back owner") {
+                    !it.onBackPressedDispatcher.hasEnabledCallbacks()
+                }
+                // Actual interior swipe opens the real existing drawer (ordinary app
+                // action). The following x=1 edge input cannot take this path: Main
+                // rejects its interior recognizer's ACTION_DOWN within 28dp of edge.
+                val interior = screenWidth / 2
+                gesture(interior) { _, drag, finish ->
+                    drag(interior,screenWidth*4/5); finish(MotionEvent.ACTION_UP)
+                }
+                waitFor(scenario,"real sidebar fully opened before system gesture") { a ->
+                    val panel = a.findViewById<View>(R.id.side_navigation_panel)
+                    val scrim = a.findViewById<View>(R.id.side_navigation_scrim)
+                    panelWidth = panel.width
+                    panelWidth > 0 && panel.isShown && scrim.isShown &&
+                        abs(panel.translationX)<=0.5f && scrim.alpha>=0.999f
+                }
+                systemSnapshot("sidebar-open")
+                fun verifyUnchangedPage(a: MainActivity) {
+                    assertSame(originalContent,a.findViewById<ViewGroup>(R.id.content_container))
+                    assertEquals(originalPage,a.findViewById<ViewPager>(R.id.view_pager_main).currentItem)
+                    assertFalse(BaseReadAloudService.isRun)
+                    assertFalse(AudioPlayService.isRun)
+                }
+                fun sidebarState(): Pair<Float,Float> {
+                    var result=0f to 0f
+                    scenario.onActivity { a ->
+                        verifyUnchangedPage(a)
+                        val panel = a.findViewById<View>(R.id.side_navigation_panel)
+                        val scrim = a.findViewById<View>(R.id.side_navigation_scrim)
+                        assertTrue("Existing click-through shield remains mounted",scrim.isShown && scrim.isClickable)
+                        result=panel.translationX to scrim.alpha
+                    }
+                    return result
+                }
+                val forward=screenWidth*3/5
+                val reverse=screenWidth/4
+                gesture(edge) { _, drag, finish ->
+                    drag(edge,forward)
+                    waitFor(scenario,"OS edge progresses real sidebar") { a ->
+                        val panel=a.findViewById<View>(R.id.side_navigation_panel)
+                        val scrim=a.findViewById<View>(R.id.side_navigation_scrim)
+                        panel.translationX < -panelWidth*0.05f && scrim.alpha < 0.95f && scrim.isShown
+                    }
+                    val advanced = sidebarState()
+                    systemSnapshot("sidebar-held")
+                    drag(forward,reverse)
+                    waitFor(scenario,"OS edge reverse restores partial real sidebar") { a ->
+                        a.findViewById<View>(R.id.side_navigation_panel).translationX > advanced.first+1f &&
+                            a.findViewById<View>(R.id.side_navigation_scrim).alpha > advanced.second
+                    }
+                    systemSnapshot("sidebar-reversed")
+                    finish(MotionEvent.ACTION_CANCEL)
+                }
+                waitFor(scenario,"OS cancellation restores actual drawer") { a ->
+                    val panel=a.findViewById<View>(R.id.side_navigation_panel)
+                    val scrim=a.findViewById<View>(R.id.side_navigation_scrim)
+                    abs(panel.translationX)<=0.5f && scrim.alpha>=0.999f && scrim.isShown
+                }
+                systemSnapshot("sidebar-cancelled")
+                gesture(edge) { _, drag, finish ->
+                    drag(edge,screenWidth*4/5)
+                    waitFor(scenario,"second real OS edge progress before commit") { a ->
+                        a.findViewById<View>(R.id.side_navigation_panel).translationX < -panelWidth*0.05f
+                    }
+                    finish(MotionEvent.ACTION_UP)
+                }
+                waitFor(scenario,"committed sidebar closed, quiet native root released") { a ->
+                    val panel=a.findViewById<View>(R.id.side_navigation_panel)
+                    !a.findViewById<View>(R.id.side_navigation_scrim).isShown &&
+                        abs(panel.translationX)>=panel.width && !a.onBackPressedDispatcher.hasEnabledCallbacks()
+                }
+                scenario.onActivity { verifyUnchangedPage(it) }
+                systemSnapshot("root-before")
+                wm("root-before")
+                // Capture actual composed display and system state during root
+                // native gesture. The protocol/screenshot are preserved for
+                // independent RETURN_TO_HOME visual adjudication; a mere commit
+                // to launcher is not a launcher-preview pixel assertion.
+                gesture(edge) { _, drag, finish ->
+                    drag(edge,screenWidth*4/5)
+                    SystemClock.sleep(220)
+                    systemSnapshot("root-held")
+                    wm("root-held")
+                    finish(MotionEvent.ACTION_CANCEL)
+                }
+                awaitPackage(app.packageName)
+                scenario.onActivity { a ->
+                    verifyUnchangedPage(a)
+                    assertFalse(a.onBackPressedDispatcher.hasEnabledCallbacks())
+                }
+                SystemClock.sleep(320)
+                systemSnapshot("root-cancelled")
+                wm("root-cancelled")
+                gesture(edge) { _, drag, finish ->
+                    drag(edge,screenWidth*4/5)
+                    SystemClock.sleep(120)
+                    finish(MotionEvent.ACTION_UP)
+                }
+                awaitPackage(home)
+                systemSnapshot("launcher-after")
+                wm("launcher-after")
+                assertFalse(BaseReadAloudService.isRun)
+                assertFalse(AudioPlayService.isRun)
+                File(evidence,"metrics.txt").writeText(
+                    "sdk=${Build.VERSION.SDK_INT} navigation_mode=2 display=${screenWidth}x${screenHeight}\n" +
+                    "homePackage=$home\n" +
+                    "SIDEBAR_OS_EDGE_PROGRESS_REVERSE_CANCEL_COMMIT=PASS\n" +
+                    "QUIET_ROOT_OWNER_RELEASE_AND_REAL_HOME_COMMIT=PASS\n" +
+                    "ROOT_LAUNCHER_PREVIEW_PIXEL_GATE=RAW_EVIDENCE_REVIEW_REQUIRED\n")
+            }
+        } finally {
+            prefs.edit().also { editor ->
+                keys.forEach { editor.remove(it) }
+                saved.forEach { (key,value) -> when(value) {
+                    is String -> editor.putString(key,value)
+                    is Boolean -> editor.putBoolean(key,value)
+                    is Int -> editor.putInt(key,value)
+                    is Long -> editor.putLong(key,value)
+                    is Float -> editor.putFloat(key,value)
+                    is Set<*> -> editor.putStringSet(key,value.filterIsInstance<String>().toSet())
+                    else -> Unit
+                } }
+            }.commit()
+            LocalConfig.privacyPolicyOk=oldPrivacy
+            LocalConfig.versionCode=oldVersion
+            LocalConfig.password=if(oldPasswordPresent) "" else null
+            LocalConfig.edit().also { ed -> savedLocal.filterValues { !it }.keys.forEach { key -> ed.remove(key) } }.commit()
+            AppConfig.isEInkMode=oldEink
+        }
     }
 
     @Test fun productionMainChromeUsesRealCacheAndSingleRoute() {

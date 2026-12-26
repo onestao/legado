@@ -3,7 +3,6 @@ package io.legado.app.ui.rss.article
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
-import androidx.activity.addCallback
 import androidx.activity.viewModels
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.ViewCompositionStrategy
@@ -17,6 +16,7 @@ import io.legado.app.utils.toastOnUi
 import io.legado.app.utils.viewbindingdelegate.viewBinding
 
 class RssSearchActivity : VMBaseActivity<ActivityRssSearchBinding,RssSortViewModel>() {
+    override val usePlatformRootBack get() = true
     override val binding by viewBinding(ActivityRssSearchBinding::inflate)
     override val viewModel by viewModels<RssSortViewModel>()
     private var query by mutableStateOf("")
@@ -38,7 +38,6 @@ class RssSearchActivity : VMBaseActivity<ActivityRssSearchBinding,RssSortViewMod
             }
         }
         initData(savedInstanceState!=null)
-        onBackPressedDispatcher.addCallback(this){finish()}
     }
     override fun onNewIntent(intent:Intent) {
         super.onNewIntent(intent)

@@ -614,5 +614,82 @@ class GateTests(unittest.TestCase):
                 self.assertFails(self.native(method,group),"wrong exact Phase6 capture")
 
 
+    def test_player_underlap_stability_requires_real_receipts(self):
+        group="player-underlap-ui"
+        methods=DEFS["PLAYER_UNDERLAP_GROUPS"][group]
+        captures=DEFS["PLAYER_UNDERLAP_CAPTURES"]
+        self.assertEqual((len(methods),sum(map(len,captures.values()))),(3,2))
+        DEFS["validate_player_underlap_source"](SCRIPT.parent.parent.parent)
+        self.assertEqual(self.cli("methods",group).stdout.splitlines(),list(methods))
+        for method in methods:
+            for image in self.images.iterdir(): image.unlink()
+            write_report(self.xml,[method],filename="TEST-"+method.rsplit(".",1)[0]+".xml")
+            for name,size in captures.get(method,{}).items():
+                (self.images/name).write_bytes(fixture_png(*size))
+            result=self.native(method,group)
+            self.assertEqual(result.returncode,0,result.stdout)
+            if method in captures:
+                first=next(iter(captures[method]))
+                (self.images/first).unlink()
+                self.assertFails(self.native(method,group),"no actual PNG evidence")
+            else:
+                (self.images/"unexpected.png").write_bytes(fixture_png())
+                self.assertFails(self.native(method,group),"wrong exact Phase6 capture")
+
+
+    def test_predictive_exact_source_and_empty_capture_contract(self):
+        q=DEFS
+        q["validate_predictive_source"](SCRIPT.parent.parent.parent)
+        self.assertEqual({g:len(ms) for g,ms in q["PREDICTIVE_GROUPS"].items()},
+            {"predictive-binding":8,"predictive-main":2,"predictive-rate":3,"predictive-search":5})
+        self.assertEqual(len(q["PREDICTIVE_XML_ONLY"]),18)
+        self.assertFalse(q["PREDICTIVE_XML_ONLY"] & set(q["EXACT_NATIVE_CAPTURES"]))
+        self.assertEqual(sorted(map(len,q["PREDICTIVE_CORE"].values())),[3,3,6])
+        for group,methods in q["PREDICTIVE_GROUPS"].items():
+            self.assertEqual(self.cli("methods",group).stdout.splitlines(),list(methods))
+            for method in methods:
+                for old in self.xml.iterdir(): old.unlink()
+                cls,_=method.rsplit(".",1)
+                write_report(self.xml,[method],filename=f"TEST-{cls}.xml")
+                self.assertEqual(self.native(method,group).returncode,0)
+        # Source fixtures are exact copies of declarations, not execution evidence.
+        for cls,rel in q["PREDICTIVE_SOURCE_FILES"].items():
+            target=self.base/rel
+            target.parent.mkdir(parents=True,exist_ok=True)
+            shutil.copy2(SCRIPT.parent.parent.parent/rel,target)
+        q["validate_predictive_source"](self.base)
+        source=self.base/q["PREDICTIVE_SOURCE_FILES"][q["PREDICTIVE_RATE"]]
+        original=source.read_text()
+        source.write_text(original.replace("materialGlobalRateNativeProgressCancelAndCommit","renamedFixture"))
+        with self.assertRaisesRegex(ValueError,"wrong exact predictive source method"):
+            q["validate_predictive_source"](self.base)
+        source.write_text(original)
+        source.write_text(original.replace("    private fun verify(", "    @Test fun unlistedFixture() {}\n    private fun verify("))
+        with self.assertRaisesRegex(ValueError,"wrong exact predictive source method"):
+            q["validate_predictive_source"](self.base)
+
+    def test_predictive_worker_rejects_missing_extra_wrong_and_skipped_receipts(self):
+        group="predictive-main"
+        method=DEFS["PREDICTIVE_GROUPS"][group][0]
+        cls,_=method.rsplit(".",1)
+        name=f"TEST-{cls}.xml"
+        self.assertFails(self.native(method,group),"no fresh JUnit XML")
+        write_report(self.xml,[method],filename=name,status="skipped")
+        self.assertFails(self.native(method,group),"failed/error/skipped")
+        write_report(self.xml,[method],filename=name,root_status="failures")
+        self.assertFails(self.native(method,group),"wrong exact predictive XML counters")
+        write_report(self.xml,[method,method],filename=name)
+        self.assertFails(self.native(method,group),"wrong exact predictive XML counters")
+        write_report(self.xml,[method],filename=name)
+        write_report(self.xml,[],filename="TEST-unexpected.xml")
+        self.assertFails(self.native(method,group),"wrong exact predictive XML report file")
+        (self.xml/"TEST-unexpected.xml").unlink()
+        (self.images/"unrequested.png").write_bytes(fixture_png())
+        self.assertFails(self.native(method,group),"wrong exact Phase6 capture")
+        (self.images/"unrequested.png").unlink()
+        self.assertFails(self.native(method,"predictive-binding"),"method not in exact")
+        self.assertEqual(self.native(method,group).returncode,0)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

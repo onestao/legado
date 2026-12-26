@@ -29,7 +29,8 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
-import androidx.activity.addCallback
+import androidx.activity.BackEventCompat
+import androidx.activity.OnBackPressedCallback
 import androidx.constraintlayout.widget.ConstraintLayout
 import androidx.constraintlayout.widget.ConstraintSet
 import androidx.activity.viewModels
@@ -110,6 +111,9 @@ import io.legado.app.ui.widget.MainTopBarView
 import io.legado.app.ui.widget.StableLiquidGlassView
 import io.legado.app.ui.widget.compose.ComposeThemeImageLayer
 import io.legado.app.ui.widget.compose.AppMotionPolicy
+import io.legado.app.ui.widget.compose.PredictiveBackEdge
+import io.legado.app.ui.widget.compose.PredictiveBackGestureSession
+import io.legado.app.ui.widget.compose.PredictiveBackPreview
 import io.legado.app.ui.widget.compose.ComposeThemeImageState
 import io.legado.app.ui.widget.dialog.TextDialog
 import io.legado.app.ui.widget.text.BadgeView
@@ -120,6 +124,7 @@ import io.legado.app.utils.clearClip
 import io.legado.app.utils.getClipText
 import io.legado.app.utils.navigationBarHeight
 import io.legado.app.utils.observeEvent
+import io.legado.app.utils.defaultSharedPreferences
 import io.legado.app.utils.getPrefInt
 import io.legado.app.utils.putPrefInt
 import io.legado.app.utils.setEdgeEffectColor
@@ -165,6 +170,22 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     private val idRss = 2
     private val idReadRecord = 3
     private val idMy = 4
+    override val usePlatformRootBack get() = true
+    private var mainRootBackCallback: OnBackPressedCallback? = null
+    private val mainBackGesture = PredictiveBackGestureSession()
+    private var mainBackGestureInFlight = false
+    private var sideNavigationEpoch = 0L
+    private var sidebarBackVisual: MainSidebarBackVisual? = null
+    private val sidebarBackLayoutListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+        val visual = sidebarBackVisual
+        if (visual != null && visual.geometry != sidebarBackGeometry()) invalidateMainBackGesture()
+    }
+    private val mainRootBackPreferenceListener =
+        android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == PreferKey.mainDoubleBackExit || key == null) exitTime = 0L
+            if (key == PreferKey.mainDoubleBackExit || key == PreferKey.bookGroupStyle ||
+                key == PreferKey.bottomBarLayoutMode || key == null) refreshMainRootBack()
+        }
     private var exitTime: Long = 0
     private var clipboardImportEnabled = false
     private var rejectedShibbolethHash: Int? = null
@@ -172,6 +193,10 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     private var bookshelfReselected: Long = 0
     private var exploreReselected: Long = 0
     private var pagePosition = 0
+        set(value) {
+            field = value
+            refreshMainRootBack()
+        }
     private var sidebarDownX = 0f
     private var sidebarDownY = 0f
     private var sidebarGestureHandled = false
@@ -391,6 +416,11 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     }
     private var mergedDiscoveryLongClickView: View? = null
     private var sideNavigationOpen = false
+        set(value) {
+            if (field != value) sideNavigationEpoch++
+            field = value
+            refreshMainRootBack()
+        }
     private val hideBottomIndicatorRunnable = Runnable {
         binding.bottomNavigationIndicatorContainer.animate()
             .alpha(0f)
@@ -440,31 +470,189 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         upBottomMenu()
         initView()
         handleTargetIntent(intent)
-        onBackPressedDispatcher.addCallback(this) {
-            if (isSidebarMode() && sideNavigationOpen) {
-                closeSideNavigation()
-                return@addCallback
-            }
-            if (pagePosition != bookshelfPosition()) {
-                binding.viewPagerMain.setCurrentItem(bookshelfPosition(), mainPageMotionEnabled())
-                return@addCallback
-            }
-            (fragmentMap[getFragmentId(bookshelfPosition())] as? BookshelfFragment2)?.let {
-                if (it.back()) {
-                    return@addCallback
+        val callback = object : OnBackPressedCallback(false) {
+            override fun handleOnBackStarted(backEvent: BackEventCompat) {
+                if (Build.VERSION.SDK_INT < 34) return
+                clearSidebarBackVisual(restore = true)
+                mainBackGestureInFlight = true
+                val target = mainBackTarget()
+                if (target.route == MainRootBackRoute.SIDEBAR && mainPageMotionEnabled()) {
+                    beginSidebarBackVisual()
                 }
+                mainBackGesture.started(target, target.route != MainRootBackRoute.PLATFORM,
+                    sidebarBackVisual != null, backEvent.progress, mainBackEdge(backEvent))
+                renderSidebarBackPreview(mainBackGesture.preview)
             }
-            if (System.currentTimeMillis() - exitTime > EXIT_INTERVAL) {
-                toastOnUi(R.string.double_click_exit)
-                exitTime = System.currentTimeMillis()
-            } else {
-                if (BaseReadAloudService.pause) {
-                    finish()
-                } else {
-                    moveTaskToBack(true)
+
+            override fun handleOnBackProgressed(backEvent: BackEventCompat) {
+                if (!mainBackGestureInFlight) return
+                val target = mainBackTarget()
+                val motion = sidebarBackVisual != null && mainPageMotionEnabled()
+                if (sidebarBackVisual?.let { it.geometry != sidebarBackGeometry() } == true) {
+                    invalidateMainBackGesture()
+                    return
+                }
+                mainBackGesture.progressed(target, target.route != MainRootBackRoute.PLATFORM,
+                    motion, backEvent.progress, mainBackEdge(backEvent))
+                renderSidebarBackPreview(mainBackGesture.preview)
+            }
+
+            override fun handleOnBackCancelled() {
+                mainBackGesture.cancelled()
+                mainBackGestureInFlight = false
+                clearSidebarBackVisual(restore = true)
+                refreshMainRootBack()
+            }
+
+            override fun handleOnBackPressed() {
+                val hadGesture = mainBackGestureInFlight
+                val target = mainBackTarget()
+                if (sidebarBackVisual?.let { it.geometry != sidebarBackGeometry() } == true) {
+                    invalidateMainBackGesture()
+                }
+                val committed = mainBackGesture.pressed(target, target.route != MainRootBackRoute.PLATFORM)
+                // No old terminal may fall through into a changed tab, drawer or native task root.
+                mainBackGestureInFlight = false
+                clearSidebarBackVisual(restore = !committed || target.route != MainRootBackRoute.SIDEBAR)
+                refreshMainRootBack()
+                if (committed) {
+                    commitMainBack(target.route)
+                } else if (!hadGesture && target.route == MainRootBackRoute.PLATFORM) {
+                    // A current, ordinary press may encounter a callback selected
+                    // just before the root became native. A gesture never redispatches.
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
                 }
             }
         }
+        mainRootBackCallback = callback
+        onBackPressedDispatcher.addCallback(this, callback)
+        defaultSharedPreferences.registerOnSharedPreferenceChangeListener(mainRootBackPreferenceListener)
+        refreshMainRootBack()
+    }
+
+    private fun mainBackRoute(): MainRootBackRoute {
+        val shelfPosition = bookshelfPosition()
+        val folder = if (pagePosition == shelfPosition && AppConfig.bookGroupStyle == 1) {
+            (fragmentMap[idBookshelf2] as? BookshelfFragment2)
+                ?.takeIf { it.rootBackViewReady }
+                ?.let { it.groupId != BookGroup.IdRoot }
+        } else false
+        return MainRootBackPolicy.resolve(
+            sdk = Build.VERSION.SDK_INT,
+            sidebarOpen = isSidebarMode() && sideNavigationOpen,
+            onBookshelf = pagePosition == shelfPosition,
+            folderOpen = folder,
+            doubleExit = AppConfig.mainDoubleBackExit,
+            playbackActive = !BaseReadAloudService.pause
+        )
+    }
+
+    private fun mainBackTarget(): MainBackTarget = MainBackTarget(
+        route = mainBackRoute(),
+        pageId = realPositions.getOrNull(pagePosition),
+        folderId = (fragmentMap[idBookshelf2] as? BookshelfFragment2)
+            ?.takeIf { it.rootBackViewReady && pagePosition == bookshelfPosition() && AppConfig.bookGroupStyle == 1 }
+            ?.groupId,
+        sidebarEpoch = sideNavigationEpoch
+    )
+
+    /** Recompute on actual route mutations. An in-flight callback retains its
+     * lease until the native terminal, even if the new route is a system root. */
+    internal fun refreshMainRootBack() {
+        mainRootBackCallback?.let { callback ->
+            val target = mainBackTarget()
+            val enabled = target.route != MainRootBackRoute.PLATFORM
+            mainBackGesture.updateTarget(target, enabled,
+                sidebarBackVisual != null && mainPageMotionEnabled())
+            renderSidebarBackPreview(mainBackGesture.preview)
+            callback.isEnabled = enabled || mainBackGestureInFlight
+        }
+    }
+
+    private fun commitMainBack(route: MainRootBackRoute) {
+        when (route) {
+            MainRootBackRoute.SIDEBAR -> closeSideNavigation()
+            MainRootBackRoute.TAB -> binding.viewPagerMain.setCurrentItem(
+                bookshelfPosition(), mainPageMotionEnabled()
+            )
+            MainRootBackRoute.FOLDER -> (fragmentMap[idBookshelf2] as? BookshelfFragment2)?.back()
+            MainRootBackRoute.FOLDER_UNRESOLVED -> Unit
+            MainRootBackRoute.DOUBLE_EXIT -> {
+                if (System.currentTimeMillis() - exitTime > EXIT_INTERVAL) {
+                    toastOnUi(R.string.double_click_exit)
+                    exitTime = System.currentTimeMillis()
+                } else exitOrBackground()
+            }
+            MainRootBackRoute.LEGACY_EXIT -> exitOrBackground()
+            MainRootBackRoute.BACKGROUND_PLAYBACK -> moveTaskToBack(true)
+            MainRootBackRoute.PLATFORM -> Unit
+        }
+    }
+
+    private fun mainBackEdge(event: BackEventCompat): PredictiveBackEdge = when (event.swipeEdge) {
+        BackEventCompat.EDGE_LEFT -> PredictiveBackEdge.LEFT
+        BackEventCompat.EDGE_RIGHT -> PredictiveBackEdge.RIGHT
+        else -> PredictiveBackEdge.NONE
+    }
+
+    private fun sidebarBackGeometry() = binding.run {
+        MainSidebarBackGeometry(sideNavigationPanel.left, sideNavigationPanel.top,
+            sideNavigationPanel.width, sideNavigationPanel.height, sideNavigationClosedOffset())
+    }
+
+    private fun beginSidebarBackVisual() = binding.run {
+        val panel = sideNavigationPanel
+        val scrim = sideNavigationScrim
+        val geometry = sidebarBackGeometry()
+        // The existing sidebar open animation owns any unsettled geometry. Back
+        // remains available then, but without overriding its animation mid-frame.
+        if (!panel.isLaidOut || !panel.isShown || !scrim.isShown ||
+            !MainSidebarBackVisual.canStart(geometry, panel.translationX, scrim.alpha)) return@run
+        panel.animate().cancel()
+        scrim.animate().cancel()
+        sidebarBackVisual = MainSidebarBackVisual(
+            sideNavigationEpoch, geometry, panel.translationX, scrim.alpha
+        )
+        panel.addOnLayoutChangeListener(sidebarBackLayoutListener)
+    }
+
+    private fun renderSidebarBackPreview(preview: PredictiveBackPreview) {
+        val visual = sidebarBackVisual ?: return
+        if (!preview.active) {
+            clearSidebarBackVisual(restore = true)
+            return
+        }
+        if (!sideNavigationOpen || !isSidebarMode() || visual.epoch != sideNavigationEpoch ||
+            visual.geometry != sidebarBackGeometry()) {
+            invalidateMainBackGesture()
+            return
+        }
+        val frame = visual.frame(preview.progress)
+        // Real underlay: the existing MainGlassContentLayout remains mounted,
+        // and the existing full-window scrim remains visible and clickable.
+        // No pager, touch/focus ownership, accessibility flags or content mutation.
+        binding.sideNavigationPanel.translationX = frame.translationX
+        binding.sideNavigationScrim.alpha = frame.scrimAlpha
+    }
+
+    private fun clearSidebarBackVisual(restore: Boolean) {
+        val visual = sidebarBackVisual ?: return
+        sidebarBackVisual = null
+        binding.sideNavigationPanel.removeOnLayoutChangeListener(sidebarBackLayoutListener)
+        if (restore && sideNavigationOpen && isSidebarMode() && visual.epoch == sideNavigationEpoch) {
+            binding.sideNavigationPanel.translationX = visual.openTranslationX
+            binding.sideNavigationScrim.alpha = visual.openScrimAlpha
+        }
+    }
+
+    private fun invalidateMainBackGesture() {
+        mainBackGesture.invalidate()
+        clearSidebarBackVisual(restore = true)
+    }
+
+    private fun exitOrBackground() {
+        if (BaseReadAloudService.pause) finish() else moveTaskToBack(true)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -519,11 +707,22 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         if (isSidebarMode()) {
             updateSideGoalHeader()
         }
+        refreshMainRootBack()
     }
 
     override fun onPause() {
+        invalidateMainBackGesture()
         binding.root.removeCallbacks(shibbolethImportRunnable)
         super.onPause()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // Lifecycle ownership has ended; the native callback is no longer registered.
+        mainBackGesture.cancelled()
+        mainBackGestureInFlight = false
+        clearSidebarBackVisual(restore = true)
+        refreshMainRootBack()
     }
 
     private fun scheduleShibbolethImport(delayMillis: Long) {
@@ -1411,6 +1610,9 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
 
     private fun placeSideNavigation(animate: Boolean) {
         if (!isSidebarMode()) return
+        // A genuine layout/route change, not a gesture frame, owns placement.
+        // Do not let the old gesture commit after this invalidates its geometry.
+        if (sidebarBackVisual != null) invalidateMainBackGesture()
         binding.run {
             sideNavigationPanel.animate().cancel()
             updateSideNavigationPanelWidth()
@@ -1615,12 +1817,14 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         binding.sideNavigationPanel.animate().cancel()
         updateSideNavigationPanelWidth()
         applySideNavigationEdge(sideNavigationGravity)
-        sideNavigationOpen = false
+        // Claim the sidebar route before waiting for geometry; a back committed
+        // during that first layout must close it, not leave the app.
+        sideNavigationOpen = true
         binding.sideNavigationPanel.isVisible = true
         binding.sideNavigationPanel.doOnLayout {
+            if (!sideNavigationOpen || !isSidebarMode()) return@doOnLayout
             applySideNavigationEdge(sideNavigationGravity)
             binding.sideNavigationPanel.translationX = sideNavigationClosedOffset().toFloat()
-            sideNavigationOpen = true
             placeSideNavigation(animate = true)
         }
     }
@@ -2541,6 +2745,11 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     }
 
     override fun onDestroy() {
+        invalidateMainBackGesture()
+        mainBackGestureInFlight = false
+        defaultSharedPreferences.unregisterOnSharedPreferenceChangeListener(mainRootBackPreferenceListener)
+        mainRootBackCallback?.remove()
+        mainRootBackCallback = null
         aiFloatingBall?.removeCallbacks(aiFloatingBallAttachRunnable)
         binding.root.removeCallbacks(appearanceRefreshRunnable)
         clearLiquidGlassCallbacks()
@@ -2570,6 +2779,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     }
 
     override fun observeLiveBus() {
+        observeEvent<Int>(EventBus.ALOUD_STATE) { refreshMainRootBack() }
         viewModel.onUpBooksLiveData.observe(this) {
             mainChromeBadgeCount = it
             if (!usesNativeMainChrome()) {
@@ -2814,6 +3024,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
                 fragment = super.instantiateItem(container, position) as Fragment
             }
             fragmentMap[getId(position)] = fragment
+            refreshMainRootBack()
             return fragment
         }
 

@@ -11,6 +11,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -26,6 +27,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import io.legado.app.R
 import io.legado.app.constant.Status
 import io.legado.app.data.appDb
+import io.legado.app.help.config.AppConfig
 import io.legado.app.model.AudioPlay
 import io.legado.app.ui.book.read.*
 import io.legado.app.ui.book.read.config.CompactRateSlider
@@ -33,6 +35,7 @@ import io.legado.app.ui.book.read.config.ReaderSheetStyle
 import io.legado.app.ui.book.read.config.PlayerControlPopupDialog
 import io.legado.app.ui.book.read.config.PlayerControlPopupFrame
 import io.legado.app.ui.widget.compose.LegadoBackdropLayer
+import io.legado.app.ui.widget.compose.safeBackdropTint
 import io.legado.app.ui.widget.compose.legadoBackdropInteraction
 import io.legado.app.ui.widget.compose.legadoBackdropSource
 import io.legado.app.ui.widget.compose.AppChromeIconAction
@@ -111,6 +114,14 @@ internal fun AudioPlayerScreen(state: AudioPlayerUiState, clock: State<AudioPlay
             val short = maxHeight < 560.dp
             val landscape = maxWidth > maxHeight
             val coverWidth = if(landscape) minOf(150.dp,maxHeight*.35f) else if(short) 104.dp else 174.dp
+            val dockUnderlap = playerDockUnderlapHeight(landscape, short, AppConfig.isEInkMode, !state.lyric.isNullOrBlank())
+            val stripSolid = colors.panelStrong.copy(alpha = 1f)
+            val stripLive = remember(colors, exposedRegion != null, dockBackdrop) {
+                if (dockBackdrop == null) stripSolid else (
+                    safeBackdropTint(stripSolid, listOf(colors.primaryText, colors.secondaryText), .44f,
+                        listOf(colors.accent), playerAtmosphereSourceBounds(colors, exposedDock = exposedRegion != null))
+                        ?: stripSolid).compositeOver(colors.background)
+            }
             Column(Modifier.fillMaxSize().then(if(sheet!=null) Modifier.semantics { hideFromAccessibility() } else Modifier), horizontalAlignment=Alignment.CenterHorizontally) {
                 SharedPlayerHeaderFrame(Modifier.testTag("audio-player-top-bar")) {
                     AppChromeIconAction(R.drawable.ic_arrow_back,stringResource(R.string.back),colors.primaryText,onBack)
@@ -120,7 +131,8 @@ internal fun AudioPlayerScreen(state: AudioPlayerUiState, clock: State<AudioPlay
                         modifier=Modifier.testTag("audio-player-mode"),enabled=state.ready)
                     AppChromeOverflow(menuActions,palette,tint=colors.primaryText,modifier=Modifier.testTag("audio-player-more"))
                 }
-                Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal=12.dp),contentAlignment=Alignment.Center) {
+                Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal=12.dp)
+                    .playerDockUnderlapBody(dockUnderlap),contentAlignment=Alignment.Center) {
                     if(landscape) Row(Modifier.fillMaxSize(),verticalAlignment=Alignment.CenterVertically,
                         horizontalArrangement=Arrangement.spacedBy(12.dp)) {
                         SharedPlayerFrontCover(state.cover,coverWidth, Modifier.clip(RoundedCornerShape(12.dp)),1f,"audio-cover-front")
@@ -141,7 +153,9 @@ internal fun AudioPlayerScreen(state: AudioPlayerUiState, clock: State<AudioPlay
                         Text(state.chapterTitle,color=colors.primaryText,fontSize=17.sp,fontWeight=FontWeight.SemiBold,maxLines=2)
                     }
                 }
-                Box(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=8.dp)
+                PlayerDockTransitionStrip(dockUnderlap, 12.dp, stripSolid, stripLive)
+                Box(Modifier.fillMaxWidth().padding(start=12.dp,end=12.dp,
+                    top=if(dockUnderlap>0.dp) 0.dp else 8.dp,bottom=8.dp)
                     .testTag("audio-control-dock").legadoBackdropInteraction(dockBackdrop).then(dockGeometry.dockModifier())) {
                     LegadoBackdropLayer(Modifier.matchParentSize().smoothPlayerBackdropAcquisition(
                         dockBackdrop, RoundedCornerShape(24.dp), colors.panelStrong), dockBackdrop, RoundedCornerShape(24.dp),

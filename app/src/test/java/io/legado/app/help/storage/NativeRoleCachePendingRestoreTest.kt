@@ -10,6 +10,7 @@ import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookCharacter
 import io.legado.app.data.entities.BookSource
 import io.legado.app.help.ai.AiReadAloudRoleService
+import io.legado.app.help.ai.AiReadAloudRoleState
 import io.legado.app.help.book.BookIdentity
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.readaloud.role.ReadAloudRolePreprocessor
@@ -82,22 +83,40 @@ class NativeRoleCachePendingRestoreTest {
                 appDb.bookDao.insert(book)
                 role.id=appDb.bookCharacterDao.insertCharacter(role)
             }
+            var syntheticRoleCalls=0
             AiReadAloudRoleService.batchAssignmentExecutorOverride={_,_,_,_->
+                syntheticRoleCalls++
                 AiReadAloudRoleService.RequestResult(segments=listOf(
                     AiReadAloudRoleService.Segment(0,0,4,"character",role.name,characterId=role.id,confidence=1.0)),
                     aiRequired=true,aiSatisfied=true)
             }
             ioChapter(first)
+            val noRequest=io("uncached current local-only") {
+                AiReadAloudRoleService.ensurePlayableCache(book,first,text,allowNewRequest=false)
+            }
+            assertEquals(AiReadAloudRoleState.STATUS_FAILED,noRequest.status)
+            assertTrue(noRequest.error.contains("点击继续"))
+            assertEquals(0,syntheticRoleCalls)
+            assertEquals(0,server.requestCount)
+            io("no speculative running or failed row"){assertTrue(appDb.aiReadAloudRoleCacheDao.all().isEmpty())}
             val old0=io("real source CURRENT first"){
                 val result=AiReadAloudRoleService.reidentifyChapter(book,first,text)
                 val key=result.cacheKey;check(key.isNotBlank())
                 checkNotNull(appDb.aiReadAloudRoleCacheDao.get(key))
             }
+            val cached=io("cached current local-only") {
+                AiReadAloudRoleService.ensurePlayableCache(book,first,text,allowNewRequest=false)
+            }
+            assertEquals(AiReadAloudRoleState.STATUS_SUCCESS,cached.status)
+            assertEquals(old0.cacheKey,cached.cacheKey)
+            assertEquals(1,syntheticRoleCalls)
+            assertEquals(0,server.requestCount)
             ioChapter(second)
             val old1=io("real source CURRENT second"){
                 val result=AiReadAloudRoleService.reidentifyChapter(book,second,text)
                 checkNotNull(appDb.aiReadAloudRoleCacheDao.get(result.cacheKey))
             }
+            assertEquals(2,syntheticRoleCalls)
             AiReadAloudRoleService.batchAssignmentExecutorOverride=null
             assertEquals(BookCharacter.VOICE_BINDING_MANUAL_DEFAULT,io("source explicit default"){appDb.bookCharacterDao.getCharacter(role.id)?.voiceBindingPolicy})
             val sourceRows=io("proof snapshot"){RestoreRoleCacheReferences.captureBackup(appDb,appDb.bookCharacterDao.allCharacters())}

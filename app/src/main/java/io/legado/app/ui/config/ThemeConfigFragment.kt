@@ -165,6 +165,13 @@ class ThemeConfigFragment : ComposeSettingFragment(), ColorPickerDialogListener 
                         selectedValue = stringSetting(PreferKey.defaultHomePage, "bookshelf"),
                         onSelected = { updateStringSetting(PreferKey.defaultHomePage, it) }
                     ),
+                    SettingSwitchSpec(
+                        key = PreferKey.mainDoubleBackExit,
+                        title = getString(R.string.main_double_back_exit),
+                        summary = getString(R.string.main_double_back_exit_summary),
+                        checked = booleanSetting(PreferKey.mainDoubleBackExit, true),
+                        onCheckedChange = { updateBooleanSetting(PreferKey.mainDoubleBackExit, it) }
+                    ),
                     SettingActionSpec(
                         key = KEY_NAVIGATION_BAR_MANAGE,
                         title = getString(R.string.navigation_bar_manage),

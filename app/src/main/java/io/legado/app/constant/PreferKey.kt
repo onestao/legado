@@ -395,6 +395,7 @@ object PreferKey {
     const val bookInfoPageStyle = "bookInfoPageStyle"
     const val autoRefreshMediaToc = "autoRefreshMediaToc"
     const val defaultHomePage = "defaultHomePage"
+    const val mainDoubleBackExit = "mainDoubleBackExit"
     const val showBookshelfFastScroller = "showBookshelfFastScroller"
     const val fastScrollerTouchTargetDp = "fastScrollerTouchTargetDp"
     const val importKeepEnable = "importKeepEnable"

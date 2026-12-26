@@ -1,0 +1,309 @@
+package io.legado.app.ui.main
+
+import android.animation.ValueAnimator
+import android.app.Application
+import android.content.pm.Signature
+import android.os.Looper
+import android.os.SystemClock
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import androidx.activity.BackEventCompat
+import androidx.compose.runtime.snapshots.Snapshot
+import io.legado.app.R
+import io.legado.app.constant.PreferKey
+import io.legado.app.data.appDb
+import io.legado.app.data.entities.BookGroup
+import io.legado.app.help.config.AppConfig
+import io.legado.app.lib.theme.UiDesignPreferences
+import io.legado.app.service.BaseReadAloudService
+import io.legado.app.ui.main.bookshelf.style2.BookshelfFragment2
+import io.legado.app.utils.defaultSharedPreferences
+import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.annotation.LooperMode
+import splitties.init.injectAsAppCtx
+import java.time.Duration
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+
+/** Actual MainActivity dispatcher ownership. Platform animation pixels still require a real device. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "zh-rCN-w390dp-h820dp-mdpi", application = Application::class, manifest = Config.NONE)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@LooperMode(LooperMode.Mode.PAUSED)
+class NativeMainRootBackTest {
+    @Test fun actualFolderAndTabCancelCommitAndQuietRootRelease() {
+        assumeTrue(System.getProperty("native.qa.resources.enabled") == "true")
+        assumeTrue(System.getProperty("native.qa.mainShell.enabled") == "true")
+        val app = RuntimeEnvironment.getApplication()
+        app.injectAsAppCtx()
+        @Suppress("DEPRECATION")
+        val fixture = checkNotNull(shadowOf(app.packageManager).getInternalMutablePackageInfo(app.packageName))
+        @Suppress("DEPRECATION")
+        if (fixture.signatures.isNullOrEmpty()) fixture.signatures = arrayOf(Signature(byteArrayOf(11, 12, 13)))
+        val prefs = app.defaultSharedPreferences
+        val keys = UiDesignPreferences.keys + setOf(PreferKey.themeMode, PreferKey.defaultHomePage,
+            PreferKey.mainDoubleBackExit, PreferKey.bookGroupStyle, PreferKey.showDiscovery,
+            PreferKey.showRss, PreferKey.showReadRecord, PreferKey.mergeDiscoveryRss, PreferKey.bottomBarLayoutMode)
+        val saved = prefs.all.filterKeys { it in keys }
+        val oldEink = AppConfig.isEInkMode
+        val oldTheme = AppConfig.themeMode
+        val group = 8L
+        try {
+            // Isolated fixture only, matching existing actual Main shell setup.
+            prefs.edit().putString(PreferKey.themeMode, "1").putString(PreferKey.defaultHomePage, "bookshelf")
+                .remove(PreferKey.mainDoubleBackExit).putBoolean(PreferKey.showDiscovery, true)
+                .putBoolean(PreferKey.showRss, true).putBoolean(PreferKey.showReadRecord, true)
+                .putBoolean(PreferKey.mergeDiscoveryRss, false).putString(PreferKey.bottomBarLayoutMode, "standard").commit()
+            AppConfig.themeMode = "1"
+            AppConfig.isEInkMode = false
+            AppConfig.bookGroupStyle = 1
+            assertTrue("Fresh fixture must not have active read-aloud", BaseReadAloudService.pause)
+            UiDesignPreferences.write(app, UiDesignPreferences.read(app).copy(glass = false))
+            val seed = FutureTask {
+                appDb.bookGroupDao.insert(BookGroup(BookGroup.IdAll, "全部"), BookGroup(group, "Back fixture"))
+            }
+            Thread(seed).start()
+            seed.get(20, TimeUnit.SECONDS)
+            // Skip postCreate network/backup startup, just as the existing actual Main shell fixture does.
+            val owner = Robolectric.buildActivity(MainActivity::class.java).create().start().resume().visible()
+            try {
+                val a = owner.get()
+                val dispatcher = a.onBackPressedDispatcher
+                val root = a.findViewById<View>(android.R.id.content)
+                fun settle() {
+                    repeat(3) {
+                        Snapshot.sendApplyNotifications()
+                        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
+                        root.measure(View.MeasureSpec.makeMeasureSpec(390, View.MeasureSpec.EXACTLY),
+                            View.MeasureSpec.makeMeasureSpec(820, View.MeasureSpec.EXACTLY))
+                        root.layout(0, 0, 390, 820)
+                    }
+                }
+                fun await(reason: String, predicate: () -> Boolean) {
+                    repeat(60) {
+                        settle()
+                        if (predicate()) return
+                        Thread.sleep(20)
+                    }
+                    fail(reason)
+                }
+                fun cancelGesture() {
+                    dispatcher.dispatchOnBackStarted(BackEventCompat(0f, 100f, 0f, BackEventCompat.EDGE_LEFT))
+                    dispatcher.dispatchOnBackProgressed(BackEventCompat(90f, 100f, 0.55f, BackEventCompat.EDGE_LEFT))
+                    dispatcher.dispatchOnBackCancelled()
+                }
+                var shelf: BookshelfFragment2? = null
+                await("Actual style-2 bookshelf attached") {
+                    shelf = a.supportFragmentManager.fragments.filterIsInstance<BookshelfFragment2>()
+                        .firstOrNull { it.rootBackViewReady }
+                    shelf != null
+                }
+                val books = checkNotNull(shelf)
+                assertTrue("Default double-back remains enabled", dispatcher.hasEnabledCallbacks())
+                prefs.edit().putBoolean(PreferKey.mainDoubleBackExit, false).commit()
+                await("Quiet root callback released") { !dispatcher.hasEnabledCallbacks() }
+
+                books.switchToGroupId(group)
+                assertTrue("Real folder retains callback", dispatcher.hasEnabledCallbacks())
+                cancelGesture()
+                assertEquals("Cancelled gesture has no folder mutation", group, books.groupId)
+                dispatcher.onBackPressed()
+                assertEquals(BookGroup.IdRoot, books.groupId)
+                await("Folder return releases root") { !dispatcher.hasEnabledCallbacks() }
+
+                assertTrue(a.selectAdjacentMainPage(1))
+                await("Real non-shelf tab owns callback") { dispatcher.hasEnabledCallbacks() }
+                cancelGesture()
+                assertTrue(dispatcher.hasEnabledCallbacks())
+                dispatcher.onBackPressed()
+                await("Tab return releases root without finishing") { !dispatcher.hasEnabledCallbacks() }
+                assertFalse(a.isFinishing)
+
+                // Preference restoration reclaims only the app's historical two-tap behavior.
+                prefs.edit().putBoolean(PreferKey.mainDoubleBackExit, true).commit()
+                await("Double-back reclaimed") { dispatcher.hasEnabledCallbacks() }
+            } finally {
+                owner.pause().stop().destroy()
+            }
+        } finally {
+            AppConfig.themeMode = oldTheme
+            AppConfig.isEInkMode = oldEink
+            prefs.edit().also { editor ->
+                keys.forEach { editor.remove(it) }
+                saved.forEach { (key, value) -> when (value) {
+                    is Boolean -> editor.putBoolean(key, value)
+                    is Int -> editor.putInt(key, value)
+                    is Long -> editor.putLong(key, value)
+                    is Float -> editor.putFloat(key, value)
+                    is String -> editor.putString(key, value)
+                    is Set<*> -> editor.putStringSet(key, value.filterIsInstance<String>().toSet())
+                    else -> Unit
+                } }
+            }.commit()
+        }
+    }
+
+    @Test fun actualSidebarRevealCancelCommitAndStaleTerminalLease() {
+        assumeTrue(System.getProperty("native.qa.resources.enabled") == "true")
+        assumeTrue(System.getProperty("native.qa.mainShell.enabled") == "true")
+        val app = RuntimeEnvironment.getApplication()
+        app.injectAsAppCtx()
+        @Suppress("DEPRECATION")
+        val fixture = checkNotNull(shadowOf(app.packageManager).getInternalMutablePackageInfo(app.packageName))
+        @Suppress("DEPRECATION")
+        if (fixture.signatures.isNullOrEmpty()) fixture.signatures = arrayOf(Signature(byteArrayOf(11, 12, 13)))
+        val prefs = app.defaultSharedPreferences
+        val keys = UiDesignPreferences.keys + setOf(PreferKey.themeMode, PreferKey.defaultHomePage,
+            PreferKey.mainDoubleBackExit, PreferKey.bookGroupStyle, PreferKey.bottomBarLayoutMode,
+            PreferKey.bottomBarSidebarGravity)
+        val saved = prefs.all.filterKeys { it in keys }
+        val oldEink = AppConfig.isEInkMode
+        val oldTheme = AppConfig.themeMode
+        try {
+            prefs.edit().putString(PreferKey.themeMode, "1").putString(PreferKey.defaultHomePage, "bookshelf")
+                .putBoolean(PreferKey.mainDoubleBackExit, false)
+                .putString(PreferKey.bottomBarLayoutMode, "sidebar")
+                .putString(PreferKey.bottomBarSidebarGravity, "start").commit()
+            AppConfig.themeMode = "1"
+            AppConfig.isEInkMode = false
+            AppConfig.bookGroupStyle = 0
+            assertTrue("Fresh fixture must not have active read-aloud", BaseReadAloudService.pause)
+            UiDesignPreferences.write(app, UiDesignPreferences.read(app).copy(glass = false))
+            val seed = FutureTask { appDb.bookGroupDao.insert(BookGroup(BookGroup.IdAll, "全部")) }
+            Thread(seed).start()
+            seed.get(20, TimeUnit.SECONDS)
+            val owner = Robolectric.buildActivity(MainActivity::class.java).create().start().resume().visible()
+            try {
+                val a = owner.get()
+                val dispatcher = a.onBackPressedDispatcher
+                val root = a.findViewById<View>(android.R.id.content)
+                val content = a.findViewById<ViewGroup>(R.id.content_container)
+                val panel = a.findViewById<View>(R.id.side_navigation_panel)
+                val scrim = a.findViewById<View>(R.id.side_navigation_scrim)
+                val pager = a.findViewById<androidx.viewpager.widget.ViewPager>(R.id.view_pager_main)
+                assertTrue("Motion fixture must permit native animation", ValueAnimator.areAnimatorsEnabled())
+                fun settle() {
+                    repeat(3) {
+                        Snapshot.sendApplyNotifications()
+                        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
+                        root.measure(View.MeasureSpec.makeMeasureSpec(390, View.MeasureSpec.EXACTLY),
+                            View.MeasureSpec.makeMeasureSpec(820, View.MeasureSpec.EXACTLY))
+                        root.layout(0, 0, 390, 820)
+                    }
+                }
+                fun await(reason: String, predicate: () -> Boolean) {
+                    repeat(60) {
+                        settle()
+                        if (predicate()) return
+                        Thread.sleep(20)
+                    }
+                    fail(reason)
+                }
+                fun openSidebar(fromEnd: Boolean) {
+                    // Physical interior swipe uses the existing app sidebar gesture to open.
+                    // Only the actual AndroidX dispatcher below produces predictive progress.
+                    val start = 195f
+                    val end = if (fromEnd) 70f else 320f
+                    val down = SystemClock.uptimeMillis()
+                    fun send(action: Int, x: Float) {
+                        val e = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, 410f, 0)
+                        try { a.dispatchTouchEvent(e) } finally { e.recycle() }
+                    }
+                    send(MotionEvent.ACTION_DOWN, start)
+                    send(MotionEvent.ACTION_MOVE, end)
+                    send(MotionEvent.ACTION_UP, end)
+                    await("Actual panel fully open") {
+                        panel.isShown && scrim.isShown && kotlin.math.abs(panel.translationX) <= 0.5f &&
+                            scrim.alpha >= 0.999f
+                    }
+                    assertTrue(dispatcher.hasEnabledCallbacks())
+                }
+                fun startAndProgress(fromEnd: Boolean, progress: Float) {
+                    val edge = if (fromEnd) BackEventCompat.EDGE_RIGHT else BackEventCompat.EDGE_LEFT
+                    val x = if (fromEnd) 390f else 0f
+                    dispatcher.dispatchOnBackStarted(BackEventCompat(x, 410f, 0f, edge))
+                    dispatcher.dispatchOnBackProgressed(BackEventCompat(x, 410f, progress, edge))
+                }
+                fun assertClosed() = await("Actual panel close completed") {
+                    !scrim.isShown && kotlin.math.abs(panel.translationX) >= panel.width
+                }
+                await("Quiet shelf before sidebar") { panel.width > 0 && !dispatcher.hasEnabledCallbacks() }
+                openSidebar(fromEnd = false)
+                val initialPage = pager.currentItem
+                val originalChildren = content.childCount
+                val access = listOf(content.importantForAccessibility, panel.importantForAccessibility,
+                    scrim.importantForAccessibility, scrim.isFocusable, scrim.isClickable)
+                startAndProgress(fromEnd = false, progress = 0.5f)
+                assertTrue("Left sidebar retreats from real content", panel.translationX <= -panel.width * 0.5f)
+                assertEquals(0.5f, scrim.alpha, 0.02f)
+                assertTrue("Transparent scrim still owns interaction", scrim.isShown && scrim.isClickable)
+                assertSame(content, a.findViewById<ViewGroup>(R.id.content_container))
+                assertEquals(originalChildren, content.childCount)
+                assertEquals(initialPage, pager.currentItem)
+                assertEquals(access, listOf(content.importantForAccessibility, panel.importantForAccessibility,
+                    scrim.importantForAccessibility, scrim.isFocusable, scrim.isClickable))
+                dispatcher.dispatchOnBackCancelled()
+                assertEquals(0f, panel.translationX, 0.5f)
+                assertEquals(1f, scrim.alpha, 0.02f)
+                assertTrue(dispatcher.hasEnabledCallbacks())
+
+                // An external real close changes the target. Its original native
+                // terminal must be consumed, never forwarded to native root.
+                startAndProgress(fromEnd = false, progress = 0.6f)
+                assertTrue(scrim.performClick())
+                assertClosed()
+                assertTrue("In-flight old callback holds terminal lease", dispatcher.hasEnabledCallbacks())
+                dispatcher.onBackPressed()
+                assertFalse(a.isFinishing)
+                assertFalse("Old terminal released without leaving root", dispatcher.hasEnabledCallbacks())
+
+                // Same route name, different opening: stale release must not
+                // close the newly opened panel, regardless of edge direction.
+                openSidebar(fromEnd = false)
+                startAndProgress(fromEnd = false, progress = 0.45f)
+                assertTrue(scrim.performClick())
+                assertClosed()
+                openSidebar(fromEnd = true)
+                dispatcher.onBackPressed()
+                assertEquals(0f, panel.translationX, 0.5f)
+                assertEquals(1f, scrim.alpha, 0.02f)
+                assertTrue(dispatcher.hasEnabledCallbacks())
+
+                startAndProgress(fromEnd = true, progress = 0.75f)
+                assertTrue("Right sidebar retreats towards its own edge", panel.translationX >= panel.width * 0.75f)
+                assertEquals(0.25f, scrim.alpha, 0.02f)
+                assertEquals(initialPage, pager.currentItem)
+                dispatcher.onBackPressed()
+                assertClosed()
+                assertFalse(dispatcher.hasEnabledCallbacks())
+                assertFalse(a.isFinishing)
+            } finally { owner.pause().stop().destroy() }
+        } finally {
+            AppConfig.themeMode = oldTheme
+            AppConfig.isEInkMode = oldEink
+            prefs.edit().also { editor ->
+                keys.forEach { editor.remove(it) }
+                saved.forEach { (key, value) -> when (value) {
+                    is Boolean -> editor.putBoolean(key, value)
+                    is Int -> editor.putInt(key, value)
+                    is Long -> editor.putLong(key, value)
+                    is Float -> editor.putFloat(key, value)
+                    is String -> editor.putString(key, value)
+                    is Set<*> -> editor.putStringSet(key, value.filterIsInstance<String>().toSet())
+                    else -> Unit
+                } }
+            }.commit()
+        }
+    }
+
+}

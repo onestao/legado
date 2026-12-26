@@ -130,6 +130,8 @@ jobs:
           qa["validate_provider_preset_source"](".")
           qa["validate_player_catalog_source"](".")
           qa["validate_engine_archive_source"](".")
+          qa["validate_predictive_source"](".")
+          qa["validate_player_underlap_source"](".")
           stage5 = runpy.run_path(".github/scripts/compose-stage5-gate.py")
           stage5["validate_manifest"]()
           for shard in stage5["SHARDS"]:
@@ -446,6 +448,12 @@ jobs:
                 --tests 'io.legado.app.ui.config.UiDesignSettingsRoundTripTest'
                 --tests 'io.legado.app.service.PlaybackSleepTimerTest'
                 --tests 'io.legado.app.service.ReadAloudWakeLockControllerTest'
+                --tests 'io.legado.app.help.readaloud.NextRoleHandoffLeaseTest'
+                --tests 'io.legado.app.help.readaloud.speech.ReadAloudAudioQueuePolicyTest'
+                --tests 'io.legado.app.help.readaloud.speech.NextAudioPrefetchAdmissionTest'
+                --tests 'io.legado.app.ui.widget.compose.PredictiveBackGestureSessionTest'
+                --tests 'io.legado.app.ui.main.MainRootBackPolicyTest'
+                --tests 'io.legado.app.ui.main.MainSidebarBackVisualTest'
                 --tests 'io.legado.app.ui.widget.StableLiquidGlassLifecycleTest'
                 --tests 'io.legado.app.ui.book.read.config.BgmManagementProjectionTest'
                 --tests 'io.legado.app.ui.book.read.config.ParagraphRuleActionsTest'
@@ -609,6 +617,70 @@ jobs:
         with:
           name: legado-compose-playback-core
           path: compose-playback-core-results/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Verify exact predictive Back core methods from the existing core test run
+        if: ${{ github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir compose-predictive-core-results
+          java -version 2>&1 | tee compose-predictive-core-results/gradle-java.txt
+          grep -Eq 'version "17([."]|$)' compose-predictive-core-results/gradle-java.txt
+          python3 .github/scripts/compose-parallel-gate.py identity compose-predictive-core-results/run-identity.json
+          python3 - <<'PY_PREDICTIVE_CORE'
+          import pathlib, runpy, shutil
+          gate=runpy.run_path(".github/scripts/compose-parallel-gate.py")
+          result=pathlib.Path("compose-predictive-core-results")
+          identity=gate["current_identity"]()
+          for cls in gate["PREDICTIVE_CORE"]:
+              shutil.copy2(pathlib.Path("app/build/test-results/testAppDebugUnitTest")/f"TEST-{cls}.xml",result)
+          gate["save"](result/"execution-profile.json",{"task":":app:testAppDebugUnitTest",
+              "resources":False,"gradle_java":17,"test_java":17,"isolation":"existing-core-invocation","identity":identity})
+          actual=gate["verify_predictive_core"](result,identity)
+          assert len(actual)==12
+          for method in sorted(actual): print("PASS exact executed predictive policy method",method)
+          PY_PREDICTIVE_CORE
+
+      - name: Retain exact predictive Back core receipts
+        if: ${{ always() && github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: legado-compose-predictive-core
+          path: compose-predictive-core-results/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Verify exact chapter handoff and audio core methods from existing core test run
+        if: ${{ github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir compose-chapter-core-results
+          java -version 2>&1 | tee compose-chapter-core-results/gradle-java.txt
+          grep -Eq 'version "17([."]|$)' compose-chapter-core-results/gradle-java.txt
+          python3 .github/scripts/compose-parallel-gate.py identity compose-chapter-core-results/run-identity.json
+          python3 - <<'PY_CHAPTER_CORE'
+          import pathlib, runpy, shutil
+          gate=runpy.run_path(".github/scripts/compose-parallel-gate.py")
+          result=pathlib.Path("compose-chapter-core-results")
+          identity=gate["current_identity"]()
+          for cls in gate["CHAPTER_CORE"]:
+              shutil.copy2(pathlib.Path("app/build/test-results/testAppDebugUnitTest")/f"TEST-{cls}.xml",result)
+          gate["save"](result/"execution-profile.json",{"task":":app:testAppDebugUnitTest",
+              "resources":False,"gradle_java":17,"test_java":17,"isolation":"existing-core-invocation","identity":identity})
+          actual=gate["verify_chapter_core"](result,identity)
+          assert len(actual)==13
+          for method in sorted(actual): print("PASS exact chapter handoff/audio policy",method)
+          PY_CHAPTER_CORE
+
+      - name: Retain exact chapter handoff and audio core receipts
+        if: ${{ always() && github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: legado-compose-chapter-core
+          path: compose-chapter-core-results/
           if-no-files-found: warn
           retention-days: 14
 
@@ -1272,6 +1344,99 @@ jobs:
         with:
           name: legado-compose-native-engine-archive-ui
           path: compose-native-engine-archive-ui-results/
+          if-no-files-found: warn
+          retention-days: 14
+
+      # Previous resource-worker counts ac=59, bde=75. All 18 new exact
+      # predictive workers join ac (77/75); reuse the compiled resources and daemon.
+      # Software dispatcher semantics only, no hardware/platform animation acceptance.
+      - name: Verify AndroidX attached-window predictive Back ownership
+        if: ${{ !cancelled() && matrix.shard == 'ac' && steps.native_prepare.outcome == 'success' }}
+        shell: bash
+        timeout-minutes: 25
+        env:
+          NATIVE_QA_JAVA_HOME: ${{ steps.native_qa_java.outputs.path }}
+          ROBOLECTRIC_REPO_URL: https://maven-central.storage-download.googleapis.com/maven2
+        run: bash .github/scripts/compose-native-stage2.sh predictive-binding
+
+      - name: Retain exact predictive-binding XML-only receipts
+        if: ${{ always() && matrix.shard == 'ac' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: legado-compose-native-predictive-binding
+          path: compose-native-predictive-binding-results/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Verify actual Main root and sidebar predictive Back
+        if: ${{ !cancelled() && matrix.shard == 'ac' && steps.native_prepare.outcome == 'success' }}
+        shell: bash
+        timeout-minutes: 20
+        env:
+          NATIVE_QA_JAVA_HOME: ${{ steps.native_qa_java.outputs.path }}
+          ROBOLECTRIC_REPO_URL: https://maven-central.storage-download.googleapis.com/maven2
+        run: bash .github/scripts/compose-native-stage2.sh predictive-main
+
+      - name: Retain exact predictive-main XML-only receipts
+        if: ${{ always() && matrix.shard == 'ac' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: legado-compose-native-predictive-main
+          path: compose-native-predictive-main-results/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Verify actual inline rate predictive Back in both engines and eInk
+        if: ${{ !cancelled() && matrix.shard == 'ac' && steps.native_prepare.outcome == 'success' }}
+        shell: bash
+        timeout-minutes: 20
+        env:
+          NATIVE_QA_JAVA_HOME: ${{ steps.native_qa_java.outputs.path }}
+          ROBOLECTRIC_REPO_URL: https://maven-central.storage-download.googleapis.com/maven2
+        run: bash .github/scripts/compose-native-stage2.sh predictive-rate
+
+      - name: Retain exact predictive-rate XML-only receipts
+        if: ${{ always() && matrix.shard == 'ac' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: legado-compose-native-predictive-rate
+          path: compose-native-predictive-rate-results/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Verify actual search preview predictive Back in both engines and eInk
+        if: ${{ !cancelled() && matrix.shard == 'ac' && steps.native_prepare.outcome == 'success' }}
+        shell: bash
+        timeout-minutes: 20
+        env:
+          NATIVE_QA_JAVA_HOME: ${{ steps.native_qa_java.outputs.path }}
+          ROBOLECTRIC_REPO_URL: https://maven-central.storage-download.googleapis.com/maven2
+        run: bash .github/scripts/compose-native-stage2.sh predictive-search
+
+      - name: Retain exact predictive-search XML-only receipts
+        if: ${{ always() && matrix.shard == 'ac' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: legado-compose-native-predictive-search
+          path: compose-native-predictive-search-results/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Verify actual player upper dock underlap and touch isolation
+        if: ${{ !cancelled() && matrix.shard == 'bde' && steps.native_prepare.outcome == 'success' }}
+        shell: bash
+        timeout-minutes: 25
+        env:
+          NATIVE_QA_JAVA_HOME: ${{ steps.native_qa_java.outputs.path }}
+          ROBOLECTRIC_REPO_URL: https://maven-central.storage-download.googleapis.com/maven2
+        run: bash .github/scripts/compose-native-stage2.sh player-underlap-ui
+
+      - name: Retain exact player upper dock underlap evidence
+        if: ${{ always() && matrix.shard == 'bde' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: legado-compose-native-player-underlap-ui
+          path: compose-native-player-underlap-ui-results/
           if-no-files-found: warn
           retention-days: 14
 

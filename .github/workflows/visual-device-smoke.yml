@@ -113,6 +113,11 @@ jobs:
           assert source_suite==has_phase4, 'Exact source and device suite differ'
           reader_suite=subprocess.run(['git','cat-file','-e',pin['build_head']+':.github/scripts/verify-reader-glass-device.py'],capture_output=True).returncode==0
           assert reader_suite==has_reader_glass, 'Exact source requires its reader-glass diagnostic suite'
+          # Physical OS Back case is source-selected, never a marker's optional omission.
+          phys_case=subprocess.check_output(['git','show',pin['build_head']+':app/src/androidTest/java/io/legado/app/ui/main/MainChromeInteractiveDeviceTest.kt'],text=True) if has_phase4 else ''
+          has_predictive_system=('fun actualSystemEdgeSidebarCancelReverseCommitAndQuietRoot(' in phys_case)
+          phys_paths=('.github/scripts/run-predictive-physical-device.sh','.github/scripts/decode-predictive-wm-back.py')
+          assert all((subprocess.run(['git','cat-file','-e',pin['build_head']+':'+path],capture_output=True).returncode==0)==has_predictive_system for path in phys_paths), 'Physical Back test and proof scripts must match exact source'
           if has_phase4:
               assert pin['build_branch']=='compose' and (pin['build_head']==previous or isolated_guest_retry)
               assert subprocess.check_output(['git','rev-parse','HEAD^'],text=True).strip()==previous
@@ -155,6 +160,10 @@ jobs:
               fp.write(f"has_g0={'true' if has_g0 or has_phase4 else 'false'}\n")
               fp.write(f"has_phase4={'true' if has_phase4 else 'false'}\n")
               fp.write(f"has_reader_glass={'true' if has_reader_glass else 'false'}\n")
+              fp.write(f"has_predictive_system={'true' if has_predictive_system else 'false'}\n")
+              boundary_path='app/src/androidTest/java/io/legado/app/model/ReadBookBoundaryDiagnosticDeviceTest.kt'
+              boundary_exists=subprocess.run(['git','cat-file','-e',pin['build_head']+':'+boundary_path],capture_output=True).returncode==0
+              fp.write(f"has_boundary_diagnostic={'true' if boundary_exists else 'false'}\n")
           pathlib.Path('visual-device-results/device-pin.json').write_text(json.dumps(pin,indent=2)+'\n')
           PY
       - name: Verify exact original build and retained artifact
@@ -573,6 +582,46 @@ jobs:
           if [ "$cleanup_failed" = true ]; then
             mark_group_failure 'FAIL: unable to stop the timed-out disposable guest test runner'
           fi
+          if [ "${{ steps.pin.outputs.has_predictive_system }}" = true ]; then
+            OUT=visual-device-results/predictive-system-run
+            mkdir -p "$OUT"
+            if fresh_group predictive; then
+              mapfile -t serials < <(adb devices | awk '$2=="device" && $1 ~ /^emulator-[0-9]+$/ {print $1}')
+              if [ "${#serials[@]}" -eq 1 ]; then
+                set +e
+                PREDICTIVE_SOURCE_COMMIT="$BUILD_HEAD" PREDICTIVE_SOURCE_TREE="$(git rev-parse "$BUILD_HEAD^{tree}")" \
+                PREDICTIVE_SOURCE_CI_RUN_ID="$BUILD_RUN" PREDICTIVE_APP_ARTIFACT_ID="$BUILD_ARTIFACT_ID" \
+                PREDICTIVE_TEST_ARTIFACT_ID="$DEVICE_TEST_ARTIFACT_ID" PREDICTIVE_APP_SHA256="$EXPECTED_APK_SHA256" \
+                PREDICTIVE_TEST_SHA256="$DEVICE_TEST_APK_SHA256" \
+                bash .github/scripts/run-predictive-physical-device.sh "${serials[0]}" "$OUT"
+                physical_rc=$?
+                set -e
+                printf '%s\n' "$physical_rc" > "$OUT/wrapper.exit"
+                if [ -s "$OUT/predictive-system/home-resolver.txt" ]; then
+                  home=$(python3 - "$OUT/predictive-system/home-resolver.txt" <<'PY_HOME'
+          import pathlib,re,sys
+          rows=[line.strip() for line in pathlib.Path(sys.argv[1]).read_text().splitlines()]
+          hits=[row.split('/')[0] for row in rows if re.fullmatch(r'[A-Za-z0-9_.]+/[A-Za-z0-9_.$]+',row)]
+          assert hits, 'actual HOME resolution absent'
+          assert hits[-1]!='io.legado.app.tts.test'
+          print(hits[-1])
+          PY_HOME
+                  ) || home=''
+                  if [ -n "$home" ]; then
+                    set +e
+                    python3 .github/scripts/decode-predictive-wm-back.py "$OUT/predictive-system" "$home" > "$OUT/wm-gate.json"
+                    decode_rc=$?
+                    set -e
+                    printf '%s\n' "$decode_rc" > "$OUT/wm-gate.exit"
+                  fi
+                fi
+              else
+                printf '%s\n' 'No single exact disposable emulator' > "$OUT/fixture-failure.txt"
+              fi
+            else
+              printf '%s\n' 'Fresh predictive guest unavailable' > "$OUT/fixture-failure.txt"
+            fi
+          fi
           # Final bounded pull only fills missing evidence; earlier real captures remain sealed.
           for file in "${old_files[@]}"; do pull_evidence "$file"; done
           if [ "${{ steps.pin.outputs.has_g0 }}" = true ]; then
@@ -601,7 +650,7 @@ jobs:
             while IFS= read -r file; do pull_evidence "$file"; done < <(python3 .github/scripts/verify-reader-glass-device.py files)
           fi
           timeout 15 adb logcat -d -s LegadoBackdrop:D LegadoG0:I LegadoG1Main:I LegadoPlayerOptics:I LegadoReaderCapsuleQA:I LegadoReaderMenuGlass:D AndroidRuntime:E > visual-device-results/instrumentation-renderer.txt || true
-          HAS_G0="${{ steps.pin.outputs.has_g0 }}" HAS_PHASE4="${{ steps.pin.outputs.has_phase4 }}" HAS_READER_GLASS="${{ steps.pin.outputs.has_reader_glass }}" python3 - <<'PY'
+          HAS_G0="${{ steps.pin.outputs.has_g0 }}" HAS_PHASE4="${{ steps.pin.outputs.has_phase4 }}" HAS_READER_GLASS="${{ steps.pin.outputs.has_reader_glass }}" HAS_PREDICTIVE_SYSTEM="${{ steps.pin.outputs.has_predictive_system }}" python3 - <<'PY'
           import os, collections, re
           from pathlib import Path
           out=Path('visual-device-results')
@@ -682,7 +731,38 @@ jobs:
               (out/'reader-glass-diagnostic-summary.txt').write_text(
                   ('FAIL\n'+'\n'.join(diagnostic_failures) if diagnostic_failures else
                    'PASS exact three hardware diagnostics; full reader-menu / calibrated optical acceptance pending')+'\n')
-          assert not failures and not diagnostic_failures, failures+diagnostic_failures
+          predictive_failures=[]
+          if os.environ['HAS_PREDICTIVE_SYSTEM']=='true':
+              try:
+                  import hashlib,json,struct
+                  root=out/'predictive-system-run'
+                  assert (root/'wrapper.exit').read_text().splitlines()==['0'], 'physical wrapper failed'
+                  assert (root/'wm-gate.exit').read_text().splitlines()==['0'], 'OS server HOME animation not proved'
+                  assert json.loads((root/'wm-gate.json').read_text())['os_server_home_animation_gate']=='PASS'
+                  verify('predictive-system-run/instrumentation-predictive-system.txt',{
+                      ('io.legado.app.ui.main.MainChromeInteractiveDeviceTest','actualSystemEdgeSidebarCancelReverseCommitAndQuietRoot')})
+                  files={name+'.png' for name in ('launcher-before','sidebar-open','sidebar-held','sidebar-reversed',
+                      'sidebar-cancelled','root-before','root-held','root-cancelled','launcher-after')}
+                  files|={name+'-window.pb' for name in ('root-before','root-held','root-cancelled','launcher-after')}
+                  files|={'home-resolver.txt','capture-log.txt','metrics.txt'}
+                  lines=(root/'evidence-sha256.txt').read_text().splitlines()
+                  hashes={line.split('  ',1)[1]:line.split('  ',1)[0] for line in lines}
+                  assert len(lines)==len(files) and set(hashes)==files
+                  dims=set()
+                  for name in files:
+                      data=(root/'predictive-system'/name).read_bytes()
+                      assert data and hashlib.sha256(data).hexdigest()==hashes[name],name
+                      if name.endswith('.png'):
+                          assert len(data)>1000 and data[:8]==b'\x89PNG\r\n\x1a\n' and data[12:16]==b'IHDR',name
+                          dims.add(struct.unpack('>II',data[16:24]))
+                  assert len(dims)==1 and all(w>0 and h>w for w,h in dims)
+                  assert 'restored_ok=1' in (root/'config-restoration.txt').read_text()
+              except (AssertionError,OSError,ValueError,KeyError) as exc:
+                  predictive_failures.append('Physical predictive Back: '+str(exc))
+              (out/'predictive-system-summary.txt').write_text(
+                  ('FAIL\n'+'\n'.join(predictive_failures) if predictive_failures else
+                    'PASS actual system edge method and OS server HOME animation gate; whole-display launcher visual review REQUIRED')+'\n')
+          assert not failures and not diagnostic_failures and not predictive_failures, failures+diagnostic_failures+predictive_failures
           PY
       - name: Test actual offline UI (fresh synthetic app state)
         if: ${{ always() && env.VISUAL_APP_INSTALLED == 'true' }}
@@ -700,13 +780,57 @@ jobs:
           adb shell appops set "$PKG" MANAGE_EXTERNAL_STORAGE allow
           adb logcat -c
           timeout 480 python3 .github/scripts/visual-device-smoke.py
+      - name: ReadBook chapter boundary baseline diagnosis (not acceptance)
+        if: ${{ always() && env.VISUAL_APP_INSTALLED == 'true' && steps.pin.outputs.has_boundary_diagnostic == 'true' }}
+        shell: bash
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          ROOT=visual-device-results/readbook-boundary-diagnostic
+          mkdir -p "$ROOT"
+          printf '%s\n' 'BASELINE ONLY: reports replacement/callback behavior; not optimized handoff acceptance' > "$ROOT/scope.txt"
+          test "$GITHUB_ACTIONS" = true && test "$PKG" = io.legado.app.tts.test
+          mapfile -t serials < <(adb devices | awk '$2=="device" && $1 ~ /^emulator-[0-9]+$/ {print $1}')
+          test "${#serials[@]}" -eq 1
+          ADB=(adb -s "${serials[0]}")
+          test "$("${ADB[@]}" shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          test "$("${ADB[@]}" shell getprop ro.build.version.sdk | tr -d '\r')" = 36
+          printf '%s  %s\n' "$EXPECTED_APK_SHA256" "$VISUAL_APK" | sha256sum -c -
+          printf '%s  %s\n' "$DEVICE_TEST_APK_SHA256" "$VISUAL_TEST_APK" | sha256sum -c -
+          overall=0
+          CLASS=io.legado.app.model.ReadBookBoundaryDiagnosticDeviceTest
+          for method in nativeReaderLateAdjacentFetchGenerationCannotOverwriteReplacement directReaderIncompleteAdjacentSlotIsDiscardedAndCurrentCompletesOnce; do
+            # Each method owns a separately cleared local synthetic test app.
+            test "$("${ADB[@]}" shell settings get global airplane_mode_on | tr -d '\r')" = 1
+            route4=$("${ADB[@]}" shell ip -4 route show default | tr -d '\r')
+            route6=$("${ADB[@]}" shell ip -6 route show default | tr -d '\r')
+            test -z "$route4" && test -z "$route6"
+            timeout 15 "${ADB[@]}" shell am force-stop "$PKG.test"
+            timeout 15 "${ADB[@]}" shell am force-stop "$PKG"
+            timeout 30 "${ADB[@]}" shell pm clear "$PKG" | grep -Fx Success
+            "${ADB[@]}" logcat -c
+            set +e
+            timeout --kill-after=15 120 "${ADB[@]}" shell -T am instrument -w -r -e class "$CLASS#$method" -e boundary_fixture disposable-emulator-only "$PKG.test/androidx.test.runner.AndroidJUnitRunner" </dev/null | tr -d '\r' | tee "$ROOT/$method.txt"
+            result=("${PIPESTATUS[@]}")
+            set -e
+            printf '%s\n' "${result[@]}" > "$ROOT/$method.exit"
+            timeout 15 "${ADB[@]}" logcat -d -t 1000 -s LegadoBoundaryFixture:I AndroidRuntime:E > "$ROOT/$method.logcat.txt" || true
+            if [ "${result[*]}" != "0 0 0" ] || ! grep -Fxq 'OK (1 test)' "$ROOT/$method.txt" || ! grep -Fxq 'INSTRUMENTATION_CODE: -1' "$ROOT/$method.txt" || ! grep -Fq 'generationReplaced=true' "$ROOT/$method.logcat.txt"; then overall=1; fi
+            if [ "${result[0]}" -ne 0 ]; then
+              timeout 15 "${ADB[@]}" shell am force-stop "$PKG.test" || break
+              timeout 15 "${ADB[@]}" shell am force-stop "$PKG" || break
+            fi
+          done
+          test -f "$ROOT/directReaderIncompleteAdjacentSlotIsDiscardedAndCurrentCompletesOnce.exit" || overall=1
+          printf 'baseline_diagnostic_exit=%s (NOT acceptance)\n' "$overall" > "$ROOT/summary.txt"
+          exit "$overall"
       - name: Capture bounded device and renderer diagnostics
         if: always()
         shell: bash
         run: |
           mkdir -p visual-device-results
           if test -f "$RUNNER_TEMP/visual-emulator.log"; then tail -n 1000 "$RUNNER_TEMP/visual-emulator.log" > visual-device-results/emulator.log; fi
-          for label in player reader; do
+          for label in player reader predictive; do
             if test -f "$RUNNER_TEMP/visual-emulator-$label.log"; then tail -n 1000 "$RUNNER_TEMP/visual-emulator-$label.log" > "visual-device-results/emulator-$label.log"; fi
           done
           sudo -n dmesg 2>/dev/null | grep -Ei 'out of memory|oom-kill|killed process|segfault' | tail -40 > visual-device-results/host-kernel-memory.txt || true

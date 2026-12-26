@@ -49,6 +49,7 @@ import io.legado.app.lib.theme.primaryColor
 import io.legado.app.ui.book.group.GroupEditDialog
 import io.legado.app.ui.book.info.BookInfoNavigator
 import io.legado.app.ui.book.search.SearchActivity
+import io.legado.app.ui.main.MainActivity
 import io.legado.app.ui.main.bookshelf.BaseBookshelfFragment
 import io.legado.app.ui.main.bookshelf.compose.BookshelfBookItemUi
 import io.legado.app.ui.main.bookshelf.compose.BookshelfFolderItemUi
@@ -102,7 +103,13 @@ class BookshelfFragment2() : BaseBookshelfFragment(R.layout.fragment_bookshelf2)
     private var bookshelfLayout by mutableIntStateOf(AppConfig.bookshelfLayout)
     @Volatile private var bookGroups: List<BookGroup> = emptyList()
     private var booksFlowJob: Job? = null
+    internal var rootBackViewReady = false
+        private set
     override var groupId = BookGroup.IdRoot
+        set(value) {
+            field = value
+            (activity as? MainActivity)?.refreshMainRootBack()
+        }
     override var books: List<Book> = emptyList()
     private var shelfDisplays: List<BookShelfDisplay> = emptyList()
     private var enableRefresh = true
@@ -133,6 +140,14 @@ class BookshelfFragment2() : BaseBookshelfFragment(R.layout.fragment_bookshelf2)
         initComposeBookshelf()
         initBookGroupData()
         initBooksData()
+        rootBackViewReady = true
+        (activity as? MainActivity)?.refreshMainRootBack()
+    }
+
+    override fun onDestroyView() {
+        rootBackViewReady = false
+        (activity as? MainActivity)?.refreshMainRootBack()
+        super.onDestroyView()
     }
 
     private fun initRecyclerView() {

@@ -55,12 +55,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
@@ -106,6 +108,8 @@ import io.legado.app.lib.theme.rememberUiReaderGlassOpacity
 import io.legado.app.lib.theme.UiGlassBlurStrength
 import io.legado.app.lib.theme.UiDesignEngine
 import io.legado.app.ui.widget.compose.AppDialogStyle
+import io.legado.app.ui.widget.compose.AppPredictiveBackHandler
+import io.legado.app.ui.widget.compose.PredictiveBackPreview
 import io.legado.app.ui.widget.compose.AppChromeIconAction
 import io.legado.app.ui.widget.compose.LegadoComposeTheme
 import io.legado.app.ui.widget.compose.LegadoBackdrop
@@ -169,8 +173,10 @@ internal fun SpeechRatePopupDialog(onDismiss: () -> Unit, content: @Composable (
 
 @Composable
 internal fun SpeechRatePopupDialog(onDismiss: () -> Unit, inlineHost: Boolean,
-    inlineBackdrop: LegadoBackdrop? = null, content: @Composable (Window?, LegadoBackdrop?) -> Unit) =
-    PlayerControlPopupDialog(onDismiss, inlineHost, inlineBackdrop, "语速设置", "关闭语速设置", content)
+    inlineBackdrop: LegadoBackdrop? = null, predictiveDestination: Any? = null,
+    content: @Composable (Window?, LegadoBackdrop?) -> Unit) =
+    PlayerControlPopupDialog(onDismiss, inlineHost, inlineBackdrop, "语速设置", "关闭语速设置",
+        predictiveDestination = predictiveDestination, content = content)
 
 /** Numeric debug evidence only: actual local modal source/consumer state, exact tint
  * policy and foreground roles. Never expose the source pixels or user text here. */
@@ -182,29 +188,56 @@ internal data class RatePopupOpticsSnapshot(
 internal val RatePopupOpticsDiagnosticsKey =
     SemanticsPropertyKey<() -> RatePopupOpticsSnapshot>("RatePopupOpticsDiagnostics")
 
+/** Numeric presentation evidence only, scoped to debug native tests. */
+internal val InlineRateBackPreviewKey = SemanticsPropertyKey<PredictiveBackPreview>("InlineRateBackPreview")
+private val LocalInlineRateBackActive = staticCompositionLocalOf { false }
+
 /** Non-optical shared popup host. Each caller supplies its actual action names. */
 @Composable
 internal fun PlayerControlPopupDialog(onDismiss: () -> Unit, inlineHost: Boolean,
     inlineBackdrop: LegadoBackdrop? = null, modalLabel: String, dismissLabel: String,
-    content: @Composable (Window?, LegadoBackdrop?) -> Unit) {
+    predictiveDestination: Any? = null, content: @Composable (Window?, LegadoBackdrop?) -> Unit) {
     if (inlineHost) {
         // A real in-place modal, sibling of the caller's actual recorded page content.
         // A separate ComponentDialog has a different window token and cannot use this source.
-        InlineSpeechRateBackHandler(onDismiss)
+        // Only the explicitly admitted retained-underlay route uses native progress.
+        // Other inline and separate-window callers keep the exact original Back path.
+        val preview = if (predictiveDestination != null) {
+            AppPredictiveBackHandler(enabled = true, destinationKey = predictiveDestination,
+                onBack = onDismiss)
+        } else {
+            InlineSpeechRateBackHandler(onDismiss)
+            PredictiveBackPreview.Idle
+        }
+        val retainedProgress = if (preview.active) preview.progress else 0f
         val focus = remember { FocusRequester() }
         LaunchedEffect(focus) { focus.requestFocus() }
         Box(Modifier.fillMaxSize().testTag("speed-popup-inline-host").semantics {
             dialog()
             paneTitle = modalLabel
             isTraversalGroup = true
-        }) {
-            Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = .22f))
+            if (BuildConfig.DEBUG && predictiveDestination != null) this[InlineRateBackPreviewKey] = preview
+        }.then(if (predictiveDestination != null) Modifier.pointerInput(preview.active) {
+            if (preview.active) {
+                // The prior page is only a visual preview, not a second interaction
+                // target. Keep this full-screen shield while Android owns the gesture.
+                awaitPointerEventScope {
+                    while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+                }
+            }
+        } else Modifier)) {
+            Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = .22f * (1f - retainedProgress)))
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null,
-                    onClickLabel = dismissLabel, onClick = onDismiss))
+                    onClickLabel = dismissLabel, onClick = { if (!preview.active) onDismiss() }))
             // Padding belongs to the actual hosting Box: ordinary child width/height
             // modifiers must obey these reduced constraints in split-screen/landscape.
             Box(Modifier.align(Alignment.Center).padding(horizontal = 16.dp, vertical = 24.dp)
                 .focusRequester(focus).focusable()
+                // Fade the actual bounded modal against its actual retained sibling.
+                // Keep its coordinates and dimensions fixed: moving/scaling the
+                // glass consumer would change the source sample geometry mid-gesture.
+                // No additional backdrop, image or prior-page composition is created.
+                .then(if (preview.active) Modifier.graphicsLayer { alpha = 1f - retainedProgress } else Modifier)
                 .pointerInput(Unit) {
                     // Make the panel's blank space a hit-test target too; never pass a
                     // pointer through to the scrim or playback controls underneath it.
@@ -212,7 +245,11 @@ internal fun PlayerControlPopupDialog(onDismiss: () -> Unit, inlineHost: Boolean
                     awaitPointerEventScope {
                         while (true) awaitPointerEvent(PointerEventPass.Final)
                     }
-                }) { content(null, inlineBackdrop) }
+                }) {
+                    CompositionLocalProvider(LocalInlineRateBackActive provides preview.active) {
+                        content(null, inlineBackdrop)
+                    }
+                }
         }
         return
     }
@@ -412,7 +449,8 @@ internal fun PlayerControlPopupFrame(window: Window?, title: String, valueLabel:
                             .padding(horizontal = 6.dp, vertical = 3.dp).testTag("speed-popup-value"),
                         fontSize = if (valueLabel == "跟随系统") 16.sp else 24.sp,
                         fontWeight = FontWeight.SemiBold, textAlign = TextAlign.End, maxLines = 2)
-                    RatePopupIcon(closeIcon, closeLabel, "speed-popup-close", style, emphasized = true, onClick = onDismiss)
+                    RatePopupIcon(closeIcon, closeLabel, "speed-popup-close", style,
+                        enabled = !LocalInlineRateBackActive.current, emphasized = true, onClick = onDismiss)
                 }
                 // Bounded scroll, including advanced controls; the close action remains outside it.
                 Column(Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(rememberScrollState())
@@ -517,15 +555,25 @@ internal fun GlobalSpeechRateDialog(rate: Int, followSystem: Boolean, onApply: (
     var sliderEdited by remember { mutableStateOf(false) }
     var advanced by remember { mutableStateOf(false) }
     var follow by remember { mutableStateOf(followSystem) }
-    fun apply(value: Int, system: Boolean) {
-        draft = value.coerceIn(25, 500)
-        sliderEdited = false
-        follow = system
-        onApply(draft, follow)
-    }
-    SpeechRatePopupDialog(onDismiss, inlineHost, inlineBackdrop) { window, backdrop ->
+    // A stable token for this actual global-rate modal instance, not a mutable
+    // rate, voice, localized title or current playback chapter.
+    val predictiveDestination = remember { Any() }
+    SpeechRatePopupDialog(onDismiss, inlineHost, inlineBackdrop,
+        predictiveDestination = predictiveDestination.takeIf { inlineHost }) { window, backdrop ->
+        val previewActive = LocalInlineRateBackActive.current
+        val latestPreviewActive by rememberUpdatedState(previewActive)
+        // Guard retained accessibility/keyboard callbacks as well as the visual
+        // pointer shield. A previously composed action sees the current lease.
+        fun apply(value: Int, system: Boolean) {
+            if (latestPreviewActive) return
+            draft = value.coerceIn(25, 500)
+            sliderEdited = false
+            follow = system
+            onApply(draft, follow)
+        }
         val valueLabel = if (follow) "跟随系统" else GlobalSpeechRateScale.format(draft)
-        SpeechRatePopupFrame(window, "全局语速", valueLabel, onDismiss, backdrop) { style ->
+        SpeechRatePopupFrame(window, "全局语速", valueLabel,
+            { if (!latestPreviewActive) onDismiss() }, backdrop) { style ->
             val actionColors = ButtonDefaults.textButtonColors(contentColor = style.accent,
                 disabledContentColor = style.secondaryText.copy(alpha = .65f))
             Row(Modifier.fillMaxWidth().heightIn(min = 48.dp),
@@ -533,34 +581,36 @@ internal fun GlobalSpeechRateDialog(rate: Int, followSystem: Boolean, onApply: (
                 Text("跟随系统语速", color = style.primaryText, style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.weight(1f))
                 LegadoMiuixSwitch(follow, { apply(draft, it) }, style.toMiuixPalette(),
-                    Modifier.testTag("speed-global-follow"))
+                    Modifier.testTag("speed-global-follow"), enabled = !previewActive)
             }
             if (follow) Text("仅系统直读跟随；其他音源默认 1.00×。", color = style.secondaryText,
                 style = MaterialTheme.typography.bodySmall)
             val main = GlobalSpeechRateScale.main
             CompactRateSlider(value = GlobalSpeechRateScale.nearestMainIndex(draft).toFloat(),
                 onValueChange = { raw ->
-                    val index = raw.roundToInt().coerceIn(0, main.lastIndex)
-                    if (main[index] != draft) { draft = main[index]; sliderEdited = true }
-                }, onValueChangeFinished = { if (sliderEdited && !follow) apply(draft, false) },
+                    if (!latestPreviewActive) {
+                        val index = raw.roundToInt().coerceIn(0, main.lastIndex)
+                        if (main[index] != draft) { draft = main[index]; sliderEdited = true }
+                    }
+                }, onValueChangeFinished = { if (!latestPreviewActive && sliderEdited && !follow) apply(draft, false) },
                 style = style, valueRange = 0f..main.lastIndex.toFloat(), steps = main.size - 2,
-                enabled = !follow, modifier = Modifier.testTag("speed-global-slider"),
+                enabled = !previewActive && !follow, modifier = Modifier.testTag("speed-global-slider"),
                 label = "全局语速", valueLabel = valueLabel)
             RatePopupRangeLabels("0.50×", "1.00×", "2.00×", style)
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 RatePopupIcon(R.drawable.ic_reduce, "减一档", "speed-global-minus", style,
-                    enabled = !follow && GlobalSpeechRateScale.step(draft, -1) != draft) {
+                    enabled = !previewActive && !follow && GlobalSpeechRateScale.step(draft, -1) != draft) {
                     apply(GlobalSpeechRateScale.step(draft, -1), false)
                 }
                 RatePopupIcon(R.drawable.ic_add, "加一档", "speed-global-plus", style,
-                    enabled = !follow && GlobalSpeechRateScale.step(draft, 1) != draft) {
+                    enabled = !previewActive && !follow && GlobalSpeechRateScale.step(draft, 1) != draft) {
                     apply(GlobalSpeechRateScale.step(draft, 1), false)
                 }
-                RatePopupIcon(R.drawable.ic_restore, "恢复 1.00×", "speed-global-reset", style) {
+                RatePopupIcon(R.drawable.ic_restore, "恢复 1.00×", "speed-global-reset", style, enabled = !previewActive) {
                     apply(AppConfig.defaultSpeechRatePercent, false)
                 }
                 Spacer(Modifier.weight(1f))
-                TextButton(onClick = { advanced = !advanced }, enabled = !follow, colors = actionColors,
+                TextButton(onClick = { if (!latestPreviewActive) advanced = !advanced }, enabled = !previewActive && !follow, colors = actionColors,
                     modifier = Modifier.heightIn(min = 48.dp).testTag("speed-global-advanced"),
                     contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)) {
                     Text(if (advanced) "收起" else "高级", style = MaterialTheme.typography.labelLarge,
@@ -576,7 +626,7 @@ internal fun GlobalSpeechRateDialog(rate: Int, followSystem: Boolean, onApply: (
                     style = MaterialTheme.typography.bodySmall)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     choices.forEach { percent ->
-                        TextButton(onClick = { apply(percent, false) }, colors = actionColors,
+                        TextButton(onClick = { apply(percent, false) }, enabled = !previewActive, colors = actionColors,
                             modifier = Modifier.heightIn(min = 48.dp).testTag("speed-global-advanced-$percent"),
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
                             Text(GlobalSpeechRateScale.format(percent))

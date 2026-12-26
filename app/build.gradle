@@ -185,6 +185,8 @@ android {
                 javaLauncher.set(toolchains.launcherFor {
                     languageVersion.set(JavaLanguageVersion.of(21))
                 })
+                systemProperty 'native.qa.mainShell.enabled',
+                    (project.findProperty('nativeQaMainShell')?.toString()?.toBoolean() ?: false).toString()
             }
             if (!nativeQaResources) {
                 exclude '**/NativeReaderPageAnimationGraphicsTest.class'
@@ -223,6 +225,9 @@ android {
                 exclude '**/NativeAiProviderPresetTest.class'
                 exclude '**/NativeAudioCatalogStabilityTest.class'
                 exclude '**/NativeBVisualPagesTest.class'
+                exclude '**/NativePredictiveBackBindingTest.class'
+                exclude '**/NativeMainRootBackTest.class'
+                exclude '**/NativeSearchBookPreviewBackTest.class'
             }
             def previewDir = project.findProperty('nativeQaPreviewDir') ?: System.getProperty('native.qa.preview.dir')
             if (previewDir != null) systemProperty 'native.qa.preview.dir', previewDir.toString()

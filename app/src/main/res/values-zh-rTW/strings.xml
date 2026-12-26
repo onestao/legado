@@ -504,6 +504,8 @@
     <string name="eink_theme">E-Ink 模式</string>
     <string name="eink_theme_desc">電子墨水屏模式</string>
     <string name="get_storage_per">需要儲存權限</string>
+    <string name="main_double_back_exit">連按兩次返回退出</string>
+    <string name="main_double_back_exit_summary">關閉後，Android 14 及以上在書架根頁面使用系統返回動畫；正在朗讀時仍將應用移至背景。</string>
     <string name="double_click_exit">再按一次退出程式</string>
     <string name="import_book_per">匯入本機書籍需儲存權限</string>
     <string name="network_connection_unavailable">網路連接不可用</string>

@@ -9,6 +9,9 @@ import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.ui.platform.testTag
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.platform.ComposeView
@@ -141,7 +144,9 @@ class NativeAudioPlayerScreenTest {
                     {calls+="prev"},{calls+="next"},{key,ms->seeks+=key to ms},{calls+="mode"},"Fixture mode",
                     {listOf(AppManagementMenuAction("Fixture menu"){calls+="menu"})},
                     {calls+="timer:$it"},{calls+="speed:$it"},{book,range->calls+="cache:$book:$range"},
-                    {calls+="full"},{calls+="chapter:${it.index}"}, {_,_->})
+                    {calls+="full"},{calls+="chapter:${it.index}"}, {modifier,_ ->
+                        Box(modifier.background(androidx.compose.ui.graphics.Color(0xff8239c8)).testTag("audio-lyric-fixture"))
+                    })
             }}
             fun root(v:View):ViewRootForTest? {
                 if(v is ViewRootForTest)return v
@@ -198,6 +203,22 @@ class NativeAudioPlayerScreenTest {
             }
             captureVerifiedNativeView(host,"audio-player-" + engine.name + "-" + dark + "-initial")
             checkpoint("initial-real-dock-captured")
+            // Actual lyric-route layout, one synthetic body supplied through the real callback.
+            val originalDock = node("audio-control-dock").boundsInRoot
+            val originalPlay = node("audio-transport-play").boundsInRoot
+            state.value=state.value.copy(lyric="synthetic lyric")
+            settle("actual-lyric-underlap")
+            val strip = node("player-dock-transition-strip")
+            assertEquals(originalDock,node("audio-control-dock").boundsInRoot)
+            assertEquals(originalPlay,node("audio-transport-play").boundsInRoot)
+            assertEquals("Real lyric transition meets actual dock",originalDock.top,strip.boundsInRoot.bottom,1.1f)
+            assertTrue(node("audio-lyric-fixture").boundsInRoot.bottom >= strip.boundsInRoot.top)
+            assertNull(strip.config.getOrNull(SemanticsActions.OnClick))
+            state.value=state.value.copy(lyric=null)
+            settle("ordinary-audio-no-underlap")
+            assertFalse(checkNotNull(root(host)).semanticsOwner.getAllSemanticsNodes(true).any {
+                it.config.getOrNull(SemanticsProperties.TestTag)=="player-dock-transition-strip"
+            })
             // The same real slider refuses seek while duration is unknown,
             // rather than converting a media position to a TTS cue index.
             clock.value=AudioPlayerClock(15000,0,0)

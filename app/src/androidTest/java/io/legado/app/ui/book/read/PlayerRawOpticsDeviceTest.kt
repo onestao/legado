@@ -210,6 +210,37 @@ class PlayerRawOpticsDeviceTest {
                     }
                     throw AssertionError("Actual modal $label: $latest")
                 }
+                fun closeModal(label:String, dockReady:(Observation)->Boolean):Observation {
+                    click("speed-popup-close")
+                    // No optical handle is expected even while an OFF/100% modal
+                    // remains mounted. Wait within the same existing 15s bound
+                    // for actual host/frame disposal and ownership release, in
+                    // the same main-thread observation as the retained dock.
+                    val deadline=SystemClock.uptimeMillis()+15_000
+                    var latest:Observation?=null
+                    var modalTags:List<String> = emptyList()
+                    var owners:List<String> = emptyList()
+                    while(SystemClock.uptimeMillis()<deadline){
+                        var closed:Observation?=null
+                        scenario.onActivity{activity->
+                            latest=observe(activity,"player-transport-play")
+                            val nodes=roots(activity.window.decorView).flatMap{
+                                it.semanticsOwner.getAllSemanticsNodes(true)
+                            }
+                            modalTags=nodes.mapNotNull{it.config.getOrNull(SemanticsProperties.TestTag)}
+                                .filter{it=="speed-popup-frame"||it=="speed-popup-inline-host"}
+                            owners=nodes.mapNotNull{it.config.getOrNull(PlayerBackdropOwnerKey)}
+                            val dock=latest
+                            if(dock!=null&&dockReady(dock)&&modalTags.isEmpty()&&"MODAL" !in owners){
+                                assertNull(observeRateModal(activity))
+                                closed=dock
+                            }
+                        }
+                        closed?.let{return it}
+                        SystemClock.sleep(80)
+                    }
+                    throw AssertionError("Actual modal did not close ($label): dock=$latest, tags=$modalTags, owners=$owners")
+                }
                 fun real(label:String)=snapshot(scenario,"$name-$label").also{saved+=it}
                 fun requireOptics(o:ModalObservation){
                     val d=checkNotNull(o.optics)
@@ -279,8 +310,7 @@ class PlayerRawOpticsDeviceTest {
                     assertTrue(solid.sourceInside&&solid.modalOutside&&!solid.nestedRawConsumer)
                     assertEquals(UiGlassBlurStrength.HIGH,UiDesignPreferences.readGlassBlur(app))
                     real("explicit-opacity-100")
-                    click("speed-popup-close")
-                    val solidDock=await(scenario,"player-transport-play","explicit 100% no dock raw sampler"){
+                    val solidDock=closeModal("explicit 100% no dock raw sampler"){
                         it.sample==null&&!it.localScrim&&it.ordinaryScrim
                     }
                     assertNull(solidDock.sample)
@@ -312,9 +342,7 @@ class PlayerRawOpticsDeviceTest {
                     assertNull(modal("ordinary no capture on source update"){it.optics==null}.optics)
                     val offA=real("off-a")
                     proveRateModalSource(a,rawA,rawB,opticalA,repeatA,opticalB,offA,offB,name)
-                    click("speed-popup-close")
-                    await(scenario,"player-transport-play","real player retained after modal close"){it.sample==null}
-                    scenario.onActivity{activity->assertNull(observeRateModal(activity))}
+                    closeModal("real player retained after modal close"){it.sample==null}
                     assertEquals("Opening/closing actual popup never changes global speech rate",oldRate,AppConfig.ttsSpeechRatePercent)
                 }finally{scenario.onActivity{player?.setForegroundActive(false)}}
             }
@@ -1032,14 +1060,94 @@ class PlayerRawOpticsDeviceTest {
                             // Real motion below slop still permits an intentional
                             // long press; the prior stationary long press is retained.
                             val oldPlay=play.get();val oldStop=stop.get()
+                            // Re-read actual ordinary target after the preceding outside drag.
+                            // Measure delivered events at the real window, without consuming or
+                            // substituting them; the native gesture detector remains unchanged.
+                            data class TouchReceipt(val action:Int,val eventTime:Long,val downTime:Long,
+                                val dispatchAt:Long,val x:Float,val y:Float,val handled:Boolean)
+                            val receipts=mutableListOf<TouchReceipt>()
+                            lateinit var heldTarget:Observation
+                            lateinit var originalCallback:Window.Callback
+                            lateinit var observedCallback:Window.Callback
+                            scenario.onActivity { activity ->
+                                heldTarget=checkNotNull(observe(activity,tag))
+                                assertEquals("Ordinary target did not move after cancelled drag",eink.button,heldTarget.button)
+                                assertTrue(heldTarget.sample==null&&heldTarget.ordinaryScrim&&!heldTarget.localScrim)
+                                originalCallback=checkNotNull(activity.window.callback)
+                                observedCallback=object : Window.Callback by originalCallback {
+                                    override fun dispatchTouchEvent(event:MotionEvent):Boolean {
+                                        val at=SystemClock.uptimeMillis()
+                                        val action=event.actionMasked;val time=event.eventTime;val start=event.downTime
+                                        val x=event.x;val y=event.y
+                                        val handled=originalCallback.dispatchTouchEvent(event)
+                                        receipts+=TouchReceipt(action,time,start,at,x,y,handled)
+                                        return handled
+                                    }
+                                }
+                                activity.window.callback=observedCallback
+                            }
                             val d=SystemClock.uptimeMillis()
                             val dx=nativeSlop*.25f
-                            pointer(eink,d,MotionEvent.ACTION_DOWN)
+                            var downSent=false
+                            var release=false
                             try{
-                                pointer(eink,d,MotionEvent.ACTION_MOVE,dx,0f)
+                                assertTrue("Intentional movement is nonzero and below native slop",dx>0f&&dx<nativeSlop)
+                                downSent=true
+                                pointer(heldTarget,d,MotionEvent.ACTION_DOWN)
+                                val moved=pointer(heldTarget,d,MotionEvent.ACTION_MOVE,dx,0f)
+                                val returned=SystemClock.uptimeMillis()
+                                assertTrue("Within-slop motion precedes native long-press deadline",moved-d in 0 until longTimeout)
                                 SystemClock.sleep(longTimeout+100L)
-                                assertEquals("Within-slop intentional long press stops once",oldStop+1,stop.get())
-                            }finally{pointer(eink,d,MotionEvent.ACTION_UP,dx,0f)}
+                                val observationDeadline=SystemClock.uptimeMillis()
+                                val initialStop=stop.get()
+                                // No extended hold or polling for a passing count: synchronize
+                                // the original observation with the real Main queue, then require
+                                // the callback timestamp to have met the original deadline.
+                                var mainAt=0L
+                                var heldStop=0;var heldPlay=0;var actualStopAt=-1L
+                                var delivered=emptyList<TouchReceipt>()
+                                scenario.onActivity {
+                                    mainAt=SystemClock.uptimeMillis()
+                                    heldStop=stop.get();heldPlay=play.get();actualStopAt=stoppedAt.get()
+                                    delivered=receipts.toList()
+                                }
+                                val message="within-slop down=$d move=$moved returned=$returned " +
+                                    "dx=$dx slop=$nativeSlop timeout=$longTimeout observed=$observationDeadline " +
+                                    "mainAt=$mainAt stoppedAt=$actualStopAt initialStop=$initialStop " +
+                                    "stopCount=$heldStop receipts=$delivered"
+                                File(out,"$name-metrics.txt").appendText("$message\n")
+                                android.util.Log.i("LegadoPlayerOptics","$name $message")
+                                val actualDown=checkNotNull(delivered.firstOrNull{it.action==MotionEvent.ACTION_DOWN}) {
+                                    "Real window receives fresh DOWN" }
+                                val actualMove=checkNotNull(delivered.firstOrNull{it.action==MotionEvent.ACTION_MOVE}) {
+                                    "Real window receives within-slop MOVE" }
+                                assertTrue("Real DOWN was handled by the existing window",actualDown.handled)
+                                assertEquals(d,actualDown.downTime)
+                                assertEquals(d,actualMove.downTime)
+                                val actualTravel=sqrt((actualMove.x-actualDown.x)*(actualMove.x-actualDown.x)+
+                                    (actualMove.y-actualDown.y)*(actualMove.y-actualDown.y))
+                                assertTrue("Real delivered movement is nonzero and within native slop: $actualTravel",
+                                    actualTravel>0f&&actualTravel<nativeSlop)
+                                assertEquals("Within-slop intentional long press stops once",oldStop+1,heldStop)
+                                assertTrue("Actual long stop occurred by original held observation (not after Main barrier)",
+                                    actualStopAt in (d+longTimeout)..observationDeadline)
+                                assertEquals(oldPlay,heldPlay)
+                                release=true
+                            }finally{
+                                try {
+                                    if(downSent)pointer(heldTarget,d,
+                                        if(release)MotionEvent.ACTION_UP else MotionEvent.ACTION_CANCEL,dx,0f)
+                                }finally {
+                                    var finalMessage=""
+                                    scenario.onActivity { activity ->
+                                        finalMessage="within-slop-final released=$release stopCount=${stop.get()} " +
+                                            "playCount=${play.get()} stoppedAt=${stoppedAt.get()} receipts=$receipts"
+                                        if(activity.window.callback===observedCallback)activity.window.callback=originalCallback
+                                    }
+                                    File(out,"$name-metrics.txt").appendText("$finalMessage\n")
+                                    android.util.Log.i("LegadoPlayerOptics","$name $finalMessage")
+                                }
+                            }
                             instrumentation.waitForIdleSync()
                             assertEquals(oldPlay,play.get());assertEquals(oldStop+1,stop.get())
                         }

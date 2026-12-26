@@ -61,7 +61,7 @@ internal object AppearanceSettingsRoutes {
         AppearanceSection.THEMES to (quickKeys + setOf(KIT_MANAGE, "theme_manage", COLOR_EDITOR,
             UiDesignPreferences.SEED_ARGB, UiDesignPreferences.PALETTE_STYLE, PreferKey.launcherIcon)),
         AppearanceSection.FONTS to setOf(UiDesignPreferences.FONT_SCALE, FONT_EDITOR),
-        AppearanceSection.HOME to setOf(PreferKey.defaultHomePage, "navigation_bar_manage", "top_bar_manage",
+        AppearanceSection.HOME to setOf(PreferKey.defaultHomePage, PreferKey.mainDoubleBackExit, "navigation_bar_manage", "top_bar_manage",
             "discoverySubscriptionSettings", PreferKey.mainTransparentStatusBar, PreferKey.immersiveManageBar,
             ConfigTag.WELCOME_CONFIG),
         AppearanceSection.READER to setOf("bubble_manage", "epub_loading_templates", "share_note_template_manage"),

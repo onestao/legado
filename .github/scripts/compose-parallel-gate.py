@@ -70,6 +70,29 @@ WAKE_CORE = {
     },
 }
 PLAYBACK_CORE = {**TIMER_CORE, **WAKE_CORE}
+PREDICTIVE_CORE = QA["PREDICTIVE_CORE"]
+CHAPTER_CORE = {
+    "io.legado.app.help.readaloud.speech.NextAudioPrefetchAdmissionTest": {
+        "queueOwnerRejectsBookSourceSessionAndGenerationReplacement",
+        "sameOwnerResumeAdoptsReadyFirstAndNeverRedispatchesAmbiguousKey",
+        "finitePlanCannotExpandReorderOrRearmAfterTerminal",
+        "fileWarmRetainsOriginalDistinctChapterBudgetButStreamStillCapped",
+    },
+    "io.legado.app.help.readaloud.NextRoleHandoffLeaseTest": {
+        "exactNaturalEntryTransfersOriginalDispatchedJobAcrossTransition",
+        "unreadyWrongOwnerOrReplacementCannotBeHandedOff",
+        "cancellationBeforeDispatchCanRearmOnceButAfterDispatchNeverDoes",
+        "originalDeferredCompletionAndDeadlineNeverStartSecondWork",
+        "invalidationDuringEntryPreventsLateCompletionFromActing",
+    },
+    "io.legado.app.help.readaloud.speech.ReadAloudAudioQueuePolicyTest": {
+        "configuredNarratorAndUnassignedRoutesAgreeBetweenNextAndActive",
+        "committedAssignmentsAreFreshAndNeverLockedToProvisionalIdentity",
+        "prefetchPrefixPrioritizesFirstUniqueKeysAndHasFixedBudget",
+        "exactCachedFirstCueCanQueueBeforeLaterAndDoesNotRepeatSameFile",
+    },
+}
+
 
 def require(condition, message):
     if not condition:
@@ -121,6 +144,17 @@ def verify_core(directory, expected, identity):
             require(t.get("classname") == cls and not QA["case_failed"](t), f"failed/skipped core method {cls}")
             tests.add(f'{cls}.{t.get("name")}')
     return tests
+
+def verify_chapter_core(directory, identity):
+    profile={"task":":app:testAppDebugUnitTest","resources":False,"gradle_java":17,
+             "test_java":17,"isolation":"existing-core-invocation","identity":identity}
+    require(json.loads((directory/"execution-profile.json").read_text())==profile,
+            "wrong chapter core execution profile")
+    require(re.search(r'version "17([."]|$)',(directory/"gradle-java.txt").read_text()),
+            "wrong chapter core Java")
+    actual=verify_core(directory,CHAPTER_CORE,identity)
+    require(len(actual)==13,"expected exact distinct thirteen chapter core methods")
+    return actual
 
 def verify_group(directory, group, methods, identity):
     actual_identity(directory / "run-identity.json", identity)
@@ -215,6 +249,58 @@ def verify_engine_archive(root, identity, existing):
     return actual
 
 
+def verify_player_underlap(root, identity, existing):
+    group="player-underlap-ui"
+    directory=root/f"legado-compose-native-{group}"
+    actual=verify_group(directory,group,QA["PLAYER_UNDERLAP_GROUPS"][group],identity)
+    require(len(actual)==3 and not actual&existing,"wrong or duplicate player underlap methods")
+    for filename,version in (("gradle-java.txt",17),("test-java.txt",21)):
+        require(re.search(r'version "'+str(version)+r'([."]|$)',(directory/filename).read_text()),
+                "wrong player underlap Java")
+    return actual
+
+
+def predictive_profile(group, identity):
+    require(group in QA["PREDICTIVE_GROUPS"], "unknown predictive native group")
+    return {"task":":app:testAppDebugUnitTest","resources":True,"gradle_java":17,"test_java":21,
+            "main_shell":group=="predictive-main","abi":"arm64-v8a","build_cache":False,
+            "kotlin_incremental":False,"isolation":"fresh-method-worker","group":group,"identity":identity}
+
+
+def verify_predictive_core(directory, identity):
+    methods=verify_core(directory,PREDICTIVE_CORE,identity)
+    require(len(methods)==12,"wrong exact predictive core method count")
+    require(re.search(r'version "17([."]|$)',(directory/"gradle-java.txt").read_text()),
+            "wrong predictive core Java execution environment")
+    import xml.etree.ElementTree as ET
+    for cls,names in PREDICTIVE_CORE.items():
+        suite=ET.parse(directory/f"TEST-{cls}.xml").getroot()
+        require(suite.tag=="testsuite" and all(suite.get(key)==value for key,value in
+                {"tests":str(len(names)),"failures":"0","errors":"0","skipped":"0"}.items()),
+                "wrong exact predictive core XML counters")
+    expected={"task":":app:testAppDebugUnitTest","resources":False,"gradle_java":17,"test_java":17,
+            "isolation":"existing-core-invocation","identity":identity}
+    require(json.loads((directory/"execution-profile.json").read_text())==expected,
+            "wrong predictive core execution profile")
+    return methods
+
+
+def verify_predictive_native(root, identity, existing):
+    additional=set()
+    for group,methods in QA["PREDICTIVE_GROUPS"].items():
+        directory=root/f"legado-compose-native-{group}"
+        actual=verify_group(directory,group,methods,identity)
+        require(not actual&(existing|additional),"duplicate additive predictive native methods")
+        for file,version in (("gradle-java.txt",17),("test-java.txt",21)):
+            require(re.search(r'version "'+str(version)+r'([."]|$)',(directory/file).read_text()),
+                    "wrong predictive native Java execution environment")
+        require(json.loads((directory/"execution-profile.json").read_text())==predictive_profile(group,identity),
+                "wrong predictive native execution profile")
+        additional|=actual
+    require(len(additional)==18,"wrong exact predictive native method count")
+    return additional
+
+
 STAGE2_DEDUP_METHOD = "io.legado.app.help.storage.NativeAiProviderBackupRoundTripTest.actualZipRestoresOrderDefaultAndExplicitFollowOverTargetOverride"
 
 def verify_stage2_modern(root, identity):
@@ -287,6 +373,15 @@ def verify(root, identity):
     require(len(all_native | phase6 | phase6_ef | glass | appearance | presets | catalog)==150,"wrong exact player catalog additive count")
     archive=verify_engine_archive(root, identity, all_native | phase6 | phase6_ef | glass | appearance | presets | catalog | core3 | core4)
     require(len(all_native | phase6 | phase6_ef | glass | appearance | presets | catalog | archive)==152,"wrong exact engine archive additive count")
+    original_native=all_native|phase6|phase6_ef|glass|appearance|presets|catalog|archive
+    predictive_core=verify_predictive_core(root/"legado-compose-predictive-core",identity)
+    require(not predictive_core&(core3|core4|playback|original_native),"duplicate predictive core methods")
+    chapter_core=verify_chapter_core(root/"legado-compose-chapter-core",identity)
+    require(not chapter_core&(core3|core4|playback|original_native|predictive_core),"duplicate chapter core methods")
+    predictive_native=verify_predictive_native(root,identity,original_native|core3|core4|playback|predictive_core|chapter_core)
+    require(len(original_native|predictive_native)==170,"wrong complete predictive native logical count")
+    underlap=verify_player_underlap(root,identity,original_native|predictive_native|core3|core4|playback|predictive_core|chapter_core)
+    require(len(original_native|predictive_native|underlap)==173,"wrong complete player underlap logical count")
     # Keep the established receipt line for old evidence consumers. The extra
     # line is mandatory only for new source runs containing these Phase6 gates.
     print("PASS full same-run acceptance: 25 exact core + 66 native, no failures/skips/timeouts")
@@ -298,6 +393,10 @@ def verify(root, identity):
     print("PASS provider preset discovery and management: 16 exact additional methods (2 visual / 14 XML-only; 4 captures), no failures/skips/timeouts")
     print("PASS audio catalog paging stability: 3 exact additional methods (2 visual / 1 XML-only), 6 captures, no failures/skips/timeouts; software UI evidence only")
     print("PASS engine archive navigation and restore: 2 exact additional methods, 4 captures, no failures/skips/timeouts; software UI evidence only")
+    print("PASS chapter handoff/audio queue: 13 exact JVM methods, no failures/skips; not actual transition latency")
+    print("PASS predictive Back core: 12 exact JVM methods, no failures/skips; original 25+9 unchanged")
+    print("PASS predictive Back software hosts: 18 exact XML-only native methods, no failures/skips/timeouts; 170 logical native methods; real OS gesture/device animation not accepted here")
+    print("PASS real player underlap: 3 exact native software methods, 2 captures, 173 logical native; not real hardware optical seam proof")
     print(json.dumps(proof, sort_keys=True))
 
 def main():
@@ -308,6 +407,9 @@ def main():
     b = commands.add_parser("build-proof")
     for arg in ("path", "app", "inst"):
         b.add_argument(arg, type=Path)
+    pp=commands.add_parser("predictive-profile")
+    pp.add_argument("path",type=Path)
+    pp.add_argument("group",choices=QA["PREDICTIVE_GROUPS"])
     v = commands.add_parser("verify")
     v.add_argument("root", type=Path)
     a = p.parse_args()
@@ -316,6 +418,8 @@ def main():
             save(a.path, current_identity())
         elif a.action == "build-proof":
             build_proof(a.path, a.app, a.inst)
+        elif a.action=="predictive-profile":
+            save(a.path,predictive_profile(a.group,current_identity()))
         else:
             verify(a.root, current_identity())
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:

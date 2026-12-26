@@ -27,6 +27,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,6 +42,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.SemanticsPropertyKey
+import androidx.compose.ui.semantics.dialog
+import androidx.compose.ui.semantics.isTraversalGroup
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -49,6 +57,7 @@ import androidx.compose.ui.unit.sp
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.Lifecycle
 import io.legado.app.R
+import io.legado.app.BuildConfig
 import io.legado.app.help.config.AppConfig
 import io.legado.app.lib.theme.bottomBackground
 import io.legado.app.lib.theme.rememberThemeUiPalette
@@ -65,46 +74,144 @@ data class SearchBookPreviewState(
     val originBounds: Rect? = null
 )
 
+/** SearchBook.equals compares bookUrl only; two actual preview instances must
+ * not share their native gesture or a pending dismiss even for the same URL. */
+internal class SearchPreviewIdentity(private val state: SearchBookPreviewState) {
+    override fun equals(other: Any?) = other is SearchPreviewIdentity && state === other.state
+    override fun hashCode() = System.identityHashCode(state)
+}
+/** The real SearchResultScreen owns this lease for its whole attached lifetime.
+ * Removing an AndroidX 1.11 callback clears the gesture's in-progress owner.
+ * A disappearing preview instead changes the destination/eligibility in place,
+ * so an old terminal cannot be delivered to the screen below it. */
+internal class SearchPreviewBackHost {
+    private val idle = Any()
+    private var boundIdentity: Any? = null
+    private var dismiss: (() -> Unit)? = null
+    private var readyIdentity by mutableStateOf<Any?>(null)
+
+    fun destination(state: SearchBookPreviewState?): Any = state?.let(::SearchPreviewIdentity) ?: idle
+    fun motionReady(identity: Any): Boolean = readyIdentity == identity
+
+    fun bind(identity: Any, action: () -> Unit) {
+        boundIdentity = identity
+        dismiss = action
+    }
+    fun setReady(identity: Any, ready: Boolean) {
+        if (boundIdentity == identity) readyIdentity = if (ready) identity else null
+    }
+    fun unbind(identity: Any) {
+        if (boundIdentity == identity) {
+            boundIdentity = null
+            dismiss = null
+            readyIdentity = null
+        }
+    }
+    fun commit(identity: Any) {
+        if (boundIdentity == identity) dismiss?.invoke()
+    }
+}
+private class SearchPreviewPresentation { var lastPresented = PredictiveBackPreview.Idle }
+internal val SearchPreviewBackKey = SemanticsPropertyKey<PredictiveBackPreview>("SearchPreviewBack")
+
 private val SearchBookPreviewEmphasizedEasing = CubicBezierEasing(0.20f, 0.00f, 0.00f, 1.00f)
 private val SearchBookPreviewStandardEasing = CubicBezierEasing(0.20f, 0.00f, 0.20f, 1.00f)
 
 @Composable
-fun SearchBookPreviewOverlay(
+internal fun SearchBookPreviewOverlay(
     state: SearchBookPreviewState?,
     renderConfig: BookshelfListRenderConfig,
     fragment: Fragment?,
     lifecycle: Lifecycle?,
     onDismissed: () -> Unit,
     onOpen: (SearchBook) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    predictiveBack: Boolean = false,
+    backHost: SearchPreviewBackHost? = null,
+    hostedPreview: PredictiveBackPreview = PredictiveBackPreview.Idle
 ) {
     if (state == null) return
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
-    val key = state.book.previewKey()
-    val progress = remember(key) { Animatable(0f) }
+    val identity = SearchPreviewIdentity(state)
+    val key: Any = if (predictiveBack) identity else state.book.previewKey()
+    val reduced = predictiveBack && reducedChromeMotion()
+    val progress = remember(key) { Animatable(if (reduced) 1f else 0f) }
     var closing by remember(key) { mutableStateOf(false) }
-    LaunchedEffect(key) {
+    val presentation = remember(key) { SearchPreviewPresentation() }
+    val latestIdentity by rememberUpdatedState(identity)
+    val latestDismissed by rememberUpdatedState(onDismissed)
+    LaunchedEffect(key, reduced) {
+        // A reduced-motion change must not revive a close already authorized.
+        if (closing) return@LaunchedEffect
+        if (reduced) {
+            progress.snapTo(1f)
+            return@LaunchedEffect
+        }
         progress.snapTo(0f)
         progress.animateTo(
             targetValue = 1f,
             animationSpec = tween(durationMillis = 280, easing = SearchBookPreviewEmphasizedEasing)
         )
     }
-    fun dismiss() {
-        if (closing) return
+    fun dismiss(gesturePresented: Boolean = false) {
+        if (closing || (predictiveBack && latestIdentity != identity)) return
         closing = true
+        if (predictiveBack && (reduced || gesturePresented)) {
+            // Native progress already revealed the actual retained list. Do not
+            // flash a fully-open card or start a second time-driven exit.
+            latestDismissed()
+            return
+        }
         scope.launch {
             progress.animateTo(
                 targetValue = 0f,
                 animationSpec = tween(durationMillis = 190, easing = SearchBookPreviewStandardEasing)
             )
-            onDismissed()
+            if (!predictiveBack || latestIdentity == identity) latestDismissed()
         }
     }
-    SearchBookPreviewBackHandler(enabled = true, onBack = ::dismiss)
+    val motionReady = !reduced && !closing && !progress.isRunning && progress.value == 1f
+    val existingBack = {
+        dismiss(gesturePresented = presentation.lastPresented.active && presentation.lastPresented.progress > 0f)
+    }
+    val preview = if (predictiveBack && backHost != null) {
+        val latestBack by rememberUpdatedState(existingBack)
+        DisposableEffect(backHost, identity) {
+            backHost.bind(identity) { latestBack() }
+            onDispose { backHost.unbind(identity) }
+        }
+        SideEffect { backHost.setReady(identity, motionReady) }
+        // On the first composition of a replacement the old visual may still
+        // exist until the parent's dispatcher refresh. Never apply it here.
+        if (backHost.motionReady(identity)) hostedPreview else PredictiveBackPreview.Idle
+    } else if (predictiveBack) {
+        // Standalone real overlay hosts, always attached for their own lifetime.
+        AppPredictiveBackHandler(enabled = true, destinationKey = identity,
+            motionEnabled = motionReady, onBack = existingBack)
+    } else {
+        SearchBookPreviewBackHandler(enabled = true, onBack = { dismiss() })
+        PredictiveBackPreview.Idle
+    }
+    SideEffect { presentation.lastPresented = preview }
+    val backProgress = if (preview.active) preview.progress else 0f
+    val edge = when (preview.edge) {
+        PredictiveBackEdge.LEFT -> 1f
+        PredictiveBackEdge.RIGHT -> -1f
+        PredictiveBackEdge.NONE -> 0f
+    }
 
-    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+    BoxWithConstraints(modifier = modifier.fillMaxSize().then(if (predictiveBack) {
+        Modifier.testTag("search-book-preview").semantics {
+            dialog()
+            isTraversalGroup = true
+            if (BuildConfig.DEBUG) this[SearchPreviewBackKey] = preview
+        }.pointerInput(preview.active) {
+            if (preview.active) awaitPointerEventScope {
+                while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+            }
+        }
+    } else Modifier)) {
         val rootWidthPx = with(density) { maxWidth.toPx() }
         val rootHeightPx = with(density) { maxHeight.toPx() }
         val minMarginPx = with(density) { 18.dp.toPx() }
@@ -137,14 +244,24 @@ fun SearchBookPreviewOverlay(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.42f * p))
-                    .clickable { dismiss() }
+                    .background(Color.Black.copy(alpha = 0.42f * p * (1f - backProgress)))
+                    .clickable { if (!preview.active) dismiss() }
             )
             Box(
                 modifier = Modifier
                     .offset { IntOffset(left.roundToInt(), top.roundToInt()) }
                     .width(with(density) { width.toDp() })
                     .height(with(density) { height.toDp() })
+                    .then(if (predictiveBack) Modifier.testTag("search-book-preview-card") else Modifier)
+                    // Transform the real current card, not a screenshot or a
+                    // second cover. Layout and source list remain unchanged.
+                    .then(if (preview.active) Modifier.graphicsLayer {
+                        val scale = 1f - .16f * backProgress
+                        scaleX = scale
+                        scaleY = scale
+                        translationX = edge * size.width * .18f * backProgress
+                        alpha = 1f - backProgress
+                    } else Modifier)
                     .clip(RoundedCornerShape(with(density) { radius.toDp() }))
                     .clickable { },
                 contentAlignment = Alignment.Center
@@ -165,9 +282,9 @@ fun SearchBookPreviewOverlay(
                     fragment = fragment,
                     lifecycle = lifecycle,
                     detailsAlpha = contentAlpha,
-                    onClose = { dismiss() },
+                    onClose = { if (!preview.active) dismiss() },
                     onOpen = {
-                        if (!closing) {
+                        if (!closing && !preview.active && (!predictiveBack || latestIdentity == identity)) {
                             closing = true
                             onOpen(state.book)
                         }

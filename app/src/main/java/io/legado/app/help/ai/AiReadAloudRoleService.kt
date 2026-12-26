@@ -416,11 +416,12 @@ object AiReadAloudRoleService {
         book: Book?,
         textChapter: TextChapter?,
         paragraphs: List<String>,
-        stage: String = AiReadAloudRoleState.STAGE_CURRENT
+        stage: String = AiReadAloudRoleState.STAGE_CURRENT,
+        allowNewRequest: Boolean = true
     ): EnsureResult {
         var lastResult = EnsureResult(AiReadAloudRoleState.STATUS_FAILED, error = "多角色分配失败")
-        repeat(PLAYBACK_ASSIGNMENT_ATTEMPTS) {
-            val result = ensureCache(book, textChapter, paragraphs, stage)
+        repeat(if (allowNewRequest) PLAYBACK_ASSIGNMENT_ATTEMPTS else 1) {
+            val result = ensureCache(book, textChapter, paragraphs, stage, allowNewRequest)
             lastResult = result
             if (result.status == AiReadAloudRoleState.STATUS_SUCCESS ||
                 result.status == AiReadAloudRoleState.STATUS_SKIPPED && result.segmentCount > 0
@@ -1187,7 +1188,8 @@ object AiReadAloudRoleService {
     ).joinToString { it.toString() })
 
     internal suspend fun prepareNextCandidate(
-        book: Book, chapter: TextChapter, paragraphs: List<String>, owner: () -> Boolean
+        book: Book, chapter: TextChapter, paragraphs: List<String>,
+        onDispatch: () -> Unit = {}, owner: () -> Boolean
     ): NextRoleCandidate? {
         if (!AppConfig.aiReadAloudNextPreanalysis || !AppConfig.aiReadAloudRoleEnabled || !owner()) return null
         val clean = paragraphs.map { it.trimEnd() }.filter { it.isNotBlank() }
@@ -1241,7 +1243,7 @@ object AiReadAloudRoleService {
                     nextRequest = NextRequestContext(
                         FrozenAiToolSelection(primary, primaryProvider, backup, backupProvider,
                             AppConfig.aiContextWindowTokens, ::allowed),
-                        AppConfig.aiReadAloudRoleFirstResponseTimeoutMillis))
+                        AppConfig.aiReadAloudRoleFirstResponseTimeoutMillis, onDispatch))
             } finally { AiTaskKeepAlive.release(taskId) }
         }
         currentCoroutineContext().ensureActive()
@@ -1351,14 +1353,16 @@ object AiReadAloudRoleService {
     private data class Promotion(val value: PersistedCharacters?)
     private data class NextRequestContext(
         val frozen: FrozenAiToolSelection,
-        val timeout: Long
+        val timeout: Long,
+        val onDispatch: () -> Unit
     )
 
     suspend fun ensureCache(
         book: Book?,
         textChapter: TextChapter?,
         paragraphs: List<String>,
-        stage: String = AiReadAloudRoleState.STAGE_CURRENT
+        stage: String = AiReadAloudRoleState.STAGE_CURRENT,
+        allowNewRequest: Boolean = true
     ): EnsureResult {
         if (stage == AiReadAloudRoleState.STAGE_NEXT) {
             return EnsureResult(AiReadAloudRoleState.STATUS_SKIPPED, message = "下一章仅允许会话内预分析")
@@ -1530,6 +1534,11 @@ object AiReadAloudRoleService {
             postState(currentBook, currentChapter, stage, AiReadAloudRoleState.STATUS_FAILED, error, cleanParagraphs.size, error = error)
             return EnsureResult(AiReadAloudRoleState.STATUS_FAILED, error = error, cacheKey = cacheKey)
         }
+        // An earlier speculative endpoint may already have been charged.
+        // Existing local/restore/running work above is still usable. Never
+        // silently dispatch new analysis solely to replace that lost result.
+        if (!allowNewRequest) return EnsureResult(AiReadAloudRoleState.STATUS_FAILED,
+            error = "当前章节没有可用的角色缓存，点击继续可分析", cacheKey = cacheKey)
         val now = System.currentTimeMillis()
         val versions = snapshotManualVersions(setOf(cacheKey))
         fun ownedContext() = contextAllowed() && manualVersionsMatch(versions)
@@ -2486,6 +2495,7 @@ object AiReadAloudRoleService {
                 AiChatService.requestFrozenSingleToolCall(messages, tool, nextRequest.frozen, promptCacheKey,
                     nextRequest.timeout,
                     onDispatch = { model, provider ->
+                        nextRequest.onDispatch()
                         usageTracker.onRequest()
                         dispatched.getOrPut(model) { provider.name to AiReadAloudUsageRecorder.Tracker() }.second.onRequest()
                     },

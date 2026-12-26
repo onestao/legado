@@ -99,6 +99,42 @@ class FailClosedTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"unexpected core reports"):
             G["verify_core"](self.root,expected,I)
 
+    def test_chapter_core_exact_three_classes_identity_and_profile_fail_closed(self):
+        import xml.etree.ElementTree as ET
+        G["save"](self.root/"run-identity.json",I)
+        expected=G["CHAPTER_CORE"]
+        self.assertEqual(sorted(map(len,expected.values())),[4,4,5])
+        profile={"task":":app:testAppDebugUnitTest","resources":False,"gradle_java":17,
+                 "test_java":17,"isolation":"existing-core-invocation","identity":I}
+        G["save"](self.root/"execution-profile.json",profile)
+        (self.root/"gradle-java.txt").write_text('openjdk version "17.0.1"')
+        for cls,methods in expected.items():
+            suite=ET.Element("testsuite",tests=str(len(methods)),failures="0",errors="0",skipped="0")
+            for method in sorted(methods):
+                ET.SubElement(suite,"testcase",classname=cls,name=method)
+            ET.ElementTree(suite).write(self.root/f"TEST-{cls}.xml")
+        self.assertEqual(len(G["verify_chapter_core"](self.root,I)),13)
+        path=self.root/f"TEST-{cls}.xml"
+        original=path.read_bytes()
+        ET.SubElement(suite[0],"skipped")
+        ET.ElementTree(suite).write(path)
+        with self.assertRaisesRegex(ValueError,"failed/skipped"):
+            G["verify_chapter_core"](self.root,I)
+        path.write_bytes(original)
+        (self.root/"TEST-extra.xml").write_bytes(original)
+        with self.assertRaisesRegex(ValueError,"unexpected core reports"):
+            G["verify_chapter_core"](self.root,I)
+        (self.root/"TEST-extra.xml").unlink()
+        profile["resources"]=True
+        (self.root/"execution-profile.json").write_text(json.dumps(profile))
+        with self.assertRaisesRegex(ValueError,"wrong chapter core execution profile"):
+            G["verify_chapter_core"](self.root,I)
+        profile["resources"]=False
+        (self.root/"execution-profile.json").write_text(json.dumps(profile))
+        path.unlink()
+        with self.assertRaisesRegex(ValueError,"unexpected core reports"):
+            G["verify_chapter_core"](self.root,I)
+
     def test_exact_gate_counts(self):
         self.assertEqual({k:len(v) for k,v in G["GROUPS"].items()},
                          {"stage2":18,"stage4-a":8,"stage4-b":11,"stage4-c":12,"stage4-d":8,"stage4-e":9})
@@ -322,6 +358,122 @@ class FailClosedTests(unittest.TestCase):
         (d/"run-identity.json").write_text(json.dumps({**I,"attempt":"2"}))
         with self.assertRaisesRegex(ValueError,"mismatched provenance"):
             G["verify_engine_archive"](self.root,I,set())
+
+
+    def test_player_underlap_exact_same_attempt(self):
+        qa=G["QA"]
+        helpers=runpy.run_path(str(Path(__file__).with_name("test-compose-qa-gates.py")))
+        group="player-underlap-ui"
+        methods=qa["PLAYER_UNDERLAP_GROUPS"][group]
+        with self.assertRaises(FileNotFoundError):
+            G["verify_player_underlap"](self.root,I,set())
+        d=self.root/("legado-compose-native-"+group)
+        d.mkdir()
+        G["save"](d/"run-identity.json",I)
+        old={k:I[k] for k in ("head","version_name","version_code","abi")}
+        old.update(resources="true",gate=group)
+        (d/"identity.txt").write_text("".join(f"{k}={v}\n" for k,v in old.items()))
+        (d/"matrix.tsv").write_text(HEADER+"".join(f"{m}\t0\t0\t1s\tPASS\n" for m in methods))
+        for method in methods:
+            out=d/method
+            (out/"xml").mkdir(parents=True)
+            (out/"previews").mkdir()
+            (out/"gradle-finished").touch()
+            helpers["write_report"](out/"xml",[method],filename="TEST-"+method.rsplit(".",1)[0]+".xml")
+            for name,size in qa["PLAYER_UNDERLAP_CAPTURES"].get(method,{}).items():
+                (out/"previews"/name).write_bytes(helpers["fixture_png"](*size))
+        (d/"gradle-java.txt").write_text('openjdk version "17.0.1"')
+        (d/"test-java.txt").write_text('openjdk version "21.0.1"')
+        self.assertEqual(G["verify_player_underlap"](self.root,I,set()),set(methods))
+        with self.assertRaisesRegex(ValueError,"duplicate player underlap"):
+            G["verify_player_underlap"](self.root,I,{methods[0]})
+        (d/"run-identity.json").write_text(json.dumps({**I,"attempt":"2"}))
+        with self.assertRaisesRegex(ValueError,"mismatched provenance"):
+            G["verify_player_underlap"](self.root,I,set())
+
+
+    def test_predictive_core_receipt_missing_extra_skipped_and_profile_rejected(self):
+        import xml.etree.ElementTree as ET
+        expected=G["PREDICTIVE_CORE"]
+        G["save"](self.root/"run-identity.json",I)
+        (self.root/"gradle-java.txt").write_text('openjdk version "17.0.1"')
+        profile={"task":":app:testAppDebugUnitTest","resources":False,"gradle_java":17,"test_java":17,
+                 "isolation":"existing-core-invocation","identity":I}
+        G["save"](self.root/"execution-profile.json",profile)
+        for cls,methods in expected.items():
+            suite=ET.Element("testsuite",tests=str(len(methods)),failures="0",errors="0",skipped="0")
+            for name in sorted(methods):
+                ET.SubElement(suite,"testcase",classname=cls,name=name)
+            ET.ElementTree(suite).write(self.root/f"TEST-{cls}.xml")
+        self.assertEqual(len(G["verify_predictive_core"](self.root,I)),12)
+        extra=self.root/"TEST-unexpected.xml"
+        extra.write_text("<testsuite/>")
+        with self.assertRaisesRegex(ValueError,"unexpected core reports"):
+            G["verify_predictive_core"](self.root,I)
+        extra.unlink()
+        (self.root/"execution-profile.json").write_text(json.dumps({**profile,"test_java":21}))
+        with self.assertRaisesRegex(ValueError,"wrong predictive core execution profile"):
+            G["verify_predictive_core"](self.root,I)
+        (self.root/"execution-profile.json").write_text(json.dumps(profile))
+        cls=next(iter(expected))
+        out=self.root/f"TEST-{cls}.xml"
+        original=out.read_bytes()
+        suite=ET.fromstring(original)
+        ET.SubElement(suite[0],"skipped")
+        ET.ElementTree(suite).write(out)
+        with self.assertRaisesRegex(ValueError,"failed/skipped"):
+            G["verify_predictive_core"](self.root,I)
+        out.write_bytes(original)
+        out.unlink()
+        with self.assertRaisesRegex(ValueError,"unexpected core reports"):
+            G["verify_predictive_core"](self.root,I)
+
+    def test_predictive_native_requires_all_four_same_attempt_exact_worker_profiles(self):
+        qa=G["QA"]
+        helpers=runpy.run_path(str(Path(__file__).with_name("test-compose-qa-gates.py")))
+        with self.assertRaises(FileNotFoundError):
+            G["verify_predictive_native"](self.root,I,set())
+        for group,methods in qa["PREDICTIVE_GROUPS"].items():
+            d=self.root/f"legado-compose-native-{group}"
+            d.mkdir()
+            G["save"](d/"run-identity.json",I)
+            G["save"](d/"execution-profile.json",G["predictive_profile"](group,I))
+            (d/"gradle-java.txt").write_text('openjdk version "17.0.1"')
+            (d/"test-java.txt").write_text('openjdk version "21.0.1"')
+            old={k:I[k] for k in ("head","version_name","version_code","abi")}
+            old.update(resources="true",gate=group)
+            (d/"identity.txt").write_text("".join(f"{k}={v}\n" for k,v in old.items()))
+            (d/"matrix.tsv").write_text(HEADER+"".join(f"{m}\t0\t0\t1s\tPASS\n" for m in methods))
+            for method in methods:
+                out=d/method
+                (out/"xml").mkdir(parents=True)
+                (out/"previews").mkdir()
+                (out/"gradle-finished").touch()
+                cls,_=method.rsplit(".",1)
+                helpers["write_report"](out/"xml",[method],filename=f"TEST-{cls}.xml")
+        expected=qa["PREDICTIVE_XML_ONLY"]
+        self.assertEqual(G["verify_predictive_native"](self.root,I,set()),expected)
+        self.assertEqual(len(expected),18)
+        with self.assertRaisesRegex(ValueError,"duplicate additive predictive"):
+            G["verify_predictive_native"](self.root,I,{next(iter(expected))})
+        d=self.root/"legado-compose-native-predictive-main"
+        profile=G["predictive_profile"]("predictive-main",I)
+        (d/"execution-profile.json").write_text(json.dumps({**profile,"main_shell":False}))
+        with self.assertRaisesRegex(ValueError,"wrong predictive native execution profile"):
+            G["verify_predictive_native"](self.root,I,set())
+        (d/"execution-profile.json").write_text(json.dumps(profile))
+        (d/"test-java.txt").write_text('openjdk version "17.0.1"')
+        with self.assertRaisesRegex(ValueError,"wrong predictive native Java"):
+            G["verify_predictive_native"](self.root,I,set())
+        (d/"test-java.txt").write_text('openjdk version "21.0.1"')
+        (d/"run-identity.json").write_text(json.dumps({**I,"attempt":"2"}))
+        with self.assertRaisesRegex(ValueError,"mismatched provenance"):
+            G["verify_predictive_native"](self.root,I,set())
+        (d/"run-identity.json").write_text(json.dumps(I))
+        matrix=(d/"matrix.tsv").read_text()
+        (d/"matrix.tsv").write_text(matrix+matrix.splitlines(keepends=True)[1])
+        with self.assertRaisesRegex(ValueError,"missing or duplicate matrix rows"):
+            G["verify_predictive_native"](self.root,I,set())
 
 
 if __name__ == "__main__":

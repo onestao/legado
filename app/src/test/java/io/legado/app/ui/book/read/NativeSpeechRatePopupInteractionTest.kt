@@ -1,6 +1,7 @@
 package io.legado.app.ui.book.read
 
 import android.app.Application
+import android.animation.ValueAnimator
 import android.app.Dialog
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -11,7 +12,10 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
+import androidx.activity.BackEventCompat
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.background
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
@@ -31,6 +35,9 @@ import io.legado.app.lib.theme.UiDesignColorMode
 import io.legado.app.lib.theme.UiDesignEngine
 import io.legado.app.lib.theme.UiDesignPreferences
 import io.legado.app.ui.book.read.config.GlobalSpeechRateDialog
+import io.legado.app.ui.book.read.config.InlineRateBackPreviewKey
+import io.legado.app.ui.widget.compose.PredictiveBackPreview
+import io.legado.app.ui.widget.compose.PredictiveBackEdge
 import io.legado.app.ui.book.read.config.ReaderSheetStyle
 import io.legado.app.ui.book.read.config.VoiceSpeedCorrectionDialog
 import io.legado.app.ui.book.read.config.VoiceSpeedTarget
@@ -72,7 +79,18 @@ class NativeSpeechRatePopupInteractionTest {
     @Test fun inlineMiuixPlayerPopupsShareRootAndDismissWithoutClickThrough() =
         verify(UiDesignEngine.MIUIX,true,360,540,inline = true)
 
-    private fun verify(engine: UiDesignEngine, night: Boolean, width: Int, height: Int, large: Boolean = false, inline: Boolean = false) {
+    @Test @Config(sdk = [35], qualifiers = "w360dp-h540dp-mdpi", application = Application::class, manifest = Config.NONE)
+    fun materialGlobalRateNativeProgressCancelAndCommit() =
+        verify(UiDesignEngine.MATERIAL_EXPRESSIVE,false,360,540,inline = true,predictive = true)
+    @Test @Config(sdk = [35], qualifiers = "w360dp-h540dp-mdpi", application = Application::class, manifest = Config.NONE)
+    fun miuixGlobalRateNativeProgressCancelAndCommit() =
+        verify(UiDesignEngine.MIUIX,true,360,540,inline = true,predictive = true)
+    @Test @Config(sdk = [35], qualifiers = "w360dp-h540dp-mdpi", application = Application::class, manifest = Config.NONE)
+    fun einkGlobalRateNativeProgressDoesNotAnimate() =
+        verify(UiDesignEngine.MIUIX,false,360,540,inline = true,predictive = true,predictiveEInk = true)
+
+    private fun verify(engine: UiDesignEngine, night: Boolean, width: Int, height: Int, large: Boolean = false,
+        inline: Boolean = false, predictive: Boolean = false, predictiveEInk: Boolean = false) {
         val owner = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val activity = owner.get()
         val prefs = activity.defaultSharedPreferences
@@ -96,8 +114,12 @@ class NativeSpeechRatePopupInteractionTest {
         val correction = mutableStateOf(1.00f)
         val globalCalls = mutableListOf<Pair<Int,Boolean>>()
         var correctionCalls = 0
+        var dismissCalls = 0
         var active: Dialog? = null
+        val durationSetter = if (predictive) ValueAnimator::class.java.getMethod("setDurationScale",Float::class.javaPrimitiveType) else null
+        val oldDuration = if (predictive) ValueAnimator::class.java.getMethod("getDurationScale").invoke(null) as Float else null
         try {
+            durationSetter?.invoke(null,1f)
             if (large) {
                 @Suppress("DEPRECATION")
                 activity.resources.updateConfiguration(android.content.res.Configuration(oldConfig).apply { fontScale = 1.35f },
@@ -106,7 +128,7 @@ class NativeSpeechRatePopupInteractionTest {
             val mode = if (night) "2" else "1"
             prefs.edit().putString(PreferKey.themeMode,mode).commit()
             AppConfig.themeMode = mode
-            AppConfig.isEInkMode = false
+            AppConfig.isEInkMode = predictiveEInk
             UiDesignPreferences.write(activity,UiDesignPreferences.read(activity).copy(engine = engine,
                 colorMode = UiDesignColorMode.SEED, glass = true))
             SpeechSpeedManager.clearVoiceCorrection(route)
@@ -114,14 +136,14 @@ class NativeSpeechRatePopupInteractionTest {
             host.setContent {
                 LegadoComposeTheme {
                     val colors = rememberPlayerColors(ReaderSheetStyle.resolve(activity))
-                    Box(Modifier.fillMaxSize()) {
+                    Box(Modifier.fillMaxSize().then(if (predictive) Modifier.background(Color(0xffb8c8d8)) else Modifier)) {
                         QuickSpeedStrip(ReadAloudPlayerPanel.PlayerUiState(speechRate = global.value,
                             followSystemSpeechRate = false, actualRoute = route, voiceSpeedCorrection = correction.value),
                             colors, onOpenGlobalSpeed = { popup.value = 1 }, onOpenVoiceSpeed = { popup.value = 2 },
                             globalEditing = popup.value == 1, correctionEditing = popup.value == 2)
                         if (popup.value == 1) GlobalSpeechRateDialog(global.value, false,
                             onApply = { value, follow -> globalCalls += value to follow; global.value = value },
-                            onDismiss = { popup.value = 0 }, route = SpeechRoute(engineType = SpeechRoute.ENGINE_SYSTEM),
+                            onDismiss = { dismissCalls++; popup.value = 0 }, route = SpeechRoute(engineType = SpeechRoute.ENGINE_SYSTEM),
                             inlineHost = inline)
                         if (popup.value == 2) VoiceSpeedCorrectionDialog(
                             VoiceSpeedTarget(route, "Fixture engine", "Fixture voice"),
@@ -268,6 +290,113 @@ class NativeSpeechRatePopupInteractionTest {
                 active = null
                 settle()
             }
+            if (predictive) {
+                // AndroidX's programmatic native callback dispatch exercises the
+                // actual attached UI route; this is not a physical swipe test.
+                // The synthetic opaque backing makes a fixed corner a real pixel
+                // observation of the scrim, not an inferred animation status.
+                val dispatcher = activity.onBackPressedDispatcher
+                fun event(p: Float, edge: Int = BackEventCompat.EDGE_LEFT) =
+                    BackEventCompat(1f, height / 2f, p, edge)
+                fun visual() = checkNotNull(tag(host,"speed-popup-inline-host").config.getOrNull(InlineRateBackPreviewKey))
+                fun scrimPixel(): Int {
+                    val bitmap = Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888)
+                    return try {
+                        host.draw(Canvas(bitmap))
+                        bitmap.getPixel(2,height - 3)
+                    } finally { bitmap.recycle() }
+                }
+                fun red(pixel: Int) = android.graphics.Color.red(pixel)
+                open("player-speed-global",1)
+                val oldBounds = tag(host,"speed-popup-frame").boundsInRoot
+                val guardedControls = listOf("speed-global-plus", "speed-global-reset", "speed-global-advanced", "speed-popup-close")
+                val retainedActions = guardedControls.map { label ->
+                    checkNotNull(tag(host,label).config.getOrNull(SemanticsActions.OnClick)?.action)
+                }
+                val start = scrimPixel()
+                assertEquals(PredictiveBackPreview.Idle,visual())
+                dispatcher.dispatchOnBackStarted(event(0f))
+                dispatcher.dispatchOnBackProgressed(event(.60f))
+                settle()
+                assertEquals(1,popup.value)
+                assertEquals(0,dismissCalls)
+                assertTrue(globalCalls.isEmpty())
+                assertEquals(160,global.value)
+                assertEquals(oldBounds,tag(host,"speed-popup-frame").boundsInRoot)
+                val progressPixel = scrimPixel()
+                if (predictiveEInk) {
+                    assertEquals(PredictiveBackPreview.Idle,visual())
+                    assertEquals(start,progressPixel)
+                } else {
+                    assertEquals(PredictiveBackPreview(true,.60f,PredictiveBackEdge.LEFT),visual())
+                    assertTrue("Real retained background must brighten as the scrim clears",
+                        red(progressPixel) > red(start))
+                    // Real currently visible action semantics are inactive; even
+                    // an action object retained before the gesture is harmless.
+                    guardedControls.forEach { label ->
+                        val config = tag(host,label).config
+                        assertTrue("Predictive preview disables $label",
+                            SemanticsProperties.Disabled in config || config.getOrNull(SemanticsActions.OnClick)?.action == null)
+                        config.getOrNull(SemanticsActions.OnClick)?.action?.invoke()
+                    }
+                    retainedActions.forEach { it() }
+                    settle()
+                    assertEquals(1,popup.value)
+                    assertEquals(0,dismissCalls)
+                    assertTrue(globalCalls.isEmpty())
+                    assertEquals(160,global.value)
+                    // An outside tap in the live preview must not dismiss the
+                    // modal or click its actual retained underlay.
+                    val t = SystemClock.uptimeMillis()
+                    listOf(MotionEvent.ACTION_DOWN to 0L, MotionEvent.ACTION_UP to 40L).forEach { (action,dt) ->
+                        MotionEvent.obtain(t,t+dt,action,2f,height-3f,0).let { ev ->
+                            try { host.dispatchTouchEvent(ev) } finally { ev.recycle() }
+                        }
+                    }
+                    settle()
+                    assertEquals(1,popup.value)
+                    assertEquals(0,dismissCalls)
+                    assertTrue(globalCalls.isEmpty())
+                }
+                dispatcher.dispatchOnBackProgressed(event(.25f))
+                settle()
+                if (!predictiveEInk) {
+                    assertEquals(PredictiveBackPreview(true,.25f,PredictiveBackEdge.LEFT),visual())
+                    val reversed = red(scrimPixel())
+                    assertTrue(reversed in (red(start)+1) until red(progressPixel))
+                }
+                dispatcher.dispatchOnBackCancelled()
+                settle()
+                assertEquals(PredictiveBackPreview.Idle,visual())
+                assertEquals(start,scrimPixel())
+                guardedControls.forEach { label ->
+                    assertFalse("Cancel restores $label", SemanticsProperties.Disabled in tag(host,label).config)
+                    assertNotNull(tag(host,label).config.getOrNull(SemanticsActions.OnClick)?.action)
+                }
+                assertEquals(oldBounds,tag(host,"speed-popup-frame").boundsInRoot)
+                assertEquals(1,popup.value)
+                assertEquals(0,dismissCalls)
+                assertTrue(globalCalls.isEmpty())
+                assertEquals(160,global.value)
+                dispatcher.dispatchOnBackStarted(event(0f,BackEventCompat.EDGE_RIGHT))
+                dispatcher.dispatchOnBackProgressed(event(.75f,BackEventCompat.EDGE_RIGHT))
+                settle()
+                assertEquals(1,popup.value)
+                dispatcher.onBackPressed()
+                settle()
+                assertEquals(0,popup.value)
+                assertEquals(1,dismissCalls)
+                assertFalse(nodes(host).any { it.config.getOrNull(SemanticsProperties.TestTag) == "speed-popup-inline-host" })
+                assertTrue(globalCalls.isEmpty())
+                open("player-speed-global",1)
+                dispatcher.onBackPressed() // ordinary Back, no predictive start
+                settle()
+                assertEquals(0,popup.value)
+                assertEquals(2,dismissCalls)
+                assertTrue(globalCalls.isEmpty())
+                assertEquals(160,global.value)
+                return
+            }
             settle()
             assertEquals(false, tag(host, "player-speed-global").config.getOrNull(SemanticsProperties.Selected))
             assertEquals(false, tag(host, "player-speed-correction").config.getOrNull(SemanticsProperties.Selected))
@@ -337,6 +466,7 @@ class NativeSpeechRatePopupInteractionTest {
             assertEquals(oldDefault,AppConfig.ttsSpeechRatePercent)
             assertEquals(oldFollow,AppConfig.ttsFlowSys)
         } finally {
+            if (oldDuration != null) durationSetter?.invoke(null,oldDuration)
             host.disposeComposition()
             active?.dismiss()
             owner.pause().stop().destroy()
