@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import android.util.Log
 import android.view.KeyEvent
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
@@ -94,7 +95,41 @@ class BackupRecallCredentialDeviceTest {
         for(i in 0 until node.childCount)first(node.getChild(i),match)?.let{return it}
         return null
     }
-    private fun click(label:String,scroll:Boolean=false){
+    /** Disposable-fixture diagnostics only. Never print node text or content
+     * descriptions, credential input, passphrase or encrypted storage. */
+    private fun activeWindowReceipt():String {
+        val root=inst.uiAutomation.rootInActiveWindow
+        val windows=runCatching{inst.uiAutomation.windows.take(8).joinToString(","){w->
+            val node=w.root
+            "type=${w.type}/active=${w.isActive}/focused=${w.isFocused}/pkg=${node?.packageName}/class=${node?.className}"
+        }}.getOrDefault("unavailable")
+        return "activePkg=${root?.packageName} activeClass=${root?.className} windows=$windows"
+    }
+    private fun receipt(stage:String) {
+        Log.i("LegadoBackupRecallFixture","stage=$stage ${activeWindowReceipt()}")
+    }
+    private fun awaitVisibleCredentialReady(){
+        val ready=ctx.getString(R.string.backup_auto_credential_ready)
+        val title=ctx.getString(R.string.backup_auto_credential)
+        var lastScroll=0L
+        try{
+            await("visible credential-ready settings"){
+                val root=inst.uiAutomation.rootInActiveWindow
+                fun visibleLabel(label:String)=first(root){n->listOf(n.text,n.contentDescription).any{
+                    it?.toString()?.contains(label)==true
+                }}!=null
+                val found=visibleLabel(ready)
+                // Don't scroll the actual row out of view while its check runs.
+                if(!found&&!visibleLabel(title)&&SystemClock.uptimeMillis()-lastScroll>=650){
+                    lastScroll=SystemClock.uptimeMillis()
+                    first(root){it.isScrollable}?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+                }
+                found
+            }
+            receipt("credential_ready_visible")
+        }finally{receipt("credential_ready_await_finished")}
+    }
+    private fun click(label:String,scroll:Boolean=false,stage:String="action"){
         var clicked=false
         await("settings action"){
             val root=inst.uiAutomation.rootInActiveWindow
@@ -105,7 +140,7 @@ class BackupRecallCredentialDeviceTest {
             while(action!=null){
                 if(action.isEnabled&&action.isClickable){
                     clicked=action.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                    if(clicked)break
+                    if(clicked){receipt(stage+"_clicked");break}
                 }
                 action=action.parent
             }
@@ -147,7 +182,11 @@ class BackupRecallCredentialDeviceTest {
             val systemFlags=ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP
             assertTrue("Credential UI is system-owned",(resolved.applicationInfo.flags and systemFlags)!=0)
             val osPackage=resolved.packageName
+            val expectedPackage=confirm.component?.packageName?:confirm.`package`
+            assertTrue("Keyguard intent pins the same trusted system package",
+                expectedPackage!=null&&expectedPackage==osPackage)
             assertNotEquals(ctx.packageName,osPackage)
+            Log.i("LegadoBackupRecallFixture","stage=trusted_resolver package=$osPackage component=${resolved.name}")
             BackupProtectionState.configureNewPassword(ctx,password,password.copyOf(),activateAutomatic=false)
             assertTrue(LocalConfig.edit().putInt(helpKey,1).commit())
             val encrypted=checkNotNull(prefs.getString("password_v1",null))
@@ -165,11 +204,21 @@ class BackupRecallCredentialDeviceTest {
                     return visible
                 }
                 fun request(){
-                    click(ctx.getString(R.string.backup_auto_credential),true)
-                    click(ctx.getString(R.string.backup_reveal_title))
-                    await("OS screen credential UI"){
-                        inst.uiAutomation.rootInActiveWindow?.packageName?.toString()==osPackage
-                    }
+                    awaitVisibleCredentialReady()
+                    click(ctx.getString(R.string.backup_auto_credential),true,"credential_menu")
+                    click(ctx.getString(R.string.backup_reveal_title),stage="recall_option")
+                    var previous:String?=null
+                    var changes=0
+                    try{
+                        await("OS screen credential UI"){
+                            val window=activeWindowReceipt()
+                            if(window!=previous&&changes<12){
+                                previous=window;changes++
+                                Log.i("LegadoBackupRecallFixture","stage=await_os_window expected=$osPackage $window")
+                            }
+                            inst.uiAutomation.rootInActiveWindow?.packageName?.toString()==osPackage
+                        }
+                    }finally{receipt("os_window_await_finished")}
                     // No app acknowledgement or injected credential result.
                 }
                 request()

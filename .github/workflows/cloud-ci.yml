@@ -1845,6 +1845,11 @@ jobs:
           }
           trap 'cleanup_recall || true' EXIT
           run_group backup-recall 'io.legado.app.help.storage.BackupRecallCredentialDeviceTest#actualScreenCredentialCancelSuccessAndSecureReveal' -e backup_recall_fixture disposable-emulator-only
+          # Capture only bounded sanitized reason/window-stage diagnostics before
+          # independent DAV or final logcat can evict them; never dump UI/text or PIN.
+          timeout 15 adb -s "$serial" logcat -d -t 4000 -s LegadoBackupRecallFixture:I LegadoBackupRecall:D '*:S' \
+            > visual-device-results/stage5-backup-recall-diagnostic.txt 2>/dev/null || \
+            printf '%s\n' 'sanitized diagnostic capture unavailable' >> visual-device-results/stage5-backup-recall-diagnostic.txt
           cleanup_recall
           trap - EXIT
           python3 .github/scripts/compose-stage5-independent-dav.py --serial "${SERIALS[0]}" \

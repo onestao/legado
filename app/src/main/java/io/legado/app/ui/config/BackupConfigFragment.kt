@@ -17,6 +17,7 @@ import androidx.fragment.app.activityViewModels
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import io.legado.app.R
+import io.legado.app.BuildConfig
 import io.legado.app.lib.webdav.DefaultWebDavAuthority
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.PreferKey
@@ -92,7 +93,10 @@ class BackupConfigFragment : ComposeSettingFragment(), MenuProvider {
     private val revealGate=BackupRevealRequestGate()
     private var revealJob:Job?=null
     private val revealLauncher=registerForActivityResult(ActivityResultContracts.StartActivityForResult()){result->
-        if(revealGate.acceptDeviceResult(result.resultCode))showAuthenticatedRevealIfResumed()
+        recallTrace(if(result.resultCode==android.app.Activity.RESULT_OK)RecallStage.OS_RESULT_OK else RecallStage.OS_RESULT_OTHER)
+        val accepted=revealGate.acceptDeviceResult(result.resultCode)
+        recallTrace(if(accepted)RecallStage.GRANT_ACCEPTED else RecallStage.GRANT_REJECTED)
+        if(accepted)showAuthenticatedRevealIfResumed()
     }
     private class PendingBackup(val basic:Boolean)
     private var pendingBackup:PendingBackup?=null
@@ -585,6 +589,7 @@ class BackupConfigFragment : ComposeSettingFragment(), MenuProvider {
     private fun dialogHost()=BackupDialogHost(requireContext(),viewLifecycleOwner,childFragmentManager)
 
     private fun refreshAutomaticCredentialStatus(){
+        recallTrace(RecallStage.CHECK_STARTED)
         val epoch=++credentialCheckEpoch
         automaticCredentialReady=null
         refreshSettings()
@@ -592,6 +597,7 @@ class BackupConfigFragment : ComposeSettingFragment(), MenuProvider {
             val ready=withContext(IO){BackupProtectionState.fullCredentialReady(appCtx)}
             if(epoch==credentialCheckEpoch&&isAdded&&view!=null){
                 automaticCredentialReady=ready
+                recallTrace(if(ready)RecallStage.CHECK_READY else RecallStage.CHECK_MISSING)
                 refreshSettings()
             }
         }
@@ -686,11 +692,12 @@ class BackupConfigFragment : ComposeSettingFragment(), MenuProvider {
         if(backupJob?.isActive==true||restoreJob?.isActive==true||revealJob?.isActive==true||pendingBackup!=null){
             toastOnUi(R.string.backup_protection_busy);return
         }
+        recallTrace(RecallStage.MENU_OPEN)
         showComposeActionListDialog(title=getString(R.string.backup_auto_credential),
             labels=listOf(R.string.backup_protection_new,R.string.backup_protection_reuse,R.string.backup_reveal_title).map{getString(it)},
             descriptions=listOf(R.string.backup_auto_new_help,R.string.backup_auto_reuse_help,R.string.backup_reveal_menu_help).map{getString(it)},
             onSelected={index->
-                if(index==2)requestSavedReveal()
+                if(index==2){recallTrace(RecallStage.MENU_RECALL_SELECTED);requestSavedReveal()}
                 else changeProtection{
                     val host=dialogHost()
                     when(index){
@@ -703,15 +710,34 @@ class BackupConfigFragment : ComposeSettingFragment(), MenuProvider {
     }
 
 
+    // Debug-only bounded enum, never include passwords, exceptions, intents or raw package names.
+    private enum class RecallStage{
+        CHECK_STARTED,CHECK_READY,CHECK_MISSING,MENU_OPEN,MENU_RECALL_SELECTED,
+        REQUEST_ENTER,REQUEST_NOT_RESUMED,REQUEST_BUSY,REQUEST_CHECKING,REQUEST_MISSING,
+        KEYGUARD_UNAVAILABLE,CHALLENGE_NULL,RESOLVER_NULL,EXPECTED_PACKAGE_NULL,
+        RESOLVER_PACKAGE_MISMATCH,RESOLVER_NON_SYSTEM,RESOLVER_VERIFIED,RESOLVER_EXCEPTION,
+        GATE_BUSY,LAUNCH_BEGIN,LAUNCH_RETURNED,LAUNCH_EXCEPTION,OS_RESULT_OK,OS_RESULT_OTHER,
+        GRANT_ACCEPTED,GRANT_REJECTED,GRANT_NOT_RESUMED,GRANT_TAKEN,GRANT_BUSY,
+        REVEAL_SHOWN,REVEAL_FAILED,RESUME,PAUSE,DESTROY_VIEW
+    }
+    private fun recallTrace(stage:RecallStage){
+        if(BuildConfig.DEBUG)android.util.Log.i("LegadoBackupRecall",stage.name)
+    }
+
     /** Only a genuine Android credential activity result can authorize reveal.
      * No device authentication, no reveal; a missing key cannot be regenerated here. */
     @Suppress("DEPRECATION")
     private fun requestSavedReveal(){
-        if(!isAdded||view==null||!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))return
+        recallTrace(RecallStage.REQUEST_ENTER)
+        if(!isAdded||view==null||!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)){
+            recallTrace(RecallStage.REQUEST_NOT_RESUMED);return
+        }
         if(backupJob?.isActive==true||restoreJob?.isActive==true||revealJob?.isActive==true||pendingBackup!=null){
+            recallTrace(RecallStage.REQUEST_BUSY)
             toastOnUi(R.string.backup_protection_busy);return
         }
         if(automaticCredentialReady!=true){
+            recallTrace(if(automaticCredentialReady==null)RecallStage.REQUEST_CHECKING else RecallStage.REQUEST_MISSING)
             toastOnUi(if(automaticCredentialReady==null)R.string.backup_auto_credential_checking else R.string.backup_auto_credential_missing)
             return
         }
@@ -719,11 +745,13 @@ class BackupConfigFragment : ComposeSettingFragment(), MenuProvider {
         val challenge=try{
             val keyguard=context.getSystemService(KeyguardManager::class.java)
             if(keyguard==null||!keyguard.isDeviceSecure){
+                recallTrace(RecallStage.KEYGUARD_UNAVAILABLE)
                 toastOnUi(R.string.backup_reveal_auth_unavailable);return
             }
             val intent=keyguard.createConfirmDeviceCredentialIntent(
                 getString(R.string.backup_reveal_title),getString(R.string.backup_reveal_auth_description))
             if(intent==null){
+                recallTrace(RecallStage.CHALLENGE_NULL)
                 toastOnUi(R.string.backup_reveal_auth_unavailable);return
             }
             // Pin the resolved system activity; refuse a third-party resolver.
@@ -732,26 +760,44 @@ class BackupConfigFragment : ComposeSettingFragment(), MenuProvider {
             val expectedPackage=intent.component?.packageName?:intent.`package`
             if(resolved==null||expectedPackage==null||resolved.packageName!=expectedPackage||
                 (resolved.applicationInfo.flags and systemFlags)==0){
+                recallTrace(when{
+                    resolved==null->RecallStage.RESOLVER_NULL
+                    expectedPackage==null->RecallStage.EXPECTED_PACKAGE_NULL
+                    resolved.packageName!=expectedPackage->RecallStage.RESOLVER_PACKAGE_MISMATCH
+                    else->RecallStage.RESOLVER_NON_SYSTEM
+                })
                 toastOnUi(R.string.backup_reveal_auth_unavailable);return
             }
+            recallTrace(RecallStage.RESOLVER_VERIFIED)
             intent.apply{component=ComponentName(resolved.packageName,resolved.name)}
         }catch(_:Exception){
+            recallTrace(RecallStage.RESOLVER_EXCEPTION)
             toastOnUi(R.string.backup_reveal_auth_unavailable);return
         }
         if(!revealGate.begin()){
+            recallTrace(RecallStage.GATE_BUSY)
             toastOnUi(R.string.backup_protection_busy);return
         }
-        try{revealLauncher.launch(challenge)}
+        try{
+            recallTrace(RecallStage.LAUNCH_BEGIN)
+            revealLauncher.launch(challenge)
+            recallTrace(RecallStage.LAUNCH_RETURNED)
+        }
         catch(_:Exception){
+            recallTrace(RecallStage.LAUNCH_EXCEPTION)
             revealGate.launchFailed()
             toastOnUi(R.string.backup_reveal_auth_unavailable)
         }
     }
 
     private fun showAuthenticatedRevealIfResumed(){
-        if(!isAdded||view==null||!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))return
+        if(!isAdded||view==null||!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)){
+            recallTrace(RecallStage.GRANT_NOT_RESUMED);return
+        }
         val grant=revealGate.takeGrant() ?: return
+        recallTrace(RecallStage.GRANT_TAKEN)
         if(backupJob?.isActive==true||restoreJob?.isActive==true||revealJob?.isActive==true||pendingBackup!=null){
+            recallTrace(RecallStage.GRANT_BUSY)
             grant.revoke();toastOnUi(R.string.backup_protection_busy);return
         }
         revealJob=viewLifecycleOwner.lifecycleScope.launch{
@@ -762,21 +808,23 @@ class BackupConfigFragment : ComposeSettingFragment(), MenuProvider {
                 if(!isAdded||view==null||!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))return@launch
                 val words=held.getAndSet(null)?:return@launch
                 val dialog=SavedBackupPassphraseDialog.create(words)
-                try{dialog.showNow(childFragmentManager,"saved-backup-reveal")}
+                try{dialog.showNow(childFragmentManager,"saved-backup-reveal");recallTrace(RecallStage.REVEAL_SHOWN)}
                 catch(error:Exception){dialog.clearSecret();throw error}
             }catch(cancelled:CancellationException){throw cancelled}
-            catch(_:Exception){toastOnUi(R.string.backup_reveal_failed)}
+            catch(_:Exception){recallTrace(RecallStage.REVEAL_FAILED);toastOnUi(R.string.backup_reveal_failed)}
             finally{grant.revoke();held.getAndSet(null)?.fill('\u0000')}
         }
     }
 
     override fun onResume(){
         super.onResume()
+        recallTrace(RecallStage.RESUME)
         // ActivityResult can be delivered at ON_START, before Fragment ON_RESUME.
         view?.post{showAuthenticatedRevealIfResumed()}
     }
 
     override fun onPause(){
+        recallTrace(RecallStage.PAUSE)
         revealGate.cancelAuthorized()
         revealJob?.cancel()
         (childFragmentManager.findFragmentByTag("saved-backup-reveal") as? SavedBackupPassphraseDialog)
@@ -963,6 +1011,7 @@ class BackupConfigFragment : ComposeSettingFragment(), MenuProvider {
     }
 
     override fun onDestroyView(){
+        recallTrace(RecallStage.DESTROY_VIEW)
         revealGate.invalidateView()
         revealJob?.cancel();revealJob=null
         pendingBackup=null
