@@ -308,7 +308,8 @@ class GateTests(unittest.TestCase):
                     data[key]+=f"\nrealSpecular stage={stage} changedRim=12 sectorLumaDelta=[0.0, 0.75, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] directionalSpread=0.75"
                 data[key]+="\nrealHeld="+observation("true",.8,45)+"\nrealDrag="+observation("true",.8,90)
             else:
-                data[key]+="\nCENTERED_CONTROL chromaticPixels=0 originalPositiveThreshold=9 positiveGate=NOT_APPLICABLE"
+                marker="OFFSET_NEUTRAL_CONTROL" if key=="player-tts" else "CENTERED_CONTROL"
+                data[key]+=f"\n{marker} chromaticPixels=0 originalPositiveThreshold=9 positiveGate=NOT_APPLICABLE"
         for key,names in files.items():
             for name in names:
                 f=self.base/"pixelcopy"/name
@@ -381,8 +382,11 @@ class GateTests(unittest.TestCase):
                 with self.assertRaises(AssertionError): verify(self.base,status)
             metric.write_text(original+"\n"+original.splitlines()[1])
             with self.assertRaises(AssertionError): verify(self.base,status)
-            metric.write_text(original+"\nCENTERED_CONTROL chromaticPixels=9 originalPositiveThreshold=9 positiveGate=NOT_APPLICABLE")
-            with self.assertRaises(AssertionError): verify(self.base,status)
+            for invalid in ("CENTERED_CONTROL", "OFFSET_NEUTRAL_CONTROL"):
+                metric.write_text(original+f"\n{invalid} chromaticPixels=9 originalPositiveThreshold=9 positiveGate=NOT_APPLICABLE")
+                with self.assertRaises(AssertionError): verify(self.base,status)
+                metric.write_text(original+f"\n{invalid} malformed")
+                with self.assertRaises(AssertionError): verify(self.base,status)
             metric.write_text(original)
             for name in files[key]:
                 capture=self.base/"pixelcopy"/name
@@ -392,8 +396,19 @@ class GateTests(unittest.TestCase):
                 capture.write_bytes(original_bytes)
         for key in ("player-tts","player-audio"):
             metric=self.base/"pixelcopy"/files[key][-1]
-            metric.write_text(data[key].replace("CENTERED_CONTROL","MISSING_CENTERED_CONTROL"))
-            with self.assertRaises(AssertionError): verify(self.base,status)
+            marker="OFFSET_NEUTRAL_CONTROL" if key=="player-tts" else "CENTERED_CONTROL"
+            swapped="CENTERED_CONTROL" if key=="player-tts" else "OFFSET_NEUTRAL_CONTROL"
+            original=data[key]
+            marker_line=next(line for line in original.splitlines() if line.startswith(marker))
+            for invalid in (original.replace(marker,"MISSING_CONTROL"),
+                            original.replace(marker,swapped),
+                            original+"\n"+marker_line,
+                            original+"\n"+marker_line.replace(marker,swapped),
+                            original+f"\n{marker} malformed",
+                            original.replace("chromaticPixels=0","chromaticPixels=1"),
+                            original.replace("originalPositiveThreshold=9","originalPositiveThreshold=8")):
+                metric.write_text(invalid)
+                with self.assertRaises(AssertionError): verify(self.base,status)
             metric.write_text(data[key].replace("changed=18 ","changed=17 "))
             with self.assertRaises(AssertionError): verify(self.base,status)
             metric.write_text(data[key])

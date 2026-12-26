@@ -67,13 +67,17 @@ def verify_player_optics(data, group):
         r"^rect=.+ roi=(\d+) changed=(\d+) chromaticDeltaPixels=(\d+) maxChromaticDelta=(\d+)$", group))
     assert roi > 0 and max(4,roi//500) <= changed <= roi and 0 <= fringe <= changed and 0 <= delta <= 510, group
     threshold = max(2,roi//1000)
-    # The original centered source is an explicit measured control, NOT a
-    # successful fringe proof. The two illustrated cases remain positive.
-    controls = re.findall(r"^CENTERED_CONTROL chromaticPixels=(\d+) originalPositiveThreshold=(\d+) positiveGate=NOT_APPLICABLE$",data,re.M)
+    # Plain TTS now uses the measured offset-neutral source; plain audio
+    # remains centered. Neither is a positive fringe proof. The two
+    # illustrated cases must independently satisfy the original threshold.
+    marker_lines = re.findall(r"^(?:CENTERED_CONTROL|OFFSET_NEUTRAL_CONTROL).*",data,re.M)
+    controls = re.findall(r"^(CENTERED_CONTROL|OFFSET_NEUTRAL_CONTROL) chromaticPixels=(\d+) originalPositiveThreshold=(\d+) positiveGate=NOT_APPLICABLE$",data,re.M)
+    assert len(marker_lines)==len(controls), (group,"malformed neutral control classification")
     if illustrated:
         assert not controls and fringe >= threshold and delta >= 3, (group,"actual positive RGB fringe")
     else:
-        assert controls == [(str(fringe),str(threshold))], (group,"exact centered control classification")
+        expected = "OFFSET_NEUTRAL_CONTROL" if group=="player-tts" else "CENTERED_CONTROL"
+        assert controls == [(expected,str(fringe),str(threshold))], (group,"exact case-specific neutral control classification")
     for name, mode in (("before","false"),("after","true")):
         observed = one(data, rf"^{name}=(Observation\(.+)$", group)
         assert "sampleAvailable=true" in observed and f"actualChromatic={mode}" in observed and "coverReady=true" in observed, (group,name)

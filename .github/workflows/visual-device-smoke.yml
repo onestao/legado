@@ -70,11 +70,41 @@ jobs:
                                     previous=='cecc8852f4f363be28043913ebe1172634631db2' and
                                     pin['build_head']=='b793a727172a05188aec1326465c874b00ecee61' and
                                     pin['build_run']==51930161104)
+          # Exact parser/fixture correction for the already-tested source pair.
+          # No general ancestor, branch-name, or changed-file allowlist bypass.
+          def exact_offset_control_retry(pin, previous, git):
+              if not (pin['build_branch']=='compose' and
+                      previous=='f43079f7571d3753a16c4de654bd884d2ad82232' and
+                      pin['build_head']=='17a789c4ffa0318681ae609ca1f9e622faaeaf36' and
+                      pin['build_run']==52004694769):
+                  return False
+              assert git('rev-parse','HEAD^')==previous
+              assert git('rev-parse',previous+'^')==pin['build_head']
+              assert git('diff','--name-only',pin['build_head'],previous)=='.github/visual-device-pin.json'
+              assert set(git('diff','--name-only',previous,'HEAD').splitlines())=={
+                  '.github/workflows/visual-device-smoke.yml',
+                  '.github/scripts/verify-phase4-device.py',
+                  '.github/scripts/test-compose-qa-gates.py'}
+              expected_blobs={
+                  '.github/visual-device-pin.json':'e6516b450f589209356493d7a4f68f2cbd078e74',
+                  '.github/scripts/verify-phase4-device.py':'b52f02b84b6b0bfdc860209fe5a1343dabee9957',
+                  '.github/scripts/test-compose-qa-gates.py':'1fafffcd46565172775ff5f1e14da0519e028490'}
+              for path, sha in expected_blobs.items():
+                  assert git('rev-parse','HEAD:'+path)==sha and git('hash-object',path)==sha, path
+              assert git('rev-parse',previous+':.github/visual-device-pin.json')==expected_blobs['.github/visual-device-pin.json']
+              assert git('rev-parse',pin['build_head']+':.github/scripts/verify-phase4-device.py')=='ea8ebd93fa6370e9bff2cf7d5f19d9a7e4fd5183'
+              assert git('rev-parse',pin['build_head']+':.github/scripts/test-compose-qa-gates.py')=='2e07f0e564b3d33c9b1af64819dbe03fdb2345dd'
+              return True
+          git=lambda *args: subprocess.check_output(['git',*args],text=True).strip()
+          offset_control_retry=exact_offset_control_retry(pin,previous,git)
           if pin['build_branch']=='compose':
               if previous!=pin['build_head']:
                   git=lambda *args: subprocess.check_output(['git',*args],text=True).strip()
                   assert git('rev-parse','HEAD^')==previous
-                  if isolated_guest_retry:
+                  if offset_control_retry:
+                      # The exact pair and exact changed blobs were checked above.
+                      assert has_phase4 and has_reader_glass
+                  elif isolated_guest_retry:
                       if previous=='64c0f543c971b0b7a383930ae7efa58ea2832550':
                           assert git('rev-parse',previous+'^')=='04e8417c4ffab25a882893143206faae6c475d28'
                           assert git('rev-parse',previous+'~2')=='b5f6969f6d47d135f67086479101a71b404810bb'
@@ -118,6 +148,8 @@ jobs:
           changed=set(subprocess.check_output(['git','diff','--name-only',pin['build_head'],'HEAD'],text=True).splitlines())
           allowed={'.github/visual-device-pin.json','.github/workflows/cloud-ci.yml',
                    '.github/workflows/visual-device-smoke.yml','.github/scripts/visual-device-smoke.py'}
+          if offset_control_retry:
+              allowed|={'.github/scripts/verify-phase4-device.py','.github/scripts/test-compose-qa-gates.py'}
           assert changed and changed<=allowed, f'Refusing an APK built from different application source: {changed-allowed}'
           # The Phase4 suite is defined in the exact source build, never chosen
           # by the marker. A marker omitting the suite cannot silently run only old tests.
@@ -131,11 +163,15 @@ jobs:
           phys_paths=('.github/scripts/run-predictive-physical-device.sh','.github/scripts/decode-predictive-wm-back.py')
           assert all((subprocess.run(['git','cat-file','-e',pin['build_head']+':'+path],capture_output=True).returncode==0)==has_predictive_system for path in phys_paths), 'Physical Back test and proof scripts must match exact source'
           if has_phase4:
-              assert pin['build_branch']=='compose' and (pin['build_head']==previous or isolated_guest_retry or paginated_artifact_retry)
+              assert pin['build_branch']=='compose' and (pin['build_head']==previous or isolated_guest_retry or paginated_artifact_retry or offset_control_retry)
               assert subprocess.check_output(['git','rev-parse','HEAD^'],text=True).strip()==previous
               expected_changed={'.github/visual-device-pin.json'}
               if isolated_guest_retry or paginated_artifact_retry: expected_changed.add('.github/workflows/visual-device-smoke.yml')
-              assert changed==expected_changed, 'Phase4 requires exact pin-only child or approved workflow-only guest recovery'
+              if offset_control_retry:
+                  expected_changed|={'.github/workflows/visual-device-smoke.yml',
+                                    '.github/scripts/verify-phase4-device.py',
+                                    '.github/scripts/test-compose-qa-gates.py'}
+              assert changed==expected_changed, 'Phase4 requires exact pin-only child or explicitly reviewed recovery'
               assert pin.get('instrumentation'), 'Phase4 requires matching test APK'
           mapping={'BUILD_BRANCH':'build_branch','BUILD_RUN':'build_run','BUILD_HEAD':'build_head',
                    'BUILD_ARTIFACT':'artifact_name','BUILD_ARTIFACT_ID':'artifact_id',
@@ -173,6 +209,7 @@ jobs:
               fp.write(f"has_phase4={'true' if has_phase4 else 'false'}\n")
               fp.write(f"has_reader_glass={'true' if has_reader_glass else 'false'}\n")
               fp.write(f"has_predictive_system={'true' if has_predictive_system else 'false'}\n")
+              fp.write(f"offset_control_retry={'true' if offset_control_retry else 'false'}\n")
               boundary_path='app/src/androidTest/java/io/legado/app/model/ReadBookBoundaryDiagnosticDeviceTest.kt'
               boundary_exists=subprocess.run(['git','cat-file','-e',pin['build_head']+':'+boundary_path],capture_output=True).returncode==0
               fp.write(f"has_boundary_diagnostic={'true' if boundary_exists else 'false'}\n")
@@ -191,7 +228,29 @@ jobs:
                   ('.github/scripts/run-feedback-hardware-diagnostics.sh','.github/scripts/run-settings-predictive-device.sh','.github/scripts/verify-settings-predictive-device.py')), 'Feedback proof scripts mismatch'
               fp.write(f"has_feedback_diagnostics={'true' if feedback else 'false'}\n")
           pathlib.Path('visual-device-results/device-pin.json').write_text(json.dumps(pin,indent=2)+'\n')
+          if offset_control_retry:
+              import hashlib
+              verifier_paths=('.github/workflows/visual-device-smoke.yml','.github/scripts/verify-phase4-device.py',
+                              '.github/scripts/test-compose-qa-gates.py')
+              files={}
+              for path in verifier_paths:
+                  blob=git('rev-parse','HEAD:'+path)
+                  assert git('hash-object',path)==blob,path
+                  files[path]={'git_blob':blob,'sha256':hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()}
+              proof={'source_commit':pin['build_head'],'source_tree':git('rev-parse',pin['build_head']+'^{tree}'),
+                     'source_ci_run':pin['build_run'],'prior_pin_commit':previous,
+                     'pin_blob':git('rev-parse','HEAD:.github/visual-device-pin.json'),
+                     'verifier_commit':git('rev-parse','HEAD'),'verifier_tree':git('rev-parse','HEAD^{tree}'),
+                     'files':files}
+              assert proof['verifier_commit']==env['GITHUB_SHA']
+              pathlib.Path('visual-device-results/verifier-provenance.json').write_text(json.dumps(proof,indent=2)+'\n')
           PY
+      - name: Verify reviewed offset-control parser fixtures before boot
+        if: ${{ steps.pin.outputs.offset_control_retry == 'true' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/test-compose-qa-gates.py 2>&1 | tee visual-device-results/offset-control-fixtures.log
       - name: Verify exact original build and retained artifact
         env:
           GH_TOKEN: ${{ github.token }}
