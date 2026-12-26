@@ -344,14 +344,17 @@
             android:launchMode="standard" />
         <activity
             android:name=".ui.config.AdvancedTitleManageActivity"
+            android:enableOnBackInvokedCallback="true"
             android:exported="false"
             android:launchMode="standard" />
         <activity
             android:name=".ui.config.AdvancedTipManageActivity"
+            android:enableOnBackInvokedCallback="true"
             android:exported="false"
             android:launchMode="standard" />
         <activity
             android:name=".ui.config.ShareNoteTemplateManageActivity"
+            android:enableOnBackInvokedCallback="true"
             android:launchMode="standard" />
         <activity
             android:name=".ui.config.EpubLoadingTemplateManageActivity"
@@ -360,6 +363,7 @@
             android:exported="false" />
         <activity
             android:name=".ui.config.EpubLoadingTemplatePreviewActivity"
+            android:enableOnBackInvokedCallback="true"
             android:label="@string/epub_loading_preview"
             android:exported="false" />
         <activity

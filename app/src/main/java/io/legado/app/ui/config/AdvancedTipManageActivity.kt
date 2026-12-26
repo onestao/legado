@@ -46,6 +46,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class AdvancedTipManageActivity : BaseActivity<ActivityThemeManageBinding>() {
+    override val usePlatformRootBack get() = !io.legado.app.help.config.AppConfig.isEInkMode
 
     companion object {
         const val EXTRA_SLOT = "slot"

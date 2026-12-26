@@ -42,6 +42,7 @@ import kotlinx.coroutines.withContext
 
 class AdvancedTitleManageActivity : BaseActivity<ActivityThemeManageBinding>(),
     AdvancedTitleConfigDialog.Host {
+    override val usePlatformRootBack get() = !io.legado.app.help.config.AppConfig.isEInkMode
 
     override val binding by viewBinding(ActivityThemeManageBinding::inflate)
 

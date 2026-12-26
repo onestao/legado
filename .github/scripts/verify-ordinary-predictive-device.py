@@ -13,16 +13,20 @@ decode = runpy.run_path(str(Path(__file__).with_name("decode-predictive-wm-back.
 NAMES = ("settings-child-before","settings-child-held","settings-child-cancelled",
          "settings-child-commit-held","settings-parent-return","settings-parent-held",
          "list-before","list-held","list-cancelled","list-commit-held","main-return",
-         *tuple(prefix+"-"+stage for prefix in ("a2-dict","a2-bubble")
+         *tuple(prefix+"-"+stage for prefix in ("a2-dict","a2-bubble","a3-share")
                 for stage in ("before","held","cancelled","commit-held","return")))
 HELD = {"settings-child-held":"ConfigActivity","settings-child-commit-held":"ConfigActivity",
         "settings-parent-held":"MainActivity","list-held":"MainActivity","list-commit-held":"MainActivity",
         "a2-dict-held":"MainActivity","a2-dict-commit-held":"MainActivity",
-        "a2-bubble-held":"ConfigActivity","a2-bubble-commit-held":"ConfigActivity"}
-PNG_ONLY=("settings-parent-before","main-before-list","a2-dict-parent-before","a2-bubble-parent-before")
+        "a2-bubble-held":"ConfigActivity","a2-bubble-commit-held":"ConfigActivity",
+        "a3-share-held":"ConfigActivity","a3-share-commit-held":"ConfigActivity"}
+PNG_ONLY=("settings-parent-before","main-before-list","a2-dict-parent-before","a2-bubble-parent-before","a3-share-parent-before")
 A2_PHYSICAL={"DictRuleActivity","BubbleManageActivity"}
 A2_ORDINARY={"BookshelfTagManageActivity","RuleSubActivity","AutoTaskActivity","TxtTocRuleActivity",
              "CoverCollectionManageActivity","EpubLoadingTemplateManageActivity"}
+
+A3_PHYSICAL={"ShareNoteTemplateManageActivity"}
+A3_ORDINARY={"AdvancedTitleManageActivity","AdvancedTipManageActivity","EpubLoadingTemplatePreviewActivity"}
 
 def verify(path):
     p=Path(path)
@@ -37,6 +41,11 @@ def verify(path):
         f"A2_RUNTIME_QUIET={name} TERMINAL_RETURN=PASS PHYSICAL_CANCEL_COMMIT=PASS" for name in A2_PHYSICAL}
     assert len(a2)==8 and set(a2)==expected_a2,"missing/duplicate A2 quiet/return receipt"
     assert "A2_ACTUAL_ROOTS_RUNTIME_QUIET_AND_TERMINAL=8/8 PHYSICAL_REPRESENTATIVES=2/2" in log
+    a3=[line for line in log.splitlines() if line.startswith("A3_RUNTIME_QUIET=")]
+    expected_a3={f"A3_RUNTIME_QUIET={name} TERMINAL_RETURN=PASS" for name in A3_ORDINARY}|{
+        f"A3_RUNTIME_QUIET={name} TERMINAL_RETURN=PASS PHYSICAL_CANCEL_COMMIT=PASS" for name in A3_PHYSICAL}
+    assert len(a3)==4 and set(a3)==expected_a3,"missing/duplicate A3 quiet/return receipt"
+    assert "A3_ACTUAL_ROOTS_RUNTIME_QUIET_AND_TERMINAL=4/4 PHYSICAL_REPRESENTATIVES=1/1" in log
     geometry=set()
     data={}
     for name in NAMES+PNG_ONLY:
@@ -59,7 +68,9 @@ def verify(path):
     print(json.dumps({"os_server_cross_activity_gate":"PASS" if not failures else "NOT_PROVED",
                       "whole_display_previous_page_visual_review":"REQUIRED",
                       "a2_runtime_quiet_ordinary_roots":sorted(A2_ORDINARY),
-                      "a2_physical_representatives":sorted(A2_PHYSICAL),"failed":failures,
+                      "a2_physical_representatives":sorted(A2_PHYSICAL),
+                      "a3_runtime_quiet_ordinary_roots":sorted(A3_ORDINARY),
+                      "a3_physical_representatives":sorted(A3_PHYSICAL),"failed":failures,
                       "decoded":data},indent=2))
     return not failures
 

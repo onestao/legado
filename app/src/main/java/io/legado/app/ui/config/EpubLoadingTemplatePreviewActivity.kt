@@ -17,6 +17,7 @@ import io.legado.app.help.config.EpubLoadingTemplateStore
 import io.legado.app.ui.book.read.epub.EpubLoadingPreviewView
 
 class EpubLoadingTemplatePreviewActivity : BaseActivity<ViewBinding>(imageBg = false) {
+    override val usePlatformRootBack get() = !io.legado.app.help.config.AppConfig.isEInkMode
     private val preview by lazy {
         EpubLoadingPreviewView(this).apply {
             fullSize = true

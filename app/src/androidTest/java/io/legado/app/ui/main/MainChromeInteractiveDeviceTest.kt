@@ -1195,7 +1195,7 @@ class MainChromeInteractiveDeviceTest {
                     awaitA2Return(from,section,child)
                     log.appendText("A2_RUNTIME_QUIET=${type.simpleName} TERMINAL_RETURN=PASS\n")
                 }
-                fun physicalA2(from:Activity,section:String?,type:Class<out androidx.activity.ComponentActivity>,name:String) {
+                fun physicalA2(from:Activity,section:String?,type:Class<out androidx.activity.ComponentActivity>,name:String,family:String="A2") {
                     capture("$name-parent-before")
                     val child=launchA2(from,type)
                     capture("$name-before");dump("$name-before")
@@ -1205,7 +1205,7 @@ class MainChromeInteractiveDeviceTest {
                     gesture(w,h,MotionEvent.ACTION_UP) { capture("$name-commit-held");dump("$name-commit-held") }
                     awaitA2Return(from,section,child)
                     SystemClock.sleep(320);capture("$name-return");dump("$name-return")
-                    log.appendText("A2_RUNTIME_QUIET=${type.simpleName} TERMINAL_RETURN=PASS PHYSICAL_CANCEL_COMMIT=PASS\n")
+                    log.appendText("${family}_RUNTIME_QUIET=${type.simpleName} TERMINAL_RETURN=PASS PHYSICAL_CANCEL_COMMIT=PASS\n")
                 }
                 // Main directly owns the actual list Activity predecessor.
                 physicalA2(mainHost,null,io.legado.app.ui.dict.rule.DictRuleActivity::class.java,"a2-dict")
@@ -1227,6 +1227,43 @@ class MainChromeInteractiveDeviceTest {
                     io.legado.app.ui.config.BubbleManageActivity::class.java,"a2-bubble")
                 ordinaryA2(readerAppearance,AppearanceSection.READER.name,
                     io.legado.app.ui.config.EpubLoadingTemplateManageActivity::class.java)
+                // A3: reader presentation list roots preserve existing editor/dialog owners.
+                // Share template uses its actual appearance predecessor. Advanced lists
+                // here are explicit Activity launches: runtime/terminal proof only.
+                physicalA2(readerAppearance,AppearanceSection.READER.name,
+                    io.legado.app.ui.config.ShareNoteTemplateManageActivity::class.java,"a3-share","A3")
+                fun ordinaryA3(from:Activity,section:String?,type:Class<out androidx.activity.ComponentActivity>,
+                    extras:(Intent)->Unit = {}) {
+                    main("launch A3 ${type.simpleName}") {
+                        from.startActivity(Intent(from,type).apply { extras(this) })
+                    }
+                    val child=awaitPage(type) as androidx.activity.ComponentActivity
+                    assertQuiet(child)
+                    bounded("A3 ordinary system Back key") {
+                        val down=SystemClock.uptimeMillis()
+                        for(action in intArrayOf(android.view.KeyEvent.ACTION_DOWN,android.view.KeyEvent.ACTION_UP)) {
+                            val event=android.view.KeyEvent(down,SystemClock.uptimeMillis(),action,
+                                android.view.KeyEvent.KEYCODE_BACK,0)
+                            assertTrue(automation.injectInputEvent(event,true))
+                        }
+                    }
+                    awaitA2Return(from,section,child)
+                    log.appendText("A3_RUNTIME_QUIET=${type.simpleName} TERMINAL_RETURN=PASS\n")
+                }
+                ordinaryA3(readerAppearance,AppearanceSection.READER.name,
+                    io.legado.app.ui.config.AdvancedTitleManageActivity::class.java)
+                ordinaryA3(readerAppearance,AppearanceSection.READER.name,
+                    io.legado.app.ui.config.AdvancedTipManageActivity::class.java) {
+                    it.putExtra("slot","HEADER")
+                }
+                val epubHost=launchA2(readerAppearance,io.legado.app.ui.config.EpubLoadingTemplateManageActivity::class.java)
+                ordinaryA3(epubHost,null,io.legado.app.ui.config.EpubLoadingTemplatePreviewActivity::class.java) {
+                    it.putExtra("templateId",io.legado.app.help.config.EpubLoadingTemplateStore.selected(epubHost).id)
+                    it.putExtra("night",false)
+                }
+                main("close A3 epub template parent") { epubHost.finish() }
+                awaitA2Return(readerAppearance,AppearanceSection.READER.name,epubHost)
+                log.appendText("A3_ACTUAL_ROOTS_RUNTIME_QUIET_AND_TERMINAL=4/4 PHYSICAL_REPRESENTATIVES=1/1\n")
                 // Close the fixture's parent only after its two child routes
                 // returned, so no leftover window can invalidate the next case.
                 main("close A2 reader appearance parent") { readerAppearance.finish() }

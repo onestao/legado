@@ -34,6 +34,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 class ShareNoteTemplateManageActivity : BaseActivity<ActivityThemeManageBinding>() {
+    override val usePlatformRootBack get() = !io.legado.app.help.config.AppConfig.isEInkMode
 
     override val binding by viewBinding(ActivityThemeManageBinding::inflate)
 
