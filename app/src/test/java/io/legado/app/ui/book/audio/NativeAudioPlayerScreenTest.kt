@@ -208,12 +208,12 @@ class NativeAudioPlayerScreenTest {
             val originalPlay = node("audio-transport-play").boundsInRoot
             state.value=state.value.copy(lyric="synthetic lyric")
             settle("actual-lyric-underlap")
-            val strip = node("player-dock-transition-strip")
             assertEquals(originalDock,node("audio-control-dock").boundsInRoot)
             assertEquals(originalPlay,node("audio-transport-play").boundsInRoot)
-            assertEquals("Real lyric transition meets actual dock",originalDock.top,strip.boundsInRoot.bottom,1.1f)
-            assertTrue(node("audio-lyric-fixture").boundsInRoot.bottom >= strip.boundsInRoot.top)
-            assertNull(strip.config.getOrNull(SemanticsActions.OnClick))
+            assertTrue("Actual lyric remains above time labels",node("audio-lyric-fixture").boundsInRoot.bottom<=originalDock.top+1)
+            assertFalse(checkNotNull(root(host)).semanticsOwner.getAllSemanticsNodes(true).any {
+                it.config.getOrNull(SemanticsProperties.TestTag)=="player-dock-transition-strip"
+            })
             state.value=state.value.copy(lyric=null)
             settle("ordinary-audio-no-underlap")
             assertFalse(checkNotNull(root(host)).semanticsOwner.getAllSemanticsNodes(true).any {

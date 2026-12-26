@@ -12,12 +12,14 @@ import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.platform.testTag
@@ -58,7 +60,7 @@ class NativePlayerDockUnderlapTest {
     @Test fun miuixDarkRealStripGeometryGradientAndTouch() = exercise(UiDesignEngine.MIUIX,true)
 
     @Test fun underlapPolicyAndAccessibleClearViewportBoundaries() {
-        assertEquals(24.dp, playerDockUnderlapHeight(false,false,false,true))
+        assertEquals(18.dp, playerDockUnderlapHeight(false,false,false,true))
         assertEquals(0.dp, playerDockUnderlapHeight(true,false,false,true))
         assertEquals(0.dp, playerDockUnderlapHeight(false,true,false,true))
         assertEquals(0.dp, playerDockUnderlapHeight(false,false,true,true))
@@ -66,9 +68,14 @@ class NativePlayerDockUnderlapTest {
         assertFalse(playerCueHiddenByDock(175,200,24))
         assertTrue(playerCueHiddenByDock(176,200,24))
         assertFalse(playerCueHiddenByDock(200,200,0))
-        assertEquals(0f, playerDockUnderlapStops.first().second,0f)
+        assertEquals(.56f, playerDockUnderlapStops.first().second,0f)
         assertEquals(1f, playerDockUnderlapStops.last().second,0f)
         assertTrue(playerDockUnderlapStops.zipWithNext().all { (a,b) -> a.first<b.first && a.second<b.second })
+        assertEquals(800_000,playerDockMaskBudget(1_600_000))
+        assertEquals(300_000,playerDockMaskBudget(600_000))
+        assertTrue(playerDockMaskFits(1000,700,800_000))
+        assertFalse(playerDockMaskFits(1000,900,800_000))
+        assertFalse(playerDockMaskFits(Int.MAX_VALUE,Int.MAX_VALUE,900_000))
     }
 
     private fun exercise(engine: UiDesignEngine, dark: Boolean) {
@@ -83,23 +90,38 @@ class NativePlayerDockUnderlapTest {
         val enabled=mutableStateOf(false)
         val sourceColor=if(dark) Color(0xffeb9143) else Color(0xff7630b6)
         val panelColor: Color
+        val surrounding = if(dark) Color(0xff263143) else Color(0xffd2e4e7)
         var bodyTouches=0
         var controlTouches=0
         try {
             AppConfig.themeMode=if(dark)"2" else "1"
             UiDesignPreferences.write(activity,old.copy(engine=engine,glass=false))
-            panelColor=playerColorsForPalette(ReaderSheetStyle.resolve(activity)).panelStrong.copy(alpha=1f)
+            val colors=playerColorsForPalette(ReaderSheetStyle.resolve(activity))
+            panelColor=colors.panelStrong.copy(alpha=1f)
+            val continuity=playerDockContinuityColor(colors,true)
+            val safeTint=io.legado.app.ui.widget.compose.safeBackdropTint(panelColor,
+                listOf(colors.primaryText,colors.secondaryText),.44f,listOf(colors.accent),
+                playerAtmosphereSourceBounds(colors,exposedDock=true))
+            if(safeTint!=null) {
+                listOf(colors.primaryText,colors.secondaryText).forEach {
+                    assertTrue("Static continuity keeps actual text contrast",
+                        PlayerControlTones.contrast(it.compositeOver(continuity).toArgb(),continuity.toArgb())>=4.49)
+                }
+                assertTrue("Static continuity keeps actual control contrast",
+                    PlayerControlTones.contrast(colors.accent.compositeOver(continuity).toArgb(),continuity.toArgb())>=2.99)
+            }
             activity.setContentView(host)
             host.setContent { LegadoComposeTheme {
-                val strip=if(enabled.value)24.dp else 0.dp
-                Column(Modifier.fillMaxSize().background(panelColor)) {
-                    Box(Modifier.fillMaxWidth().weight(1f).playerDockUnderlapBody(strip)) {
+                val strip=if(enabled.value)18.dp else 0.dp
+                Column(Modifier.fillMaxSize().background(surrounding)) {
+                    Box(Modifier.fillMaxWidth().weight(1f).playerDockUnderlapBody(strip,24.dp)) {
                         Box(Modifier.fillMaxSize().background(sourceColor).testTag("underlap-real-body")
                             .clickable { bodyTouches++ })
                     }
-                    PlayerDockTransitionStrip(strip, 0.dp,panelColor)
-                    Box(Modifier.fillMaxWidth().height(80.dp).background(panelColor).testTag("underlap-real-dock"),
+                    Box(Modifier.fillMaxWidth().height(80.dp).testTag("underlap-real-dock"),
                         contentAlignment=Alignment.Center) {
+                        Box(Modifier.matchParentSize().playerDockMaterialUnderlap(strip,900_000)
+                            .background(panelColor,RoundedCornerShape(24.dp)))
                         Box(Modifier.size(48.dp).testTag("underlap-actual-control").clickable { controlTouches++ })
                     }
                 }
@@ -139,25 +161,28 @@ class NativePlayerDockUnderlapTest {
             assertFalse(nodes().any { it.config.getOrNull(SemanticsProperties.TestTag)=="player-dock-transition-strip" })
             enabled.value=true
             settle()
-            val strip=node("player-dock-transition-strip")
-            val bounds=strip.boundsInRoot
+            val material=node("player-dock-underlap-material")
+            val bounds=material.boundsInRoot
             assertEquals(originalDock,node("underlap-real-dock").boundsInRoot)
             assertEquals(originalControl,node("underlap-actual-control").boundsInRoot)
-            assertEquals(originalDock.top,bounds.bottom,1f)
-            assertEquals(24f,bounds.height,1.1f)
-            assertNull(strip.config.getOrNull(SemanticsActions.OnClick))
+            assertEquals("Fade belongs to actual rounded dock, no exterior rectangle",originalDock,bounds)
+            assertNull(material.config.getOrNull(SemanticsActions.OnClick))
+            assertFalse(nodes().any { it.config.getOrNull(SemanticsProperties.TestTag)=="player-dock-transition-strip" })
             fun distance(a:Int,b:Int):Int = listOf(16,8,0).sumOf { abs((a shr it and 255)-(b shr it and 255)) }
             val x=bounds.center.x.toInt()
             val upper=bitmap.getPixel(x,bounds.top.toInt()+1)
-            val middle=bitmap.getPixel(x,bounds.center.y.toInt())
-            val lower=bitmap.getPixel(x,bounds.bottom.toInt()-1)
+            val middle=bitmap.getPixel(x,bounds.top.toInt()+8)
+            val lower=bitmap.getPixel(x,bounds.top.toInt()+19)
             val end=panelColor.toArgb()
-            assertTrue("Real body color at strip top",distance(upper,sourceColor.toArgb())<distance(upper,end))
-            assertTrue("Monotonic real-body fade to panel",distance(upper,end)>distance(middle,end) &&
+            assertTrue("Real body contribution inside dock at top",distance(upper,end)>5)
+            assertTrue("Monotonic real-body fade to panel within dock",distance(upper,end)>distance(middle,end) &&
                 distance(middle,end)>distance(lower,end))
+            assertTrue("Lower material returns to solid native surface",distance(lower,end)<=3)
+            assertTrue("Rounded corner has no rectangular underlap/white band",
+                distance(bitmap.getPixel(bounds.left.toInt()+1,bounds.top.toInt()+1),surrounding.toArgb())<=4)
             captureVerifiedNativeView(host,"player-underlap-"+engine.name+"-"+dark)
-            tap(bounds.center.x,bounds.center.y)
-            assertEquals("Decorative strip is not a cue or control",0,bodyTouches)
+            tap(bounds.center.x,bounds.top+5)
+            assertEquals("Material gap is not a cue or control",0,bodyTouches)
             assertEquals(0,controlTouches)
             tap(originalControl.center.x,originalControl.center.y)
             assertEquals("Actual transport tap unaffected",1,controlTouches)

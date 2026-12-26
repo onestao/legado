@@ -143,6 +143,7 @@
         <!-- 主界面 -->
         <activity
             android:name=".ui.main.MainActivity"
+            android:enableOnBackInvokedCallback="true"
             android:alwaysRetainTaskState="true"
             android:configChanges="locale|keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout|uiMode"
             android:exported="true"
@@ -153,6 +154,7 @@
             android:launchMode="standard" />
         <activity
             android:name=".ui.book.read.ReadBookActivity"
+            android:enableOnBackInvokedCallback="true"
             android:configChanges="locale|keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout|uiMode"
             android:exported="true"
             android:launchMode="singleTask">
@@ -240,6 +242,7 @@
         <!-- 配置界面 -->
         <activity
             android:name=".ui.config.ConfigActivity"
+            android:enableOnBackInvokedCallback="true"
             android:configChanges="uiMode"
             android:launchMode="standard" />
         <activity
@@ -306,6 +309,7 @@
             android:launchMode="standard" />
         <activity
             android:name=".ui.config.AppearanceKitActivity"
+            android:enableOnBackInvokedCallback="true"
             android:launchMode="standard" />
         <activity
             android:name=".ui.config.AppearanceKitEditActivity"
@@ -324,6 +328,7 @@
             android:launchMode="standard" />
         <activity
             android:name=".ui.config.ReadAloudCapsuleStyleActivity"
+            android:enableOnBackInvokedCallback="true"
             android:exported="false"
             android:launchMode="standard" />
         <activity
@@ -353,6 +358,7 @@
             android:launchMode="standard" />
         <activity
             android:name=".ui.config.AiProviderManageActivity"
+            android:enableOnBackInvokedCallback="true"
             android:launchMode="standard" />
         <activity
             android:name=".ui.config.AiProviderEditActivity"

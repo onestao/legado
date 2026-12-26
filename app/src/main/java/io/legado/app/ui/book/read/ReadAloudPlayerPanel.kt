@@ -17,6 +17,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.graphics.drawable.toBitmap
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
@@ -100,6 +101,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -125,11 +127,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.compositeOver
-import io.legado.app.ui.widget.compose.safeBackdropTint
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -140,6 +142,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.SemanticsPropertyKey
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -191,6 +194,12 @@ import io.legado.app.help.ai.AiReadAloudRolePreviewSegment
 import io.legado.app.help.ai.AiReadAloudRoleState
 import io.legado.app.help.book.characterBookKey
 import io.legado.app.help.character.BookCharacterIdentityMigrator
+import io.legado.app.help.character.CharacterVoicePresentation
+import io.legado.app.help.character.ChapterRoleOccurrence
+import io.legado.app.help.character.chapterRoleRows
+import io.legado.app.help.character.localCharacterVoicePresentations
+import io.legado.app.ui.book.character.BookCharacterCardActivity
+import io.legado.app.ui.book.character.BookCharacterManageActivity
 import io.legado.app.help.CoverDisplayResolver
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.readaloud.speech.GlobalSpeechRateScale
@@ -217,6 +226,9 @@ import io.legado.app.help.glide.ImageLoader
 import io.legado.app.model.BookCover
 import io.legado.app.model.ReadAloud
 import io.legado.app.model.ReadBook
+import io.legado.app.data.entities.Book
+import io.legado.app.ui.widget.compose.AppPredictiveBackHandler
+import io.legado.app.ui.widget.compose.PredictiveBackPreview
 import io.legado.app.service.BaseReadAloudService
 import io.legado.app.lib.theme.rememberUiReaderGlassOpacity
 import io.legado.app.lib.theme.composeActionRadius
@@ -353,7 +365,11 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
         val name: String,
         val role: String,
         val summary: String,
-        val key: String
+        val key: String,
+        val voice: CharacterVoicePresentation = CharacterVoicePresentation("跟随默认朗读", status = "未单独绑定", attention = true),
+        val segmentCount: Int = 0,
+        val characterBookKey: String = "",
+        val entityUuid: String = ""
     )
 
     data class AudioInfoUi(
@@ -403,6 +419,7 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
         val globalSpeechRoute: SpeechRoute = SpeechRoute(),
         val voiceSelectionBusy: Boolean = false,
         val characterPreview: List<CharacterPreviewUi> = emptyList(),
+        val characterChapterConfirmed: Boolean = false,
         val audioInfo: AudioInfoUi = AudioInfoUi(),
         val nearbyParagraphs: List<ParagraphUi> = emptyList(),
         val textCues: List<TextCueUi> = emptyList(),
@@ -509,6 +526,31 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
     private var ttsEngineOptionsCache: List<TtsEngineUi> = emptyList()
 
     private var uiState by mutableStateOf(PlayerUiState())
+    // Only explicit role navigation may reopen the sheet when Compose remounts.
+    private val rolePopupReturnOwner = RolePopupReturnOwner()
+    // Full-panel gesture belongs to the actual retained ReadBookActivity
+    // owner. Unlike the panel composition, that registration survives an
+    // external player stop/unmount and consumes its stale native terminal.
+    private var fullBackPreview by mutableStateOf(PredictiveBackPreview.Idle)
+    private var fullBackEligible = false
+    private var fullBackSettled = false
+    internal var onFullBackTargetChanged: (() -> Unit)? = null
+    internal fun fullBackDestination(): PlayerFullBackDestination =
+        PlayerFullBackDestination(ReadBook.book, openToken)
+    internal fun ownsFullBackDestination(target: PlayerFullBackDestination): Boolean =
+        target == fullBackDestination() && foregroundActive && isExpanded() &&
+            fullBackEligible && BaseReadAloudService.isRun
+    internal fun fullBackMotionSettled(): Boolean = fullBackSettled
+    internal fun hasFullBackSource(source: ViewGroup): Boolean = glassSampleSourceState === source
+    internal fun showFullBackPreview(preview: PredictiveBackPreview) { fullBackPreview = preview }
+    private fun publishFullBackPresentation(eligible: Boolean, settled: Boolean) {
+        // The book/source or expansion token can change while these two
+        // booleans stay unchanged; always refresh the exact target.
+        fullBackEligible = eligible
+        fullBackSettled = settled
+        onFullBackTargetChanged?.invoke()
+    }
+    private fun invalidateFullBackPresentation() = publishFullBackPresentation(false, false)
     private var lastPlayerBarReferenceColor: Int? = null
 
     private val panelComposition=ReaderPanelComposition(this,{ LayoutParams(LayoutParams.MATCH_PARENT,LayoutParams.MATCH_PARENT) }) {
@@ -550,6 +592,8 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
                     quickPopoverVisible = quickPopoverVisible,
                     glassSampleSource = glassSampleSourceState,
                     isEpubMode = isEpubMode,
+                    fullBackPreview = fullBackPreview,
+                    onFullBackPresentation = ::publishFullBackPresentation,
                     onCapsuleFoldedChange = ::updateCapsuleFolded,
                     onCapsuleInteraction = ::noteCapsuleInteraction,
                     onToggleQuickPopover = ::toggleQuickPopover,
@@ -568,7 +612,8 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
                     onRetryRoleAssignment = ::retryRoleAssignment,
                     onRoleSegmentAssign = ::updateRoleSegmentAssignment,
                     onOpenRoleDetailFromSheet = ::openRoleDetailFromSheet,
-                    onVoiceSpeedChanged = { refresh() }
+                    onVoiceSpeedChanged = { refresh() },
+                    rolePopupReturnOwner = rolePopupReturnOwner
                 )
             }
     }
@@ -593,6 +638,7 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
     }
 
     override fun onDetachedFromWindow() {
+        invalidateFullBackPresentation()
         panelComposition.unmount()
         super.onDetachedFromWindow()
     }
@@ -600,6 +646,7 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
 
     fun setGlassSampleSource(source: ViewGroup?) {
         glassSampleSourceState = source
+        onFullBackTargetChanged?.invoke()
     }
 
     fun setIsEpubModeProvider(provider: () -> Boolean) {
@@ -1172,6 +1219,7 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
     }
 
     private fun prepareChapterNavigation(chapterIndex: Int) {
+        rolePopupReturnOwner.discard()
         reidentifyJob?.cancel()
         reidentifyRunning = false
         chapterModelCache = null
@@ -1211,6 +1259,8 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
             nearbyParagraphs = emptyList(),
             textCues = emptyList(),
             sceneSegments = emptyList(),
+            characterPreview = emptyList(),
+            characterChapterConfirmed = false,
             currentCueIndex = 0,
             chapterKey = "$bookUrl:$chapterIndex",
             paragraphKey = "$bookUrl:$chapterIndex:loading",
@@ -1253,11 +1303,19 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
         foregroundActive = active
         if (active) {
             refreshCapsulePreferences()
+            if (rolePopupReturnOwner.hasPending) {
+                // The existing profile route may have changed an actual binding.
+                // Re-read the normal chapter model before remounting, never
+                // initiate recognition or synthesize preview audio here.
+                chapterModelCache = null
+                uiState = buildState(uiState.mode)
+            }
             if (isAttachedToWindow && visibility == VISIBLE && panelPhase != PanelPhase.Hidden) {
                 val view = panelComposition.mount()
                 ViewCompat.requestApplyInsets(view)
             }
         } else {
+            invalidateFullBackPresentation()
             // Playback/data are not owned by the Compose tree. Retire the transient UI
             // before the reader stops so AndroidX cannot retain its store and resume a
             // stale frame-end callback on a different composition.
@@ -1366,6 +1424,7 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
     }
 
     private fun showPanel(expand: Boolean = true, animateFromBottom: Boolean = true) {
+        invalidateFullBackPresentation()
         val request = panelRequestEpoch.advance()
         post {
             if (!panelRequestEpoch.isCurrent(request) || !isAttachedToWindow) return@post
@@ -1442,6 +1501,7 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
     }
 
     private fun hidePanel() {
+        invalidateFullBackPresentation()
         panelRequestEpoch.advance()
         val wasAnyOverlay = isAnyOverlayActive()
         expanded = false
@@ -1810,7 +1870,9 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
             roleCacheReady = roleCacheReady,
             roleCacheRunning = roleCacheRunning,
             characterPreview = buildCharacterPreview(
-                BookCharacterIdentityMigrator.migrate(book).ifBlank { book.characterBookKey() }
+                BookCharacterIdentityMigrator.migrate(book).ifBlank { book.characterBookKey() },
+                speechPlan.items,
+                roleCacheReady && multiRoleEnabled
             ),
             audioInfo = audioInfo
         ).also {
@@ -1993,6 +2055,7 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
             globalSpeechRoute = SpeechRoute.fromTtsEngineValue(AppConfig.ttsEngine),
             voiceSelectionBusy = voiceSelectionBusy,
             characterPreview = model?.characterPreview.orEmpty(),
+            characterChapterConfirmed = multiRoleEnabled && model?.roleCacheReady == true,
             audioInfo = model?.audioInfo ?: AudioInfoUi(enabled = AppConfig.aiReadAloudBgmEnabled),
             nearbyParagraphs = nearby,
             textCues = textCues,
@@ -2198,16 +2261,33 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
         uiState = buildState(uiState.mode)
     }
 
-    private fun buildCharacterPreview(bookUrl: String?): List<CharacterPreviewUi> {
+    private fun buildCharacterPreview(
+        bookUrl: String?,
+        speechItems: List<ReadAloudSpeechPlanItem>,
+        confirmed: Boolean
+    ): List<CharacterPreviewUi> {
         if (bookUrl.isNullOrBlank()) return emptyList()
         return runCatching {
-            appDb.bookCharacterDao.characters(bookUrl).take(8).map { character ->
+            val characters = appDb.bookCharacterDao.characters(bookUrl)
+            val occurrences = speechItems.filter { !it.narrator && it.roleType in setOf("character", "thought") }
+                .map { ChapterRoleOccurrence(it.characterId, it.characterName) }
+            val rows = chapterRoleRows(characters, occurrences, confirmed)
+            val voices = localCharacterVoicePresentations(rows.mapNotNull { it.character },
+                SpeechRoute.fromTtsEngineValue(ReadAloud.ttsEngine))
+            rows.map { row ->
+                val character = row.character
                 CharacterPreviewUi(
-                    id = character.id,
-                    name = character.displayName(),
-                    role = character.roleLabel(),
-                    summary = character.previewSummary(),
-                    key = "character:${character.id}"
+                    id = character?.id ?: 0L,
+                    name = row.name,
+                    role = character?.roleLabel() ?: "未匹配",
+                    summary = character?.previewSummary().orEmpty(),
+                    key = row.key,
+                    voice = character?.let { voices[it.id] } ?: CharacterVoicePresentation(
+                        "跟随默认朗读", status = "未匹配角色", attention = true
+                    ),
+                    segmentCount = row.segmentCount,
+                    characterBookKey = character?.bookUrl.orEmpty(),
+                    entityUuid = character?.entityUuid.orEmpty()
                 )
             }
         }.getOrDefault(emptyList())
@@ -2331,6 +2411,18 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
     }
 }
 
+internal class PlayerFullBackDestination(val book: Book?, val openToken: Int) {
+    override fun equals(other: Any?): Boolean = other is PlayerFullBackDestination &&
+        book === other.book && openToken == other.openToken
+    override fun hashCode(): Int = 31 * System.identityHashCode(book) + openToken
+}
+private data class PlayerSheetBackDestination(
+    val full: PlayerFullBackDestination, val sheet: PlayerSheet, val openEpoch: Int
+)
+internal val PlayerSheetBackPreviewKey = SemanticsPropertyKey<PredictiveBackPreview>("PlayerSheetBackPreview")
+internal val PlayerSheetBackReadyKey = SemanticsPropertyKey<Boolean>("PlayerSheetBackReady")
+internal val PlayerFullBackPreviewKey = SemanticsPropertyKey<PredictiveBackPreview>("PlayerFullBackPreview")
+
 @Composable
 private fun ReadAloudPlayerContent(
     state: ReadAloudPlayerPanel.PlayerUiState,
@@ -2363,6 +2455,8 @@ private fun ReadAloudPlayerContent(
     quickPopoverVisible: Boolean,
     glassSampleSource: ViewGroup?,
     isEpubMode: Boolean,
+    fullBackPreview: PredictiveBackPreview,
+    onFullBackPresentation: (Boolean, Boolean) -> Unit,
     onCapsuleFoldedChange: (Boolean) -> Unit,
     onCapsuleInteraction: () -> Unit,
     onToggleQuickPopover: () -> Unit,
@@ -2381,15 +2475,38 @@ private fun ReadAloudPlayerContent(
     onRetryRoleAssignment: () -> Unit,
     onRoleSegmentAssign: (AiReadAloudRolePreviewSegment, String, Long, String) -> Unit,
     onOpenRoleDetailFromSheet: () -> Unit = {},
-    onVoiceSpeedChanged: () -> Unit = {}
+    onVoiceSpeedChanged: () -> Unit = {},
+    rolePopupReturnOwner: RolePopupReturnOwner? = null
 ) {
     val context = LocalContext.current
     val palette = ReaderSheetStyle.resolve(context)
     val colors = rememberPlayerColors(palette)
     val density = LocalDensity.current
+    var restoredRoleLocation by remember { mutableStateOf<RolePopupLocation?>(null) }
     var activeSheet by remember { mutableStateOf(PlayerSheet.None) }
     var sheetVisible by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        // Consume only after the new composition is applied: the actual reader
+        // chapter may have advanced while the profile Activity was foreground.
+        val location = rolePopupReturnOwner?.consume(
+            state.voiceBookUrl, state.chapterIndex, state.chapterKey,
+            ReadBook.curTextChapter?.chapter?.url.orEmpty(),
+            ReadBook.book?.bookUrl == state.voiceBookUrl && ReadBook.durChapterIndex == state.chapterIndex &&
+                state.panelPhase == ReadAloudPlayerPanel.PanelPhase.Expanded
+        )
+        if (location != null) {
+            restoredRoleLocation = location
+            activeSheet = PlayerSheet.Characters
+            sheetVisible = true
+        }
+    }
+    LaunchedEffect(sheetVisible, activeSheet) {
+        if (!sheetVisible || activeSheet != PlayerSheet.Characters) restoredRoleLocation = null
+    }
     var chapterSheetOpenToken by remember { mutableIntStateOf(0) }
+    var sheetBackEpoch by remember { mutableIntStateOf(0) }
+    var fullBackSettled by remember(state.openToken) { mutableStateOf(false) }
+    var sheetBackSettled by remember(state.openToken, sheetBackEpoch) { mutableStateOf(false) }
     val animateTextChanges = readerMotionEnabled(context, state.foregroundActive)
     val animatePanelChanges = readerMotionEnabled(LocalContext.current, state.foregroundActive)
     val panelSpatial = readerSpatialMotion(animatePanelChanges)
@@ -2446,11 +2563,28 @@ private fun ReadAloudPlayerContent(
             voiceSpeedDialogTarget = null
         }
     }
-    PlayerBackHandler(enabled = sheetVisible && activeSheet != PlayerSheet.None &&
-        state.panelPhase == ReadAloudPlayerPanel.PanelPhase.Expanded &&
-        !sceneFullscreenActive && !state.roleDetailVisible && !globalSpeedDialogVisible && voiceSpeedDialogTarget == null && editingRoleSegment == null) {
-        sheetVisible = false
+    val noHigherPlayerRoute = !sceneFullscreenActive && !state.roleDetailVisible &&
+        !globalSpeedDialogVisible && voiceSpeedDialogTarget == null && editingRoleSegment == null
+    val expandedRoute = state.foregroundActive && state.panelPhase == ReadAloudPlayerPanel.PanelPhase.Expanded
+    val sheetRoute = sheetVisible && activeSheet != PlayerSheet.None && expandedRoute && noHigherPlayerRoute
+    val sheetDestination = PlayerSheetBackDestination(PlayerFullBackDestination(ReadBook.book, state.openToken),
+        activeSheet, sheetBackEpoch)
+    // Keep one actual window registration across sheet replacements, including
+    // the disabled state; the pinned AndroidX dispatcher can deliver an old
+    // terminal to the same registered callback without backing out of the player.
+    val sheetBackPreview = AppPredictiveBackHandler(
+        enabled = sheetRoute, destinationKey = sheetDestination,
+        motionEnabled = sheetBackSettled && animatePanelChanges,
+        onBack = {
+            if (sheetRoute && sheetVisible && activeSheet == sheetDestination.sheet &&
+                sheetBackEpoch == sheetDestination.openEpoch &&
+                ReadBook.book === sheetDestination.full.book) sheetVisible = false
+        })
+    SideEffect {
+        onFullBackPresentation(expandedRoute && noHigherPlayerRoute && !sheetVisible,
+            fullBackSettled && animatePanelChanges)
     }
+    val backActionBlocked by rememberUpdatedState(sheetBackPreview.active || fullBackPreview.active)
     val sheetEnter = if (animatePanelChanges) {
         fadeIn(tween(180, easing = FastOutSlowInEasing)) +
                 slideInVertically(tween(240, easing = FastOutSlowInEasing)) { height -> height / 6 } +
@@ -2471,12 +2605,28 @@ private fun ReadAloudPlayerContent(
     } else {
         shrinkVertically(tween(1), shrinkTowards = Alignment.Top) + fadeOut(tween(1))
     }
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(modifier = Modifier.fillMaxSize()
+        .then(if (io.legado.app.BuildConfig.DEBUG) Modifier.semantics {
+            this[PlayerFullBackPreviewKey] = fullBackPreview
+            this[PlayerSheetBackPreviewKey] = sheetBackPreview
+            this[PlayerSheetBackReadyKey] = sheetRoute && sheetBackSettled
+        } else Modifier)
+        .then(if (backActionBlocked) Modifier.semantics { hideFromAccessibility() }
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+                }
+            } else Modifier)) {
         AnimatedVisibility(
             visible = state.panelPhase == ReadAloudPlayerPanel.PanelPhase.Expanded,
+            modifier = Modifier.then(if (fullBackPreview.active) Modifier.graphicsLayer {
+                alpha = 1f - fullBackPreview.progress
+            } else Modifier),
             enter = slideInVertically(animationSpec = panelSpatial) { it } + fadeIn(panelEffects),
             exit = slideOutVertically(animationSpec = panelSpatial) { it } + fadeOut(panelEffects)
         ) {
+            SideEffect { fullBackSettled = expandedRoute && transition.currentState == EnterExitState.Visible &&
+                transition.targetState == EnterExitState.Visible && !transition.isRunning }
             val settledBackdrop = playerBackdrop.takeIf { !transition.isRunning }
             val backdrop = settledBackdrop.takeIf { backdropOwner == PlayerBackdropOwner.DOCK }
             val dockGeometry=remember{PlayerDockGeometry()}
@@ -2520,24 +2670,29 @@ private fun ReadAloudPlayerContent(
             val dockVisibility = remember { MutableTransitionState(!sceneFullscreenActive) }
                 .apply { targetState = !sceneFullscreenActive }
             var measuredControlsHeight by remember { mutableStateOf(0.dp) }
+            val maskBudget = playerDockMaskBudget(playerBackdrop?.capturePixelBudget)
+            val measuredDock = dockGeometry.region
             val dockUnderlap = playerDockUnderlapHeight(landscape, veryShort, AppConfig.isEInkMode,
                 dockVisibility.isIdle && dockVisibility.currentState && !sceneFullscreenActive &&
                     viewportHeight - measuredControlsHeight > 200.dp && !state.roleBlockingCurrentContent &&
-                    state.mode != ReadAloudPlayerPanel.DisplayMode.Immersive)
-            val stripSolid = colors.panelStrong.copy(alpha = 1f)
-            val stripLive = remember(colors, exposedRegion != null, backdrop, readerOpacityPercent) {
-                if (backdrop == null) stripSolid else (
-                    safeBackdropTint(stripSolid, listOf(colors.primaryText, colors.secondaryText), .44f,
-                        listOf(colors.accent), playerAtmosphereSourceBounds(colors, exposedDock = exposedRegion != null),
-                        readerOpacityPercent) ?: stripSolid
-                    ).compositeOver(colors.background)
+                    state.mode != ReadAloudPlayerPanel.DisplayMode.Immersive && readerOpacityPercent != 100 &&
+                    measuredDock?.let { playerDockMaskFits(it.dockWidth,it.dockHeight,maskBudget) } == true)
+            // Sheet/modal owns the sole live recorder. Retire dock optics as
+            // before, but keep a safe approximate resting palette instead of
+            // instantly flashing to the plain white opaque native material.
+            val modalDockContinuity = playerBackdrop != null &&
+                (backdropOwner == PlayerBackdropOwner.SHEET || backdropOwner == PlayerBackdropOwner.MODAL)
+            val continuityTone = remember(colors, measuredDock != null, readerOpacityPercent) {
+                playerDockContinuityColor(colors, measuredDock != null, readerOpacityPercent)
             }
+            val dockSurface = if (modalDockContinuity) continuityTone else colors.panelStrong
 
             val controls: @Composable () -> Unit = {
                 Box(
                     modifier = Modifier.fillMaxWidth()
                         .legadoBackdropInteraction(backdrop)
                         .testTag("player-control-dock")
+                        .playerDockPresentation(dockUnderlap,modalDockContinuity,dockSurface,continuityTone)
                         .then(dockGeometry.dockModifier())
                         .onGloballyPositioned { coordinates ->
                             measuredControlsHeight = with(density) { coordinates.size.height.toDp() }
@@ -2546,10 +2701,12 @@ private fun ReadAloudPlayerContent(
                     // The material-only sibling can fail closed on a genuinely
                     // software DrawScope without suppressing native controls.
                     LegadoBackdropLayer(
-                        modifier = Modifier.matchParentSize(),
+                        modifier = Modifier.matchParentSize().playerDockMaterialUnderlap(dockUnderlap,maskBudget)
+                            .smoothPlayerBackdropAcquisition(backdrop, RoundedCornerShape(28.dp),
+                                continuityTone, replaceMissingSurface = true),
                         backdrop = backdrop,
                         shape = RoundedCornerShape(28.dp),
-                        containerColor = colors.panelStrong,
+                        containerColor = dockSurface,
                         foregrounds = listOf(colors.primaryText, colors.secondaryText),
                         controlForegrounds = listOf(colors.accent),
                         sourceBackgrounds = remember(colors,exposedRegion!=null) { playerAtmosphereSourceBounds(colors,exposedDock=exposedRegion!=null) },
@@ -2561,14 +2718,15 @@ private fun ReadAloudPlayerContent(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(0.dp)
                     ) {
-                        MinimalProgress(state, colors, onProgressSeek)
+                        MinimalProgress(state, colors, { if (!backActionBlocked) onProgressSeek(it) })
                         QuickSpeedStrip(
                             state = state,
                             colors = colors,
                             globalEditing = globalSpeedDialogVisible,
                             correctionEditing = voiceSpeedDialogTarget != null,
-                            onOpenGlobalSpeed = { voiceSpeedDialogTarget = null; globalSpeedDialogVisible = true },
-                            onOpenVoiceSpeed = {
+                            onOpenGlobalSpeed = { if (!backActionBlocked) { voiceSpeedDialogTarget = null; globalSpeedDialogVisible = true } },
+                            onOpenVoiceSpeed = voiceSpeed@ {
+                                if (backActionBlocked) return@voiceSpeed
                                 globalSpeedDialogVisible = false
                                 voiceSpeedDialogTarget = VoiceSpeedTarget(
                                     route = state.actualRoute,
@@ -2588,21 +2746,24 @@ private fun ReadAloudPlayerContent(
                             backdrop = backdrop,
                             exposedDock=exposedRegion!=null,
                             readerOpacityPercent=readerOpacityPercent,
+                            modalContinuity=modalDockContinuity,
                             activeSheet = if (sheetVisible) activeSheet else PlayerSheet.None,
-                            onSheetChange = { sheet ->
+                            onSheetChange = sheetChange@ { sheet ->
+                                if (backActionBlocked) return@sheetChange
                                 if (sheetVisible && activeSheet == sheet) {
                                     sheetVisible = false
                                 } else {
                                     if (sheet == PlayerSheet.Engine) onEngineSheetOpen()
                                     if (sheet == PlayerSheet.Chapter) chapterSheetOpenToken++
+                                    sheetBackEpoch++
                                     activeSheet = sheet
                                     sheetVisible = true
                                 }
                             },
-                            onPlayPause = onPlayPause,
-                            onPreviousChapter = onPreviousChapter,
-                            onNextChapter = onNextChapter,
-                            onOpenChapterList = onOpenChapterList
+                            onPlayPause = { if (!backActionBlocked) onPlayPause() },
+                            onPreviousChapter = { if (!backActionBlocked) onPreviousChapter() },
+                            onNextChapter = { if (!backActionBlocked) onNextChapter() },
+                            onOpenChapterList = { if (!backActionBlocked) onOpenChapterList() }
                         )
                     }
                 }
@@ -2626,9 +2787,10 @@ private fun ReadAloudPlayerContent(
                             mode = state.mode,
                             multiRoleEnabled = state.multiRoleEnabled,
                             colors = colors,
-                            onClose = onClose,
-                            onOpenSettings = onOpenSettings,
-                            onModeChange = {
+                            onClose = { if (!backActionBlocked) onClose() },
+                            onOpenSettings = { if (!backActionBlocked) onOpenSettings() },
+                            onModeChange = modeChange@ {
+                                if (backActionBlocked) return@modeChange
                                 sheetVisible = false
                                 if (it == state.mode && it == ReadAloudPlayerPanel.DisplayMode.Scene) {
                                     sceneFullscreen = true
@@ -2639,7 +2801,8 @@ private fun ReadAloudPlayerContent(
                             }
                         )
                         Box(Modifier.padding(horizontal = sidePadding)) {
-                            RoleAssignmentStatus(state = state, colors = colors, onOpen = onOpenRoleDetail)
+                            RoleAssignmentStatus(state = state, colors = colors,
+                                onOpen = { if (!backActionBlocked) onOpenRoleDetail() })
                         }
                         Spacer(modifier = Modifier.height(4.dp))
                     }
@@ -2658,8 +2821,8 @@ private fun ReadAloudPlayerContent(
                             sceneFullscreen = sceneFullscreenActive,
                             sceneFullscreenTopInset = sceneFullscreenTopInset,
                             animateTextChanges = animateTextChanges,
-                            onCueSelect = onCueSelect,
-                            onSwipeModeChange = { mode -> sheetVisible=false; sceneFullscreen=false; onModeChange(mode) },
+                            onCueSelect = { if (!backActionBlocked) onCueSelect(it) },
+                            onSwipeModeChange = { mode -> if (!backActionBlocked) { sheetVisible=false; sceneFullscreen=false; onModeChange(mode) } },
                             swipeEnabled = !sheetVisible && !sceneFullscreenActive && !state.roleDetailVisible &&
                                 !globalSpeedDialogVisible && voiceSpeedDialogTarget == null && editingRoleSegment == null &&
                                 state.panelPhase == ReadAloudPlayerPanel.PanelPhase.Expanded && state.foregroundActive && !AppConfig.isEInkMode,
@@ -2683,14 +2846,14 @@ private fun ReadAloudPlayerContent(
                         sceneFullscreen = sceneFullscreenActive,
                         sceneFullscreenTopInset = sceneFullscreenTopInset,
                         animateTextChanges = animateTextChanges,
-                        onCueSelect = onCueSelect,
-                        onSwipeModeChange = { mode -> sheetVisible=false; sceneFullscreen=false; onModeChange(mode) },
+                        onCueSelect = { if (!backActionBlocked) onCueSelect(it) },
+                        onSwipeModeChange = { mode -> if (!backActionBlocked) { sheetVisible=false; sceneFullscreen=false; onModeChange(mode) } },
                         swipeEnabled = !sheetVisible && !sceneFullscreenActive && !state.roleDetailVisible &&
                                 !globalSpeedDialogVisible && voiceSpeedDialogTarget == null && editingRoleSegment == null &&
                                 state.panelPhase == ReadAloudPlayerPanel.PanelPhase.Expanded && state.foregroundActive && !AppConfig.isEInkMode,
                         dockUnderlap = dockUnderlap,
                         modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = sidePadding)
-                            .playerDockUnderlapBody(dockUnderlap)
+                            .playerDockUnderlapBody(dockUnderlap, 28.dp, sidePadding-dockSidePadding)
                     )
                     AnimatedVisibility(
                         visibleState = dockVisibility,
@@ -2699,10 +2862,7 @@ private fun ReadAloudPlayerContent(
                         exit = shrinkVertically(tween(160, easing = FastOutSlowInEasing)) +
                                 fadeOut(tween(140, easing = FastOutSlowInEasing))
                     ) {
-                        Column {
-                            PlayerDockTransitionStrip(dockUnderlap, dockSidePadding, stripSolid, stripLive)
-                            Box(Modifier.padding(horizontal = dockSidePadding)) { controls() }
-                        }
+                        Box(Modifier.padding(horizontal = dockSidePadding)) { controls() }
                     }
                 }
             }
@@ -2712,7 +2872,7 @@ private fun ReadAloudPlayerContent(
                         .fillMaxSize()
                         .pointerInput(activeSheet) {
                             detectTapGestures {
-                                sheetVisible = false
+                                if (!backActionBlocked) sheetVisible = false
                             }
                         }
                 )
@@ -2734,9 +2894,14 @@ private fun ReadAloudPlayerContent(
             ) {
                 AnimatedVisibility(
                     visible = sheetVisible && activeSheet != PlayerSheet.None,
+                    modifier = Modifier.then(if (sheetBackPreview.active) Modifier.graphicsLayer {
+                        alpha = 1f - sheetBackPreview.progress
+                    } else Modifier),
                     enter = sheetEnter,
                     exit = sheetExit
                 ) {
+                    SideEffect { sheetBackSettled = sheetRoute && transition.currentState == EnterExitState.Visible &&
+                        transition.targetState == EnterExitState.Visible && !transition.isRunning }
                     PlayerSheetPanel(
                         sheet = activeSheet,
                         // Animated sheet geometry must settle before the only
@@ -2747,22 +2912,29 @@ private fun ReadAloudPlayerContent(
                         state = state,
                         colors = colors,
                         readerOpacityPercent = readerOpacityPercent,
-                        onOpenChapterList = onOpenChapterList,
+                        onOpenChapterList = { if (!backActionBlocked) onOpenChapterList() },
                         chapterOpenToken = chapterSheetOpenToken,
                         chapterSheetVisible = sheetVisible && activeSheet == PlayerSheet.Chapter,
                         onChapterSelect = { expectedBookUrl, index ->
-                            sheetVisible = false
-                            onChapterSelect(expectedBookUrl, index)
+                            if (!backActionBlocked) {
+                                sheetVisible = false
+                                onChapterSelect(expectedBookUrl, index)
+                            }
                         },
-                        onTimerChange = onTimerChange,
-                        onEngineSelect = onEngineSelect,
+                        onTimerChange = { if (!backActionBlocked) onTimerChange(it) },
+                        onEngineSelect = { if (!backActionBlocked) onEngineSelect(it) },
                         onOpenVoiceManagement = {
-                            sheetVisible = false
-                            AudioResourceManagementActivity.start(context, AudioResourceManagementActivity.Section.HOME)
+                            if (!backActionBlocked) {
+                                sheetVisible = false
+                                AudioResourceManagementActivity.start(context, AudioResourceManagementActivity.Section.HOME)
+                            }
                         },
-                        onOpenCharacters = onOpenCharacters,
-                        onRetryRoleAssignment = onRetryRoleAssignment,
-                        onOpenRoleDetailFromSheet = onOpenRoleDetailFromSheet,
+                        onOpenCharacters = { if (!backActionBlocked) onOpenCharacters() },
+                        onRetryRoleAssignment = { if (!backActionBlocked) onRetryRoleAssignment() },
+                        onOpenRoleDetailFromSheet = { if (!backActionBlocked) onOpenRoleDetailFromSheet() },
+                        rolePopupReturnOwner = rolePopupReturnOwner,
+                        rolePopupLocation = restoredRoleLocation,
+                        roleActionAllowed = { !backActionBlocked },
                         modifier = if (landscape) Modifier.widthIn(max = (viewportWidth * 0.60f).coerceAtMost(520.dp)) else Modifier
                     )
                 }
@@ -5952,6 +6124,7 @@ private fun PlayerControlDock(
     backdrop: io.legado.app.ui.widget.compose.LegadoBackdrop?,
     exposedDock:Boolean,
     readerOpacityPercent: Int?,
+    modalContinuity: Boolean = false,
     activeSheet: PlayerSheet,
     onSheetChange: (PlayerSheet) -> Unit,
     onPlayPause: () -> Unit,
@@ -5967,7 +6140,8 @@ private fun PlayerControlDock(
     ) {
         SharedPlayerTransportRow(state.playing, state.playbackBusy, compact, colors,
             onPlayPause = onPlayPause, onPreviousChapter = onPreviousChapter, onNextChapter = onNextChapter,
-            opticalBackdrop = backdrop,exposedDock=exposedDock,readerOpacityPercent=readerOpacityPercent)
+            opticalBackdrop = backdrop,exposedDock=exposedDock,readerOpacityPercent=readerOpacityPercent,
+            modalContinuity=modalContinuity)
         SharedPlayerFeatureRow(listOf(
             PlayerFeatureAction("player-feature-chapter", R.drawable.ic_toc, context.getString(R.string.chapter_list), activeSheet == PlayerSheet.Chapter) { onSheetChange(PlayerSheet.Chapter) },
             PlayerFeatureAction("player-feature-timer", R.drawable.ic_time_add_24dp,
@@ -5988,7 +6162,7 @@ internal fun SharedPlayerTransportRow(playing: Boolean, busy: Boolean, compact: 
     previousEnabled: Boolean = true, playEnabled: Boolean = true, nextEnabled: Boolean = true,
     onStopLongPress: (() -> Unit)? = null, tagPrefix: String = "player",
     opticalBackdrop: io.legado.app.ui.widget.compose.LegadoBackdrop? = null,exposedDock:Boolean=false,
-    readerOpacityPercent:Int?=null) {
+    readerOpacityPercent:Int?=null, modalContinuity:Boolean=false) {
     val context = LocalContext.current
         Row(
             modifier = Modifier.widthIn(max = 280.dp).fillMaxWidth(),
@@ -6030,7 +6204,9 @@ internal fun SharedPlayerTransportRow(playing: Boolean, busy: Boolean, compact: 
             // This avoids whitening a dark cover just to support a black icon.
             val glassFill=if(miuix)colors.selectedSurface else playFill
             val glassInk=if(miuix)colors.selectedInk else playInk
-            PlayerPrimaryOptic(playSize,playShape,playFill,playInk,colors,opticalBackdrop,playEnabled,exposedDock,
+            PlayerPrimaryOptic(playSize,playShape,
+                if(modalContinuity)glassFill else playFill,if(modalContinuity)glassInk else playInk,
+                colors,opticalBackdrop,playEnabled,exposedDock,
                 glassFill,glassInk,if(miuix).25f else .35f,readerOpacityPercent) { fill,actualInk,diagnostic ->
                 val playModifier = Modifier.size(playSize).testTag("$tagPrefix-transport-play").then(diagnostic)
                 if (onStopLongPress != null) {
@@ -6148,6 +6324,9 @@ private fun PlayerSheetPanel(
     onOpenCharacters: () -> Unit,
     onRetryRoleAssignment: () -> Unit = {},
     onOpenRoleDetailFromSheet: () -> Unit = {},
+    rolePopupReturnOwner: RolePopupReturnOwner? = null,
+    rolePopupLocation: RolePopupLocation? = null,
+    roleActionAllowed: () -> Boolean = { true },
     modifier: Modifier = Modifier
 ) {
     val animate=readerMotionEnabled(LocalContext.current,state.foregroundActive)
@@ -6200,7 +6379,10 @@ private fun PlayerSheetPanel(
                         colors = colors,
                         onOpenCharacters = onOpenCharacters,
                         onRetryRoleAssignment = onRetryRoleAssignment,
-                        onOpenRoleDetail = onOpenRoleDetailFromSheet
+                        onOpenRoleDetail = onOpenRoleDetailFromSheet,
+                        rolePopupReturnOwner = rolePopupReturnOwner,
+                        initialLocation = rolePopupLocation,
+                        roleActionAllowed = roleActionAllowed
                     )
                     PlayerSheet.None -> Unit
                 }
@@ -6432,131 +6614,204 @@ private fun EngineRow(
     }
 }
 
+internal data class RolePopupLocation(
+    val bookUrl: String,
+    val chapterIndex: Int,
+    val chapterKey: String,
+    val chapterUrl: String,
+    val query: String,
+    val firstVisibleIndex: Int,
+    val firstVisibleOffset: Int
+)
+
+/** A one-shot local UI lease, not a saved role or playback state. */
+internal class RolePopupReturnOwner {
+    private var pending: RolePopupLocation? = null
+    val hasPending: Boolean get() = pending != null
+    fun retain(location: RolePopupLocation) { pending = location }
+    fun discard() { pending = null }
+    fun consume(bookUrl: String?, chapterIndex: Int, chapterKey: String, chapterUrl: String, active: Boolean): RolePopupLocation? {
+        val location = pending
+        pending = null
+        return location?.takeIf { active && it.bookUrl == bookUrl && it.chapterIndex == chapterIndex &&
+            it.chapterKey == chapterKey && it.chapterUrl == chapterUrl && chapterUrl.isNotBlank() }
+    }
+}
+
+/**
+ * A compact chapter-first role sheet. Actual voice bindings are read-only here;
+ * opening a real matched role leads to its existing, validated card/picker route.
+ */
 @Composable
-private fun CharactersSheet(
+internal fun CharactersSheet(
     state: ReadAloudPlayerPanel.PlayerUiState,
     colors: PlayerColors,
     onOpenCharacters: () -> Unit,
     onRetryRoleAssignment: () -> Unit = {},
-    onOpenRoleDetail: () -> Unit = {}
+    onOpenRoleDetail: () -> Unit = {},
+    onOpenRoleCard: ((ReadAloudPlayerPanel.CharacterPreviewUi) -> Unit)? = null,
+    onOpenRoleVoice: ((ReadAloudPlayerPanel.CharacterPreviewUi) -> Unit)? = null,
+    rolePopupReturnOwner: RolePopupReturnOwner? = null,
+    initialLocation: RolePopupLocation? = null,
+    roleActionAllowed: () -> Boolean = { true }
 ) {
+    val latestRoleActionAllowed by rememberUpdatedState(roleActionAllowed)
     val context = LocalContext.current
     val actionShape = context.composeActionShape()
-    Column(
-        modifier = Modifier.padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "\u89d2\u8272",
-                color = colors.primaryText,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.weight(1f)
-            )
-            Text(
-                text = "${state.characterPreview.size}",
-                color = colors.subtleText,
-                fontSize = 12.sp
-            )
+    val chapter = state.characterChapterConfirmed
+    val initial = initialLocation?.takeIf {
+        it.bookUrl == state.voiceBookUrl && it.chapterIndex == state.chapterIndex && it.chapterKey == state.chapterKey
+    }
+    var query by remember(state.chapterKey) { mutableStateOf(initial?.query.orEmpty()) }
+    var showSearch by remember(state.chapterKey) { mutableStateOf(query.isNotBlank()) }
+    val visibleCharacters = remember(state.characterPreview, query) {
+        state.characterPreview.filter { row ->
+            query.isBlank() || listOf(row.name, row.role, row.voice.voice, row.voice.source, row.voice.status)
+                .any { it.contains(query.trim(), ignoreCase = true) }
         }
-        if (state.multiRoleEnabled) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().height(36.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Surface(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .clickable(enabled = !state.roleStatusRunning, onClick = onRetryRoleAssignment),
-                        shape = actionShape,
-                        color = if (state.roleStatusRunning) colors.panel.copy(alpha = 0.5f) else colors.accent.copy(alpha = 0.18f),
-                        border = BorderStroke(1.dp, if (state.roleStatusRunning) colors.panelBorder else colors.accent.copy(alpha = 0.5f))
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center,
-                            modifier = Modifier.padding(horizontal = 8.dp)
-                        ) {
-                            if (state.roleStatusRunning) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(12.dp),
-                                    strokeWidth = 1.8.dp,
-                                    color = colors.accent,
-                                    trackColor = Color.Transparent
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                            }
-                            Text(
-                                text = if (state.roleStatusRunning) "正在识别本章…" else "重新识别本章",
-                                color = if (state.roleStatusRunning) colors.subtleText else colors.accent,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                    SheetActionButton(
-                        text = "分配明细",
-                        colors = colors,
-                        shape = actionShape,
-                        modifier = Modifier.weight(0.75f),
-                        onClick = onOpenRoleDetail
-                    )
+    }
+    val roleListState = rememberLazyListState(
+        initialFirstVisibleItemIndex = (initial?.firstVisibleIndex ?: 0).coerceIn(0, visibleCharacters.lastIndex.coerceAtLeast(0)),
+        initialFirstVisibleItemScrollOffset = initial?.firstVisibleOffset ?: 0
+    )
+    var initialQueryApplied by remember { mutableStateOf(false) }
+    LaunchedEffect(query) {
+        if (initialQueryApplied && visibleCharacters.isNotEmpty()) roleListState.scrollToItem(0)
+        initialQueryApplied = true
+    }
+    fun retainRoleLocation() {
+        val bookUrl = state.voiceBookUrl ?: return
+        if (state.chapterKey.isBlank()) return
+        val activeChapter = ReadBook.curTextChapter?.chapter ?: return
+        val chapterUrl = activeChapter.url.orEmpty()
+        if (ReadBook.book?.bookUrl != bookUrl || ReadBook.durChapterIndex != state.chapterIndex ||
+            activeChapter.index != state.chapterIndex || chapterUrl.isBlank()) return
+        rolePopupReturnOwner?.retain(RolePopupLocation(bookUrl, state.chapterIndex, state.chapterKey,
+            chapterUrl, query, roleListState.firstVisibleItemIndex, roleListState.firstVisibleItemScrollOffset))
+    }
+    val matched = state.characterPreview.count { it.id > 0L }
+    val attention = state.characterPreview.count { it.voice.needsAttention }
+    Column(
+        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp).testTag("chapter-role-sheet"),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(if (chapter) "本章角色" else "角色资料", color = colors.primaryText,
+                    fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                val overview = if (chapter) "${matched} 位角色 · ${state.characterPreview.sumOf { it.segmentCount }} 个角色片段"
+                    else "本章角色未确认 · 角色库预览"
+                Text(overview + if (attention > 0) " · ${attention} 项需关注" else "",
+                    color = colors.secondaryText, fontSize = 11.sp, maxLines = 2)
+            }
+            if (state.characterPreview.isNotEmpty()) {
+                TextButton(onClick = { showSearch = !showSearch; if (!showSearch) query = "" },
+                    modifier = Modifier.widthIn(max = 64.dp).heightIn(min = 48.dp).testTag("role-search-toggle")) {
+                    Text(if (showSearch) "收起" else "搜索", color = colors.accent, fontSize = 12.sp)
                 }
-                Text(
-                    text = "重新判定本章正文由谁说话，不重置角色音色绑定",
-                    color = colors.subtleText,
-                    fontSize = 10.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+            }
+            TextButton(onClick = onOpenCharacters,
+                modifier = Modifier.heightIn(min = 48.dp).testTag("role-open-library")) {
+                Text("全部角色 >", color = colors.accent, fontSize = 12.sp)
             }
         }
-        if (state.characterPreview.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(72.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = "\u6682\u65e0\u89d2\u8272",
-                    color = colors.secondaryText,
-                    fontSize = 13.sp
-                )
+        if (showSearch) {
+            OutlinedTextField(query, { query = it }, modifier = Modifier.fillMaxWidth().testTag("role-search"),
+                singleLine = true, placeholder = { Text("搜索本章角色或音色", fontSize = 12.sp) })
+        }
+        if (visibleCharacters.isEmpty()) {
+            Box(Modifier.fillMaxWidth().heightIn(min = 64.dp), contentAlignment = Alignment.Center) {
+                Text(if (query.isNotBlank()) "没有匹配角色" else if (chapter) "本章没有已确认的角色对白" else "暂无角色资料",
+                    color = colors.secondaryText, fontSize = 13.sp)
             }
         } else {
             LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 92.dp, max = 188.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                state = roleListState,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 88.dp, max = if (showSearch) 164.dp else 208.dp).testTag("chapter-role-list"),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                items(state.characterPreview, key = { it.key }) { character ->
-                    CharacterPreviewRow(character, colors, actionShape)
+                items(visibleCharacters, key = { it.key }) { character ->
+                    val actual = if (state.actualRouteFallback && character.id > 0L &&
+                        state.sceneSegments.firstOrNull { it.index == state.currentCueIndex }?.characterId == character.id
+                    ) listOf(state.actualEngineName, state.actualSpeakerName).filter { it.isNotBlank() }.joinToString(" · ")
+                        else ""
+                    val matchedRole = character.id > 0 && BookCharacter.validEntityUuid(character.entityUuid)
+                    CharacterPreviewRow(character, colors, actionShape, actualFallback = actual,
+                        onOpen = if (matchedRole) ({
+                            if (latestRoleActionAllowed()) {
+                                if (onOpenRoleCard != null) onOpenRoleCard(character)
+                                else openPreviewCharacterCard(context, state, character,
+                                    beforeLaunch = ::retainRoleLocation, onFailure = { rolePopupReturnOwner?.discard() })
+                            }
+                        }) else null,
+                        onOpenVoice = if (matchedRole) ({
+                            if (latestRoleActionAllowed()) {
+                                if (onOpenRoleVoice != null) onOpenRoleVoice(character)
+                                else openPreviewCharacterCard(context, state, character, openVoicePicker = true,
+                                    beforeLaunch = ::retainRoleLocation, onFailure = { rolePopupReturnOwner?.discard() })
+                            }
+                        }) else null)
                 }
             }
         }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(40.dp)
-        ) {
-            SheetActionButton(
-                text = "\u5b8c\u6574\u89d2\u8272\u9875",
-                colors = colors,
-                shape = actionShape,
-                modifier = Modifier.weight(1f),
-                onClick = onOpenCharacters
-            )
+        if (state.multiRoleEnabled) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onOpenRoleDetail, modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                    .testTag("role-assignment-detail")) {
+                    Text("分配明细", color = colors.primaryText, fontSize = 12.sp, maxLines = 2)
+                }
+                TextButton(
+                    onClick = onRetryRoleAssignment,
+                    enabled = !state.roleStatusRunning,
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("role-reidentify")
+                ) {
+                    if (state.roleStatusRunning) {
+                        CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 2.dp, color = colors.accent)
+                        Spacer(Modifier.width(4.dp))
+                    }
+                    Text(if (state.roleStatusRunning) "识别中…" else "重新识别本章",
+                        fontSize = 12.sp, color = if (state.roleStatusRunning) colors.subtleText else colors.accent,
+                        maxLines = 2)
+                }
+            }
+            Text("重新识别正文发言人，不重置角色音色绑定", color = colors.secondaryText,
+                fontSize = 11.sp, maxLines = 2)
         }
+    }
+}
+
+private fun openPreviewCharacterCard(
+    context: Context,
+    state: ReadAloudPlayerPanel.PlayerUiState,
+    row: ReadAloudPlayerPanel.CharacterPreviewUi,
+    openVoicePicker: Boolean = false,
+    beforeLaunch: () -> Unit,
+    onFailure: () -> Unit
+) {
+    val book = ReadBook.book
+    val valid = book != null && book.bookUrl == state.voiceBookUrl &&
+        ReadBook.durChapterIndex == state.chapterIndex &&
+        book.characterBookKey() == row.characterBookKey && BookCharacter.validEntityUuid(row.entityUuid) &&
+        runCatching { appDb.bookCharacterDao.getCharacter(row.id)?.let {
+            it.bookUrl == row.characterBookKey && it.entityUuid == row.entityUuid
+        } == true }.getOrDefault(false)
+    if (!valid || book == null) {
+        context.toastOnUi("角色资料已变化，请打开完整角色页")
+        return
+    }
+    beforeLaunch()
+    runCatching {
+        context.startActivity<BookCharacterCardActivity> {
+            putExtra(BookCharacterManageActivity.EXTRA_BOOK_URL, book.bookUrl)
+            putExtra(BookCharacterManageActivity.EXTRA_CHARACTER_BOOK_KEY, row.characterBookKey)
+            putExtra(BookCharacterManageActivity.EXTRA_CHARACTER_ID, row.id)
+            putExtra(BookCharacterManageActivity.EXTRA_CHARACTER_UUID, row.entityUuid)
+            if (openVoicePicker) putExtra(BookCharacterCardActivity.EXTRA_OPEN_VOICE_PICKER, true)
+        }
+    }.onFailure {
+        onFailure()
+        context.toastOnUi("无法打开角色资料，请重试")
     }
 }
 
@@ -6564,45 +6819,48 @@ private fun CharactersSheet(
 private fun CharacterPreviewRow(
     character: ReadAloudPlayerPanel.CharacterPreviewUi,
     colors: PlayerColors,
-    shape: Shape
+    shape: Shape,
+    actualFallback: String,
+    onOpen: (() -> Unit)?,
+    onOpenVoice: (() -> Unit)?
 ) {
     Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(44.dp),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).testTag("chapter-role:${character.key}")
+            .then(if (onOpen != null) Modifier.clickable(onClick = onOpen) else Modifier),
         shape = shape,
-        color = colors.panel,
-        border = BorderStroke(1.dp, colors.panelBorder)
+        color = colors.panel.copy(alpha = 0.66f)
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = character.role,
-                color = colors.subtleText,
-                fontSize = 11.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.width(66.dp)
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = character.name,
-                    color = colors.primaryText,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = character.summary,
-                    color = colors.subtleText,
-                    fontSize = 10.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+        Row(Modifier.padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(36.dp).background(colors.selectedSurface, CircleShape),
+                contentAlignment = Alignment.Center) {
+                Text(character.name.take(1).ifBlank { "?" }, color = colors.selectedInk,
+                    fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+            }
+            Spacer(Modifier.width(8.dp))
+            Column(Modifier.weight(1f)) {
+                Text(character.name, color = colors.primaryText, fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(listOf(character.role, character.segmentCount.takeIf { it > 0 }?.let { "$it 段" }.orEmpty())
+                    .filter { it.isNotBlank() }.joinToString(" · "),
+                    color = colors.secondaryText, fontSize = 11.sp, maxLines = 2)
+                Text(listOf(character.voice.voice, character.voice.source).filter { it.isNotBlank() }.joinToString(" · "),
+                    color = colors.primaryText, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(listOf(character.voice.status, (if (character.segmentCount > 0) "本章同音色" else "预览同音色").takeIf { character.voice.shared }.orEmpty())
+                    .filter { it.isNotBlank() }.joinToString(" · "),
+                    color = if (character.voice.needsAttention) colors.accent else colors.secondaryText,
+                    fontSize = 11.sp, maxLines = 2)
+                if (actualFallback.isNotBlank()) {
+                    Text("当前回退：$actualFallback", color = colors.accent, fontSize = 11.sp,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            if (onOpenVoice != null) {
+                TextButton(onClick = onOpenVoice,
+                    modifier = Modifier.widthIn(min = 58.dp, max = 80.dp).heightIn(min = 48.dp)
+                        .testTag("chapter-role-voice:${character.key}"),
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 5.dp)) {
+                    Text("选择/试听", color = colors.accent, fontSize = 11.sp, maxLines = 2)
+                }
             }
         }
     }

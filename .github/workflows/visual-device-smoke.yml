@@ -17,7 +17,9 @@ jobs:
     # Cold SDK/boot caps are unchanged (10+4+4 min); up to 6 x 180 s test
     # invocations and 8 min offline workflow need an outer cap that permits
     # actual diagnostics after a failure rather than cancelling the runner.
-    timeout-minutes: 50
+    # Four independent feedback cases may follow old strict evidence. Each
+    # retains its own deadline; allow total collection without canceling siblings.
+    timeout-minutes: 65
     env:
       PKG: io.legado.app.tts.test
       AVD_NAME: legado_visual_api36
@@ -174,6 +176,20 @@ jobs:
               boundary_path='app/src/androidTest/java/io/legado/app/model/ReadBookBoundaryDiagnosticDeviceTest.kt'
               boundary_exists=subprocess.run(['git','cat-file','-e',pin['build_head']+':'+boundary_path],capture_output=True).returncode==0
               fp.write(f"has_boundary_diagnostic={'true' if boundary_exists else 'false'}\n")
+              feedback_sources=(
+                  ('app/src/androidTest/java/io/legado/app/ui/book/read/PlayerRawOpticsDeviceTest.kt','ttsMiuixLightActualRoundedDockAndSheetContinuity'),
+                  ('app/src/androidTest/java/io/legado/app/ui/book/read/NativeReaderPlayerBackDeviceTest.kt','actualNativeExpandedPanelBackRevealCancelCommitAndExternalStopLease'),
+                  ('app/src/androidTest/java/io/legado/app/ui/book/read/ReaderMenuOpticsDeviceDiagnosticTest.kt','actualNativeReaderMenuAndCapsuleMeasuredAdmissionAndPixelCopy'),
+                  ('app/src/androidTest/java/io/legado/app/ui/main/MainChromeInteractiveDeviceTest.kt','actualSettingsCrossActivityPredictiveBack'))
+              found=[]
+              for path,method in feedback_sources:
+                  res=subprocess.run(['git','show',pin['build_head']+':'+path],capture_output=True,text=True)
+                  found.append(res.returncode==0 and 'fun '+method+'(' in res.stdout)
+              assert all(found) or not any(found), 'Exact source feedback suite incomplete'
+              feedback=all(found)
+              assert all((subprocess.run(['git','cat-file','-e',pin['build_head']+':'+path],capture_output=True).returncode==0)==feedback for path in
+                  ('.github/scripts/run-feedback-hardware-diagnostics.sh','.github/scripts/run-settings-predictive-device.sh','.github/scripts/verify-settings-predictive-device.py')), 'Feedback proof scripts mismatch'
+              fp.write(f"has_feedback_diagnostics={'true' if feedback else 'false'}\n")
           pathlib.Path('visual-device-results/device-pin.json').write_text(json.dumps(pin,indent=2)+'\n')
           PY
       - name: Verify exact original build and retained artifact
@@ -843,6 +859,20 @@ jobs:
           test -f "$ROOT/directReaderIncompleteAdjacentSlotIsDiscardedAndCurrentCompletesOnce.exit" || overall=1
           printf 'baseline_diagnostic_exit=%s (NOT acceptance)\n' "$overall" > "$ROOT/summary.txt"
           exit "$overall"
+      - name: Verify real-device targeted user feedback (separate cases, same APK)
+        if: ${{ always() && env.VISUAL_APP_INSTALLED == 'true' && steps.pin.outputs.has_feedback_diagnostics == 'true' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_ACTIONS" = true && test "$PKG" = io.legado.app.tts.test
+          mapfile -t serials < <(adb devices | awk '$2=="device" && $1 ~ /^emulator-[0-9]+$/ {print $1}')
+          test "${#serials[@]}" -eq 1
+          export PREDICTIVE_SOURCE_COMMIT="$BUILD_HEAD"
+          export PREDICTIVE_SOURCE_TREE="$(git rev-parse "$BUILD_HEAD^{tree}")"
+          export PREDICTIVE_SOURCE_CI_RUN_ID="$BUILD_RUN"
+          export PREDICTIVE_APP_ARTIFACT_ID="$BUILD_ARTIFACT_ID" PREDICTIVE_TEST_ARTIFACT_ID="$DEVICE_TEST_ARTIFACT_ID"
+          export PREDICTIVE_APP_SHA256="$EXPECTED_APK_SHA256" PREDICTIVE_TEST_SHA256="$DEVICE_TEST_APK_SHA256"
+          bash .github/scripts/run-feedback-hardware-diagnostics.sh "${serials[0]}" visual-device-results/user-feedback
       - name: Capture bounded device and renderer diagnostics
         if: always()
         shell: bash

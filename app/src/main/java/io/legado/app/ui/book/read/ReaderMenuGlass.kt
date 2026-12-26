@@ -14,6 +14,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -23,6 +24,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import io.legado.app.BuildConfig
 import io.legado.app.lib.theme.UiGlassBlurStrength
 import io.legado.app.lib.theme.safeReaderGlassTint
+import io.legado.app.ui.book.read.config.ReaderSheetStyle
 import io.legado.app.ui.widget.StableLiquidGlassView
 import io.legado.app.ui.widget.compose.AppDialogStyle
 import io.legado.app.ui.widget.compose.safeBackdropTint
@@ -145,6 +147,45 @@ internal fun readerMenuGlassTint(style: AppDialogStyle, requestedAlpha: Float, r
     else safeReaderGlassTint(style.surface, requestedOpacity, texts, controls)
 }
 
+internal data class ReaderMenuGlassAppearance(
+    val style: AppDialogStyle,
+    val tint: Color,
+    val adjustedForeground: Boolean
+)
+
+/** Preserve every original theme role whenever the existing solver admits it.
+ * If a marginal custom text/accent color would disable BOTH menu samplers,
+ * repair only transient foregrounds for the live optical surface. Never
+ * lower the requested opacity, relax contrast, or write theme preferences.
+ */
+internal fun readerMenuGlassAppearance(
+    style: AppDialogStyle, requestedAlpha: Float, requestedOpacity: Int? = null
+): ReaderMenuGlassAppearance? {
+    readerMenuGlassTint(style, requestedAlpha, requestedOpacity)?.let {
+        return ReaderMenuGlassAppearance(style, it, false)
+    }
+    if (requestedOpacity == 100) return null
+    val pole = if (ReaderChromeContrast.prefersDarkIcons(style.surface.toArgb())) Color.Black else Color.White
+    val neutral = style.copy(primaryText = pole, secondaryText = pole, accent = pole)
+    val tint = readerMenuGlassTint(neutral, requestedAlpha, requestedOpacity) ?: return null
+    // Unknown source: test BOTH actual extreme composites and existing solid
+    // field/background roles. The text solver already enforces 4.5:1; do not
+    // simply drop secondary text or the accent from its input list.
+    val backgrounds = intArrayOf(tint.compositeOver(Color.Black).toArgb(),
+        tint.compositeOver(Color.White).toArgb(), style.surface.copy(alpha = 1f).toArgb(),
+        style.fieldSurface.copy(alpha = 1f).toArgb())
+    fun readable(color: Color) = Color(ReaderSheetStyle.readableColor(color.toArgb(), backgrounds))
+    val accent = readable(style.accent)
+    val adjusted = style.copy(
+        primaryText = readable(style.primaryText),
+        secondaryText = readable(style.secondaryText),
+        accent = accent,
+        onAccent = Color(ReaderSheetStyle.readableColor(style.onAccent.toArgb(), intArrayOf(accent.toArgb())))
+    )
+    val checked = readerMenuGlassTint(adjusted, requestedAlpha, requestedOpacity) ?: return null
+    return ReaderMenuGlassAppearance(adjusted, checked, true)
+}
+
 /** Actual native LiquidGlass underneath original Compose controls.
  * Only renderer readiness permits a translucent tint; no alpha-only fake
  * glass. This full-size passive backdrop never participates in layout/input. */
@@ -172,6 +213,14 @@ internal fun BoxScope.ReaderMenuGlassLayer(
             Log.d("LegadoReaderMenuGlass", "region=$slot status=$status pixels=${view.nativeCapturePixels}")
         }
     }
+    // The first AndroidView update can precede real placement. Capture
+    // geometry rejection after the actual layout even when readiness never
+    // transitions (for example an out-of-source menu edge).
+    val layoutReporter = remember(controller, slot) {
+        View.OnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
+            report(view as StableLiquidGlassView)
+        }
+    }
     fun styleView(view: StableLiquidGlassView) {
         val solid = opaque.copy(alpha = 1f).toArgb()
         // Underlay stays opaque even during the one frame between renderer
@@ -196,6 +245,7 @@ internal fun BoxScope.ReaderMenuGlassLayer(
                 setTouchEffectEnabled(false)
                 styleView(this)
                 onGlassReadyChanged = { ready = it; report(this) }
+                if (BuildConfig.DEBUG) addOnLayoutChangeListener(layoutReporter)
                 controller.register(slot, this)
                 report(this)
             }
@@ -206,6 +256,7 @@ internal fun BoxScope.ReaderMenuGlassLayer(
             report(view)
         },
         onRelease = { view ->
+            if (BuildConfig.DEBUG) view.removeOnLayoutChangeListener(layoutReporter)
             view.onGlassReadyChanged = null
             controller.unregister(slot, view)
         }

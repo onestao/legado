@@ -101,6 +101,9 @@ private val PREVIEW_BG_PRESETS = listOf(
 )
 
 class ReadAloudCapsuleStyleActivity : BaseActivity<ViewBinding>() {
+    // Quiet page exits are owned by Android; window/modal and selection callbacks
+    // keep their existing ownership. Legacy navigation keeps BaseActivity fallback.
+    override val usePlatformRootBack get() = !AppConfig.isEInkMode
 
     private lateinit var rootComposeView: ComposeView
 

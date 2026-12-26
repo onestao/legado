@@ -1,5 +1,6 @@
 package io.legado.app.ui.config
 
+import io.legado.app.help.config.AppConfig
 import android.os.Bundle
 import android.net.Uri
 import android.view.Menu
@@ -94,6 +95,9 @@ private const val MENU_EXPORT = 3
 private const val MENU_SYNC_TASKS = 4
 
 class AppearanceKitActivity : BaseActivity<ActivityThemeManageBinding>() {
+    // Quiet page exits are owned by Android; window/modal and selection callbacks
+    // keep their existing ownership. Legacy navigation keeps BaseActivity fallback.
+    override val usePlatformRootBack get() = !AppConfig.isEInkMode
 
     override val binding: ActivityThemeManageBinding by lazy {
         ActivityThemeManageBinding.inflate(layoutInflater)

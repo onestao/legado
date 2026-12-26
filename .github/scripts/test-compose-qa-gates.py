@@ -614,6 +614,28 @@ class GateTests(unittest.TestCase):
                 self.assertFails(self.native(method,group),"wrong exact Phase6 capture")
 
 
+    def test_role_popup_scope_requires_actual_exact_receipts(self):
+        group="role-popup-ui"
+        methods=DEFS["ROLE_UX_GROUPS"][group]
+        captures=DEFS["ROLE_UX_CAPTURES"]
+        self.assertEqual((len(methods),sum(map(len,captures.values()))),(3,4))
+        DEFS["validate_role_ux_source"](SCRIPT.parent.parent.parent)
+        self.assertEqual(self.cli("methods",group).stdout.splitlines(),list(methods))
+        for method in methods:
+            for image in self.images.iterdir(): image.unlink()
+            write_report(self.xml,[method],filename="TEST-"+method.rsplit(".",1)[0]+".xml")
+            for name,size in captures.get(method,{}).items():
+                (self.images/name).write_bytes(fixture_png(*size))
+            result=self.native(method,group)
+            self.assertEqual(result.returncode,0,result.stdout)
+            if method in captures:
+                first=next(iter(captures[method]))
+                (self.images/first).unlink()
+                self.assertFails(self.native(method,group),"wrong exact Phase6 capture")
+            else:
+                (self.images/"unexpected.png").write_bytes(fixture_png())
+                self.assertFails(self.native(method,group),"wrong exact Phase6 capture")
+
     def test_player_underlap_stability_requires_real_receipts(self):
         group="player-underlap-ui"
         methods=DEFS["PLAYER_UNDERLAP_GROUPS"][group]
@@ -641,8 +663,8 @@ class GateTests(unittest.TestCase):
         q=DEFS
         q["validate_predictive_source"](SCRIPT.parent.parent.parent)
         self.assertEqual({g:len(ms) for g,ms in q["PREDICTIVE_GROUPS"].items()},
-            {"predictive-binding":8,"predictive-main":2,"predictive-rate":3,"predictive-search":5})
-        self.assertEqual(len(q["PREDICTIVE_XML_ONLY"]),18)
+            {"predictive-binding":8,"predictive-main":3,"predictive-rate":3,"predictive-player":2,"predictive-search":5})
+        self.assertEqual(len(q["PREDICTIVE_XML_ONLY"]),21)
         self.assertFalse(q["PREDICTIVE_XML_ONLY"] & set(q["EXACT_NATIVE_CAPTURES"]))
         self.assertEqual(sorted(map(len,q["PREDICTIVE_CORE"].values())),[3,3,6])
         for group,methods in q["PREDICTIVE_GROUPS"].items():

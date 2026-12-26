@@ -87,6 +87,9 @@ import io.legado.app.help.book.library.LibraryCloudState
 import io.legado.app.help.book.library.LibraryCloudSync
 import io.legado.app.help.book.library.LibraryContainerManager
 import io.legado.app.help.book.isAudio
+import io.legado.app.help.book.isVideo
+import io.legado.app.help.book.isImage
+import io.legado.app.help.book.isPdf
 import io.legado.app.help.book.isEpub
 import io.legado.app.help.book.usesDirectReader
 import io.legado.app.help.book.ReaderTextPositionStore
@@ -124,6 +127,8 @@ import io.legado.app.lib.theme.themeCardColorOrDefault
 import io.legado.app.lib.theme.uiTypeface
 import io.legado.app.model.ReadAloud
 import io.legado.app.model.ReadBook
+import io.legado.app.ui.widget.compose.AttachedPredictiveBackBinding
+import io.legado.app.ui.widget.compose.PredictiveBackTarget
 import io.legado.app.model.inheritNotShelfStateFrom
 import io.legado.app.model.resolveStoredBookshelfState
 import io.legado.app.model.ImageProvider
@@ -495,6 +500,7 @@ class ReadBookActivity : BaseReadBookActivity(),
 
     private var epubCoreActive = false
     private var epubAnnotationBackCheckPending = false
+    private var fullPlayerBackBinding: AttachedPredictiveBackBinding? = null
     private var epubCorePageCount = 0
     private var epubCoreLoading = false
     private var epubCoreLoadingChapterIndex: Int? = null
@@ -786,6 +792,46 @@ class ReadBookActivity : BaseReadBookActivity(),
                 epubAnnotationBackCheckPending = false
                 if (!dismissed) handleBackPressedAfterEpubAnnotation()
             }
+        }
+        // A separate retained root owner only intercepts the native expanded
+        // player. The ordinary reader callback above remains the authority
+        // for EPUB, annotation checks and all reader-root navigation.
+        val panel = binding.readAloudPlayerPanel
+        val fullBack = AttachedPredictiveBackBinding(
+            view = binding.root,
+            target = {
+                val destination = panel.fullBackDestination()
+                PredictiveBackTarget(canPreviewFullPlayerBack(destination), destination,
+                    panel.fullBackMotionSettled())
+            },
+            onPreview = panel::showFullBackPreview,
+            onCommit = { commitFullPlayerBack(panel.fullBackDestination()) }
+        )
+        fullPlayerBackBinding = fullBack
+        panel.onFullBackTargetChanged = fullBack::refresh
+        fullBack.attach()
+    }
+
+    private fun canPreviewFullPlayerBack(destination: PlayerFullBackDestination): Boolean {
+        val panel = binding.readAloudPlayerPanel
+        val source = binding.readContentContainer
+        val book = destination.book ?: return false
+        return !epubAnnotationBackCheckPending && !epubCoreActive && !isEpubCoreMode() &&
+            !binding.epubReadView.isDirectMode && !book.isEpub && !book.isAudio && !book.isVideo &&
+            !book.isImage && !book.isPdf && ReadBook.book === book &&
+            panel.ownsFullBackDestination(destination) && panel.hasFullBackSource(source) && source.isAttachedToWindow &&
+            source.isShown && binding.readView.isShown && source.width > 0 && source.height > 0 &&
+            !binding.epubReadView.isShown && panel.windowToken == source.windowToken
+    }
+
+    private fun commitFullPlayerBack(destination: PlayerFullBackDestination) {
+        if (!canPreviewFullPlayerBack(destination)) return
+        // Preserve the existing annotation-first terminal. Recheck the same
+        // book, exact expansion and native source after any asynchronous guard.
+        epubAnnotationBackCheckPending = true
+        binding.epubReadView.dismissDirectAnnotation { dismissed ->
+            epubAnnotationBackCheckPending = false
+            if (!dismissed && canPreviewFullPlayerBack(destination)) handleBackPressedAfterEpubAnnotation()
         }
     }
 
@@ -6256,6 +6302,9 @@ class ReadBookActivity : BaseReadBookActivity(),
     }
 
     override fun onDestroy() {
+        binding.readAloudPlayerPanel.onFullBackTargetChanged = null
+        fullPlayerBackBinding?.dispose()
+        fullPlayerBackBinding = null
         binding.epubReadView.setListener(null)
         epubLoadingWindow?.dismiss()
         epubLoadingWindow = null

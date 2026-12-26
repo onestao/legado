@@ -39,6 +39,9 @@ class BookCharacterCardActivity : BaseActivity<ViewBinding>(
     private var bookUrl: String = ""
     private var characterBookKey: String = ""
     private var characterId: Long = 0L
+    private var characterUuid: String = ""
+    private var pendingVoicePicker = false
+    private var voicePickerRequested by mutableStateOf(false)
     private var character by mutableStateOf<BookCharacter?>(null)
     private var speechEngines by mutableStateOf<List<CharacterSpeechEngineUi>>(emptyList())
     private var allCatalogSpeechEngines by mutableStateOf<List<CharacterSpeechEngineUi>>(emptyList())
@@ -47,6 +50,12 @@ class BookCharacterCardActivity : BaseActivity<ViewBinding>(
         bookUrl = intent.getStringExtra(BookCharacterManageActivity.EXTRA_BOOK_URL).orEmpty()
         characterBookKey = intent.getStringExtra(BookCharacterManageActivity.EXTRA_CHARACTER_BOOK_KEY).orEmpty()
         characterId = intent.getLongExtra(BookCharacterManageActivity.EXTRA_CHARACTER_ID, 0L)
+        characterUuid = intent.getStringExtra(BookCharacterManageActivity.EXTRA_CHARACTER_UUID).orEmpty()
+        // Explicit quick action only; never re-open or audition automatically on recreation.
+        pendingVoicePicker = savedInstanceState == null && BookCharacter.validEntityUuid(characterUuid) &&
+            characterBookKey.isNotBlank() && bookUrl.isNotBlank() &&
+            intent.getBooleanExtra(EXTRA_OPEN_VOICE_PICKER, false)
+        intent.removeExtra(EXTRA_OPEN_VOICE_PICKER)
         composeView.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
         composeView.setContent {
             LegadoComposeTheme {
@@ -56,7 +65,9 @@ class BookCharacterCardActivity : BaseActivity<ViewBinding>(
                     onEdit = ::openEdit,
                     speechEngines = speechEngines,
                     allCatalogSpeechEngines = allCatalogSpeechEngines,
-                    onSpeechRouteChange = ::updateSpeechRoute
+                    onSpeechRouteChange = ::updateSpeechRoute,
+                    openVoicePickerRequested = voicePickerRequested,
+                    onVoicePickerRequestConsumed = { voicePickerRequested = false }
                 )
             }
         }
@@ -86,7 +97,8 @@ class BookCharacterCardActivity : BaseActivity<ViewBinding>(
                 Triple(appDb.bookCharacterDao.getCharacter(characterId), selectable, catalogAll)
             }
             val item = data.first
-            if (item == null) {
+            if (item == null || (characterUuid.isNotBlank() &&
+                (item.entityUuid != characterUuid || item.bookUrl != characterBookKey))) {
                 toastOnUi("角色不存在")
                 finish()
                 return@launch
@@ -94,6 +106,10 @@ class BookCharacterCardActivity : BaseActivity<ViewBinding>(
             character = item
             speechEngines = data.second
             allCatalogSpeechEngines = data.third
+            if (pendingVoicePicker) {
+                pendingVoicePicker = false
+                voicePickerRequested = true
+            }
         }
     }
 
@@ -119,6 +135,10 @@ class BookCharacterCardActivity : BaseActivity<ViewBinding>(
             character = updated
             toastOnUi("已更新角色配音")
         }
+    }
+
+    companion object {
+        const val EXTRA_OPEN_VOICE_PICKER = "openCharacterVoicePicker"
     }
 
     private fun openEdit() {

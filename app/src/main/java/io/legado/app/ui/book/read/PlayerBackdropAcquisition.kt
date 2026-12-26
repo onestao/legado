@@ -39,18 +39,26 @@ internal data class PlayerBackdropAcquisition(val live: Boolean = false, val gen
 internal data class PlayerAcquisitionSnapshot(val generation: Int, val live: Boolean, val maskAlpha: Float)
 internal val PlayerAcquisitionKey = SemanticsPropertyKey<() -> PlayerAcquisitionSnapshot>("PlayerAcquisition")
 
-/** Audio-player-only ownership handoff. Never fades from a cached prior owner,
+/** Material-only ownership handoff. Never fades from a cached prior owner,
  * stale scene, screenshot or fake tint. Once the NEW canonical material has
  * actually drawn a current sample, fade away its own exact opaque base (same
  * color as the contrast-checked tint) over 120ms. Adding opacity toward that
  * same base cannot reduce the original tint's conservative contrast floor.
+ * For a dock-only continuity override, caller supplies an opaque tone inside
+ * that same validated source/tint envelope. Invalid frames show it immediately.
  * Invalid/unsupported frame remains immediately opaque. Controls are siblings
  * outside this material-only modifier. Reduced motion stays instantaneous. */
 @Composable
 internal fun Modifier.smoothPlayerBackdropAcquisition(backdrop: LegadoBackdrop?, shape: Shape,
-    opaqueSurface: Color): Modifier {
+    opaqueSurface: Color, replaceMissingSurface: Boolean = false): Modifier {
     val reduced = reducedChromeMotion()
-    if (backdrop == null || reduced) return this
+    if (backdrop == null) return this
+    if (reduced) return if (!replaceMissingSurface) this else drawWithContent {
+        drawContent()
+        val valid = drawContext.canvas.nativeCanvas.isHardwareAccelerated &&
+            backdrop.renderedThisPass && backdrop.hasRecordedSource()
+        if (!valid) drawOutline(shape.createOutline(size,layoutDirection,this),opaqueSurface)
+    }
     var acquisition by remember(backdrop) { mutableStateOf(PlayerBackdropAcquisition()) }
     val reveal = remember(backdrop) { Animatable(1f) }
     var runningGeneration by remember(backdrop) { mutableIntStateOf(-1) }
@@ -77,7 +85,9 @@ internal fun Modifier.smoothPlayerBackdropAcquisition(backdrop: LegadoBackdrop?,
         // If the underlying drawable has already failed closed, it has its
         // opaque base. If it drew a geometrically obsolete but overlapping
         // sample, retain no optical pixels from it in this frame either.
-        if (valid || backdrop.renderedThisPass) {
+        if (replaceMissingSurface && !valid) {
+            drawOutline(shape.createOutline(size,layoutDirection,this),opaqueSurface)
+        } else if (valid || backdrop.renderedThisPass) {
             val alpha = next.maskAlpha(runningGeneration, reveal.value)
             if (alpha > 0f) drawOutline(shape.createOutline(size, layoutDirection, this),
                 opaqueSurface.copy(alpha = alpha))

@@ -93,6 +93,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -108,6 +109,9 @@ import io.legado.app.R
 import io.legado.app.data.entities.BookCharacter
 import io.legado.app.data.entities.BookCharacterRelation
 import io.legado.app.help.character.BookCharacterProfileMeta
+import io.legado.app.help.character.CharacterVoicePresentation
+import io.legado.app.help.character.CharacterListFilter
+import io.legado.app.help.character.filteredCharacterRoles
 import io.legado.app.help.readaloud.speech.SpeechEmotion
 import io.legado.app.help.readaloud.speech.SpeechRoute
 import io.legado.app.help.readaloud.speech.SpeechVoiceEngineGroup
@@ -323,6 +327,7 @@ fun CharacterScaffold(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CharacterManageScreen(
     bookName: String,
@@ -334,100 +339,74 @@ fun CharacterManageScreen(
     onDelete: (BookCharacter) -> Unit,
     onOpenRelations: () -> Unit,
     onBatchCasting: () -> Unit = {},
-    onImportKnowledge: () -> Unit = {}
+    onImportKnowledge: () -> Unit = {},
+    voiceInfo: Map<Long, CharacterVoicePresentation> = emptyMap(),
+    chapterCounts: Map<Long, Int> = emptyMap()
 ) {
     val style = rememberCharacterStyle()
-    val roleSections = remember(characters) { characterRoleSections(characters) }
-    val pagerState = rememberPagerState(initialPage = roleSections.indexOfFirst { it.items.isNotEmpty() }.coerceAtLeast(0),
-        pageCount = { roleSections.size })
-    val scope = rememberCoroutineScope()
-    var initialCategorySet by rememberSaveable { mutableStateOf(characters.isNotEmpty()) }
-    LaunchedEffect(characters.isNotEmpty()) {
-        if (!initialCategorySet && characters.isNotEmpty()) {
-            if (pagerState.currentPage == 0) {
-                pagerState.scrollToPage(roleSections.indexOfFirst { it.items.isNotEmpty() }.coerceAtLeast(0))
-            }
-            initialCategorySet = true
-        }
+    var query by rememberSaveable { mutableStateOf("") }
+    var filterName by rememberSaveable { mutableStateOf(CharacterListFilter.ALL.name) }
+    val filters = CharacterListFilter.entries
+    val filter = filters.firstOrNull { it.name == filterName } ?: CharacterListFilter.ALL
+    val counts = remember(characters, chapterCounts, voiceInfo) {
+        filters.map { filteredCharacterRoles(characters, chapterCounts, voiceInfo, it, "").size }
     }
-    val listStates = listOf(rememberLazyListState(), rememberLazyListState(), rememberLazyListState())
+    val visible = remember(characters, chapterCounts, voiceInfo, filter, query) {
+        filteredCharacterRoles(characters, chapterCounts, voiceInfo, filter, query)
+    }
+    val labels = listOf("全部", "本章", "配音待查", "主角", "重要", "普通")
+    val listState = rememberLazyListState()
+    var initialListFilter by remember { mutableStateOf(false) }
+    LaunchedEffect(filterName, query) {
+        if (initialListFilter && visible.isNotEmpty()) listState.scrollToItem(0)
+        initialListFilter = true
+    }
     CharacterScaffold(title = "角色资料", subtitle = bookName, onBack = onBack) {
         Column(Modifier.fillMaxSize().navigationBarsPadding()) {
-            KnowledgeNativeTabs(
-                labels = roleSections.map { "${it.title} ${it.items.size}" }, selected = pagerState.currentPage,
-                onSelect = { index -> initialCategorySet = true; scope.launch {
-                    if (AppConfig.isEInkMode) pagerState.scrollToPage(index) else pagerState.animateScrollToPage(index)
-                } }
-            )
-            HorizontalPager(state = pagerState, modifier = Modifier.weight(1f).fillMaxWidth()) { index ->
-                val section = roleSections[index]
-                LazyColumn(
-                    state = listStates[index], modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    item(key = "character-actions") {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            CharacterSummaryHeader(characters.size, onAdd)
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                KnowledgeOutlineAction(onClick = onOpenRelations, modifier = Modifier.weight(1f)) { Text("关系网") }
-                                KnowledgeOutlineAction(onClick = onBatchCasting, modifier = Modifier.weight(1f)) { Text("批量配音") }
-                            }
-                            KnowledgeTextAction(onClick = onImportKnowledge, modifier = Modifier.fillMaxWidth()) {
-                                Text("导入／分享角色资料", color = style.colors.accent)
-                            }
-                        }
+            Column(Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("角色库 · ${characters.size} 人", color = style.colors.text,
+                            fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        Text(if (chapterCounts.isEmpty()) "本章暂无已确认角色"
+                            else "本章 ${chapterCounts.size} 人 · ${chapterCounts.values.sum()} 片段",
+                            color = style.colors.subText, fontSize = 12.sp)
                     }
-                    if (characters.isEmpty()) item { EmptyCharacterCard("还没有角色，先添加主角或重要角色。") }
-                    else if (section.items.isEmpty()) item { EmptyCharacterCard("这个分类还没有角色。") }
-                    else items(section.items, key = { it.id }) { character ->
-                        CharacterListCard(character, { onOpenCard(character) }, { onEdit(character) }, { onDelete(character) })
-                    }
+                    KnowledgeOutlineAction(onClick = onAdd, modifier = Modifier.testTag("role-library-add")) { Text("+ 添加") }
+                }
+                KnowledgeField(query, { query = it }, Modifier.fillMaxWidth().testTag("role-library-search"),
+                    singleLine = true, placeholder = "搜索角色、身份或音色")
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                    KnowledgeTextAction(onClick = onBatchCasting, modifier = Modifier.testTag("role-library-batch")) { Text("批量配音") }
+                    KnowledgeTextAction(onClick = onOpenRelations, modifier = Modifier.testTag("role-library-relations")) { Text("关系网") }
+                    KnowledgeTextAction(onClick = onImportKnowledge, modifier = Modifier.testTag("role-library-import")) { Text("导入／分享") }
                 }
             }
-        }
-    }
-}
-
-private data class CharacterRoleSection(
-    val roleLevel: Int,
-    val title: String,
-    val items: List<BookCharacter>
-)
-
-private fun characterRoleSections(characters: List<BookCharacter>): List<CharacterRoleSection> {
-    return listOf(
-        CharacterRoleSection(
-            BookCharacter.ROLE_MAIN,
-            "主角",
-            characters.filter { it.roleLevel == BookCharacter.ROLE_MAIN }
-        ),
-        CharacterRoleSection(
-            BookCharacter.ROLE_IMPORTANT,
-            "重要角色",
-            characters.filter { it.roleLevel == BookCharacter.ROLE_IMPORTANT }
-        ),
-        CharacterRoleSection(
-            BookCharacter.ROLE_NORMAL,
-            "普通角色",
-            characters.filter { it.roleLevel != BookCharacter.ROLE_MAIN && it.roleLevel != BookCharacter.ROLE_IMPORTANT }
-        )
-    )
-}
-
-@Composable
-private fun CharacterSummaryHeader(count: Int, onAdd: () -> Unit) {
-    val style = rememberCharacterStyle()
-    LegadoMiuixCard(Modifier.fillMaxWidth(), color = style.colors.cardAlt, contentColor = style.colors.text,
-        cornerRadius = style.radius, insidePadding = PaddingValues(16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Column(Modifier.weight(1f)) {
-                Text("本书角色库", color = style.colors.text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-                Text(if (count == 0) "角色卡会只绑定当前书籍" else "已记录 $count 个角色",
-                    color = style.colors.subText, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
+            KnowledgeNativeTabs(
+                labels = labels.zip(counts).map { (label, count) -> "$label $count" },
+                selected = filters.indexOf(filter), onSelect = { filterName = filters[it].name },
+                scrollable = true, modifier = Modifier.testTag("role-library-filters")
+            )
+            LazyColumn(state = listState, modifier = Modifier.weight(1f).fillMaxWidth().testTag("role-library-list"),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (visible.isEmpty()) {
+                    item {
+                        EmptyCharacterCard(when {
+                            query.isNotBlank() -> "没有匹配角色，请修改搜索词。"
+                            characters.isEmpty() -> "还没有角色，先添加主角或重要角色。"
+                            filter == CharacterListFilter.CHAPTER -> "本章暂无已确认的角色；识别完成后刷新。"
+                            filter == CharacterListFilter.VOICE -> "没有需要关注的配音。"
+                            else -> "这个分类还没有角色。"
+                        })
+                    }
+                } else items(visible, key = { it.id }) { character ->
+                    CharacterListCard(character, { onOpenCard(character) }, { onEdit(character) }, { onDelete(character) },
+                        voice = voiceInfo[character.id], chapterCount = chapterCounts[character.id] ?: 0)
+                }
             }
-            LegadoMiuixActionButton("添加", style.toCharacterMiuixPalette(), onAdd, primary = true,
-                minHeight = 48.dp, minWidth = 0.dp, insidePadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp))
         }
     }
 }
@@ -437,73 +416,49 @@ fun CharacterListCard(
     character: BookCharacter,
     onClick: () -> Unit,
     onEdit: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    voice: CharacterVoicePresentation? = null,
+    chapterCount: Int = 0
 ) {
     val style = rememberCharacterStyle()
+    val binding = voice ?: CharacterVoicePresentation("配音状态待加载")
     LegadoMiuixCard(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
-        color = style.colors.card, contentColor = style.colors.text, cornerRadius = style.radius
+        modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp).clickable(onClick = onClick)
+            .testTag("role-library-row:${character.id}"),
+        color = style.colors.card, contentColor = style.colors.text, cornerRadius = style.radius,
+        insidePadding = PaddingValues(0.dp)
     ) {
-        Row(
-            modifier = Modifier.padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            CharacterAvatar(character.avatar, character.displayName(), 64)
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(horizontal = 14.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = character.displayName(),
-                        color = style.colors.text,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    RolePill(character.roleLabel(), compact = true)
-                }
-                Text(
-                    text = character.summaryText(),
-                    color = style.colors.subText,
-                    fontSize = 13.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 7.dp)
-                )
-                val age = BookCharacterProfileMeta.ageOf(character)
-                val meta = listOf(character.genderLabel(), age, character.roleLabel())
-                    .filter { it.isNotBlank() && it != "未知" }
-                    .joinToString(" · ")
-                if (meta.isNotBlank()) {
-                    Text(
-                        text = meta,
-                        color = style.colors.subText,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 5.dp)
-                    )
+        Row(Modifier.padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            CharacterAvatar(character.avatar, character.displayName(), 44)
+            Column(Modifier.weight(1f).padding(horizontal = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(character.displayName(), color = style.colors.text, fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(listOf(character.roleLabel(), "本章 ${chapterCount} 段".takeIf { chapterCount > 0 }.orEmpty(),
+                    character.genderLabel().takeUnless { it == "未知" }.orEmpty(),
+                    BookCharacterProfileMeta.ageOf(character)).filter { it.isNotBlank() }.joinToString(" · "),
+                    color = style.colors.subText, fontSize = 11.sp, maxLines = 2)
+                Text(listOf(binding.voice, binding.source).filter { it.isNotBlank() }.joinToString(" · "),
+                    color = style.colors.text, fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                val voiceStatus = listOf(binding.status, "本书同音色".takeIf { binding.shared }.orEmpty())
+                    .filter { it.isNotBlank() }.joinToString(" · ")
+                if (voiceStatus.isNotBlank()) Text(voiceStatus,
+                    color = if (binding.needsAttention) style.colors.accent else style.colors.subText,
+                    fontSize = 11.sp, maxLines = 2)
+                character.identity.takeIf { it.isNotBlank() }?.let {
+                    Text(it, color = style.colors.subText, fontSize = 11.sp, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis)
                 }
             }
-            var expanded by remember { mutableStateOf(false) }
-            KnowledgeTextAction(onClick = { expanded = true }) { Text("更多", color = style.colors.subText) }
+            var expanded by remember(character.id) { mutableStateOf(false) }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("配音 ›", color = style.colors.accent, fontSize = 11.sp, modifier = Modifier.widthIn(max = 50.dp),
+                    maxLines = 2)
+                KnowledgeTextAction(onClick = { expanded = true }) { Text("更多", color = style.colors.subText) }
+            }
             if (expanded) {
-                CharacterMoreDialog(
-                    character = character,
-                    onDismiss = { expanded = false },
-                    onEdit = {
-                        expanded = false
-                        onEdit()
-                    },
-                    onDelete = {
-                        expanded = false
-                        onDelete()
-                    }
-                )
+                CharacterMoreDialog(character = character, onDismiss = { expanded = false },
+                    onEdit = { expanded = false; onEdit() }, onDelete = { expanded = false; onDelete() })
             }
         }
     }
@@ -561,7 +516,9 @@ fun CharacterCardScreen(
     onEdit: () -> Unit,
     speechEngines: List<CharacterSpeechEngineUi> = emptyList(),
     allCatalogSpeechEngines: List<CharacterSpeechEngineUi> = speechEngines,
-    onSpeechRouteChange: (String) -> Unit = {}
+    onSpeechRouteChange: (String) -> Unit = {},
+    openVoicePickerRequested: Boolean = false,
+    onVoicePickerRequestConsumed: () -> Unit = {}
 ) {
     val style = rememberCharacterStyle()
     CharacterScaffold(
@@ -578,20 +535,30 @@ fun CharacterCardScreen(
             EmptyCharacterCard("角色不存在")
             return@CharacterScaffold
         }
+        var expandedProfile by rememberSaveable(character.id) { mutableStateOf(false) }
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
                 .navigationBarsPadding(),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(18.dp, 10.dp, 18.dp, 24.dp),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp, 8.dp, 12.dp, 16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            item { CharacterHeroCard(character, speechEngines, allCatalogSpeechEngines, onSpeechRouteChange) }
-            item { CharacterSection("身份", character.identity) }
-            item { CharacterSection("技能", character.skills, minHeight = 112.dp) }
-            item { CharacterSection("属性", character.attributes, minHeight = 112.dp) }
-            item { CharacterSection("形象描述", character.appearance) }
-            item { CharacterSection("性格描述", character.personality) }
-            item { CharacterSection("角色生平", character.biography) }
+            item { CharacterHeroCard(character, speechEngines, allCatalogSpeechEngines, onSpeechRouteChange,
+                openVoicePickerRequested, onVoicePickerRequestConsumed) }
+            item {
+                KnowledgeOutlineAction(onClick = { expandedProfile = !expandedProfile },
+                    modifier = Modifier.fillMaxWidth().testTag("role-profile-expand")) {
+                    Text(if (expandedProfile) "收起角色资料" else "展开角色资料")
+                }
+            }
+            if (expandedProfile) {
+                item { CharacterSection("身份", character.identity) }
+                item { CharacterSection("技能", character.skills) }
+                item { CharacterSection("属性", character.attributes) }
+                item { CharacterSection("形象描述", character.appearance) }
+                item { CharacterSection("性格描述", character.personality) }
+                item { CharacterSection("角色生平", character.biography) }
+            }
         }
     }
 }
@@ -602,7 +569,9 @@ private fun CharacterHeroCard(
     character: BookCharacter,
     speechEngines: List<CharacterSpeechEngineUi>,
     allCatalogSpeechEngines: List<CharacterSpeechEngineUi>,
-    onSpeechRouteChange: (String) -> Unit
+    onSpeechRouteChange: (String) -> Unit,
+    openVoicePickerRequested: Boolean,
+    onVoicePickerRequestConsumed: () -> Unit
 ) {
     val style = rememberCharacterStyle()
     Box(
@@ -618,33 +587,33 @@ private fun CharacterHeroCard(
                     )
                 )
             )
-            .padding(18.dp)
+            .padding(12.dp)
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Surface(
                     color = style.colors.page.copy(alpha = 0.72f),
                     shape = CircleShape,
                     border = androidx.compose.foundation.BorderStroke(1.dp, style.colors.stroke)
                 ) {
-                    CharacterAvatar(character.avatar, character.displayName(), 96)
+                    CharacterAvatar(character.avatar, character.displayName(), 60)
                 }
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .padding(start = 16.dp)
+                        .padding(start = 10.dp)
                 ) {
                     Text(
                         text = character.displayName(),
                         color = style.colors.text,
-                        fontSize = 24.sp,
+                        fontSize = 19.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                     FlowRow(
-                        modifier = Modifier.padding(top = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(top = 5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         RolePill(character.roleLabel(), compact = false)
@@ -658,46 +627,14 @@ private fun CharacterHeroCard(
                     }
                 }
             }
-            val highlights = listOf(
-                "技能" to character.skills,
-                "属性" to BookCharacterProfileMeta.attributesWithoutAge(character.attributes)
-            ).filter { it.second.isNotBlank() }
-            if (highlights.isNotEmpty()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 96.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    highlights.forEach { (label, value) ->
-                        Surface(
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 96.dp),
-                            color = style.colors.page.copy(alpha = 0.58f),
-                            shape = RoundedCornerShape(style.smallRadius),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, style.colors.stroke)
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp)) {
-                                Text(label, color = style.colors.subText, fontSize = 12.sp)
-                                Text(
-                                    value,
-                                    color = style.colors.text,
-                                    fontSize = 14.sp,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(top = 5.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
             CharacterSpeechRouteQuickSwitch(
                 speechRouteJson = character.speechRouteJson,
+                manuallyDefault = character.voiceBindingPolicy == BookCharacter.VOICE_BINDING_MANUAL_DEFAULT,
                 speechEngines = speechEngines,
                 allCatalogSpeechEngines = allCatalogSpeechEngines,
-                onChange = onSpeechRouteChange
+                onChange = onSpeechRouteChange,
+                openPickerRequested = openVoicePickerRequested,
+                onPickerRequestConsumed = onVoicePickerRequestConsumed
             )
         }
     }
@@ -706,15 +643,24 @@ private fun CharacterHeroCard(
 @Composable
 private fun CharacterSpeechRouteQuickSwitch(
     speechRouteJson: String,
+    manuallyDefault: Boolean,
     speechEngines: List<CharacterSpeechEngineUi>,
     allCatalogSpeechEngines: List<CharacterSpeechEngineUi> = speechEngines,
-    onChange: (String) -> Unit
+    onChange: (String) -> Unit,
+    openPickerRequested: Boolean = false,
+    onPickerRequestConsumed: () -> Unit = {}
 ) {
     val style = rememberCharacterStyle()
     val route = remember(speechRouteJson) { SpeechRoute.fromJson(speechRouteJson) }
     val groups = remember(speechEngines) { speechEngines.map { it.group } }
     val allGroups = remember(allCatalogSpeechEngines) { allCatalogSpeechEngines.map { it.group } }
     var pickerVisible by remember { mutableStateOf(false) }
+    LaunchedEffect(openPickerRequested) {
+        if (openPickerRequested) {
+            pickerVisible = true
+            onPickerRequestConsumed()
+        }
+    }
     Surface(
         color = style.colors.page.copy(alpha = 0.58f),
         shape = RoundedCornerShape(style.smallRadius),
@@ -729,7 +675,7 @@ private fun CharacterSpeechRouteQuickSwitch(
             Column(modifier = Modifier.weight(1f)) {
                 Text("角色配音", color = style.colors.subText, fontSize = 12.sp)
                 Text(
-                    text = speechRouteSummary(route, groups, defaultText = "使用默认朗读引擎", allCatalogGroups = allGroups),
+                    text = speechRouteSummary(route, groups, defaultText = if (manuallyDefault) "手动跟随默认朗读" else "使用默认朗读引擎", allCatalogGroups = allGroups),
                     color = style.colors.text,
                     fontSize = 14.sp,
                     maxLines = 3,
@@ -737,7 +683,7 @@ private fun CharacterSpeechRouteQuickSwitch(
                     modifier = Modifier.padding(top = 3.dp)
                 )
             }
-            SmallAction("切换", { pickerVisible = true })
+            SmallAction("选择／试听", { pickerVisible = true })
         }
     }
     if (pickerVisible) {

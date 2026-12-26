@@ -132,6 +132,7 @@ jobs:
           qa["validate_engine_archive_source"](".")
           qa["validate_predictive_source"](".")
           qa["validate_player_underlap_source"](".")
+          qa["validate_role_ux_source"](".")
           stage5 = runpy.run_path(".github/scripts/compose-stage5-gate.py")
           stage5["validate_manifest"]()
           for shard in stage5["SHARDS"]:
@@ -451,6 +452,7 @@ jobs:
                 --tests 'io.legado.app.help.readaloud.NextRoleHandoffLeaseTest'
                 --tests 'io.legado.app.help.readaloud.speech.ReadAloudAudioQueuePolicyTest'
                 --tests 'io.legado.app.help.readaloud.speech.NextAudioPrefetchAdmissionTest'
+                --tests 'io.legado.app.help.character.CharacterRolePresentationTest'
                 --tests 'io.legado.app.ui.widget.compose.PredictiveBackGestureSessionTest'
                 --tests 'io.legado.app.ui.main.MainRootBackPolicyTest'
                 --tests 'io.legado.app.ui.main.MainSidebarBackVisualTest'
@@ -671,7 +673,7 @@ jobs:
           gate["save"](result/"execution-profile.json",{"task":":app:testAppDebugUnitTest",
               "resources":False,"gradle_java":17,"test_java":17,"isolation":"existing-core-invocation","identity":identity})
           actual=gate["verify_chapter_core"](result,identity)
-          assert len(actual)==13
+          assert len(actual)==16
           for method in sorted(actual): print("PASS exact chapter handoff/audio policy",method)
           PY_CHAPTER_CORE
 
@@ -1419,6 +1421,43 @@ jobs:
         with:
           name: legado-compose-native-predictive-search
           path: compose-native-predictive-search-results/
+          if-no-files-found: warn
+          retention-days: 14
+
+
+      - name: Verify actual player sheets predictive Back and stale-target guard
+        if: ${{ !cancelled() && matrix.shard == 'ac' && steps.native_prepare.outcome == 'success' }}
+        shell: bash
+        timeout-minutes: 20
+        env:
+          NATIVE_QA_JAVA_HOME: ${{ steps.native_qa_java.outputs.path }}
+          ROBOLECTRIC_REPO_URL: https://maven-central.storage-download.googleapis.com/maven2
+        run: bash .github/scripts/compose-native-stage2.sh predictive-player
+
+      - name: Retain exact predictive-player receipts
+        if: ${{ always() && matrix.shard == 'ac' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: legado-compose-native-predictive-player
+          path: compose-native-predictive-player-results/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Verify actual role popup, role library and return lease
+        if: ${{ !cancelled() && matrix.shard == 'bde' && steps.native_prepare.outcome == 'success' }}
+        shell: bash
+        timeout-minutes: 20
+        env:
+          NATIVE_QA_JAVA_HOME: ${{ steps.native_qa_java.outputs.path }}
+          ROBOLECTRIC_REPO_URL: https://maven-central.storage-download.googleapis.com/maven2
+        run: bash .github/scripts/compose-native-stage2.sh role-popup-ui
+
+      - name: Retain exact role-popup-ui receipts
+        if: ${{ always() && matrix.shard == 'bde' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: legado-compose-native-role-popup-ui
+          path: compose-native-role-popup-ui-results/
           if-no-files-found: warn
           retention-days: 14
 

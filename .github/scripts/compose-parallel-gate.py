@@ -72,6 +72,11 @@ WAKE_CORE = {
 PLAYBACK_CORE = {**TIMER_CORE, **WAKE_CORE}
 PREDICTIVE_CORE = QA["PREDICTIVE_CORE"]
 CHAPTER_CORE = {
+    "io.legado.app.help.character.CharacterRolePresentationTest": {
+        "actualChapterRowsExcludeUnspokenAndDoNotRemapStaleIdentity",
+        "voicePresentationDoesNotTreatManualDefaultAsUnboundOrBrokenAsUsable",
+        "librarySearchAndScopeKeepStableRoleIds",
+    },
     "io.legado.app.help.readaloud.speech.NextAudioPrefetchAdmissionTest": {
         "queueOwnerRejectsBookSourceSessionAndGenerationReplacement",
         "sameOwnerResumeAdoptsReadyFirstAndNeverRedispatchesAmbiguousKey",
@@ -153,7 +158,7 @@ def verify_chapter_core(directory, identity):
     require(re.search(r'version "17([."]|$)',(directory/"gradle-java.txt").read_text()),
             "wrong chapter core Java")
     actual=verify_core(directory,CHAPTER_CORE,identity)
-    require(len(actual)==13,"expected exact distinct thirteen chapter core methods")
+    require(len(actual)==16,"expected exact thirteen chapter plus three role presentation methods")
     return actual
 
 def verify_group(directory, group, methods, identity):
@@ -260,6 +265,17 @@ def verify_player_underlap(root, identity, existing):
     return actual
 
 
+def verify_role_ux(root, identity, existing):
+    group="role-popup-ui"
+    directory=root/f"legado-compose-native-{group}"
+    actual=verify_group(directory,group,QA["ROLE_UX_GROUPS"][group],identity)
+    require(len(actual)==3 and not actual&existing,"wrong or duplicate role popup methods")
+    for filename,version in (("gradle-java.txt",17),("test-java.txt",21)):
+        require(re.search(r'version "'+str(version)+r'([."]|$)',(directory/filename).read_text()),
+                "wrong role popup Java")
+    return actual
+
+
 def predictive_profile(group, identity):
     require(group in QA["PREDICTIVE_GROUPS"], "unknown predictive native group")
     return {"task":":app:testAppDebugUnitTest","resources":True,"gradle_java":17,"test_java":21,
@@ -297,7 +313,7 @@ def verify_predictive_native(root, identity, existing):
         require(json.loads((directory/"execution-profile.json").read_text())==predictive_profile(group,identity),
                 "wrong predictive native execution profile")
         additional|=actual
-    require(len(additional)==18,"wrong exact predictive native method count")
+    require(len(additional)==21,"wrong exact predictive native method count")
     return additional
 
 
@@ -379,9 +395,11 @@ def verify(root, identity):
     chapter_core=verify_chapter_core(root/"legado-compose-chapter-core",identity)
     require(not chapter_core&(core3|core4|playback|original_native|predictive_core),"duplicate chapter core methods")
     predictive_native=verify_predictive_native(root,identity,original_native|core3|core4|playback|predictive_core|chapter_core)
-    require(len(original_native|predictive_native)==170,"wrong complete predictive native logical count")
+    require(len(original_native|predictive_native)==173,"wrong complete predictive native logical count")
     underlap=verify_player_underlap(root,identity,original_native|predictive_native|core3|core4|playback|predictive_core|chapter_core)
-    require(len(original_native|predictive_native|underlap)==173,"wrong complete player underlap logical count")
+    require(len(original_native|predictive_native|underlap)==176,"wrong complete player underlap logical count")
+    role=verify_role_ux(root,identity,original_native|predictive_native|underlap|core3|core4|playback|predictive_core|chapter_core)
+    require(len(original_native|predictive_native|underlap|role)==179,"wrong complete role logical count")
     # Keep the established receipt line for old evidence consumers. The extra
     # line is mandatory only for new source runs containing these Phase6 gates.
     print("PASS full same-run acceptance: 25 exact core + 66 native, no failures/skips/timeouts")
@@ -393,10 +411,11 @@ def verify(root, identity):
     print("PASS provider preset discovery and management: 16 exact additional methods (2 visual / 14 XML-only; 4 captures), no failures/skips/timeouts")
     print("PASS audio catalog paging stability: 3 exact additional methods (2 visual / 1 XML-only), 6 captures, no failures/skips/timeouts; software UI evidence only")
     print("PASS engine archive navigation and restore: 2 exact additional methods, 4 captures, no failures/skips/timeouts; software UI evidence only")
-    print("PASS chapter handoff/audio queue: 13 exact JVM methods, no failures/skips; not actual transition latency")
+    print("PASS chapter handoff/audio queue 13 + role presentation 3 exact JVM methods, no failures/skips; not actual transition latency")
     print("PASS predictive Back core: 12 exact JVM methods, no failures/skips; original 25+9 unchanged")
-    print("PASS predictive Back software hosts: 18 exact XML-only native methods, no failures/skips/timeouts; 170 logical native methods; real OS gesture/device animation not accepted here")
-    print("PASS real player underlap: 3 exact native software methods, 2 captures, 173 logical native; not real hardware optical seam proof")
+    print("PASS predictive Back software hosts: 21 exact XML-only native methods, no failures/skips/timeouts; 173 logical native methods; real OS gesture/device animation not accepted here")
+    print("PASS real player underlap: 3 exact native software methods, 2 captures, 176 logical native; not real hardware optical seam proof")
+    print("PASS role popup/library: 3 exact native methods, 4 captures, 179 logical native; not actual voice audition/device route proof")
     print(json.dumps(proof, sort_keys=True))
 
 def main():

@@ -89,6 +89,9 @@ class PlayerRawOpticsDeviceTest {
         exerciseRateModal(UiDesignEngine.MATERIAL_EXPRESSIVE, false, "player-speed-global")
     @Test fun ttsMiuixDarkActualCorrectionRateSamplesReaderText() =
         exerciseRateModal(UiDesignEngine.MIUIX, true, "player-speed-correction")
+    // Separate focused actual device evidence; existing optical methods unchanged.
+    @Test fun ttsMiuixLightActualRoundedDockAndSheetContinuity() =
+        exerciseRateModal(UiDesignEngine.MIUIX, false, "player-speed-global", roundedDockOnly = true)
 
     private data class ModalObservation(val frame:IntRect, val exclusions:List<IntRect>,
         val optics:RatePopupOpticsSnapshot?, val sourceInside:Boolean, val modalOutside:Boolean,
@@ -127,10 +130,10 @@ class PlayerRawOpticsDeviceTest {
         return null
     }
 
-    private fun exerciseRateModal(engine:UiDesignEngine,dark:Boolean,chip:String) {
+    private fun exerciseRateModal(engine:UiDesignEngine,dark:Boolean,chip:String,roundedDockOnly:Boolean=false) {
         assertEquals("io.legado.app.tts.test",app.packageName)
         assertTrue(Build.VERSION.SDK_INT>=33)
-        val name="rate-modal-"+engine.name+"-"+chip
+        val name=if(roundedDockOnly)"rounded-dock-MIUIX-light" else "rate-modal-"+engine.name+"-"+chip
         val prefs=app.defaultSharedPreferences
         val oldTheme=AppConfig.themeMode;val oldThemePref=prefs.getString(PreferKey.themeMode,null)
         val oldInk=AppConfig.isEInkMode;val oldDesign=UiDesignPreferences.read(app)
@@ -153,7 +156,8 @@ class PlayerRawOpticsDeviceTest {
                 prefs.edit().putString(PreferKey.themeMode,mode).commit()
                 AppConfig.themeMode=mode;AppConfig.isEInkMode=false
                 UiDesignPreferences.write(app,oldDesign.copy(engine=engine,colorMode=UiDesignColorMode.SEED,
-                    seedArgb=0xff808080.toInt(),paletteStyle="NEUTRAL",glass=true,uiFontScale=10))
+                    seedArgb=if(roundedDockOnly)0xffa92525.toInt() else 0xff808080.toInt(),
+                    paletteStyle=if(roundedDockOnly)"TONAL_SPOT" else "NEUTRAL",glass=true,uiFontScale=10))
                 UiDesignPreferences.writeGlassBlur(app,UiGlassBlurStrength.HIGH)
                 UiDesignPreferences.resetReaderGlassOpacity(app)
             }
@@ -282,6 +286,137 @@ class PlayerRawOpticsDeviceTest {
                     await(scenario,"player-transport-play","actual player mount"){true}
                     bind(false)
                     await(scenario,"player-transport-play","real local cover and dock"){it.coverReady&&it.sample?.sampleAvailable==true}
+                    if(roundedDockOnly) {
+                        data class DockEvidence(val rect:IntRect,val policy:PlayerDockPresentationSnapshot,
+                            val owners:List<String>,val raw:Boolean,val mask:Boolean,val external:Boolean,val density:Float)
+                        fun dock(label:String,check:(DockEvidence)->Boolean):DockEvidence {
+                            val deadline=SystemClock.uptimeMillis()+15_000
+                            var last:DockEvidence?=null
+                            while(SystemClock.uptimeMillis()<deadline) {
+                                scenario.onActivity{activity->
+                                    for(root in roots(activity.window.decorView)) {
+                                        val nodes=root.semanticsOwner.getAllSemanticsNodes(false)
+                                        val node=nodes.firstOrNull{it.config.getOrNull(SemanticsProperties.TestTag)=="player-control-dock"} ?: continue
+                                        val policy=node.config.getOrNull(PlayerDockPresentationKey) ?: continue
+                                        val pos=IntArray(2);root.view.getLocationInWindow(pos)
+                                        val b=node.boundsInRoot
+                                        last=DockEvidence(IntRect(pos[0]+b.left.roundToInt(),pos[1]+b.top.roundToInt(),
+                                            pos[0]+b.right.roundToInt(),pos[1]+b.bottom.roundToInt()),policy,
+                                            nodes.mapNotNull{it.config.getOrNull(PlayerBackdropOwnerKey)},
+                                            nodes.any{it.config.getOrNull(PlayerLensDiagnosticsKey)!=null},
+                                            nodes.any{it.config.getOrNull(SemanticsProperties.TestTag)=="player-dock-underlap-material"},
+                                            nodes.any{it.config.getOrNull(SemanticsProperties.TestTag)=="player-dock-transition-strip"},
+                                            activity.resources.displayMetrics.density)
+                                        break
+                                    }
+                                }
+                                last?.takeIf(check)?.let{return it}
+                                SystemClock.sleep(80)
+                            }
+                            throw AssertionError("Actual rounded dock $label: $last")
+                        }
+                        fun scene(alternate:Boolean){
+                            scenario.onActivity{
+                                val panel=checkNotNull(player)
+                                val current=getter.invoke(panel) as ReadAloudPlayerPanel.PlayerUiState
+                                // One long actual dialogue bubble crosses the dock in either
+                                // layout, not an invented optical source. Alternating sides
+                                // change actual bubble pixels while cover/source stays fixed.
+                                val segments=(0..2).map { i ->
+                                    val line=if(alternate)"一".repeat(12) else "國".repeat(12)
+                                    val text=when(i){0->List(18){line}.joinToString("\n");2->"Fixture final cue";else->line}
+                                    ReadAloudPlayerPanel.SceneSegmentUi(i,"rounded-dock-$i",text,"character",
+                                        1L,"Fixture actor","","",!alternate,false,i==0,i*20)
+                                }
+                                setter.invoke(panel,current.copy(mode=ReadAloudPlayerPanel.DisplayMode.Scene,
+                                    chapterKey="rounded-dock-fixture",currentCueIndex=0,paragraphIndex=0,
+                                    sceneSegments=segments,voiceBookUrl="fixture://rounded-dock-local"))
+                            }
+                        }
+                        scene(false)
+                        val aDock=dock("actual scene with inside mask"){it.owners==listOf("DOCK")&&
+                            it.policy.underlapDp==18f&&it.mask&&!it.external&&it.raw}
+                        SystemClock.sleep(450)
+                        val aFrame=real("scene-a")
+                        val idleFrame=real("scene-a-idle")
+                        scene(true);SystemClock.sleep(450)
+                        val bDock=dock("alternate actual scene"){it.owners==listOf("DOCK")&&it.mask&&!it.external}
+                        assertEquals(aDock.rect,bDock.rect)
+                        val bFrame=real("scene-b")
+                        val r=aDock.rect
+                        val margin=(32*aDock.density).roundToInt()
+                        val y0=r.top+(3*aDock.density).roundToInt()
+                        val y1=r.top+(15*aDock.density).roundToInt()
+                        var changed=0L;var noise=0L
+                        fun colorDelta(x:Int,y:Int,first:Bitmap,second:Bitmap):Int {
+                            val z=first.getPixel(x,y);val q=second.getPixel(x,y)
+                            return maxOf(abs(AndroidColor.red(z)-AndroidColor.red(q)),
+                                abs(AndroidColor.green(z)-AndroidColor.green(q)),abs(AndroidColor.blue(z)-AndroidColor.blue(q)))
+                        }
+                        assertTrue(r.width>margin*2&&y1>y0)
+                        for(y in y0 until y1)for(x in r.left+margin until r.right-margin){
+                            changed+=colorDelta(x,y,aFrame,bFrame)
+                            noise+=colorDelta(x,y,aFrame,idleFrame)
+                        }
+                        File(out,"$name-metrics.txt").appendText("actual body under dock ROI=$changed idleNoise=$noise rect=$r\n")
+                        assertTrue("Real dialogue variation visible INSIDE top dock, beyond same-state noise",changed>noise&&changed>0)
+                        // Scroll the real vertical scene list, not a manufactured
+                        // cue. Its last visible/actionable cue must clear the dock.
+                        scenario.onActivity { activity ->
+                            val lists=roots(activity.window.decorView).flatMap { root ->
+                                root.semanticsOwner.getAllSemanticsNodes(false)
+                            }.filter { node -> node.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange)!=null &&
+                                node.config.getOrNull(SemanticsActions.ScrollToIndex)?.action!=null }
+                            val list=lists.single()
+                            assertTrue(checkNotNull(list.config.getOrNull(SemanticsActions.ScrollToIndex)?.action)(2))
+                        }
+                        val finalDeadline=SystemClock.uptimeMillis()+15_000
+                        var finalClear=false
+                        while(SystemClock.uptimeMillis()<finalDeadline&&!finalClear) {
+                            scenario.onActivity { activity ->
+                                for(root in roots(activity.window.decorView)) {
+                                    val nodes=root.semanticsOwner.getAllSemanticsNodes(false)
+                                    val last=nodes.firstOrNull { node ->
+                                        node.config.getOrNull(SemanticsProperties.Text)?.any{it.text=="Fixture final cue"}==true
+                                    } ?: continue
+                                    val dockNode=nodes.firstOrNull{it.config.getOrNull(SemanticsProperties.TestTag)=="player-control-dock"} ?: continue
+                                    val target=generateSequence(last){it.parent}.firstOrNull {
+                                        it.config.getOrNull(SemanticsActions.OnClick)?.action!=null
+                                    }
+                                    finalClear=last.boundsInRoot.height>0f&&last.boundsInRoot.bottom<=dockNode.boundsInRoot.top+1f&&
+                                        target!=null&&SemanticsProperties.Disabled !in target.config
+                                }
+                            }
+                            if(!finalClear)SystemClock.sleep(80)
+                        }
+                        assertTrue("Real final dialogue can scroll fully clear and remains actionable",finalClear)
+                        fun sheet(feature:String,label:String){
+                            click(feature)
+                            val shown=dock("$label static continuity"){it.owners==listOf("SHEET")&&
+                                it.policy.modalContinuity&&!it.raw&&it.mask&&!it.external}
+                            assertEquals(r,shown.rect)
+                            assertEquals(shown.policy.continuityArgb,shown.policy.surfaceArgb)
+                            assertNotEquals("Modal material does not revert to original white/opaque panel",
+                                aDock.policy.surfaceArgb,shown.policy.surfaceArgb)
+                            val frame=real(label)
+                            // Flat dock side margin, below the fade and away from
+                            // buttons/labels. Real PixelCopy must agree with tone.
+                            val x=r.left+(6*shown.density).roundToInt();val y=(r.top+r.bottom)/2
+                            val actual=frame.getPixel(x,y);val expected=shown.policy.surfaceArgb
+                            val delta=maxOf(abs(AndroidColor.red(actual)-AndroidColor.red(expected)),
+                                abs(AndroidColor.green(actual)-AndroidColor.green(expected)),
+                                abs(AndroidColor.blue(actual)-AndroidColor.blue(expected)))
+                            File(out,"$name-metrics.txt").appendText("$label dockTonePixel=$actual expected=$expected delta=$delta\n")
+                            assertTrue("Actual modal dock has the predicted safe continuity surface",delta<=4)
+                            click(feature)
+                            val closed=dock("$label release"){it.owners==listOf("DOCK")&&!it.policy.modalContinuity&&it.raw}
+                            assertEquals(r,closed.rect)
+                        }
+                        sheet("player-feature-characters","role-open")
+                        sheet("player-feature-chapter","catalog-open")
+                        real("closed")
+                        return@use
+                    }
                     SystemClock.sleep(450)
                     val rawA=real("unobscured-a")
                     bind(true);SystemClock.sleep(450)
@@ -465,24 +600,88 @@ class PlayerRawOpticsDeviceTest {
 
     private fun snapshot(scenario: ActivityScenario<AudioResourceManagementActivity>, name: String): Bitmap {
         lateinit var window: Window
+        lateinit var decor: View
+        lateinit var observer: android.view.ViewTreeObserver
         var width = 0; var height = 0
+        val frame = CountDownLatch(1)
+        val commitAt = AtomicLong(-1L)
+        val commitCallback = Runnable {
+            commitAt.set(SystemClock.uptimeMillis())
+            frame.countDown()
+        }
+        val mainHandler = Handler(Looper.getMainLooper())
+        // IdleSync does not establish a RenderThread buffer submission. Ask
+        // the actual same window for one fresh hardware frame and observe its
+        // commit before requesting compositor pixels; no fixed sleep or replay.
+        instrumentation.waitForIdleSync()
+        var requestedAt = -1L
         scenario.onActivity {
             window = it.window
-            val decor = window.decorView
-            assertTrue("Actual hardware window required", decor.isHardwareAccelerated)
+            decor = window.decorView
+            assertTrue("Actual attached hardware window required", decor.isAttachedToWindow && decor.isHardwareAccelerated)
             width = decor.width; height = decor.height
+            assertTrue(width > 0 && height > 0)
+            observer = decor.viewTreeObserver
+            assertTrue("Actual frame observer is alive", observer.isAlive)
+            requestedAt = SystemClock.uptimeMillis()
+            observer.registerFrameCommitCallback(commitCallback)
+            decor.invalidate()
         }
-        assertTrue(width > 0 && height > 0)
-        instrumentation.waitForIdleSync()
-        SystemClock.sleep(120)
+        try {
+            val committed = frame.await(3, TimeUnit.SECONDS)
+            android.util.Log.i("LegadoPlayerOptics","snapshot=$name frameRequested=$requestedAt " +
+                "frameCommitted=${commitAt.get()} observed=${SystemClock.uptimeMillis()} size=${width}x$height")
+            assertTrue("Actual hardware frame commit prerequisite: $name",committed)
+        } finally {
+            // One-shot callback is removed by the platform when delivered.
+            // If it timed out, unregister from that same observer on Main;
+            // no duplicate registration, polling or second capture.
+            mainHandler.post {
+                if (observer.isAlive) observer.unregisterFrameCommitCallback(commitCallback)
+            }
+        }
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val done = CountDownLatch(1)
-        var result = -1
-        PixelCopy.request(window, bitmap, { result = it; done.countDown() }, Handler(Looper.getMainLooper()))
-        assertTrue("Actual PixelCopy deadline", done.await(8, TimeUnit.SECONDS))
-        assertEquals(PixelCopy.SUCCESS, result)
-        File(out, "$name.png").outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
-        return bitmap
+        val result = AtomicInteger(-1)
+        val copyAt = AtomicLong(-1L)
+        var startedAt = -1L
+        var requested = false
+        var success = false
+        try {
+            scenario.onActivity {
+                assertSame("Frame and copy must share the exact Window",window,it.window)
+                assertSame("Frame and copy must share the exact decor",decor,window.decorView)
+                assertTrue("Committed Window remains attached and hardware accelerated",decor.isAttachedToWindow&&decor.isHardwareAccelerated)
+                assertEquals("Window width changed after frame commit",width,decor.width)
+                assertEquals("Window height changed after frame commit",height,decor.height)
+            }
+            // Keep the original instrumentation-thread copy request (the
+            // legacy PixelCopy call may block in the native copy before it
+            // posts its listener). Never commandeer the UI thread for it.
+            startedAt=SystemClock.uptimeMillis()
+            requested=true
+            PixelCopy.request(window, bitmap, { status ->
+                result.set(status)
+                copyAt.set(SystemClock.uptimeMillis())
+                done.countDown()
+            }, mainHandler)
+            // Preserve the original 8s PixelCopy callback deadline; an actual
+            // native ERROR_TIMEOUT (2) is still a hard failure, not retried.
+            val completed = done.await(8, TimeUnit.SECONDS)
+            android.util.Log.i("LegadoPlayerOptics","snapshot=$name copyStarted=$startedAt " +
+                "copyCompleted=${copyAt.get()} observed=${SystemClock.uptimeMillis()} " +
+                "result=${result.get()} frameCommitted=${commitAt.get()}")
+            assertTrue("Actual PixelCopy deadline: $name",completed)
+            assertEquals("Actual PixelCopy result: $name",PixelCopy.SUCCESS,result.get())
+            File(out, "$name.png").outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            success=true
+            return bitmap
+        } finally {
+            // Do not recycle an in-flight destination on callback timeout.
+            // Completed failed requests (and requests never issued) can release
+            // their own bitmap immediately; no failed image is published.
+            if (!success && (!requested || done.count == 0L)) bitmap.recycle()
+        }
     }
 
     private fun rawRect(observation: Observation): IntRect {

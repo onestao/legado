@@ -2,6 +2,7 @@ package io.legado.app.ui.main
 
 import android.animation.ValueAnimator
 import android.app.Application
+import android.content.Intent
 import android.content.pm.Signature
 import android.os.Looper
 import android.os.SystemClock
@@ -20,6 +21,12 @@ import io.legado.app.help.config.NavigationBarIconConfig
 import io.legado.app.lib.theme.UiDesignPreferences
 import io.legado.app.service.BaseReadAloudService
 import io.legado.app.ui.main.bookshelf.style2.BookshelfFragment2
+import io.legado.app.ui.config.ConfigActivity
+import io.legado.app.ui.config.ConfigTag
+import io.legado.app.ui.config.AppearanceSettingsRoutes
+import io.legado.app.ui.config.AppearanceSection
+import io.legado.app.ui.config.ThemeConfigFragment
+import io.legado.app.ui.config.AiConfigFragment
 import io.legado.app.utils.defaultSharedPreferences
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
@@ -338,6 +345,82 @@ class NativeMainRootBackTest {
                 assertFalse(dispatcher.hasEnabledCallbacks())
                 assertFalse(a.isFinishing)
             } finally { owner.pause().stop().destroy() }
+        } finally {
+            AppConfig.themeMode = oldTheme
+            AppConfig.isEInkMode = oldEink
+            prefs.edit().also { editor ->
+                keys.forEach { editor.remove(it) }
+                saved.forEach { (key, value) -> when (value) {
+                    is Boolean -> editor.putBoolean(key, value)
+                    is Int -> editor.putInt(key, value)
+                    is Long -> editor.putLong(key, value)
+                    is Float -> editor.putFloat(key, value)
+                    is String -> editor.putString(key, value)
+                    is Set<*> -> editor.putStringSet(key, value.filterIsInstance<String>().toSet())
+                    else -> Unit
+                } }
+            }.commit()
+        }
+    }
+
+    @Test fun actualSettingRoutesReleaseNativeRootAndRetainWindowOwner() {
+        assumeTrue(System.getProperty("native.qa.resources.enabled") == "true")
+        assumeTrue(System.getProperty("native.qa.mainShell.enabled") == "true")
+        val app = RuntimeEnvironment.getApplication()
+        app.injectAsAppCtx()
+        @Suppress("DEPRECATION")
+        val fixture = checkNotNull(shadowOf(app.packageManager).getInternalMutablePackageInfo(app.packageName))
+        @Suppress("DEPRECATION")
+        if (fixture.signatures.isNullOrEmpty()) fixture.signatures = arrayOf(Signature(byteArrayOf(11, 12, 13)))
+        val prefs = app.defaultSharedPreferences
+        val keys = UiDesignPreferences.keys + setOf(PreferKey.themeMode)
+        val saved = prefs.all.filterKeys { it in keys }
+        val oldEink = AppConfig.isEInkMode
+        val oldTheme = AppConfig.themeMode
+        try {
+            AppConfig.themeMode = "1"
+            AppConfig.isEInkMode = false
+            UiDesignPreferences.write(app, UiDesignPreferences.read(app).copy(glass = false))
+            val routes = listOf(
+                Intent(app, ConfigActivity::class.java).putExtra("configTag", ConfigTag.THEME_CONFIG),
+                Intent(app, ConfigActivity::class.java).putExtra("configTag", ConfigTag.THEME_CONFIG)
+                    .putExtra(AppearanceSettingsRoutes.SECTION_EXTRA, AppearanceSection.EFFECTS.name),
+                Intent(app, ConfigActivity::class.java).putExtra("configTag", ConfigTag.AI_CONFIG)
+            )
+            for (intent in routes) {
+                val owner = Robolectric.buildActivity(ConfigActivity::class.java, intent).create().start().resume().visible()
+                try {
+                    val activity = owner.get()
+                    val root = activity.window.decorView
+                    repeat(12) {
+                        Snapshot.sendApplyNotifications()
+                        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
+                        activity.supportFragmentManager.executePendingTransactions()
+                        root.measure(View.MeasureSpec.makeMeasureSpec(390, View.MeasureSpec.EXACTLY),
+                            View.MeasureSpec.makeMeasureSpec(820, View.MeasureSpec.EXACTLY))
+                        root.layout(0, 0, 390, 820)
+                    }
+                    val fragment = activity.supportFragmentManager.findFragmentById(R.id.configFrameLayout)
+                    assertTrue("Actual settings fragment is resumed", fragment?.isResumed == true)
+                    assertTrue("Actual setting route is mounted", fragment?.view?.isAttachedToWindow == true)
+                    if (intent.getStringExtra("configTag") == ConfigTag.AI_CONFIG) {
+                        assertTrue(fragment is AiConfigFragment)
+                    } else {
+                        assertTrue(fragment is ThemeConfigFragment)
+                    }
+                    assertFalse("Quiet actual settings page must release the system Back owner",
+                        activity.onBackPressedDispatcher.hasEnabledCallbacks())
+                    // Synthetic AndroidX dispatch must not mutate the visible page; the actual
+                    // OS cross-activity held preview and commit require physical-input proof.
+                    val dispatcher = activity.onBackPressedDispatcher
+                    dispatcher.dispatchOnBackStarted(BackEventCompat(0f, 410f, .25f, BackEventCompat.EDGE_LEFT))
+                    dispatcher.dispatchOnBackProgressed(BackEventCompat(40f, 410f, .65f, BackEventCompat.EDGE_LEFT))
+                    dispatcher.dispatchOnBackCancelled()
+                    assertSame(fragment, activity.supportFragmentManager.findFragmentById(R.id.configFrameLayout))
+                    assertFalse(activity.isFinishing)
+                    assertFalse(dispatcher.hasEnabledCallbacks())
+                } finally { owner.pause().stop().destroy() }
+            }
         } finally {
             AppConfig.themeMode = oldTheme
             AppConfig.isEInkMode = oldEink

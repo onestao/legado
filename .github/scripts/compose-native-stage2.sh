@@ -37,7 +37,9 @@ case "$GROUP" in
   engine-archive-ui) EXPECTED=2 ;;
   player-underlap-ui) EXPECTED=3 ;;
   predictive-binding) EXPECTED=8 ;;
-  predictive-main) EXPECTED=2 ;;
+  predictive-main) EXPECTED=3 ;;
+  predictive-player) EXPECTED=2 ;;
+  role-popup-ui) EXPECTED=3 ;;
   predictive-rate) EXPECTED=3 ;;
   predictive-search) EXPECTED=5 ;;
   *) echo "Unknown native gate $GROUP" >&2; exit 2 ;;
@@ -135,8 +137,8 @@ ARGS=(
   "-PRELEASE_KEY_PASSWORD=$NATIVE_QA_TEST_SIGNING"
   -Dorg.gradle.jvmargs="-XX:+UseParallelGC -Xmx4g -Xms256m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8"
 )
-# Main shell opt-in belongs only to the two exact predictive Main methods.
-# All four groups use the same resource/JDK21 profile and one fresh worker per method.
+# Main shell opt-in belongs only to predictive-main exact methods.
+# Predictive groups use the same resource/JDK21 profile and one fresh worker per method.
 if [[ "$GROUP" == predictive-* ]]; then
   if [ "$GROUP" = predictive-main ]; then ARGS+=(-PnativeQaMainShell=true)
   else ARGS+=(-PnativeQaMainShell=false); fi

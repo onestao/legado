@@ -36,12 +36,18 @@ import io.legado.app.R
 import io.legado.app.constant.PreferKey
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.LocalConfig
+import io.legado.app.help.config.MainLayoutPresetConfig
+import io.legado.app.help.config.NavigationBarIconConfig
 import io.legado.app.service.BaseReadAloudService
 import io.legado.app.service.AudioPlayService
 import io.legado.app.lib.theme.UiDesignEngine
 import io.legado.app.lib.theme.UiDesignPreferences
 import io.legado.app.lib.theme.UiGlassBlurStrength
 import io.legado.app.ui.widget.StableLiquidGlassView
+import io.legado.app.ui.config.ConfigActivity
+import io.legado.app.ui.config.ConfigTag
+import io.legado.app.ui.config.AppearanceSection
+import io.legado.app.ui.config.AppearanceSettingsRoutes
 import io.legado.app.utils.defaultSharedPreferences
 import java.io.File
 import java.io.ByteArrayOutputStream
@@ -568,7 +574,11 @@ class MainChromeInteractiveDeviceTest {
         val prefs = app.defaultSharedPreferences
         val keys = UiDesignPreferences.keys + setOf(PreferKey.themeMode, PreferKey.defaultHomePage,
             PreferKey.mainDoubleBackExit, PreferKey.bookGroupStyle, PreferKey.bottomBarLayoutMode,
-            PreferKey.bottomBarSidebarGravity, PreferKey.defaultToRead, PreferKey.autoRefresh, PreferKey.autoCheckNewBackup,"autoUpdateVariant")
+            PreferKey.bottomBarSidebarGravity, PreferKey.defaultToRead, PreferKey.autoRefresh, PreferKey.autoCheckNewBackup,"autoUpdateVariant",
+            PreferKey.mainLayoutPreset, PreferKey.defaultTopBarStyle, PreferKey.navigationBarPackageDay,
+            PreferKey.navigationBarPackageNight, PreferKey.topBarPackageDay, PreferKey.topBarPackageNight,
+            PreferKey.defaultTopBarShowSearch, PreferKey.floatingBottomBarHideSearch,
+            PreferKey.bottomBarEffectMode, PreferKey.liquidGlassLevel, PreferKey.frostedGlassLevel, PreferKey.mergeDiscoveryRss)
         val saved = prefs.all.filterKeys { it in keys }
         val oldEink = AppConfig.isEInkMode
         val savedLocal = mapOf("privacyPolicyOk" to LocalConfig.contains("privacyPolicyOk"),
@@ -583,11 +593,16 @@ class MainChromeInteractiveDeviceTest {
             LocalConfig.password = ""
             prefs.edit().putString(PreferKey.themeMode,"1").putString(PreferKey.defaultHomePage,"bookshelf")
                 .putBoolean(PreferKey.mainDoubleBackExit,false).putInt(PreferKey.bookGroupStyle,0)
-                .putString(PreferKey.bottomBarLayoutMode,"sidebar").putString(PreferKey.bottomBarSidebarGravity,"start")
                 .putBoolean(PreferKey.defaultToRead,false).putBoolean(PreferKey.autoRefresh,false).putBoolean(PreferKey.autoCheckNewBackup,false)
                 .putBoolean("autoUpdateVariant",false).commit()
             AppConfig.isEInkMode=false
             UiDesignPreferences.write(app,UiDesignPreferences.read(app).copy(engine=UiDesignEngine.MIUIX,glass=false))
+            // Real Main startup reapplies its canonical active package/preset.
+            // A derived sidebar string alone was overwritten by default floating
+            // in device run 51934161790 before any native edge case was tested.
+            MainLayoutPresetConfig.apply(app,MainLayoutPresetConfig.PRESET_SIDEBAR,notify=false)
+            assertEquals(MainLayoutPresetConfig.PRESET_SIDEBAR,MainLayoutPresetConfig.currentPreset())
+            assertEquals("sidebar",NavigationBarIconConfig.currentEntry(false).config.layoutMode)
             MainSession().use { scenario ->
                 val launch = checkNotNull(app.packageManager.getLaunchIntentForPackage(app.packageName))
                 assertEquals(app.packageName, launch.component?.packageName)
@@ -605,8 +620,12 @@ class MainChromeInteractiveDeviceTest {
                     originalContent = a.findViewById(R.id.content_container)
                     originalPage = a.findViewById<ViewPager>(R.id.view_pager_main).currentItem
                 }
-                waitFor(scenario,"initial quiet root with no app Back owner") {
-                    !it.onBackPressedDispatcher.hasEnabledCallbacks()
+                waitFor(scenario,"initial quiet root with real sidebar preset and no app Back owner") {
+                    val panel=it.findViewById<View>(R.id.side_navigation_panel)
+                    val scrim=it.findViewById<View>(R.id.side_navigation_scrim)
+                    AppConfig.bottomBarLayoutMode=="sidebar" && panel.isShown && panel.width>0 &&
+                        !scrim.isShown && panel.translationX<=-panel.width &&
+                        !it.onBackPressedDispatcher.hasEnabledCallbacks()
                 }
                 // Actual interior swipe opens the real existing drawer (ordinary app
                 // action). The following x=1 edge input cannot take this path: Main
@@ -733,6 +752,175 @@ class MainChromeInteractiveDeviceTest {
             LocalConfig.versionCode=oldVersion
             LocalConfig.password=if(oldPasswordPresent) "" else null
             LocalConfig.edit().also { ed -> savedLocal.filterValues { !it }.keys.forEach { key -> ed.remove(key) } }.commit()
+            AppConfig.isEInkMode=oldEink
+        }
+    }
+
+
+    /** Diagnostic-only actual cross-activity preview against two real settings
+     * destinations, never a fabricated previous surface or a simulated Back tap. */
+    @Test fun actualSettingsCrossActivityPredictiveBack() {
+        requireFixture()
+        assertEquals("Dedicated disposable emulator-only fixture", "true",
+            InstrumentationRegistry.getArguments().getString("legadoPredictiveSettingsFixture"))
+        assertTrue(Build.VERSION.SDK_INT >= 34)
+        assertEquals(2, Settings.Secure.getInt(app.contentResolver, "navigation_mode", -1))
+        assertTrue(android.animation.ValueAnimator.areAnimatorsEnabled())
+        assertFalse(BaseReadAloudService.isRun)
+        assertFalse(AudioPlayService.isRun)
+        val evidence=File(app.filesDir,"visual-device-instrumentation/predictive-settings").apply { mkdirs() }
+        val automation=inst.uiAutomation
+        val log=File(evidence,"metrics.txt")
+        log.writeText("sdk=${Build.VERSION.SDK_INT} navigation_mode=2 source=GLOBAL_TOUCHSCREEN\n")
+        var resumedConfig: ConfigActivity?=null
+        val application=app.applicationContext as Application
+        val tracker=object:Application.ActivityLifecycleCallbacks {
+            override fun onActivityCreated(a:Activity,b:Bundle?) {}
+            override fun onActivityStarted(a:Activity) {}
+            override fun onActivityResumed(a:Activity) { if(a is ConfigActivity) resumedConfig=a }
+            override fun onActivityPaused(a:Activity) { if(resumedConfig===a) resumedConfig=null }
+            override fun onActivityStopped(a:Activity) {}
+            override fun onActivitySaveInstanceState(a:Activity,b:Bundle) {}
+            override fun onActivityDestroyed(a:Activity) { if(resumedConfig===a) resumedConfig=null }
+        }
+        fun <T> bounded(label:String, block:()->T):T {
+            val task=FutureTask(java.util.concurrent.Callable { block() })
+            Thread(task,"settings-predictive-$label").apply {isDaemon=true;start()}
+            try { return task.get(6,TimeUnit.SECONDS) }
+            catch(f:ExecutionException) {throw(f.cause?:f)}
+            catch(_:TimeoutException) {task.cancel(true);throw AssertionError("Settings predictive deadline: $label")}
+        }
+        fun capture(name:String):Pair<Int,Int> = bounded("screen") {
+            val bitmap=checkNotNull(automation.takeScreenshot())
+            try {
+                File(evidence,"$name.png").outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG,100,it)) }
+                bitmap.width to bitmap.height
+            } finally { bitmap.recycle() }
+        }
+        fun dump(name:String) = bounded("window-dump") {
+            val pipe=automation.executeShellCommand("dumpsys window --proto")
+            ParcelFileDescriptor.AutoCloseInputStream(pipe).use { input ->
+                val file=File(evidence,"$name-window.pb")
+                file.outputStream().use { output ->
+                    val buffer=ByteArray(8192)
+                    var total=0
+                    while(true) {
+                        val n=input.read(buffer); if(n<0) break
+                        total+=n;check(total<=16*1024*1024) {"WindowManager dump too large"}
+                        output.write(buffer,0,n)
+                    }
+                    assertTrue(total>0)
+                }
+            }
+        }
+        fun awaitConfig(expectedSection:String?):ConfigActivity {
+            val deadline=SystemClock.uptimeMillis()+12_000
+            while(SystemClock.uptimeMillis()<deadline) {
+                val active=main("real settings window") {
+                    resumedConfig?.takeIf { !it.isFinishing && !it.isDestroyed &&
+                        it.hasWindowFocus() && it.intent.getStringExtra(AppearanceSettingsRoutes.SECTION_EXTRA)==expectedSection &&
+                        it.supportFragmentManager.findFragmentById(R.id.configFrameLayout)?.isResumed==true }
+                }
+                if(active!=null)return active
+                SystemClock.sleep(100)
+            }
+            fail("Actual ConfigActivity never became resumed/focused, section=$expectedSection")
+            error("unreachable")
+        }
+        fun gesture(w:Int,h:Int,terminal:Int,held:()->Unit) {
+            val down=SystemClock.uptimeMillis();val y=h/2f
+            var last=1;var finished=false
+            fun send(action:Int, x:Int) {
+                assertTrue("Real system input rejected $action",bounded("touch") {
+                    val event=MotionEvent.obtain(down,SystemClock.uptimeMillis(),action,x.toFloat(),y,0)
+                    event.source=InputDevice.SOURCE_TOUCHSCREEN
+                    try { automation.injectInputEvent(event,true) } finally {event.recycle()}
+                })
+            }
+            send(MotionEvent.ACTION_DOWN,last)
+            try {
+                repeat(10) { i -> SystemClock.sleep(32);last=1+(w*4/5-1)*(i+1)/10;send(MotionEvent.ACTION_MOVE,last) }
+                SystemClock.sleep(220);held()
+                send(terminal,last);finished=true
+            } finally { if(!finished)send(MotionEvent.ACTION_CANCEL,last) }
+        }
+        fun assertQuiet(a:ConfigActivity) = main("quiet settings dispatcher") {
+            assertFalse("Actual quiet settings route must release app Back callback",a.onBackPressedDispatcher.hasEnabledCallbacks())
+            assertFalse(a.isFinishing)
+        }
+        val prefs=app.defaultSharedPreferences
+        val keys=UiDesignPreferences.keys+setOf(PreferKey.themeMode,PreferKey.defaultHomePage,
+            PreferKey.mainDoubleBackExit,PreferKey.defaultToRead,PreferKey.autoRefresh,
+            PreferKey.autoCheckNewBackup,"autoUpdateVariant")
+        val saved=prefs.all.filterKeys {it in keys}
+        val oldEink=AppConfig.isEInkMode
+        val savedLocal=mapOf("privacyPolicyOk" to LocalConfig.contains("privacyPolicyOk"),
+            "appVersionCode" to LocalConfig.contains("appVersionCode"),"password" to LocalConfig.contains("password"))
+        val oldPrivacy=LocalConfig.privacyPolicyOk
+        val oldVersion=LocalConfig.versionCode
+        assertTrue(LocalConfig.password.isNullOrEmpty())
+        val oldPasswordPresent=LocalConfig.password!=null
+        main("register actual settings lifecycle tracker") {application.registerActivityLifecycleCallbacks(tracker)}
+        try {
+            LocalConfig.privacyPolicyOk=true
+            LocalConfig.versionCode=app.packageManager.getPackageInfo(app.packageName,0).longVersionCode
+            LocalConfig.password=""
+            prefs.edit().putString(PreferKey.themeMode,"1").putString(PreferKey.defaultHomePage,"bookshelf")
+                .putBoolean(PreferKey.mainDoubleBackExit,false).putBoolean(PreferKey.defaultToRead,false)
+                .putBoolean(PreferKey.autoRefresh,false).putBoolean(PreferKey.autoCheckNewBackup,false)
+                .putBoolean("autoUpdateVariant",false).commit()
+            AppConfig.isEInkMode=false
+            UiDesignPreferences.write(app,UiDesignPreferences.read(app).copy(engine=UiDesignEngine.MIUIX,glass=false))
+            MainSession().use { scenario ->
+                scenario.launch(checkNotNull(app.packageManager.getLaunchIntentForPackage(app.packageName)))
+                scenario.onActivity { a ->
+                    a.startActivity(Intent(a,ConfigActivity::class.java).putExtra("configTag",ConfigTag.THEME_CONFIG))
+                }
+                val overview=awaitConfig(null);assertQuiet(overview)
+                main("launch real appearance child on same activity stack") {
+                    overview.startActivity(Intent(overview,ConfigActivity::class.java)
+                        .putExtra("configTag",ConfigTag.THEME_CONFIG)
+                        .putExtra(AppearanceSettingsRoutes.SECTION_EXTRA,AppearanceSection.EFFECTS.name))
+                }
+                val child=awaitConfig(AppearanceSection.EFFECTS.name);assertQuiet(child)
+                val (w,h)=capture("child-before");assertTrue(w>0 && h>w);dump("child-before")
+                gesture(w,h,MotionEvent.ACTION_CANCEL) {capture("child-held");dump("child-held")}
+                assertSame(child,awaitConfig(AppearanceSection.EFFECTS.name));assertQuiet(child)
+                SystemClock.sleep(320)
+                capture("child-cancelled");dump("child-cancelled")
+                gesture(w,h,MotionEvent.ACTION_UP) {capture("child-commit-held");dump("child-commit-held")}
+                assertSame("Actual previous overview must be the same instance",overview,awaitConfig(null))
+                assertQuiet(overview);SystemClock.sleep(320);capture("overview-return");dump("overview-return")
+                gesture(w,h,MotionEvent.ACTION_CANCEL) {capture("overview-held");dump("overview-held")}
+                assertSame(overview,awaitConfig(null));assertQuiet(overview)
+                SystemClock.sleep(320)
+                capture("overview-cancelled");dump("overview-cancelled")
+                gesture(w,h,MotionEvent.ACTION_UP) {capture("overview-commit-held");dump("overview-commit-held")}
+                waitFor(scenario,"Actual previous Main survives settings system Back") {a -> a.hasWindowFocus()}
+                SystemClock.sleep(320)
+                capture("main-return");dump("main-return")
+                log.appendText("ACTUAL_SETTINGS_CROSS_ACTIVITY_CANCEL_AND_COMMIT=PASS\nWM_TYPE_AND_WHOLE_DISPLAY_HELD_REVIEW=REQUIRED\n")
+            }
+        } finally {
+            main("unregister and close only the disposable settings fixture") {
+                resumedConfig?.finish();application.unregisterActivityLifecycleCallbacks(tracker)
+            }
+            prefs.edit().also { editor ->
+                keys.forEach {editor.remove(it)}
+                saved.forEach{(key,value)->when(value){
+                    is String -> editor.putString(key,value)
+                    is Boolean -> editor.putBoolean(key,value)
+                    is Int -> editor.putInt(key,value)
+                    is Long -> editor.putLong(key,value)
+                    is Float -> editor.putFloat(key,value)
+                    is Set<*> -> editor.putStringSet(key,value.filterIsInstance<String>().toSet())
+                    else -> Unit
+                }}
+            }.commit()
+            LocalConfig.privacyPolicyOk=oldPrivacy
+            LocalConfig.versionCode=oldVersion
+            LocalConfig.password=if(oldPasswordPresent) "" else null
+            LocalConfig.edit().also { ed -> savedLocal.filterValues { !it }.keys.forEach {key -> ed.remove(key)} }.commit()
             AppConfig.isEInkMode=oldEink
         }
     }

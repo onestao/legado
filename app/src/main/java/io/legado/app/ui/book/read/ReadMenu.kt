@@ -421,13 +421,24 @@ class ReadMenu @JvmOverloads constructor(
         }
         val level = if (AppConfig.bottomBarEffectMode == "frosted") AppConfig.frostedGlassLevel
             else AppConfig.liquidGlassLevel
-        val tint = if (unavailable == null) remember(style.surface, style.primaryText, style.secondaryText, style.accent, level, readerOpacity) {
-            readerMenuGlassTint(style, level.coerceIn(0, 100) / 100f, readerOpacity)
+        val glassAppearance = if (unavailable == null) remember(style, level, readerOpacity) {
+            readerMenuGlassAppearance(style, level.coerceIn(0, 100) / 100f, readerOpacity)
         } else null
+        val tint = glassAppearance?.tint
         val allocation = ReaderMenuGlassPlan.allocate(unavailable == null && tint != null,
             measuredTop, measuredBottom, strength, unavailable ?: ReaderMenuGlassReason.CONTRAST)
         val topGlass = allocation.topPixels > 0
         val bottomGlass = allocation.bottomPixels > 0
+        val topStyle = if (topGlass) glassAppearance?.style ?: style else style
+        val bottomStyle = if (bottomGlass) glassAppearance?.style ?: style else style
+        // Reason-only diagnostic, no reader data, geometry/strength/alpha
+        // changes only; do not log each frame or sample source pixels.
+        LaunchedEffect(allocation, glassAppearance?.adjustedForeground, tint?.alpha, strength) {
+            if (io.legado.app.BuildConfig.DEBUG) android.util.Log.d("LegadoReaderMenuGlass",
+                "menu admission=${allocation.reason} requested=${allocation.topRequested}+${allocation.bottomRequested} " +
+                    "allocated=${allocation.totalPixels}/${strength.capturePixels} " +
+                    "adjustedForeground=${glassAppearance?.adjustedForeground} tintAlpha=${tint?.alpha}")
+        }
         // Reconfigure one owner atomically; no independent budget races.
         SideEffect { controller.configure(sampleSource, strength, allocation) }
         DisposableEffect(controller) { onDispose { controller.clear() } }
@@ -515,7 +526,7 @@ class ReadMenu @JvmOverloads constructor(
                             onLogClick = { callBack.showLog() },
                             onHelpClick = { callBack.showHelp() }
                         ),
-                        style = style,
+                        style = topStyle,
                         modifier = Modifier.fillMaxWidth(),
                         surfaceColor = surfaceColor
                     )
@@ -553,7 +564,7 @@ class ReadMenu @JvmOverloads constructor(
                                     true
                                 }
                             ),
-                            style = style,
+                            style = topStyle,
                             modifier = Modifier.fillMaxWidth(),
                             surfaceColor = surfaceColor
                         )
@@ -577,7 +588,7 @@ class ReadMenu @JvmOverloads constructor(
                                 style.surface, tint, radius)
                         }
                     } else null
-                ReadMenuBottomPanel(style = style, backdrop = layer, onSize = {
+                ReadMenuBottomPanel(style = bottomStyle, backdrop = layer, onSize = {
                     if (measuredBottom != it) measuredBottom = it
                 })
             }

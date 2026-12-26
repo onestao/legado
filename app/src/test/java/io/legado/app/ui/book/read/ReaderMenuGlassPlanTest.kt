@@ -99,6 +99,25 @@ class ReaderMenuGlassPlanTest {
                 assertTrue("contrast=$ratio", ratio >= 4.5f)
             }
             assertNull(readerMenuGlassTint(style.copy(secondaryText = surface), .25f))
+            assertFalse(checkNotNull(readerMenuGlassAppearance(style, .25f)).adjustedForeground)
+            val marginal = style.copy(secondaryText = surface, accent = surface)
+            for (requested in listOf<Int?>(null, 0, 40, 91, 99)) {
+                val actual = checkNotNull(readerMenuGlassAppearance(marginal, .25f, requested))
+                assertTrue(actual.adjustedForeground)
+                assertEquals(style.surface, actual.style.surface)
+                assertEquals(style.fieldSurface, actual.style.fieldSurface)
+                assertEquals(ink, actual.style.primaryText)
+                assertTrue(actual.tint.alpha < 1f)
+                if (requested != null) assertTrue(actual.tint.alpha >= requested / 100f)
+                for (source in listOf(Color.Black, Color.White, Color.Red, Color.Green, Color.Blue)) {
+                    val bg = actual.tint.compositeOver(source).luminance()
+                    for (foreground in listOf(actual.style.primaryText, actual.style.secondaryText, actual.style.accent)) {
+                        val fg = foreground.compositeOver(actual.tint.compositeOver(source)).luminance()
+                        assertTrue((maxOf(bg, fg) + .05f) / (minOf(bg, fg) + .05f) >= 4.5f)
+                    }
+                }
+            }
+            assertNull(readerMenuGlassAppearance(marginal, .25f, 100))
         }
     }
 }

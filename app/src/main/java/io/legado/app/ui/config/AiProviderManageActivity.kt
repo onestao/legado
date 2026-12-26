@@ -77,6 +77,9 @@ import io.legado.app.utils.toastOnUi
 import io.legado.app.utils.viewbindingdelegate.viewBinding
 
 class AiProviderManageActivity : BaseActivity<ActivityAiProviderManageBinding>() {
+    // Quiet page exits are owned by Android; window/modal and selection callbacks
+    // keep their existing ownership. Legacy navigation keeps BaseActivity fallback.
+    override val usePlatformRootBack get() = !AppConfig.isEInkMode
 
     override val binding by viewBinding(ActivityAiProviderManageBinding::inflate)
     private var providersState by mutableStateOf<List<AiProviderConfig>>(emptyList())

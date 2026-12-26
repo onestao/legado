@@ -14,9 +14,17 @@ import io.legado.app.base.BaseActivity
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookCharacter
+import io.legado.app.constant.PreferKey
+import io.legado.app.help.ai.AiReadAloudRoleService
+import io.legado.app.help.config.AppConfig
+import io.legado.app.help.character.CharacterVoicePresentation
+import io.legado.app.help.character.localCharacterVoicePresentations
+import io.legado.app.ui.book.read.page.entities.buildReadAloudCues
+import io.legado.app.utils.getPrefBoolean
 import io.legado.app.help.character.BookCharacterIdentityMigrator
 import io.legado.app.help.readaloud.ReadAloudConfigChangeNotifier
 import io.legado.app.help.readaloud.speech.CharacterCastingBatch
+import io.legado.app.help.readaloud.speech.SpeechRoute
 import io.legado.app.lib.dialogs.alert
 import io.legado.app.model.ReadBook
 import io.legado.app.ui.book.character.compose.CharacterManageScreen
@@ -42,6 +50,9 @@ class BookCharacterManageActivity : BaseActivity<ViewBinding>(
     private var characterBookKey: String = ""
     private var book: Book? = null
     private var characters by mutableStateOf<List<BookCharacter>>(emptyList())
+    private var voiceInfo by mutableStateOf<Map<Long, CharacterVoicePresentation>>(emptyMap())
+    private var chapterCounts by mutableStateOf<Map<Long, Int>>(emptyMap())
+    private var loadGeneration = 0L
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
         bookUrl = intent.getStringExtra(EXTRA_BOOK_URL)
@@ -61,7 +72,9 @@ class BookCharacterManageActivity : BaseActivity<ViewBinding>(
                     onDelete = ::delete,
                     onOpenRelations = ::openRelations,
                     onBatchCasting = { openKnowledge("CASTING") },
-                    onImportKnowledge = { openKnowledge("ROLES") }
+                    onImportKnowledge = { openKnowledge("ROLES") },
+                    voiceInfo = voiceInfo,
+                    chapterCounts = chapterCounts
                 )
             }
         }
@@ -74,19 +87,52 @@ class BookCharacterManageActivity : BaseActivity<ViewBinding>(
     }
 
     private fun load() {
+        val generation = ++loadGeneration
         if (bookUrl.isBlank()) {
             characters = emptyList()
+            voiceInfo = emptyMap()
+            chapterCounts = emptyMap()
             return
         }
+        // Current chapter evidence is optional, never inferred from global role
+        // grade. Snapshot the actual reader owner before the read-only IO work.
+        val activeBook = ReadBook.book?.takeIf { it.bookUrl == bookUrl }
+        val activeChapter = ReadBook.curTextChapter?.takeIf {
+            activeBook != null && it.chapter.index == ReadBook.durChapterIndex
+        }
+        val pageMode = getPrefBoolean(PreferKey.readAloudByPage)
+        val rolesEnabled = AppConfig.aiReadAloudRoleEnabled
         lifecycleScope.launch {
             val data = withContext(IO) {
                 val key = BookCharacterIdentityMigrator.migrate(book)
-                key to appDb.bookCharacterDao.characters(key)
+                val library = appDb.bookCharacterDao.characters(key)
+                val counts = if (activeBook != null && activeChapter != null && rolesEnabled) {
+                    runCatching {
+                        val cues = activeChapter.buildReadAloudCues(pageMode).map { it.text }
+                        AiReadAloudRoleService.buildCachedRoleState(activeBook, activeChapter, cues)
+                            ?.previewSegments.orEmpty().filter {
+                                it.matchedCharacter && it.characterId > 0L && it.roleType in setOf("character", "thought")
+                            }.groupingBy { it.characterId }.eachCount()
+                    }.getOrDefault(emptyMap())
+                } else emptyMap()
+                val defaultRoute = SpeechRoute.fromTtsEngineValue(book?.getTtsEngine() ?: AppConfig.ttsEngine)
+                CharacterLibraryPresentation(key, library, localCharacterVoicePresentations(library, defaultRoute), counts)
             }
-            characterBookKey = data.first
-            characters = data.second
+            if (generation != loadGeneration || isFinishing || isDestroyed) return@launch
+            characterBookKey = data.key
+            characters = data.library
+            voiceInfo = data.voices
+            chapterCounts = if (ReadBook.book === activeBook && ReadBook.curTextChapter === activeChapter &&
+                AppConfig.aiReadAloudRoleEnabled == rolesEnabled) data.counts else emptyMap()
         }
     }
+
+    private data class CharacterLibraryPresentation(
+        val key: String,
+        val library: List<BookCharacter>,
+        val voices: Map<Long, CharacterVoicePresentation>,
+        val counts: Map<Long, Int>
+    )
 
     private fun openCard(id: Long) {
         if (bookUrl.isBlank() || id <= 0L) {
@@ -97,6 +143,8 @@ class BookCharacterManageActivity : BaseActivity<ViewBinding>(
             putExtra(EXTRA_BOOK_URL, bookUrl)
             putExtra(EXTRA_CHARACTER_BOOK_KEY, characterBookKey)
             putExtra(EXTRA_CHARACTER_ID, id)
+            characters.firstOrNull { it.id == id }?.entityUuid?.takeIf { BookCharacter.validEntityUuid(it) }
+                ?.let { putExtra(EXTRA_CHARACTER_UUID, it) }
         }
     }
 
@@ -212,5 +260,6 @@ class BookCharacterManageActivity : BaseActivity<ViewBinding>(
         const val EXTRA_BOOK_URL = "bookUrl"
         const val EXTRA_CHARACTER_BOOK_KEY = "characterBookKey"
         const val EXTRA_CHARACTER_ID = "characterId"
+        const val EXTRA_CHARACTER_UUID = "characterUuid"
     }
 }

@@ -65,6 +65,9 @@ internal fun configMenuHostWidthDp(tag: String?): Int = when (tag) {
 }
 
 class ConfigActivity : VMBaseActivity<ViewBinding, ConfigViewModel>() {
+    // Quiet page exits are owned by Android; window/modal and selection callbacks
+    // keep their existing ownership. Legacy navigation keeps BaseActivity fallback.
+    override val usePlatformRootBack get() = !AppConfig.isEInkMode
 
     private lateinit var titleComposeView: ComposeView
     private lateinit var menuToolbar: Toolbar

@@ -99,11 +99,11 @@ class FailClosedTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"unexpected core reports"):
             G["verify_core"](self.root,expected,I)
 
-    def test_chapter_core_exact_three_classes_identity_and_profile_fail_closed(self):
+    def test_chapter_and_role_core_exact_classes_identity_and_profile_fail_closed(self):
         import xml.etree.ElementTree as ET
         G["save"](self.root/"run-identity.json",I)
         expected=G["CHAPTER_CORE"]
-        self.assertEqual(sorted(map(len,expected.values())),[4,4,5])
+        self.assertEqual(sorted(map(len,expected.values())),[3,4,4,5])
         profile={"task":":app:testAppDebugUnitTest","resources":False,"gradle_java":17,
                  "test_java":17,"isolation":"existing-core-invocation","identity":I}
         G["save"](self.root/"execution-profile.json",profile)
@@ -113,7 +113,7 @@ class FailClosedTests(unittest.TestCase):
             for method in sorted(methods):
                 ET.SubElement(suite,"testcase",classname=cls,name=method)
             ET.ElementTree(suite).write(self.root/f"TEST-{cls}.xml")
-        self.assertEqual(len(G["verify_chapter_core"](self.root,I)),13)
+        self.assertEqual(len(G["verify_chapter_core"](self.root,I)),16)
         path=self.root/f"TEST-{cls}.xml"
         original=path.read_bytes()
         ET.SubElement(suite[0],"skipped")
@@ -453,7 +453,7 @@ class FailClosedTests(unittest.TestCase):
                 helpers["write_report"](out/"xml",[method],filename=f"TEST-{cls}.xml")
         expected=qa["PREDICTIVE_XML_ONLY"]
         self.assertEqual(G["verify_predictive_native"](self.root,I,set()),expected)
-        self.assertEqual(len(expected),18)
+        self.assertEqual(len(expected),21)
         with self.assertRaisesRegex(ValueError,"duplicate additive predictive"):
             G["verify_predictive_native"](self.root,I,{next(iter(expected))})
         d=self.root/"legado-compose-native-predictive-main"

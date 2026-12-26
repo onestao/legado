@@ -397,6 +397,7 @@ PREDICTIVE_BINDING = "io.legado.app.ui.widget.compose.NativePredictiveBackBindin
 PREDICTIVE_MAIN = MAIN + "NativeMainRootBackTest"
 PREDICTIVE_RATE = READ + "NativeSpeechRatePopupInteractionTest"
 PREDICTIVE_SEARCH = "io.legado.app.ui.book.search.NativeSearchBookPreviewBackTest"
+PREDICTIVE_PLAYER = READ + "NativePlayerSheetPredictiveBackTest"
 PREDICTIVE_GROUPS = {
     "predictive-binding": methods(PREDICTIVE_BINDING,
         "actualDispatchedProgressCancelAndPressUseAttachedOwner",
@@ -409,11 +410,15 @@ PREDICTIVE_GROUPS = {
         "legacyApiOrdinaryPressDoesNotRequireProgress"),
     "predictive-main": methods(PREDICTIVE_MAIN,
         "actualFolderAndTabCancelCommitAndQuietRootRelease",
-        "actualSidebarRevealCancelCommitAndStaleTerminalLease"),
+        "actualSidebarRevealCancelCommitAndStaleTerminalLease",
+        "actualSettingRoutesReleaseNativeRootAndRetainWindowOwner"),
     "predictive-rate": methods(PREDICTIVE_RATE,
         "materialGlobalRateNativeProgressCancelAndCommit",
         "miuixGlobalRateNativeProgressCancelAndCommit",
         "einkGlobalRateNativeProgressDoesNotAnimate"),
+    "predictive-player": methods(PREDICTIVE_PLAYER,
+        "actualMaterialTimerSheetReverseCancelCommitAndStaleExpansion",
+        "actualMiuixTimerSheetReverseCancelCommitAndStaleExpansion"),
     "predictive-search": methods(PREDICTIVE_SEARCH,
         "materialRealSearchPreviewCancelReverseAndCommit",
         "miuixRealSearchPreviewCancelReverseAndCommit",
@@ -421,7 +426,7 @@ PREDICTIVE_GROUPS = {
         "replacedRealPreviewSameUrlDoesNotReceiveStaleBack",
         "actualSearchPreviewEmptyRefillConsumesStaleTerminal"),
 }
-PREDICTIVE_COUNTS = {"predictive-binding":8,"predictive-main":2,"predictive-rate":3,"predictive-search":5}
+PREDICTIVE_COUNTS = {"predictive-binding":8,"predictive-main":3,"predictive-rate":3,"predictive-player":2,"predictive-search":5}
 PREDICTIVE_XML_ONLY = {m for names in PREDICTIVE_GROUPS.values() for m in names}
 PREDICTIVE_CORE = {
     "io.legado.app.ui.widget.compose.PredictiveBackGestureSessionTest": {
@@ -444,7 +449,7 @@ PREDICTIVE_CORE = {
     },
 }
 PREDICTIVE_SOURCE_FILES = {cls: "app/src/test/java/" + cls.replace(".", "/") + ".kt"
-    for cls in (PREDICTIVE_BINDING, PREDICTIVE_MAIN, PREDICTIVE_RATE, PREDICTIVE_SEARCH, *PREDICTIVE_CORE)}
+    for cls in (PREDICTIVE_BINDING, PREDICTIVE_MAIN, PREDICTIVE_RATE, PREDICTIVE_SEARCH, PREDICTIVE_PLAYER, *PREDICTIVE_CORE)}
 PLAYER_UNDERLAP_UI = READ + "NativePlayerDockUnderlapTest"
 PLAYER_UNDERLAP_GROUPS = {"player-underlap-ui": methods(PLAYER_UNDERLAP_UI,
     "materialLightRealStripGeometryGradientAndTouch",
@@ -456,9 +461,24 @@ PLAYER_UNDERLAP_CAPTURES = {
 }
 PLAYER_UNDERLAP_XML_ONLY = set(PLAYER_UNDERLAP_GROUPS["player-underlap-ui"]) - set(PLAYER_UNDERLAP_CAPTURES)
 PLAYER_UNDERLAP_SOURCE_FILES = {PLAYER_UNDERLAP_UI:"app/src/test/java/"+PLAYER_UNDERLAP_UI.replace(".","/")+".kt"}
-EXACT_NATIVE_GROUPS = {**PHASE6_NATIVE_GROUPS, **READER_GLASS_GROUPS, **APPEARANCE_GROUPS, **PROVIDER_PRESET_GROUPS, **PLAYER_CATALOG_GROUPS, **ENGINE_ARCHIVE_GROUPS, **PREDICTIVE_GROUPS, **PLAYER_UNDERLAP_GROUPS}
-EXACT_NATIVE_CAPTURES = {**PHASE6_NATIVE_CAPTURES, **READER_GLASS_CAPTURES, **APPEARANCE_CAPTURES, **PROVIDER_PRESET_CAPTURES, **PLAYER_CATALOG_CAPTURES, **ENGINE_ARCHIVE_CAPTURES, **PLAYER_UNDERLAP_CAPTURES}
-EXACT_NATIVE_XML_ONLY = PHASE6_NATIVE_XML_ONLY | READER_GLASS_XML_ONLY | APPEARANCE_XML_ONLY | PROVIDER_PRESET_XML_ONLY | PLAYER_CATALOG_XML_ONLY | PREDICTIVE_XML_ONLY | PLAYER_UNDERLAP_XML_ONLY
+ROLE_UX_UI = READ + "NativeCharacterRoleUxTest"
+ROLE_UX_GROUPS = {"role-popup-ui": methods(ROLE_UX_UI,
+    "materialLightChapterPopupAndLibrary",
+    "miuixDarkLargeFontChapterPopupAndLibrary",
+    "roleReturnLeaseRequiresExactLiveChapterAndIsOneShot")}
+ROLE_UX_CAPTURES = {
+    ROLE_UX_UI+".materialLightChapterPopupAndLibrary":{
+        "role-popup-MATERIAL_EXPRESSIVE-false.png":(390,844),
+        "role-library-MATERIAL_EXPRESSIVE-false.png":(390,844)},
+    ROLE_UX_UI+".miuixDarkLargeFontChapterPopupAndLibrary":{
+        "role-popup-MIUIX-true.png":(390,844),
+        "role-library-MIUIX-true.png":(390,844)},
+}
+ROLE_UX_XML_ONLY=set(ROLE_UX_GROUPS["role-popup-ui"])-set(ROLE_UX_CAPTURES)
+ROLE_UX_SOURCE_FILES={ROLE_UX_UI:"app/src/test/java/"+ROLE_UX_UI.replace(".","/")+".kt"}
+EXACT_NATIVE_GROUPS = {**ROLE_UX_GROUPS, **PHASE6_NATIVE_GROUPS, **READER_GLASS_GROUPS, **APPEARANCE_GROUPS, **PROVIDER_PRESET_GROUPS, **PLAYER_CATALOG_GROUPS, **ENGINE_ARCHIVE_GROUPS, **PREDICTIVE_GROUPS, **PLAYER_UNDERLAP_GROUPS}
+EXACT_NATIVE_CAPTURES = {**ROLE_UX_CAPTURES, **PHASE6_NATIVE_CAPTURES, **READER_GLASS_CAPTURES, **APPEARANCE_CAPTURES, **PROVIDER_PRESET_CAPTURES, **PLAYER_CATALOG_CAPTURES, **ENGINE_ARCHIVE_CAPTURES, **PLAYER_UNDERLAP_CAPTURES}
+EXACT_NATIVE_XML_ONLY = ROLE_UX_XML_ONLY | PHASE6_NATIVE_XML_ONLY | READER_GLASS_XML_ONLY | APPEARANCE_XML_ONLY | PROVIDER_PRESET_XML_ONLY | PLAYER_CATALOG_XML_ONLY | PREDICTIVE_XML_ONLY | PLAYER_UNDERLAP_XML_ONLY
 ALL_GROUPS = {**GROUPS, **EXACT_NATIVE_GROUPS}
 
 BACKUP_XML_ONLY = ("io.legado.app.help.storage.NativeAiProviderBackupRoundTripTest."
@@ -604,7 +624,7 @@ def validate_manifest():
     predictive = [m for names in PREDICTIVE_GROUPS.values() for m in names]
     core = {f"{cls}.{name}" for cls,names in PREDICTIVE_CORE.items() for name in names}
     if ({g:len(v) for g,v in PREDICTIVE_GROUPS.items()}!=PREDICTIVE_COUNTS
-            or len(predictive)!=18 or len(set(predictive))!=18 or set(predictive)&prior
+            or len(predictive)!=21 or len(set(predictive))!=21 or set(predictive)&prior
             or set(predictive)!=PREDICTIVE_XML_ONLY or set(predictive)&set(EXACT_NATIVE_CAPTURES)
             or sorted(map(len,PREDICTIVE_CORE.values()))!=[3,3,6] or len(core)!=12
             or core&(prior|set(predictive)|{f"{cls}.{m}" for cls,ms in CORE.items() for m in ms})
@@ -617,7 +637,18 @@ def validate_manifest():
             or len(PLAYER_UNDERLAP_CAPTURES)!=2 or len(PLAYER_UNDERLAP_XML_ONLY)!=1
             or sum(map(len,PLAYER_UNDERLAP_CAPTURES.values()))!=2):
         raise ValueError("wrong exact player underlap method/capture partition")
+    role=set(ROLE_UX_GROUPS["role-popup-ui"])
+    if (len(role)!=3 or role&(prior|set(predictive)|core|underlap)
+            or set(ROLE_UX_CAPTURES)&ROLE_UX_XML_ONLY
+            or set(ROLE_UX_CAPTURES)|ROLE_UX_XML_ONLY!=role
+            or len(ROLE_UX_CAPTURES)!=2 or len(ROLE_UX_XML_ONLY)!=1
+            or sum(map(len,ROLE_UX_CAPTURES.values()))!=4):
+        raise ValueError("wrong exact role popup method/capture partition")
 
+
+
+def validate_role_ux_source(root):
+    validate_phase6_source(root,ROLE_UX_GROUPS,ROLE_UX_SOURCE_FILES)
 
 
 def validate_player_underlap_source(root):
@@ -786,7 +817,7 @@ def verify_native(folder, cls, method, group):
     if not reports:
         print("FAIL: no fresh JUnit XML, see actual Gradle log")
         return 3
-    if group in PREDICTIVE_GROUPS or group in PLAYER_UNDERLAP_GROUPS:
+    if group in PREDICTIVE_GROUPS or group in PLAYER_UNDERLAP_GROUPS or group in ROLE_UX_GROUPS:
         if [p.name for p in reports] != [f"TEST-{cls}.xml"]:
             raise ValueError("wrong exact predictive XML report file")
         suite=ET.parse(reports[0]).getroot()
