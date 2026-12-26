@@ -1,0 +1,165 @@
+name: Compose Appearance Exact Method Diagnostic (not acceptance)
+
+on:
+  push:
+    branches: [compose-diagnostic/appearance]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: compose-appearance-diagnostic-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  exact-method:
+    if: ${{ github.event_name == 'push' && github.ref_name == 'compose-diagnostic/appearance' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    outputs:
+      version_name: ${{ steps.plan.outputs.version_name }}
+      version_code: ${{ steps.plan.outputs.version_code }}
+    env:
+      R2_TEST_PUSH: 'true'
+      NATIVE_QA_TEST_SIGNING: legado-ci-debug
+      ROBOLECTRIC_REPO_URL: https://maven-central.storage-download.googleapis.com/maven2
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - name: Record exact diagnostic source and method; never an acceptance plan
+        id: plan
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          NAME="3.$(TZ=Asia/Shanghai date +%y.%m%d%H%M)"
+          CODE=$(($(date -u +%s) / 60))
+          printf 'version_name=%s\nversion_code=%s\n' "$NAME" "$CODE" >> "$GITHUB_OUTPUT"
+          printf 'R2_VERSION_NAME=%s\nR2_VERSION_CODE=%s\n' "$NAME" "$CODE" >> "$GITHUB_ENV"
+          export R2_VERSION_NAME="$NAME" R2_VERSION_CODE="$CODE"
+          python3 .github/scripts/compose-appearance-diagnostic.py plan diagnostic-evidence
+          python3 .github/scripts/test-compose-appearance-diagnostic.py
+      - uses: actions/setup-java@v4
+        id: native_qa_java
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: gradle
+      - uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric/android-all-instrumented
+          key: robolectric-sdk-9-i7-${{ runner.os }}
+      - name: Prepare exact native resources and classpath once (no APK)
+        shell: bash
+        timeout-minutes: 20
+        env:
+          NATIVE_QA_JAVA_HOME: ${{ steps.native_qa_java.outputs.path }}
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          "$JAVA_HOME/bin/java" -version 2>&1 | tee diagnostic-evidence/gradle-java.txt
+          "$NATIVE_QA_JAVA_HOME/bin/java" -version 2>&1 | tee diagnostic-evidence/test-java.txt
+          grep -Eq 'version "17([."]|$)' diagnostic-evidence/gradle-java.txt
+          grep -Eq 'version "21([."]|$)' diagnostic-evidence/test-java.txt
+          SDK_ROOT=${ANDROID_SDK_ROOT:-$ANDROID_HOME}
+          if [ ! -f "$SDK_ROOT/platforms/android-37.0/android.jar" ] || [ ! -x "$SDK_ROOT/build-tools/37.0.0/aapt" ]; then
+            SDK_MANAGER=$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager | sort -V | tail -1)
+            test -x "$SDK_MANAGER"
+            "$SDK_MANAGER" --sdk_root="$SDK_ROOT" "platforms;android-37.0" "build-tools;37.0.0"
+          fi
+          set +e
+          bash .github/scripts/prepare-native-gradle.sh :app:compileAppDebugUnitTestKotlin :app:compileAppDebugUnitTestJavaWithJavac \
+            :app:packageAppDebugUnitTestForUnitTest :app:generateAppDebugUnitTestConfig \
+            --no-build-cache -Pkotlin.incremental=false -PnativeQaResources=true \
+            "-Porg.gradle.java.installations.paths=$NATIVE_QA_JAVA_HOME" \
+            --daemon --max-workers=2 --stacktrace -Pabi=arm64-v8a \
+            "-PVERSION_NAME=$R2_VERSION_NAME" "-PVERSION_CODE=$R2_VERSION_CODE" \
+            -PRELEASE_STORE_FILE=ci-debug.keystore -PRELEASE_STORE_PASSWORD=legado-ci-debug \
+            -PRELEASE_KEY_ALIAS=legado-ci-debug -PRELEASE_KEY_PASSWORD=legado-ci-debug \
+            -Dorg.gradle.jvmargs="-XX:+UseParallelGC -Xmx4g -Xms256m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
+            2>&1 | tee diagnostic-evidence/prepare-gradle.log
+          statuses=("${PIPESTATUS[@]}")
+          status=${statuses[0]}
+          if [ "${statuses[1]}" != 0 ] && [ "$status" = 0 ]; then status=${statuses[1]}; fi
+          set -e
+          printf '%s\n' "$status" > diagnostic-evidence/prepare-exit.txt
+          test "$status" = 0
+      - name: Execute one real API35 Miuix appearance method with fresh XML and PNG
+        shell: bash
+        timeout-minutes: 9
+        env:
+          NATIVE_QA_JAVA_HOME: ${{ steps.native_qa_java.outputs.path }}
+        run: |
+          set -euo pipefail
+          OUT="$PWD/diagnostic-evidence"
+          XML="$PWD/app/build/test-results/testAppDebugUnitTest"
+          test ! -e "$OUT/xml" && test ! -e "$OUT/previews"
+          mkdir "$OUT/xml" "$OUT/previews"
+          if [ -d "$XML" ]; then find "$XML" -maxdepth 1 -type f -name 'TEST-*.xml' -delete; fi
+          cat > "$OUT/native-test-logging.gradle" <<'GRADLE_INIT'
+          allprojects {
+              tasks.withType(org.gradle.api.tasks.testing.Test).configureEach { task ->
+                  if (task.project.path == ':app' && task.name == 'testAppDebugUnitTest') {
+                      task.testLogging {
+                          events 'started', 'passed', 'failed', 'skipped', 'standardOut', 'standardError'
+                          showStandardStreams = true
+                      }
+                  }
+              }
+          }
+          GRADLE_INIT
+          # Direct logfile, not a possibly indefinitely open Gradle pipe.
+          timeout --signal=TERM --kill-after=15 360s ./gradlew :app:testAppDebugUnitTest \
+            --init-script "$OUT/native-test-logging.gradle" \
+            --no-build-cache -Pkotlin.incremental=false -PnativeQaResources=true \
+            "-Porg.gradle.java.installations.paths=$NATIVE_QA_JAVA_HOME" \
+            --daemon --max-workers=2 --stacktrace -Pabi=arm64-v8a \
+            "-PVERSION_NAME=$R2_VERSION_NAME" "-PVERSION_CODE=$R2_VERSION_CODE" \
+            -PRELEASE_STORE_FILE=ci-debug.keystore -PRELEASE_STORE_PASSWORD=legado-ci-debug \
+            -PRELEASE_KEY_ALIAS=legado-ci-debug -PRELEASE_KEY_PASSWORD=legado-ci-debug \
+            -Dorg.gradle.jvmargs="-XX:+UseParallelGC -Xmx4g -Xms256m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
+            "-PnativeQaPreviewDir=$OUT/previews" \
+            --tests 'io.legado.app.ui.main.NativeBVisualPagesTest.miuixActualAppearanceFragmentApi35' \
+            > "$OUT/gradle.log" 2>&1 &
+          launcher=$!
+          tail --pid="$launcher" --sleep-interval=1 -n +1 -f "$OUT/gradle.log" &
+          reader=$!
+          if wait "$launcher"; then status=0; else status=$?; fi
+          touch "$OUT/gradle-finished"
+          printf '%s\n' "$status" > "$OUT/gradle-exit.txt"
+          wait "$reader" || tail -n 60 "$OUT/gradle.log"
+          if [ -d "$XML" ]; then find "$XML" -maxdepth 1 -type f -name 'TEST-*.xml' -exec cp {} "$OUT/xml/" \;; fi
+          # A nonzero worker can never be accepted, even with PNG or stale-looking XML.
+          python3 .github/scripts/compose-appearance-diagnostic.py seal "$OUT"
+      - name: Retain actual raw result even on failure (diagnostic only)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: compose-appearance-diagnostic-evidence
+          path: diagnostic-evidence/
+          retention-days: 14
+          if-no-files-found: warn
+  verify-diagnostic:
+    needs: exact-method
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      R2_VERSION_NAME: ${{ needs.exact-method.outputs.version_name }}
+      R2_VERSION_CODE: ${{ needs.exact-method.outputs.version_code }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: compose-appearance-diagnostic-evidence
+          path: diagnostic-evidence
+      - name: Independently verify exact method, actual captures, source and hashes
+        run: python3 .github/scripts/compose-appearance-diagnostic.py verify diagnostic-evidence
