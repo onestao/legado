@@ -43,6 +43,7 @@ import io.legado.app.service.AudioPlayService
 import io.legado.app.lib.theme.UiDesignEngine
 import io.legado.app.lib.theme.UiDesignPreferences
 import io.legado.app.lib.theme.UiGlassBlurStrength
+import io.legado.app.lib.theme.UiGlassSurface
 import io.legado.app.ui.widget.StableLiquidGlassView
 import io.legado.app.ui.config.ConfigActivity
 import io.legado.app.ui.config.ConfigTag
@@ -1105,7 +1106,7 @@ class MainChromeInteractiveDeviceTest {
         requireFixture()
         checkpoint("fixture verified")
         val prefs=app.defaultSharedPreferences
-        val keys=UiDesignPreferences.keys+setOf(UiDesignPreferences.GLASS_BLUR,PreferKey.showDiscovery,
+        val keys=UiDesignPreferences.keys+UiDesignPreferences.glassSurfaceKeys+setOf(UiDesignPreferences.GLASS_BLUR,PreferKey.showDiscovery,
             PreferKey.showRss,PreferKey.showReadRecord,PreferKey.mergeDiscoveryRss,PreferKey.autoRefresh,
             PreferKey.autoCheckNewBackup,"autoUpdateVariant",PreferKey.bottomBarLayoutMode,
             PreferKey.bottomBarEffectMode,PreferKey.themeMode)
@@ -1131,6 +1132,8 @@ class MainChromeInteractiveDeviceTest {
             AppConfig.isEInkMode=false
             AppConfig.bottomBarEffectMode="glass"
             AppConfig.bottomBarLayoutMode="floating"
+            // Preserve the existing legacy global-strength test path regardless of a prior explicit MAIN_NAV profile.
+            UiDesignPreferences.resetGlassSurface(app,UiGlassSurface.MAIN_NAV)
             UiDesignPreferences.writeGlassBlur(app,UiGlassBlurStrength.MEDIUM)
             val themeFailures = mutableListOf<AssertionError>()
             for (engine in UiDesignEngine.entries) {

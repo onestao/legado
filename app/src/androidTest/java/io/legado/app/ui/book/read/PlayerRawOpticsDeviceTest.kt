@@ -39,6 +39,8 @@ import io.legado.app.lib.theme.UiDesignColorMode
 import io.legado.app.lib.theme.UiDesignEngine
 import io.legado.app.lib.theme.UiDesignPreferences
 import io.legado.app.lib.theme.UiGlassBlurStrength
+import io.legado.app.lib.theme.UiGlassSurface
+import android.content.SharedPreferences
 import io.legado.app.model.AudioPlay
 import io.legado.app.service.BaseReadAloudService
 import io.legado.app.ui.book.audio.AudioPlayerClock
@@ -76,6 +78,35 @@ class PlayerRawOpticsDeviceTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val app = instrumentation.targetContext
     private val out = File(app.filesDir, "visual-device-instrumentation/player-optics").apply { mkdirs() }
+    private val playerSurfaceKeys = listOf(UiGlassSurface.PLAYER_DOCK, UiGlassSurface.PLAYER_SHEET)
+        .flatMap { listOf(UiDesignPreferences.surfaceStrengthKey(it), UiDesignPreferences.surfaceOpacityKey(it)) }
+    private fun playerSurfacePrefs(prefs: SharedPreferences): Map<String, *> =
+        prefs.all.filterKeys { it in playerSurfaceKeys }
+    private fun restorePlayerSurfacePrefs(prefs: SharedPreferences, saved: Map<String, *>) {
+        prefs.edit().apply {
+            playerSurfaceKeys.forEach { key ->
+                remove(key)
+                when (val value = saved[key]) {
+                    is String -> putString(key, value)
+                    is Int -> putInt(key, value)
+                    is Boolean -> putBoolean(key, value)
+                    is Long -> putLong(key, value)
+                    is Float -> putFloat(key, value)
+                    else -> Unit
+                }
+            }
+        }.apply()
+    }
+    private fun resetPlayerSurfaces() {
+        UiDesignPreferences.resetGlassSurface(app, UiGlassSurface.PLAYER_DOCK)
+        UiDesignPreferences.resetGlassSurface(app, UiGlassSurface.PLAYER_SHEET)
+    }
+    private fun setPlayerOpacity(value: Int) {
+        listOf(UiGlassSurface.PLAYER_DOCK, UiGlassSurface.PLAYER_SHEET).forEach { surface ->
+            val current = UiDesignPreferences.readGlassSurface(app, surface)
+            UiDesignPreferences.writeGlassSurface(app, surface, current.copy(opacityPercent = value))
+        }
+    }
 
     @Test fun ttsMaterialActualPrimaryOpticsAndCallbacks() = exercise(true, UiDesignEngine.MATERIAL_EXPRESSIVE, false)
     @Test fun audioMiuixActualPrimaryOpticsAndCallbacks() = exercise(false, UiDesignEngine.MIUIX, true)
@@ -139,7 +170,7 @@ class PlayerRawOpticsDeviceTest {
         val oldInk=AppConfig.isEInkMode;val oldDesign=UiDesignPreferences.read(app)
         val oldBlur=UiDesignPreferences.readGlassBlur(app)
         val oldRate=AppConfig.ttsSpeechRatePercent
-        val oldReaderOpacity=UiDesignPreferences.readReaderGlassOpacity(app)
+        val oldPlayerSurfaces=playerSurfacePrefs(prefs)
         File(out,"$name-metrics.txt").delete()
         val runField=BaseReadAloudService::class.java.getDeclaredField("isRun").apply{isAccessible=true}
         val pauseField=BaseReadAloudService::class.java.getDeclaredField("pause").apply{isAccessible=true}
@@ -159,7 +190,7 @@ class PlayerRawOpticsDeviceTest {
                     seedArgb=if(roundedDockOnly)0xffa92525.toInt() else 0xff808080.toInt(),
                     paletteStyle=if(roundedDockOnly)"TONAL_SPOT" else "NEUTRAL",glass=true,uiFontScale=10))
                 UiDesignPreferences.writeGlassBlur(app,UiGlassBlurStrength.HIGH)
-                UiDesignPreferences.resetReaderGlassOpacity(app)
+                resetPlayerSurfaces()
             }
             ActivityScenario.launch<AudioResourceManagementActivity>(
                 Intent(app,AudioResourceManagementActivity::class.java)).use{scenario->
@@ -452,9 +483,9 @@ class PlayerRawOpticsDeviceTest {
                     assertEquals(a.frame,b.frame)
                     assertEquals(aOptics.tintArgb,checkNotNull(b.optics).tintArgb)
                     val opticalB=real("blur-b")
-                    // Reader opacity is independent of blur or lens strength. 100
+                    // Player surface opacity is independent of blur or lens strength. 100
                     // retires the source handle, not an opaque cover over live glass.
-                    scenario.onActivity{UiDesignPreferences.writeReaderGlassOpacity(app,100)}
+                    scenario.onActivity{setPlayerOpacity(100)}
                     val solid=modal("explicit 100% no modal optical owner handle"){it.optics==null}
                     assertEquals(listOf("MODAL"),solid.ownerNames)
                     assertTrue(solid.sourceInside&&solid.modalOutside&&!solid.nestedRawConsumer)
@@ -466,19 +497,19 @@ class PlayerRawOpticsDeviceTest {
                     assertNull(solidDock.sample)
                     click(chip)
                     assertNull(modal("reopened solid popup"){it.optics==null}.optics)
-                    scenario.onActivity{UiDesignPreferences.writeReaderGlassOpacity(app,0)}
+                    scenario.onActivity{setPlayerOpacity(0)}
                     val minimum=modal("explicit 0% still contrast safe"){it.optics?.let{d->d.rendered&&d.currentStatic}==true}
                     requireOptics(minimum)
                     real("explicit-opacity-0-safe")
-                    scenario.onActivity{UiDesignPreferences.writeReaderGlassOpacity(app,99)}
+                    scenario.onActivity{setPlayerOpacity(99)}
                     val high=modal("explicit 99% actual high-opacity capture"){it.optics?.let{d->
                         d.rendered&&d.currentStatic&&d.tintArgb?.let{argb->AndroidColor.alpha(argb)>=253}==true
                     }==true}
                     requireOptics(high)
                     assertEquals(checkNotNull(minimum.optics).captures,checkNotNull(high.optics).captures)
                     real("explicit-opacity-99")
-                    scenario.onActivity{UiDesignPreferences.resetReaderGlassOpacity(app)}
-                    val reset=modal("reset recovers exact legacy tint"){it.optics?.let{d->
+                    scenario.onActivity{resetPlayerSurfaces()}
+                    val reset=modal("reset recovers exact inherited player tint"){it.optics?.let{d->
                         d.rendered&&d.currentStatic&&d.tintArgb==aOptics.tintArgb
                     }==true}
                     requireOptics(reset)
@@ -503,8 +534,7 @@ class PlayerRawOpticsDeviceTest {
                 prefs.edit().also{if(oldThemePref==null)it.remove(PreferKey.themeMode)else it.putString(PreferKey.themeMode,oldThemePref)}.commit()
                 AppConfig.themeMode=oldTheme;AppConfig.isEInkMode=oldInk
                 UiDesignPreferences.write(app,oldDesign);UiDesignPreferences.writeGlassBlur(app,oldBlur)
-                if(oldReaderOpacity==null)UiDesignPreferences.resetReaderGlassOpacity(app)
-                else UiDesignPreferences.writeReaderGlassOpacity(app,oldReaderOpacity)
+                restorePlayerSurfacePrefs(prefs,oldPlayerSurfaces)
             }
             cover.delete()
         }
@@ -872,6 +902,7 @@ class PlayerRawOpticsDeviceTest {
         val oldInk = AppConfig.isEInkMode
         val oldDesign = UiDesignPreferences.read(app)
         val oldBlur = UiDesignPreferences.readGlassBlur(app)
+        val oldPlayerSurfaces=playerSurfacePrefs(prefs)
         val runField = BaseReadAloudService::class.java.getDeclaredField("isRun").apply { isAccessible = true }
         val pauseField = BaseReadAloudService::class.java.getDeclaredField("pause").apply { isAccessible = true }
         val wasRunning = runField.getBoolean(null); val wasPaused = pauseField.getBoolean(null)
@@ -902,6 +933,7 @@ class PlayerRawOpticsDeviceTest {
                 UiDesignPreferences.write(app, oldDesign.copy(engine = engine, colorMode = UiDesignColorMode.SEED,
                     seedArgb = 0xff808080.toInt(), paletteStyle = "NEUTRAL", glass = true, uiFontScale = 10))
                 UiDesignPreferences.writeGlassBlur(app, UiGlassBlurStrength.HIGH)
+                if(reader) resetPlayerSurfaces()
                 PlayerLensDeviceProbe.setChromatic(false)
             }
             ActivityScenario.launch<AudioResourceManagementActivity>(
@@ -1027,16 +1059,18 @@ class PlayerRawOpticsDeviceTest {
                     val rect = rawRect(before)
                     assertTrue(before.localScrim && !before.ordinaryScrim)
                     scenario.onActivity { activity ->
-                        val colors=playerColorsForPalette(ReaderSheetStyle.resolve(activity))
-                        val bounds=playerAtmosphereSourceBounds(colors,exposedDock=true)
+                        val baseColors=playerColorsForPalette(ReaderSheetStyle.resolve(activity))
+                        val opacity=if(reader)UiDesignPreferences.readGlassSurface(app,UiGlassSurface.PLAYER_DOCK).opacityPercent else null
+                        val colors=if(opacity!=null)playerRealGlassControlColors(baseColors,opacity) else baseColors
+                        val bounds=if(reader) listOf(Color.Black,Color.White) else playerAtmosphereSourceBounds(colors,exposedDock=true)
                         val tint=safeBackdropTint(colors.panelStrong,listOf(colors.primaryText,colors.secondaryText),
-                            .44f,listOf(colors.accent),bounds)
+                            .44f,listOf(colors.accent),bounds,opacity)
                         assertNotNull("Actual local source requires readable optical material",tint)
                         val sample=checkNotNull(before.sample)
                         val material=Color(sample.materialFillArgb)
                         val ink=Color(sample.materialInkArgb)
                         val localTint=checkNotNull(safeBackdropTint(material,emptyList(),if(engine==UiDesignEngine.MIUIX).25f else .35f,
-                            listOf(ink),bounds))
+                            listOf(ink),bounds,opacity))
                         assertEquals(localTint.alpha,checkNotNull(sample.materialTintAlpha),0.0001f)
                         for(source in bounds){
                             val bg=localTint.compositeOver(source)
@@ -1048,7 +1082,7 @@ class PlayerRawOpticsDeviceTest {
                             assertEquals(colors.selectedInk.toArgb(),sample.materialInkArgb)
                             assertNotEquals(sample.ordinaryFillArgb,sample.materialFillArgb)
                             val ordinaryTint=safeBackdropTint(Color(sample.ordinaryFillArgb),emptyList(),.35f,
-                                listOf(Color(sample.ordinaryInkArgb)),bounds)
+                                listOf(Color(sample.ordinaryInkArgb)),bounds,opacity)
                             assertTrue("Same-polarity real material must not require more tint than inverse native fill",
                                 ordinaryTint==null||localTint.alpha<=ordinaryTint.alpha)
                         }else assertEquals(sample.ordinaryFillArgb,sample.materialFillArgb)
@@ -1395,6 +1429,7 @@ class PlayerRawOpticsDeviceTest {
                 prefs.edit().also { if (oldThemePref == null) it.remove(PreferKey.themeMode) else it.putString(PreferKey.themeMode, oldThemePref) }.commit()
                 AppConfig.themeMode = oldTheme; AppConfig.isEInkMode = oldInk
                 UiDesignPreferences.write(app, oldDesign); UiDesignPreferences.writeGlassBlur(app, oldBlur)
+                if(reader)restorePlayerSurfacePrefs(prefs,oldPlayerSurfaces)
             }
             cover.delete()
         }

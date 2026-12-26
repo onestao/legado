@@ -1,5 +1,8 @@
 package io.legado.app.help.storage
 import android.app.Application
+import io.legado.app.lib.theme.UiDesignPreferences
+import io.legado.app.help.crypto.BasicBackupProjection
+import io.legado.app.utils.defaultSharedPreferences
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
