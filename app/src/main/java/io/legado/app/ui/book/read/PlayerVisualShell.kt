@@ -125,7 +125,8 @@ internal val PlayerBackdropOwnerKey = SemanticsPropertyKey<String>("PlayerBackdr
 
 internal data class PlayerBackdropRegionReceipt(
     val budgetPixels: Int, val recordedPixels: Int, val currentStatic: Boolean,
-    val captureCount: Int, val sourceState: String)
+    val captureCount: Int, val sourceState: String,
+    val featherReservedPixels: Int, val featherDrawnPixels: Int)
 internal val PlayerBackdropRegionsKey =
     SemanticsPropertyKey<() -> List<PlayerBackdropRegionReceipt>>("PlayerBackdropRegions")
 
@@ -136,7 +137,8 @@ internal fun Modifier.playerBackdropRegions(backdrops: List<LegadoBackdrop>): Mo
                 val size = handle.recordedPlan?.recorded
                 PlayerBackdropRegionReceipt(handle.capturePixelBudget,
                     size?.let { it.width * it.height } ?: 0,
-                    handle.isCurrentStaticCaptureForTest(), handle.captureCount, handle.captureStateForTest())
+                    handle.isCurrentStaticCaptureForTest(), handle.captureCount, handle.captureStateForTest(),
+                    handle.leadingFeatherReservedPixels, handle.leadingFeatherDrawnPixels)
             }
         }
     } else this
@@ -148,13 +150,15 @@ internal fun Modifier.playerBackdropOwner(owner: PlayerBackdropOwner): Modifier 
  * bounded handles; the key retires an inactive handle and deferred capture. */
 @Composable
 internal fun rememberPlayerBackdrop(owner: PlayerBackdropOwner, readerOpacityPercent: Int? = null,
-    strengthOverride: UiGlassBlurStrength? = null, budgetDivisor: Int = 1): LegadoBackdrop? =
+    strengthOverride: UiGlassBlurStrength? = null, budgetDivisor: Int = 1,
+    leadingFeatherDp: Float = 0f): LegadoBackdrop? =
     // 100 means no acquisition, not a hidden glass layer behind an opaque tint.
     // Leaving this branch retires the actual handle and its pending capture.
     if (owner == PlayerBackdropOwner.NONE || readerOpacityPercent == 100) null else key(owner) {
         rememberLegadoBackdrop(allowBoundedStripCapture = true,
             captureRegion = if (owner == PlayerBackdropOwner.DOCK) LegadoBackdropRegion.BOTTOM
-            else LegadoBackdropRegion.CENTER, strengthOverride = strengthOverride, budgetDivisor = budgetDivisor)
+            else LegadoBackdropRegion.CENTER, strengthOverride = strengthOverride, budgetDivisor = budgetDivisor,
+            leadingFeatherDp = leadingFeatherDp)
     }
 
 /** Debug-only, fixed-geometry chromatic A/B. No app preference or release

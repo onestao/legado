@@ -268,6 +268,24 @@ class ReaderMenuOpticsDeviceDiagnosticTest {
                     await("both ordinary text menu lenses ready") { observe {
                         menuLenses(menu).filter{it.ready}.map{it.region}.toSet()==setOf("top","bottom")
                     }}
+                    // Late-mounted AndroidView renderer children must be
+                    // physically measured and laid out, not just declared ready.
+                    main {
+                        val actual = lenses(menu)
+                        assertEquals("Both real adaptive hosts mounted",2,actual.size)
+                        actual.forEach { lens ->
+                            assertEquals("One passive native renderer",1,lens.childCount)
+                            val renderer = lens.getChildAt(0)
+                            assertTrue("Positive actual host geometry",lens.width>0 && lens.height>0)
+                            assertEquals("Actual child measured width",lens.width,renderer.measuredWidth)
+                            assertEquals("Actual child measured height",lens.height,renderer.measuredHeight)
+                            assertEquals("Actual child laid-out width",lens.width,renderer.width)
+                            assertEquals("Actual child laid-out height",lens.height,renderer.height)
+                            assertEquals("Actual child laid-out x",0,renderer.left)
+                            assertEquals("Actual child laid-out y",0,renderer.top)
+                            log("normal-text child=${renderer.width}x${renderer.height} host=${lens.width}x${lens.height} ready=${lens.glassReady}")
+                        }
+                    }
                     fun committedTextMenu(name:String) {
                         val committed=CountDownLatch(1)
                         main {

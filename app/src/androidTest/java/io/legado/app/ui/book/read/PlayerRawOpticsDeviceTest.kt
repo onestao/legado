@@ -40,6 +40,7 @@ import io.legado.app.lib.theme.UiDesignEngine
 import io.legado.app.lib.theme.UiDesignPreferences
 import io.legado.app.lib.theme.UiGlassBlurStrength
 import io.legado.app.lib.theme.UiGlassSurface
+import io.legado.app.lib.theme.UiGlassSurfaceSettings
 import android.content.SharedPreferences
 import io.legado.app.model.AudioPlay
 import io.legado.app.service.BaseReadAloudService
@@ -358,6 +359,23 @@ class PlayerRawOpticsDeviceTest {
                                     // A producer receipt alone can precede a queued
                                     // HWUI render/buffer fence on a contended guest.
                                     File(out,"$name-metrics.txt").appendText("stable $label since=$stableSince observed=$now $current\n")
+                                    // The measured local blend is charged before source allocation.
+                                    // A hardware fixture with this supported geometry must actually
+                                    // draw the leading raw-detail fade, not just report a request.
+                                    val dockRegion=current.regions.first()
+                                    val band=(18*current.density).roundToInt()
+                                    if(current.mask) {
+                                        assertEquals(current.rect.width*band,dockRegion.featherReservedPixels)
+                                        assertEquals("Actual bounded leading-detail blend",dockRegion.featherReservedPixels,
+                                            dockRegion.featherDrawnPixels)
+                                        assertTrue(dockRegion.featherDrawnPixels>0)
+                                    }
+                                    assertTrue("Source plus actual feather stays within allocated region",
+                                        current.regions.all { r ->
+                                            r.recordedPixels.toLong()+r.featherReservedPixels<=r.budgetPixels &&
+                                                r.featherDrawnPixels<=r.featherReservedPixels })
+                                    assertTrue("Sheet has no extra leading layer",current.regions.drop(1).all{
+                                        it.featherReservedPixels==0&&it.featherDrawnPixels==0})
                                     return current
                                 }
                                 SystemClock.sleep(80)
@@ -457,7 +475,7 @@ class PlayerRawOpticsDeviceTest {
                             assertEquals(r,shown.rect)
                             assertTrue("Combined recorded pixels charged to previous one-region budget",
                                 shown.regions.sumOf { it.budgetPixels }<=aDock.regions.sumOf { it.budgetPixels }&&
-                                shown.regions.all { it.recordedPixels<=it.budgetPixels })
+                                shown.regions.all { it.recordedPixels.toLong()+it.featherReservedPixels<=it.budgetPixels })
                             val frame=real(label)
                             // Exercise a real base text revision while the sheet
                             // is visible; the unobscured dock must still use its
@@ -478,6 +496,36 @@ class PlayerRawOpticsDeviceTest {
                         sheet("player-feature-characters","role-open")
                         sheet("player-feature-chapter","catalog-open")
                         real("closed")
+                        // Independent real default strength and requested tint;
+                        // preserve all HIGH captures above and the same actual
+                        // native scene/geometry for a visual comparison.
+                        scenario.onActivity {
+                            for(surface in listOf(UiGlassSurface.PLAYER_DOCK,UiGlassSurface.PLAYER_SHEET)) {
+                                val setting=UiGlassSurfaceSettings(UiGlassBlurStrength.LOW,39)
+                                UiDesignPreferences.writeGlassSurface(app,surface,setting)
+                                assertEquals(setting,UiDesignPreferences.readGlassSurface(app,surface))
+                            }
+                        }
+                        scene(false)
+                        val lowDock=dock("default LOW39 real scene A"){it.owners==listOf("DOCK")&&
+                            it.raw&&it.mask&&!it.external&&it.regions.size==1&&
+                            it.regions.single().currentStatic&&it.policy.underlapDp>18f}
+                        assertEquals(r,lowDock.rect)
+                        val lowA=real("default-low39-scene-a")
+                        val lowIdle=real("default-low39-scene-a-idle")
+                        scene(true)
+                        val lowChanged=dock("default LOW39 real scene B"){it.owners==listOf("DOCK")&&
+                            it.raw&&it.mask&&it.regions.size==1&&it.regions.single().currentStatic&&
+                            it.regions.single().captureCount>lowDock.regions.single().captureCount}
+                        assertEquals(r,lowChanged.rect)
+                        val lowB=real("default-low39-scene-b")
+                        var lowDelta=0L;var lowNoise=0L
+                        for(y in y0 until y1)for(x in r.left+margin until r.right-margin){
+                            lowDelta+=colorDelta(x,y,lowA,lowB)
+                            lowNoise+=colorDelta(x,y,lowA,lowIdle)
+                        }
+                        File(out,"$name-metrics.txt").appendText("default LOW39 actual leading ROI=$lowDelta idleNoise=$lowNoise rect=$r\n")
+                        assertTrue("Default LOW39 actually reveals a changing real source",lowDelta>lowNoise&&lowDelta>0)
                         return@use
                     }
                     SystemClock.sleep(450)
@@ -791,7 +839,7 @@ class PlayerRawOpticsDeviceTest {
         // a positive fringe gate. Retain exact numerical metrics, and require
         // the original full strict fringe threshold for BOTH illustrated covers.
         if(!illustrated) {
-            val control="CENTERED_CONTROL chromaticPixels=$fringe originalPositiveThreshold=${maxOf(2,roi/1000)} positiveGate=NOT_APPLICABLE"
+            val control="${if(name.startsWith("tts-")) "OFFSET_NEUTRAL_CONTROL" else "CENTERED_CONTROL"} chromaticPixels=$fringe originalPositiveThreshold=${maxOf(2,roi/1000)} positiveGate=NOT_APPLICABLE"
             File(out,"$name-metrics.txt").appendText("$control\n")
             android.util.Log.i("LegadoPlayerOptics","$name $control")
         }
@@ -875,7 +923,8 @@ class PlayerRawOpticsDeviceTest {
             }
             val evidence="coverGradientPreflight illustrated=$illustrated scale=$scale probes=$probes strong=$strong quadrants=$quadrants maxGradient=$maxGradient"
             File(out,"$name-metrics.txt").appendText("$evidence\n");android.util.Log.i("LegadoPlayerOptics","$name $evidence")
-            if(illustrated)assertTrue("Actual illustrated cover must have off-axis optical-edge overlap",strong>=24&&quadrants.size>=2)
+            if(illustrated || name.startsWith("tts-"))assertTrue(
+                "Actual positive-test cover must have off-axis optical-edge overlap",strong>=24&&quadrants.size>=2)
         }finally{bitmap.recycle()}
     }
 
@@ -937,7 +986,18 @@ class PlayerRawOpticsDeviceTest {
                 else {
                     c.drawColor(AndroidColor.WHITE)
                     val paint = Paint().apply { color = AndroidColor.BLACK }
-                    c.drawRect(0f,0f,400f,1200f,paint)
+                    // The TTS neutral centered split is a physical null: its
+                    // sampled angular ROI had zero source-gradient overlap.
+                    // Keep a simple neutral half-plane, but offset/slant its
+                    // boundary to excite real off-axis edges (not a shader
+                    // fixture or repeated pixel grid). Audio keeps its prior control.
+                    if(reader) {
+                        val edge=Path().apply {
+                            moveTo(0f,0f);lineTo(330f,0f);lineTo(440f,1200f)
+                            lineTo(0f,1200f);close()
+                        }
+                        c.drawPath(edge,paint)
+                    } else c.drawRect(0f,0f,400f,1200f,paint)
                 }
                 cover.outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
             } finally { bitmap.recycle() }

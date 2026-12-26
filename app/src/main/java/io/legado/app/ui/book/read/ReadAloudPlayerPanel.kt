@@ -2550,7 +2550,7 @@ private fun ReadAloudPlayerContent(
         sheetGlass.strength != UiGlassBlurStrength.OFF && sheetGlass.opacityPercent < 100
     val divisor = listOf(dockRequested, sheetRequested, modalRequested).count { it }.coerceAtLeast(1)
     val dockHandle = rememberPlayerBackdrop(if (dockRequested) PlayerBackdropOwner.DOCK else PlayerBackdropOwner.NONE,
-        dockGlass.opacityPercent, dockGlass.strength, divisor)
+        dockGlass.opacityPercent, dockGlass.strength, divisor, leadingFeatherDp = 18f)
     val sheetHandle = rememberPlayerBackdrop(if (sheetRequested) PlayerBackdropOwner.SHEET else PlayerBackdropOwner.NONE,
         sheetGlass.opacityPercent, sheetGlass.strength, divisor)
     val rateBackdrop = rememberPlayerBackdrop(if (modalRequested) PlayerBackdropOwner.MODAL else PlayerBackdropOwner.NONE,
@@ -2720,7 +2720,8 @@ private fun ReadAloudPlayerContent(
                         foregrounds = listOf(dockColors.primaryText, dockColors.secondaryText),
                         controlForegrounds = listOf(dockColors.accent),
                         sourceBackgrounds = listOf(Color.Black, Color.White),
-                        readerOpacityPercent = readerOpacityPercent
+                        readerOpacityPercent = readerOpacityPercent,
+                        highlightEnabled = false, leadingFeatherEnabled = materialFade
                     )
                     Column(
                         modifier = Modifier.fillMaxWidth()
@@ -6420,7 +6421,7 @@ private fun PlayerSheetPanel(
             foregrounds = listOf(colors.primaryText, colors.secondaryText),
             controlForegrounds = listOf(colors.accent),
             sourceBackgrounds = listOf(Color.Black, Color.White),
-            readerOpacityPercent = readerOpacityPercent)
+            readerOpacityPercent = readerOpacityPercent, highlightEnabled = false)
         Box {
             AnimatedContent(
                 targetState = sheet,

@@ -26,6 +26,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.Shape
@@ -34,6 +41,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.layer.GraphicsLayer
@@ -98,6 +106,17 @@ internal object LegadoBackdropPolicy {
     fun captureBudget(strength: UiGlassBlurStrength, lowRam: Boolean): Int =
         if (lowRam) minOf(strength.capturePixels, 600_000) else strength.capturePixels
 
+    // The top material-only blend uses an explicitly bounded local saveLayer.
+    // Charge its whole pixel rectangle before the source capture plan, even
+    // though the rounded corners clip some pixels. At most 100k and 1/4 of
+    // this consumer's allocated budget; oversized/unsupported surfaces
+    // retain ordinary live blur without the optional feather.
+    fun leadingFeatherPixels(width: Int, height: Int, bandPx: Int, budget: Int): Int {
+        if (width <= 0 || height <= 0 || bandPx <= 0 || budget <= 0) return 0
+        val area = width.toLong() * minOf(height, bandPx)
+        return if (area <= minOf(100_000, budget / 4)) area.toInt() else 0
+    }
+
     fun captureInterval(strength: UiGlassBlurStrength, lowRam: Boolean): Long =
         if (lowRam) maxOf(100L, strength.intervalMs) else strength.intervalMs
 
@@ -157,10 +176,16 @@ internal class LegadoBackdrop(
     val strength: UiGlassBlurStrength,
     private val lowRam: Boolean,
     private val host: View,
-    budgetDivisor: Int = 1
+    budgetDivisor: Int = 1,
+    private val leadingFeatherBandPx: Int = 0
 ) : Backdrop {
     // All consumers of one real base share one conservative aggregate bound.
     val capturePixelBudget = LegadoBackdropPolicy.captureBudget(strength, lowRam) / budgetDivisor.coerceAtLeast(1)
+    internal var leadingFeatherReservedPixels = 0
+        private set
+    internal var leadingFeatherDrawnPixels = 0
+        private set
+    private val leadingFeatherPaint = Paint()
     private val intervalMs = LegadoBackdropPolicy.captureInterval(strength, lowRam)
     // Only drawing scopes read these revisions. Geometry and content changes do
     // NOT recompose the entire page. A consumer-only refresh never dirties the
@@ -341,6 +366,54 @@ internal class LegadoBackdrop(
 
     internal fun rawSubregionReader(): RawBackdropReader = rawReader
 
+    // This is a second DRAW of the canonical recording, not a second RECORD.
+    // The existing full-strength blur is below it. Blend a fading amount of
+    // actual source detail over just the leading 18dp (before the first seek
+    // control), leaving controls sharp in their sibling. The temporary
+    // saveLayer is strictly restricted to the charged band, never the dock.
+    internal fun drawLeadingFeather(scope: DrawScope, shape: Shape, enabled: Boolean) = with(scope) {
+        leadingFeatherDrawnPixels = 0
+        if (!enabled || leadingFeatherReservedPixels <= 0 || !renderedThisPass ||
+            !drawContext.canvas.nativeCanvas.isHardwareAccelerated || !stripMode) return@with
+        val consumer = consumerCoordinates?.takeIf { it.isAttached } ?: return@with
+        val source = sourceCoordinates?.takeIf { it.isAttached } ?: return@with
+        val plan = recordedPlan?.takeIf { it == capturePlan } ?: return@with
+        if (!distinctSource(source, consumer) || RawBackdropReader.root(source) !== RawBackdropReader.root(consumer) ||
+            RawBackdropReader.unitWindowOrigin(source) == null || RawBackdropReader.unitWindowOrigin(consumer) == null)
+            return@with
+        val offset = runCatching { source.localPositionOf(consumer) }.getOrNull() ?: return@with
+        val rect = plan.rect
+        if (!LegadoBackdropPolicy.covers(offset.x-rect.left,offset.y,consumer.size.width,consumer.size.height,
+                rect.width,rect.top,rect.height)) return@with
+        if (consumer.size.width <= 0 || consumer.size.height <= 0 ||
+            plan.recorded.width.toLong() * plan.recorded.height + leadingFeatherReservedPixels > capturePixelBudget ||
+            size.width != consumer.size.width.toFloat() || size.height != consumer.size.height.toFloat()) return@with
+        val band = minOf(leadingFeatherBandPx, consumer.size.height)
+        if (band <= 0 || consumer.size.width.toLong() * band != leadingFeatherReservedPixels.toLong()) return@with
+        val outline = shape.createOutline(size, layoutDirection, this) as? Outline.Rounded ?: return@with
+        val path = Path().apply { addRoundRect(outline.roundRect) }
+        val gradient = Brush.verticalGradient(0f to Color.Black.copy(alpha = .52f),
+            .28f to Color.Black.copy(alpha = .34f), .62f to Color.Black.copy(alpha = .10f),
+            1f to Color.Transparent, startY = 0f, endY = band.toFloat())
+        clipPath(path) {
+            clipRect(0f, 0f, size.width, band.toFloat()) {
+                val canvas = drawContext.canvas
+                canvas.saveLayer(Rect(0f, 0f, size.width, band.toFloat()), leadingFeatherPaint)
+                try {
+                    // Draw the same canonical strip directly, with the same
+                    // verified source/consumer transform. No RawBackdropReader
+                    // state/counters are shared with the primary lens diagnostic.
+                    translate(left = rect.left-offset.x, top = rect.top-offset.y) {
+                        scale(rect.width.toFloat()/plan.recorded.width,rect.height.toFloat()/plan.recorded.height,
+                            pivot = Offset.Zero) { drawLayer(strip) }
+                    }
+                    drawRect(gradient, size = Size(size.width, band.toFloat()), blendMode = BlendMode.DstIn)
+                    leadingFeatherDrawnPixels = leadingFeatherReservedPixels
+                } finally { canvas.restore() }
+            }
+        }
+    }
+
     internal fun clearSource() {
         cancelDeferredCapture()
         sourceConfigured = false
@@ -360,6 +433,8 @@ internal class LegadoBackdrop(
         stripFailed = false
         lightDirection = 45f
         lastStatus = null
+        leadingFeatherReservedPixels = 0
+        leadingFeatherDrawnPixels = 0
     }
 
     internal fun updateCapturePlan() {
@@ -367,8 +442,15 @@ internal class LegadoBackdrop(
         val dst = consumerCoordinates?.takeIf { it.isAttached }
         val offset = if (src != null && dst != null && distinctSource(src, dst))
             runCatching { src.localPositionOf(dst) }.getOrNull() else null
+        val reserve = if (src != null && dst != null && offset != null)
+            LegadoBackdropPolicy.leadingFeatherPixels(dst.size.width, dst.size.height,
+                leadingFeatherBandPx, capturePixelBudget) else 0
+        if (reserve != leadingFeatherReservedPixels) {
+            leadingFeatherReservedPixels = reserve
+            leadingFeatherDrawnPixels = 0
+        }
         val next = if (src != null && dst != null && offset != null)
-            LegadoBackdropPolicy.plan(src.size, offset, dst.size, marginPx, capturePixelBudget) else null
+            LegadoBackdropPolicy.plan(src.size, offset, dst.size, marginPx, capturePixelBudget - reserve) else null
         if (capturePlan != next) {
             capturePlan = next
             // Genuine changed layout/target can recover one transient record failure.
@@ -452,8 +534,9 @@ internal fun rememberLegadoBackdrop(allowBoundedStripCapture: Boolean = false): 
 @Composable
 internal fun rememberLegadoBackdrop(allowBoundedStripCapture: Boolean = false,
     captureRegion: LegadoBackdropRegion, strengthOverride: UiGlassBlurStrength? = null,
-    budgetDivisor: Int = 1): LegadoBackdrop? {
+    budgetDivisor: Int = 1, leadingFeatherDp: Float = 0f): LegadoBackdrop? {
     val view = LocalView.current
+    val leadingFeatherBandPx = with(LocalDensity.current) { leadingFeatherDp.dp.roundToPx() }.coerceAtLeast(0)
     val owner = LocalLifecycleOwner.current
     val context = LocalContext.current
     val globalStrength = rememberUiGlassBlurStrength()
@@ -494,8 +577,10 @@ internal fun rememberLegadoBackdrop(allowBoundedStripCapture: Boolean = false,
     }
     val layer = rememberLayerBackdrop()
     val strip = rememberGraphicsLayer()
-    val result = remember(layer, strip, allowBoundedStripCapture, captureRegion, strength, lowRam, view, budgetDivisor) {
-        LegadoBackdrop(layer, strip, allowBoundedStripCapture, captureRegion, strength, lowRam, view, budgetDivisor)
+    val result = remember(layer, strip, allowBoundedStripCapture, captureRegion, strength, lowRam, view,
+        budgetDivisor, leadingFeatherBandPx) {
+        LegadoBackdrop(layer, strip, allowBoundedStripCapture, captureRegion, strength, lowRam, view,
+            budgetDivisor, leadingFeatherBandPx)
     }
     DisposableEffect(result) { onDispose { result.clearSource() } }
     return result
@@ -610,9 +695,11 @@ private val UnknownBackdropBounds = listOf(Color.Black, Color.White)
 internal fun LegadoBackdropLayer(
     modifier: Modifier, backdrop: LegadoBackdrop?, shape: Shape, containerColor: Color,
     foregrounds: List<Color>, controlForegrounds: List<Color> = emptyList(),
-    lensEnabled: Boolean = true, tintAlpha: Float = .44f, readerOpacityPercent: Int? = null
+    lensEnabled: Boolean = true, tintAlpha: Float = .44f, readerOpacityPercent: Int? = null,
+    highlightEnabled: Boolean = true, leadingFeatherEnabled: Boolean = false
 ) = LegadoBackdropLayer(modifier, backdrop, shape, containerColor, foregrounds, controlForegrounds,
-    lensEnabled, tintAlpha, sourceBackgrounds = UnknownBackdropBounds, readerOpacityPercent = readerOpacityPercent)
+    lensEnabled, tintAlpha, sourceBackgrounds = UnknownBackdropBounds, readerOpacityPercent = readerOpacityPercent,
+    highlightEnabled = highlightEnabled, leadingFeatherEnabled = leadingFeatherEnabled)
 
 /** Known-source overload: caller must supply opaque conservative RGB envelope corners for
  * all actual composited source pixels. Unknown or malformed samples use black/white bounds. */
@@ -621,17 +708,22 @@ internal fun LegadoBackdropLayer(
     modifier: Modifier, backdrop: LegadoBackdrop?, shape: Shape, containerColor: Color,
     foregrounds: List<Color>, controlForegrounds: List<Color> = emptyList(),
     lensEnabled: Boolean = true, tintAlpha: Float = .44f, sourceBackgrounds: List<Color>,
-    readerOpacityPercent: Int? = null
+    readerOpacityPercent: Int? = null, highlightEnabled: Boolean = true,
+    leadingFeatherEnabled: Boolean = false
 ) {
     val opaque = containerColor.copy(alpha = 1f)
     Box(modifier.drawWithContent {
-        if (drawContext.canvas.nativeCanvas.isHardwareAccelerated) drawContent()
-        else {
+        if (drawContext.canvas.nativeCanvas.isHardwareAccelerated) {
+            drawContent()
+            if (backdrop != null && (leadingFeatherEnabled || backdrop.leadingFeatherDrawnPixels > 0))
+                backdrop.drawLeadingFeather(this, shape, leadingFeatherEnabled)
+        } else {
+            backdrop?.drawLeadingFeather(this, shape, false)
             backdrop?.renderedThisPass = false // diagnostic for this draw only; retain valid recorded source.
             drawOutline(shape.createOutline(size, layoutDirection, this), opaque)
         }
     }.legadoBackdropMaterial(backdrop, shape, containerColor, foregrounds, lensEnabled,
-        tintAlpha, controlForegrounds, sourceBackgrounds, readerOpacityPercent))
+        tintAlpha, controlForegrounds, sourceBackgrounds, readerOpacityPercent, highlightEnabled))
 }
 
 private class BackdropDrawPass {
@@ -656,7 +748,7 @@ internal fun Modifier.legadoBackdropMaterial(backdrop: LegadoBackdrop?, shape: S
 internal fun Modifier.legadoBackdropMaterial(backdrop: LegadoBackdrop?, shape: Shape,
     containerColor: Color, foregrounds: List<Color> = emptyList(), lensEnabled: Boolean = true,
     tintAlpha: Float = .44f, controlForegrounds: List<Color>, sourceBackgrounds: List<Color>,
-    readerOpacityPercent: Int? = null): Modifier {
+    readerOpacityPercent: Int? = null, highlightEnabled: Boolean = true): Modifier {
     val opaque = containerColor.copy(alpha = 1f)
     if (backdrop == null || (!backdrop.directMode && !backdrop.stripMode))
         return background(opaque, shape)
@@ -693,7 +785,7 @@ internal fun Modifier.legadoBackdropMaterial(backdrop: LegadoBackdrop?, shape: S
                 }
             }
         }, highlight = {
-            if (pass.hardware && backdrop.hasRecordedSource()) Highlight(
+            if (highlightEnabled && pass.hardware && backdrop.hasRecordedSource()) Highlight(
                 width = if (backdrop.strength == UiGlassBlurStrength.HIGH) 1.dp else .75.dp,
                 blurRadius = .7.dp, alpha = .72f,
                 style = HighlightStyle.Default(color = Color.White.copy(alpha = .60f), angle = animatedAngle)) else null

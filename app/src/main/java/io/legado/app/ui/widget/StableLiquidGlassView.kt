@@ -742,6 +742,28 @@ class StableLiquidGlassView @JvmOverloads constructor(
         }
     }
 
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        layoutAdaptiveReaderChild()
+    }
+
+    /** AndroidView can add a renderer after Compose has measured this host.
+     * FrameLayout then has a real host size but a zero-measured late child.
+     * Give this passive MATCH_PARENT reader child its true laid-out host size
+     * during mount/layout, not a fictitious renderer target. No idle work. */
+    private fun layoutAdaptiveReaderChild() {
+        if (!readerAdaptiveCapture || width <= 0 || height <= 0) return
+        val child = glass?.view ?: return
+        if (child.parent !== this) return
+        if (child.measuredWidth != width || child.measuredHeight != height) {
+            child.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+        }
+        if (child.left != 0 || child.top != 0 || child.right != width || child.bottom != height) {
+            child.layout(0, 0, width, height)
+        }
+    }
+
     private fun applyRoundedOutline() {
         if (cornerRadius <= 0f) {
             outlineProvider = null
@@ -803,7 +825,10 @@ class StableLiquidGlassView @JvmOverloads constructor(
             return
         }
         if (creating || failedForSource || !validSource(source) || width <= 0 || height <= 0) return
-        if (glass != null && boundSource === source) return
+        if (glass != null && boundSource === source) {
+            layoutAdaptiveReaderChild()
+            return
+        }
         creating = true
         val created = runCatching {
             val nextConfig = createConfig()
@@ -815,6 +840,7 @@ class StableLiquidGlassView @JvmOverloads constructor(
                 if (glass === nextGlass && boundSource === sampleSource) reportReady()
             }
             addView(nextGlass.view, 0, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+            layoutAdaptiveReaderChild()
             nextGlass.init(source)
             boundSource = source
         }.isSuccess
