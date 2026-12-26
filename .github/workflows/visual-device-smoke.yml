@@ -11,6 +11,7 @@ permissions:
 
 jobs:
   visual-device-smoke:
+    name: ${{ contains(github.event.head_commit.message, '[a3-ordinary-route-only]') && 'A3 ordinary route proof (NOT full optical acceptance)' || 'visual-device-smoke' }}
     if: ${{ github.repository == 'onestao/legado' && github.event_name == 'push' && github.ref_name == 'compose' && contains(github.event.head_commit.message, '[visual-smoke-only]') }}
     runs-on: ubuntu-latest
     # Same bounded old/G0 tests plus four independently bounded Phase4 methods.
@@ -53,7 +54,9 @@ jobs:
           assert re.fullmatch(r'sha256:[0-9a-f]{64}',pin['artifact_digest'])
           assert re.fullmatch(r'3\.\d{2}\.\d+debug',pin['version_name'])
           assert pin['artifact_name']=='legado-debug-apk-arm64-v8a'
-          previous=json.loads(pathlib.Path(env['GITHUB_EVENT_PATH']).read_text())['before']
+          event=json.loads(pathlib.Path(env['GITHUB_EVENT_PATH']).read_text())
+          previous=event['before']
+          a3_ordinary_only='[a3-ordinary-route-only]' in event['head_commit']['message']
           # One explicitly reviewed offline-fixture-only retry of the same Stage3 R2 APK.
           r2_fixture_retry=(pin['build_branch']=='compose' and
                             previous=='31895fad6dcdb480572ce402088a7ea557ec39e2' and
@@ -97,6 +100,24 @@ jobs:
               return True
           git=lambda *args: subprocess.check_output(['git',*args],text=True).strip()
           offset_control_retry=exact_offset_control_retry(pin,previous,git)
+          if a3_ordinary_only:
+              # One exact A3 device-only proof; never substitutes for strict optical acceptance.
+              assert '[visual-smoke-only]' in event['head_commit']['message']
+              assert pin['build_branch']=='compose' and pin['build_run']==52015014841
+              assert previous==pin['build_head']=='0503ea5c02e15640711692f3cceb664ef4938b9a'
+              assert git('rev-parse','HEAD^')==previous and git('rev-parse',previous+'^{tree}')=='e9285b440a7c0c3e61529459e7180bb98ac7e5ed'
+              assert event['after']==env['GITHUB_SHA']==git('rev-parse','HEAD')
+              assert set(git('diff','--name-only',previous,'HEAD').splitlines())=={
+                  '.github/visual-device-pin.json','.github/workflows/visual-device-smoke.yml'}
+              assert git('rev-parse','HEAD:.github/visual-device-pin.json')=='4e1ac0b09170450cfef6fc979814e45d52fcd143'
+              assert git('hash-object','.github/visual-device-pin.json')=='4e1ac0b09170450cfef6fc979814e45d52fcd143'
+              assert has_phase4 and has_reader_glass and pin.get('instrumentation')
+              expected_source={
+                  '.github/scripts/run-ordinary-predictive-device.sh':'9ba5c9cb3efdbb5076f564f2f3a74723cbaede6b',
+                  '.github/scripts/verify-ordinary-predictive-device.py':'76a319869771002d0a45238a2e5efe1679eecf76',
+                  'app/src/androidTest/java/io/legado/app/ui/main/MainChromeInteractiveDeviceTest.kt':'ea6412e5518174d45ad9f95ac984da9a03e3c953'}
+              for path,sha in expected_source.items():
+                  assert git('rev-parse',previous+':'+path)==git('rev-parse','HEAD:'+path)==git('hash-object',path)==sha,path
           if pin['build_branch']=='compose':
               if previous!=pin['build_head']:
                   git=lambda *args: subprocess.check_output(['git',*args],text=True).strip()
@@ -166,7 +187,7 @@ jobs:
               assert pin['build_branch']=='compose' and (pin['build_head']==previous or isolated_guest_retry or paginated_artifact_retry or offset_control_retry)
               assert subprocess.check_output(['git','rev-parse','HEAD^'],text=True).strip()==previous
               expected_changed={'.github/visual-device-pin.json'}
-              if isolated_guest_retry or paginated_artifact_retry: expected_changed.add('.github/workflows/visual-device-smoke.yml')
+              if isolated_guest_retry or paginated_artifact_retry or a3_ordinary_only: expected_changed.add('.github/workflows/visual-device-smoke.yml')
               if offset_control_retry:
                   expected_changed|={'.github/workflows/visual-device-smoke.yml',
                                     '.github/scripts/verify-phase4-device.py',
@@ -210,6 +231,7 @@ jobs:
               fp.write(f"has_reader_glass={'true' if has_reader_glass else 'false'}\n")
               fp.write(f"has_predictive_system={'true' if has_predictive_system else 'false'}\n")
               fp.write(f"offset_control_retry={'true' if offset_control_retry else 'false'}\n")
+              fp.write(f"a3_ordinary_only={'true' if a3_ordinary_only else 'false'}\n")
               boundary_path='app/src/androidTest/java/io/legado/app/model/ReadBookBoundaryDiagnosticDeviceTest.kt'
               boundary_exists=subprocess.run(['git','cat-file','-e',pin['build_head']+':'+boundary_path],capture_output=True).returncode==0
               fp.write(f"has_boundary_diagnostic={'true' if boundary_exists else 'false'}\n")
@@ -228,6 +250,15 @@ jobs:
                   ('.github/scripts/run-feedback-hardware-diagnostics.sh','.github/scripts/run-settings-predictive-device.sh','.github/scripts/verify-settings-predictive-device.py')), 'Feedback proof scripts mismatch'
               fp.write(f"has_feedback_diagnostics={'true' if feedback else 'false'}\n")
           pathlib.Path('visual-device-results/device-pin.json').write_text(json.dumps(pin,indent=2)+'\n')
+          if a3_ordinary_only:
+              import hashlib
+              evidence={'mode':'A3_ORDINARY_ROUTE_ONLY_NOT_FULL_OPTICAL_ACCEPTANCE',
+                        'source_commit':pin['build_head'],'source_tree':git('rev-parse',pin['build_head']+'^{tree}'),
+                        'source_ci_run':pin['build_run'],'workflow_commit':git('rev-parse','HEAD'),
+                        'workflow_tree':git('rev-parse','HEAD^{tree}'),'pin_blob':git('rev-parse','HEAD:.github/visual-device-pin.json'),
+                        'workflow_sha256':hashlib.sha256(pathlib.Path('.github/workflows/visual-device-smoke.yml').read_bytes()).hexdigest(),
+                        'source_verifiers':expected_source}
+              pathlib.Path('visual-device-results/ordinary-proof-provenance.json').write_text(json.dumps(evidence,indent=2)+'\n')
           if offset_control_retry:
               import hashlib
               verifier_paths=('.github/workflows/visual-device-smoke.yml','.github/scripts/verify-phase4-device.py',
@@ -459,8 +490,50 @@ jobs:
           adb shell dumpsys package "$PKG" > visual-device-results/installed-package.txt
           grep -F 'primaryCpuAbi=arm64-v8a' visual-device-results/installed-package.txt
           echo VISUAL_APP_INSTALLED=true >> "$GITHUB_ENV"
+      - name: A3 ordinary runtime and OS physical route proof (NOT full optical acceptance)
+        if: ${{ steps.pin.outputs.a3_ordinary_only == 'true' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_ACTIONS" = true && test "$PKG" = io.legado.app.tts.test
+          mapfile -t rows < <(adb devices | awk 'NR>1 && NF {print $1" "$2}')
+          test "${#rows[@]}" -eq 1
+          [[ "${rows[0]}" =~ ^emulator-[0-9]+\ device$ ]]
+          serial="${rows[0]% device}"
+          adb -s "$serial" install -r "$VISUAL_TEST_APK" | tee visual-device-results/instrumentation-install.txt
+          grep -Fx Success visual-device-results/instrumentation-install.txt
+          timeout 15 adb -s "$serial" shell run-as "$PKG" test ! -e files/visual-device-instrumentation
+          export PREDICTIVE_SOURCE_COMMIT="$BUILD_HEAD"
+          export PREDICTIVE_SOURCE_TREE="$(git rev-parse "$BUILD_HEAD^{tree}")"
+          export PREDICTIVE_SOURCE_CI_RUN_ID="$BUILD_RUN"
+          export PREDICTIVE_APP_ARTIFACT_ID="$BUILD_ARTIFACT_ID" PREDICTIVE_TEST_ARTIFACT_ID="$DEVICE_TEST_ARTIFACT_ID"
+          export PREDICTIVE_APP_SHA256="$EXPECTED_APK_SHA256" PREDICTIVE_TEST_SHA256="$DEVICE_TEST_APK_SHA256"
+          out=visual-device-results/ordinary-a3
+          mkdir -p "$out"
+          printf '%s\n' 'NOT_PROVED: targeted ordinary route proof only; NOT full optical acceptance' > "$out/summary.txt"
+          set +e
+          bash .github/scripts/run-ordinary-predictive-device.sh "$serial" "$out" > "$out/wrapper.log" 2>&1
+          code=$?
+          set -e
+          printf '%s\n' "$code" > "$out/wrapper.exit"
+          cat "$out/wrapper.log"
+          test "$code" = 0
+          grep -Eq ' restored_ok=1$' "$out/config-restoration.txt"
+          (cd "$out/predictive-ordinary" && sha256sum -c ../evidence-sha256.txt)
+          python3 - <<'PY'
+          import json,pathlib
+          root=pathlib.Path('visual-device-results/ordinary-a3')
+          v=json.loads((root/'wm-ordinary-gate.json').read_text())
+          assert v['os_server_cross_activity_gate']=='PASS' and not v['failed']
+          assert v['whole_display_previous_page_visual_review']=='REQUIRED'
+          assert set(v['a2_runtime_quiet_ordinary_roots'])=={'BookshelfTagManageActivity','RuleSubActivity','AutoTaskActivity','TxtTocRuleActivity','CoverCollectionManageActivity','EpubLoadingTemplateManageActivity'}
+          assert set(v['a2_physical_representatives'])=={'DictRuleActivity','BubbleManageActivity'}
+          assert set(v['a3_runtime_quiet_ordinary_roots'])=={'AdvancedTitleManageActivity','AdvancedTipManageActivity','EpubLoadingTemplatePreviewActivity'}
+          assert set(v['a3_physical_representatives'])=={'ShareNoteTemplateManageActivity'}
+          (root/'summary.txt').write_text('PASS 12 quiet runtime/terminal roots and 3 physical representatives with WM proof; actual held whole-display review REQUIRED; NOT full optical acceptance\n')
+          PY
       - name: Run exact same-build Compose and native Window PixelCopy tests
-        if: ${{ steps.pin.outputs.has_instrumentation == 'true' }}
+        if: ${{ steps.pin.outputs.has_instrumentation == 'true' && steps.pin.outputs.a3_ordinary_only != 'true' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -774,7 +847,7 @@ jobs:
           fi
           timeout 15 adb logcat -d -s LegadoBackdrop:D LegadoG0:I LegadoG1Main:I LegadoPlayerOptics:I LegadoReaderCapsuleQA:I LegadoReaderMenuGlass:D AndroidRuntime:E > visual-device-results/instrumentation-renderer.txt || true
       - name: Verify exact optical and predictive evidence after collection
-        if: ${{ always() && steps.pin.outputs.has_instrumentation == 'true' }}
+        if: ${{ always() && steps.pin.outputs.has_instrumentation == 'true' && steps.pin.outputs.a3_ordinary_only != 'true' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -893,7 +966,7 @@ jobs:
           assert not failures and not diagnostic_failures and not predictive_failures, failures+diagnostic_failures+predictive_failures
           PY
       - name: Test actual offline UI (fresh synthetic app state)
-        if: ${{ always() && env.VISUAL_APP_INSTALLED == 'true' }}
+        if: ${{ always() && env.VISUAL_APP_INSTALLED == 'true' && steps.pin.outputs.a3_ordinary_only != 'true' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -909,7 +982,7 @@ jobs:
           adb logcat -c
           timeout 480 python3 .github/scripts/visual-device-smoke.py
       - name: ReadBook chapter boundary baseline diagnosis (not acceptance)
-        if: ${{ always() && env.VISUAL_APP_INSTALLED == 'true' && steps.pin.outputs.has_boundary_diagnostic == 'true' }}
+        if: ${{ always() && env.VISUAL_APP_INSTALLED == 'true' && steps.pin.outputs.has_boundary_diagnostic == 'true' && steps.pin.outputs.a3_ordinary_only != 'true' }}
         shell: bash
         continue-on-error: true
         run: |
@@ -953,7 +1026,7 @@ jobs:
           printf 'baseline_diagnostic_exit=%s (NOT acceptance)\n' "$overall" > "$ROOT/summary.txt"
           exit "$overall"
       - name: Verify real-device targeted user feedback (separate cases, same APK)
-        if: ${{ always() && env.VISUAL_APP_INSTALLED == 'true' && steps.pin.outputs.has_feedback_diagnostics == 'true' }}
+        if: ${{ always() && env.VISUAL_APP_INSTALLED == 'true' && steps.pin.outputs.has_feedback_diagnostics == 'true' && steps.pin.outputs.a3_ordinary_only != 'true' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -990,7 +1063,7 @@ jobs:
         uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: visual-device-results-api36
+          name: ${{ steps.pin.outputs.a3_ordinary_only == 'true' && 'ordinary-a3-route-results-api36' || 'visual-device-results-api36' }}
           path: visual-device-results/
           if-no-files-found: warn
           retention-days: 3
