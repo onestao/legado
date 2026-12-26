@@ -1,5 +1,24 @@
 package io.legado.app.ui.book.character
 
+import android.graphics.Bitmap
+import android.net.Uri
+import android.provider.Settings
+import android.view.InputDevice
+import android.view.MotionEvent
+import io.legado.app.R
+import io.legado.app.constant.PreferKey
+import io.legado.app.help.book.BookHelp
+import io.legado.app.help.config.LocalConfig
+import io.legado.app.help.config.TextReadEnginePolicy
+import io.legado.app.lib.theme.UiDesignPreferences
+import io.legado.app.model.localBook.LocalBook
+import io.legado.app.service.AudioPlayService
+import io.legado.app.ui.book.read.ReadBookActivity
+import io.legado.app.utils.FileDoc
+import io.legado.app.utils.defaultSharedPreferences
+import java.io.File
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.TimeoutException
 import android.app.Activity
 import android.app.Application
 import android.content.Intent
@@ -364,5 +383,225 @@ class CharacterRoleBackDeviceTest {
             }
             check(appDb.bookDao.getBook(book.bookUrl)==null&&dao.characters(key).isEmpty()&&dao.relations(key).isEmpty())
         }
+    }
+
+    /**
+     * Separate actual Android OS-edge proof for three quiet roots. The library
+     * predecessor is an actual native reader of a fresh local TXT fixture;
+     * its production entry handler is invoked (not a simulated menu tap).
+     * Card/relation entry uses their actual Compose actions. Whole-display
+     * held PNG and WM proto require independent review, not PixelCopy.
+     */
+    @Test fun actualQuietRolePhysicalCrossActivityCancelAndCommit() {
+        require(ctx.packageName=="io.legado.app.tts.test"&&ctx.applicationInfo.uid==android.os.Process.myUid())
+        require(InstrumentationRegistry.getArguments().getString("role_physical_fixture")=="disposable-emulator-only")
+        require(Build.VERSION.SDK_INT>=34&&(Build.FINGERPRINT.lowercase().contains("generic")||Build.MODEL.lowercase().contains("sdk")))
+        assertEquals(2,Settings.Secure.getInt(ctx.contentResolver,"navigation_mode",-1))
+        assertTrue(android.animation.ValueAnimator.areAnimatorsEnabled())
+        check(offline())
+        check(ReadBook.book==null&&!BaseReadAloudService.isRun&&!AudioPlayService.isRun)
+        val out=File(ctx.filesDir,"visual-device-instrumentation/predictive-role")
+        check(!out.exists()&&out.mkdirs())
+        val log=File(out,"metrics.txt")
+        log.writeText("sdk="+Build.VERSION.SDK_INT+" navigation_mode=2 source=GLOBAL_TOUCHSCREEN\n")
+        fun <T> bounded(label:String,block:()->T):T {
+            val task=FutureTask(Callable{block()})
+            Thread(task,"role-physical-"+label).apply{isDaemon=true;start()}
+            try{return task.get(6,TimeUnit.SECONDS)}
+            catch(f:ExecutionException){throw(f.cause?:f)}
+            catch(_:TimeoutException){task.cancel(true);throw AssertionError("Role physical deadline: "+label)}
+        }
+        fun snap(name:String):Pair<Int,Int> = bounded("screen") {
+            val bitmap=checkNotNull(inst.uiAutomation.takeScreenshot())
+            try {
+                File(out,name+".png").outputStream().use{assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG,100,it))}
+                bitmap.width to bitmap.height
+            }finally{bitmap.recycle()}
+        }
+        fun dump(name:String)=bounded("window-dump") {
+            val pipe=inst.uiAutomation.executeShellCommand("dumpsys window --proto")
+            ParcelFileDescriptor.AutoCloseInputStream(pipe).use{input->
+                File(out,name+"-window.pb").outputStream().use{output->
+                    val buffer=ByteArray(8192);var total=0
+                    while(true){
+                        val n=input.read(buffer);if(n<0)break
+                        total+=n;check(total<=16*1024*1024)
+                        output.write(buffer,0,n)
+                    }
+                    check(total>0)
+                }
+            }
+        }
+        fun gesture(w:Int,h:Int,terminal:Int,reverseHeld:(()->Unit)?=null,held:()->Unit) {
+            val down=SystemClock.uptimeMillis();val y=h/2f;var last=1;var finished=false
+            fun send(action:Int,x:Int) {
+                assertTrue("Real role OS touch rejected "+action,bounded("touch"){
+                    val e=MotionEvent.obtain(down,SystemClock.uptimeMillis(),action,x.toFloat(),y,0)
+                    e.source=InputDevice.SOURCE_TOUCHSCREEN
+                    try{inst.uiAutomation.injectInputEvent(e,true)}finally{e.recycle()}
+                })
+            }
+            send(MotionEvent.ACTION_DOWN,last)
+            try{
+                repeat(10){i->SystemClock.sleep(32);last=1+(w*4/5-1)*(i+1)/10;send(MotionEvent.ACTION_MOVE,last)}
+                SystemClock.sleep(220);held()
+                if(reverseHeld!=null){
+                    check(terminal==MotionEvent.ACTION_CANCEL)
+                    val outer=last;val inner=w*2/5
+                    repeat(8){i->SystemClock.sleep(32);last=outer-(outer-inner)*(i+1)/8;send(MotionEvent.ACTION_MOVE,last)}
+                    SystemClock.sleep(220);reverseHeld()
+                }
+                send(terminal,last);finished=true
+            }finally{if(!finished)send(MotionEvent.ACTION_CANCEL,last)}
+        }
+        val pref=ctx.defaultSharedPreferences
+        val keys=listOf(PreferKey.syncBookProgress,PreferKey.syncBookProgressPlus)
+        val saved=pref.all.filterKeys{it in keys}
+        val helpKeys=listOf("readHelpVersion","readMenuHelpVersion")
+        val helpSaved=LocalConfig.all.filterKeys{it in helpKeys}
+        val oldEngine=AppConfig.textReadEngine
+        val oldEink=AppConfig.isEInkMode
+        val oldDesign=UiDesignPreferences.read(ctx)
+        val app=ctx.applicationContext as Application
+        val tracker=object:Application.ActivityLifecycleCallbacks {
+            override fun onActivityCreated(a:Activity,b:Bundle?) {}
+            override fun onActivityStarted(a:Activity) {started.set(a)}
+            override fun onActivityResumed(a:Activity) {resumed.set(a)}
+            override fun onActivityPaused(a:Activity) {resumed.compareAndSet(a,null)}
+            override fun onActivityStopped(a:Activity) {stopped.set(a)}
+            override fun onActivitySaveInstanceState(a:Activity,b:Bundle) {}
+            override fun onActivityDestroyed(a:Activity) {resumed.compareAndSet(a,null)}
+        }
+        val file=File.createTempFile("role-physical-fixture-",".txt",ctx.cacheDir)
+        val marker="Synthetic role holder"
+        file.writeText("Chapter 1\n"+(marker+" 甲乙丙丁戊己庚辛。\n").repeat(120))
+        val uri=Uri.fromFile(file)
+        val expectedUrl=FileDoc.fromUri(uri,false).toString()
+        val book=try {
+            check(appDb.bookDao.getBook(expectedUrl)==null)
+            LocalBook.importFile(uri).also{check(it.bookUrl==expectedUrl)}
+        }catch(t:Throwable){
+            // No authority to delete any unexpected database identity when
+            // import itself failed. A failed fixture is never cleanup PASS.
+            file.delete();throw t
+        }
+        val key=BookIdentity.key(book)
+        val dao=appDb.bookCharacterDao
+        val created=linkedMapOf<Long,String>()
+        var relationId=0L
+        var registered=false
+        try {
+            check(dao.characters(key).isEmpty()&&dao.relations(key).isEmpty())
+            check(dao.characters(book.bookUrl).isEmpty()&&dao.relations(book.bookUrl).isEmpty())
+            main("actual physical reader fixture config") {
+                app.registerActivityLifecycleCallbacks(tracker);registered=true
+                pref.edit().putBoolean(PreferKey.syncBookProgress,false).putBoolean(PreferKey.syncBookProgressPlus,false).commit()
+                LocalConfig.edit().putInt("readHelpVersion",1).putInt("readMenuHelpVersion",1).commit()
+                AppConfig.textReadEngine=TextReadEnginePolicy.NATIVE;AppConfig.isEInkMode=false
+                UiDesignPreferences.write(ctx,oldDesign.copy(glass=false))
+            }
+            fun seed(name:String):Long{
+                val uuid=BookCharacter.newEntityUuid()
+                val id=dao.insertCharacter(BookCharacter(bookUrl=key,name=name,entityUuid=uuid))
+                check(id>0);created[id]=uuid;return id
+            }
+            val idA=seed("角色物理返回甲")
+            val idB=seed("角色物理返回乙")
+            relationId=dao.insertRelation(BookCharacterRelation(bookUrl=key,fromCharacterId=idA,toCharacterId=idB,relationName="物理验证关系"))
+            check(relationId>0)
+            val expectedCharacters=dao.characters(key)
+            val expectedRelations=dao.relations(key)
+            assertEquals(2,expectedCharacters.size);assertEquals(1,expectedRelations.size)
+            val entry=Intent(ctx,ReadBookActivity::class.java).putExtra("bookUrl",book.bookUrl)
+                .putExtra("inBookshelf",true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            ActivityScenario.launch<ReadBookActivity>(entry).use {
+                val reader=page(ReadBookActivity::class.java)
+                await("actual local reader text and focus"){main("reader text"){
+                    ReadBook.book?.bookUrl==book.bookUrl&&ReadBook.curTextChapter?.isCompleted==true&&
+                        ReadBook.curTextChapter?.pages?.any{p->p.text.contains(marker)}==true&&
+                        reader.findViewById<View>(R.id.read_view)?.isShown==true&&reader.hasWindowFocus()
+                }}
+                val pos=main("reader fixture position"){ReadBook.durChapterIndex to ReadBook.durChapterPos}
+                val source=main("native reader producer"){checkNotNull(reader.findViewById<View>(R.id.read_view))}
+                fun stillReader(){
+                    assertSame(reader,page(ReadBookActivity::class.java))
+                    assertTrue(main("reader identity and text position after role"){
+                        ReadBook.book?.bookUrl==book.bookUrl&&pos==(ReadBook.durChapterIndex to ReadBook.durChapterPos)&&
+                            reader.findViewById<View>(R.id.read_view)===source&&source.isShown&&
+                            ReadBook.curTextChapter?.pages?.any{p->p.text.contains(marker)}==true
+                    })
+                }
+                fun quiet(a:ComponentActivity){await("actual quiet "+a.javaClass.simpleName){!guarded(a)}}
+                fun proof(prefix:String,child:ComponentActivity,parent:ComponentActivity,parentReady:()->Unit,ready:()->Unit) {
+                    quiet(child);ready()
+                    val (w,h)=snap(prefix+"-before");check(w>0&&h>w);dump(prefix+"-before")
+                    gesture(w,h,MotionEvent.ACTION_CANCEL,
+                        reverseHeld={snap(prefix+"-reversed");dump(prefix+"-reversed")}){snap(prefix+"-held");dump(prefix+"-held")}
+                    assertSame(child,page(child.javaClass));quiet(child);ready()
+                    SystemClock.sleep(320);snap(prefix+"-cancelled");dump(prefix+"-cancelled")
+                    gesture(w,h,MotionEvent.ACTION_UP){snap(prefix+"-commit-held");dump(prefix+"-commit-held")}
+                    assertSame(parent,page(parent.javaClass))
+                    await("child terminal after real commit"){main("actual role finished"){child.isFinishing||child.isDestroyed}}
+                    parentReady()
+                    SystemClock.sleep(320);snap(prefix+"-return");dump(prefix+"-return")
+                    log.appendText("A4_PHYSICAL="+child.javaClass.simpleName+" PREDECESSOR="+parent.javaClass.simpleName+" REVERSE_MOVE=PASS CANCEL_SAME_INSTANCE=PASS TERMINAL_RETURN=PASS\n")
+                }
+                try {
+                    // First two leaves share this same actual populated library.
+                    // Library's own physical case follows their completed returns.
+                    snap("role-library-parent-before")
+                    main("production reader role entry"){reader.openBookCharacters()}
+                    val library=page(BookCharacterManageActivity::class.java)
+                    fun libraryReady(){await("loaded actual role library"){tagPresent(library,"role-library-row:$idA")&&!guarded(library)}}
+                    libraryReady()
+                    snap("role-card-parent-before")
+                    clickTag(library,"role-library-row:$idA")
+                    val card=page(BookCharacterCardActivity::class.java)
+                    proof("role-card",card,library,::libraryReady){
+                        await("loaded profile actual role"){tagPresent(card,"role-profile-expand")&&!guarded(card)}
+                    }
+                    libraryReady()
+                    snap("role-relation-parent-before")
+                    clickTag(library,"role-library-relations")
+                    val relations=page(BookCharacterRelationActivity::class.java)
+                    proof("role-relation",relations,library,::libraryReady){
+                        await("loaded relation graph"){hasText(relations,"添加关系")&&!guarded(relations)}
+                    }
+                    libraryReady()
+                    proof("role-library",library,reader,::stillReader){libraryReady()}
+                    stillReader()
+                    assertEquals(expectedCharacters,dao.characters(key))
+                    assertEquals(expectedRelations,dao.relations(key))
+                    check(!BaseReadAloudService.isRun&&!AudioPlayService.isRun&&offline())
+                    log.appendText("A4_READER_SAME_INSTANCE_BOOK_POSITION_PRODUCER=PASS A4_SYNTHETIC_ROWS_UNCHANGED=PASS\n")
+                }finally{
+                    main("finish exact role fixture child only"){
+                        resumed.get()?.takeIf{a->a is BookCharacterManageActivity||a is BookCharacterCardActivity||a is BookCharacterRelationActivity}?.finish()
+                    }
+                }
+            }
+            log.appendText("A4_PHYSICAL_REPRESENTATIVES=3/3\n")
+        }finally{
+            main("restore exact role physical config"){
+                if(registered)app.unregisterActivityLifecycleCallbacks(tracker)
+                AppConfig.textReadEngine=oldEngine;AppConfig.isEInkMode=oldEink;UiDesignPreferences.write(ctx,oldDesign)
+                pref.edit().also{ed->keys.forEach{ed.remove(it)};saved.forEach{(k,v)->if(v is Boolean)ed.putBoolean(k,v)}}.commit()
+                LocalConfig.edit().also{ed->helpKeys.forEach{ed.remove(it)};helpSaved.forEach{(k,v)->if(v is Int)ed.putInt(k,v)}}.commit()
+            }
+            if(relationId>0)dao.getRelation(relationId)?.let{
+                check(it.bookUrl==key&&it.fromCharacterId in created&&it.toCharacterId in created);dao.deleteRelation(it)
+            }
+            created.forEach{(id,uuid)->dao.getCharacter(id)?.let{
+                check(it.bookUrl==key&&it.entityUuid==uuid);dao.deleteCharacter(it)
+            }}
+            check(dao.characters(key).isEmpty()&&dao.relations(key).isEmpty())
+            appDb.bookChapterDao.getChapterList(book.bookUrl).forEach{BookHelp.delContent(book,it)}
+            appDb.bookDao.getBook(book.bookUrl)?.let{
+                check(BookIdentity.key(it)==key);appDb.bookDao.delete(it)
+            }
+            check(appDb.bookDao.getBook(book.bookUrl)==null)
+            check(!file.exists()||file.delete())
+        }
+        log.appendText("A4_OFFLINE_SCOPED_CLEANUP=PASS\n")
     }
 }

@@ -9,7 +9,11 @@ import struct
 import sys
 from pathlib import Path
 
-decode = runpy.run_path(str(Path(__file__).with_name("decode-predictive-wm-back.py")))["decode"]
+wm_decoder = runpy.run_path(str(Path(__file__).with_name("decode-predictive-wm-back.py")))
+decode = wm_decoder["decode"]
+decode_initial_idle = wm_decoder["decode_initial_idle"]
+validate_png = runpy.run_path(str(Path(__file__).with_name("compose-qa-verify.py")))["validate_png"]
+PKG="io.legado.app.tts.test"
 NAMES = ("settings-child-before","settings-child-held","settings-child-cancelled",
          "settings-child-commit-held","settings-parent-return","settings-parent-held",
          "list-before","list-held","list-cancelled","list-commit-held","main-return",
@@ -49,21 +53,30 @@ def verify(path):
     geometry=set()
     data={}
     for name in NAMES+PNG_ONLY:
-        raw=(p/(name+".png")).read_bytes()
+        image=p/(name+".png")
+        validate_png(image,True)
+        raw=image.read_bytes()
         assert raw[:8]==b"\x89PNG\r\n\x1a\n" and raw[12:16]==b"IHDR", f"bad actual display PNG {name}"
         w,h=struct.unpack(">II",raw[16:24])
         assert w>0 and h>w
         geometry.add((w,h))
-        if name in NAMES: data[name]=decode((p/(name+"-window.pb")).read_bytes())
+        if name in NAMES:
+            dump=(p/(name+"-window.pb")).read_bytes()
+            if name=="settings-child-before":
+                data[name]=decode_initial_idle(dump,"io.legado.app.tts.test/io.legado.app.ui.config.NavigationBarManageActivity")
+            else:
+                data[name]=decode(dump)
     assert len(geometry)==1,"inconsistent whole-display geometry"
     failures=[]
     for name,activity in HELD.items():
         v=data[name]
         if not (v.get("animation_in_progress") is True and v.get("animation_running") is True
-            and v.get("last_back_type")==2 and activity in v.get("main_open_activity","")):
+            and v.get("last_back_type")==2
+            and v.get("main_open_activity")==PKG+"/io.legado.app.ui."
+                + {"ConfigActivity":"config.ConfigActivity","MainActivity":"main.MainActivity"}[activity]):
             failures.append(name)
     for name in set(NAMES)-HELD.keys():
-        if data[name].get("animation_in_progress",False):
+        if data[name].get("animation_in_progress",False) or data[name].get("animation_running",False):
             failures.append(name+":not_idle")
     print(json.dumps({"os_server_cross_activity_gate":"PASS" if not failures else "NOT_PROVED",
                       "whole_display_previous_page_visual_review":"REQUIRED",
