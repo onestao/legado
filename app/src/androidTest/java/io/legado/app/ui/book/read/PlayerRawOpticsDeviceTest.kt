@@ -324,7 +324,10 @@ class PlayerRawOpticsDeviceTest {
                         fun dock(label:String,check:(DockEvidence)->Boolean):DockEvidence {
                             val deadline=SystemClock.uptimeMillis()+15_000
                             var last:DockEvidence?=null
+                            var stable:DockEvidence?=null
+                            var stableSince=0L
                             while(SystemClock.uptimeMillis()<deadline) {
+                                last=null
                                 scenario.onActivity{activity->
                                     for(root in roots(activity.window.decorView)) {
                                         val nodes=root.semanticsOwner.getAllSemanticsNodes(false)
@@ -343,7 +346,20 @@ class PlayerRawOpticsDeviceTest {
                                         break
                                     }
                                 }
-                                last?.takeIf(check)?.let{return it}
+                                val current=last?.takeIf { check(it) && it.regions.isNotEmpty() &&
+                                    it.regions.all { r -> r.currentStatic && r.recordedPixels>0 } }
+                                val now=SystemClock.uptimeMillis()
+                                if (current==null || current!=stable) {
+                                    stable=current
+                                    stableSince=now
+                                } else if (now-stableSince>=1000L) {
+                                    // Require a genuinely quiescent source before
+                                    // submitting the existing non-retriable PixelCopy.
+                                    // A producer receipt alone can precede a queued
+                                    // HWUI render/buffer fence on a contended guest.
+                                    File(out,"$name-metrics.txt").appendText("stable $label since=$stableSince observed=$now $current\n")
+                                    return current
+                                }
                                 SystemClock.sleep(80)
                             }
                             throw AssertionError("Actual rounded dock $label: $last")
@@ -373,10 +389,9 @@ class PlayerRawOpticsDeviceTest {
                         val aDock=dock("actual scene with inside mask"){it.owners==listOf("DOCK")&&
                             it.policy.underlapDp>18f&&abs(it.policy.underlapDp*it.density-it.rect.height)<=2f&&it.mask&&!it.external&&it.raw&&
                             it.regions.size==1&&it.regions.all{r->r.currentStatic&&r.recordedPixels>0}}
-                        SystemClock.sleep(450)
                         val aFrame=real("scene-a")
                         val idleFrame=real("scene-a-idle")
-                        scene(true);SystemClock.sleep(450)
+                        scene(true)
                         val bDock=dock("alternate actual scene"){it.owners==listOf("DOCK")&&it.mask&&!it.external&&it.raw&&
                             it.regions.size==1&&it.regions.single().currentStatic&&it.regions.single().captureCount>aDock.regions.single().captureCount}
                         assertEquals(aDock.rect,bDock.rect)
@@ -432,7 +447,9 @@ class PlayerRawOpticsDeviceTest {
                             it.regions.single().currentStatic&&it.regions.single().captureCount>bDock.regions.single().captureCount }
                         File(out,"$name-metrics.txt").appendText("scrollRegion=${scrolled.regions.single()}\n")
                         fun sheet(feature:String,label:String){
-                            scene(true); SystemClock.sleep(450)
+                            scene(true)
+                            dock("$label base settled before opening"){it.owners==listOf("DOCK")&&it.raw&&it.mask&&
+                                it.regions.size==1&&it.regions.single().currentStatic}
                             click(feature)
                             val shown=dock("$label live dock"){it.owners==listOf("SHEET")&&
                                 !it.policy.modalContinuity&&it.raw&&it.mask&&!it.external&&it.regions.size==2&&
@@ -445,7 +462,7 @@ class PlayerRawOpticsDeviceTest {
                             // Exercise a real base text revision while the sheet
                             // is visible; the unobscured dock must still use its
                             // own current optical region rather than a static tint.
-                            scene(false); SystemClock.sleep(450)
+                            scene(false)
                             val changedDock=dock("$label new source"){it.raw&&!it.policy.modalContinuity&&it.regions.size==2&&
                                 it.regions.zip(shown.regions).all{(now,old)->now.currentStatic&&now.captureCount>old.captureCount}}
                             val changedFrame=real("$label-changed")
@@ -1052,9 +1069,28 @@ class PlayerRawOpticsDeviceTest {
                     }
                     // Allow the actual rate-limited final cover decode recording
                     // to settle, then prove the baseline didn't change during PixelCopy.
-                    SystemClock.sleep(250)
+                    if (!reader) SystemClock.sleep(250)
+                    var stableSource: Pair<Int,String>? = null
+                    var stableSince = 0L
                     val before = await(scenario, tag, "stable source and actual chromatic-off sample") {
-                        it.coverReady && it.sample?.let { sample -> sample.sampleAvailable && sample.actualChromatic == false } == true
+                        val sample = it.sample
+                        val ready = it.coverReady && sample?.let { d ->
+                            d.sampleAvailable && d.actualChromatic == false
+                        } == true
+                        if (!reader) ready else {
+                            // A newly composed body can still publish a legitimate
+                            // source revision after the initial cover-ready sample.
+                            // Establish one stable actual source/capture identity
+                            // for a full second, with the original 15s deadline.
+                            val signature = sample?.takeIf { ready && it.sourceCurrentStatic }
+                                ?.let { d -> d.canonicalCaptures to d.sourceCaptureState }
+                            val now = SystemClock.uptimeMillis()
+                            if (signature == null || signature != stableSource) {
+                                stableSource = signature
+                                stableSince = now
+                                false
+                            } else now - stableSince >= 1000L
+                        }
                     }
                     val rect = rawRect(before)
                     assertTrue(before.localScrim && !before.ordinaryScrim)
@@ -1359,6 +1395,13 @@ class PlayerRawOpticsDeviceTest {
                                 // Thread state is a point observation, not proof of the cause of a delay.
                                 // No frame callback, additional frame or Main barrier is inserted here.
                                 val mainStateAtObservation=android.os.Looper.getMainLooper().thread.state
+                                // Sample Main only after the original observation missed its deadline.
+                                // This is diagnostic-only; neither timestamp nor acceptance is recalculated.
+                                val mainStackAfterMiss=if(initialStop!=oldStop+1 ||
+                                    initialStoppedAt !in (d+longTimeout)..observationDeadline) {
+                                    runCatching { android.os.Looper.getMainLooper().thread.stackTrace
+                                        .take(24).joinToString(" | ") }.getOrDefault("unavailable")
+                                } else "not sampled (on time)"
                                 // No extended hold or polling for a passing count: synchronize
                                 // the original observation with the real Main queue, then require
                                 // the callback timestamp to have met the original deadline.
@@ -1375,6 +1418,7 @@ class PlayerRawOpticsDeviceTest {
                                     "mainAt=$mainAt mainBarrierDelay=${mainAt-observationDeadline} " +
                                     "mainStateAtObservation=$mainStateAtObservation stoppedAt=$actualStopAt " +
                                     "initialStop=$initialStop initialStoppedAt=$initialStoppedAt " +
+                                    "mainStackAfterMiss=$mainStackAfterMiss " +
                                     "stopCount=$heldStop receipts=$delivered"
                                 File(out,"$name-metrics.txt").appendText("$message\n")
                                 android.util.Log.i("LegadoPlayerOptics","$name $message")

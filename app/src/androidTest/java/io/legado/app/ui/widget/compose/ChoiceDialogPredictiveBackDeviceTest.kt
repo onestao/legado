@@ -136,18 +136,40 @@ class ChoiceDialogPredictiveBackDeviceTest {
                 val total=distance(full,underlying)
                 assertTrue("Dialog visibly covers actual settings",total>2.0)
                 var baselineAlpha=0f
-                var baselineX=0f; var baselineY=0f; var baselineDim=0f
+                var baselineX=0f; var baselineY=0f; var baselineTranslation=0f; var baselineDim=0f
                 main{
                     baselineAlpha=content.alpha; baselineX=content.scaleX; baselineY=content.scaleY
+                    baselineTranslation=content.translationX
                     baselineDim=owner.window!!.attributes.dimAmount
                 }
-                fun start()=main{owner.onBackPressedDispatcher.dispatchOnBackStarted(BackEventCompat(0f,400f,0f,BackEventCompat.EDGE_LEFT))}
-                fun progress(value:Float){
-                    main{owner.onBackPressedDispatcher.dispatchOnBackProgressed(BackEventCompat(0f,400f,value,BackEventCompat.EDGE_LEFT))}
-                    await("actual preview $value"){owner.isShowing && abs(content.alpha-baselineAlpha*(1f-value))<.001f}
-                    main{assertSame(host,it.window.decorView);assertEquals(0,selections);assertFalse(it.isFinishing)}
+                fun start(edge:Int=BackEventCompat.EDGE_LEFT)=main{
+                    owner.onBackPressedDispatcher.dispatchOnBackStarted(BackEventCompat(0f,400f,0f,edge))
+                }
+                fun progress(value:Float,edge:Int=BackEventCompat.EDGE_LEFT){
+                    main{owner.onBackPressedDispatcher.dispatchOnBackProgressed(BackEventCompat(0f,400f,value,edge))}
+                    await("actual preview $value"){
+                        owner.isShowing &&
+                        abs(content.alpha-baselineAlpha*((1f-value)/.35f).coerceIn(0f,1f))<.001f &&
+                        abs(content.scaleX-baselineX*(1f-.25f*value))<.001f &&
+                        abs(content.scaleY-baselineY*(1f-.25f*value))<.001f
+                    }
+                    main{
+                        assertSame(host,it.window.decorView);assertEquals(0,selections);assertFalse(it.isFinishing)
+                        if(value>0f) {
+                            assertTrue("Panel moves into the gesture and reveals its real host",
+                                if(edge==BackEventCompat.EDGE_LEFT) content.translationX>baselineTranslation
+                                else content.translationX<baselineTranslation)
+                        }
+                    }
                 }
                 start();progress(.6f)
+                main {
+                    assertEquals("Intermediate card stays opaque; no overlaid host glyphs",
+                        baselineAlpha,content.alpha,.001f)
+                    assertTrue("Geometry reveals the retained host before late fade",
+                        content.scaleX<baselineX*.9f)
+                    assertTrue("Platform dim already released",owner.window!!.attributes.dimAmount<baselineDim*.1f)
+                }
                 val mid=image("dialog-progress60",modalDecor)
                 progress(1f)
                 val reveal=image("dialog-progress100",modalDecor)
@@ -159,13 +181,19 @@ class ChoiceDialogPredictiveBackDeviceTest {
                 main{owner.onBackPressedDispatcher.dispatchOnBackCancelled()}
                 await("cancel restored"){owner.isShowing && abs(content.alpha-baselineAlpha)<.001f &&
                     abs(content.scaleX-baselineX)<.001f && abs(content.scaleY-baselineY)<.001f &&
+                    abs(content.translationX-baselineTranslation)<.001f &&
                     abs(owner.window!!.attributes.dimAmount-baselineDim)<.001f }
                 val cancelled=image("dialog-cancelled",modalDecor)
                 assertTrue("Cancel restores actual dialog pixels",distance(cancelled,full)<total*.3)
+                start(BackEventCompat.EDGE_RIGHT);progress(.6f,BackEventCompat.EDGE_RIGHT)
+                main{owner.onBackPressedDispatcher.dispatchOnBackCancelled()}
+                // Restart directly while the return animation is still held;
+                // no stale animator may overwrite the new native preview.
                 start();progress(.7f)
                 main {
                     val heldAlpha=content.alpha
                     val heldX=content.scaleX; val heldY=content.scaleY
+                    val heldTranslation=content.translationX
                     assertTrue("Commit starts at a held non-full preview",heldAlpha<baselineAlpha)
                     owner.onBackPressedDispatcher.onBackPressed()
                     assertFalse("Accepted dismissal removes its exact dialog",owner.isShowing)
@@ -174,6 +202,7 @@ class ChoiceDialogPredictiveBackDeviceTest {
                     assertEquals("Accepted commit must not republish full alpha",heldAlpha,content.alpha,.001f)
                     assertEquals(heldX,content.scaleX,.001f)
                     assertEquals(heldY,content.scaleY,.001f)
+                    assertEquals(heldTranslation,content.translationX,.001f)
                 }
                 await("committed dismiss"){!owner.isShowing && !choice.isAdded}
                 main{assertSame(host,it.window.decorView);assertEquals(0,selections);assertFalse(it.isFinishing)}

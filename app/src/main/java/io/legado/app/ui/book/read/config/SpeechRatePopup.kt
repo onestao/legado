@@ -105,6 +105,8 @@ import io.legado.app.model.ReadAloud
 import io.legado.app.lib.theme.rememberUiDesignSettings
 import io.legado.app.lib.theme.rememberUiGlassBlurStrength
 import io.legado.app.lib.theme.rememberUiReaderGlassOpacity
+import io.legado.app.lib.theme.UiGlassSurface
+import io.legado.app.lib.theme.rememberUiGlassSurface
 import io.legado.app.lib.theme.UiGlassBlurStrength
 import io.legado.app.lib.theme.UiDesignEngine
 import io.legado.app.ui.widget.compose.AppDialogStyle
@@ -374,7 +376,10 @@ internal fun SpeechRatePopupFrame(window: Window, title: String, valueLabel: Str
 internal fun SpeechRatePopupFrame(window: Window?, title: String, valueLabel: String, onDismiss: () -> Unit,
     inlineBackdrop: LegadoBackdrop?, content: @Composable (AppDialogStyle) -> Unit) =
     PlayerControlPopupFrame(window, title, valueLabel, onDismiss, inlineBackdrop, "完成", R.drawable.ic_check,
-        readerOpacityPercent = rememberUiReaderGlassOpacity(), content = content)
+        // Inline player dialogs share the independently adjustable PLAYER_SHEET
+        // surface; standalone dialogs keep their pre-existing window behavior.
+        readerOpacityPercent = if (window == null) rememberUiGlassSurface(UiGlassSurface.PLAYER_SHEET).opacityPercent
+            else rememberUiReaderGlassOpacity(), content = content)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable

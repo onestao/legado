@@ -268,7 +268,17 @@ class ReaderMenuOpticsDeviceDiagnosticTest {
                     await("both ordinary text menu lenses ready") { observe {
                         menuLenses(menu).filter{it.ready}.map{it.region}.toSet()==setOf("top","bottom")
                     }}
-                    snapshot(window,"actual-text-menu-and-capsule").recycle()
+                    fun committedTextMenu(name:String) {
+                        val committed=CountDownLatch(1)
+                        main {
+                            menu.viewTreeObserver.registerFrameCommitCallback { committed.countDown() }
+                            menu.invalidate()
+                        }
+                        assertTrue("Actual normal-text menu frame committed: $name",
+                            committed.await(5,TimeUnit.SECONDS))
+                        snapshot(window,name).recycle()
+                    }
+                    committedTextMenu("actual-text-menu-and-capsule")
                     // Same actual text/background, preference-only changes; no stripe fixture.
                     main {
                         UiDesignPreferences.setReaderGlassLinked(app,false)
@@ -281,7 +291,7 @@ class ReaderMenuOpticsDeviceDiagnosticTest {
                         menuLenses(menu).map{it.region}.toSet()==setOf("bottom") &&
                             menuLenses(menu).single().ready
                     }}
-                    snapshot(window,"actual-text-independent-top-off").recycle()
+                    committedTextMenu("actual-text-independent-top-off")
                     main {
                         UiDesignPreferences.writeGlassSurface(app,UiGlassSurface.READER_TOP,
                             UiGlassSurfaceSettings(UiGlassBlurStrength.LOW,39))
@@ -290,7 +300,7 @@ class ReaderMenuOpticsDeviceDiagnosticTest {
                         menu.appliedGlassPlanForTest?.first==UiGlassBlurStrength.LOW &&
                             menuLenses(menu).filter{it.ready}.map{it.region}.toSet()==setOf("top","bottom")
                     }}
-                    snapshot(window,"actual-text-both-low").recycle()
+                    committedTextMenu("actual-text-both-low")
                     main {
                         UiDesignPreferences.writeGlassSurface(app,UiGlassSurface.READER_TOP,
                             UiGlassSurfaceSettings(UiGlassBlurStrength.OFF,39))
@@ -298,7 +308,7 @@ class ReaderMenuOpticsDeviceDiagnosticTest {
                             UiGlassSurfaceSettings(UiGlassBlurStrength.OFF,39))
                     }
                     await("both independently OFF") { observe { menuLenses(menu).isEmpty() }}
-                    snapshot(window,"actual-text-both-off").recycle()
+                    committedTextMenu("actual-text-both-off")
                     main {
                         pref.edit().also { e -> UiDesignPreferences.glassSurfaceKeys.forEach { e.remove(it) } }.commit()
                         source.addView(pattern,FrameLayout.LayoutParams(-1,-1))

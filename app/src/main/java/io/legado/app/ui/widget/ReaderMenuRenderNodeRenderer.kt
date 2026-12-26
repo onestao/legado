@@ -14,6 +14,7 @@ import android.graphics.Rect
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.min
@@ -31,6 +32,9 @@ internal class ReaderMenuRenderNodeRenderer(
 ) : StableGlassRenderer {
     private var source: ViewGroup? = null
     private var observed: GlassContentRevisionSource? = null
+    private var frameObserver: ViewTreeObserver? = null
+    private var lastState: String? = null
+    private val preDraw = ViewTreeObserver.OnPreDrawListener { captureActual(); true }
     private var readyListener: ((Boolean) -> Unit)? = null
     private val raw = RenderNode("ReaderMenuBoundedSource")
     private val weak = RenderNode("ReaderMenuWeakBlur")
@@ -52,15 +56,26 @@ internal class ReaderMenuRenderNodeRenderer(
     private var pending = false
     private var ready = false
     private var failedTarget: Rect? = null
+    private var failedGeneration: Long? = null
+    private var failureAttempts = 0
+    private var captureInProgress = false
     private var captureCharge = 0
     private var captures = 0
     private val wake = Runnable { wakeFrame() }
     private val damage = Runnable { scheduleDamage() }
     private fun wakeFrame() {
         pending = false
-        surface.invalidate()
+        // A single source-damage/interval wake; actual recording is pre-draw,
+        // even while the Compose opaque readiness cover occludes the child.
+        host.invalidate()
     }
     private fun scheduleDamage() {
+        // Proxy traversal can trigger synchronous descendant damage. Do not
+        // let a capture wake itself; actual source invalidations already
+        // schedule their own source frame. A failed geometry gets one retry
+        // after a genuinely different producer generation, never an idle loop.
+        if (captureInProgress || (failedTarget != null &&
+            (failureAttempts >= 2 || sourceRevision() == failedGeneration))) return
         if (surface.isAttachedToWindow && !pending) {
             pending = true
             surface.postDelayed(wake, (interval - (SystemClock.uptimeMillis() - lastMs)).coerceAtLeast(0))
@@ -69,10 +84,11 @@ internal class ReaderMenuRenderNodeRenderer(
     private val surface = object : View(context) {
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
-            drawActual(canvas)
+            drawCached(canvas)
         }
         override fun onAttachedToWindow() {
             super.onAttachedToWindow()
+            resetFailure()
             observe()
             invalidate()
         }
@@ -96,7 +112,7 @@ internal class ReaderMenuRenderNodeRenderer(
     override fun onReadyChanged(listener: ((Boolean) -> Unit)?) { readyListener = listener }
     override fun init(source: ViewGroup) {
         this.source = source
-        failedTarget = null
+        resetFailure()
         observe()
         surface.invalidate()
     }
@@ -105,12 +121,12 @@ internal class ReaderMenuRenderNodeRenderer(
         interval = intervalMs
         budget = pixelBudget
         clear()
-        failedTarget = null
+        resetFailure()
         surface.invalidate()
     }
     override fun updateParameters() {
         if (lastBlur != blurRadius()) clear()
-        failedTarget = null
+        resetFailure()
         surface.invalidate()
     }
     override fun release() {
@@ -121,14 +137,20 @@ internal class ReaderMenuRenderNodeRenderer(
     }
     private fun observe() {
         val producer = source as? GlassContentRevisionSource ?: return
-        if (observed === producer || !surface.isAttachedToWindow) return
+        if (!surface.isAttachedToWindow) return
+        val tree = surface.viewTreeObserver
+        if (observed === producer && frameObserver === tree && tree.isAlive) return
         unobserve()
         observed = producer
         producer.addUnobservedDrawListener(damage)
+        if (tree.isAlive) { tree.addOnPreDrawListener(preDraw); frameObserver = tree }
+        host.invalidate()
     }
     private fun unobserve() {
         observed?.removeUnobservedDrawListener(damage)
         observed = null
+        frameObserver?.takeIf { it.isAlive }?.removeOnPreDrawListener(preDraw)
+        frameObserver = null
         surface.removeCallbacks(wake)
         pending = false
     }
@@ -152,17 +174,53 @@ internal class ReaderMenuRenderNodeRenderer(
         markReady(false)
     }
 
-    private fun drawActual(canvas: Canvas) {
-        val content = source ?: return
-        val producer = content as? GlassContentRevisionSource ?: return
+    private fun sourceRevision() = (source as? GlassContentRevisionSource)?.glassContentRevision
+
+    private fun resetFailure() {
+        failedTarget = null
+        failedGeneration = null
+        failureAttempts = 0
+    }
+
+    private fun recordFailure(target: Rect, generation: Long, retryable: Boolean) {
+        clear()
+        failedTarget = Rect(target)
+        failedGeneration = generation
+        failureAttempts = if (retryable) failureAttempts + 1 else 2
+    }
+
+    private fun state(value: String) {
+        if (lastState == value) return
+        lastState = value
+        if (BuildConfig.DEBUG) Log.d("LegadoReaderMenuGlass",
+            "gradientState=$value edgeFromTop=$edgeFromTop budget=$budget")
+    }
+
+    /** A pre-draw observes actual laid-out geometry and source damage even
+     * when the child is occluded. It never posts itself or requests a frame
+     * at idle. Only a successful fresh recording or one pending damage does. */
+    private fun captureActual() {
+        val content = source ?: run { state("NO_SOURCE"); return }
+        val producer = content as? GlassContentRevisionSource
+            ?: run { state("NO_REVISION_SOURCE"); if (ready) clear(); return }
         val generation = producer.glassContentRevision
-        if (!canvas.isHardwareAccelerated || generation == null || !content.isShown ||
-            !host.isShown || host.windowToken != content.windowToken ||
-            surface.width != host.width || surface.height != host.height || budget < planeCount ||
-            host.width <= 0 || host.height <= 0) { if (ready) clear(); return }
+        val blocked = when {
+            !surface.isAttachedToWindow || !host.isAttachedToWindow ||
+                !content.isAttachedToWindow || !content.isShown || !host.isShown -> "NOT_ATTACHED_OR_VISIBLE"
+            !host.isHardwareAccelerated || !content.isHardwareAccelerated -> "SOFTWARE"
+            generation == null -> "NO_REVISION"
+            host.windowToken != content.windowToken -> "WINDOW"
+            surface.width != host.width || surface.height != host.height ||
+                host.width <= 0 || host.height <= 0 ->
+                    "GEOMETRY child=${surface.width}x${surface.height} host=${host.width}x${host.height}"
+            budget < planeCount -> "BUDGET"
+            else -> null
+        }
+        if (blocked != null) { state(blocked); if (ready) clear(); return }
+        if (generation == null) return
         var parent = host.parent
         while (parent != null) {
-            if (parent === content) { if (ready) clear(); return }
+            if (parent === content) { state("RECURSIVE_SOURCE"); if (ready) clear(); return }
             parent = parent.parent
         }
         host.getLocationInWindow(hostPos)
@@ -170,11 +228,16 @@ internal class ReaderMenuRenderNodeRenderer(
         val x = hostPos[0] - sourcePos[0]
         val y = hostPos[1] - sourcePos[1]
         if (x < 0 || y < 0 || x.toLong()+host.width>content.width ||
-            y.toLong()+host.height>content.height) { if (ready) clear(); return }
+            y.toLong()+host.height>content.height) { state("OUTSIDE_SOURCE"); if (ready) clear(); return }
         val target = Rect(x,y,x+host.width,y+host.height)
         val blur = blurRadius().coerceIn(.01f,96f)
         val changedGeometry = target != bounds || blur != lastBlur
-        if (failedTarget == target) return
+        if (failedTarget != null && failedTarget != target) resetFailure()
+        if (failedTarget == target) {
+            if (failureAttempts >= 2) { state("FAILED_TARGET_EXHAUSTED"); return }
+            if (generation == failedGeneration) { state("FAILED_TARGET_WAIT_REVISION"); return }
+            state("RETRY_CHANGED_REVISION")
+        }
         if (!ready || changedGeometry || generation != revision) {
             val now = SystemClock.uptimeMillis()
             if (!ready || changedGeometry || now-lastMs>=interval) {
@@ -187,10 +250,12 @@ internal class ReaderMenuRenderNodeRenderer(
                 val w = floor(crop.width()*scale).toInt().coerceAtLeast(1)
                 val h = floor(crop.height()*scale).toInt().coerceAtLeast(1)
                 val charge=planeCount.toLong()*w*h
-                if(charge>budget) { clear(); failedTarget=Rect(target); return }
+                if(charge>budget) { state("CHARGE_REJECTED"); recordFailure(target,generation,false); return }
                 val sx=w.toFloat()/crop.width()
                 val sy=h.toFloat()/crop.height()
-                val success=runCatching {
+                var stage = "RAW"
+                captureInProgress = true
+                val result=try { runCatching {
                     raw.setPosition(0,0,w,h)
                     val record=raw.beginRecording(w,h)
                     try {
@@ -208,8 +273,11 @@ internal class ReaderMenuRenderNodeRenderer(
                             (blur*sx*factor).coerceAtLeast(.01f),
                             (blur*sy*factor).coerceAtLeast(.01f),Shader.TileMode.CLAMP))
                     }
+                    stage = "WEAK"
                     effect(weak,.26f)
+                    stage = "STRONG"
                     effect(strong,1f)
+                    stage = "BLEND"
 
                     // In reduced-resolution coordinates only. No full-size
                     // View layer, bitmap, repeated source.draw, or animation ticker.
@@ -236,9 +304,13 @@ internal class ReaderMenuRenderNodeRenderer(
                     if (BuildConfig.DEBUG && changedGeometry) Log.d("LegadoReaderMenuGlass",
                         "gradientNode=${w}x$h planes=$planeCount charge=$charge budget=$budget " +
                             "target=${target.width()}x${target.height()} blur=$blur span=$span edgeFromTop=$edgeFromTop")
-                }.isSuccess
-                if(!success) { clear(); failedTarget=Rect(target); return }
+                } } finally { captureInProgress = false }
+                if(result.isFailure) {
+                    state("RECORD_FAILED_$stage ${result.exceptionOrNull()?.javaClass?.simpleName}")
+                    recordFailure(target, producer.glassContentRevision ?: generation, true); return
+                }
                 surface.removeCallbacks(wake); pending=false
+                resetFailure()
                 captureCharge=charge.toInt()
                 captures++
                 bounds=target
@@ -249,11 +321,28 @@ internal class ReaderMenuRenderNodeRenderer(
                 lastBlur=blur
                 lastMs=now
                 markReady(true)
-                if(producer.glassContentRevision!=generation) damage.run()
+                state("READY")
+                surface.invalidate()
+                // Never explicitly post a new wake because of changes caused
+                // during this proxy draw. If source actually invalidated, its
+                // normal frame will observe the new generation at pre-draw.
             } else damage.run()
         }
+    }
+
+    private fun drawCached(canvas: Canvas) {
+        if (!canvas.isHardwareAccelerated || !host.isShown) return
+        val content = source ?: return
         val crop=sample ?: return
-        if (!ready || !node.hasDisplayList() || bounds != target) return
+        if (!ready || !node.hasDisplayList() || !content.isShown ||
+            host.windowToken != content.windowToken) return
+        host.getLocationInWindow(hostPos)
+        content.getLocationInWindow(sourcePos)
+        val x=hostPos[0]-sourcePos[0]
+        val y=hostPos[1]-sourcePos[1]
+        val target=Rect(x,y,x+host.width,y+host.height)
+        // Never paint a previous location while layout is being re-bound.
+        if (bounds != target) return
         val saved=canvas.save()
         try {
             canvas.clipRect(0,0,host.width,host.height)

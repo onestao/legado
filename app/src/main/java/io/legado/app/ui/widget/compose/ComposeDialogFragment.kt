@@ -9,6 +9,8 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.Window
 import android.view.WindowManager
+import android.view.animation.DecelerateInterpolator
+import kotlin.math.abs
 import android.app.Dialog
 import androidx.activity.BackEventCompat
 import androidx.activity.ComponentDialog
@@ -66,7 +68,7 @@ abstract class ComposeDialogFragment : DialogFragment() {
                     val window = owner.window ?: return
                     dismissPreview = DialogDismissPreview(content, window)
                 }
-                dismissPreview?.apply(preview.progress)
+                dismissPreview?.apply(preview.progress, preview.edge)
             }
             fun edge(event: BackEventCompat) = when (event.swipeEdge) {
                 BackEventCompat.EDGE_LEFT -> PredictiveBackEdge.LEFT
@@ -89,7 +91,11 @@ abstract class ComposeDialogFragment : DialogFragment() {
                     override fun handleOnBackCancelled() {
                         if (!predictiveDismissPreview) return
                         session.cancelled()
-                        publish()
+                        if (motionAllowed()) {
+                            dismissPreview?.animateRestore()
+                        } else {
+                            publish()
+                        }
                     }
                     override fun handleOnBackPressed() {
                         if (!predictiveDismissPreview) {
@@ -107,6 +113,7 @@ abstract class ComposeDialogFragment : DialogFragment() {
                         // during the synchronous dismissal; restore only if
                         // the existing terminal action leaves it showing.
                         val heldPreview = dismissPreview
+                        heldPreview?.stopAnimation()
                         dismissPreview = null
                         try {
                             handleDialogBack()
@@ -178,20 +185,72 @@ abstract class ComposeDialogFragment : DialogFragment() {
         private val alpha = content.alpha
         private val scaleX = content.scaleX
         private val scaleY = content.scaleY
+        private val translationX = content.translationX
         private val dim = window.attributes.dimAmount
         private val dims = (window.attributes.flags and WindowManager.LayoutParams.FLAG_DIM_BEHIND) != 0
+        private var progress = 0f
+        private var edge = PredictiveBackEdge.NONE
+        private var returnAnimation: ValueAnimator? = null
 
-        fun apply(progress: Float) {
-            content.alpha = alpha * (1f - progress)
-            content.scaleX = scaleX * (1f - .08f * progress)
-            content.scaleY = scaleY * (1f - .08f * progress)
-            if (dims) window.setDimAmount(dim * (1f - progress))
+        fun apply(progress: Float, edge: PredictiveBackEdge) {
+            stopAnimation()
+            this.edge = edge
+            render(progress)
+        }
+
+        private fun render(value: Float) {
+            progress = value.coerceIn(0f, 1f)
+            val remaining = 1f - progress
+            // Reveal the *existing* host geometrically instead of blending its
+            // glyphs with the outgoing dialog's glyphs. Keep the content solid
+            // until the final third; reduce the platform dim much earlier.
+            val scale = 1f - .25f * progress
+            content.scaleX = scaleX * scale
+            content.scaleY = scaleY * scale
+            val direction = when (edge) {
+                PredictiveBackEdge.LEFT -> 1f
+                PredictiveBackEdge.RIGHT -> -1f
+                PredictiveBackEdge.NONE -> 0f
+            }
+            // Travel into the gesture using only the room created by shrinking
+            // this view inside its own window, rather than clipping the panel
+            // at the decor boundary or repositioning the window.
+            val room = minOf(content.pivotX, content.width - content.pivotX)
+                .coerceAtLeast(0f) * abs(scaleX) * (1f - scale)
+            content.translationX = translationX + direction * room * .85f
+            content.alpha = alpha * (remaining / .35f).coerceIn(0f, 1f)
+            if (dims) window.setDimAmount(dim * remaining * remaining * remaining)
+        }
+
+        fun animateRestore() {
+            stopAnimation()
+            if (progress == 0f) {
+                restore()
+                return
+            }
+            // An interrupted return is owned by this same preview: the next
+            // native gesture, lifecycle teardown or commit cancels it before
+            // touching the original transforms.
+            returnAnimation = ValueAnimator.ofFloat(progress, 0f).apply {
+                duration = 180
+                interpolator = DecelerateInterpolator()
+                addUpdateListener { render(it.animatedValue as Float) }
+                start()
+            }
+        }
+
+        fun stopAnimation() {
+            returnAnimation?.cancel()
+            returnAnimation = null
         }
 
         fun restore() {
+            stopAnimation()
+            progress = 0f
             content.alpha = alpha
             content.scaleX = scaleX
             content.scaleY = scaleY
+            content.translationX = translationX
             if (dims) window.setDimAmount(dim)
         }
     }
