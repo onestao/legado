@@ -186,7 +186,40 @@ class BackupRecallCredentialDeviceTest {
             assertTrue("Keyguard intent pins the same trusted system package",
                 expectedPackage!=null&&expectedPackage==osPackage)
             assertNotEquals(ctx.packageName,osPackage)
-            Log.i("LegadoBackupRecallFixture","stage=trusted_resolver package=$osPackage component=${resolved.name}")
+            // Android 16's Settings ConfirmDeviceCredentialActivity can
+            // delegate its BiometricPrompt credential view to SystemUI.
+            // Admit only that exact documented delegate in this fixture, not
+            // arbitrary overlays/IMEs or any other foreground application.
+            val systemUi="com.android.systemui"
+            val trustedDelegate=Build.VERSION.SDK_INT>=36&&
+                osPackage=="com.android.settings"&&
+                resolved.name=="com.android.settings.password.ConfirmDeviceCredentialActivity"&&
+                runCatching{
+                    val info=ctx.packageManager.getApplicationInfo(systemUi,0)
+                    (info.flags and systemFlags)!=0&&
+                        ctx.packageManager.checkSignatures("android",systemUi)==PackageManager.SIGNATURE_MATCH
+                }.getOrDefault(false)
+            val trustedPackages=if(trustedDelegate)setOf(osPackage,systemUi)else setOf(osPackage)
+            val challengeTitle=ctx.getString(R.string.backup_reveal_title)
+            fun credentialTitle(root:AccessibilityNodeInfo):AccessibilityNodeInfo?{
+                val pkg=root.packageName?.toString()?:return null
+                if(pkg !in trustedPackages)return null
+                return first(root){n->n.windowId==root.windowId&&
+                    n.packageName?.toString()==pkg&&
+                    listOf(n.text,n.contentDescription).any{it?.toString()?.contains(challengeTitle)==true}
+                }
+            }
+            fun credentialField(root:AccessibilityNodeInfo?):AccessibilityNodeInfo?{
+                val active=root?:return null
+                val pkg=active.packageName?.toString()?:return null
+                if(pkg !in trustedPackages||!kg.isDeviceSecure||kg.isDeviceLocked)return null
+                // The app-provided challenge title binds this exact prompt,
+                // not the ordinary lockscreen or a generic SystemUI window.
+                val title=credentialTitle(active)?:return null
+                return first(active){n->n.windowId==title.windowId&&n.packageName?.toString()==pkg&&
+                    n.isEditable&&n.isPassword&&n.isEnabled}
+            }
+            Log.i("LegadoBackupRecallFixture","stage=trusted_resolver package=$osPackage component=${resolved.name} verifiedSystemUiDelegate=$trustedDelegate")
             BackupProtectionState.configureNewPassword(ctx,password,password.copyOf(),activateAutomatic=false)
             assertTrue(LocalConfig.edit().putInt(helpKey,1).commit())
             val encrypted=checkNotNull(prefs.getString("password_v1",null))
@@ -203,44 +236,62 @@ class BackupRecallCredentialDeviceTest {
                     }
                     return visible
                 }
-                fun request(){
+                fun request():String{
                     awaitVisibleCredentialReady()
                     click(ctx.getString(R.string.backup_auto_credential),true,"credential_menu")
                     click(ctx.getString(R.string.backup_reveal_title),stage="recall_option")
                     var previous:String?=null
                     var changes=0
+                    var admitted:String?=null
                     try{
                         await("OS screen credential UI"){
-                            val window=activeWindowReceipt()
+                            val root=inst.uiAutomation.rootInActiveWindow
+                            val valid=credentialField(root)!=null
+                            val titlePresent=root?.let{credentialTitle(it)!=null}==true
+                            val window=activeWindowReceipt()+" titlePresent=$titlePresent fieldPresent=$valid deviceLocked=${kg.isDeviceLocked}"
                             if(window!=previous&&changes<12){
                                 previous=window;changes++
                                 Log.i("LegadoBackupRecallFixture","stage=await_os_window expected=$osPackage $window")
                             }
-                            inst.uiAutomation.rootInActiveWindow?.packageName?.toString()==osPackage
+                            if(valid)admitted=root?.packageName?.toString()
+                            valid
                         }
                     }finally{receipt("os_window_await_finished")}
                     // No app acknowledgement or injected credential result.
+                    return checkNotNull(admitted)
                 }
-                request()
+                val cancelPackage=request()
+                val cancelRoot=inst.uiAutomation.rootInActiveWindow
+                assertTrue("Same trusted system credential prompt before cancel",
+                    cancelRoot?.packageName?.toString()==cancelPackage&&credentialField(cancelRoot)!=null)
                 assertTrue("Real system cancellation",shell("input keyevent ${KeyEvent.KEYCODE_BACK}"))
                 await("app after cancel"){inst.uiAutomation.rootInActiveWindow?.packageName?.toString()==ctx.packageName}
                 assertFalse("Canceled OS challenge cannot reveal",reveal())
-                request()
-                // System-provided PIN entry, only after confirming the actual
-                // OS package and the focused editable password/PIN field.
+                val inputPackage=request()
+                // System-provided PIN entry, only after confirming the same
+                // admitted OS prompt and its focused editable password field.
                 await("focused OS credential input"){
                     val root=inst.uiAutomation.rootInActiveWindow
-                    if(root?.packageName?.toString()!=osPackage)false
+                    if(root?.packageName?.toString()!=inputPackage)false
                     else {
-                        val field=first(root){it.isEditable&&it.isPassword&&it.isEnabled}
+                        val field=credentialField(root)
                         if(field!=null&&!field.isFocused)field.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                         field?.isFocused==true
                     }
                 }
-                assertTrue("Credential input still OS-owned",
-                    inst.uiAutomation.rootInActiveWindow?.packageName?.toString()==osPackage)
+                val beforeInput=inst.uiAutomation.rootInActiveWindow
+                assertTrue("Credential input still focused and OS-owned",
+                    beforeInput?.packageName?.toString()==inputPackage&&credentialField(beforeInput)?.isFocused==true)
+                receipt("trusted_credential_input_focused")
                 assertTrue("Enter fixture PIN",shell("input text $pin"))
-                assertTrue("Submit system PIN",shell("input keyevent ${KeyEvent.KEYCODE_ENTER}"))
+                val afterInput=inst.uiAutomation.rootInActiveWindow
+                // If the genuine OS auto-confirms, do not inject ENTER into
+                // the returned app. Otherwise submit only to the same field.
+                if(afterInput?.packageName?.toString()!=ctx.packageName){
+                    assertTrue("Credential input still focused and OS-owned before submit",
+                        afterInput?.packageName?.toString()==inputPackage&&credentialField(afterInput)?.isFocused==true)
+                    assertTrue("Submit system PIN",shell("input keyevent ${KeyEvent.KEYCODE_ENTER}"))
+                }
                 await("app after genuine OS authentication"){inst.uiAutomation.rootInActiveWindow?.packageName?.toString()==ctx.packageName}
                 await("secure reveal dialog"){reveal()}
                 scenario.onActivity{activity->
