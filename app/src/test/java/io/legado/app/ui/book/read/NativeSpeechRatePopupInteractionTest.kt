@@ -36,6 +36,7 @@ import io.legado.app.lib.theme.UiDesignEngine
 import io.legado.app.lib.theme.UiDesignPreferences
 import io.legado.app.ui.book.read.config.GlobalSpeechRateDialog
 import io.legado.app.ui.book.read.config.InlineRateBackPreviewKey
+import io.legado.app.ui.book.read.config.RatePopupRetainedActionKey
 import io.legado.app.ui.widget.compose.PredictiveBackPreview
 import io.legado.app.ui.widget.compose.PredictiveBackEdge
 import io.legado.app.ui.book.read.config.ReaderSheetStyle
@@ -315,8 +316,18 @@ class NativeSpeechRatePopupInteractionTest {
                 val oldBounds = tag(host,"speed-popup-frame").boundsInRoot
                 val guardedControls = listOf("speed-global-plus", "speed-global-reset", "speed-global-advanced", "speed-popup-close")
                 val retainedActions = guardedControls.map { label ->
-                    checkNotNull(tag(host,label).config.getOrNull(SemanticsActions.OnClick)?.action)
+                    val config = tag(host,label).config
+                    assertFalse("Actual initial native action is enabled: $label", SemanticsProperties.Disabled in config)
+                    assertNotNull("Actual initial native action exists: $label", config.getOrNull(SemanticsActions.OnClick)?.action)
+                    // Retain the application callback wired to the actual widget,
+                    // not Compose's framework wrapper around a possibly detached
+                    // clickable node. The latter can throw before reaching app code.
+                    checkNotNull(config.getOrNull(RatePopupRetainedActionKey)) { "Missing real app action: $label" }
                 }
+                fun advancedCollapsed() = nodes(host).any {
+                    it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains("展开高级档位") == true
+                }
+                assertTrue("Advanced section begins collapsed", advancedCollapsed())
                 val start = scrimPixel()
                 assertEquals(PredictiveBackPreview.Idle,visual())
                 dispatcher.dispatchOnBackStarted(event(0f))
@@ -335,8 +346,9 @@ class NativeSpeechRatePopupInteractionTest {
                     assertEquals(PredictiveBackPreview(true,.60f,PredictiveBackEdge.LEFT),visual())
                     assertTrue("Real retained background must brighten as the scrim clears",
                         red(progressPixel) > red(start))
-                    // Real currently visible action semantics are inactive; even
-                    // an action object retained before the gesture is harmless.
+                    // Actual current native semantics are inactive; the exact
+                    // application action retained before the gesture must also
+                    // see its current preview guard, even if the widget reattached.
                     guardedControls.forEach { label ->
                         val config = tag(host,label).config
                         assertTrue("Predictive preview disables $label",
@@ -349,6 +361,7 @@ class NativeSpeechRatePopupInteractionTest {
                     assertEquals(0,dismissCalls)
                     assertTrue(globalCalls.isEmpty())
                     assertEquals(160,global.value)
+                    assertTrue("Retained app callback cannot expand advanced section", advancedCollapsed())
                     // An outside tap in the live preview must not dismiss the
                     // modal or click its actual retained underlay.
                     val t = SystemClock.uptimeMillis()
@@ -382,6 +395,7 @@ class NativeSpeechRatePopupInteractionTest {
                 assertEquals(0,dismissCalls)
                 assertTrue(globalCalls.isEmpty())
                 assertEquals(160,global.value)
+                assertTrue("Cancel restores unchanged collapsed section", advancedCollapsed())
                 dispatcher.dispatchOnBackStarted(event(0f,BackEventCompat.EDGE_RIGHT))
                 dispatcher.dispatchOnBackProgressed(event(.75f,BackEventCompat.EDGE_RIGHT))
                 settle()

@@ -15,6 +15,8 @@ import io.legado.app.constant.PreferKey
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.BookGroup
 import io.legado.app.help.config.AppConfig
+import io.legado.app.help.config.MainLayoutPresetConfig
+import io.legado.app.help.config.NavigationBarIconConfig
 import io.legado.app.lib.theme.UiDesignPreferences
 import io.legado.app.service.BaseReadAloudService
 import io.legado.app.ui.main.bookshelf.style2.BookshelfFragment2
@@ -190,15 +192,23 @@ class NativeMainRootBackTest {
         val prefs = app.defaultSharedPreferences
         val keys = UiDesignPreferences.keys + setOf(PreferKey.themeMode, PreferKey.defaultHomePage,
             PreferKey.mainDoubleBackExit, PreferKey.bookGroupStyle, PreferKey.bottomBarLayoutMode,
-            PreferKey.bottomBarSidebarGravity)
+            PreferKey.bottomBarSidebarGravity, PreferKey.mainLayoutPreset, PreferKey.defaultTopBarStyle,
+            PreferKey.navigationBarPackageDay, PreferKey.navigationBarPackageNight,
+            PreferKey.topBarPackageDay, PreferKey.topBarPackageNight, PreferKey.defaultTopBarShowSearch,
+            PreferKey.floatingBottomBarHideSearch, PreferKey.bottomBarEffectMode,
+            PreferKey.liquidGlassLevel, PreferKey.frostedGlassLevel, PreferKey.mergeDiscoveryRss)
         val saved = prefs.all.filterKeys { it in keys }
         val oldEink = AppConfig.isEInkMode
         val oldTheme = AppConfig.themeMode
         try {
             prefs.edit().putString(PreferKey.themeMode, "1").putString(PreferKey.defaultHomePage, "bookshelf")
-                .putBoolean(PreferKey.mainDoubleBackExit, false)
-                .putString(PreferKey.bottomBarLayoutMode, "sidebar")
-                .putString(PreferKey.bottomBarSidebarGravity, "start").commit()
+                .putBoolean(PreferKey.mainDoubleBackExit, false).commit()
+            // Main.onResume resolves the active navigation package/default
+            // preset and reapplies its bottom mode; raw derived mode prefs
+            // alone are overwritten by the default floating preset.
+            MainLayoutPresetConfig.apply(app, MainLayoutPresetConfig.PRESET_SIDEBAR, notify = false)
+            assertEquals(MainLayoutPresetConfig.PRESET_SIDEBAR, MainLayoutPresetConfig.currentPreset())
+            assertEquals("sidebar", NavigationBarIconConfig.currentEntry(false).config.layoutMode)
             AppConfig.themeMode = "1"
             AppConfig.isEInkMode = false
             AppConfig.bookGroupStyle = 0
@@ -217,6 +227,12 @@ class NativeMainRootBackTest {
                 val scrim = a.findViewById<View>(R.id.side_navigation_scrim)
                 val pager = a.findViewById<androidx.viewpager.widget.ViewPager>(R.id.view_pager_main)
                 assertTrue("Motion fixture must permit native animation", ValueAnimator.areAnimatorsEnabled())
+                assertEquals("Main startup preserves effective sidebar preset", "sidebar", AppConfig.bottomBarLayoutMode)
+                fun state() = "preset=${MainLayoutPresetConfig.currentPreset()}, mode=${AppConfig.bottomBarLayoutMode}, " +
+                    "page=${pager.currentItem}, enabled=${dispatcher.hasEnabledCallbacks()}, " +
+                    "content=${content.width}x${content.height}, panel=${panel.width}x${panel.height}@${panel.left}, " +
+                    "panelShown=${panel.isShown}, translation=${panel.translationX}, " +
+                    "scrimShown=${scrim.isShown}, alpha=${scrim.alpha}"
                 fun settle() {
                     repeat(3) {
                         Snapshot.sendApplyNotifications()
@@ -232,37 +248,46 @@ class NativeMainRootBackTest {
                         if (predicate()) return
                         Thread.sleep(20)
                     }
-                    fail(reason)
+                    fail("$reason: ${state()}")
                 }
                 fun openSidebar(fromEnd: Boolean) {
                     // Physical interior swipe uses the existing app sidebar gesture to open.
                     // Only the actual AndroidX dispatcher below produces predictive progress.
-                    val start = 195f
-                    val end = if (fromEnd) 70f else 320f
+                    val width = content.width.toFloat()
+                    val start = width / 2f
+                    val end = if (fromEnd) width * .18f else width * .82f
                     val down = SystemClock.uptimeMillis()
                     fun send(action: Int, x: Float) {
-                        val e = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, 410f, 0)
+                        val e = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, content.height / 2f, 0)
                         try { a.dispatchTouchEvent(e) } finally { e.recycle() }
                     }
                     send(MotionEvent.ACTION_DOWN, start)
                     send(MotionEvent.ACTION_MOVE, end)
                     send(MotionEvent.ACTION_UP, end)
                     await("Actual panel fully open") {
-                        panel.isShown && scrim.isShown && kotlin.math.abs(panel.translationX) <= 0.5f &&
-                            scrim.alpha >= 0.999f
+                        val correctEdge = if (fromEnd) panel.right >= content.width - 1 else panel.left <= 1
+                        panel.isLaidOut && panel.width > 0 && panel.isShown && scrim.isShown &&
+                            kotlin.math.abs(panel.translationX) <= 0.5f && scrim.alpha >= 0.999f && correctEdge
                     }
                     assertTrue(dispatcher.hasEnabledCallbacks())
                 }
                 fun startAndProgress(fromEnd: Boolean, progress: Float) {
                     val edge = if (fromEnd) BackEventCompat.EDGE_RIGHT else BackEventCompat.EDGE_LEFT
-                    val x = if (fromEnd) 390f else 0f
-                    dispatcher.dispatchOnBackStarted(BackEventCompat(x, 410f, 0f, edge))
-                    dispatcher.dispatchOnBackProgressed(BackEventCompat(x, 410f, progress, edge))
+                    val x = if (fromEnd) content.width.toFloat() else 0f
+                    val y = content.height / 2f
+                    dispatcher.dispatchOnBackStarted(BackEventCompat(x, y, 0f, edge))
+                    dispatcher.dispatchOnBackProgressed(BackEventCompat(x, y, progress, edge))
                 }
                 fun assertClosed() = await("Actual panel close completed") {
                     !scrim.isShown && kotlin.math.abs(panel.translationX) >= panel.width
                 }
-                await("Quiet shelf before sidebar") { panel.width > 0 && !dispatcher.hasEnabledCallbacks() }
+                await("Quiet shelf before sidebar") {
+                    val shelf = a.supportFragmentManager.fragments.filterIsInstance<io.legado.app.ui.main.bookshelf.style1.BookshelfFragment1>()
+                        .any { it.isAdded && it.isResumed && it.view?.isShown == true }
+                    shelf && content.width > 0 && content.height > 0 && panel.isLaidOut && panel.width > 0 &&
+                        panel.isShown && !scrim.isShown && panel.translationX <= -panel.width &&
+                        !dispatcher.hasEnabledCallbacks()
+                }
                 openSidebar(fromEnd = false)
                 val initialPage = pager.currentItem
                 val originalChildren = content.childCount

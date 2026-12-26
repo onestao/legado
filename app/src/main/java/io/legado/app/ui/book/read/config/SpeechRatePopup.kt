@@ -190,6 +190,15 @@ internal val RatePopupOpticsDiagnosticsKey =
 
 /** Numeric presentation evidence only, scoped to debug native tests. */
 internal val InlineRateBackPreviewKey = SemanticsPropertyKey<PredictiveBackPreview>("InlineRateBackPreview")
+/** Debug-only evidence of the exact application callback passed to the native
+ * action. A detached Compose clickable's semantic wrapper is not a callable
+ * action: it may read a missing CompositionLocal before reaching onClick.
+ * This is a private diagnostic property, never an accessibility action. */
+internal val RatePopupRetainedActionKey = SemanticsPropertyKey<() -> Unit>("RatePopupRetainedAction")
+
+private fun Modifier.ratePopupActionEvidence(action: () -> Unit): Modifier =
+    if (BuildConfig.DEBUG) semantics { this[RatePopupRetainedActionKey] = action } else this
+
 private val LocalInlineRateBackActive = staticCompositionLocalOf { false }
 
 /** Non-optical shared popup host. Each caller supplies its actual action names. */
@@ -478,7 +487,9 @@ internal fun RatePopupIcon(icon: Int, label: String, tag: String, style: AppDial
             CircleShape))
         AppChromeIconAction(iconRes = icon, label = label,
             tint = if (emphasized) confirmForeground else style.primaryText,
-            onClick = onClick, enabled = enabled, modifier = Modifier.testTag(tag))
+            onClick = onClick, enabled = enabled, modifier = Modifier.testTag(tag).then(
+                if (BuildConfig.DEBUG && (tag == "speed-global-plus" || tag == "speed-global-reset" ||
+                    tag == "speed-popup-close")) Modifier.ratePopupActionEvidence(onClick) else Modifier))
     }
 }
 
@@ -610,8 +621,10 @@ internal fun GlobalSpeechRateDialog(rate: Int, followSystem: Boolean, onApply: (
                     apply(AppConfig.defaultSpeechRatePercent, false)
                 }
                 Spacer(Modifier.weight(1f))
-                TextButton(onClick = { if (!latestPreviewActive) advanced = !advanced }, enabled = !previewActive && !follow, colors = actionColors,
-                    modifier = Modifier.heightIn(min = 48.dp).testTag("speed-global-advanced"),
+                val advancedAction: () -> Unit = { if (!latestPreviewActive) advanced = !advanced }
+                TextButton(onClick = advancedAction, enabled = !previewActive && !follow, colors = actionColors,
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("speed-global-advanced")
+                        .ratePopupActionEvidence(advancedAction),
                     contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)) {
                     Text(if (advanced) "收起" else "高级", style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Medium)
