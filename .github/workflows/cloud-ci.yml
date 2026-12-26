@@ -444,6 +444,8 @@ jobs:
             if [ "${GITHUB_REF_NAME}" = "compose" ]; then
               FILTERS+=(
                 --tests 'io.legado.app.ui.config.UiDesignSettingsRoundTripTest'
+                --tests 'io.legado.app.service.PlaybackSleepTimerTest'
+                --tests 'io.legado.app.service.ReadAloudWakeLockControllerTest'
                 --tests 'io.legado.app.ui.widget.StableLiquidGlassLifecycleTest'
                 --tests 'io.legado.app.ui.book.read.config.BgmManagementProjectionTest'
                 --tests 'io.legado.app.ui.book.read.config.ParagraphRuleActionsTest'
@@ -581,6 +583,32 @@ jobs:
             app/build/test-results/testAppDebugUnitTest/TEST-io.legado.app.ui.book.read.config.SpeechRatePopupPolicyTest.xml
             app/build/test-results/testAppDebugUnitTest/TEST-io.legado.app.ui.main.MainChromeGesturePolicyTest.xml
             app/build/test-results/testAppDebugUnitTest/TEST-io.legado.app.ui.main.explore.DiscoverGroupingPolicyTest.xml
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Verify exact playback policy methods from the existing core test run
+        if: ${{ github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir compose-playback-core-results
+          cp app/build/test-results/testAppDebugUnitTest/TEST-io.legado.app.service.PlaybackSleepTimerTest.xml compose-playback-core-results/
+          cp app/build/test-results/testAppDebugUnitTest/TEST-io.legado.app.service.ReadAloudWakeLockControllerTest.xml compose-playback-core-results/
+          python3 .github/scripts/compose-parallel-gate.py identity compose-playback-core-results/run-identity.json
+          python3 - <<'PY_TIMER'
+          import pathlib, runpy
+          gate=runpy.run_path(".github/scripts/compose-parallel-gate.py")
+          actual=gate["verify_core"](pathlib.Path("compose-playback-core-results"),gate["PLAYBACK_CORE"],gate["current_identity"]())
+          assert len(actual)==9
+          print("PASS four timer + five TTS wake-lock exact methods, same core worker run")
+          PY_TIMER
+
+      - name: Retain exact playback policy receipts
+        if: ${{ always() && github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: legado-compose-playback-core
+          path: compose-playback-core-results/
           if-no-files-found: warn
           retention-days: 14
 

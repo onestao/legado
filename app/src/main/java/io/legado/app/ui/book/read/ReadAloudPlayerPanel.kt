@@ -6194,6 +6194,12 @@ private fun TimerSheet(
             fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold
         )
+        Text(
+            text = if (state.timerMinute <= 0) context.getString(R.string.timer_off_state)
+                else context.getString(R.string.timer_m, state.timerMinute),
+            color = colors.secondaryText, fontSize = 12.sp,
+            modifier = Modifier.testTag("player-timer-state")
+        )
         times.chunked(4).forEach { row ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -6204,6 +6210,7 @@ private fun TimerSheet(
                     Box(
                         modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                             .clip(actionShape)
+                            .testTag(if (minute == 0) "player-timer-off" else "player-timer-$minute")
                             .semantics { this.selected = selected }
                             .clickable(role = Role.Button) { onTimerChange(minute) },
                         contentAlignment = Alignment.Center
@@ -6217,7 +6224,8 @@ private fun TimerSheet(
                             Box(Modifier.heightIn(min = 34.dp).padding(horizontal = 4.dp, vertical = 4.dp),
                                 contentAlignment = Alignment.Center) {
                                 Text(
-                                    text = context.getString(R.string.timer_m, minute),
+                                    text = if (minute == 0) context.getString(R.string.timer_turn_off)
+                                        else context.getString(R.string.timer_m, minute),
                                     color = if (selected) colors.selectedInk else colors.primaryText,
                                     fontSize = 12.sp,
                                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,

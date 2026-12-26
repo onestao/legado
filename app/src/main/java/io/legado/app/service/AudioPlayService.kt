@@ -122,7 +122,20 @@ class AudioPlayService : BaseService(),
     private var broadcastReceiver: BroadcastReceiver? = null
     private var needResumeOnAudioFocusGain = false
     private var position = AudioPlay.book?.durChapterPos ?: 0
-    private var dsJob: Job? = null
+    private val sleepTimer by lazy {
+        PlaybackSleepTimer(
+            scope = lifecycleScope,
+            isPaused = { pause },
+            onRemaining = { minute, expired ->
+                timeMinute = minute
+                postEvent(EventBus.AUDIO_DS, minute)
+                if (!expired) upAudioPlayNotification()
+            },
+            // The accepted expiry stops this exact service immediately;
+            // no second IntentAction.stop remains queued after replacement.
+            onExpired = { if (isRun) stopSelf() }
+        )
+    }
     private var upNotificationJob: Coroutine<*>? = null
     private var upPlayProgressJob: Job? = null
     private var cover: Bitmap =
@@ -191,13 +204,17 @@ class AudioPlayService : BaseService(),
                     adjustProgress(intent.getIntExtra("position", position))
                 }
 
-                IntentAction.stop -> stopSelf()
+                IntentAction.stop -> {
+                    sleepTimer.cancel()
+                    stopSelf()
+                }
             }
         }
         return super.onStartCommand(intent, flags, startId)
     }
 
     override fun onDestroy() {
+        sleepTimer.cancel()
         super.onDestroy()
         if (useWakeLock) {
             wakeLock.release()
@@ -413,44 +430,16 @@ class AudioPlayService : BaseService(),
     }
 
     private fun setTimer(minute: Int) {
-        timeMinute = minute
-        doDs()
+        sleepTimer.replace(minute)
     }
 
     private fun addTimer() {
-        if (timeMinute == 180) {
-            timeMinute = 0
-        } else {
-            timeMinute += 10
-            if (timeMinute > 180) timeMinute = 180
-        }
-        doDs()
+        setTimer(PlaybackSleepTimer.nextMinute(timeMinute))
     }
 
-    /**
-     * 定时
-     */
+    /** Preserve the existing minute restart on paused TTS / service startup. */
     private fun doDs() {
-        postEvent(EventBus.AUDIO_DS, timeMinute)
-        upAudioPlayNotification()
-        dsJob?.cancel()
-        dsJob = lifecycleScope.launch {
-            while (isActive) {
-                delay(60000)
-                if (!pause) {
-                    if (timeMinute >= 0) {
-                        timeMinute--
-                    }
-                    if (timeMinute == 0) {
-                        AudioPlay.stop()
-                        postEvent(EventBus.AUDIO_DS, timeMinute)
-                        break
-                    }
-                }
-                postEvent(EventBus.AUDIO_DS, timeMinute)
-                upAudioPlayNotification()
-            }
-        }
+        sleepTimer.replace(timeMinute)
     }
 
     /**

@@ -1,0 +1,4 @@
+<resources>
+    <string name="timer_turn_off">Tắt hẹn giờ</string>
+    <string name="timer_off_state">Đã tắt</string>
+</resources>

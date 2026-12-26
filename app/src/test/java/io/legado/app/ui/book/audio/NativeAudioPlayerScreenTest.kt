@@ -228,12 +228,29 @@ class NativeAudioPlayerScreenTest {
             assertMediaPosition(.5f,"00:30")
             assertOwner(PlayerBackdropOwner.DOCK)
             click("audio-transport-play");assertEquals(listOf("play"),calls)
+            // Project a real positive timer before opening its controls.
+            state.value=state.value.copy(timerMinute=25)
+            settle("active-timer")
             click("audio-feature-timer")
             assertOwner(PlayerBackdropOwner.MODAL)
             clock.value=AudioPlayerClock(30000,60000,40000)
             settle("timer-sheet-clock-update")
             assertOwner(PlayerBackdropOwner.MODAL)
             assertTrue(node("audio-rate-slider").boundsInRoot.height>0)
+            val clear=node("audio-timer-off")
+            assertTrue(clear.config.getOrNull(SemanticsProperties.Text)?.any {
+                it.text==activity.getString(io.legado.app.R.string.timer_turn_off)
+            }==true)
+            val beforeClear=calls.size
+            click("audio-timer-off")
+            assertEquals(listOf("timer:0"),calls.drop(beforeClear))
+            // Mirror the real service event, not fake a zero-minute countdown.
+            state.value=state.value.copy(timerMinute=0)
+            settle("timer-off-receipt")
+            assertTrue(node("speed-popup-value").config.getOrNull(SemanticsProperties.Text)?.any {
+                it.text==activity.getString(io.legado.app.R.string.timer_off_state)
+            }==true)
+            assertOwner(PlayerBackdropOwner.MODAL)
             click("speed-popup-close")
             assertOwner(PlayerBackdropOwner.DOCK)
             assertMediaPosition(.5f,"00:30")

@@ -30,7 +30,9 @@ import kotlin.math.roundToInt
 internal fun AudioPlayerRateSheet(timer: Boolean, state: AudioPlayerUiState,
     onTimer:(Int)->Unit, onSpeed:(Float)->Unit,onDismiss:()->Unit, backdrop:LegadoBackdrop? = null) {
     val actual=if(timer)state.timerMinute.coerceIn(0,180) else (state.speed*100).roundToInt().coerceIn(50,300)
-    val value=if(timer)stringResource(R.string.timer_m,actual) else "%.1f×".format(java.util.Locale.ROOT,audioPopupSpeed(actual))
+    val value=if(timer) {
+        if(actual==0)stringResource(R.string.timer_off_state) else stringResource(R.string.timer_m,actual)
+    } else "%.1f×".format(java.util.Locale.ROOT,audioPopupSpeed(actual))
     val title=stringResource(if(timer) R.string.set_timer else R.string.speed_control)
     PlayerControlPopupDialog(onDismiss,inlineHost=true,inlineBackdrop=backdrop,modalLabel=title,dismissLabel=stringResource(R.string.back)){window,localBackdrop->
         PlayerControlPopupFrame(window,title,value,onDismiss,localBackdrop,stringResource(R.string.back),R.drawable.ic_check,smoothAcquisition=true){style->
@@ -44,6 +46,13 @@ internal fun AudioPlayerRateSheet(timer: Boolean, state: AudioPlayerUiState,
             },{},style,if(timer)0f..180f else 50f..300f,if(timer)0 else 24,
                 enabled=timer || state.serviceRunning,modifier=Modifier.testTag("audio-rate-slider"),
                 label=stringResource(if(timer)R.string.set_timer else R.string.speed_control),valueLabel=value)
+            // Stay open and show the actual timer-state receipt, rather than
+            // conflating closing the sheet with cancelling the timer. Zero is
+            // the existing idempotent off command, not a zero-minute timer.
+            if(timer) LegadoMiuixActionButton(
+                text=stringResource(R.string.timer_turn_off),palette=style.toMiuixPalette(),
+                onClick={draft=0;onTimer(0)},
+                modifier=Modifier.fillMaxWidth().testTag("audio-timer-off"),minHeight=48.dp)
             if(!timer && !state.serviceRunning) Text(stringResource(R.string.audio_player_speed_requires_playback),color=style.secondaryText)
         }
     }

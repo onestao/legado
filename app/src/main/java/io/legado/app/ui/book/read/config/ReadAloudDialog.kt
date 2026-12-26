@@ -164,8 +164,10 @@ class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud), VoiceSpe
         }
         tvTimer.setOnClickListener {
             val times = intArrayOf(0, 5, 10, 15, 30, 60, 90, 180)
-            val timeKeys = times.map { "$it 分钟" }
-            showComposeChoiceListDialog("设定时间", timeKeys) { index ->
+            val timeKeys = times.map { minute ->
+                if (minute == 0) getString(R.string.timer_turn_off) else getString(R.string.timer_m, minute)
+            }
+            showComposeChoiceListDialog(getString(R.string.set_timer), timeKeys) { index ->
                 times.getOrNull(index)?.let { time ->
                     ReadAloud.setTimer(requireContext(), time)
                 }
@@ -225,8 +227,8 @@ class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud), VoiceSpe
 
     private fun upSeekTimer() {
         binding.seekTimer.post {
-            if (BaseReadAloudService.timeMinute > 0) {
-                binding.seekTimer.progress = BaseReadAloudService.timeMinute
+            if (BaseReadAloudService.isRun) {
+                binding.seekTimer.progress = BaseReadAloudService.timeMinute.coerceAtLeast(0)
             } else {
                 binding.seekTimer.progress = AppConfig.ttsTimer
             }
@@ -234,11 +236,8 @@ class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud), VoiceSpe
     }
 
     private fun upTimerText(timeMinute: Int) {
-        if (timeMinute < 0) {
-            binding.tvTimer.text = requireContext().getString(R.string.timer_m, 0)
-        } else {
-            binding.tvTimer.text = requireContext().getString(R.string.timer_m, timeMinute)
-        }
+        binding.tvTimer.text = if (timeMinute <= 0) getString(R.string.timer_off_state)
+            else getString(R.string.timer_m, timeMinute)
     }
 
     @SuppressLint("SetTextI18n")

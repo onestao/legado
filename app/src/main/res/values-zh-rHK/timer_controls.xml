@@ -1,0 +1,4 @@
+<resources>
+    <string name="timer_turn_off">關閉定時</string>
+    <string name="timer_off_state">已關閉</string>
+</resources>

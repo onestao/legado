@@ -192,19 +192,44 @@ abstract class BaseReadAloudService : BaseService(),
 
     }
 
-    private val useWakeLock = appCtx.getPrefBoolean(PreferKey.readAloudWakeLock, false)
-    private val wakeLock by lazy {
-        powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "legado:ReadAloudService")
-            .apply {
-                this.setReferenceCounted(false)
+    private val readAloudWakeLocks = ReadAloudWakeLockController(
+        cpu = lazy {
+            val lock = powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "legado:ReadAloudService")
+                .apply { setReferenceCounted(false) }
+            object : ReadAloudLockAccess {
+                override val isHeld get() = lock.isHeld
+                @SuppressLint("WakelockTimeout")
+                override fun acquire() = lock.acquire()
+                override fun release() = lock.release()
             }
-    }
-    private val wifiLock by lazy {
-        @Suppress("DEPRECATION")
-        wifiManager?.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "legado:AudioPlayService")
-            ?.apply {
-                setReferenceCounted(false)
-            }
+        },
+        wifi = lazy {
+            @Suppress("DEPRECATION")
+            wifiManager?.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "legado:ReadAloudService")
+                ?.apply { setReferenceCounted(false) }?.let { lock ->
+                    object : ReadAloudLockAccess {
+                        override val isHeld get() = lock.isHeld
+                        override fun acquire() = lock.acquire()
+                        override fun release() = lock.release()
+                    }
+                }
+        },
+        onFailure = { error -> AppLog.put("朗读唤醒锁操作失败", error) }
+    )
+
+    private fun reconcileReadAloudWakeLocks(requestPlayback: Boolean? = null, destroyed: Boolean = false) {
+        // Take current state under the same controller monitor as lock mutation.
+        // A late callback must not acquire after pause, handoff, or destruction.
+        synchronized(readAloudWakeLocks) {
+            readAloudWakeLocks.reconcile(
+                enabled = appCtx.getPrefBoolean(PreferKey.readAloudWakeLock, false),
+                owner = activeInstance === this,
+                running = isRun,
+                paused = pause,
+                requestPlayback = requestPlayback,
+                destroyed = destroyed
+            )
+        }
     }
     private val bgmPlayer: ReadAloudBgmPlayer by lazy {
         ReadAloudBgmPlayer(this, lifecycleScope)
@@ -242,7 +267,26 @@ abstract class BaseReadAloudService : BaseService(),
     private var needResumeOnAudioFocusGain = false
     private var needResumeOnCallStateIdle = false
     private var registeredPhoneStateListener = false
-    private var dsJob: Job? = null
+    private val sleepTimer by lazy {
+        PlaybackSleepTimer(
+            scope = lifecycleScope,
+            isPaused = { pause },
+            onRemaining = { minute, expired ->
+                timeMinute = minute
+                postEvent(EventBus.READ_ALOUD_DS, minute)
+                if (!expired) upReadAloudNotification()
+            },
+            onExpired = {
+                // Expiry belongs to this exact running owner, not a generic
+                // queued stop intent which might target a replacement engine.
+                // A concurrent book-switch stop must keep its upload policy.
+                if (activeInstance === this && isRun && !skipDestroyProgressUpload) {
+                    stopSelf()
+                    floatingWindow?.remove()
+                }
+            }
+        )
+    }
     private val nextRolePrewarmLock = Any()
     // This service owns one adjacent candidate, including a completed/failed attempt marker.
     private class NextRoleWork(val owner: NextChapterReadAloudOwner) {
@@ -410,7 +454,10 @@ abstract class BaseReadAloudService : BaseService(),
     @SuppressLint("WakelockTimeout")
     override fun onCreate() {
         super.onCreate()
+        // Transfer only lock ownership; the existing playback handoff remains unchanged.
+        val previousLockOwner = activeInstance
         activeInstance = this
+        previousLockOwner?.takeIf { it !== this }?.reconcileReadAloudWakeLocks(requestPlayback = false)
         playbackBookUrl = ReadBook.book?.bookUrl.orEmpty()
         isRun = true
         pause = false
@@ -517,6 +564,7 @@ abstract class BaseReadAloudService : BaseService(),
                 PreferKey.showReadAloudFloatingBall -> {
                     syncReadAloudFloatingWindow(requestPermission = true)
                 }
+                PreferKey.readAloudWakeLock -> reconcileReadAloudWakeLocks()
             }
         }
     }
@@ -573,6 +621,7 @@ abstract class BaseReadAloudService : BaseService(),
     }
 
     override fun onDestroy() {
+        sleepTimer.cancel()
         if (activeInstance === this) {
             activeInstance = null
         }
@@ -581,11 +630,8 @@ abstract class BaseReadAloudService : BaseService(),
         previewPauseToken = null
         floatingWindow?.dispose()
         floatingWindow = null
+        reconcileReadAloudWakeLocks(requestPlayback = false, destroyed = true)
         super.onDestroy()
-        if (useWakeLock) {
-            if (wakeLock.isHeld) wakeLock.release()
-            wifiLock?.let { if (it.isHeld) it.release() }
-        }
         isRun = false
         pause = true
         abandonFocus()
@@ -657,6 +703,8 @@ abstract class BaseReadAloudService : BaseService(),
             IntentAction.addTimer -> addTimer()
             IntentAction.setTimer -> setTimer(intent.getIntExtra("minute", 0))
             IntentAction.stop -> {
+                reconcileReadAloudWakeLocks(requestPlayback = false)
+                sleepTimer.cancel()
                 skipDestroyProgressUpload =
                     intent.getStringExtra(IntentAction.stopReason) == IntentAction.stopReasonBookSwitch
                 stopSelf()
@@ -677,6 +725,7 @@ abstract class BaseReadAloudService : BaseService(),
     }
 
     private fun newReadAloud(play: Boolean, pageIndex: Int, startPos: Int) {
+        if (!play) reconcileReadAloudWakeLocks(requestPlayback = false)
         val book = ReadBook.book
         val targetChapter = ReadBook.curTextChapter
         val bookUrl = book?.bookUrl
@@ -821,6 +870,7 @@ abstract class BaseReadAloudService : BaseService(),
         contentList = emptyList()
         readAloudPlanKey = ""
         pause = true
+        reconcileReadAloudWakeLocks(requestPlayback = false)
         pageChanged = true
         upMediaSessionPlaybackState(PlaybackStateCompat.STATE_PAUSED)
         postReadAloudPlaybackPhase(
@@ -841,6 +891,7 @@ abstract class BaseReadAloudService : BaseService(),
         contentList = emptyList()
         readAloudPlanKey = ""
         pause = true
+        reconcileReadAloudWakeLocks(requestPlayback = false)
         pageChanged = true
         upMediaSessionPlaybackState(PlaybackStateCompat.STATE_PAUSED)
         postReadAloudPlaybackPhase(
@@ -863,6 +914,7 @@ abstract class BaseReadAloudService : BaseService(),
         contentList = emptyList()
         readAloudPlanKey = ""
         pause = !continuePlayback
+        if (!continuePlayback) reconcileReadAloudWakeLocks(requestPlayback = false)
         needResumeOnAudioFocusGain = false
         needResumeOnCallStateIdle = false
         upReadAloudNotification()
@@ -950,12 +1002,9 @@ abstract class BaseReadAloudService : BaseService(),
     open fun play() {
         playbackStateMutationVersion.incrementAndGet()
         previewPauseToken = null
-        if (useWakeLock) {
-            if (!wakeLock.isHeld) wakeLock.acquire()
-            wifiLock?.let { if (!it.isHeld) it.acquire() }
-        }
         isRun = true
         pause = false
+        reconcileReadAloudWakeLocks(requestPlayback = true)
         needResumeOnAudioFocusGain = false
         needResumeOnCallStateIdle = false
         upReadAloudNotification()
@@ -971,11 +1020,8 @@ abstract class BaseReadAloudService : BaseService(),
         discardNextRoleWork()
         playbackStateMutationVersion.incrementAndGet()
         previewPauseToken = null
-        if (useWakeLock) {
-            if (wakeLock.isHeld) wakeLock.release()
-            wifiLock?.let { if (it.isHeld) it.release() }
-        }
         pause = true
+        reconcileReadAloudWakeLocks(requestPlayback = false)
         if (abandonFocus) {
             abandonFocus()
         }
@@ -1004,6 +1050,12 @@ abstract class BaseReadAloudService : BaseService(),
 
     private fun resumeReadAloudInternal() {
         pause = false
+        // HTTP's existing-track resume calls ExoPlayer.play() directly rather
+        // than play(). System TTS and changed-page HTTP already acquire only
+        // after their real play entry, including initialization/focus checks.
+        if (this is HttpReadAloudService && !pageChanged && contentList.isNotEmpty()) {
+            reconcileReadAloudWakeLocks(requestPlayback = true)
+        }
         needResumeOnAudioFocusGain = false
         needResumeOnCallStateIdle = false
         upReadAloudNotification()
@@ -1278,6 +1330,7 @@ abstract class BaseReadAloudService : BaseService(),
         if (play) {
             play()
         } else {
+            reconcileReadAloudWakeLocks(requestPlayback = false)
             pageChanged = true
             postReadAloudPlaybackPhase(ReadAloudPlaybackState.PHASE_PAUSED, playing = false)
         }
@@ -1400,45 +1453,16 @@ abstract class BaseReadAloudService : BaseService(),
     }
 
     private fun setTimer(minute: Int) {
-        timeMinute = minute
-        doDs()
+        sleepTimer.replace(minute)
     }
 
     private fun addTimer() {
-        if (timeMinute == 180) {
-            timeMinute = 0
-        } else {
-            timeMinute += 10
-            if (timeMinute > 180) timeMinute = 180
-        }
-        doDs()
+        setTimer(PlaybackSleepTimer.nextMinute(timeMinute))
     }
 
-    /**
-     * 定时
-     */
-    @Synchronized
+    /** Preserve the existing minute restart on paused TTS / service startup. */
     private fun doDs() {
-        postEvent(EventBus.READ_ALOUD_DS, timeMinute)
-        upReadAloudNotification()
-        dsJob?.cancel()
-        dsJob = lifecycleScope.launch {
-            while (isActive) {
-                delay(60000)
-                if (!pause) {
-                    if (timeMinute >= 0) {
-                        timeMinute--
-                    }
-                    if (timeMinute == 0) {
-                        ReadAloud.stop(this@BaseReadAloudService)
-                        postEvent(EventBus.READ_ALOUD_DS, timeMinute)
-                        break
-                    }
-                }
-                postEvent(EventBus.READ_ALOUD_DS, timeMinute)
-                upReadAloudNotification()
-            }
-        }
+        sleepTimer.replace(timeMinute)
     }
 
     /**
@@ -1820,4 +1844,53 @@ abstract class BaseReadAloudService : BaseService(),
         }
     }
 
+}
+
+
+/** Small injectable boundary: policy tests exercise the actual acquisition and
+ * release decisions without pretending to hold Android hardware locks. */
+internal interface ReadAloudLockAccess {
+    val isHeld: Boolean
+    fun acquire()
+    fun release()
+}
+
+internal class ReadAloudWakeLockController(
+    private val cpu: Lazy<ReadAloudLockAccess?>,
+    private val wifi: Lazy<ReadAloudLockAccess?>,
+    private val onFailure: (Exception) -> Unit
+) {
+    private var playbackRequested = false
+    private var disposed = false
+
+    @Synchronized
+    fun reconcile(
+        enabled: Boolean,
+        owner: Boolean,
+        running: Boolean,
+        paused: Boolean,
+        requestPlayback: Boolean? = null,
+        destroyed: Boolean = false
+    ) {
+        if (destroyed) disposed = true
+        if (disposed || !owner || paused || !running) playbackRequested = false
+        else if (requestPlayback != null) playbackRequested = requestPlayback
+
+        val shouldHold = enabled && owner && running && !paused && playbackRequested && !disposed
+        update(cpu, shouldHold)
+        update(wifi, shouldHold)
+    }
+
+    private fun update(resource: Lazy<ReadAloudLockAccess?>, shouldHold: Boolean) {
+        // Releasing/disabled states never create a new platform lock.
+        if (!shouldHold && !resource.isInitialized()) return
+        try {
+            val lock = resource.value ?: return
+            if (shouldHold && !lock.isHeld) lock.acquire()
+            else if (!shouldHold && lock.isHeld) lock.release()
+        } catch (error: Exception) {
+            // One unavailable lock should not block playback or sibling cleanup.
+            onFailure(error)
+        }
+    }
 }

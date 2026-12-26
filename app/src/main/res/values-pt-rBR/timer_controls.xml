@@ -1,0 +1,4 @@
+<resources>
+    <string name="timer_turn_off">Desativar temporizador</string>
+    <string name="timer_off_state">Desativado</string>
+</resources>

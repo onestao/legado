@@ -42,7 +42,9 @@ class SliderPopup(private val context:Context,private val name:Int): PopupWindow
         val palette=style.toMiuixPalette()
         val timer=name==TIMER
         LegadoMiuixCard(Modifier.fillMaxWidth(),style.surface,style.primaryText,style.panelRadius,PaddingValues(horizontal=20.dp,vertical=12.dp)) {
-            Text(if(timer)context.getString(R.string.timer_m,progress) else "%.1fX".format(audioPopupSpeed(progress)),
+            Text(if(timer) {
+                if(progress==0)context.getString(R.string.timer_off_state) else context.getString(R.string.timer_m,progress)
+            } else "%.1fX".format(audioPopupSpeed(progress)),
                 color=style.primaryText,fontFamily=style.bodyFontFamily,modifier=Modifier.align(Alignment.CenterHorizontally))
             LegadoMiuixSlider(progress.toFloat(),{value->
                 val next=if(timer)value.roundToInt().coerceIn(0,180) else value.roundToInt().coerceIn(50,300)
@@ -51,6 +53,8 @@ class SliderPopup(private val context:Context,private val name:Int): PopupWindow
                     if(timer)AudioPlay.setTimer(next) else AudioPlay.setSpeed(audioPopupSpeed(next))
                 }
             },palette,valueRange=if(timer)0f..180f else 50f..300f,steps=if(timer)0 else 24)
+            if(timer) LegadoMiuixActionButton(context.getString(R.string.timer_turn_off),palette,
+                onClick={progress=0;AudioPlay.setTimer(0)},modifier=Modifier.fillMaxWidth(),minHeight=48.dp)
         }
     }
 }

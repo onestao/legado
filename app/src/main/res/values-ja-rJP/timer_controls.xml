@@ -1,0 +1,4 @@
+<resources>
+    <string name="timer_turn_off">タイマーをオフにする</string>
+    <string name="timer_off_state">オフ</string>
+</resources>

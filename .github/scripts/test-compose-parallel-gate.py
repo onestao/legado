@@ -66,6 +66,39 @@ class FailClosedTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"unexpected core reports"):
             G["verify_core"](self.root,G["AI_CORE"],I)
 
+    def test_sleep_timer_requires_four_fresh_methods_and_no_skips(self):
+        import xml.etree.ElementTree as ET
+        G["save"](self.root / "run-identity.json", I)
+        cls,methods=next(iter(G["TIMER_CORE"].items()))
+        path=self.root/f"TEST-{cls}.xml"
+        suite=ET.Element("testsuite",tests="4",failures="0",errors="0",skipped="0")
+        for method in sorted(methods):
+            ET.SubElement(suite,"testcase",classname=cls,name=method)
+        ET.ElementTree(suite).write(path)
+        self.assertEqual(len(G["verify_core"](self.root,G["TIMER_CORE"],I)),4)
+        ET.SubElement(suite[0],"skipped")
+        ET.ElementTree(suite).write(path)
+        with self.assertRaisesRegex(ValueError,"failed/skipped"):
+            G["verify_core"](self.root,G["TIMER_CORE"],I)
+        suite.remove(suite[0]);ET.ElementTree(suite).write(path)
+        with self.assertRaises(ValueError):
+            G["verify_core"](self.root,G["TIMER_CORE"],I)
+
+    def test_playback_policies_require_both_exact_classes(self):
+        import xml.etree.ElementTree as ET
+        G["save"](self.root / "run-identity.json", I)
+        expected=G["PLAYBACK_CORE"]
+        self.assertEqual(sorted(map(len,expected.values())),[4,5])
+        for cls,methods in expected.items():
+            suite=ET.Element("testsuite",tests=str(len(methods)),failures="0",errors="0",skipped="0")
+            for method in sorted(methods):
+                ET.SubElement(suite,"testcase",classname=cls,name=method)
+            ET.ElementTree(suite).write(self.root/f"TEST-{cls}.xml")
+        self.assertEqual(len(G["verify_core"](self.root,expected,I)),9)
+        (self.root/f"TEST-{next(iter(G['WAKE_CORE']))}.xml").unlink()
+        with self.assertRaisesRegex(ValueError,"unexpected core reports"):
+            G["verify_core"](self.root,expected,I)
+
     def test_exact_gate_counts(self):
         self.assertEqual({k:len(v) for k,v in G["GROUPS"].items()},
                          {"stage2":18,"stage4-a":8,"stage4-b":11,"stage4-c":12,"stage4-d":8,"stage4-e":9})

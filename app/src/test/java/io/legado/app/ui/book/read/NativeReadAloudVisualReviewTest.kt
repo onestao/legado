@@ -24,6 +24,7 @@ import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import io.legado.app.R
 import io.legado.app.constant.PreferKey
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.readaloud.ReadAloudPlaybackState
@@ -85,6 +86,7 @@ class NativeReadAloudVisualReviewTest {
         val oldThemePref=prefs.getString(PreferKey.themeMode,null)
         val oldFollowSystemPref=prefs.getBoolean(PreferKey.ttsFollowSys,true)
         val hadFollowSystemPref=prefs.contains(PreferKey.ttsFollowSys)
+        val previousTimerPref=prefs.all[PreferKey.ttsTimer]
         val running=BaseReadAloudService::class.java.getDeclaredField("isRun").apply { isAccessible=true }
         val pause=BaseReadAloudService::class.java.getDeclaredField("pause").apply { isAccessible=true }
         val wasRunning=running.getBoolean(null)
@@ -434,6 +436,26 @@ class NativeReadAloudVisualReviewTest {
             click("player-feature-timer")
             assertOwner(PlayerBackdropOwner.SHEET)
             drawFrame().recycle()
+            val clear=tag("player-timer-off")
+            assertTrue("Actual explicit timer-off action",
+                clear.config.getOrNull(SemanticsProperties.Text)?.any { it.text==activity.getString(R.string.timer_turn_off) }==true)
+            assertEquals(false,clear.config.getOrNull(SemanticsProperties.Selected))
+            assertTrue(clear.touchBoundsInRoot.width>=47f&&clear.touchBoundsInRoot.height>=47f)
+            // Real player callback updates the timer/persisted default. Suppress
+            // actual service launch in this visual fixture; service behavior has
+            // separate lifecycle tests.
+            running.setBoolean(null,false)
+            try {
+                assertTrue(checkNotNull(clear.config.getOrNull(SemanticsActions.OnClick)?.action)())
+            } finally { running.setBoolean(null,true) }
+            settle(root)
+            assertEquals(0,state().timerMinute)
+            assertEquals(0,AppConfig.ttsTimer)
+            assertEquals(true,tag("player-timer-off").config.getOrNull(SemanticsProperties.Selected))
+            assertTrue(tag("player-timer-state").config.getOrNull(SemanticsProperties.Text)?.any {
+                it.text==activity.getString(R.string.timer_off_state)
+            }==true)
+            assertOwner(PlayerBackdropOwner.SHEET)
             activity.onBackPressedDispatcher.onBackPressed()
             settle(root)
             assertOwner(PlayerBackdropOwner.DOCK)
@@ -482,6 +504,8 @@ class NativeReadAloudVisualReviewTest {
             AppConfig.isEInkMode=oldInk;AppConfig.themeMode=oldTheme
             prefs.edit().also { if(oldThemePref==null)it.remove(PreferKey.themeMode) else it.putString(PreferKey.themeMode,oldThemePref) }.commit()
             prefs.edit().also { if(hadFollowSystemPref) it.putBoolean(PreferKey.ttsFollowSys,oldFollowSystemPref) else it.remove(PreferKey.ttsFollowSys) }.commit()
+            prefs.edit().also { if(previousTimerPref is Int)it.putInt(PreferKey.ttsTimer,previousTimerPref)
+                else it.remove(PreferKey.ttsTimer) }.commit()
             UiDesignPreferences.write(activity,oldSettings)
             durationSetter.invoke(null,oldDuration)
             ShadowChoreographer.setPaused(oldFramePaused)

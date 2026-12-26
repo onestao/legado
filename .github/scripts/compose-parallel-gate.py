@@ -51,6 +51,26 @@ AI_CORE = {
     },
 }
 
+TIMER_CORE = {
+    "io.legado.app.service.PlaybackSleepTimerTest": {
+        "disabledTimerDoesNotScheduleAndNotificationCycleNormalizesLegacyValues",
+        "activeCountdownExpiresOnlyFromOneAndPausedTicksPreserveRemaining",
+        "replacementAndOffRejectLateCanceledTick",
+        "reentrantOffAtExpiryPreventsStaleStop",
+    },
+}
+
+WAKE_CORE = {
+    "io.legado.app.service.ReadAloudWakeLockControllerTest": {
+        "disabledAndInitialIdleNeverCreatePlatformLocks",
+        "enabledPlayPauseAndDirectResumeReconcileActualHeldStateOnce",
+        "preferenceChangesRespectPreviouslyRequestedPlaybackNotIdle",
+        "staleOwnerStopAndDestroyNeverRetainOrReacquireLocks",
+        "unavailableSiblingDoesNotPreventCpuRelease",
+    },
+}
+PLAYBACK_CORE = {**TIMER_CORE, **WAKE_CORE}
+
 def require(condition, message):
     if not condition:
         raise ValueError(message)
@@ -243,6 +263,9 @@ def verify(root, identity):
     core3 = verify_core(root / "legado-compose-stage3-core/compose-stage3-core-results", AI_CORE, identity)
     core4 = verify_core(root / "legado-compose-stage4-core/compose-stage4-core-results", QA["CORE"], identity)
     require(len(core3) == 9 and len(core4) == 16 and not core3 & core4, "expected exact distinct 25 core methods")
+    playback=verify_core(root / "legado-compose-playback-core", PLAYBACK_CORE, identity)
+    require(len(playback)==9 and not playback&(core3|core4),
+            "expected four timer and five TTS wake-lock methods")
     all_native = set()
     for group, methods in GROUPS.items():
         tests = (verify_stage2_modern(root,identity) if group=="stage2" else
@@ -267,6 +290,7 @@ def verify(root, identity):
     # Keep the established receipt line for old evidence consumers. The extra
     # line is mandatory only for new source runs containing these Phase6 gates.
     print("PASS full same-run acceptance: 25 exact core + 66 native, no failures/skips/timeouts")
+    print("PASS same-run playback policies: 4 timer + 5 TTS wake-lock exact JVM methods, no failures/skips")
     print("PASS Phase6 A/B/C/D same-run acceptance: 23 exact additional native methods (13 visual / 10 XML-only; 16 exact captures), no failures/skips/timeouts")
     print("PASS Phase6 E/F same-run acceptance: 8 exact additional native methods (6 visual / 2 XML-only; 6 exact captures), no failures/skips/timeouts")
     print("PASS reader glass source/lifecycle regression: 7 exact additional methods (3 visual software / 4 XML-only), no failures/skips/timeouts; not hardware blur evidence")

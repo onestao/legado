@@ -1,0 +1,4 @@
+<resources>
+    <string name="timer_turn_off">Turn off timer</string>
+    <string name="timer_off_state">Off</string>
+</resources>

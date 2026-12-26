@@ -572,6 +572,9 @@ class NativeBVisualPagesTest {
                                 row.config.getOrNull(SemanticsActions.OnClick)?.action else null
                         }
                     }
+                val childManager = fragment.childFragmentManager
+                fun choices() = childManager.fragments.filterIsInstance<ComposeChoiceListDialog>()
+                fun showingChoices() = choices().filter { it.isAdded && it.dialog?.isShowing == true }
                 try {
                     for (mode in listOf("SYSTEM", "EXISTING", "SEED")) {
                         val tag = "appearance-head:" + UiDesignPreferences.COLOR_MODE
@@ -579,34 +582,42 @@ class NativeBVisualPagesTest {
                         assertEquals(1, nodes(root).count { it.config.getOrNull(SemanticsProperties.TestTag) == tag })
                         assertFalse(nodes(root).any { it.config.getOrNull(SemanticsProperties.TestTag) == "appearance-dynamic-switch" })
                         val selector = nodes(root).single { it.config.getOrNull(SemanticsProperties.TestTag) == tag }
+                        // Snapshot all prior instances (including retired ones).
+                        // The real child DialogFragment may have a null tag in
+                        // the native SDK35 fixture; a tag lookup is not its
+                        // contract. Only the unique newly admitted, showing,
+                        // attached instance from this exact real click can act.
+                        val before = choices().toList()
+                        assertTrue("No stale showing choice before $mode", showingChoices().isEmpty())
                         assertTrue(checkNotNull(selector.config.getOrNull(SemanticsActions.OnClick)?.action)())
-                        // Execute the real transaction queued by that exact
-                        // semantic click before servicing potentially recurring
-                        // layout/vsync work. No synthetic Dialog construction.
                         activity.supportFragmentManager.executePendingTransactions()
-                        fragment.childFragmentManager.executePendingTransactions()
-                        val realPicker = fragment.childFragmentManager.findFragmentByTag("ComposeChoiceListDialog")
-                            as? ComposeChoiceListDialog
-                        println("APPEARANCE-MODAL-NATIVE pending mode=$mode fragment=${realPicker != null} " +
-                            "dialog=${realPicker?.dialog != null} " +
-                            "latestSame=${realPicker?.dialog != null && ShadowDialog.getLatestDialog() === realPicker?.dialog}")
-                        assertNotNull("Actual choice click must install its child DialogFragment", realPicker)
+                        childManager.executePendingTransactions()
                         val label = choice.options.single { it.value == mode }.label.toString()
-                        // One original await budget covers both actual attachment and
-                        // real label readiness, not an extra timeout for each phase.
+                        var admitted: ComposeChoiceListDialog? = null
+                        // Keep exactly the existing budget for actual window
+                        // attachment and exact enabled real radio-row action.
                         modal.await(root, "attached actual color choice: $label") {
-                            val dialog = (fragment.childFragmentManager.findFragmentByTag("ComposeChoiceListDialog")
-                                as? ComposeChoiceListDialog)?.dialog
-                            val decor = dialog?.window?.decorView
-                            dialog?.isShowing == true && decor?.isAttachedToWindow == true &&
-                                choiceAction(decor, label) != null
+                            val picker = showingChoices().singleOrNull()?.takeIf { candidate ->
+                                before.none { old -> old === candidate }
+                            }
+                            val decor = picker?.dialog?.window?.decorView
+                            if (decor?.isAttachedToWindow == true && choiceAction(decor, label) != null) {
+                                admitted = picker
+                                true
+                            } else false
                         }
-                        val picker = checkNotNull(fragment.childFragmentManager.findFragmentByTag("ComposeChoiceListDialog") as? ComposeChoiceListDialog)
-                        val popup = checkNotNull(picker.requireDialog().window).decorView
-                        assertTrue(popup.isAttachedToWindow && picker.requireDialog().isShowing)
+                        val picker = checkNotNull(admitted)
+                        assertSame("Exactly one new showing child", picker, showingChoices().single())
+                        assertTrue("This click created a new child identity", before.none { it === picker })
+                        val dialog = picker.requireDialog()
+                        val popup = checkNotNull(dialog.window).decorView
+                        assertTrue(picker.isAdded && popup.isAttachedToWindow && dialog.isShowing)
                         assertTrue(checkNotNull(choiceAction(popup, label))())
                         modal.pump()
                         assertEquals(UiDesignColorMode.valueOf(mode), UiDesignPreferences.read(app).colorMode)
+                        assertFalse("Selected real choice dismissed", dialog.isShowing)
+                        assertTrue("No showing child remains after $mode", showingChoices().isEmpty())
+                        println("APPEARANCE-MODAL-NATIVE committed mode=$mode new child tag=${picker.tag} dismissed=true")
                         screenshot(root, "actual-appearance-fragment-$engine-$mode-api35")
                         if (mode == "SYSTEM") screenshot(root, "actual-appearance-fragment-dynamic-switch-$engine-api35")
                     }
