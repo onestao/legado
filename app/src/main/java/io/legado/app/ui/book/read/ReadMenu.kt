@@ -117,7 +117,7 @@ class ReadMenu @JvmOverloads constructor(
 
     /** Only the real sibling reader page, never a root containing the menu. */
     fun setGlassSampleSource(source: ViewGroup?) {
-        glassSampleSource = source
+        readerMenuGlassSourceState = source
     }
 
     fun reset() {
@@ -359,7 +359,7 @@ class ReadMenu @JvmOverloads constructor(
     private var customButtonMetadata by mutableStateOf(emptyMap<Long, ReadMenuCustomButton>())
     private var bottomMenuBounds by mutableStateOf<RectF?>(null)
     private var colorTick by mutableIntStateOf(0)
-    private var glassSampleSource by mutableStateOf<ViewGroup?>(null)
+    private var readerMenuGlassSourceState by mutableStateOf<ViewGroup?>(null)
     // endregion
 
     init {
@@ -382,7 +382,7 @@ class ReadMenu @JvmOverloads constructor(
         bottomMenuVisibility = MutableTransitionState(false)
         bottomMenuBounds = null
         canShowMenu = false
-        glassSampleSource = null
+        readerMenuGlassSourceState = null
         contentObserver?.let {
             context.contentResolver.unregisterContentObserver(it)
             contentObserver = null
@@ -402,7 +402,7 @@ class ReadMenu @JvmOverloads constructor(
         var measuredBottom by remember { mutableStateOf(IntSize.Zero) }
         val topSettled = topMenuVisibility.isIdle && topMenuVisibility.currentState && topMenuVisibility.targetState
         val bottomSettled = bottomMenuVisibility.isIdle && bottomMenuVisibility.currentState && bottomMenuVisibility.targetState
-        val sampleSource = glassSampleSource
+        val sampleSource = readerMenuGlassSourceState
         // Real geometry only after both animations settle; avoid sampling
         // transformed/off-source areas while showing or dismissing the menu.
         val unavailable = when {
