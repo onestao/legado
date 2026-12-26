@@ -154,6 +154,13 @@ def verify_phase6_ef_native(root, identity, existing):
     require(len(additional) == 8, "expected exact 8 additional distinct Phase6 E/F native methods")
     return additional
 
+def verify_reader_glass(root, identity, existing):
+    methods = QA["READER_GLASS_GROUPS"]["reader-glass"]
+    tests = verify_group(root / "legado-compose-native-reader-glass", "reader-glass", methods, identity)
+    require(len(tests) == 7 and not existing & tests, "wrong or duplicate reader glass regression methods")
+    return tests
+
+
 def verify(root, identity):
     QA["validate_manifest"]()
     proof = json.loads((root / "legado-compose-build-proof/compose-build-proof.json").read_text())
@@ -174,11 +181,14 @@ def verify(root, identity):
     require(len(all_native | phase6) == 89, "wrong complete A-D native method count")
     phase6_ef = verify_phase6_ef_native(root, identity, all_native | core3 | core4 | phase6)
     require(len(all_native | phase6 | phase6_ef) == 97, "wrong complete A-F native method count")
+    glass = verify_reader_glass(root, identity, all_native | phase6 | phase6_ef | core3 | core4)
+    require(len(all_native | phase6 | phase6_ef | glass) == 104, "wrong additive glass-regression native count")
     # Keep the established receipt line for old evidence consumers. The extra
     # line is mandatory only for new source runs containing these Phase6 gates.
     print("PASS full same-run acceptance: 25 exact core + 66 native, no failures/skips/timeouts")
     print("PASS Phase6 A/B/C/D same-run acceptance: 23 exact additional native methods (13 visual / 10 XML-only; 16 exact captures), no failures/skips/timeouts")
     print("PASS Phase6 E/F same-run acceptance: 8 exact additional native methods (6 visual / 2 XML-only; 6 exact captures), no failures/skips/timeouts")
+    print("PASS reader glass source/lifecycle regression: 7 exact additional methods (3 visual software / 4 XML-only), no failures/skips/timeouts; not hardware blur evidence")
     print(json.dumps(proof, sort_keys=True))
 
 def main():

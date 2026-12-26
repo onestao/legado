@@ -211,10 +211,18 @@ class NativeReaderAssetPreviewComposeTest {
             assertTrue(html.contains(activity.getString(R.string.reader_assets_font_sample).substringBefore('\n')))
             assertSafeWebView(web,asset,font)
             capture(root,320,640,"reader-asset-preview-miuix-font")
-            val back=checkNotNull(nodes(root).firstOrNull{
-                it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(activity.getString(R.string.back))==true &&
-                    it.config.getOrNull(SemanticsActions.OnClick)!=null
-            })
+            // Miuix labels the actual child Icon and owns OnClick on the
+            // native IconButton parent. Resolve that exact labeled control,
+            // never substitute Activity back/finish or an arbitrary action.
+            val label=activity.getString(R.string.back)
+            val labeled=nodes(root).filter{
+                it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(label)==true
+            }
+            val back=labeled.flatMap{node->generateSequence(node){it.parent}.toList()}
+                .filter{it.config.getOrNull(SemanticsActions.OnClick)!=null}.distinctBy{it.id}
+                .singleOrNull()
+            assertNotNull("Actual labeled Miuix back IconButton",back)
+            assertTrue("Actual back touch target has positive geometry",back!!.touchBoundsInRoot.width>0&&back.touchBoundsInRoot.height>0)
             assertTrue(checkNotNull(back.config.getOrNull(SemanticsActions.OnClick)?.action)())
             settle(root,320,640)
             assertTrue(activity.isFinishing)
@@ -227,36 +235,30 @@ class NativeReaderAssetPreviewComposeTest {
         val absent="f".repeat(64)
         assertNull(ReaderAssets.store.find(absent))
         val before=ReaderAssets.store.library()
+        // onCreate genuinely starts the lifecycle-owned, IO-backed asset
+        // lookup. A missing resource may finish before the window resumes;
+        // never force that already-finishing host through visible()/resize.
         val owner=Robolectric.buildActivity(ReaderAssetPreviewActivity::class.java,
-            Intent(app,ReaderAssetPreviewActivity::class.java).putExtra("assetId",absent))
-        // Explicit lifecycle steps make host startup vs finish/cleanup diagnosable.
-        owner.create()
-        System.err.println("Missing asset preview: created")
-        owner.start().postCreate(null).resume().postResume().visible()
-        val activity=owner.get();val root=activity.findViewById<ViewGroup>(android.R.id.content)
+            Intent(app,ReaderAssetPreviewActivity::class.java).putExtra("assetId",absent)).create()
+        val activity=owner.get()
+        val root=activity.findViewById<ViewGroup>(android.R.id.content)
         try{
-            System.err.println("Missing asset preview: visible")
+            System.err.println("Missing asset preview: created; waiting for actual onCreate lookup")
             assertNotNull(activity.findViewById<View>(R.id.compose_root))
             val main=shadowOf(Looper.getMainLooper())
-            // No unbounded drain of a finishing window, toast or Compose frame queue.
-            // Process one queued main task at a time so the real IO failure can finish.
             for(attempt in 0 until 120){
                 assertTrue("Missing asset never attaches a renderer",views(root).filterIsInstance<WebView>().isEmpty())
                 if(activity.isFinishing)break
                 Snapshot.sendApplyNotifications()
                 repeat(4){ if(!activity.isFinishing) main.runOneTask() }
-                if(!activity.isFinishing) {
-                    root.measure(View.MeasureSpec.makeMeasureSpec(390,View.MeasureSpec.EXACTLY),
-                        View.MeasureSpec.makeMeasureSpec(820,View.MeasureSpec.EXACTLY))
-                    root.layout(0,0,390,820)
-                }
                 Thread.sleep(20)
             }
-            assertTrue("Missing asset must finish its actual Activity",activity.isFinishing)
+            assertTrue("Missing asset must finish its actual Activity without test-driven finish",activity.isFinishing)
             assertTrue(views(root).filterIsInstance<WebView>().isEmpty())
+            assertNull(ReaderAssets.store.find(absent))
             assertEquals(before,ReaderAssets.store.library())
-            System.err.println("Missing asset preview: verified finish and unchanged store")
-        }finally{owner.pause().stop().destroy()}
+            System.err.println("Missing asset preview: verified real finish before window resume and unchanged store")
+        }finally{owner.destroy()}
     }
 }
 

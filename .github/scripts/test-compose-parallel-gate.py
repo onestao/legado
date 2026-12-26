@@ -141,5 +141,36 @@ class FailClosedTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"mismatched provenance"):
             G["verify_phase6_ef_native"](self.root,I,set())
 
+    def test_reader_glass_is_required_and_rejects_mixed_attempt_or_prior_method(self):
+        qa=G["QA"]
+        helpers=runpy.run_path(str(Path(__file__).with_name("test-compose-qa-gates.py")))
+        group="reader-glass"
+        methods=qa["READER_GLASS_GROUPS"][group]
+        self.assertEqual((len(methods), len(qa["READER_GLASS_CAPTURES"])),(7,3))
+        with self.assertRaises(FileNotFoundError):
+            G["verify_reader_glass"](self.root,I,set())
+        d=self.root / ("legado-compose-native-"+group)
+        d.mkdir()
+        G["save"](d/"run-identity.json",I)
+        old={k:I[k] for k in ("head","version_name","version_code","abi")}
+        old.update(resources="true",gate=group)
+        (d/"identity.txt").write_text("".join(f"{k}={v}\n" for k,v in old.items()))
+        (d/"matrix.tsv").write_text(HEADER+"".join(f"{m}\t0\t0\t1s\tPASS\n" for m in methods))
+        for method in methods:
+            out=d/method
+            (out/"xml").mkdir(parents=True)
+            (out/"previews").mkdir()
+            (out/"gradle-finished").touch()
+            helpers["write_report"](out/"xml",[method])
+            for name,size in qa["READER_GLASS_CAPTURES"].get(method,{}).items():
+                (out/"previews"/name).write_bytes(helpers["fixture_png"](*size))
+        self.assertEqual(G["verify_reader_glass"](self.root,I,set()),set(methods))
+        with self.assertRaisesRegex(ValueError,"duplicate reader glass"):
+            G["verify_reader_glass"](self.root,I,{methods[0]})
+        (d/"run-identity.json").write_text(json.dumps({**I,"attempt":"2"}))
+        with self.assertRaisesRegex(ValueError,"mismatched provenance"):
+            G["verify_reader_glass"](self.root,I,set())
+
+
 if __name__ == "__main__":
     unittest.main()

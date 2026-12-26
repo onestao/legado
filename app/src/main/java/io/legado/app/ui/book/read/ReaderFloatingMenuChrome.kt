@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -64,6 +65,7 @@ internal fun ReaderFloatingMenuSurface(
     modifier:Modifier=Modifier,
     contentPadding:PaddingValues=PaddingValues(0.dp),
     onBounds:((LayoutCoordinates)->Unit)?=null,
+    backdrop: (@Composable BoxScope.() -> Unit)? = null,
     content:@Composable ColumnScope.()->Unit
 ){
     val eink=AppConfig.isEInkMode
@@ -72,10 +74,20 @@ internal fun ReaderFloatingMenuSurface(
         modifier=modifier.widthIn(max=720.dp).fillMaxWidth().then(
             if(onBounds==null) Modifier else Modifier.onGloballyPositioned(onBounds)),
         shape=RoundedCornerShape(radius),
-        color=style.surface,
+        color=if(backdrop==null) style.surface else Color.Transparent,
         contentColor=style.primaryText,
         border=BorderStroke(if(eink) 1.dp else .75.dp,style.stroke),
         tonalElevation=0.dp,
         shadowElevation=if(eink) 0.dp else 6.dp
-    ) { Column(Modifier.padding(contentPadding),content=content) }
+    ) {
+        if (backdrop == null) {
+            Column(Modifier.padding(contentPadding),content=content)
+        } else {
+            // Backdrop is matchParentSize-only; the existing content owns layout.
+            Box {
+                backdrop()
+                Column(Modifier.padding(contentPadding),content=content)
+            }
+        }
+    }
 }

@@ -1,0 +1,72 @@
+package io.legado.app.ui.book.read
+
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import io.legado.app.lib.theme.UiGlassBlurStrength
+import io.legado.app.ui.widget.compose.AppDialogStyle
+import org.junit.Assert.*
+import org.junit.Test
+
+class ReaderMenuGlassPlanTest {
+    private fun plan(t: IntSize, b: IntSize, strength: UiGlassBlurStrength) =
+        ReaderMenuGlassPlan.allocate(true, t, b, strength)
+
+    @Test fun measuredHighDensitySharedBudget() {
+        val t = IntSize(931, 398)
+        val b = IntSize(850, 948)
+        val medium = plan(t, b, UiGlassBlurStrength.MEDIUM)
+        assertEquals(ReaderMenuGlassReason.BOTH, medium.reason)
+        assertEquals(370538, medium.topPixels)
+        assertEquals(805800, medium.bottomPixels)
+        assertEquals(1176338, medium.totalPixels)
+        val low = plan(t, b, UiGlassBlurStrength.LOW)
+        assertEquals(ReaderMenuGlassReason.TOP_ONLY_BUDGET, low.reason)
+        assertEquals(370538, low.totalPixels)
+        val exact = plan(IntSize(1000, 400), IntSize(1000, 800), UiGlassBlurStrength.MEDIUM)
+        assertEquals(1_200_000, exact.totalPixels)
+        assertEquals(ReaderMenuGlassReason.BOTH, exact.reason)
+        val high = plan(IntSize(1080, 480), IntSize(1000, 1050), UiGlassBlurStrength.HIGH)
+        assertEquals(ReaderMenuGlassReason.BOTH, high.reason)
+        assertEquals(1_568_400, high.totalPixels)
+    }
+
+    @Test fun deterministicPriorityAndFailClosedGeometry() {
+        val t = IntSize(1000, 400)
+        val b = IntSize(1000, 750)
+        val low = plan(t, b, UiGlassBlurStrength.LOW)
+        assertEquals(ReaderMenuGlassReason.BOTTOM_ONLY_BUDGET, low.reason)
+        assertEquals(0, low.topPixels)
+        assertEquals(750_000, low.bottomPixels)
+        assertEquals(ReaderMenuGlassReason.OVER_BUDGET,
+            plan(IntSize(Int.MAX_VALUE, Int.MAX_VALUE), IntSize(Int.MAX_VALUE, Int.MAX_VALUE), UiGlassBlurStrength.HIGH).reason)
+        assertEquals(ReaderMenuGlassReason.NOT_MEASURED,
+            plan(IntSize.Zero, b, UiGlassBlurStrength.HIGH).reason)
+        assertEquals(0, plan(t, b, UiGlassBlurStrength.OFF).totalPixels)
+        for (reason in listOf(ReaderMenuGlassReason.UNSUPPORTED, ReaderMenuGlassReason.TRANSITION,
+            ReaderMenuGlassReason.CONTRAST, ReaderMenuGlassReason.NO_SOURCE)) {
+            val fallback = ReaderMenuGlassPlan.allocate(false, t, b, UiGlassBlurStrength.HIGH, reason)
+            assertEquals(reason, fallback.reason)
+            assertEquals(0, fallback.totalPixels)
+        }
+    }
+
+    @Test fun tintProtectsActualLightAndDarkInkWithoutOpaqueFake() {
+        for ((surface, ink) in listOf(Color.White to Color.Black, Color.Black to Color.White)) {
+            val style = AppDialogStyle(ink, surface, surface, surface, ink, ink, ink, ink,
+                24.dp, 12.dp, FontFamily.Default, FontFamily.Default)
+            val tint = checkNotNull(readerMenuGlassTint(style, .25f))
+            assertTrue(tint.alpha < 1f)
+            for (source in listOf(Color.Black, Color.White, Color.Red, Color.Green, Color.Blue)) {
+                val bg = tint.compositeOver(source).luminance()
+                val fg = ink.luminance()
+                val ratio = (maxOf(bg, fg) + .05f) / (minOf(bg, fg) + .05f)
+                assertTrue("contrast=$ratio", ratio >= 4.5f)
+            }
+            assertNull(readerMenuGlassTint(style.copy(secondaryText = surface), .25f))
+        }
+    }
+}

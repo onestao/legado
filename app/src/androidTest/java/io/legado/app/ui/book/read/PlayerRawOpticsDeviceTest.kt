@@ -24,6 +24,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.IntRect
@@ -44,6 +46,9 @@ import io.legado.app.ui.book.audio.AudioPlayerScreen
 import io.legado.app.ui.book.audio.AudioPlayerUiState
 import io.legado.app.ui.book.read.config.AudioResourceManagementActivity
 import io.legado.app.ui.book.read.config.ReaderSheetStyle
+import io.legado.app.ui.book.read.config.RatePopupOpticsDiagnosticsKey
+import io.legado.app.ui.book.read.config.RatePopupOpticsSnapshot
+import io.legado.app.help.readaloud.speech.SpeechRoute
 import io.legado.app.ui.widget.compose.safeBackdropTint
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.Color
@@ -78,6 +83,279 @@ class PlayerRawOpticsDeviceTest {
         exercise(true,UiDesignEngine.MATERIAL_EXPRESSIVE,false,illustrated=true)
     @Test fun audioMiuixIllustratedCoverPrimaryOpticsAndCallbacks() =
         exercise(false,UiDesignEngine.MIUIX,true,illustrated=true)
+
+    // New hardware diagnostics, independent of the existing nine release gates.
+    @Test fun ttsMaterialLightActualGlobalRateSamplesReaderText() =
+        exerciseRateModal(UiDesignEngine.MATERIAL_EXPRESSIVE, false, "player-speed-global")
+    @Test fun ttsMiuixDarkActualCorrectionRateSamplesReaderText() =
+        exerciseRateModal(UiDesignEngine.MIUIX, true, "player-speed-correction")
+
+    private data class ModalObservation(val frame:IntRect, val exclusions:List<IntRect>,
+        val optics:RatePopupOpticsSnapshot?, val sourceInside:Boolean, val modalOutside:Boolean,
+        val ownerNames:List<String>, val nestedRawConsumer:Boolean, val density:Float)
+
+    private fun observeRateModal(activity:AudioResourceManagementActivity):ModalObservation? {
+        for (root in roots(activity.window.decorView)) {
+            val nodes=root.semanticsOwner.getAllSemanticsNodes(false)
+            fun tag(value:String)=nodes.firstOrNull{it.config.getOrNull(SemanticsProperties.TestTag)==value}
+            val frame=tag("speed-popup-frame") ?: continue
+            val source=checkNotNull(tag("player-rate-modal-source"))
+            fun inside(node:SemanticsNode, parent:SemanticsNode)=generateSequence(node.parent){it.parent}.any{it.id==parent.id}
+            val loc=IntArray(2);root.view.getLocationInWindow(loc)
+            fun rect(node:SemanticsNode):IntRect {
+                val b=node.boundsInRoot
+                return IntRect(loc[0]+b.left.roundToInt(),loc[1]+b.top.roundToInt(),
+                    loc[0]+b.right.roundToInt(),loc[1]+b.bottom.roundToInt())
+            }
+            val foreground=nodes.filter{inside(it,frame) && (
+                it.config.getOrNull(SemanticsProperties.Text)!=null ||
+                it.config.getOrNull(SemanticsProperties.ContentDescription)!=null ||
+                it.config.getOrNull(SemanticsProperties.TestTag)?.contains("slider")==true ||
+                it.config.getOrNull(SemanticsActions.OnClick)!=null)}
+                .map(::rect).filter{it.width>0 && it.height>0}
+            return ModalObservation(rect(frame),foreground,
+                frame.config.getOrNull(RatePopupOpticsDiagnosticsKey)?.invoke(),
+                inside(checkNotNull(tag("player-cover-atmosphere")),source)&&
+                    inside(checkNotNull(tag("player-control-dock")),source)&&
+                    nodes.any{inside(it,source)&&it.config.getOrNull(SemanticsProperties.Text)
+                        ?.any{t->t.text.contains("國國國")||t.text.contains("一一一")}==true},
+                !inside(frame,source)&&!inside(checkNotNull(tag("speed-popup-inline-host")),source),
+                nodes.mapNotNull{it.config.getOrNull(PlayerBackdropOwnerKey)},
+                nodes.any{inside(it,source)&&it.config.getOrNull(PlayerLensDiagnosticsKey)!=null},
+                activity.resources.displayMetrics.density)
+        }
+        return null
+    }
+
+    private fun exerciseRateModal(engine:UiDesignEngine,dark:Boolean,chip:String) {
+        assertEquals("io.legado.app.tts.test",app.packageName)
+        assertTrue(Build.VERSION.SDK_INT>=33)
+        val name="rate-modal-"+engine.name+"-"+chip
+        val prefs=app.defaultSharedPreferences
+        val oldTheme=AppConfig.themeMode;val oldThemePref=prefs.getString(PreferKey.themeMode,null)
+        val oldInk=AppConfig.isEInkMode;val oldDesign=UiDesignPreferences.read(app)
+        val oldBlur=UiDesignPreferences.readGlassBlur(app)
+        val oldRate=AppConfig.ttsSpeechRatePercent
+        File(out,"$name-metrics.txt").delete()
+        val runField=BaseReadAloudService::class.java.getDeclaredField("isRun").apply{isAccessible=true}
+        val pauseField=BaseReadAloudService::class.java.getDeclaredField("pause").apply{isAccessible=true}
+        val wasRunning=runField.getBoolean(null);val wasPaused=pauseField.getBoolean(null)
+        val cover=File(app.cacheDir,"$name-cover.png")
+        Bitmap.createBitmap(800,1200,Bitmap.Config.ARGB_8888).let{b->
+            try{drawIllustratedCover(Canvas(b));cover.outputStream().use{assertTrue(b.compress(Bitmap.CompressFormat.PNG,100,it))}}
+            finally{b.recycle()}
+        }
+        val saved=mutableListOf<Bitmap>()
+        try{
+            instrumentation.runOnMainSync{
+                val mode=if(dark)"2" else "1"
+                prefs.edit().putString(PreferKey.themeMode,mode).commit()
+                AppConfig.themeMode=mode;AppConfig.isEInkMode=false
+                UiDesignPreferences.write(app,oldDesign.copy(engine=engine,colorMode=UiDesignColorMode.SEED,
+                    seedArgb=0xff808080.toInt(),paletteStyle="NEUTRAL",glass=true,uiFontScale=10))
+                UiDesignPreferences.writeGlassBlur(app,UiGlassBlurStrength.HIGH)
+            }
+            ActivityScenario.launch<AudioResourceManagementActivity>(
+                Intent(app,AudioResourceManagementActivity::class.java)).use{scenario->
+                var player:ReadAloudPlayerPanel?=null
+                val getter=ReadAloudPlayerPanel::class.java.getDeclaredMethod("getUiState").apply{isAccessible=true}
+                val setter=ReadAloudPlayerPanel::class.java.getDeclaredMethod("setUiState",ReadAloudPlayerPanel.PlayerUiState::class.java).apply{isAccessible=true}
+                fun bind(alternate:Boolean){
+                    scenario.onActivity{
+                        val panel=checkNotNull(player)
+                        val current=getter.invoke(panel) as ReadAloudPlayerPanel.PlayerUiState
+                        // Same real CJK text layout, alternating broad blocks and fine glyph
+                        // density; cover, route, active cue and foreground modal stay fixed.
+                        val dense="國".repeat(12);val thin="一".repeat(12)
+                        val rows=List(6){i->if((i<3) != alternate)dense else thin}
+                        val text=rows.joinToString("\n")
+                        val cues=(0..4).map{i->
+                            val body=if(i==2)text else if((i%2==0)!=alternate)dense else thin
+                            ReadAloudPlayerPanel.TextCueUi(i+1,body,i==2,"rate-fixture-$i",i,i*20)
+                        }
+                        setter.invoke(panel,current.copy(bookName="Local fixture",chapterTitle="Chapter 1",
+                            coverUrl=cover.absolutePath,coverForcePath=true,coverAllowNameOverlay=false,
+                            playing=false,serviceRunning=true,foregroundActive=true,expanded=true,
+                            panelPhase=ReadAloudPlayerPanel.PanelPhase.Expanded,
+                            mode=ReadAloudPlayerPanel.DisplayMode.Text,multiRoleEnabled=true,
+                            paragraphCount=5,paragraphIndex=2,paragraphText=text,paragraphKey="rate-fixture-2",
+                            chapterKey="rate-fixture",chapterCount=2,chapterIndexText="1/2",currentCueIndex=2,
+                            textCues=cues,focusText=ReadAloudPlayerPanel.FocusTextUi("rate-fixture-2",2,text),
+                            speechRate=100,followSystemSpeechRate=false,voiceSpeedCorrection=1f,
+                            actualRoute=SpeechRoute(engineType=SpeechRoute.ENGINE_HTTP,engineValue="local-rate-fixture"),
+                            actualEngineName="Local fixture engine"))
+                    }
+                }
+                fun click(tag:String){
+                    var clicked=false
+                    scenario.onActivity{activity->
+                        for(root in roots(activity.window.decorView)){
+                            val n=root.semanticsOwner.getAllSemanticsNodes(false)
+                                .firstOrNull{it.config.getOrNull(SemanticsProperties.TestTag)==tag} ?: continue
+                            clicked=checkNotNull(n.config.getOrNull(SemanticsActions.OnClick)?.action)()
+                            break
+                        }
+                    }
+                    assertTrue("Actual control $tag",clicked)
+                }
+                fun modal(label:String,check:(ModalObservation)->Boolean):ModalObservation{
+                    val deadline=SystemClock.uptimeMillis()+15_000
+                    var latest:ModalObservation?=null
+                    while(SystemClock.uptimeMillis()<deadline){
+                        scenario.onActivity{latest=observeRateModal(it)}
+                        latest?.takeIf(check)?.let{return it}
+                        SystemClock.sleep(80)
+                    }
+                    throw AssertionError("Actual modal $label: $latest")
+                }
+                fun real(label:String)=snapshot(scenario,"$name-$label").also{saved+=it}
+                fun requireOptics(o:ModalObservation){
+                    val d=checkNotNull(o.optics)
+                    assertTrue(o.sourceInside && o.modalOutside)
+                    assertEquals(listOf("MODAL"),o.ownerNames)
+                    assertFalse("No recursive dock primary consumer",o.nestedRawConsumer)
+                    assertTrue(d.rendered&&d.currentStatic&&d.captures>0&&d.consumerDraws>0)
+                    val recorded=checkNotNull(d.recordedSize)
+                    val rect=checkNotNull(d.captureRect)
+                    assertTrue(rect.width>=o.frame.width-2&&rect.height>=o.frame.height-2)
+                    assertTrue(recorded.width>0&&recorded.height>0&&
+                        recorded.width.toLong()*recorded.height<=d.captureBudget&&d.captureBudget<=1_600_000)
+                    val tint=Color(checkNotNull(d.tintArgb))
+                    assertTrue(tint.alpha<1f)
+                    for(ink in d.foregrounds.map{Color(it)})for(bg in listOf(Color.Black,Color.White)){
+                        val surface=tint.compositeOver(bg)
+                        val fg=ink.compositeOver(surface).luminance();val back=surface.luminance()
+                        assertTrue("Actual modal role AA on either source extreme",(maxOf(fg,back)+.05f)/(minOf(fg,back)+.05f)>=4.5f)
+                    }
+                }
+                try{
+                    scenario.onActivity{activity->
+                        runField.setBoolean(null,true);pauseField.setBoolean(null,true)
+                        player=ReadAloudPlayerPanel(activity).apply{
+                            visibility=View.GONE
+                            attach(activity,object:ReadAloudPlayerPanel.CallBack{
+                                override fun showMenuBar(){}
+                                override fun openChapterList(){}
+                                override fun onClickReadAloud(){}
+                                override fun finish(){}
+                                override fun openBookCharacters(){}
+                                override fun onReadAloudPlayerVisibilityChanged(visible:Boolean){}
+                            })
+                        }
+                        val panel=checkNotNull(player)
+                        activity.setContentView(FrameLayout(activity).apply{addView(panel,FrameLayout.LayoutParams(-1,-1))})
+                        panel.setForegroundActive(true);panel.openFromBottom(force=true)
+                    }
+                    await(scenario,"player-transport-play","actual player mount"){true}
+                    bind(false)
+                    await(scenario,"player-transport-play","real local cover and dock"){it.coverReady&&it.sample?.sampleAvailable==true}
+                    SystemClock.sleep(450)
+                    val rawA=real("unobscured-a")
+                    bind(true);SystemClock.sleep(450)
+                    val rawB=real("unobscured-b")
+                    bind(false);SystemClock.sleep(450)
+                    click(chip)
+                    val a=modal("real static capture A"){it.optics?.let{d->d.rendered&&d.currentStatic}==true}
+                    requireOptics(a)
+                    val aOptics=checkNotNull(a.optics)
+                    val opticalA=real("blur-a")
+                    SystemClock.sleep(500)
+                    val idle=modal("idle stable capture"){it.optics?.currentStatic==true}
+                    assertEquals(aOptics.captures,checkNotNull(idle.optics).captures)
+                    val repeatA=real("blur-a-idle")
+                    bind(true)
+                    val b=modal("new real static capture B"){it.optics?.let{d->d.rendered&&d.currentStatic&&d.captures>aOptics.captures}==true}
+                    requireOptics(b)
+                    assertEquals(a.frame,b.frame)
+                    assertEquals(aOptics.tintArgb,checkNotNull(b.optics).tintArgb)
+                    val opticalB=real("blur-b")
+                    scenario.onActivity{UiDesignPreferences.writeGlassBlur(app,UiGlassBlurStrength.OFF)}
+                    modal("genuine ordinary fallback"){it.optics==null}
+                    val offB=real("off-b")
+                    bind(false);SystemClock.sleep(450)
+                    assertNull(modal("ordinary no capture on source update"){it.optics==null}.optics)
+                    val offA=real("off-a")
+                    proveRateModalSource(a,rawA,rawB,opticalA,repeatA,opticalB,offA,offB,name)
+                    click("speed-popup-close")
+                    await(scenario,"player-transport-play","real player retained after modal close"){it.sample==null}
+                    scenario.onActivity{activity->assertNull(observeRateModal(activity))}
+                    assertEquals("Opening/closing actual popup never changes global speech rate",oldRate,AppConfig.ttsSpeechRatePercent)
+                }finally{scenario.onActivity{player?.setForegroundActive(false)}}
+            }
+        }finally{
+            saved.forEach{it.recycle()}
+            instrumentation.runOnMainSync{
+                runField.setBoolean(null,wasRunning);pauseField.setBoolean(null,wasPaused)
+                prefs.edit().also{if(oldThemePref==null)it.remove(PreferKey.themeMode)else it.putString(PreferKey.themeMode,oldThemePref)}.commit()
+                AppConfig.themeMode=oldTheme;AppConfig.isEInkMode=oldInk
+                UiDesignPreferences.write(app,oldDesign);UiDesignPreferences.writeGlassBlur(app,oldBlur)
+            }
+            cover.delete()
+        }
+    }
+
+    private fun proveRateModalSource(o:ModalObservation,rawA:Bitmap,rawB:Bitmap,
+        modalA:Bitmap,idle:Bitmap,modalB:Bitmap,offA:Bitmap,offB:Bitmap,name:String){
+        val images=listOf(rawA,rawB,modalA,idle,modalB,offA,offB)
+        assertTrue(images.all{it.width==rawA.width&&it.height==rawA.height})
+        val frame=o.frame
+        val margin=(20*o.density).roundToInt()
+        val step=(12*o.density).roundToInt().coerceAtLeast(4)
+        val d=checkNotNull(o.optics)
+        val tint=checkNotNull(d.tintArgb)
+        val keep=1-AndroidColor.alpha(tint)/255.0
+        // Reconstructed control from each actual unobscured PixelCopy image,
+        // clearly marked analytical, not a hardware no-blur render.
+        for((label,raw) in listOf("a" to rawA,"b" to rawB)){
+            val reference=raw.copy(Bitmap.Config.ARGB_8888,true)
+            try{
+                Canvas(reference).drawRect(frame.left.toFloat(),frame.top.toFloat(),
+                    frame.right.toFloat(),frame.bottom.toFloat(),Paint().apply{color=tint})
+                File(out,"$name-analytical-tint-only-$label.png").outputStream().use{
+                    assertTrue(reference.compress(Bitmap.CompressFormat.PNG,100,it))
+                }
+            }finally{reference.recycle()}
+        }
+        fun luma(color:Int)=.2126*AndroidColor.red(color)+.7152*AndroidColor.green(color)+.0722*AndroidColor.blue(color)
+        fun diff(a:Bitmap,b:Bitmap,x:Int,y:Int)=luma(a.getPixel(x,y))-luma(b.getPixel(x,y))
+        fun usable(x:Int,y:Int)=o.exclusions.none{r->x>=r.left-2&&x<r.right+2&&y>=r.top-2&&y<r.bottom+2}
+        assertTrue(frame.left+margin>=0&&frame.top+margin>=0&&frame.right-margin<=rawA.width&&frame.bottom-margin<=rawA.height)
+        val referenceBlocks=mutableListOf<Double>();val modalBlocks=mutableListOf<Double>()
+        var n=0;var noise=0.0;var opaqueNoise=0.0;var fineRef=0.0;var fineModal=0.0;var fineN=0
+        for(y0 in frame.top+margin until frame.bottom-margin step step)for(x0 in frame.left+margin until frame.right-margin step step){
+            var ref=0.0;var shown=0.0;var count=0
+            for(y in y0 until minOf(y0+step,frame.bottom-margin))for(x in x0 until minOf(x0+step,frame.right-margin)){
+                if(!usable(x,y))continue
+                val predicted=keep*diff(rawA,rawB,x,y)
+                val actual=diff(modalA,modalB,x,y)
+                ref+=predicted;shown+=actual;count++;n++
+                noise+=abs(diff(modalA,idle,x,y));opaqueNoise+=abs(diff(offA,offB,x,y))
+                if(x+1<frame.right-margin&&usable(x+1,y)){
+                    fineRef+=abs(predicted-keep*diff(rawA,rawB,x+1,y))
+                    fineModal+=abs(actual-diff(modalA,modalB,x+1,y));fineN++
+                }
+            }
+            if(count>=step*step/4){referenceBlocks+=ref/count;modalBlocks+=shown/count}
+        }
+        assertTrue("Predeclared unoccluded ROI must be large",n>=1000&&referenceBlocks.size>=8&&fineN>0)
+        val refBroad=referenceBlocks.map{abs(it)}.average()
+        val actualBroad=modalBlocks.map{abs(it)}.average()
+        val refMean=referenceBlocks.average();val actualMean=modalBlocks.average()
+        val numerator=referenceBlocks.indices.sumOf{(referenceBlocks[it]-refMean)*(modalBlocks[it]-actualMean)}
+        val den=sqrt(referenceBlocks.sumOf{(it-refMean)*(it-refMean)}*modalBlocks.sumOf{(it-actualMean)*(it-actualMean)})
+        val corr=if(den>0)numerator/den else 0.0
+        val broadTransfer=actualBroad/refBroad.coerceAtLeast(.001)
+        val fineTransfer=fineModal/fineRef.coerceAtLeast(.001)
+        val msg="ROI=$n blocks=${referenceBlocks.size} tint=${tint.toUInt().toString(16)} refBroad=$refBroad actualBroad=$actualBroad corr=$corr broadTransfer=$broadTransfer fineTransfer=$fineTransfer idleNoise=${noise/n} offNoise=${opaqueNoise/n} capture=$d"
+        File(out,"$name-metrics.txt").writeText(msg+"\n")
+        android.util.Log.i("LegadoPlayerOptics",msg)
+        // This analytical same-tint reference is intentionally not claimed as
+        // a real no-blur-rendered control; that debug hook is a separate gate.
+        assertTrue("Actual unobscured synthetic text has nontrivial broad+fine evidence",refBroad>=3.0&&fineRef/fineN>=.3)
+        assertTrue("Actual modal samples changing source beyond repeated-frame noise",actualBroad>maxOf(3.0,3*noise/n)&&corr>.5)
+        assertTrue("Actual fine source edges attenuated more than broad source variation",fineTransfer*2<=broadTransfer)
+        assertTrue("Glass off does not sample changing text",opaqueNoise/n<=maxOf(1.0,3*noise/n))
+    }
 
     private data class Observation(val button: IntRect, val sample: PlayerLensDeviceSnapshot?, val coverReady: Boolean,val coverUnavailable:Boolean, val localScrim:Boolean,val ordinaryScrim:Boolean,
         val screenOffsetX: Int, val screenOffsetY: Int, val coverFallbackRequested: Boolean)

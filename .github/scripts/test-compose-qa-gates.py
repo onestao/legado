@@ -201,6 +201,31 @@ class GateTests(unittest.TestCase):
             source.write_text(value)
             verify(self.base)
 
+    def test_reader_glass_exact_new_receipts_and_source(self):
+        group="reader-glass"
+        names=DEFS["READER_GLASS_GROUPS"][group]
+        captures=DEFS["READER_GLASS_CAPTURES"]
+        self.assertEqual((len(names),len(captures),len(DEFS["READER_GLASS_XML_ONLY"])),(7,3,4))
+        self.assertEqual(self.cli("methods",group).stdout.splitlines(),list(names))
+        DEFS["validate_reader_glass_source"](SCRIPT.parent.parent.parent)
+        for method in names:
+            for image in self.images.iterdir(): image.unlink()
+            write_report(self.xml,[method])
+            self.assertFails(self.native(method,"stage6-a"),"not in exact")
+            expected=captures.get(method,{})
+            if expected:
+                self.assertFails(self.native(method,group),"no actual PNG")
+                for name,size in expected.items():
+                    (self.images/name).write_bytes(fixture_png(size[0]-1,size[1]))
+                    self.assertFails(self.native(method,group),"invalid exact screenshot size")
+                    (self.images/name).write_bytes(fixture_png(*size))
+            self.assertEqual(self.native(method,group).returncode,0)
+            (self.images/"unexpected.png").write_bytes(fixture_png())
+            self.assertFails(self.native(method,group),"wrong exact Phase6 capture")
+            (self.images/"unexpected.png").unlink()
+            write_report(self.xml,[method],status="skipped")
+            self.assertFails(self.native(method,group),"failed/error/skipped")
+
     def test_phase4_main_exact_before_after_and_lifecycle_only(self):
         main=GROUPS["stage4-e"]
         visual=main[0]

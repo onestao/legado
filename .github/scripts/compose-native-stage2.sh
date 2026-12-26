@@ -24,6 +24,7 @@ case "$GROUP" in
   stage6-d) EXPECTED=6 ;;
   stage6-e) EXPECTED=5 ;;
   stage6-f) EXPECTED=3 ;;
+  reader-glass) EXPECTED=7 ;;
   *) echo "Unknown native gate $GROUP" >&2; exit 2 ;;
 esac
 RESULT_BASENAME="compose-native-$GROUP-results"
@@ -103,9 +104,9 @@ ARGS=(
   "-PVERSION_NAME=$R2_VERSION_NAME"
   "-PVERSION_CODE=$R2_VERSION_CODE"
   -PRELEASE_STORE_FILE=ci-debug.keystore
-  -PRELEASE_STORE_PASSWORD=legado-ci-debug
-  -PRELEASE_KEY_ALIAS=legado-ci-debug
-  -PRELEASE_KEY_PASSWORD=legado-ci-debug
+  "-PRELEASE_STORE_PASSWORD=${NATIVE_QA_TEST_SIGNING:?missing disposable test keystore configuration}"
+  "-PRELEASE_KEY_ALIAS=$NATIVE_QA_TEST_SIGNING"
+  "-PRELEASE_KEY_PASSWORD=$NATIVE_QA_TEST_SIGNING"
   -Dorg.gradle.jvmargs="-XX:+UseParallelGC -Xmx4g -Xms256m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8"
 )
 # On GitHub's disposable runner, recognize only Java Gradle Test Executor

@@ -2474,17 +2474,28 @@ private fun ReadAloudPlayerContent(
             val backdrop = settledBackdrop.takeIf { backdropOwner == PlayerBackdropOwner.DOCK }
             val dockGeometry=remember{PlayerDockGeometry()}
             val exposedRegion=dockGeometry.region.takeIf{backdrop!=null}
+            val modalSource = settledBackdrop.takeIf { backdropOwner == PlayerBackdropOwner.MODAL }
+            // Only this owner captures the real text-bearing player behind the inline
+            // rate dialog. The dialog and its dim scrim are later siblings outside
+            // this Box. Dock/sheet use ordinary material while MODAL owns the handle;
+            // never capture a subtree with its own glass consumer or stack recordings.
+            val modalSourceModifier = if (backdropOwner == PlayerBackdropOwner.MODAL) {
+                Modifier.testTag("player-rate-modal-source").legadoBackdropSource(modalSource,
+                    sourceVersion = playerRateBackdropVersion(state, coverVersion, activeSheet, sheetVisible),
+                    animated = fluidMoving)
+            } else Modifier
             Box(modifier = Modifier.fillMaxSize()
+                .then(modalSourceModifier)
                 .then(if (rateModalVisible) Modifier.semantics { hideFromAccessibility() } else Modifier)) {
-                // The one real full-bleed atmosphere is a sibling of every consumer.
-                // It excludes reader text, dock, sheet and modal. Do not claim
-                // foreground text refraction or include transient playback clocks.
+                // Dock/sheet continue to record only the trusted, contrast-bounded
+                // atmosphere. The separately owned modal samples its real parent
+                // player content above; do not record the atmosphere a second time.
                 SharedPlayerAtmosphere(
                     state = PlayerAtmosphereInput(state.coverUrl, state.sourceOrigin, state.coverForcePath, state.foregroundActive, state.playing),
                     colors = colors,
                     animateFluid = !sceneFullscreenActive,
                     modifier = Modifier.playerBackdropOwner(backdropOwner)
-                        .legadoBackdropSource(settledBackdrop,
+                        .legadoBackdropSource(settledBackdrop.takeUnless { backdropOwner == PlayerBackdropOwner.MODAL },
                             sourceVersion = listOf(coverVersion,exposedRegion), animated = fluidMoving && !sceneFullscreenActive),
                     onCoverChanged = { coverContentVersion++ },dockGeometry=dockGeometry,exposedRegion=exposedRegion
                 )
@@ -2831,6 +2842,29 @@ private fun ReadAloudPlayerContent(
         }
     }
 }
+
+/**
+ * The real modal source is the already-visible player, not another rendering or
+ * synthetic backdrop. A paused player is static until a meaningful visual input
+ * changes; source revisions do not follow a timer/consumer/slider-draft clock.
+ * The source recorder still imposes the existing CENTER region, margin and pixel
+ * budget. Only the active modal uses this projection; it is never logged/stored.
+ */
+private fun playerRateBackdropVersion(state: ReadAloudPlayerPanel.PlayerUiState,
+    coverVersion: Any, sheet: PlayerSheet, sheetVisible: Boolean): List<Any?> = listOf(
+    coverVersion, state.mode, state.bookName, state.author, state.coverAllowNameOverlay,
+    state.chapterTitle, state.chapterIndexText, state.chapterKey, state.paragraphKey,
+    state.paragraphText, state.paragraphIndex, state.paragraphCount, state.paragraphSequence,
+    state.currentCueIndex, state.focusText, state.nearbyParagraphs, state.textCues, state.sceneSegments,
+    state.playing, state.playbackBusy, state.playbackPhase, state.progress, state.progressText,
+    state.chapterIndex, state.chapterCount, state.timerMinute, state.speechRate,
+    state.followSystemSpeechRate, state.voiceSpeedCorrection, state.voiceSpeedSource,
+    state.voiceSpeedFollowSystemBlocked, state.actualRouteFallback, state.actualEngineName, state.actualSpeakerName,
+    state.multiRoleEnabled, state.roleStatusText, state.roleStatusVisible, state.roleStatusRunning,
+    state.roleStatusError, state.roleBlockingCurrentContent, state.roleBlockingText,
+    sheet, sheetVisible, if (sheetVisible) state.chapterPreview else null,
+    if (sheetVisible) state.ttsEngines else null, if (sheetVisible) state.characterPreview else null
+)
 
 private enum class PlayerSheet {
     None,

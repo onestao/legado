@@ -25,6 +25,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.heightIn
@@ -50,6 +51,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -58,7 +61,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.IntSize
 import androidx.core.graphics.toColorInt
 import io.legado.app.R
 import io.legado.app.constant.BookType
@@ -76,6 +81,10 @@ import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.source.getSourceType
 import io.legado.app.lib.dialogs.alert
 import io.legado.app.lib.theme.UiCorner
+import io.legado.app.lib.theme.UiGlassPolicy
+import io.legado.app.lib.theme.UiGlassBlurStrength
+import io.legado.app.lib.theme.rememberUiDesignSettings
+import io.legado.app.lib.theme.rememberUiGlassBlurStrength
 import io.legado.app.lib.theme.bottomBackground
 import io.legado.app.lib.theme.rememberThemeUiPalette
 import io.legado.app.lib.theme.titleTypeface
@@ -105,6 +114,11 @@ class ReadMenu @JvmOverloads constructor(
 
     // region Public API
     var canShowMenu: Boolean = false
+
+    /** Only the real sibling reader page, never a root containing the menu. */
+    fun setGlassSampleSource(source: ViewGroup?) {
+        glassSampleSource = source
+    }
 
     fun reset() {
         updateColorConfig()
@@ -345,6 +359,7 @@ class ReadMenu @JvmOverloads constructor(
     private var customButtonMetadata by mutableStateOf(emptyMap<Long, ReadMenuCustomButton>())
     private var bottomMenuBounds by mutableStateOf<RectF?>(null)
     private var colorTick by mutableIntStateOf(0)
+    private var glassSampleSource by mutableStateOf<ViewGroup?>(null)
     // endregion
 
     init {
@@ -367,6 +382,7 @@ class ReadMenu @JvmOverloads constructor(
         bottomMenuVisibility = MutableTransitionState(false)
         bottomMenuBounds = null
         canShowMenu = false
+        glassSampleSource = null
         contentObserver?.let {
             context.contentResolver.unregisterContentObserver(it)
             contentObserver = null
@@ -379,6 +395,35 @@ class ReadMenu @JvmOverloads constructor(
         colorTick
         val themeSignature = rememberThemeUiPalette().signature
         val style = rememberReadMenuStyle()
+        val strength = rememberUiGlassBlurStrength()
+        val settings = rememberUiDesignSettings()
+        val controller = remember { ReaderMenuGlassController() }
+        var measuredTop by remember { mutableStateOf(IntSize.Zero) }
+        var measuredBottom by remember { mutableStateOf(IntSize.Zero) }
+        val topSettled = topMenuVisibility.isIdle && topMenuVisibility.currentState && topMenuVisibility.targetState
+        val bottomSettled = bottomMenuVisibility.isIdle && bottomMenuVisibility.currentState && bottomMenuVisibility.targetState
+        val sampleSource = glassSampleSource
+        // Real geometry only after both animations settle; avoid sampling
+        // transformed/off-source areas while showing or dismissing the menu.
+        val unavailable = when {
+            AppConfig.isEInkMode || !settings.glass || strength == UiGlassBlurStrength.OFF -> ReaderMenuGlassReason.DISABLED
+            sampleSource == null -> ReaderMenuGlassReason.NO_SOURCE
+            !topSettled || !bottomSettled -> ReaderMenuGlassReason.TRANSITION
+            !UiGlassPolicy.allowed(context) -> ReaderMenuGlassReason.UNSUPPORTED
+            else -> null
+        }
+        val level = if (AppConfig.bottomBarEffectMode == "frosted") AppConfig.frostedGlassLevel
+            else AppConfig.liquidGlassLevel
+        val tint = if (unavailable == null) remember(style.surface, style.primaryText, style.secondaryText, style.accent, level) {
+            readerMenuGlassTint(style, level.coerceIn(0, 100) / 100f)
+        } else null
+        val allocation = ReaderMenuGlassPlan.allocate(unavailable == null && tint != null,
+            measuredTop, measuredBottom, strength, unavailable ?: ReaderMenuGlassReason.CONTRAST)
+        val topGlass = allocation.topPixels > 0
+        val bottomGlass = allocation.bottomPixels > 0
+        // Reconfigure one owner atomically; no independent budget races.
+        SideEffect { controller.configure(sampleSource, strength, allocation) }
+        DisposableEffect(controller) { onDispose { controller.clear() } }
         val spatial = readerSpatialMotion(menuAnimationEnabled, fast = true)
         val effects = readerEffectsMotion(menuAnimationEnabled)
         LaunchedEffect(closeEpoch, topMenuVisibility.isIdle, bottomMenuVisibility.isIdle,
@@ -412,16 +457,21 @@ class ReadMenu @JvmOverloads constructor(
                 val statusBarHeight = WindowInsets.statusBars
                     .asPaddingValues()
                     .calculateTopPadding()
+                Box(Modifier.fillMaxWidth().onSizeChanged {
+                    if (measuredTop != it) measuredTop = it
+                }) {
+                    if (topGlass && tint != null) {
+                        ReaderMenuGlassLayer(controller, ReaderMenuGlassSlot.TOP, strength,
+                            style.surface, tint, 0.dp)
+                    }
+                    val surfaceColor = if (topGlass) Color.Transparent else style.surface
                 Column(
-                    modifier = Modifier.fillMaxWidth().background(style.surface)
+                    modifier = Modifier.fillMaxWidth().background(surfaceColor)
                         .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                 ) {
-                    // 状态栏占位（带背景色，衔接顶栏）
+                    // One shared sampler (when admitted) also covers the status padding.
                     Spacer(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(statusBarHeight)
-                            .background(style.surface)
+                        modifier = Modifier.fillMaxWidth().height(statusBarHeight)
                     )
                     // Toolbar（书名 + 换源/刷新/缓存 + 三点菜单）
                     ReadMenuTitleBar(
@@ -459,7 +509,8 @@ class ReadMenu @JvmOverloads constructor(
                             onHelpClick = { callBack.showHelp() }
                         ),
                         style = style,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth(),
+                        surfaceColor = surfaceColor
                     )
                     if (AppConfig.showReadTitleBarAddition) {
                         // 操作栏（章节信息 + 操作按钮）
@@ -496,10 +547,12 @@ class ReadMenu @JvmOverloads constructor(
                                 }
                             ),
                             style = style,
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth(),
+                            surfaceColor = surfaceColor
                         )
                     }
                 }
+                } // top glass owner
             }
 
             // 底部菜单
@@ -509,14 +562,28 @@ class ReadMenu @JvmOverloads constructor(
                 enter = slideInVertically(animationSpec = spatial) { it } + fadeIn(effects),
                 exit = slideOutVertically(animationSpec = spatial) { it } + fadeOut(effects)
             ) {
-                ReadMenuBottomPanel(style = style)
+                val layer: (@Composable BoxScope.() -> Unit)? =
+                    if (bottomGlass && tint != null) {
+                        {
+                            val radius = style.panelRadius.coerceIn(24.dp, 32.dp)
+                            ReaderMenuGlassLayer(controller, ReaderMenuGlassSlot.BOTTOM, strength,
+                                style.surface, tint, radius)
+                        }
+                    } else null
+                ReadMenuBottomPanel(style = style, backdrop = layer, onSize = {
+                    if (measuredBottom != it) measuredBottom = it
+                })
             }
         }
         } // CompositionLocalProvider
     }
 
     @Composable
-    private fun ReadMenuBottomPanel(style: AppDialogStyle) {
+    private fun ReadMenuBottomPanel(
+        style: AppDialogStyle,
+        backdrop: (@Composable BoxScope.() -> Unit)? = null,
+        onSize: (IntSize) -> Unit
+    ) {
         val layout = if (directReader) {
             ReadMenuButtonConfig.forDirectReader(
                 buttonLayout,
@@ -538,7 +605,8 @@ class ReadMenu @JvmOverloads constructor(
             contentAlignment = Alignment.BottomCenter) {
         ReaderFloatingMenuSurface(
             style = style,
-            modifier = Modifier.heightIn(max = maxHeight * 0.66f),
+            modifier = Modifier.heightIn(max = maxHeight * 0.66f).onSizeChanged(onSize),
+            backdrop = backdrop,
             onBounds = { coordinates ->
                 val pos = coordinates.localToWindow(androidx.compose.ui.geometry.Offset.Zero)
                 val size = coordinates.size

@@ -244,7 +244,29 @@ PHASE6_EF_XML_ONLY = {
 PHASE6_NATIVE_GROUPS = {**PHASE6_GROUPS, **PHASE6_EF_GROUPS}
 PHASE6_NATIVE_CAPTURES = {**PHASE6_CAPTURES, **PHASE6_EF_CAPTURES}
 PHASE6_NATIVE_XML_ONLY = PHASE6_XML_ONLY | PHASE6_EF_XML_ONLY
-ALL_GROUPS = {**GROUPS, **PHASE6_NATIVE_GROUPS}
+# Additive regression contract: do not reinterpret any previous receipt.
+READER_GLASS_PLAN = READ + "ReaderMenuGlassPlanTest"
+READER_GLASS_CONTROLLER = READ + "ReaderMenuGlassControllerTest"
+READER_GLASS_CHROME = READ + "NativeReaderFloatingChromeTest"
+READER_GLASS_GROUPS = {"reader-glass": (
+    *methods(READER_GLASS_PLAN, "measuredHighDensitySharedBudget",
+        "deterministicPriorityAndFailClosedGeometry", "tintProtectsActualLightAndDarkInkWithoutOpaqueFake"),
+    *methods(READER_GLASS_CONTROLLER, "releasesBeforeReallocatingAndRejectsOversizeWithoutChangingDefault"),
+    *methods(READER_GLASS_CHROME, "actualFloatingSurfaceAndActions",
+        "narrowShortLargeTextAllConfiguredActionsReachable", "actualGlassLayerSoftwareFallbackPreservesActions"),
+)}
+READER_GLASS_SOURCE_FILES = {cls: "app/src/test/java/" + cls.replace(".", "/") + ".kt"
+                             for cls in (READER_GLASS_PLAN, READER_GLASS_CONTROLLER, READER_GLASS_CHROME)}
+READER_GLASS_CAPTURES = {
+    READER_GLASS_CHROME + ".actualFloatingSurfaceAndActions": {"reader-floating-chrome-360-640.png": (360, 640)},
+    READER_GLASS_CHROME + ".narrowShortLargeTextAllConfiguredActionsReachable": {"reader-floating-chrome-280-320.png": (280, 320)},
+    READER_GLASS_CHROME + ".actualGlassLayerSoftwareFallbackPreservesActions": {"reader-menu-glass-software-fallback.png": (360, 640)},
+}
+READER_GLASS_XML_ONLY = set(READER_GLASS_GROUPS["reader-glass"]) - set(READER_GLASS_CAPTURES)
+EXACT_NATIVE_GROUPS = {**PHASE6_NATIVE_GROUPS, **READER_GLASS_GROUPS}
+EXACT_NATIVE_CAPTURES = {**PHASE6_NATIVE_CAPTURES, **READER_GLASS_CAPTURES}
+EXACT_NATIVE_XML_ONLY = PHASE6_NATIVE_XML_ONLY | READER_GLASS_XML_ONLY
+ALL_GROUPS = {**GROUPS, **EXACT_NATIVE_GROUPS}
 
 BACKUP_XML_ONLY = ("io.legado.app.help.storage.NativeAiProviderBackupRoundTripTest."
                    "actualZipRestoresOrderDefaultAndExplicitFollowOverTargetOverride")
@@ -351,6 +373,15 @@ def validate_manifest():
         raise ValueError("wrong exact Phase6 E/F visual/XML-only partition")
     if set(PHASE6_EF_SOURCE_FILES) != {name.rsplit(".", 1)[0] for name in phase6_ef}:
         raise ValueError("wrong Phase6 E/F exact source class scope")
+    reader_glass = list(READER_GLASS_GROUPS["reader-glass"])
+    if (len(reader_glass) != 7 or len(set(reader_glass)) != 7
+            or set(reader_glass) & (set(flattened) | set(phase6) | set(phase6_ef))):
+        raise ValueError("wrong reader glass regression scope")
+    if (set(READER_GLASS_CAPTURES) & READER_GLASS_XML_ONLY
+            or set(READER_GLASS_CAPTURES) | READER_GLASS_XML_ONLY != set(reader_glass)
+            or len(READER_GLASS_CAPTURES) != 3 or len(READER_GLASS_XML_ONLY) != 4
+            or set(READER_GLASS_SOURCE_FILES) != {m.rsplit(".", 1)[0] for m in reader_glass}):
+        raise ValueError("wrong reader glass visual/XML contract")
 
 
 def validate_phase6_source(root, groups=PHASE6_GROUPS, sources=PHASE6_SOURCE_FILES):
@@ -378,6 +409,10 @@ def validate_phase6_source(root, groups=PHASE6_GROUPS, sources=PHASE6_SOURCE_FIL
 def validate_phase6_ef_source(root):
     """Separate E/F source declaration manifest; never Android execution proof."""
     validate_phase6_source(root, PHASE6_EF_GROUPS, PHASE6_EF_SOURCE_FILES)
+
+
+def validate_reader_glass_source(root):
+    validate_phase6_source(root, READER_GLASS_GROUPS, READER_GLASS_SOURCE_FILES)
 
 
 def case_failed(case):
@@ -465,18 +500,18 @@ def verify_native(folder, cls, method, group):
     nonvisual = ((group == "stage2" and key == BACKUP_XML_ONLY)
                  or (group == "stage4-d" and key in GROUPS["stage4-d"])
                  or (group == "stage4-e" and key == MAIN_LIFECYCLE)
-                 or (group in PHASE6_NATIVE_GROUPS and key in PHASE6_NATIVE_XML_ONLY))
+                 or (group in EXACT_NATIVE_GROUPS and key in EXACT_NATIVE_XML_ONLY))
     if not images and not nonvisual:
         raise ValueError("no actual PNG evidence")
     required = CAPTURES.get(key, set())
     if not required.issubset({image.name for image in images}):
         raise ValueError(f"missing exact independently drawn capture(s): {sorted(required - {image.name for image in images})}")
-    if group in PHASE6_NATIVE_GROUPS:
-        expected_names = set(PHASE6_NATIVE_CAPTURES.get(key, {}))
+    if group in EXACT_NATIVE_GROUPS:
+        expected_names = set(EXACT_NATIVE_CAPTURES.get(key, {}))
         if {image.name for image in images} != expected_names:
             raise ValueError(f"wrong exact Phase6 capture set: {key}, expected {sorted(expected_names)}")
     for image in images:
-        exact_size = (PHASE6_NATIVE_CAPTURES.get(key, {}).get(image.name) if group in PHASE6_NATIVE_GROUPS
+        exact_size = (EXACT_NATIVE_CAPTURES.get(key, {}).get(image.name) if group in EXACT_NATIVE_GROUPS
                       else MAIN_CAPTURE_DIMS.get(key, {}).get(image.name) if group == "stage4-e" else None)
         validate_png(image, strict, exact_size)
     print("PASS exact executed method", cls, method, "screenshots", len(images))

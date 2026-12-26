@@ -78,6 +78,7 @@ import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.SemanticsPropertyKey
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.dialog
 import androidx.compose.ui.semantics.paneTitle
@@ -86,10 +87,13 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.LifecycleOwner
 import io.legado.app.R
+import io.legado.app.BuildConfig
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.readaloud.speech.GlobalSpeechRateScale
 import io.legado.app.help.readaloud.speech.SpeechSpeedManager
@@ -108,6 +112,7 @@ import io.legado.app.ui.widget.compose.legadoBackdropInteraction
 import io.legado.app.ui.widget.compose.LegadoMiuixSwitch
 import io.legado.app.ui.widget.compose.rememberAppDialogStyle
 import io.legado.app.ui.widget.compose.toMiuixPalette
+import io.legado.app.ui.widget.compose.safeBackdropTint
 import java.util.function.Consumer
 import kotlin.math.roundToInt
 import top.yukonga.miuix.kmp.basic.Slider as MiuixSlider
@@ -164,6 +169,16 @@ internal fun SpeechRatePopupDialog(onDismiss: () -> Unit, content: @Composable (
 internal fun SpeechRatePopupDialog(onDismiss: () -> Unit, inlineHost: Boolean,
     inlineBackdrop: LegadoBackdrop? = null, content: @Composable (Window?, LegadoBackdrop?) -> Unit) =
     PlayerControlPopupDialog(onDismiss, inlineHost, inlineBackdrop, "语速设置", "关闭语速设置", content)
+
+/** Numeric debug evidence only: actual local modal source/consumer state, exact tint
+ * policy and foreground roles. Never expose the source pixels or user text here. */
+internal data class RatePopupOpticsSnapshot(
+    val captures:Int, val consumerDraws:Int, val rendered:Boolean,
+    val currentStatic:Boolean, val captureRect:IntRect?, val recordedSize:IntSize?,
+    val captureBudget:Int, val tintArgb:Int?, val foregrounds:List<Int>
+)
+internal val RatePopupOpticsDiagnosticsKey =
+    SemanticsPropertyKey<() -> RatePopupOpticsSnapshot>("RatePopupOpticsDiagnostics")
 
 /** Non-optical shared popup host. Each caller supplies its actual action names. */
 @Composable
@@ -341,13 +356,31 @@ internal fun PlayerControlPopupFrame(window: Window?, title: String, valueLabel:
     )
     CompositionLocalProvider(LocalTextStyle provides LocalTextStyle.current.copy(fontFamily = style.bodyFontFamily)) {
         val shape = RoundedCornerShape(style.panelRadius)
+        val popupForegrounds = listOf(style.primaryText, style.secondaryText, style.accent, style.danger)
+        val opaqueSurface = Color(palettes.second.surface)
+        // Debug-only proof uses the same unknown black/white source bounds and actual
+        // selected foregrounds as the material; PixelCopy is still required to show
+        // the real text-bearing source passes through, not just a reported capability.
+        val opticalEvidence = if (BuildConfig.DEBUG && localGlass && inlineBackdrop != null) {
+            val tint = remember(opaqueSurface, popupForegrounds, style.surface.alpha) {
+                safeBackdropTint(opaqueSurface, popupForegrounds, style.surface.alpha)
+            }
+            Modifier.semantics {
+                this[RatePopupOpticsDiagnosticsKey] = {
+                    val plan = inlineBackdrop.recordedPlan
+                    RatePopupOpticsSnapshot(inlineBackdrop.captureCount, inlineBackdrop.consumerDrawCount,
+                        inlineBackdrop.renderedThisPass, inlineBackdrop.isCurrentStaticCaptureForTest(),
+                        plan?.rect, plan?.recorded, inlineBackdrop.capturePixelBudget,
+                        tint?.toArgb(), popupForegrounds.map { it.toArgb() })
+                }
+            }
+        } else Modifier
         val frame = Modifier.width(speedPopupWidthDp(config.screenWidthDp).dp)
             .heightIn(max = speedPopupHeightDp(config.screenHeightDp).dp)
-            .testTag("speed-popup-frame").legadoBackdropInteraction(inlineBackdrop)
+            .testTag("speed-popup-frame").then(opticalEvidence).legadoBackdropInteraction(inlineBackdrop)
         Box(frame) {
         if (localGlass) LegadoBackdropLayer(Modifier.matchParentSize(), inlineBackdrop, shape,
-            containerColor = Color(palettes.second.surface), foregrounds = listOf(style.primaryText, style.secondaryText,
-                style.accent, style.danger), tintAlpha = style.surface.alpha)
+            containerColor = opaqueSurface, foregrounds = popupForegrounds, tintAlpha = style.surface.alpha)
         Surface(modifier = Modifier.fillMaxWidth(),
             color = if (glassActive) Color.Transparent else style.surface,
             shape = shape,

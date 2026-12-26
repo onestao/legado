@@ -1,0 +1,122 @@
+package io.legado.app.ui.book.read
+
+import android.app.Activity
+import android.app.Application
+import android.os.Looper
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import androidx.compose.ui.unit.IntSize
+import io.legado.app.lib.theme.UiGlassBlurStrength
+import io.legado.app.ui.widget.StableGlassRenderer
+import io.legado.app.ui.widget.StableLiquidGlassView
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.LooperMode
+import org.robolectric.util.ReflectionHelpers
+import splitties.init.injectAsAppCtx
+import java.time.Duration
+
+/** Actual attached native hosts; recorder checks admission/lifecycle calls, not GPU pixels. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], application = Application::class, manifest = Config.NONE)
+@LooperMode(LooperMode.Mode.PAUSED)
+class ReaderMenuGlassControllerTest {
+    @Test fun releasesBeforeReallocatingAndRejectsOversizeWithoutChangingDefault() {
+        RuntimeEnvironment.getApplication().injectAsAppCtx()
+        val owner = Robolectric.buildActivity(Activity::class.java).setup()
+        val controller = ReaderMenuGlassController()
+        try {
+            val activity = owner.get()
+            val root = FrameLayout(activity)
+            val source = FrameLayout(activity)
+            val top = StableLiquidGlassView(activity)
+            val bottom = StableLiquidGlassView(activity)
+            val defaultHost = StableLiquidGlassView(activity)
+            var budget = 1_200_000
+            val admitted = mutableMapOf<StableLiquidGlassView, Int>()
+            val configured = mutableMapOf<StableLiquidGlassView, Pair<Long, Int>>()
+            for (host in listOf(top, bottom, defaultHost)) {
+                host.hardwareAvailable = { true }
+                host.rendererFactory = { ctx, _ -> object : StableGlassRenderer {
+                    override val view = View(ctx)
+                    override fun configureCapture(intervalMs: Long, pixelBudget: Int) {
+                        configured[host] = intervalMs to pixelBudget
+                    }
+                    override fun init(sourceGroup: ViewGroup) {
+                        assertSame(source, sourceGroup)
+                        if (host !== defaultHost) {
+                            admitted[host] = checkNotNull(configured[host]).second
+                            assertTrue(admitted.values.sum() <= budget)
+                        }
+                    }
+                    override fun updateParameters() = Unit
+                    override fun release() { admitted.remove(host) }
+                } }
+            }
+            root.addView(source, FrameLayout.LayoutParams(1200, 1500))
+            root.addView(top, FrameLayout.LayoutParams(1000, 400, Gravity.TOP))
+            root.addView(bottom, FrameLayout.LayoutParams(1000, 750, Gravity.BOTTOM))
+            root.addView(defaultHost, FrameLayout.LayoutParams(100, 100))
+            activity.setContentView(root)
+            fun settle() {
+                root.measure(View.MeasureSpec.makeMeasureSpec(1200, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(1500, View.MeasureSpec.EXACTLY))
+                root.layout(0, 0, 1200, 1500)
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(48))
+            }
+            settle()
+            val attachInfo = ReflectionHelpers.getField<Any>(root, "mAttachInfo")
+            ReflectionHelpers.setField(attachInfo, "mWindowVisibility", View.VISIBLE)
+            root.dispatchWindowVisibilityChanged(View.VISIBLE)
+            controller.register(ReaderMenuGlassSlot.TOP, top)
+            controller.register(ReaderMenuGlassSlot.BOTTOM, bottom)
+            fun configure(strength: UiGlassBlurStrength, bottomHeight: Int) {
+                budget = strength.capturePixels
+                controller.configure(source, strength, ReaderMenuGlassPlan.allocate(true,
+                    IntSize(1000, 400), IntSize(1000, bottomHeight), strength))
+                settle()
+            }
+            configure(UiGlassBlurStrength.MEDIUM, 750)
+            assertTrue(top.glassReady)
+            assertTrue(bottom.glassReady)
+            assertEquals(1_150_000, admitted.values.sum())
+            assertEquals(67L to 750_000, configured[bottom])
+            configure(UiGlassBlurStrength.LOW, 750)
+            assertFalse(top.glassReady)
+            assertTrue(bottom.glassReady)
+            assertEquals(750_000, admitted.values.sum())
+            assertEquals(100L to 750_000, configured[bottom])
+
+            bottom.layoutParams = FrameLayout.LayoutParams(1000, 900, Gravity.BOTTOM)
+            settle()
+            assertFalse(bottom.glassReady)
+            assertEquals("OVER_BUDGET", bottom.readerMenuCaptureStatus())
+            assertTrue(admitted.isEmpty())
+            configure(UiGlassBlurStrength.LOW, 900)
+            assertTrue(top.glassReady)
+            assertFalse(bottom.glassReady)
+            assertEquals(400_000, admitted.values.sum())
+            defaultHost.setCapturePolicy(50L, 1_600_000)
+            defaultHost.bind(source)
+            settle()
+            assertTrue(defaultHost.glassReady)
+            assertEquals(50L to 600_000, configured[defaultHost])
+            configure(UiGlassBlurStrength.OFF, 900)
+            assertTrue(admitted.isEmpty())
+            assertFalse(top.glassReady)
+            assertFalse(bottom.glassReady)
+            assertTrue(defaultHost.glassReady)
+        } finally {
+            controller.clear()
+            owner.pause().stop().destroy()
+        }
+    }
+}

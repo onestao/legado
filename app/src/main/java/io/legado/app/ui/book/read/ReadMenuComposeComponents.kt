@@ -137,14 +137,15 @@ fun ReadMenuTitleBar(
     state: ReadMenuTitleBarState,
     actions: ReadMenuTitleBarActions,
     style: AppDialogStyle,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    surfaceColor: Color = style.surface
 ) {
     val context = LocalContext.current
     var popupHandle by remember { mutableStateOf<ModernActionPopup.Handle?>(null) }
 
     Surface(
         modifier = modifier.fillMaxWidth(),
-        color = style.surface,
+        color = surfaceColor,
         contentColor = style.primaryText,
         tonalElevation = 0.dp,
         shadowElevation = 0.dp
@@ -309,7 +310,8 @@ fun ReadMenuActionBar(
     state: ReadMenuActionBarState,
     actions: ReadMenuActionBarActions,
     style: AppDialogStyle,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    surfaceColor: Color = style.surface
 ) {
     val context = LocalContext.current
     var sourcePopupHandle by remember { mutableStateOf<ModernActionPopup.Handle?>(null) }
@@ -322,7 +324,7 @@ fun ReadMenuActionBar(
 
     Surface(
         modifier = modifier.fillMaxWidth(),
-        color = style.surface,
+        color = surfaceColor,
         contentColor = style.primaryText,
         tonalElevation = 0.dp,
         shadowElevation = 0.dp

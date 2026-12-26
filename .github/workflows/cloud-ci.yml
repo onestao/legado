@@ -117,12 +117,14 @@ jobs:
           python3 .github/scripts/test-compose-parallel-gate.py
           python3 .github/scripts/test-compose-stage5-device.py
           python3 .github/scripts/test-compose-offline-guest.py
+          python3 .github/scripts/test-compose-reader-glass-device.py
           python3 - <<'PY_VERIFY'
           import runpy
           qa = runpy.run_path(".github/scripts/compose-qa-verify.py")
           qa["validate_manifest"]()
           qa["validate_phase6_source"](".")
           qa["validate_phase6_ef_source"](".")
+          qa["validate_reader_glass_source"](".")
           stage5 = runpy.run_path(".github/scripts/compose-stage5-gate.py")
           stage5["validate_manifest"]()
           for shard in stage5["SHARDS"]:
@@ -138,6 +140,8 @@ jobs:
       knowledge_validation: ${{ steps.policy.outputs.knowledge_validation }}
       package_verified: ${{ steps.stage5_pair_proof.outcome == 'success' && steps.stage5_pair_upload.outcome == 'success' }}
     env:
+      # Non-production CI test keystore fixture; identical to this workflow's existing QA signing value.
+      NATIVE_QA_TEST_SIGNING: legado-ci-debug
       KNOWLEDGE_VALIDATION: ${{ github.ref_name == 'fix/legado-tts' || (github.event_name == 'push' && startsWith(github.ref_name, 'fix/') && contains(github.event.head_commit.message, '[knowledge-ui-smoke]')) }}
       R2_TEST_PUSH: ${{ github.event_name == 'push' && (github.ref_name == 'test/tts-ui-p5' || github.ref_name == 'compose') }}
 
@@ -807,6 +811,8 @@ jobs:
       matrix:
         shard: [ac, bde]
     env:
+      # Non-production CI test keystore fixture; identical to this workflow's existing QA signing value.
+      NATIVE_QA_TEST_SIGNING: legado-ci-debug
       R2_TEST_PUSH: 'true'
       R2_VERSION_NAME: ${{ needs.compose-identity.outputs.version_name }}
       R2_VERSION_CODE: ${{ needs.compose-identity.outputs.version_code }}
@@ -1088,6 +1094,24 @@ jobs:
         with:
           name: legado-compose-native-stage6-f
           path: compose-native-stage6-f-results/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: "Verify reader glass source, budget, and software lifecycle regression"
+        if: ${{ !cancelled() && matrix.shard == 'bde' && steps.native_prepare.outcome == 'success' }}
+        shell: bash
+        timeout-minutes: 25
+        env:
+          NATIVE_QA_JAVA_HOME: ${{ steps.native_qa_java.outputs.path }}
+          ROBOLECTRIC_REPO_URL: https://maven-central.storage-download.googleapis.com/maven2
+        run: bash .github/scripts/compose-native-stage2.sh reader-glass
+
+      - name: Retain exact reader glass regression receipts
+        if: ${{ always() && matrix.shard == 'bde' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: legado-compose-native-reader-glass
+          path: compose-native-reader-glass-results/
           if-no-files-found: warn
           retention-days: 14
 

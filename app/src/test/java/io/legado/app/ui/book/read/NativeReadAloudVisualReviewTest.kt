@@ -413,6 +413,20 @@ class NativeReadAloudVisualReviewTest {
                 "player-speed-correction" to "voice-rate")) {
                 click(chip)
                 assertOwner(PlayerBackdropOwner.MODAL)
+                // Actual source ownership: the full expanded text-bearing player
+                // and ordinary dock are ancestors' descendants, not the modal UI.
+                // This remains software geometry proof only, not a blur claim.
+                val source=tag("player-rate-modal-source")
+                fun insideSource(node: androidx.compose.ui.semantics.SemanticsNode):Boolean =
+                    generateSequence(node.parent){ it.parent }.any{ it.id==source.id }
+                assertTrue("Actual atmosphere is in the rate-modal source",insideSource(tag("player-cover-atmosphere")))
+                assertTrue("Actual dock is in the rate-modal source",insideSource(tag("player-control-dock")))
+                assertTrue("Actual player text is in the rate-modal source",nodes().any { node ->
+                    insideSource(node) && node.config.getOrNull(SemanticsProperties.Text)
+                        ?.any { it.text.contains(paragraphs[2]) }==true
+                })
+                assertFalse("Modal host is a sibling, never recorded",insideSource(tag("speed-popup-inline-host")))
+                assertFalse("Modal effect frame is outside its source",insideSource(tag("speed-popup-frame")))
                 val modal=drawFrame()
                 try {
                     val frame=tag("speed-popup-frame").boundsInRoot
@@ -429,6 +443,7 @@ class NativeReadAloudVisualReviewTest {
                 assertOwner(PlayerBackdropOwner.DOCK)
                 drawFrame().recycle()
                 assertTrue(nodes().none { it.config.getOrNull(SemanticsProperties.TestTag)=="speed-popup-frame" })
+                assertTrue(nodes().none { it.config.getOrNull(SemanticsProperties.TestTag)=="player-rate-modal-source" })
             }
             assertNotNull("Actual palette keeps a readable transparent dock for $name",dockTint)
         } finally {

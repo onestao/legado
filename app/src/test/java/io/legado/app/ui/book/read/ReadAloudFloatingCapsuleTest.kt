@@ -1,6 +1,7 @@
 package io.legado.app.ui.book.read
 
 import android.view.MotionEvent
+import io.legado.app.lib.theme.UiGlassBlurStrength
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -411,6 +412,15 @@ class ReadAloudFloatingCapsuleTest {
 
     @Test
     fun `liquid glass overlay stays translucent and clearly separates soft vs accent tone alphas`() {
+        // The in-reader palette and the real shell use this same optical
+        // permission. Motion state cannot turn a ready static lens opaque,
+        // while OFF/disabled/eInk/low-RAM policy still denies live rendering.
+        UiGlassBlurStrength.entries.forEach { strength ->
+            assertEquals(strength != UiGlassBlurStrength.OFF,
+                capsuleLiveGlassAllowed(true, strength, true))
+            assertFalse(capsuleLiveGlassAllowed(false, strength, true))
+            assertFalse(capsuleLiveGlassAllowed(true, strength, false))
+        }
         val (lightTop, lightCenter, lightBottom) = ReadAloudCapsuleLogic.resolveGlassOverlayAlphas(
             glassActive = true,
             isLight = true

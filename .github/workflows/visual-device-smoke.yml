@@ -39,7 +39,8 @@ jobs:
           required={'build_branch','build_run','build_head','artifact_id','artifact_name','artifact_bytes',
                     'artifact_digest','apk_sha256','apk_bytes','version_code','version_name'}
           assert set(pin) in (required, required|{'instrumentation'}, required|{'instrumentation','device_suite'})
-          has_phase4=pin.get('device_suite')=='phase4-g1'
+          has_reader_glass=pin.get('device_suite')=='phase4-g1-reader-glass'
+          has_phase4=pin.get('device_suite') in ('phase4-g1','phase4-g1-reader-glass')
           assert ('device_suite' in pin)==has_phase4
           assert pin['build_branch'] in ('compose','test/tts-ui-p5')
           for key in ('build_run','artifact_id','artifact_bytes','apk_bytes','version_code'):
@@ -87,6 +88,8 @@ jobs:
           # by the marker. A marker omitting the suite cannot silently run only old tests.
           source_suite=subprocess.run(['git','cat-file','-e',pin['build_head']+':.github/scripts/verify-phase4-device.py'],capture_output=True).returncode==0
           assert source_suite==has_phase4, 'Exact source and device suite differ'
+          reader_suite=subprocess.run(['git','cat-file','-e',pin['build_head']+':.github/scripts/verify-reader-glass-device.py'],capture_output=True).returncode==0
+          assert reader_suite==has_reader_glass, 'Exact source requires its reader-glass diagnostic suite'
           if has_phase4:
               assert pin['build_branch']=='compose' and pin['build_head']==previous
               assert subprocess.check_output(['git','rev-parse','HEAD^'],text=True).strip()==previous
@@ -126,6 +129,7 @@ jobs:
               fp.write(f"has_instrumentation={'true' if inst else 'false'}\n")
               fp.write(f"has_g0={'true' if has_g0 or has_phase4 else 'false'}\n")
               fp.write(f"has_phase4={'true' if has_phase4 else 'false'}\n")
+              fp.write(f"has_reader_glass={'true' if has_reader_glass else 'false'}\n")
           pathlib.Path('visual-device-results/device-pin.json').write_text(json.dumps(pin,indent=2)+'\n')
           PY
       - name: Verify exact original build and retained artifact
@@ -144,7 +148,7 @@ jobs:
           assert str(run['id']) == env['BUILD_RUN'] and run['head_sha'] == env['BUILD_HEAD']
           assert run['head_branch'] == env['BUILD_BRANCH'] and run['event'] == 'push'
           assert run['status'] == 'completed' and run['conclusion'] == 'success'
-          if json.loads(pathlib.Path('.github/visual-device-pin.json').read_text()).get('device_suite')=='phase4-g1':
+          if json.loads(pathlib.Path('.github/visual-device-pin.json').read_text()).get('device_suite') in ('phase4-g1','phase4-g1-reader-glass'):
               assert run['name']=='Cloud Check & Build', 'Phase4 source must have completed full CI'
           rows = json.loads(pathlib.Path(env['RUNNER_TEMP'], 'build-artifacts.json').read_text())['artifacts']
           matches = [a for a in rows if a['name'] == env['BUILD_ARTIFACT'] and not a['expired']]
@@ -383,6 +387,12 @@ jobs:
               run_tests "${entry#*:}" "visual-device-results/instrumentation-${entry%%:*}.txt"
             done
           fi
+          if [ "${{ steps.pin.outputs.has_reader_glass }}" = true ]; then
+            while IFS= read -r entry; do
+              [ "$cleanup_failed" = false ] || break
+              run_tests "${entry#*:}" "visual-device-results/instrumentation-${entry%%:*}.txt"
+            done < <(python3 .github/scripts/verify-reader-glass-device.py filters)
+          fi
           if [ "$cleanup_failed" = true ]; then
             echo 'FAIL: unable to stop the timed-out disposable guest test runner' > visual-device-results/instrumentation-cleanup.txt
           fi
@@ -421,8 +431,11 @@ jobs:
               done
             done
           fi
-          timeout 15 adb logcat -d -s LegadoBackdrop:D LegadoG0:I LegadoG1Main:I LegadoPlayerOptics:I AndroidRuntime:E > visual-device-results/instrumentation-renderer.txt || true
-          HAS_G0="${{ steps.pin.outputs.has_g0 }}" HAS_PHASE4="${{ steps.pin.outputs.has_phase4 }}" python3 - <<'PY'
+          if [ "${{ steps.pin.outputs.has_reader_glass }}" = true ]; then
+            while IFS= read -r file; do pull_evidence "$file"; done < <(python3 .github/scripts/verify-reader-glass-device.py files)
+          fi
+          timeout 15 adb logcat -d -s LegadoBackdrop:D LegadoG0:I LegadoG1Main:I LegadoPlayerOptics:I LegadoReaderCapsuleQA:I LegadoReaderMenuGlass:D AndroidRuntime:E > visual-device-results/instrumentation-renderer.txt || true
+          HAS_G0="${{ steps.pin.outputs.has_g0 }}" HAS_PHASE4="${{ steps.pin.outputs.has_phase4 }}" HAS_READER_GLASS="${{ steps.pin.outputs.has_reader_glass }}" python3 - <<'PY'
           import os, collections, re
           from pathlib import Path
           out=Path('visual-device-results')
@@ -491,7 +504,19 @@ jobs:
           total=9 if os.environ['HAS_PHASE4']=='true' else (3 if os.environ['HAS_G0']=='true' else 2)
           (out/'device-instrumentation-summary.txt').write_text(
               ('FAIL\n'+'\n'.join(failures) if failures else f'PASS exact {total} methods')+'\n')
-          assert not failures, failures
+          # Preserve original strict nine summary separately; never mix it with diagnostics.
+          diagnostic_failures=[]
+          if os.environ['HAS_READER_GLASS']=='true':
+              try:
+                  import runpy
+                  reader=runpy.run_path('.github/scripts/verify-reader-glass-device.py')
+                  reader['verify_diagnostics'](out, verify)
+              except (AssertionError,OSError,ValueError) as exc:
+                  diagnostic_failures.append('Reader glass hardware diagnostic: '+str(exc))
+              (out/'reader-glass-diagnostic-summary.txt').write_text(
+                  ('FAIL\n'+'\n'.join(diagnostic_failures) if diagnostic_failures else
+                   'PASS exact three hardware diagnostics; full reader-menu / calibrated optical acceptance pending')+'\n')
+          assert not failures and not diagnostic_failures, failures+diagnostic_failures
           PY
       - name: Test actual offline UI (fresh synthetic app state)
         if: ${{ always() && env.VISUAL_APP_INSTALLED == 'true' }}

@@ -551,6 +551,7 @@ class ReadBookActivity : BaseReadBookActivity(),
         binding.readAiSummaryPanel.attach(this)
         binding.readAloudPlayerPanel.attach(this, this)
         binding.readAloudPlayerPanel.setGlassSampleSource(binding.readContentContainer)
+        binding.readMenu.setGlassSampleSource(binding.readContentContainer)
         binding.readAloudPlayerPanel.setIsEpubModeProvider { isEpubCoreMode() }
         ReadAloudAppCapsuleHost.updateReadBookPanelActive(
             binding.readAloudPlayerPanel.isAnyOverlayActive() ||

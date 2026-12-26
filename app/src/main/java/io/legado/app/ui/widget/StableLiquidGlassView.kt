@@ -72,6 +72,11 @@ internal interface StableGlassRenderer {
  * by its parent, so there is no second visible copy or fake window position.
  * Only the actual library-driven draw records the real, clipped sibling source.
  */
+// Existing callers remain at the historic 600k admission. Reader menu only
+// can partition one existing UiGlassBlurStrength budget over both regions.
+private const val DEFAULT_NATIVE_CAPTURE_CAP = 600_000
+private const val READER_MENU_CAPTURE_CAP = 1_600_000
+
 private class BoundedNativeGlassSource(
     context: Context,
     private val lens: View
@@ -88,7 +93,7 @@ private class BoundedNativeGlassSource(
     private var lastRect: Rect? = null
     private var lastCaptureMs = 0L
     private var intervalMs = 67L
-    private var pixelBudget = 600_000
+    private var pixelBudget = DEFAULT_NATIVE_CAPTURE_CAP
     private var pending = false
     private var refreshRequested = false
     private var ownReadyRefreshUntil = 0L
@@ -169,7 +174,7 @@ private class BoundedNativeGlassSource(
 
     fun configureCapture(interval: Long, budget: Int) {
         val nextInterval = interval.coerceIn(50L, 200L)
-        val nextBudget = budget.coerceIn(1, 600_000)
+        val nextBudget = budget.coerceIn(1, READER_MENU_CAPTURE_CAP)
         if (nextInterval == intervalMs && nextBudget == pixelBudget) return
         intervalMs = nextInterval
         pixelBudget = nextBudget
@@ -446,7 +451,8 @@ class StableLiquidGlassView @JvmOverloads constructor(
         }
     }
     private var captureIntervalMs = 67L
-    private var capturePixelBudget = 600_000
+    private var capturePixelBudget = DEFAULT_NATIVE_CAPTURE_CAP
+    private var readerMenuAllocation = false
     private var reportedReady = false
     private var observedSource: ViewGroup? = null
     private var sourceObserver: ViewTreeObserver? = null
@@ -489,12 +495,63 @@ class StableLiquidGlassView @JvmOverloads constructor(
         glass?.drawCachedRawBackdrop(canvas, consumer, windowX, windowY, sampleWidth, sampleHeight) == true
 
     fun setCapturePolicy(intervalMs: Long, pixelBudget: Int) {
+        readerMenuAllocation = false
+        configureCapturePolicy(intervalMs, pixelBudget, DEFAULT_NATIVE_CAPTURE_CAP)
+    }
+
+    /** Only the reading-menu controller may allocate from its shared measured
+     * two-region budget. Other hosts keep the original 600k cap exactly. */
+    internal fun setReaderMenuCapturePolicy(intervalMs: Long, allocatedPixels: Int) {
+        readerMenuAllocation = true
+        configureCapturePolicy(intervalMs, allocatedPixels, READER_MENU_CAPTURE_CAP)
+    }
+
+    private fun fitsReaderMenuAllocation(w: Int = width, h: Int = height): Boolean =
+        !readerMenuAllocation || (w > 0 && h > 0 && w.toLong() * h <= capturePixelBudget)
+
+    private fun configureCapturePolicy(intervalMs: Long, pixelBudget: Int, limit: Int) {
         val nextInterval = intervalMs.coerceIn(50L, 200L)
-        val nextBudget = pixelBudget.coerceIn(1, 600_000)
-        if (nextInterval == captureIntervalMs && nextBudget == capturePixelBudget) return
+        val nextBudget = pixelBudget.coerceIn(1, limit)
+        val changed = nextInterval != captureIntervalMs || nextBudget != capturePixelBudget
         captureIntervalMs = nextInterval
         capturePixelBudget = nextBudget
-        glass?.configureCapture(nextInterval, nextBudget)
+        if (!fitsReaderMenuAllocation()) {
+            // Reject oversize geometry before the native library can allocate a
+            // render target. Source stays observed, so a valid resize can rebind.
+            removeGlass()
+            return
+        }
+        if (changed) glass?.configureCapture(nextInterval, nextBudget)
+        if (readerMenuAllocation && sampleSource != null) ensureGlass()
+    }
+
+    /** Debug reason for the scoped menu admission; no content or continuous logs. */
+    internal fun readerMenuCaptureStatus(): String {
+        val source = sampleSource ?: return "NO_SOURCE_OR_NOT_ADMITTED"
+        if (!readerMenuAllocation) return "NOT_READER_MENU"
+        if (width > 0 && height > 0 && !fitsReaderMenuAllocation()) return "OVER_BUDGET"
+        if (android.os.Build.VERSION.SDK_INT < 33 || !hardwareAvailable(this) || !hardwareAvailable(source))
+            return "UNSUPPORTED_OR_SOFTWARE"
+        if (!isAttachedToWindow || !isShown || !hostWindowVisible || !hostForeground ||
+            !source.isAttachedToWindow || !source.isShown || windowToken != source.windowToken)
+            return "LIFECYCLE_OR_WINDOW"
+        if (width <= 0 || height <= 0 || source.width <= 0 || source.height <= 0)
+            return "GEOMETRY_UNPLACED"
+        var ancestor = parent
+        while (ancestor != null) {
+            if (ancestor === source) return "GEOMETRY_RECURSIVE_SOURCE"
+            ancestor = ancestor.parent
+        }
+        val lens = IntArray(2)
+        val producer = IntArray(2)
+        getLocationInWindow(lens)
+        source.getLocationInWindow(producer)
+        val x = lens[0] - producer[0]
+        val y = lens[1] - producer[1]
+        if (x < 0 || y < 0 || x.toLong() + width > source.width || y.toLong() + height > source.height)
+            return "GEOMETRY_OUTSIDE_SOURCE"
+        if (failedForSource) return "RENDERER_FAILED"
+        return if (glassReady) "READY" else "NOT_READY"
     }
 
     private fun reportReady() {
@@ -668,7 +725,8 @@ class StableLiquidGlassView @JvmOverloads constructor(
         super.onSizeChanged(w, h, oldw, oldh)
         applyRoundedOutline()
         if (w != oldw || h != oldh) {
-            applyConfig()
+            if (!fitsReaderMenuAllocation(w, h)) removeGlass()
+            else applyConfig()
         }
     }
 
@@ -728,6 +786,10 @@ class StableLiquidGlassView @JvmOverloads constructor(
 
     private fun ensureGlass() {
         val source = sampleSource ?: return
+        if (!fitsReaderMenuAllocation()) {
+            if (glass != null) removeGlass()
+            return
+        }
         if (creating || failedForSource || !validSource(source) || width <= 0 || height <= 0) return
         if (glass != null && boundSource === source) return
         creating = true

@@ -94,7 +94,6 @@ import io.legado.app.R
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.readaloud.speech.GlobalSpeechRateScale
 import io.legado.app.lib.theme.UiGlassPolicy
-import io.legado.app.ui.widget.compose.reducedChromeMotion
 import io.legado.app.lib.theme.rememberUiDesignSettings
 import io.legado.app.lib.theme.rememberUiGlassBlurStrength
 import io.legado.app.lib.theme.UiGlassBlurStrength
@@ -744,6 +743,15 @@ internal fun canUseLiquidGlass(
     return !eInk && glassSampleSource?.context?.let(UiGlassPolicy::allowed) == true
 }
 
+/** Keep static optical material eligibility identical for the palette and
+ * renderer. Reduced motion controls animations, not a stationary lens.
+ * The shell still requires an actual ready renderer before translucency. */
+internal fun capsuleLiveGlassAllowed(
+    designEnabled: Boolean,
+    blurStrength: UiGlassBlurStrength,
+    rendererPolicyAllowed: Boolean
+): Boolean = designEnabled && blurStrength != UiGlassBlurStrength.OFF && rendererPolicyAllowed
+
 @Composable
 private fun CapsuleGlassShell(
     palette: ReadAloudCapsulePalette,
@@ -759,8 +767,11 @@ private fun CapsuleGlassShell(
     val blurStrength = rememberUiGlassBlurStrength()
     // Reduced motion affects animation, never the ability to render a static
     // material; the actual hardware/low-RAM/eInk/OFF gates remain in the renderer.
-    val glassEnabled = rememberUiDesignSettings().glass && blurStrength != UiGlassBlurStrength.OFF &&
-        canUseLiquidGlass(palette.eInk, isEpubMode, glassSampleSource, effectMode)
+    val glassEnabled = capsuleLiveGlassAllowed(
+        designEnabled = rememberUiDesignSettings().glass,
+        blurStrength = blurStrength,
+        rendererPolicyAllowed = canUseLiquidGlass(palette.eInk, isEpubMode, glassSampleSource, effectMode)
+    )
     // The legacy sampler can fail to initialize; only draw translucent material
     // after it has actually bound, otherwise use a native opaque shell.
     var rendererReady by remember(glassEnabled, glassSampleSource) { mutableStateOf(false) }
@@ -1622,8 +1633,11 @@ internal fun ReadAloudInReaderCapsuleOverlay(
     bottomMarginDp: Dp = 26.dp
 ) {
     val effectMode = AppConfig.bottomBarEffectMode
-    val glassActive = rememberUiDesignSettings().glass && !reducedChromeMotion() &&
-        canUseLiquidGlass(AppConfig.isEInkMode, isEpubMode, glassSampleSource, effectMode)
+    val glassActive = capsuleLiveGlassAllowed(
+        designEnabled = rememberUiDesignSettings().glass,
+        blurStrength = rememberUiGlassBlurStrength(),
+        rendererPolicyAllowed = canUseLiquidGlass(AppConfig.isEInkMode, isEpubMode, glassSampleSource, effectMode)
+    )
     val palette = rememberCapsulePalette(
         readerBgArgb = readerBgArgb,
         primaryTone = primaryTone,
