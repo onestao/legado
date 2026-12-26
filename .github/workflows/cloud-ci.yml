@@ -125,6 +125,10 @@ jobs:
           qa["validate_phase6_source"](".")
           qa["validate_phase6_ef_source"](".")
           qa["validate_reader_glass_source"](".")
+          qa["validate_appearance_source"](".")
+          qa["validate_provider_preset_source"](".")
+          qa["validate_player_catalog_source"](".")
+          qa["validate_engine_archive_source"](".")
           stage5 = runpy.run_path(".github/scripts/compose-stage5-gate.py")
           stage5["validate_manifest"]()
           for shard in stage5["SHARDS"]:
@@ -1112,6 +1116,132 @@ jobs:
         with:
           name: legado-compose-native-reader-glass
           path: compose-native-reader-glass-results/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: "Verify actual organized appearance routes, control and theme pack import/export"
+        if: ${{ !cancelled() && matrix.shard == 'ac' && steps.native_prepare.outcome == 'success' }}
+        shell: bash
+        timeout-minutes: 40
+        env:
+          NATIVE_QA_JAVA_HOME: ${{ steps.native_qa_java.outputs.path }}
+          ROBOLECTRIC_REPO_URL: https://maven-central.storage-download.googleapis.com/maven2
+        run: bash .github/scripts/compose-native-stage2.sh appearance-ui
+
+      - name: Retain exact appearance-ui receipts
+        if: ${{ always() && matrix.shard == 'ac' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: legado-compose-native-appearance-ui
+          path: compose-native-appearance-ui-results/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: "Verify opacity policy, backup compatibility and exact AI deletion policy"
+        if: ${{ !cancelled() && matrix.shard == 'bde' && steps.native_prepare.outcome == 'success' }}
+        shell: bash
+        timeout-minutes: 40
+        env:
+          NATIVE_QA_JAVA_HOME: ${{ steps.native_qa_java.outputs.path }}
+          ROBOLECTRIC_REPO_URL: https://maven-central.storage-download.googleapis.com/maven2
+        run: bash .github/scripts/compose-native-stage2.sh appearance-policy
+
+      - name: Retain exact appearance-policy receipts
+        if: ${{ always() && matrix.shard == 'bde' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: legado-compose-native-appearance-policy
+          path: compose-native-appearance-policy-results/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: "Verify actual long press and scoped batch deletion"
+        if: ${{ !cancelled() && matrix.shard == 'bde' && steps.native_prepare.outcome == 'success' }}
+        shell: bash
+        timeout-minutes: 40
+        env:
+          NATIVE_QA_JAVA_HOME: ${{ steps.native_qa_java.outputs.path }}
+          ROBOLECTRIC_REPO_URL: https://maven-central.storage-download.googleapis.com/maven2
+        run: bash .github/scripts/compose-native-stage2.sh ai-batch-ui
+
+      - name: Retain exact ai-batch-ui receipts
+        if: ${{ always() && matrix.shard == 'bde' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: legado-compose-native-ai-batch-ui
+          path: compose-native-ai-batch-ui-results/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: "Verify actual AI supplier presets, search and scoped model fetching"
+        if: ${{ !cancelled() && matrix.shard == 'ac' && steps.native_prepare.outcome == 'success' }}
+        shell: bash
+        timeout-minutes: 25
+        env:
+          NATIVE_QA_JAVA_HOME: ${{ steps.native_qa_java.outputs.path }}
+          ROBOLECTRIC_REPO_URL: https://maven-central.storage-download.googleapis.com/maven2
+        run: bash .github/scripts/compose-native-stage2.sh provider-preset-ui
+
+      - name: Retain exact provider preset UI receipts
+        if: ${{ always() && matrix.shard == 'ac' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: legado-compose-native-provider-preset-ui
+          path: compose-native-provider-preset-ui-results/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: "Verify exact model directory protocols, origin, and request safety"
+        if: ${{ !cancelled() && matrix.shard == 'bde' && steps.native_prepare.outcome == 'success' }}
+        shell: bash
+        timeout-minutes: 35
+        env:
+          NATIVE_QA_JAVA_HOME: ${{ steps.native_qa_java.outputs.path }}
+          ROBOLECTRIC_REPO_URL: https://maven-central.storage-download.googleapis.com/maven2
+        run: bash .github/scripts/compose-native-stage2.sh provider-preset-policy
+
+      - name: Retain exact provider preset policy receipts
+        if: ${{ always() && matrix.shard == 'bde' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: legado-compose-native-provider-preset-policy
+          path: compose-native-provider-preset-policy-results/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: "Verify audio chapter catalog fixed viewport, paging and shared material"
+        if: ${{ !cancelled() && matrix.shard == 'ac' && steps.native_prepare.outcome == 'success' }}
+        shell: bash
+        timeout-minutes: 25
+        env:
+          NATIVE_QA_JAVA_HOME: ${{ steps.native_qa_java.outputs.path }}
+          ROBOLECTRIC_REPO_URL: https://maven-central.storage-download.googleapis.com/maven2
+        run: bash .github/scripts/compose-native-stage2.sh player-catalog-ui
+
+      - name: Retain exact player catalog UI receipts
+        if: ${{ always() && matrix.shard == 'ac' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: legado-compose-native-player-catalog-ui
+          path: compose-native-player-catalog-ui-results/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Verify actual audio engine active/archive navigation and restore
+        if: ${{ !cancelled() && matrix.shard == 'bde' && steps.native_prepare.outcome == 'success' }}
+        shell: bash
+        timeout-minutes: 25
+        env:
+          NATIVE_QA_JAVA_HOME: ${{ steps.native_qa_java.outputs.path }}
+          ROBOLECTRIC_REPO_URL: https://maven-central.storage-download.googleapis.com/maven2
+        run: bash .github/scripts/compose-native-stage2.sh engine-archive-ui
+
+      - name: Retain exact engine archive UI receipts
+        if: ${{ always() && matrix.shard == 'bde' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: legado-compose-native-engine-archive-ui
+          path: compose-native-engine-archive-ui-results/
           if-no-files-found: warn
           retention-days: 14
 

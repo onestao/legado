@@ -573,6 +573,74 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
             }
         }
 
+    /** Commit a provider form against the exact snapshot that opened it.
+     * Do not overwrite a concurrently edited/deleted provider or a different
+     * account using the same endpoint. Keep all latest other providers/models. */
+    internal fun saveAiProviderExact(expected: AiProviderConfig?, updated: AiProviderConfig,
+        approvedMatchingAccounts: List<AiProviderConfig>? = null): Boolean =
+        synchronized(aiConfigLock) {
+            val normalized = normalizeAiProviders(listOf(updated)).singleOrNull() ?: return@synchronized false
+            if (normalized.baseUrl.isBlank()) return@synchronized false
+            val providers = readAiProviders()
+            val previous = providers.singleOrNull { it.id == normalized.id }
+            if (expected == null) {
+                if (previous != null) return@synchronized false
+            } else if (expected.id != normalized.id || previous != expected) {
+                return@synchronized false
+            }
+            // A second named account at the same endpoint is legitimate. A
+            // form with the same normalized name, API prefix and mode is
+            // ambiguous in the picker; refuse only a new duplicate or a rename
+            // creating that ambiguity, never auto-merge credentials.
+            fun endpoint(p: AiProviderConfig): String = runCatching {
+                io.legado.app.help.ai.AiProviderEndpoints.chatUrl(p.baseUrl, p.apiMode)
+            }.getOrElse { p.baseUrl.trimEnd('/') }
+            fun sameEndpoint(a: AiProviderConfig, b: AiProviderConfig) =
+                a.apiMode == b.apiMode && endpoint(a) == endpoint(b)
+            fun sameDisplayRoute(a: AiProviderConfig, b: AiProviderConfig) =
+                a.name.equals(b.name, ignoreCase = true) && sameEndpoint(a, b)
+            val matchingAccounts = providers.filter { it.id != normalized.id && sameEndpoint(it, normalized) }
+            if (previous == null) {
+                if (approvedMatchingAccounts != null && matchingAccounts != approvedMatchingAccounts) return@synchronized false
+                if (matchingAccounts.any { it.apiKey == normalized.apiKey &&
+                        it.headers.orEmpty() == normalized.headers.orEmpty() }) return@synchronized false
+            }
+            if ((previous == null || !sameDisplayRoute(previous, normalized)) &&
+                matchingAccounts.any { sameDisplayRoute(it, normalized) }) {
+                return@synchronized false
+            }
+            if (previous == normalized) return@synchronized true
+            val next = if (previous == null) providers + normalized
+                       else providers.map { if (it.id == normalized.id) normalized else it }
+            val models = readAiModels(providers.map { it.id }.toSet())
+            if (!appCtx.defaultSharedPreferences.edit()
+                    .putString(PreferKey.aiProviderList, GSON.toJson(next)).commit()) return@synchronized false
+            syncAiState(next, models)
+            true
+        }
+
+    /** Import only user-selected IDs, against the exact saved provider scope.
+     * Refreshes never remove existing models or reset an eligible default.
+     * null indicates a stale scope or failed commit; 0 is a valid no-op. */
+    internal fun appendAiModelsExact(scope: AiProviderConfig, ids: List<String>): Int? =
+        synchronized(aiConfigLock) {
+            val providers = readAiProviders()
+            if (providers.singleOrNull { it.id == scope.id } != scope || scope.baseUrl.isBlank()) {
+                return@synchronized null
+            }
+            val models = readAiModels(providers.map { it.id }.toSet())
+            if (models.map { it.id }.distinct().size != models.size) return@synchronized null
+            val existing = models.filter { it.providerId == scope.id }.mapTo(hashSetOf()) { it.modelId }
+            val additions = ids.map { it.trim() }.filter { it.isNotBlank() }
+                .distinct().filterNot { it in existing }.map { AiModelConfig(providerId = scope.id, modelId = it) }
+            if (additions.isEmpty()) return@synchronized 0
+            val next = models + additions
+            if (!appCtx.defaultSharedPreferences.edit()
+                    .putString(PreferKey.aiModelConfigList, GSON.toJson(next)).commit()) return@synchronized null
+            syncAiState(providers, next)
+            additions.size
+        }
+
     var aiCurrentProviderId: String?
         get() = synchronized(aiConfigLock) {
             val providers = readAiProviders()
@@ -639,6 +707,78 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
         val before = effective(models)
         val after = effective(models.filterNot { it.id in removedIds })
         before.keys.filter { before[it] != after[it] }
+    }
+
+    /** Transient in-memory selection proof; never serialize credentials to
+     * saved state, display or logs. Batch mode intentionally refuses changes
+     * to current/default or scene routes; existing single-delete flow remains. */
+    internal class AiBatchDeletePlan(
+        internal val providers: List<AiProviderConfig>,
+        internal val models: List<AiModelConfig>,
+        internal val scopeProvider: AiProviderConfig?,
+        val impact: List<String>,
+        val currentProviderProtected: Boolean
+    ) {
+        val providerCount get() = providers.size
+        val modelCount get() = models.size
+        val blocked get() = impact.isNotEmpty() || currentProviderProtected
+    }
+
+    internal enum class AiBatchDeleteResult { REMOVED, STALE, REFERENCED, FAILED }
+
+    internal fun previewAiProviderBatch(selected: List<AiProviderConfig>): AiBatchDeletePlan? =
+        synchronized(aiConfigLock) {
+            val providers = readAiProviders()
+            val models = readAiModels(providers.map { it.id }.toSet())
+            if (selected.isEmpty() || selected.map { it.id }.distinct().size != selected.size ||
+                selected.any { chosen -> providers.singleOrNull { it.id == chosen.id } != chosen } ||
+                models.map { it.id }.distinct().size != models.size) return@synchronized null
+            val ids = selected.map { it.id }.toSet()
+            val removedModels = models.filter { it.providerId in ids }
+            AiBatchDeletePlan(selected.toList(), removedModels, null,
+                aiModelDeletionImpact(removedModels.map { it.id }.toSet()),
+                appCtx.getPrefString(PreferKey.aiCurrentProviderId) in ids)
+        }
+
+    internal fun previewAiModelBatch(scope: AiProviderConfig, selected: List<AiModelConfig>): AiBatchDeletePlan? =
+        synchronized(aiConfigLock) {
+            val providers = readAiProviders()
+            val models = readAiModels(providers.map { it.id }.toSet())
+            if (providers.singleOrNull { it.id == scope.id } != scope || selected.isEmpty() ||
+                selected.map { it.id }.distinct().size != selected.size ||
+                selected.any { chosen -> chosen.providerId != scope.id ||
+                    models.singleOrNull { it.id == chosen.id } != chosen } ||
+                models.map { it.id }.distinct().size != models.size) return@synchronized null
+            AiBatchDeletePlan(emptyList(), selected.toList(), scope,
+                aiModelDeletionImpact(selected.map { it.id }.toSet()), false)
+        }
+
+    /** One locked preference commit for the exact selected IDs and provider
+     * cascade shown by the confirmation. Any missing/replaced target, changed
+     * provider membership, or newly affected reference rejects the whole batch. */
+    internal fun commitAiBatchDelete(plan: AiBatchDeletePlan): AiBatchDeleteResult = synchronized(aiConfigLock) {
+        if (plan.blocked) return@synchronized AiBatchDeleteResult.REFERENCED
+        val latest = if (plan.scopeProvider == null) previewAiProviderBatch(plan.providers)
+            else previewAiModelBatch(plan.scopeProvider, plan.models)
+        if (latest == null || latest.providers != plan.providers || latest.models.toSet() != plan.models.toSet() ||
+            latest.scopeProvider != plan.scopeProvider) return@synchronized AiBatchDeleteResult.STALE
+        if (latest.blocked) return@synchronized AiBatchDeleteResult.REFERENCED
+        val providers = readAiProviders()
+        val models = readAiModels(providers.map { it.id }.toSet())
+        val providerIds = plan.providers.map { it.id }.toSet()
+        val modelIds = plan.models.map { it.id }.toSet()
+        val remainingProviders = providers.filterNot { it.id in providerIds }
+        val remainingModels = models.filterNot { it.id in modelIds }
+        // Empty arrays are explicit and don't reactivate pre-migration legacy
+        // credentials. Retain every other latest normalized object unchanged.
+        val editor = appCtx.defaultSharedPreferences.edit()
+        if (providerIds.isNotEmpty()) editor.putString(PreferKey.aiProviderList, GSON.toJson(remainingProviders))
+        if (modelIds.isNotEmpty()) editor.putString(PreferKey.aiModelConfigList, GSON.toJson(remainingModels))
+        if (!editor.commit()) return@synchronized AiBatchDeleteResult.FAILED
+        // References were proven unchanged; preserve the ordinary consistency
+        // path rather than silently retarget a route or change its approval.
+        syncAiState(remainingProviders, remainingModels)
+        AiBatchDeleteResult.REMOVED
     }
 
     /** Capture a consistent, exact endpoint. A deleted override must never use another gateway. */

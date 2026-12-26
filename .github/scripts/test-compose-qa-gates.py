@@ -226,6 +226,36 @@ class GateTests(unittest.TestCase):
             write_report(self.xml,[method],status="skipped")
             self.assertFails(self.native(method,group),"failed/error/skipped")
 
+    def test_appearance_and_batch_exact_evidence(self):
+        groups=DEFS["APPEARANCE_GROUPS"]
+        captures=DEFS["APPEARANCE_CAPTURES"]
+        self.assertEqual({g:len(v) for g,v in groups.items()},
+                         {"appearance-ui":13,"appearance-policy":10,"ai-batch-ui":4})
+        self.assertEqual((len(captures),len(DEFS["APPEARANCE_XML_ONLY"]),sum(map(len,captures.values()))),(15,12,27))
+        DEFS["validate_appearance_source"](SCRIPT.parent.parent.parent)
+        for group,names in groups.items():
+            self.assertEqual(self.cli("methods",group).stdout.splitlines(),list(names))
+            for method in names:
+                for image in self.images.iterdir(): image.unlink()
+                write_report(self.xml,[method])
+                self.assertFails(self.native(method,"reader-glass"),"not in exact")
+                expected=captures.get(method,{})
+                for name,size in expected.items():
+                    (self.images/name).write_bytes(fixture_png(*size))
+                self.assertEqual(self.native(method,group).returncode,0)
+                (self.images/"unexpected.png").write_bytes(fixture_png())
+                self.assertFails(self.native(method,group),"wrong exact Phase6 capture")
+                (self.images/"unexpected.png").unlink()
+                if expected:
+                    first=next(iter(expected))
+                    (self.images/first).unlink()
+                    self.assertFails(self.native(method,group))
+                # Put the original exact files back before the skipped case.
+                for name,size in expected.items():
+                    (self.images/name).write_bytes(fixture_png(*size))
+                write_report(self.xml,[method],status="skipped")
+                self.assertFails(self.native(method,group),"failed/error/skipped")
+
     def test_phase4_main_exact_before_after_and_lifecycle_only(self):
         main=GROUPS["stage4-e"]
         visual=main[0]
@@ -509,6 +539,79 @@ class GateTests(unittest.TestCase):
         another = self.base / "result3"
         another.mkdir()
         self.assertFails(self.cli("core", self.xml, another), "skipped")
+
+
+    def test_supplier_preset_exact_receipts(self):
+        groups=DEFS["PROVIDER_PRESET_GROUPS"]
+        captures=DEFS["PROVIDER_PRESET_CAPTURES"]
+        self.assertEqual({g:len(v) for g,v in groups.items()},
+                         {"provider-preset-ui":3,"provider-preset-policy":13})
+        self.assertEqual((len(captures),len(DEFS["PROVIDER_PRESET_XML_ONLY"]),sum(map(len,captures.values()))),(2,14,4))
+        DEFS["validate_provider_preset_source"](SCRIPT.parent.parent.parent)
+        for group,names in groups.items():
+            self.assertEqual(self.cli("methods",group).stdout.splitlines(),list(names))
+            for method in names:
+                for image in self.images.iterdir(): image.unlink()
+                write_report(self.xml,[method])
+                self.assertFails(self.native(method,"reader-glass"),"not in exact")
+                expected=captures.get(method,{})
+                for name,size in expected.items():
+                    (self.images/name).write_bytes(fixture_png(*size))
+                self.assertEqual(self.native(method,group).returncode,0)
+                write_report(self.xml,[method],status="skipped")
+                self.assertFails(self.native(method,group),"failed/error/skipped")
+                write_report(self.xml,[method])
+                (self.images/"unexpected.png").write_bytes(fixture_png())
+                self.assertFails(self.native(method,group),"wrong exact Phase6 capture")
+                (self.images/"unexpected.png").unlink()
+                if expected:
+                    first=next(iter(expected))
+                    (self.images/first).unlink()
+                    self.assertFails(self.native(method,group),"wrong exact Phase6 capture")
+
+
+    def test_player_catalog_stability_requires_real_receipts(self):
+        group="player-catalog-ui"
+        methods=DEFS["PLAYER_CATALOG_GROUPS"][group]
+        captures=DEFS["PLAYER_CATALOG_CAPTURES"]
+        self.assertEqual((len(methods),sum(map(len,captures.values()))),(3,6))
+        DEFS["validate_player_catalog_source"](SCRIPT.parent.parent.parent)
+        self.assertEqual(self.cli("methods",group).stdout.splitlines(),list(methods))
+        for method in methods:
+            for image in self.images.iterdir(): image.unlink()
+            write_report(self.xml,[method])
+            for name,size in captures.get(method,{}).items():
+                (self.images/name).write_bytes(fixture_png(*size))
+            self.assertEqual(self.native(method,group).returncode,0)
+            if method in captures:
+                first=next(iter(captures[method]))
+                (self.images/first).unlink()
+                self.assertFails(self.native(method,group),"wrong exact Phase6 capture")
+            else:
+                (self.images/"unexpected.png").write_bytes(fixture_png())
+                self.assertFails(self.native(method,group),"wrong exact Phase6 capture")
+
+
+    def test_engine_archive_stability_requires_real_receipts(self):
+        group="engine-archive-ui"
+        methods=DEFS["ENGINE_ARCHIVE_GROUPS"][group]
+        captures=DEFS["ENGINE_ARCHIVE_CAPTURES"]
+        self.assertEqual((len(methods),sum(map(len,captures.values()))),(2,4))
+        DEFS["validate_engine_archive_source"](SCRIPT.parent.parent.parent)
+        self.assertEqual(self.cli("methods",group).stdout.splitlines(),list(methods))
+        for method in methods:
+            for image in self.images.iterdir(): image.unlink()
+            write_report(self.xml,[method])
+            for name,size in captures.get(method,{}).items():
+                (self.images/name).write_bytes(fixture_png(*size))
+            self.assertEqual(self.native(method,group).returncode,0)
+            if method in captures:
+                first=next(iter(captures[method]))
+                (self.images/first).unlink()
+                self.assertFails(self.native(method,group),"wrong exact Phase6 capture")
+            else:
+                (self.images/"unexpected.png").write_bytes(fixture_png())
+                self.assertFails(self.native(method,group),"wrong exact Phase6 capture")
 
 
 if __name__ == "__main__":

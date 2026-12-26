@@ -16,6 +16,7 @@ import androidx.compose.ui.res.stringResource
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import androidx.activity.compose.BackHandler
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -36,8 +37,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
 import io.legado.app.ui.widget.compose.LegadoMiuixCard
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Checkbox
@@ -67,6 +66,8 @@ import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.hideFromAccessibility
@@ -863,6 +864,7 @@ private fun SpeakEngineScreen(
     actions: SpeakEngineDialogActions
 ) {
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
     val colors = rememberSpeakEngineColors()
     val pluginCatalogVersion by TtsPluginManager.catalogVersion.collectAsState()
@@ -878,14 +880,14 @@ private fun SpeakEngineScreen(
     val groupById = remember(customGroups) { customGroups.associateBy { it.id } }
 
     var importDialogVisible by remember { mutableStateOf(false) }
-    var query by remember { mutableStateOf("") }
+    var activeQuery by remember { mutableStateOf("") }
+    var archiveQuery by remember { mutableStateOf("") }
     var batchMode by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf(emptySet<Long>()) }
-    val pagerState = rememberPagerState(pageCount = { 2 })
-    val viewTab = pagerState.currentPage // 0 = 全部可用, 1 = 失效归档
+    var viewTab by remember { mutableIntStateOf(0) } // 0 = available; 1 = archive management
+    val query = if (viewTab == 0) activeQuery else archiveQuery
     val activeListState = rememberLazyListState()
     val archivedListState = rememberLazyListState()
-    var previousTab by remember { mutableIntStateOf(viewTab) }
     var httpGroupFilter by remember { mutableStateOf(HTTP_FILTER_ALL) }
     var filterMenuExpanded by remember { mutableStateOf(false) }
     var showMoveGroupDialog by remember { mutableStateOf(false) }
@@ -904,7 +906,6 @@ private fun SpeakEngineScreen(
     var previewPhase by remember { mutableStateOf<VoiceSamplePlayer.PreviewPhase?>(null) }
     var previewSpeakerLabel by remember { mutableStateOf("") }
     var previewGeneration by remember { mutableIntStateOf(0) }
-    var archiveRetestSuccessIds by remember { mutableStateOf(emptySet<Long>()) }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -942,7 +943,7 @@ private fun SpeakEngineScreen(
     val groupCounts = remember(activeHttpList, groupMembership) {
         activeHttpList.mapNotNull { groupMembership[it.id] }.groupingBy { it }.eachCount()
     }
-    val shownActiveGroups = remember(activeGroups, query, batchMode, httpGroupFilter, groupMembership, validCustomGroupIds, groupById) {
+    val shownActiveGroups = remember(activeGroups, activeQuery, batchMode, httpGroupFilter, groupMembership, validCustomGroupIds, groupById) {
         activeGroups.filter { group ->
             if (batchMode && group.engineType != SpeechRoute.ENGINE_HTTP) return@filter false
             if (httpGroupFilter != HTTP_FILTER_ALL) {
@@ -955,20 +956,17 @@ private fun SpeakEngineScreen(
                 }
                 if (!matchesFilter) return@filter false
             }
-            group.matchesHttpServiceSearch(query, groupMembership, groupById)
+            group.matchesHttpServiceSearch(activeQuery, groupMembership, groupById)
         }
     }
-    val shownArchivedGroups = remember(archivedGroups, query) { archivedGroups.filter { it.matchesEngineSearch(query) } }
+    val shownArchivedGroups = remember(archivedGroups, archiveQuery) { archivedGroups.filter { it.matchesEngineSearch(archiveQuery) } }
     val activeServiceEntries = remember(shownActiveGroups, activeGroups, customGroups, groupMembership,
-        expandedServices, query, batchMode, httpGroupFilter) {
+        expandedServices, activeQuery, batchMode, httpGroupFilter) {
         buildHttpServiceEntries(
             shown = shownActiveGroups, all = activeGroups, customGroups = customGroups,
             membership = groupMembership, expandedServiceIds = expandedServices,
-            revealMatches = query.isNotBlank() || batchMode || httpGroupFilter in validCustomGroupIds
+            revealMatches = activeQuery.isNotBlank() || batchMode || httpGroupFilter in validCustomGroupIds
         )
-    }
-    val activeDisplayEntries = remember(activeGroups, customGroups, groupMembership) {
-        buildHttpServiceEntries(activeGroups, activeGroups, customGroups, groupMembership).size
     }
     LaunchedEffect(showServiceSuggestions) {
         if (!showServiceSuggestions) return@LaunchedEffect
@@ -1025,21 +1023,15 @@ private fun SpeakEngineScreen(
         batchMode = false
     }
     fun switchTab(nextTab: Int) {
-        if (viewTab != nextTab) {
-            clearTabInteractions()
-            previousTab = nextTab
-            scope.launch {
-                if (AppConfig.isEInkMode) pagerState.scrollToPage(nextTab)
-                else pagerState.animateScrollToPage(nextTab)
-            }
-        }
+        if (nextTab == viewTab || (nextTab == 1 && (!isGlobalEntry || batchMode))) return
+        clearTabInteractions()
+        focusManager.clearFocus()
+        filterMenuExpanded = false
+        archiveQuery = ""
+        viewTab = nextTab
+        if (nextTab == 1) scope.launch { archivedListState.scrollToItem(0) }
     }
-    LaunchedEffect(viewTab) {
-        if (previousTab != viewTab) {
-            clearTabInteractions()
-            previousTab = viewTab
-        }
-    }
+    BackHandler(enabled = viewTab == 1) { switchTab(0) }
 
     fun startOrStopPreview(group: SpeechVoiceEngineGroup, isArchivedRow: Boolean) {
         val stop = previewGroupKey == group.key
@@ -1055,7 +1047,6 @@ private fun SpeakEngineScreen(
         previewGroupKey = group.key
         previewPhase = VoiceSamplePlayer.PreviewPhase.SYNTHESIZING
         previewSpeakerLabel = speakerLabel
-        val httpId = group.loginKey.toLongOrNull()
         previewJob = scope.launch {
             try {
                 VoiceSamplePlayer.play(
@@ -1068,9 +1059,6 @@ private fun SpeakEngineScreen(
                         }
                     }
                 )
-                if (previewGeneration == generation && isArchivedRow && httpId != null) {
-                    archiveRetestSuccessIds = archiveRetestSuccessIds + httpId
-                }
             } catch (_: TimeoutCancellationException) {
                 if (previewGeneration == generation) {
                     context.toastOnUi("试听超时，未切换其他音色")
@@ -1079,9 +1067,6 @@ private fun SpeakEngineScreen(
                 throw canceled
             } catch (e: Throwable) {
                 if (previewGeneration == generation) {
-                    if (isArchivedRow && httpId != null) {
-                        archiveRetestSuccessIds = archiveRetestSuccessIds - httpId
-                    }
                     context.toastOnUi(e.message?.takeIf { it.isNotBlank() }?.take(60) ?: "试听失败")
                 }
             } finally {
@@ -1122,9 +1107,12 @@ private fun SpeakEngineScreen(
                 .background(colors.page).then(if (speedTarget != null) Modifier.semantics { hideFromAccessibility() } else Modifier)
                 .windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 8.dp)) {
                 AppChromeTopBar(
-                    title = if (isGlobalEntry) "音源与引擎" else "选择朗读音色",
+                    title = if (viewTab == 1) "失效归档 (${archivedHttpList.size})"
+                        else if (isGlobalEntry) "音源与引擎" else "选择朗读音色",
                     color = colors.page, contentColor = colors.text,
-                    palette = rememberAppManagementPalette(), onBack = actions::close
+                    palette = rememberAppManagementPalette(), onBack = {
+                        if (viewTab == 1) switchTab(0) else actions.close()
+                    }
                 ) {
                     if (isGlobalEntry && viewTab == 0 && !batchMode) {
                     EngineTopActions(
@@ -1146,24 +1134,32 @@ private fun SpeakEngineScreen(
                         },
                         onExportAll = actions::exportAll,
                         onClearCache = actions::clearCache,
+                        archiveCount = archivedHttpList.size,
+                        onArchive = { switchTab(1) },
                         modifier = Modifier
                     )
                 }
                 }
-                Text(
-                    text = headerSummary,
-                    color = colors.subText,
-                    fontSize = 12.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 4.dp)
-                )
-
                 when {
-                    isGlobalEntry -> TextButton(enabled = !selectingRoute, onClick = actions::chooseGlobalDefault) {
-                        Text("设置全局默认")
+                    viewTab == 1 -> TextButton(
+                        onClick = { switchTab(0) },
+                        modifier = Modifier.testTag("engine-archive-return")
+                    ) { Text("返回可用项") }
+                    isGlobalEntry -> AppManagementCard(
+                        palette = rememberAppManagementPalette(),
+                        modifier = Modifier.testTag("engine-global-default"),
+                        insidePadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                        enabled = !selectingRoute,
+                        drawPanelImage = false,
+                        onClick = actions::chooseGlobalDefault
+                    ) {
+                        Text("设置全局默认", color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        Text(headerSummary, color = colors.subText, fontSize = 12.sp,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                     else -> Column {
+                        Text(headerSummary, color = colors.subText, fontSize = 12.sp,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
                         Text("音色应用范围", color = colors.subText, fontSize = 12.sp)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             TextButton(enabled = !selectingRoute, onClick = { actions.setReaderScope(SpeechSelectionScope.CURRENT_BOOK) }) {
@@ -1177,13 +1173,6 @@ private fun SpeakEngineScreen(
                         }
                     }
                 }
-                AudioManagementTabs(
-                    labels = listOf("可用项 ($activeDisplayEntries)", "失效归档 (${archivedHttpList.size})"),
-                    selected = viewTab,
-                    palette = colors.toAudioPalette(),
-                    onSelect = ::switchTab
-                )
-
                 // Search + vertical dropdown HTTP custom group filter
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
@@ -1192,7 +1181,7 @@ private fun SpeakEngineScreen(
                 ) {
                     AppChromeSearch(
                         query = query,
-                        onQueryChange = { query = it },
+                        onQueryChange = { if (viewTab == 1) archiveQuery = it else activeQuery = it },
                         hint = if (viewTab == 1) "搜索归档音源" else "搜索引擎、音色或音色 ID",
                         palette = rememberAppManagementPalette(),
                         modifier = Modifier.weight(1f)
@@ -1313,17 +1302,16 @@ private fun SpeakEngineScreen(
                     }
                 }
 
-                HorizontalPager(
-                    state = pagerState,
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                    userScrollEnabled = AudioManagementPresentationPolicy.canSwipe(batchSelection = batchMode)
-                ) { page ->
+                // Separate navigation destination, not a swipeable equal-width tab.
+                val page = viewTab
+                androidx.compose.runtime.key(page) {
                 val entries = if (page == 0) activeServiceEntries else shownArchivedGroups.map {
                     HttpServiceListEntry.Source(it, nested = false)
                 }
                 val pageBatchMode = batchMode && page == 0
                 LazyColumn(
-                    modifier = Modifier.fillMaxSize().padding(top = 10.dp),
+                    modifier = Modifier.weight(1f).fillMaxWidth().padding(top = 10.dp)
+                        .testTag(if (page == 0) "engine-available-list" else "engine-archive-list"),
                     state = if (page == 0) activeListState else archivedListState,
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -1378,8 +1366,7 @@ private fun SpeakEngineScreen(
                         }
                         val hasCustomSpeed = abs(speedRes.effectiveMultiplier - 1.0f) >= 0.005f
                         val retestPassed = isArchivedRow && httpTts != null &&
-                            (httpTts.id in archiveRetestSuccessIds ||
-                                (probeRecord != null && !probeRecord.stale && probeRecord.status == HttpTtsProbeStatus.AVAILABLE))
+                            probeRecord != null && !probeRecord.stale && probeRecord.status == HttpTtsProbeStatus.AVAILABLE
                         val probeFailed = !isArchivedRow && httpTts != null &&
                             probeRecord != null && !probeRecord.stale &&
                             probeRecord.status in setOf(
@@ -1425,7 +1412,7 @@ private fun SpeakEngineScreen(
                             } else null,
                             onRestore = if (isGlobalEntry && !pageBatchMode && isArchivedRow && httpTts != null) {
                                 {
-                                    archiveRetestSuccessIds = archiveRetestSuccessIds - httpTts.id
+                                    if (previewGroupKey == group.key) clearTabInteractions()
                                     actions.restoreArchivedHttpTts(httpTts)
                                 }
                             } else null,
@@ -2090,6 +2077,8 @@ private fun EngineTopActions(
     onUndoGrouping: () -> Unit,
     onExportAll: () -> Unit,
     onClearCache: () -> Unit,
+    archiveCount: Int,
+    onArchive: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = rememberAppManagementPalette()
@@ -2097,6 +2086,7 @@ private fun EngineTopActions(
         AppChromeIconAction(R.drawable.ic_add, "新增音源", colors.text, onClick = onAdd)
         AppChromeOverflow(
             actionsProvider = { listOf(
+                AppManagementMenuAction("失效归档 ($archiveCount)", onClick = onArchive),
                 AppManagementMenuAction("导入", onClick = onImport),
                 AppManagementMenuAction("智能归组", onClick = onSuggest),
                 AppManagementMenuAction("批量管理", onClick = onBatch),

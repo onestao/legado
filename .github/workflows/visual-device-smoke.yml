@@ -353,7 +353,7 @@ jobs:
           run_tests() {
             local filter="$1" log="$2"
             set +e
-            timeout --kill-after=15 180 adb shell -T am instrument -w -r -e class "$filter" "$PKG.test/androidx.test.runner.AndroidJUnitRunner" | tr -d '\r' | tee "$log"
+            timeout --kill-after=15 180 adb shell -T am instrument -w -r -e class "$filter" "$PKG.test/androidx.test.runner.AndroidJUnitRunner" </dev/null | tr -d '\r' | tee "$log"
             local result=("${PIPESTATUS[@]}")
             set -e
             printf '%s\n' "${result[@]}" > "$log.exit"
@@ -388,10 +388,15 @@ jobs:
             done
           fi
           if [ "${{ steps.pin.outputs.has_reader_glass }}" = true ]; then
-            while IFS= read -r entry; do
+            # Load the entire exact manifest before invoking any adb client;
+            # never let an instrumentation subprocess consume the next filter.
+            reader_filter_text=$(python3 .github/scripts/verify-reader-glass-device.py filters)
+            mapfile -t reader_filters <<< "$reader_filter_text"
+            test "${#reader_filters[@]}" = 3
+            for entry in "${reader_filters[@]}"; do
               [ "$cleanup_failed" = false ] || break
-              run_tests "${entry#*:}" "visual-device-results/instrumentation-${entry%%:*}.txt"
-            done < <(python3 .github/scripts/verify-reader-glass-device.py filters)
+              run_tests "${entry#*:}" "visual-device-results/instrumentation-${entry%%:*}.txt" </dev/null
+            done
           fi
           if [ "$cleanup_failed" = true ]; then
             echo 'FAIL: unable to stop the timed-out disposable guest test runner' > visual-device-results/instrumentation-cleanup.txt

@@ -1,6 +1,7 @@
 package io.legado.app.ui.book.read.config
 
 import kotlin.math.pow
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 /** Independent of the API 33 AGSL gate: this small modal uses compositor window blur,
@@ -34,7 +35,7 @@ internal object SpeedPopupMaterial {
     private const val LAST_ALPHA = 229 // ~88%; do not label near-opaque fallback as glass.
 
     fun resolve(surface: Int, field: Int, primary: Int, secondary: Int, accent: Int,
-        danger: Int, allowTranslucency: Boolean): SpeedPopupColors {
+        danger: Int, allowTranslucency: Boolean, readerOpacityPercent: Int? = null): SpeedPopupColors {
         val base = surface or OPAQUE
         val card = field or OPAQUE
         fun candidate(alpha: Int, fieldColor: Int): SpeedPopupColors? {
@@ -47,8 +48,12 @@ internal object SpeedPopupMaterial {
             val onAccent = readable(WHITE, listOf(a)) ?: return null
             return SpeedPopupColors(layer, fieldColor, p, s, a, onAccent, d)
         }
-        if (allowTranslucency) {
-            for (alpha in FIRST_ALPHA..LAST_ALPHA) {
+        if (allowTranslucency && (readerOpacityPercent == null || readerOpacityPercent in 0..99)) {
+            // Null preserves the historical palette window exactly. Explicit
+            // reader opacity is a minimum, not the former 44–90% clamp.
+            val first = readerOpacityPercent?.let { ceil(it * 255.0 / 100.0).toInt() } ?: FIRST_ALPHA
+            val last = if (readerOpacityPercent == null) LAST_ALPHA else 254
+            for (alpha in first..last) {
                 // Preserve custom field surfaces whenever they admit the same readable roles.
                 // Otherwise use a matching opaque field so selected/warning rows stay legible.
                 (candidate(alpha, card) ?: candidate(alpha, base))?.let { return it }

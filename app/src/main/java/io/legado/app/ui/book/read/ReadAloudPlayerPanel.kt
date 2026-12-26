@@ -114,7 +114,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
@@ -122,6 +122,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asImageBitmap
@@ -213,6 +214,7 @@ import io.legado.app.model.BookCover
 import io.legado.app.model.ReadAloud
 import io.legado.app.model.ReadBook
 import io.legado.app.service.BaseReadAloudService
+import io.legado.app.lib.theme.rememberUiReaderGlassOpacity
 import io.legado.app.lib.theme.composeActionRadius
 import io.legado.app.lib.theme.composeActionShape
 import io.legado.app.lib.theme.composePanelShape
@@ -2408,7 +2410,8 @@ private fun ReadAloudPlayerContent(
         sheetVisible && activeSheet != PlayerSheet.None -> PlayerBackdropOwner.SHEET
         else -> PlayerBackdropOwner.DOCK
     }
-    val playerBackdrop = rememberPlayerBackdrop(backdropOwner)
+    val readerOpacityPercent = rememberUiReaderGlassOpacity()
+    val playerBackdrop = rememberPlayerBackdrop(backdropOwner, readerOpacityPercent)
     val rateBackdrop = playerBackdrop.takeIf { backdropOwner == PlayerBackdropOwner.MODAL }
     val sceneFullscreenTopInset = if (sceneFullscreenActive) {
         (sceneFullscreenTopBarHeight + 8.dp).coerceAtLeast(58.dp)
@@ -2531,7 +2534,8 @@ private fun ReadAloudPlayerContent(
                         containerColor = colors.panelStrong,
                         foregrounds = listOf(colors.primaryText, colors.secondaryText),
                         controlForegrounds = listOf(colors.accent),
-                        sourceBackgrounds = remember(colors,exposedRegion!=null) { playerAtmosphereSourceBounds(colors,exposedDock=exposedRegion!=null) }
+                        sourceBackgrounds = remember(colors,exposedRegion!=null) { playerAtmosphereSourceBounds(colors,exposedDock=exposedRegion!=null) },
+                        readerOpacityPercent = readerOpacityPercent
                     )
                     Column(
                         modifier = Modifier.fillMaxWidth()
@@ -2565,6 +2569,7 @@ private fun ReadAloudPlayerContent(
                             compact = landscape || veryShort,
                             backdrop = backdrop,
                             exposedDock=exposedRegion!=null,
+                            readerOpacityPercent=readerOpacityPercent,
                             activeSheet = if (sheetVisible) activeSheet else PlayerSheet.None,
                             onSheetChange = { sheet ->
                                 if (sheetVisible && activeSheet == sheet) {
@@ -2718,6 +2723,7 @@ private fun ReadAloudPlayerContent(
                         },
                         state = state,
                         colors = colors,
+                        readerOpacityPercent = readerOpacityPercent,
                         onOpenChapterList = onOpenChapterList,
                         chapterOpenToken = chapterSheetOpenToken,
                         chapterSheetVisible = sheetVisible && activeSheet == PlayerSheet.Chapter,
@@ -3005,7 +3011,7 @@ private object PlayerAtmosphereAlpha {
     const val circleC = .22f
 }
 
-private fun playerReadabilityScrim(colors: PlayerColors): List<Color> = if (colors.night) {
+internal fun playerReadabilityScrim(colors: PlayerColors): List<Color> = if (colors.night) {
     listOf(Color.Black.copy(alpha = .32f), colors.background.copy(alpha = .54f),
         Color.Black.copy(alpha = .66f))
 } else {
@@ -3103,31 +3109,31 @@ internal fun SharedPlayerAtmosphere(
             FluidBackdropLayer(state, colors)
         }
         val scrim=playerReadabilityScrim(colors)
-        val fadePx=with(LocalDensity.current){24.dp.toPx()}
+        val feather = with(LocalDensity.current) {
+            Triple(72.dp.toPx(), 36.dp.toPx(), 24.dp.toPx())
+        }
+        var featherDrawn by remember(exposedRegion) { mutableStateOf(false) }
         Box(Modifier.fillMaxSize()
-            .testTag(if(exposedRegion==null)"player-atmosphere-scrim:ordinary" else "player-atmosphere-scrim:local")
+            .testTag(if(featherDrawn)"player-atmosphere-scrim:local" else "player-atmosphere-scrim:ordinary")
             .drawWithCache {
                 val ordinary=Brush.verticalGradient(scrim,endY=size.height)
-                if(exposedRegion==null)onDrawBehind{drawRect(ordinary)}
-                else {
-                    val (top,end)=exposedRegion.transition(fadePx)
-                    // Interpolate actual sRGB stop components in premultiplied
-                    // alpha; the unchanged upper brush remains exactly as before.
-                    val (a,b,f)=if(top<=.5f)Triple(scrim[0],scrim[1],top*2f)
-                        else Triple(scrim[1],scrim[2],(top-.5f)*2f)
-                    val alpha=a.alpha+(b.alpha-a.alpha)*f
-                    fun channel(x:Float,y:Float)=if(alpha==0f)0f
-                        else (x*a.alpha*(1f-f)+y*b.alpha*f)/alpha
-                    val atTop=Color(channel(a.red,b.red),channel(a.green,b.green),
-                        channel(a.blue,b.blue),alpha)
-                    val local=Brush.verticalGradient(listOf(atTop,atTop.copy(alpha=0f)),
-                        startY=top*size.height,endY=end*size.height)
-                    onDrawBehind {
-                        clipRect(bottom=top*size.height){drawRect(ordinary)}
-                        // Transparent after the fade; no second graphics layer,
-                        // no sampling a source that differs from actual content.
-                        clipRect(top=top*size.height){drawRect(local)}
-                    }
+                // One shader draws the original scrim with a smooth local
+                // exposure cutout beneath the real dock. No full-width step,
+                // no extra GraphicsLayer and no change above/beside the dock.
+                val paint = exposedRegion?.takeIf {
+                    kotlin.math.abs(size.width-it.sourceWidth) < .5f &&
+                        kotlin.math.abs(size.height-it.sourceHeight) < .5f
+                }?.let { region ->
+                    createPlayerDockScrimShader(scrim,region,feather.first,feather.second,feather.third)
+                        ?.let { shader -> android.graphics.Paint().apply { this.shader=shader } }
+                }
+                onDrawBehind {
+                    val valid = paint?.let { ready ->
+                        runCatching { drawIntoCanvas { it.nativeCanvas.drawRect(0f,0f,size.width,size.height,ready) } }
+                            .isSuccess
+                    } ?: false
+                    if (!valid) drawRect(ordinary)
+                    if (featherDrawn != valid) featherDrawn = valid
                 }
             })
         val density = LocalDensity.current
@@ -3568,7 +3574,7 @@ private fun FluidBackdropLayer(
 }
 
 @Composable
-private fun MinimalHeader(
+internal fun MinimalHeader(
     mode: ReadAloudPlayerPanel.DisplayMode,
     multiRoleEnabled: Boolean,
     colors: PlayerColors,
@@ -3576,19 +3582,24 @@ private fun MinimalHeader(
     onOpenSettings: () -> Unit,
     onModeChange: (ReadAloudPlayerPanel.DisplayMode) -> Unit
 ) {
+    val visualHeight = playerModeVisualHeight(LocalDensity.current.fontScale)
     SharedPlayerHeaderFrame(Modifier.testTag("player-top-bar")) {
-        HeaderIconButton(
+        CompactPlayerHeaderIcon(
             icon = R.drawable.ic_expand_more,
-            contentDescription = "收起",
+            label = "收起",
+            tag = "player-header-collapse",
+            visualHeight = visualHeight,
             colors = colors,
             onClick = onClose
         )
         Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
             ModeSwitch(mode, multiRoleEnabled, colors, onModeChange)
         }
-        HeaderIconButton(
+        CompactPlayerHeaderIcon(
             icon = R.drawable.ic_settings,
-            contentDescription = "设置",
+            label = "设置",
+            tag = "player-header-settings",
+            visualHeight = visualHeight,
             colors = colors,
             onClick = onOpenSettings
         )
@@ -4598,6 +4609,36 @@ private fun roleSegmentVoiceLabel(segment: AiReadAloudRolePreviewSegment): Strin
         }
 }
 
+private fun playerModeVisualHeight(fontScale: Float): Dp = maxOf(34.dp,(16f*fontScale+8f).dp)
+
+/** Match the center mode pills' actual artwork height while keeping the entire
+ * existing native button a >=48dp accessible press target. */
+@Composable
+private fun CompactPlayerHeaderIcon(icon: Int, label: String, tag: String,
+    visualHeight: Dp, colors: PlayerColors, onClick: () -> Unit) {
+    val hitSize=maxOf(48.dp,visualHeight)
+    val target=Modifier.size(hitSize).testTag(tag).semantics(mergeDescendants=true) { }
+    val fill=Color(PlayerControlTones.surface(colors.panelStrong.toArgb(),colors.primaryText.toArgb(),.055f))
+    val ink=Color(PlayerControlTones.ink(colors.primaryText.toArgb(),fill.toArgb()))
+    val artwork: @Composable () -> Unit = {
+        Box(Modifier.size(visualHeight).testTag("$tag:visual").clip(CircleShape).background(fill),
+            contentAlignment=Alignment.Center) {
+            Icon(painterResource(icon),contentDescription=label,tint=ink,
+                modifier=Modifier.size(20.dp))
+        }
+    }
+    if (useMiuixChrome()) {
+        MiuixButton(onClick=onClick,modifier=target,cornerRadius=hitSize/2,
+            minWidth=hitSize,minHeight=hitSize,insideMargin=PaddingValues(0.dp),
+            colors=MiuixButtonDefaults.buttonColors(color=Color.Transparent,disabledColor=Color.Transparent,
+                contentColor=ink,disabledContentColor=ink.copy(alpha=.38f))) { artwork() }
+    } else {
+        FilledIconButton(onClick=onClick,modifier=target,shape=CircleShape,
+            colors=IconButtonDefaults.filledIconButtonColors(
+                containerColor=Color.Transparent,contentColor=ink),content=artwork)
+    }
+}
+
 @Composable
 private fun HeaderIconButton(
     icon: Int,
@@ -4668,7 +4709,7 @@ internal fun ModeSwitch(
     BoxWithConstraints(Modifier.widthIn(max = desiredRow).fillMaxWidth()) {
         val scrolling = maxWidth < minRow
         val cellWidth = if (scrolling) minCell else (maxWidth - gap * (modes.size - 1)) / modes.size.toFloat()
-        val visibleHeight = maxOf(34.dp, (16f * fontScale + 8f).dp)
+        val visibleHeight = playerModeVisualHeight(fontScale)
         Row(
             modifier = if (scrolling) Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
                 else Modifier.fillMaxWidth(),
@@ -5847,6 +5888,7 @@ private fun PlayerControlDock(
     compact: Boolean,
     backdrop: io.legado.app.ui.widget.compose.LegadoBackdrop?,
     exposedDock:Boolean,
+    readerOpacityPercent: Int?,
     activeSheet: PlayerSheet,
     onSheetChange: (PlayerSheet) -> Unit,
     onPlayPause: () -> Unit,
@@ -5862,7 +5904,7 @@ private fun PlayerControlDock(
     ) {
         SharedPlayerTransportRow(state.playing, state.playbackBusy, compact, colors,
             onPlayPause = onPlayPause, onPreviousChapter = onPreviousChapter, onNextChapter = onNextChapter,
-            opticalBackdrop = backdrop,exposedDock=exposedDock)
+            opticalBackdrop = backdrop,exposedDock=exposedDock,readerOpacityPercent=readerOpacityPercent)
         SharedPlayerFeatureRow(listOf(
             PlayerFeatureAction("player-feature-chapter", R.drawable.ic_toc, context.getString(R.string.chapter_list), activeSheet == PlayerSheet.Chapter) { onSheetChange(PlayerSheet.Chapter) },
             PlayerFeatureAction("player-feature-timer", R.drawable.ic_time_add_24dp,
@@ -5882,7 +5924,8 @@ internal fun SharedPlayerTransportRow(playing: Boolean, busy: Boolean, compact: 
     onPlayPause: () -> Unit, onPreviousChapter: () -> Unit, onNextChapter: () -> Unit,
     previousEnabled: Boolean = true, playEnabled: Boolean = true, nextEnabled: Boolean = true,
     onStopLongPress: (() -> Unit)? = null, tagPrefix: String = "player",
-    opticalBackdrop: io.legado.app.ui.widget.compose.LegadoBackdrop? = null,exposedDock:Boolean=false) {
+    opticalBackdrop: io.legado.app.ui.widget.compose.LegadoBackdrop? = null,exposedDock:Boolean=false,
+    readerOpacityPercent:Int?=null) {
     val context = LocalContext.current
         Row(
             modifier = Modifier.widthIn(max = 280.dp).fillMaxWidth(),
@@ -5925,7 +5968,7 @@ internal fun SharedPlayerTransportRow(playing: Boolean, busy: Boolean, compact: 
             val glassFill=if(miuix)colors.selectedSurface else playFill
             val glassInk=if(miuix)colors.selectedInk else playInk
             PlayerPrimaryOptic(playSize,playShape,playFill,playInk,colors,opticalBackdrop,playEnabled,exposedDock,
-                glassFill,glassInk,if(miuix).25f else .35f) { fill,actualInk,diagnostic ->
+                glassFill,glassInk,if(miuix).25f else .35f,readerOpacityPercent) { fill,actualInk,diagnostic ->
                 val playModifier = Modifier.size(playSize).testTag("$tagPrefix-transport-play").then(diagnostic)
                 if (onStopLongPress != null) {
                     Box(playModifier.clip(playShape)
@@ -6031,6 +6074,7 @@ private fun PlayerSheetPanel(
     backdrop: io.legado.app.ui.widget.compose.LegadoBackdrop?,
     state: ReadAloudPlayerPanel.PlayerUiState,
     colors: PlayerColors,
+    readerOpacityPercent: Int?,
     onOpenChapterList: () -> Unit,
     chapterOpenToken: Int,
     chapterSheetVisible: Boolean,
@@ -6056,7 +6100,8 @@ private fun PlayerSheetPanel(
         LegadoBackdropLayer(Modifier.matchParentSize(), backdrop, panelShape, colors.panelStrong,
             foregrounds = listOf(colors.primaryText, colors.secondaryText),
             controlForegrounds = listOf(colors.accent),
-            sourceBackgrounds = remember(colors) { playerAtmosphereSourceBounds(colors) })
+            sourceBackgrounds = remember(colors) { playerAtmosphereSourceBounds(colors) },
+            readerOpacityPercent = readerOpacityPercent)
         Box {
             AnimatedContent(
                 targetState = sheet,
@@ -6082,7 +6127,8 @@ private fun PlayerSheetPanel(
                         openToken = chapterOpenToken,
                         colors = colors,
                         onOpenChapterList = onOpenChapterList,
-                        onChapterSelect = onChapterSelect
+                        onChapterSelect = onChapterSelect,
+                        reserveViewport = true
                     )
                     PlayerSheet.Timer -> TimerSheet(state, colors, onTimerChange)
                     PlayerSheet.Engine -> EngineSheet(state, colors, onEngineSelect, onOpenVoiceManagement)

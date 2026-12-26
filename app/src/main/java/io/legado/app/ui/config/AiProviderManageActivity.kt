@@ -13,6 +13,9 @@ import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import androidx.compose.foundation.clickable
+import androidx.activity.compose.BackHandler
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -56,6 +59,7 @@ import io.legado.app.constant.EventBus
 import io.legado.app.constant.PreferKey
 import io.legado.app.databinding.ActivityAiProviderManageBinding
 import io.legado.app.help.config.AppConfig
+import io.legado.app.help.ai.AiProviderPresets
 import io.legado.app.ui.main.ai.AiProviderConfig
 import io.legado.app.ui.widget.compose.AppManagementCard
 import io.legado.app.ui.widget.compose.AppListSpacing
@@ -80,6 +84,12 @@ class AiProviderManageActivity : BaseActivity<ActivityAiProviderManageBinding>()
     private var currentProviderIdState by mutableStateOf<String?>(null)
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
+        supportFragmentManager.setFragmentResultListener(AiProviderPresetDialog.RESULT_KEY, this) { _, result ->
+            val id = result.getString(AiProviderPresetDialog.RESULT_PRESET) ?: return@setFragmentResultListener
+            if (isFinishing || isDestroyed) return@setFragmentResultListener
+            if (id == AiProviderPresetDialog.CUSTOM) openEdit(null)
+            else AiProviderPresets.find(id)?.let { openEdit(null, it.id) }
+        }
         binding.composeRoot.setViewCompositionStrategy(
             ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed
         )
@@ -89,8 +99,9 @@ class AiProviderManageActivity : BaseActivity<ActivityAiProviderManageBinding>()
                 modelCounts = modelCountsState,
                 currentProviderId = currentProviderIdState,
                 onBack = { finish() },
-                onAdd = { openEdit(null) },
+                onAdd = ::openPresetPicker,
                 onOpenProvider = { openEdit(it) },
+                onBatchDelete = ::confirmBatchRemoveProviders,
                 onReorder = ::saveOrder,
                 providerActions = ::providerActions
             )
@@ -110,9 +121,24 @@ class AiProviderManageActivity : BaseActivity<ActivityAiProviderManageBinding>()
         }
     }
 
-    private fun openEdit(provider: AiProviderConfig?) {
+    private fun openPresetPicker() {
+        if (supportFragmentManager.isStateSaved ||
+            supportFragmentManager.findFragmentByTag(AiProviderPresetDialog.TAG) != null) return
+        val current = AppConfig.aiProviderList
+        val configured = AiProviderPresets.all.filter { preset ->
+            val key = providerPresetEndpointKey(preset.baseUrl, preset.apiMode)
+            key != null && !AiProviderPresets.isWorkspaceTemplate(preset.baseUrl) &&
+                current.any { providerPresetEndpointKey(it.baseUrl, it.apiMode) == key }
+        }.map { it.id }.toSet()
+        // Install the dialog immediately so rapid repeated Add taps cannot create
+        // two pending selectors. No persistent state or network work occurs here.
+        AiProviderPresetDialog.create(configured).showNow(supportFragmentManager, AiProviderPresetDialog.TAG)
+    }
+
+    private fun openEdit(provider: AiProviderConfig?, presetId: String? = null) {
         startActivity(Intent(this, AiProviderEditActivity::class.java).apply {
             provider?.id?.let { putExtra(AiProviderEditActivity.EXTRA_PROVIDER_ID, it) }
+            if (provider == null && presetId != null) putExtra(AiProviderEditActivity.EXTRA_PRESET_ID, presetId)
         })
     }
 
@@ -205,6 +231,38 @@ class AiProviderManageActivity : BaseActivity<ActivityAiProviderManageBinding>()
         )
     }
 
+    private fun confirmBatchRemoveProviders(selected: List<AiProviderConfig>, onFinished: () -> Unit) {
+        val plan = AppConfig.previewAiProviderBatch(selected)
+        if (plan == null) {
+            toastOnUi(R.string.ai_batch_stale); reload(); onFinished(); return
+        }
+        if (plan.blocked) {
+            toastOnUi(R.string.ai_batch_reference_blocked); reload(); return
+        }
+        showComposeConfirmDialog(
+            title = getString(R.string.ai_batch_provider_title, plan.providerCount),
+            message = getString(R.string.ai_batch_provider_message,
+                selected.joinToString(" · ") { it.name }, plan.modelCount),
+            positiveText = getString(R.string.delete),
+            negativeText = getString(R.string.cancel),
+            dangerPositive = true,
+            messageInContent = true,
+            onPositive = {
+                when (AppConfig.commitAiBatchDelete(plan)) {
+                    AppConfig.AiBatchDeleteResult.REMOVED -> {
+                        notifyAiConfigChanged()
+                        toastOnUi(getString(R.string.ai_batch_removed, plan.providerCount))
+                    }
+                    AppConfig.AiBatchDeleteResult.STALE -> toastOnUi(R.string.ai_batch_stale)
+                    AppConfig.AiBatchDeleteResult.REFERENCED -> toastOnUi(R.string.ai_batch_reference_blocked)
+                    AppConfig.AiBatchDeleteResult.FAILED -> toastOnUi(R.string.ai_batch_save_failed)
+                }
+                reload()
+                onFinished()
+            }
+        )
+    }
+
     private fun notifyAiConfigChanged() {
         postEvent(EventBus.AI_CONFIG_CHANGED, true)
     }
@@ -233,6 +291,7 @@ private fun AiProviderManageScreen(
     onBack: () -> Unit,
     onAdd: () -> Unit,
     onOpenProvider: (AiProviderConfig) -> Unit,
+    onBatchDelete: (List<AiProviderConfig>, () -> Unit) -> Unit,
     onReorder: (List<String>, List<String>) -> Boolean,
     providerActions: (AiProviderConfig, Boolean) -> List<AppManagementMenuAction>
 ) {
@@ -240,7 +299,20 @@ private fun AiProviderManageScreen(
     val palette = rememberAppManagementPalette()
     var query by rememberSaveable { mutableStateOf("") }
     val listState = rememberLazyListState()
-    val allowReorder = query.isBlank() && providers.size > 1
+    // Never persist provider objects/credentials or destructive selection in
+    // saved state. Recreated screen starts with no authority.
+    var selectedProviders by remember { mutableStateOf<List<AiProviderConfig>>(emptyList()) }
+    val selectionMode = selectedProviders.isNotEmpty()
+    fun clearSelection() { selectedProviders = emptyList() }
+    fun toggle(provider: AiProviderConfig) {
+        selectedProviders = if (selectedProviders.any { it.id == provider.id })
+            selectedProviders.filterNot { it.id == provider.id } else selectedProviders + provider
+    }
+    BackHandler(enabled = selectionMode) { clearSelection() }
+    LaunchedEffect(providers) {
+        if (selectedProviders.any { it !in providers }) clearSelection()
+    }
+    val allowReorder = !selectionMode && query.isBlank() && providers.size > 1
     val originalIds = providers.map { it.id }
     var orderedProviders by remember { mutableStateOf(providers) }
     LaunchedEffect(providers, allowReorder) { orderedProviders = providers }
@@ -267,15 +339,17 @@ private fun AiProviderManageScreen(
                     .navigationBarsPadding()
             ) {
                 AppChromeTopBar(
-                    title = stringResource(R.string.ai_provider_manage_title),
+                    title = if (selectionMode) stringResource(R.string.ai_batch_selected_count, selectedProviders.size)
+                        else stringResource(R.string.ai_provider_manage_title),
                     color = palette.settings.page, contentColor = palette.settings.primaryText,
-                    palette = palette, onBack = onBack
+                    palette = palette, onBack = { if (selectionMode) clearSelection() else onBack() }
                 ) {
                 }
                 AppChromeSearch(query, "搜索名称 / 服务地址", palette, { query = it },
                     Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
                 Text(
-                    text = stringResource(R.string.ai_provider_manage_summary),
+                    text = if (selectionMode) stringResource(R.string.ai_batch_selected_count, selectedProviders.size)
+                        else stringResource(R.string.ai_provider_manage_summary) + "\n" + stringResource(R.string.ai_batch_long_press_hint),
                     color = palette.settings.secondaryText,
                     fontSize = 13.sp,
                     lineHeight = 18.sp,
@@ -305,8 +379,11 @@ private fun AiProviderManageScreen(
                                     provider = provider,
                                     modelCount = modelCounts[provider.id] ?: 0,
                                     current = provider.id == currentProviderId,
-                                    onClick = { onOpenProvider(provider) },
-                                    moreActions = providerActions(provider, allowReorder),
+                                    onClick = { if (selectionMode) toggle(provider) else onOpenProvider(provider) },
+                                    onLongClick = { toggle(provider) },
+                                    selectionMode = selectionMode,
+                                    isSelected = selectedProviders.any { it.id == provider.id },
+                                    moreActions = if (selectionMode) emptyList() else providerActions(provider, allowReorder),
                                     dragHandle = handle
                                 )
                             }
@@ -324,7 +401,13 @@ private fun AiProviderManageScreen(
                         }
                     }
                 }
-                LegadoMiuixActionButton(
+                if (selectionMode) AiBatchSelectionBar(palette.miuix,
+                    onSelectVisible = {
+                        selectedProviders = (selectedProviders + filtered).distinctBy { it.id }
+                    },
+                    onCancel = ::clearSelection,
+                    onDelete = { onBatchDelete(selectedProviders.toList(), ::clearSelection) })
+                else LegadoMiuixActionButton(
                     text = stringResource(R.string.ai_add_provider),
                     palette = palette.miuix,
                     onClick = onAdd,
@@ -348,6 +431,9 @@ private fun AiProviderCard(
     modelCount: Int,
     current: Boolean,
     onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    selectionMode: Boolean,
+    isSelected: Boolean,
     moreActions: List<AppManagementMenuAction>,
     dragHandle: (@Composable () -> Unit)? = null
 ) {
@@ -355,8 +441,10 @@ private fun AiProviderCard(
     AppManagementCard(
         palette = palette,
         modifier = Modifier
-            .fillMaxWidth().testTag("ai-provider-row-${provider.id}"),
+            .fillMaxWidth().testTag("ai-provider-row-${provider.id}")
+            .then(if (selectionMode) Modifier.semantics { selected = isSelected } else Modifier),
         onClick = onClick,
+        onLongClick = onLongClick,
         insidePadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -394,7 +482,8 @@ private fun AiProviderCard(
             }
             dragHandle?.invoke()
             Spacer(modifier = Modifier.width(4.dp))
-            AppManagementMoreActionButton(
+            if (selectionMode) androidx.compose.material3.Checkbox(checked = isSelected, onCheckedChange = null)
+            else AppManagementMoreActionButton(
                 actionsProvider = { moreActions },
                 palette = palette,
                 contentDescription = "${provider.name} · ${stringResource(R.string.more)}"

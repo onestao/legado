@@ -109,6 +109,19 @@ class ReaderMenuGlassControllerTest {
             settle()
             assertTrue(defaultHost.glassReady)
             assertEquals(50L to 600_000, configured[defaultHost])
+            // Changing only reader opacity to 100% retains strength but
+            // immediately releases every actual reader-menu renderer lease.
+            controller.configure(source, UiGlassBlurStrength.LOW,
+                ReaderMenuGlassPlan.allocate(false, IntSize(1000, 400),
+                    IntSize(1000, 900), UiGlassBlurStrength.LOW, ReaderMenuGlassReason.SOLID_OPACITY))
+            settle()
+            assertTrue(admitted.isEmpty())
+            assertFalse(top.glassReady)
+            assertFalse(bottom.glassReady)
+            assertTrue(defaultHost.glassReady)
+            configure(UiGlassBlurStrength.LOW, 900)
+            assertTrue(top.glassReady)
+            assertEquals(400_000, admitted.values.sum())
             configure(UiGlassBlurStrength.OFF, 900)
             assertTrue(admitted.isEmpty())
             assertFalse(top.glassReady)

@@ -172,5 +172,124 @@ class FailClosedTests(unittest.TestCase):
             G["verify_reader_glass"](self.root,I,set())
 
 
+    def test_appearance_and_ai_exact_groups_required_with_same_attempt(self):
+        qa=G["QA"]
+        helpers=runpy.run_path(str(Path(__file__).with_name("test-compose-qa-gates.py")))
+        with self.assertRaises(FileNotFoundError):
+            G["verify_appearance"](self.root,I,set())
+        for group,methods in qa["APPEARANCE_GROUPS"].items():
+            d=self.root / ("legado-compose-native-"+group)
+            d.mkdir()
+            G["save"](d/"run-identity.json",I)
+            old={k:I[k] for k in ("head","version_name","version_code","abi")}
+            old.update(resources="true",gate=group)
+            (d/"identity.txt").write_text("".join(f"{k}={v}\n" for k,v in old.items()))
+            (d/"matrix.tsv").write_text(HEADER+"".join(f"{m}\t0\t0\t1s\tPASS\n" for m in methods))
+            for method in methods:
+                out=d/method
+                (out/"xml").mkdir(parents=True)
+                (out/"previews").mkdir()
+                (out/"gradle-finished").touch()
+                helpers["write_report"](out/"xml",[method])
+                for name,size in qa["APPEARANCE_CAPTURES"].get(method,{}).items():
+                    (out/"previews"/name).write_bytes(helpers["fixture_png"](*size))
+        expected={m for group in qa["APPEARANCE_GROUPS"].values() for m in group}
+        self.assertEqual(G["verify_appearance"](self.root,I,set()),expected)
+        with self.assertRaisesRegex(ValueError,"duplicate additive appearance"):
+            G["verify_appearance"](self.root,I,{next(iter(expected))})
+        (self.root/"legado-compose-native-ai-batch-ui"/"run-identity.json").write_text(json.dumps({**I,"attempt":"2"}))
+        with self.assertRaisesRegex(ValueError,"mismatched provenance"):
+            G["verify_appearance"](self.root,I,set())
+
+    def test_supplier_preset_gates_same_attempt_and_distinct_methods(self):
+        qa=G["QA"]
+        helpers=runpy.run_path(str(Path(__file__).with_name("test-compose-qa-gates.py")))
+        with self.assertRaises(FileNotFoundError):
+            G["verify_provider_presets"](self.root,I,set())
+        for group,methods in qa["PROVIDER_PRESET_GROUPS"].items():
+            d=self.root / ("legado-compose-native-"+group)
+            d.mkdir()
+            G["save"](d/"run-identity.json",I)
+            old={k:I[k] for k in ("head","version_name","version_code","abi")}
+            old.update(resources="true",gate=group)
+            (d/"identity.txt").write_text("".join(f"{k}={v}\n" for k,v in old.items()))
+            (d/"matrix.tsv").write_text(HEADER+"".join(f"{m}\t0\t0\t1s\tPASS\n" for m in methods))
+            for method in methods:
+                out=d/method
+                (out/"xml").mkdir(parents=True)
+                (out/"previews").mkdir()
+                (out/"gradle-finished").touch()
+                helpers["write_report"](out/"xml",[method])
+                for name,size in qa["PROVIDER_PRESET_CAPTURES"].get(method,{}).items():
+                    (out/"previews"/name).write_bytes(helpers["fixture_png"](*size))
+        expected={m for group in qa["PROVIDER_PRESET_GROUPS"].values() for m in group}
+        self.assertEqual(G["verify_provider_presets"](self.root,I,set()),expected)
+        with self.assertRaisesRegex(ValueError,"duplicate additive supplier"):
+            G["verify_provider_presets"](self.root,I,{next(iter(expected))})
+        (self.root/"legado-compose-native-provider-preset-policy"/"run-identity.json").write_text(json.dumps({**I,"attempt":"2"}))
+        with self.assertRaisesRegex(ValueError,"mismatched provenance"):
+            G["verify_provider_presets"](self.root,I,set())
+
+
+    def test_player_catalog_exact_same_attempt(self):
+        qa=G["QA"]
+        helpers=runpy.run_path(str(Path(__file__).with_name("test-compose-qa-gates.py")))
+        group="player-catalog-ui"
+        methods=qa["PLAYER_CATALOG_GROUPS"][group]
+        with self.assertRaises(FileNotFoundError):
+            G["verify_player_catalog"](self.root,I,set())
+        d=self.root/("legado-compose-native-"+group)
+        d.mkdir()
+        G["save"](d/"run-identity.json",I)
+        old={k:I[k] for k in ("head","version_name","version_code","abi")}
+        old.update(resources="true",gate=group)
+        (d/"identity.txt").write_text("".join(f"{k}={v}\n" for k,v in old.items()))
+        (d/"matrix.tsv").write_text(HEADER+"".join(f"{m}\t0\t0\t1s\tPASS\n" for m in methods))
+        for method in methods:
+            out=d/method
+            (out/"xml").mkdir(parents=True)
+            (out/"previews").mkdir()
+            (out/"gradle-finished").touch()
+            helpers["write_report"](out/"xml",[method])
+            for name,size in qa["PLAYER_CATALOG_CAPTURES"].get(method,{}).items():
+                (out/"previews"/name).write_bytes(helpers["fixture_png"](*size))
+        self.assertEqual(G["verify_player_catalog"](self.root,I,set()),set(methods))
+        with self.assertRaisesRegex(ValueError,"duplicate player catalog"):
+            G["verify_player_catalog"](self.root,I,{methods[0]})
+        (d/"run-identity.json").write_text(json.dumps({**I,"attempt":"2"}))
+        with self.assertRaisesRegex(ValueError,"mismatched provenance"):
+            G["verify_player_catalog"](self.root,I,set())
+
+
+    def test_engine_archive_exact_same_attempt(self):
+        qa=G["QA"]
+        helpers=runpy.run_path(str(Path(__file__).with_name("test-compose-qa-gates.py")))
+        group="engine-archive-ui"
+        methods=qa["ENGINE_ARCHIVE_GROUPS"][group]
+        with self.assertRaises(FileNotFoundError):
+            G["verify_engine_archive"](self.root,I,set())
+        d=self.root/("legado-compose-native-"+group)
+        d.mkdir()
+        G["save"](d/"run-identity.json",I)
+        old={k:I[k] for k in ("head","version_name","version_code","abi")}
+        old.update(resources="true",gate=group)
+        (d/"identity.txt").write_text("".join(f"{k}={v}\n" for k,v in old.items()))
+        (d/"matrix.tsv").write_text(HEADER+"".join(f"{m}\t0\t0\t1s\tPASS\n" for m in methods))
+        for method in methods:
+            out=d/method
+            (out/"xml").mkdir(parents=True)
+            (out/"previews").mkdir()
+            (out/"gradle-finished").touch()
+            helpers["write_report"](out/"xml",[method])
+            for name,size in qa["ENGINE_ARCHIVE_CAPTURES"].get(method,{}).items():
+                (out/"previews"/name).write_bytes(helpers["fixture_png"](*size))
+        self.assertEqual(G["verify_engine_archive"](self.root,I,set()),set(methods))
+        with self.assertRaisesRegex(ValueError,"duplicate engine archive"):
+            G["verify_engine_archive"](self.root,I,{methods[0]})
+        (d/"run-identity.json").write_text(json.dumps({**I,"attempt":"2"}))
+        with self.assertRaisesRegex(ValueError,"mismatched provenance"):
+            G["verify_engine_archive"](self.root,I,set())
+
+
 if __name__ == "__main__":
     unittest.main()

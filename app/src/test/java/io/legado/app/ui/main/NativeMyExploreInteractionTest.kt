@@ -11,6 +11,8 @@ import androidx.activity.ComponentActivity
 import androidx.fragment.app.FragmentActivity
 import io.legado.app.R
 import io.legado.app.ui.config.AppearanceSettingsRoutes
+import io.legado.app.ui.config.AppearanceSection
+import io.legado.app.ui.config.ConfigActivity
 import io.legado.app.ui.config.AppearanceThemeEditorGroup
 import io.legado.app.ui.config.AppearanceKitActivity
 import io.legado.app.ui.config.ThemeConfigFragment
@@ -202,6 +204,26 @@ class NativeMyExploreInteractionTest {
                     ConfigTag.WELCOME_CONFIG, PreferKey.launcherIcon, PreferKey.mainTransparentStatusBar,
                     PreferKey.immersiveManageBar)))
             assertFalse("capsule belongs to read-aloud settings", keys.contains(AppearanceSettingsRoutes.LEGACY_CAPSULE_KEY))
+            val overview = fragment.destinationPageSpec(null).sections.flatMap { it.items }
+            assertEquals(AppearanceSettingsRoutes.quickKeys, overview.take(3).map { it.key }.toSet())
+            val destinations = overview.drop(3)
+            assertEquals(AppearanceSection.entries.map { it.routeKey }, destinations.map { it.key })
+            val categoryItems = AppearanceSection.entries.flatMap {
+                fragment.destinationPageSpec(it).sections.flatMap { section -> section.items }
+            }
+            val realCategoryKeys = categoryItems.map { it.key }.filterNot { it == "appearance_reader_audio_link" }
+            assertEquals(keys.toSet() - AppearanceSettingsRoutes.quickKeys, realCategoryKeys.toSet())
+            assertEquals("no duplicate preference across overview and sections", realCategoryKeys.size, realCategoryKeys.toSet().size)
+            assertTrue(UiDesignPreferences.READER_GLASS_OPACITY in realCategoryKeys)
+            assertTrue(UiDesignPreferences.GLASS_BLUR in realCategoryKeys)
+            destinations.zip(AppearanceSection.entries).forEach { (item, expected) ->
+                (item as SettingActionSpec).onClick()
+                val intent = checkNotNull(shadowOf(activity).nextStartedActivity)
+                assertEquals(ConfigActivity::class.java.name, intent.component?.className)
+                assertEquals(ConfigTag.THEME_CONFIG, intent.getStringExtra("configTag"))
+                assertEquals(expected.name, intent.getStringExtra(AppearanceSettingsRoutes.SECTION_EXTRA))
+                assertNull(intent.getStringExtra("targetKey"))
+            }
             assertTrue(audioManagementMyRow(activity).searchAliases.contains("胶囊"))
             val section = appearanceMySection(activity)
             assertEquals(listOf(AppearanceSettingsRoutes.OVERVIEW_KEY, "ai_setting"), section.rows.map { it.key })
@@ -227,7 +249,13 @@ class NativeMyExploreInteractionTest {
             val search = xmlRows(R.xml.pref_config_theme)
             val entries = compactSettingEntries(page)
             assertEquals(search.map { it.key }.toSet().size, search.size)
-            search.forEach { assertTrue("missing search target ${it.key}", findSettingTargetIndex(entries, it.key) >= 0) }
+            search.forEach { target ->
+                val destination = AppearanceSection.entries.firstOrNull { it.routeKey == target.key }
+                if (destination != null) {
+                    assertEquals(destination, AppearanceSettingsRoutes.sectionForTarget(target.key))
+                    assertTrue(fragment.destinationPageSpec(destination).sections.any { it.items.isNotEmpty() })
+                } else assertTrue("missing search target ${target.key}", findSettingTargetIndex(entries, target.key) >= 0)
+            }
             assertTrue(xmlRows(R.xml.pref_config_other).none { it.key in AppearanceSettingsRoutes.movedFromOther })
             assertEquals(1, xmlRows(R.xml.pref_main).count { it.key == AppearanceSettingsRoutes.OVERVIEW_KEY })
             assertTrue(xmlRows(R.xml.pref_main).none { it.key in listOf(PreferKey.themeMode, AppearanceSettingsRoutes.KIT_MANAGE) })
@@ -276,6 +304,7 @@ class NativeMyExploreInteractionTest {
                 assertEquals(AppearanceKitActivity::class.java.name, it.component?.className)
             }
             mapOf(
+                AppearanceSettingsRoutes.COLOR_EDITOR to AppearanceThemeEditorGroup.COLOR,
                 AppearanceSettingsRoutes.FONT_EDITOR to AppearanceThemeEditorGroup.FONT,
                 AppearanceSettingsRoutes.BACKGROUND_EDITOR to AppearanceThemeEditorGroup.IMAGE,
                 AppearanceSettingsRoutes.SURFACE_EDITOR to AppearanceThemeEditorGroup.INTERFACE
@@ -310,7 +339,9 @@ class NativeMyExploreInteractionTest {
                 assertEquals(UiDesignColorMode.EXISTING, UiDesignPreferences.read(activity).colorMode)
             } else {
                 assertTrue("native Miuix mode row has its true choice value", texts.contains(activity.getString(R.string.theme_mode)))
-                assertTrue(headerNodes.any { it.config.getOrNull(SemanticsProperties.TestTag) == "appearance-head:" + UiDesignPreferences.COLOR_MODE })
+                assertEquals(1, headerNodes.count { it.config.getOrNull(SemanticsProperties.TestTag) == "appearance-head:" + UiDesignPreferences.COLOR_MODE })
+                assertFalse(headerNodes.any { it.config.getOrNull(SemanticsProperties.TestTag) == "appearance-dynamic-switch" })
+                assertTrue(headerNodes.any { it.config.getOrNull(SemanticsProperties.TestTag) == "appearance-palette-preview" })
             }
             frame(root, "appearance-${engine.name}-top")
         } finally {

@@ -66,7 +66,8 @@ internal fun AudioPlayerScreen(state: AudioPlayerUiState, clock: State<AudioPlay
     onSeek: (Triple<String,Int,String>, Int) -> Unit, onMode: () -> Unit, modeLabel: String,
     menuActions: () -> List<AppManagementMenuAction>, onTimer: (Int) -> Unit, onSpeed: (Float) -> Unit,
     onCache: (String,IntRange) -> Unit, onFullCatalog: () -> Unit, onChapter: (ReadAloudChapterBrowseRow) -> Unit,
-    lyricContent: @Composable (Modifier, PlayerColors) -> Unit) {
+    lyricContent: @Composable (Modifier, PlayerColors) -> Unit,
+    catalogPageLoader: suspend (ReadAloudChapterPageRequest) -> List<ReadAloudChapterBrowseRow> = ::loadAudioCatalogPage) {
     val context = LocalContext.current
     val palette = rememberAppManagementPalette()
     val colors = rememberPlayerColors(ReaderSheetStyle.resolve(context))
@@ -142,7 +143,8 @@ internal fun AudioPlayerScreen(state: AudioPlayerUiState, clock: State<AudioPlay
                 }
                 Box(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=8.dp)
                     .testTag("audio-control-dock").legadoBackdropInteraction(dockBackdrop).then(dockGeometry.dockModifier())) {
-                    LegadoBackdropLayer(Modifier.matchParentSize(), dockBackdrop, RoundedCornerShape(24.dp),
+                    LegadoBackdropLayer(Modifier.matchParentSize().smoothPlayerBackdropAcquisition(
+                        dockBackdrop, RoundedCornerShape(24.dp), colors.panelStrong), dockBackdrop, RoundedCornerShape(24.dp),
                         colors.panelStrong, foregrounds=listOf(colors.primaryText,colors.secondaryText),
                         controlForegrounds=listOf(colors.accent),
                         sourceBackgrounds=remember(colors,exposedRegion!=null) { playerAtmosphereSourceBounds(colors,exposedDock=exposedRegion!=null) })
@@ -170,15 +172,18 @@ internal fun AudioPlayerScreen(state: AudioPlayerUiState, clock: State<AudioPlay
             when(sheet) {
                 AudioSheet.TIMER,AudioSheet.SPEED -> AudioPlayerRateSheet(sheet==AudioSheet.TIMER,state,onTimer,onSpeed,dismiss,modalBackdrop)
                 AudioSheet.CATALOG -> PlayerControlPopupDialog(dismiss,inlineHost=true,inlineBackdrop=modalBackdrop,modalLabel=stringResource(R.string.chapter_list),dismissLabel=stringResource(R.string.back)) { window,backdrop ->
-                    PlayerControlPopupFrame(window,stringResource(R.string.chapter_list),"",dismiss,backdrop,stringResource(R.string.back),R.drawable.ic_arrow_back) {
+                    PlayerControlPopupFrame(window,stringResource(R.string.chapter_list),"",dismiss,backdrop,stringResource(R.string.back),R.drawable.ic_arrow_back, smoothAcquisition = true) { style ->
+                        // Catalog text shares the popup's contrast-verified
+                        // material palette; one outer material and one title.
+                        val catalogColors = colors.copy(panel=style.fieldSurface, panelStrong=style.surface.copy(alpha=1f),
+                            primaryText=style.primaryText, secondaryText=style.secondaryText, subtleText=style.secondaryText,
+                            accent=style.accent, accentText=style.onAccent)
                         ReadAloudChapterBrowseSheet(bookUrl=state.bookUrl,
                             chapterCount=minOf(state.realChapterCount,state.simulatedCount),currentIndex=state.chapterIndex,
-                            currentTitle=state.chapterTitle,visible=true,openToken=openToken,colors=colors,
+                            currentTitle=state.chapterTitle,visible=true,openToken=openToken,colors=catalogColors,
                             onOpenChapterList={dismiss();onFullCatalog()},onChapterSelect={_,_->},
-                            loadPage={ request->withContext(IO) {
-                                appDb.bookChapterDao.getChapterList(request.bookUrl,request.range.first,request.range.last)
-                                    .map { ReadAloudChapterBrowseRow(it.bookUrl,it.index,it.title,it.isVolume,it.url) }
-                            }},onChapterRowSelect={row->dismiss();onChapter(row)})
+                            loadPage=catalogPageLoader,onChapterRowSelect={row->dismiss();onChapter(row)},
+                            embeddedPopup=true)
                     }
                 }
                 AudioSheet.CACHE -> AudioPlayerCacheRangeSheet(state,dismiss,onCache,modalBackdrop)
@@ -187,6 +192,12 @@ internal fun AudioPlayerScreen(state: AudioPlayerUiState, clock: State<AudioPlay
         }
     }
 }
+
+private suspend fun loadAudioCatalogPage(request: ReadAloudChapterPageRequest): List<ReadAloudChapterBrowseRow> =
+    withContext(IO) {
+        appDb.bookChapterDao.getChapterList(request.bookUrl,request.range.first,request.range.last)
+            .map { ReadAloudChapterBrowseRow(it.bookUrl,it.index,it.title,it.isVolume,it.url) }
+    }
 
 @Composable
 private fun AudioMediaSeek(identity: Triple<String,Int,String>, clock: State<AudioPlayerClock>, colors: PlayerColors,

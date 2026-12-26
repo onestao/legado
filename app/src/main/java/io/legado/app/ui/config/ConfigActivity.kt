@@ -168,6 +168,16 @@ class ConfigActivity : VMBaseActivity<ViewBinding, ConfigViewModel>() {
         // Resolve moved preferences before installing a Fragment/Compose owner.
         // Keep the exact old targetKey and search-origin flag for normal one-time scrolling.
         if (configTag != intent.getStringExtra("configTag")) intent.putExtra("configTag", configTag)
+        if (configTag == ConfigTag.THEME_CONFIG) {
+            // Persist the resolved category in the Intent before the Fragment consumes
+            // targetKey. Rotation/recreation must not silently return to the overview.
+            val target = intent.getStringExtra("targetKey")?.trim().orEmpty()
+            if (target.isNotEmpty()) {
+                val section = AppearanceSettingsRoutes.sectionForTarget(target)
+                if (section != null) intent.putExtra(AppearanceSettingsRoutes.SECTION_EXTRA, section.name)
+                else intent.removeExtra(AppearanceSettingsRoutes.SECTION_EXTRA)
+            }
+        }
         when (configTag) {
             ConfigTag.OTHER_CONFIG -> replaceFragment(configTag, OtherConfigFragment::class.java)
             ConfigTag.NETWORK_DNS_CONFIG -> replaceFragment(configTag, NetworkDnsConfigFragment::class.java)

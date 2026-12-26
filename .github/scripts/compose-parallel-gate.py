@@ -161,6 +161,40 @@ def verify_reader_glass(root, identity, existing):
     return tests
 
 
+def verify_appearance(root, identity, existing):
+    additional=set()
+    for group,methods in QA["APPEARANCE_GROUPS"].items():
+        actual=verify_group(root / f"legado-compose-native-{group}", group, methods, identity)
+        require(not actual&(existing|additional),"duplicate additive appearance/AI methods")
+        additional|=actual
+    require(len(additional)==27,"wrong exact additional appearance/AI method count")
+    return additional
+
+
+def verify_provider_presets(root, identity, existing):
+    additional=set()
+    for group,methods in QA["PROVIDER_PRESET_GROUPS"].items():
+        actual=verify_group(root / f"legado-compose-native-{group}", group, methods, identity)
+        require(not actual&(existing|additional),"duplicate additive supplier preset methods")
+        additional|=actual
+    require(len(additional)==16,"wrong exact additional supplier preset method count")
+    return additional
+
+
+def verify_player_catalog(root, identity, existing):
+    group="player-catalog-ui"
+    actual=verify_group(root / f"legado-compose-native-{group}", group, QA["PLAYER_CATALOG_GROUPS"][group], identity)
+    require(len(actual)==3 and not actual&existing,"wrong or duplicate player catalog stability methods")
+    return actual
+
+
+def verify_engine_archive(root, identity, existing):
+    group="engine-archive-ui"
+    actual=verify_group(root / f"legado-compose-native-{group}", group, QA["ENGINE_ARCHIVE_GROUPS"][group], identity)
+    require(len(actual)==2 and not actual&existing,"wrong or duplicate engine archive methods")
+    return actual
+
+
 def verify(root, identity):
     QA["validate_manifest"]()
     proof = json.loads((root / "legado-compose-build-proof/compose-build-proof.json").read_text())
@@ -183,12 +217,24 @@ def verify(root, identity):
     require(len(all_native | phase6 | phase6_ef) == 97, "wrong complete A-F native method count")
     glass = verify_reader_glass(root, identity, all_native | phase6 | phase6_ef | core3 | core4)
     require(len(all_native | phase6 | phase6_ef | glass) == 104, "wrong additive glass-regression native count")
+    appearance=verify_appearance(root, identity, all_native | phase6 | phase6_ef | glass | core3 | core4)
+    require(len(all_native | phase6 | phase6_ef | glass | appearance)==131,"wrong additive appearance/AI native count")
+    presets=verify_provider_presets(root, identity, all_native | phase6 | phase6_ef | glass | appearance | core3 | core4)
+    require(len(all_native | phase6 | phase6_ef | glass | appearance | presets)==147,"wrong additive supplier preset native count")
+    catalog=verify_player_catalog(root, identity, all_native | phase6 | phase6_ef | glass | appearance | presets | core3 | core4)
+    require(len(all_native | phase6 | phase6_ef | glass | appearance | presets | catalog)==150,"wrong exact player catalog additive count")
+    archive=verify_engine_archive(root, identity, all_native | phase6 | phase6_ef | glass | appearance | presets | catalog | core3 | core4)
+    require(len(all_native | phase6 | phase6_ef | glass | appearance | presets | catalog | archive)==152,"wrong exact engine archive additive count")
     # Keep the established receipt line for old evidence consumers. The extra
     # line is mandatory only for new source runs containing these Phase6 gates.
     print("PASS full same-run acceptance: 25 exact core + 66 native, no failures/skips/timeouts")
     print("PASS Phase6 A/B/C/D same-run acceptance: 23 exact additional native methods (13 visual / 10 XML-only; 16 exact captures), no failures/skips/timeouts")
     print("PASS Phase6 E/F same-run acceptance: 8 exact additional native methods (6 visual / 2 XML-only; 6 exact captures), no failures/skips/timeouts")
     print("PASS reader glass source/lifecycle regression: 7 exact additional methods (3 visual software / 4 XML-only), no failures/skips/timeouts; not hardware blur evidence")
+    print("PASS appearance/opacity/AI selection regression: 27 exact additional methods (15 visual / 12 XML-only; 27 captures); no failures/skips/timeouts")
+    print("PASS provider preset discovery and management: 16 exact additional methods (2 visual / 14 XML-only; 4 captures), no failures/skips/timeouts")
+    print("PASS audio catalog paging stability: 3 exact additional methods (2 visual / 1 XML-only), 6 captures, no failures/skips/timeouts; software UI evidence only")
+    print("PASS engine archive navigation and restore: 2 exact additional methods, 4 captures, no failures/skips/timeouts; software UI evidence only")
     print(json.dumps(proof, sort_keys=True))
 
 def main():

@@ -7,6 +7,8 @@ import android.content.pm.Signature
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.Looper
+import android.os.SystemClock
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -25,9 +27,14 @@ import io.legado.app.constant.PreferKey
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookGroup
+import io.legado.app.data.entities.HttpTTS
 import io.legado.app.data.entities.TtsVoicePackEngine
 import io.legado.app.data.entities.TtsVoicePackSpeaker
 import io.legado.app.help.config.AppConfig
+import io.legado.app.help.config.ThemeConfig
+import io.legado.app.help.readaloud.speech.HttpTtsProbeStatus
+import io.legado.app.help.readaloud.speech.SpeechRoute
+import io.legado.app.help.readaloud.speech.TtsEngineMetadataStore
 import io.legado.app.help.readaloud.plugin.InstalledTtsPluginInfo
 import io.legado.app.help.readaloud.plugin.TtsPluginManager
 import io.legado.app.help.readaloud.plugin.TtsPluginStatus
@@ -40,9 +47,14 @@ import io.legado.tts.plugin.api.TtsAudioData
 import io.legado.app.lib.theme.UiDesignColorMode
 import io.legado.app.lib.theme.UiDesignEngine
 import io.legado.app.lib.theme.UiDesignPreferences
+import io.legado.app.lib.theme.UiGlassBlurStrength
 import io.legado.app.ui.book.read.config.AudioResourceManagementActivity
+import io.legado.app.ui.book.read.config.VoiceSamplePlayer
 import io.legado.app.ui.book.read.config.TtsVoicePackSpeakersDialog
 import io.legado.app.ui.config.ConfigActivity
+import io.legado.app.ui.config.AppearanceSection
+import io.legado.app.ui.config.AppearanceSettingsRoutes
+import io.legado.app.ui.widget.compose.ComposeChoiceListDialog
 import io.legado.app.ui.config.ConfigTag
 import io.legado.app.ui.config.ThemeConfigFragment
 import io.legado.app.ui.config.compose.SettingChoiceSpec
@@ -63,9 +75,12 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.LooperMode
+import org.robolectric.shadows.ShadowDialog
+import org.robolectric.shadows.ShadowSystemClock
 import splitties.init.injectAsAppCtx
 import java.io.File
 import java.time.Duration
+import java.util.IdentityHashMap
 
 /**
  * Actual production activities/fragments and full speaker composable, with fixture-only books
@@ -133,6 +148,278 @@ class NativeBVisualPagesTest {
         } finally { bitmap.recycle() }
     }
 
+    /**
+     * Native modal fixtures must not drain a whole Looper time slice once an
+     * opening action is pending. Compose can schedule recurring layout/position
+     * callbacks even before the real window has attached (Stage6 A/C receipts).
+     * Create this pump before the search-driven dialog opens or before the first
+     * choice click and keep the single-task boundary through every close/reopen.
+     * No synthetic attachment, fake semantics, sleep extension or idle queue drain.
+     */
+    private inner class AppearanceModalPump(
+        private val root: View,
+        private val executeTransactions: () -> Unit,
+        private val dialogs: () -> List<android.app.Dialog>
+    ) : AutoCloseable {
+        private val bitmap = Bitmap.createBitmap(390, 820, Bitmap.Config.ARGB_8888)
+        private val canvas = Canvas(bitmap)
+        private val drawn = IdentityHashMap<View, Pair<Int, Int>>()
+        private var frame = 0
+
+        private fun render(view: View, periodic: Boolean) {
+            if (!view.isAttachedToWindow) return
+            val previous = drawn[view]
+            val requested = view.isLayoutRequested || previous == null || view.width != 390 || view.height != 820
+            if (requested) {
+                // Preserve the original fixture's exact 390x820 capture geometry,
+                // but measure the real decor (not an unattached DialogFragment child).
+                view.measure(View.MeasureSpec.makeMeasureSpec(390, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(820, View.MeasureSpec.EXACTLY))
+                view.layout(0, 0, 390, 820)
+            }
+            val geometry = view.width to view.height
+            if (geometry.first > 0 && geometry.second > 0 && (requested || periodic || geometry != previous)) {
+                bitmap.eraseColor(0)
+                view.draw(canvas)
+                drawn[view] = geometry
+            }
+        }
+
+        fun pump(turns: Int = 24) {
+            repeat(turns) {
+                Snapshot.sendApplyNotifications()
+                // As in the corrected Discovery native fixture: paused Choreographer
+                // may need clock advancement without draining additional queued tasks.
+                val frameStart = SystemClock.uptimeMillis()
+                shadowOf(Looper.getMainLooper()).runOneTask()
+                val elapsed = (SystemClock.uptimeMillis() - frameStart).coerceAtLeast(0L)
+                if (elapsed < 16L) ShadowSystemClock.advanceBy(Duration.ofMillis(16L - elapsed))
+                executeTransactions()
+                val realDecors = dialogs().filter { it.isShowing }.mapNotNull { dialog ->
+                    dialog.window?.decorView?.takeIf(View::isAttachedToWindow)
+                }.distinct()
+                val periodic = frame++ % 8 == 0
+                render(root, periodic)
+                realDecors.forEach { render(it, periodic) }
+                drawn.keys.retainAll((listOf(root) + realDecors).toSet())
+                Snapshot.sendApplyNotifications()
+            }
+        }
+
+        fun await(view: View, label: String, check: () -> Boolean) {
+            // Preserve the original 60 attempts / three frame turns / 20ms
+            // backoff. The modal pump is bounded even if a task keeps reposting.
+            repeat(60) { iteration ->
+                if (iteration % 20 == 0) {
+                    println("APPEARANCE-MODAL-NATIVE await $label $iteration")
+                    System.out.flush()
+                }
+                pump(3)
+                if (check()) return
+                Thread.sleep(20)
+            }
+            fail("Actual modal page missing $label, texts=${texts(view)}")
+        }
+
+        override fun close() {
+            drawn.clear()
+            bitmap.recycle()
+        }
+    }
+
+    @Test fun materialAppearanceSearchRoutesToEffectsWithoutToggling() =
+        appearanceSearchEffects(UiDesignEngine.MATERIAL_EXPRESSIVE)
+    @Test fun miuixAppearanceSearchRoutesToEffectsWithoutToggling() =
+        appearanceSearchEffects(UiDesignEngine.MIUIX)
+
+    private fun appearanceSearchEffects(engine: UiDesignEngine) {
+        theme(engine, false)
+        val prefs = app.defaultSharedPreferences
+        prefs.edit().putBoolean(PreferKey.highBrush, true).commit()
+        val intent = Intent(app, ConfigActivity::class.java)
+            .putExtra("configTag", ConfigTag.OTHER_CONFIG)
+            .putExtra("targetKey", PreferKey.highBrush)
+            .putExtra("settingsSearchOrigin", true)
+        val owner = Robolectric.buildActivity(ConfigActivity::class.java, intent).setup()
+        try {
+            val activity = owner.get()
+            val root = activity.findViewById<ViewGroup>(android.R.id.content)
+            await(root, "effects category") {
+                texts(root).contains(app.getString(R.string.appearance_group_effects)) &&
+                    texts(root).contains(app.getString(R.string.high_brush_title))
+            }
+            assertEquals(ConfigTag.THEME_CONFIG, activity.intent.getStringExtra("configTag"))
+            assertEquals(AppearanceSection.EFFECTS.name, activity.intent.getStringExtra(AppearanceSettingsRoutes.SECTION_EXTRA))
+            assertTrue(prefs.getBoolean(PreferKey.highBrush, false))
+            assertFalse(texts(root).contains(app.getString(R.string.ui_design_engine)))
+            assertTrue(nodes(root).none { it.config.getOrNull(SemanticsProperties.TestTag) == "appearance-palette-preview" })
+            screenshot(root, "actual-appearance-effects-$engine")
+        } finally { owner.pause().stop().destroy() }
+    }
+
+    @Test fun actualReaderOpacityPickerCommitsOnlyConfirmAndResetsDefault() {
+        theme(UiDesignEngine.MIUIX, false)
+        val prefs = app.defaultSharedPreferences
+        UiDesignPreferences.write(app, UiDesignPreferences.read(app).copy(glass = true))
+        UiDesignPreferences.writeGlassBlur(app, UiGlassBlurStrength.MEDIUM)
+        UiDesignPreferences.resetReaderGlassOpacity(app)
+        // Actual public settings-search destination. The safe preference action
+        // opens the real NumberPicker; subsequent opens click the real category row.
+        val intent = Intent(app, ConfigActivity::class.java)
+            .putExtra("configTag", ConfigTag.THEME_CONFIG)
+            .putExtra("targetKey", UiDesignPreferences.READER_GLASS_OPACITY)
+            .putExtra("settingsSearchOrigin", true)
+        // Install the modal pump before the resume-driven search action can post
+        // its opening callback. Use the same explicit lifecycle as the API35 host.
+        val owner = Robolectric.buildActivity(ConfigActivity::class.java, intent).create()
+        val activity = owner.get()
+        val root = activity.findViewById<ViewGroup>(android.R.id.content)
+        // Search can post the opening action on the first frame. The pump is
+        // modal from its first turn, even when no decor exists yet.
+        val modal = AppearanceModalPump(root,
+            { activity.supportFragmentManager.executePendingTransactions() },
+            { listOfNotNull(ShadowDialog.getLatestDialog()) })
+        try {
+            owner.start().resume().visible()
+            val label = app.getString(R.string.appearance_reader_opacity)
+            fun textNode(view: View, wanted: String) = checkNotNull(nodes(view).firstOrNull { node ->
+                node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == wanted } == true
+            }) { "Missing actual text: $wanted; rendered=${texts(view)}" }
+
+            fun clickLabel(view: View, wanted: String) {
+                modal.await(view, wanted) { texts(view).contains(wanted) }
+                val node = textNode(view, wanted)
+                val click = generateSequence(node) { it.parent }
+                    .firstNotNullOfOrNull { it.config.getOrNull(SemanticsActions.OnClick)?.action }
+                assertTrue("Must click actual accessible action $wanted", checkNotNull(click)())
+            }
+
+            fun dialog(): android.app.Dialog {
+                modal.await(root, "actual opacity picker") {
+                    ShadowDialog.getLatestDialog()?.let { shown ->
+                        shown.isShowing && shown.window?.decorView?.isAttachedToWindow == true
+                    } == true
+                }
+                val shown = checkNotNull(ShadowDialog.getLatestDialog())
+                val decor = checkNotNull(shown.window).decorView
+                modal.await(decor, "actual 0–100% range") {
+                    texts(decor).contains(label) && texts(decor).contains("0% - 100%")
+                }
+                return shown
+            }
+
+            fun openFromCategory(): android.app.Dialog {
+                assertFalse(ShadowDialog.getLatestDialog()?.isShowing == true)
+                clickLabel(root, label)
+                return dialog()
+            }
+
+            fun dragTo(shown: android.app.Dialog, target: Int) {
+                require(target == 0 || target == 100)
+                val decor = checkNotNull(shown.window).decorView
+                modal.pump()
+                // AppThemedStepperSlider is a real pointerInput track, not a stock
+                // Slider semantics SetProgress. Find its endpoint glyph bounds from
+                // the actual layout and dispatch a horizontal touch drag to its host.
+                val compose = viewRoots(decor).single { candidate ->
+                    val contents = candidate.semanticsOwner.getAllSemanticsNodes(true)
+                        .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty() }
+                        .map { it.text }
+                    "-" in contents && "+" in contents
+                }
+                val host = compose as View
+                val left = textNode(host, "-").boundsInRoot
+                val right = textNode(host, "+").boundsInRoot
+                assertTrue("Actual slider endpoints must have nonzero bounds", left.width > 0f && right.width > 0f)
+                assertTrue("Real horizontally separated slider endpoints", right.center.x - left.center.x > 48f)
+                val centerX = (left.center.x + right.center.x) / 2f
+                val y = (left.center.y + right.center.y) / 2f
+                val density = activity.resources.displayMetrics.density
+                val targetX = if (target == 0) left.center.x - 6f * density else right.center.x + 6f * density
+                val start = SystemClock.uptimeMillis()
+                fun send(action: Int, x: Float, offset: Long) {
+                    val eventTime = maxOf(start + offset, SystemClock.uptimeMillis())
+                    val motion = MotionEvent.obtain(start, eventTime, action, x, y, 0)
+                    try { host.dispatchTouchEvent(motion) } finally { motion.recycle() }
+                    modal.pump(1)
+                }
+                send(MotionEvent.ACTION_DOWN, centerX, 0L)
+                send(MotionEvent.ACTION_MOVE, (centerX + targetX) / 2f, 16L)
+                send(MotionEvent.ACTION_MOVE, targetX, 32L)
+                send(MotionEvent.ACTION_UP, targetX, 48L)
+                modal.await(decor, "slider reached $target%") { texts(decor).contains("$target%") }
+            }
+
+            fun close(shown: android.app.Dialog, action: String) {
+                clickLabel(checkNotNull(shown.window).decorView, action)
+                assertFalse("Picker closes after $action", shown.isShowing)
+                modal.pump()
+            }
+            val cancel = app.getString(android.R.string.cancel)
+            val confirm = app.getString(android.R.string.ok)
+            val reset = app.getString(R.string.appearance_reader_opacity_reset)
+            val first = dialog()
+            // Allow the Activity's ordinary initial theme projection to settle before
+            // recording the unrelated theme/package state that the picker must preserve.
+            prefs.edit().putInt(PreferKey.liquidGlassLevel, 37)
+                .putInt(PreferKey.frostedGlassLevel, 63)
+                .putInt(PreferKey.dialogAlpha, 72).commit()
+            modal.pump()
+            val originalDesign = UiDesignPreferences.read(app)
+            val originalDay = ThemeConfig.getThemeConfig(app, false)
+            val originalNight = ThemeConfig.getThemeConfig(app, true)
+            val originalPackages = ThemeConfig.configList.map { it.copy() }
+            assertEquals(AppearanceSection.EFFECTS.name,
+                activity.intent.getStringExtra(AppearanceSettingsRoutes.SECTION_EXTRA))
+            assertEquals(ConfigTag.THEME_CONFIG, activity.intent.getStringExtra("configTag"))
+            assertNull("Opening legacy Default must not write", UiDesignPreferences.readReaderGlassOpacity(app))
+            dragTo(first, 100)
+            assertNull("Dragging an unconfirmed picker must not write", UiDesignPreferences.readReaderGlassOpacity(app))
+            close(first, cancel)
+            assertNull("Cancel preserves absent Default", UiDesignPreferences.readReaderGlassOpacity(app))
+
+            val low = openFromCategory()
+            dragTo(low, 0)
+            assertNull(UiDesignPreferences.readReaderGlassOpacity(app))
+            close(low, confirm)
+            assertEquals(0, UiDesignPreferences.readReaderGlassOpacity(app))
+
+            val high = openFromCategory()
+            modal.await(checkNotNull(high.window).decorView, "reopened stored 0%") {
+                texts(checkNotNull(high.window).decorView).contains("0%")
+            }
+            dragTo(high, 100)
+            assertEquals("Unconfirmed change does not replace saved value", 0, UiDesignPreferences.readReaderGlassOpacity(app))
+            screenshot(checkNotNull(high.window).decorView, "actual-reader-opacity-picker-high-MIUIX")
+            close(high, confirm)
+            assertEquals(100, UiDesignPreferences.readReaderGlassOpacity(app))
+
+            val restored = openFromCategory()
+            val restoredDecor = checkNotNull(restored.window).decorView
+            modal.await(restoredDecor, "reopened stored 100%") { texts(restoredDecor).contains("100%") }
+            close(restored, reset)
+            assertNull("Default removes independent reader opacity override", UiDesignPreferences.readReaderGlassOpacity(app))
+            assertFalse(prefs.contains(UiDesignPreferences.READER_GLASS_OPACITY))
+            modal.await(root, "legacy Default summary") {
+                texts(root).any { it.contains(app.getString(R.string.appearance_reader_opacity_default)) }
+            }
+            screenshot(root, "actual-reader-opacity-default-MIUIX")
+            assertEquals(originalDesign, UiDesignPreferences.read(app))
+            assertEquals(UiGlassBlurStrength.MEDIUM, UiDesignPreferences.readGlassBlur(app))
+            assertEquals(37, prefs.getInt(PreferKey.liquidGlassLevel, -1))
+            assertEquals(63, prefs.getInt(PreferKey.frostedGlassLevel, -1))
+            assertEquals(72, prefs.getInt(PreferKey.dialogAlpha, -1))
+            assertEquals(originalDay, ThemeConfig.getThemeConfig(app, false))
+            assertEquals(originalNight, ThemeConfig.getThemeConfig(app, true))
+            assertEquals(originalPackages, ThemeConfig.configList)
+        } finally {
+            ShadowDialog.getLatestDialog()?.takeIf { it.isShowing }?.dismiss()
+            UiDesignPreferences.resetReaderGlassOpacity(app)
+            modal.close()
+            owner.pause().stop().destroy()
+        }
+    }
+
     @Test fun materialActualAppearanceHost() = appearance(UiDesignEngine.MATERIAL_EXPRESSIVE, false)
     @Test fun miuixActualAppearanceHost() = appearance(UiDesignEngine.MIUIX, true)
     @Test fun materialActualAppearanceDark() = appearance(UiDesignEngine.MATERIAL_EXPRESSIVE, true)
@@ -191,19 +478,49 @@ class NativeBVisualPagesTest {
                     screenshot(root, "actual-appearance-fragment-$engine-$mode-api35")
                 }
             } else {
-                val dynamic = nodes(root).first { it.config.getOrNull(SemanticsProperties.TestTag) == "appearance-dynamic-switch" }
-                val action = dynamic.config.getOrNull(SemanticsActions.OnClick)?.action
-                    ?: nodes(root).first { n -> n.config.getOrNull(SemanticsProperties.Role) == androidx.compose.ui.semantics.Role.Switch &&
-                        n.boundsInRoot.top >= dynamic.boundsInRoot.top && n.boundsInRoot.bottom <= dynamic.boundsInRoot.bottom }.config.getOrNull(SemanticsActions.OnClick)?.action
-                assertTrue(checkNotNull(action)())
-                assertEquals(UiDesignColorMode.SYSTEM, UiDesignPreferences.read(app).colorMode)
-                settle(root)
-                screenshot(root,"actual-appearance-fragment-dynamic-switch-$engine-api35")
-                // Same actual page spec's existing chooser callbacks remain the source of truth.
-                listOf("EXISTING", "SEED").forEach { mode ->
-                    choice.onSelected(mode)
-                    assertEquals(UiDesignColorMode.valueOf(mode), UiDesignPreferences.read(app).colorMode)
-                }
+                // The old dynamic switch duplicated the same preference. Exercise the
+                // one real Miuix choice for all three persisted modes instead.
+                // Premark before the first real choice click, not after
+                // a DialogFragment or window is visible. Keep it through closes.
+                val modal = AppearanceModalPump(root, {
+                    activity.supportFragmentManager.executePendingTransactions()
+                    fragment.childFragmentManager.executePendingTransactions()
+                }, {
+                    fragment.childFragmentManager.fragments.filterIsInstance<ComposeChoiceListDialog>()
+                        .mapNotNull { it.dialog }
+                })
+                try {
+                    for (mode in listOf("SYSTEM", "EXISTING", "SEED")) {
+                        val tag = "appearance-head:" + UiDesignPreferences.COLOR_MODE
+                        modal.await(root, tag) { nodes(root).any { it.config.getOrNull(SemanticsProperties.TestTag) == tag } }
+                        assertEquals(1, nodes(root).count { it.config.getOrNull(SemanticsProperties.TestTag) == tag })
+                        assertFalse(nodes(root).any { it.config.getOrNull(SemanticsProperties.TestTag) == "appearance-dynamic-switch" })
+                        val selector = nodes(root).single { it.config.getOrNull(SemanticsProperties.TestTag) == tag }
+                        assertTrue(checkNotNull(selector.config.getOrNull(SemanticsActions.OnClick)?.action)())
+                        val label = choice.options.single { it.value == mode }.label.toString()
+                        // One original await budget covers both actual attachment and
+                        // real label readiness, not an extra timeout for each phase.
+                        modal.await(root, "attached actual color choice: $label") {
+                            val dialog = (fragment.childFragmentManager.findFragmentByTag("ComposeChoiceListDialog")
+                                as? ComposeChoiceListDialog)?.dialog
+                            val decor = dialog?.window?.decorView
+                            dialog?.isShowing == true && decor?.isAttachedToWindow == true &&
+                                texts(decor).contains(label)
+                        }
+                        val picker = checkNotNull(fragment.childFragmentManager.findFragmentByTag("ComposeChoiceListDialog") as? ComposeChoiceListDialog)
+                        val popup = checkNotNull(picker.requireDialog().window).decorView
+                        val textNode = nodes(popup).first { n ->
+                            n.config.getOrNull(SemanticsProperties.Text)?.any { it.text == label } == true
+                        }
+                        val action = generateSequence(textNode) { it.parent }
+                            .firstNotNullOfOrNull { it.config.getOrNull(SemanticsActions.OnClick)?.action }
+                        assertTrue(checkNotNull(action)())
+                        modal.pump()
+                        assertEquals(UiDesignColorMode.valueOf(mode), UiDesignPreferences.read(app).colorMode)
+                        screenshot(root, "actual-appearance-fragment-$engine-$mode-api35")
+                        if (mode == "SYSTEM") screenshot(root, "actual-appearance-fragment-dynamic-switch-$engine-api35")
+                    }
+                } finally { modal.close() }
             }
         } finally { (fragment.view as? ComposeView)?.disposeComposition(); owner.pause().stop().destroy() }
     }
@@ -284,6 +601,188 @@ class NativeBVisualPagesTest {
             await(root,"actual plugin details") { texts(root).any { it.contains("引擎设置 (") } }
             screenshot(root,"actual-plugin-settings-$engine")
         } finally { state.value = previous; owner.pause().stop().destroy() }
+    }
+
+    @Test fun materialActualEngineArchiveNavigationAndRestore() =
+        engineArchive(UiDesignEngine.MATERIAL_EXPRESSIVE, false)
+
+    @Test fun miuixActualEngineArchiveNavigationAndRestore() =
+        engineArchive(UiDesignEngine.MIUIX, true)
+
+    private fun engineArchive(engine: UiDesignEngine, dark: Boolean) {
+        theme(engine, dark)
+        val active = HttpTTS(id = 890001L, name = "可用测试音源", url = "https://fixture.invalid/active")
+        val archived = HttpTTS(id = 890002L, name = "归档测试音源", url = "https://fixture.invalid/archive")
+        val previousDefault = AppConfig.ttsEngine
+        TtsEngineMetadataStore.resetForTest(TtsEngineMetadataStore.InMemoryStorage())
+        fun <T> io(block: () -> T): T {
+            val task = java.util.concurrent.FutureTask<T>(java.util.concurrent.Callable { block() })
+            Thread(task).start()
+            return task.get(20, java.util.concurrent.TimeUnit.SECONDS)
+        }
+        io { appDb.httpTTSDao.insert(active, archived) }
+        val byId = mapOf(active.id to active, archived.id to archived)
+        val group = TtsEngineMetadataStore.createHttpGroup("归档原分组").getOrThrow()
+        assertEquals(1, TtsEngineMetadataStore.moveHttpSourcesToGroup(listOf(archived), group.id, byId::get).getOrThrow())
+        val route = SpeechRoute.fromTtsEngineValue(archived.id.toString())
+        TtsEngineMetadataStore.saveProbeResult(archived, route, HttpTtsProbeStatus.UNAVAILABLE, "本地测试失效")
+        assertEquals(1, TtsEngineMetadataStore.archiveHttpSources(listOf(archived), lookup = byId::get).getOrThrow())
+        AppConfig.ttsEngine = active.id.toString()
+        val requests = java.util.concurrent.atomic.AtomicInteger()
+        val canceled = java.util.concurrent.atomic.AtomicInteger()
+        val plays = java.util.concurrent.atomic.AtomicInteger()
+        // Production preview pipeline, with existing explicit synthetic fetch/playback seams.
+        // The first retest stays suspended on IO until navigation cancels it; second succeeds.
+        VoiceSamplePlayer.configureForTest(
+            httpSourceLookup = byId::get,
+            httpFetcher = object : VoiceSamplePlayer.HttpPreviewFetcher {
+                override suspend fun fetchToFile(httpTts: HttpTTS, route: SpeechRoute, speakText: String,
+                    speakSpeed: Int, targetFile: File, maxBytes: Int) {
+                    assertEquals(archived.id, httpTts.id)
+                    if (requests.incrementAndGet() == 1) {
+                        try { kotlinx.coroutines.awaitCancellation() } finally { canceled.incrementAndGet() }
+                    }
+                    targetFile.writeBytes(byteArrayOf(1, 2, 3, 4))
+                }
+            },
+            playbackBackend = object : VoiceSamplePlayer.PreviewPlaybackBackend {
+                override suspend fun playAudioFile(context: android.content.Context, file: File,
+                    playbackSpeed: Float, onPlaying: () -> Unit) {
+                    assertTrue(file.isFile)
+                    plays.incrementAndGet()
+                    onPlaying()
+                }
+            }
+        )
+        val owner = Robolectric.buildActivity(AudioResourceManagementActivity::class.java).setup()
+        val activity = owner.get()
+        val root = activity.findViewById<ViewGroup>(android.R.id.content)
+        val bitmap = Bitmap.createBitmap(390, 820, Bitmap.Config.ARGB_8888)
+        try {
+            AudioResourceManagementActivity.start(activity, AudioResourceManagementActivity.Section.ENGINES)
+            fun windows(): List<View> {
+                val type = Class.forName("android.view.WindowManagerGlobal")
+                val manager = type.getMethod("getInstance").invoke(null)
+                val views = type.getDeclaredField("mViews").apply { isAccessible = true }.get(manager) as List<*>
+                return views.filterIsInstance<View>().filter { it.isAttachedToWindow }
+            }
+            fun allNodes() = (listOf(root) + windows()).flatMap(::nodes)
+            // Same bounded one-task approach as NativeAppChromeOverflowTest. The
+            // actual attached popup uses its natural window dimensions; don't fake it.
+            fun pump() {
+                Snapshot.sendApplyNotifications()
+                val start = SystemClock.uptimeMillis()
+                shadowOf(Looper.getMainLooper()).runOneTask()
+                val elapsed = (SystemClock.uptimeMillis() - start).coerceAtLeast(0L)
+                if (elapsed < 16L) ShadowSystemClock.advanceBy(Duration.ofMillis(16L - elapsed))
+                root.measure(View.MeasureSpec.makeMeasureSpec(390, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(820, View.MeasureSpec.EXACTLY))
+                root.layout(0, 0, 390, 820)
+                bitmap.eraseColor(0)
+                root.draw(Canvas(bitmap))
+                Snapshot.sendApplyNotifications()
+            }
+            fun waitFor(label: String, ready: () -> Boolean) {
+                repeat(360) { pump(); if (ready()) return; Thread.sleep(8) }
+                fail("Engine archive actual screen missing $label: ${texts(root)}")
+            }
+            fun tagged(tag: String) = nodes(root).firstOrNull { it.config.getOrNull(SemanticsProperties.TestTag) == tag }
+            fun action(node: androidx.compose.ui.semantics.SemanticsNode): androidx.compose.ui.semantics.SemanticsNode? =
+                generateSequence(node) { it.parent }.firstOrNull { SemanticsActions.OnClick in it.config }
+            fun clickable(label: String, description: Boolean = false) = allNodes().firstNotNullOfOrNull { node ->
+                val matches = if (description) node.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(label) == true
+                else node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == label } == true
+                if (matches) action(node) else null
+            }
+            fun click(label: String, description: Boolean = false) {
+                waitFor(label) { clickable(label, description) != null }
+                val node = checkNotNull(clickable(label, description))
+                assertTrue(checkNotNull(node.config.getOrNull(SemanticsActions.OnClick)?.action)())
+            }
+            fun search(text: String) {
+                val field = nodes(root).first { SemanticsActions.SetText in it.config }
+                assertTrue(checkNotNull(field.config.getOrNull(SemanticsActions.SetText)?.action)(AnnotatedString(text)))
+            }
+            fun openArchive() {
+                click(activity.getString(R.string.more_menu), true)
+                click("失效归档 (1)")
+                waitFor("archive list") { tagged("engine-archive-list") != null && texts(root).contains(archived.name) }
+            }
+            waitFor("available main list") { tagged("engine-available-list") != null && texts(root).contains(active.name) }
+            assertNotNull(tagged("engine-global-default"))
+            assertEquals(1, texts(root).count { it == "设置全局默认" })
+            assertFalse(texts(root).any { it.startsWith("可用项 (") || it.startsWith("失效归档 (") || it == archived.name })
+            screenshot(root, "actual-engine-available-$engine")
+            search(active.name)
+            waitFor("active search") { texts(root).contains(active.name) }
+            openArchive()
+            assertNull(tagged("engine-global-default"))
+            assertFalse(texts(root).contains(active.name))
+            assertNotNull(tagged("engine-archive-return"))
+            screenshot(root, "actual-engine-archive-$engine")
+            // Do not inherit the available search; archive search is independent.
+            search("不可能匹配")
+            waitFor("empty archive search") { texts(root).contains("没有匹配的朗读引擎") }
+            search("")
+            waitFor("archive search cleared") { texts(root).contains(archived.name) }
+            click("复测")
+            waitFor("real pending preview") { requests.get() == 1 && texts(root).any { it.startsWith("正在合成") } }
+            activity.onBackPressedDispatcher.onBackPressed()
+            waitFor("system back canceled preview") { tagged("engine-available-list") != null && canceled.get() == 1 }
+            assertFalse(activity.isFinishing)
+            assertEquals(0, plays.get())
+            assertTrue(TtsEngineMetadataStore.isHttpArchived(archived.id))
+            assertEquals(HttpTtsProbeStatus.UNAVAILABLE, TtsEngineMetadataStore.probeRecordFor(archived)?.status)
+            assertTrue(texts(root).contains(active.name))
+            openArchive()
+            click("复测")
+            waitFor("retest proof") { texts(root).contains("复测可用，可恢复使用") && plays.get() == 1 }
+            assertTrue("Retest alone must not restore", TtsEngineMetadataStore.isHttpArchived(archived.id))
+            assertEquals(HttpTtsProbeStatus.AVAILABLE, TtsEngineMetadataStore.probeRecordFor(archived)?.status)
+            click("恢复使用")
+            waitFor("real restore") { !TtsEngineMetadataStore.isHttpArchived(archived.id) &&
+                texts(root).contains("暂无失效归档音源") }
+            assertEquals(group.id, TtsEngineMetadataStore.httpGroupMembership()[archived.id])
+            assertEquals(archived, io { appDb.httpTTSDao.get(archived.id) })
+            click("返回可用项")
+            waitFor("explicit return") { tagged("engine-available-list") != null && texts(root).contains(active.name) }
+            assertEquals(active.id.toString(), AppConfig.ttsEngine)
+            // Previous active query survives; after changing it restored source is reachable in its group.
+            assertFalse(texts(root).contains(archived.name))
+            search(archived.name)
+            waitFor("restored source active") { texts(root).contains(archived.name) }
+            assertFalse(texts(root).contains("恢复使用"))
+            assertFalse(texts(root).contains("复测"))
+            assertEquals(2, requests.get())
+            assertEquals(1, plays.get())
+            // Batch selection never exposes archive; exiting batch clears the selection.
+            click(activity.getString(R.string.more_menu), true)
+            click("批量管理")
+            waitFor("batch mode") { texts(root).contains("退出批量") }
+            click("全选当前")
+            waitFor("one restored source selected") { texts(root).contains("已选 1 个 HTTP 音源") }
+            assertNull(clickable(activity.getString(R.string.more_menu), true))
+            click("退出批量")
+            waitFor("batch exit") { !texts(root).contains("退出批量") }
+            click(activity.getString(R.string.more_menu), true)
+            click("失效归档 (0)")
+            waitFor("empty archive reentry") { tagged("engine-archive-list") != null &&
+                texts(root).contains("暂无失效归档音源") }
+            click(activity.getString(R.string.back), true)
+            waitFor("archive toolbar back") { tagged("engine-available-list") != null && texts(root).contains(archived.name) }
+            assertFalse(texts(root).any { it.startsWith("已选 ") || it == "退出批量" })
+            // Toolbar from ordinary list returns to the embedded resource hub, not a second activity.
+            click(activity.getString(R.string.back), true)
+            waitFor("ordinary back to hub") { tagged("audio-destination:ENGINES") != null }
+            assertFalse(activity.isFinishing)
+        } finally {
+            bitmap.recycle()
+            owner.pause().stop().destroy()
+            VoiceSamplePlayer.resetForTest()
+            AppConfig.ttsEngine = previousDefault
+            io { appDb.httpTTSDao.delete(active, archived) }
+            TtsEngineMetadataStore.resetForTest()
+        }
     }
 
     @Test fun materialActualSpeakers() = speakers(UiDesignEngine.MATERIAL_EXPRESSIVE, false)

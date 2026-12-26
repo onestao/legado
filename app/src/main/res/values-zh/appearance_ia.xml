@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="appearance_current_theme">当前主题包</string>
+    <string name="appearance_current_theme_default">内置或默认主题</string>
+    <string name="appearance_group_browse">外观分类设置</string>
+    <string name="appearance_group_advanced">高级设置</string>
+    <string name="appearance_group_themes">主题与配色</string>
+    <string name="appearance_group_themes_summary">外观套装、主题包、原主题颜色、调色盘</string>
+    <string name="appearance_group_fonts">字体与文字</string>
+    <string name="appearance_group_fonts_summary">应用界面字号及主题字体；正文阅读字号独立设置</string>
+    <string name="appearance_group_home">首页与导航</string>
+    <string name="appearance_group_home_summary">默认首页、顶栏、底栏、搜索与启动页</string>
+    <string name="appearance_group_reader">阅读与朗读</string>
+    <string name="appearance_group_reader_summary">阅读模板、气泡和悬浮朗读胶囊</string>
+    <string name="appearance_group_surfaces">背景、卡片与封面</string>
+    <string name="appearance_group_surfaces_summary">背景图片、圆角、表面、弹窗不透明度和书籍封面</string>
+    <string name="appearance_group_effects">玻璃与性能</string>
+    <string name="appearance_group_effects_summary">实时背景模糊、阅读玻璃不透明度与渲染选项</string>
+    <string name="appearance_original_color_editor">原主题颜色</string>
+    <string name="appearance_original_color_editor_summary">编辑当前主题包；动态配色不会覆盖已保存的原主题颜色</string>
+    <string name="appearance_reader_audio_link">悬浮朗读胶囊</string>
+    <string name="appearance_reader_audio_link_summary">前往音频资源中的原有胶囊设置</string>
+    <string name="appearance_reader_opacity">阅读玻璃不透明度</string>
+    <string name="appearance_reader_opacity_value">%1$d%%</string>
+    <string name="appearance_reader_opacity_default">默认（各表面原有设置）</string>
+    <string name="appearance_reader_opacity_reset">恢复默认</string>
+    <string name="appearance_reader_opacity_summary">%1$s · 0%% 请求更透明，100%% 为实底。为保证文字清晰或设备不支持玻璃时，实际不透明度可能提高。</string>
+</resources>

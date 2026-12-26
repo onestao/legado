@@ -154,6 +154,36 @@ class NativeReadAloudVisualReviewTest {
             assertNull("Side-by-side reader text retains ordinary scrim",
                 PlayerDockScrimRegion.from(1920,1080,1200,300,650,600))
             assertNull(PlayerDockScrimRegion.from(320,640,10,600,300,220))
+            // Render the actual production native mask onto a transparent
+            // synthetic viewport, not a screenshot approximation. Compare
+            // ordinary alpha at each y, so its original gradient never
+            // contaminates measured local feather values.
+            val featherRegion=checkNotNull(PlayerDockScrimRegion.from(320,640,10,380,300,220))
+            val colors=playerReadabilityScrim(nativePlayerColors)
+            val ordinaryMask=Bitmap.createBitmap(320,640,Bitmap.Config.ARGB_8888)
+            val localMask=Bitmap.createBitmap(320,640,Bitmap.Config.ARGB_8888)
+            try {
+                val normalShader=ordinaryPlayerScrimShader(colors,640)
+                val localShader=checkNotNull(createPlayerDockScrimShader(colors,featherRegion,72f,36f,24f))
+                Canvas(ordinaryMask).drawRect(0f,0f,320f,640f,android.graphics.Paint().apply { shader=normalShader })
+                Canvas(localMask).drawRect(0f,0f,320f,640f,android.graphics.Paint().apply { shader=localShader })
+                fun fraction(x:Int,y:Int):Float {
+                    val b=android.graphics.Color.alpha(ordinaryMask.getPixel(x,y))
+                    assertTrue("Ordinary scrim has actual alpha",b>0)
+                    return android.graphics.Color.alpha(localMask.getPixel(x,y)).toFloat()/b
+                }
+                assertEquals(1f,fraction(160,379),.02f)
+                assertEquals(1f,fraction(5,500),.02f)
+                assertEquals(.844f,fraction(160,398),.04f)
+                assertEquals(.5f,fraction(160,416),.04f)
+                assertEquals(.156f,fraction(160,434),.04f)
+                assertEquals(0f,fraction(160,458),.02f)
+                assertEquals(.5f,fraction(28,500),.04f)
+                assertEquals(0f,fraction(160,500),.02f)
+                assertEquals(.5f,fraction(160,588),.04f)
+                assertEquals(1f,fraction(160,602),.02f)
+                println("VISUAL measured local scrim feather retained top/side/bottom outside dock and gradual alpha")
+            } finally { ordinaryMask.recycle();localMask.recycle() }
             println("VISUAL exposed actual theme tintAlpha=${exposedTint!!.alpha} bounds=${exposedBounds.map{it.toArgb().toUInt().toString(16)}}")
             println("VISUAL real player material contrast $name tintAlpha=${dockTint.alpha} genericAlpha=${genericTint?.alpha} bounds=${sourceBounds.map { it.toArgb().toUInt().toString(16) }} panel=${nativePlayerColors.panelStrong.toArgb().toUInt().toString(16)}" +
                 " primary=${nativePlayerColors.primaryText.toArgb().toUInt().toString(16)} secondary=${nativePlayerColors.secondaryText.toArgb().toUInt().toString(16)} accent=${nativePlayerColors.accent.toArgb().toUInt().toString(16)}" +

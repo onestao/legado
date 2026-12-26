@@ -420,6 +420,9 @@ class ReadAloudFloatingCapsuleTest {
                 capsuleLiveGlassAllowed(true, strength, true))
             assertFalse(capsuleLiveGlassAllowed(false, strength, true))
             assertFalse(capsuleLiveGlassAllowed(true, strength, false))
+            assertFalse(capsuleLiveGlassAllowed(true, strength, true, requestedOpacity = 100))
+            assertEquals(strength != UiGlassBlurStrength.OFF,
+                capsuleLiveGlassAllowed(true, strength, true, requestedOpacity = 0))
         }
         val (lightTop, lightCenter, lightBottom) = ReadAloudCapsuleLogic.resolveGlassOverlayAlphas(
             glassActive = true,

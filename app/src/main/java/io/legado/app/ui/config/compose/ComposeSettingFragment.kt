@@ -29,6 +29,8 @@ internal const val SETTINGS_SEARCH_ORIGIN_EXTRA = "settingsSearchOrigin"
 private val safeSearchActionKeys = setOf(
     io.legado.app.ui.config.AppearanceSettingsRoutes.KIT_MANAGE,
     io.legado.app.ui.config.AppearanceSettingsRoutes.FONT_EDITOR,
+    io.legado.app.ui.config.AppearanceSettingsRoutes.COLOR_EDITOR,
+    io.legado.app.lib.theme.UiDesignPreferences.READER_GLASS_OPACITY,
     io.legado.app.ui.config.AppearanceSettingsRoutes.BACKGROUND_EDITOR,
     io.legado.app.ui.config.AppearanceSettingsRoutes.SURFACE_EDITOR,
     io.legado.app.ui.config.ConfigTag.WELCOME_CONFIG,

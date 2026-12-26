@@ -11,7 +11,7 @@ Q=runpy.run_path(str(Path(__file__).with_name("test-compose-qa-gates.py")))
 class ReaderGlassReceipts(unittest.TestCase):
     def test_exact_three_diagnostics_and_capture_files(self):
         self.assertEqual((len(G["CASES"]),len(G["CAPSULE_IMAGES"]),len(G["RATE_IMAGES"]),
-                          len(G["METRICS"]),len(set(G["files"]()))),(3,32,18,3,53))
+                          len(G["METRICS"]),len(set(G["files"]()))),(3,32,26,3,61))
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
             calls=[]

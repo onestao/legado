@@ -1,7 +1,5 @@
 package io.legado.app.ui.book.read
 
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -9,6 +7,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -31,7 +30,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -64,7 +62,6 @@ private data class ChapterBrowseResult(
 
 /** The sheet only browses the existing chapter index. The only callback capable
  * of changing playback is an explicitly selected real non-volume chapter. */
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun ReadAloudChapterBrowseSheet(
     bookUrl: String?,
@@ -77,7 +74,9 @@ internal fun ReadAloudChapterBrowseSheet(
     onOpenChapterList: () -> Unit,
     onChapterSelect: (String, Int) -> Unit,
     loadPage: suspend (ReadAloudChapterPageRequest) -> List<ReadAloudChapterBrowseRow> = ::loadActualChapterPage,
-    onChapterRowSelect: ((ReadAloudChapterBrowseRow) -> Unit)? = null
+    onChapterRowSelect: ((ReadAloudChapterBrowseRow) -> Unit)? = null,
+    embeddedPopup: Boolean = false,
+    reserveViewport: Boolean = embeddedPopup
 ) {
     val book = bookUrl.orEmpty()
     // Reopen (even during an exit animation) creates a new browse session. A
@@ -126,8 +125,11 @@ internal fun ReadAloudChapterBrowseSheet(
         }
     }
     val listState = rememberLazyListState()
-    var headerHeightPx by remember { mutableIntStateOf(0) }
-    BoxWithConstraints(Modifier.fillMaxWidth().heightIn(max = 380.dp)) {
+    // An inline modal must not shrink while an asynchronous page is loading,
+    // on a short last page, or on an error. The same real bounded viewport is
+    // present for the whole open session, including its backdrop geometry.
+    val viewport = if (reserveViewport) Modifier.height(380.dp) else Modifier.heightIn(max = 380.dp)
+    BoxWithConstraints(Modifier.fillMaxWidth().then(viewport).testTag("player-catalog-viewport")) {
         // Keep navigation pinned in normal space; allow the whole list/header
         // to scroll in short landscapes or extreme accessibility sizes.
         val sticky = maxHeight >= 270.dp && LocalDensity.current.fontScale <= 1.35f
@@ -138,22 +140,25 @@ internal fun ReadAloudChapterBrowseSheet(
                 val index = currentResult.rows.indexOfFirst { it.index == latestIndex }
                 if (index >= 0) {
                     withFrameNanos {}
-                    listState.scrollToItem(index + 1, scrollOffset = if (sticky) -headerHeightPx else 0)
+                    listState.scrollToItem(index + if (sticky) 0 else 1)
                 } else listState.scrollToItem(0)
             } else {
                 listState.scrollToItem(0)
             }
         }
         val header: @Composable () -> Unit = {
-            Column(Modifier.fillMaxWidth().background(colors.panelStrong)
-                .onGloballyPositioned { headerHeightPx = it.size.height }
+            // The surrounding player modal owns the only material. A pinned
+            // header is a sibling of the list rather than an overlay on it,
+            // so no opaque rectangle is needed to conceal scrolling rows.
+            Column(Modifier.fillMaxWidth().testTag("player-catalog-header")
                 .padding(horizontal = 4.dp, vertical = 2.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text(stringResource(R.string.chapter_list), color = colors.primaryText,
+                        if (!embeddedPopup) Text(stringResource(R.string.chapter_list), color = colors.primaryText,
                             fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                        Text(currentTitle.ifBlank { if (chapterCount > 0) "${currentIndex + 1}/$chapterCount" else "—" },
-                            color = colors.secondaryText, fontSize = 12.sp, maxLines = 2)
+                        if (currentTitle.isNotBlank() || chapterCount <= 0)
+                            Text(currentTitle.ifBlank { "—" }, color = colors.secondaryText,
+                                fontSize = 12.sp, maxLines = 2)
                         if (chapterCount > 0) Text("${currentIndex.coerceIn(0, chapterCount - 1) + 1}/$chapterCount",
                             color = colors.secondaryText, fontSize = 12.sp)
                     }
@@ -172,17 +177,20 @@ internal fun ReadAloudChapterBrowseSheet(
                 }
             }
         }
-        LazyColumn(state = listState, modifier = Modifier.fillMaxWidth().testTag("player-catalog-list"),
+        Column(Modifier.fillMaxWidth()) {
+        if (sticky) androidx.compose.foundation.layout.Box(
+            Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp)) { header() }
+        LazyColumn(state = listState, modifier = Modifier.fillMaxWidth().weight(1f, fill = reserveViewport)
+            .testTag("player-catalog-list"),
             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            if (sticky) stickyHeader(key = "catalog-header") { header() }
-            else item(key = "catalog-header") { header() }
+            if (!sticky) item(key = "catalog-header") { header() }
             when {
                 book.isBlank() || pageCount == 0 -> item(key = "catalog-empty") {
                     Text(stringResource(R.string.read_aloud_catalog_empty), Modifier.padding(12.dp), color = colors.secondaryText)
                 }
                 currentResult == null -> item(key = "catalog-loading") {
-                    Text(stringResource(R.string.data_loading), Modifier.padding(12.dp), color = colors.secondaryText)
+                    Text(stringResource(R.string.data_loading), Modifier.padding(12.dp).testTag("player-catalog-loading"), color = colors.secondaryText)
                 }
                 currentResult.failed -> item(key = "catalog-error") {
                     ReadAloudChapterAction(stringResource(R.string.load_error_retry), colors,
@@ -215,6 +223,7 @@ internal fun ReadAloudChapterBrowseSheet(
                     }
                 }
             }
+        }
         }
     }
 }

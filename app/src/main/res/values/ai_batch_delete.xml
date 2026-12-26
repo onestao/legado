@@ -1,0 +1,13 @@
+<resources>
+    <string name="ai_batch_selected_count">%1$d selected</string>
+    <string name="ai_batch_select_visible">Select visible</string>
+    <string name="ai_batch_long_press_hint">Long press a row to select multiple items.</string>
+    <string name="ai_batch_provider_title">Delete %1$d providers?</string>
+    <string name="ai_batch_provider_message">Selected providers: %1$s\nTheir %2$d associated models will also be deleted from this app. Other providers and models will not be deleted.</string>
+    <string name="ai_batch_model_title">Delete %1$d models?</string>
+    <string name="ai_batch_model_message">Provider: %1$s\nSelected models: %2$s\nOnly these models will be deleted from this app.</string>
+    <string name="ai_batch_reference_blocked">Selection includes the current provider or a model used by a default/scene route. Change those references or deselect the protected items first. Nothing was deleted.</string>
+    <string name="ai_batch_stale">The selected items or their provider changed. Review the current list and select again. Nothing was deleted.</string>
+    <string name="ai_batch_save_failed">Could not confirm saving the deletion. Refresh the list before trying again.</string>
+    <string name="ai_batch_removed">%1$d items deleted</string>
+</resources>

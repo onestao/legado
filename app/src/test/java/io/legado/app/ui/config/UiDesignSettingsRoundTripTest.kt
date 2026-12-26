@@ -13,6 +13,7 @@ import io.legado.app.utils.defaultSharedPreferences
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import splitties.init.injectAsAppCtx
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -112,6 +113,38 @@ class UiDesignSettingsRoundTripTest {
                 else -> Unit
             } } }.commit()
         }
+    }
+
+    @Test fun readerOpacityIsIndependentTypedAndLegacyAbsent() {
+        val key = UiDesignPreferences.READER_GLASS_OPACITY
+        UiDesignPreferences.resetReaderGlassOpacity(context)
+        assertNull(UiDesignPreferences.readReaderGlassOpacity(context))
+        assertFalse(prefs.contains(key))
+        assertFalse(key in UiDesignPreferences.keys)
+        val settings = UiDesignPreferences.read(context)
+        UiDesignPreferences.writeGlassBlur(context, UiGlassBlurStrength.HIGH)
+        for (opacity in listOf(0, 50, 99, 100)) {
+            UiDesignPreferences.writeReaderGlassOpacity(context, opacity)
+            assertEquals(opacity, UiDesignPreferences.readReaderGlassOpacity(context))
+            assertEquals(opacity, prefs.all[key])
+            assertEquals(settings, UiDesignPreferences.read(context))
+            assertEquals(UiGlassBlurStrength.HIGH, UiDesignPreferences.readGlassBlur(context))
+        }
+        UiDesignPreferences.writeReaderGlassOpacity(context, -1)
+        assertEquals(0, UiDesignPreferences.readReaderGlassOpacity(context))
+        UiDesignPreferences.writeReaderGlassOpacity(context, 101)
+        assertEquals(100, UiDesignPreferences.readReaderGlassOpacity(context))
+        prefs.edit().putString(key, "50").commit()
+        assertNull(UiDesignPreferences.readReaderGlassOpacity(context))
+        prefs.edit().putInt(key, 101).commit()
+        assertNull(UiDesignPreferences.readReaderGlassOpacity(context))
+        UiDesignPreferences.writeReaderGlassOpacity(context, 73)
+        UiDesignPreferences.write(context, settings.copy(glass = false))
+        assertEquals(73, UiDesignPreferences.readReaderGlassOpacity(context))
+        UiDesignPreferences.resetReaderGlassOpacity(context)
+        assertNull(UiDesignPreferences.readReaderGlassOpacity(context))
+        assertFalse(prefs.contains(key))
+        UiDesignPreferences.write(context, settings)
     }
 
     @Test @Config(sdk=[35], application=Application::class, manifest=Config.NONE)

@@ -107,6 +107,70 @@ class AiProviderDefaultRoutingTest {
         assertEquals("b1",AppConfig.aiReadAloudRoleBackupModelId)
     }
 
+    @Test fun batchDeleteRefusesCurrentAndSceneReferencesAndRechecksBeforeCommit() {
+        seed()
+        val providers = AppConfig.aiProviderList.associateBy { it.id }
+        val models = AppConfig.aiModelConfigList.associateBy { it.id }
+        val prefs = RuntimeEnvironment.getApplication().defaultSharedPreferences
+        val active = checkNotNull(AppConfig.previewAiProviderBatch(listOf(providers.getValue("a"))))
+        assertTrue(active.blocked)
+        assertEquals(AppConfig.AiBatchDeleteResult.REFERENCED, AppConfig.commitAiBatchDelete(active))
+        val plan = checkNotNull(AppConfig.previewAiProviderBatch(listOf(providers.getValue("empty"), providers.getValue("b"))))
+        assertFalse(plan.blocked)
+        assertEquals(2, plan.providerCount)
+        assertEquals(2, plan.modelCount)
+        AppConfig.aiReadAloudRoleBackupModelId = "b1"
+        val before = prefs.all.toMap()
+        assertEquals(AppConfig.AiBatchDeleteResult.REFERENCED, AppConfig.commitAiBatchDelete(plan))
+        assertEquals(before, prefs.all)
+        val scoped = checkNotNull(AppConfig.previewAiModelBatch(providers.getValue("b"), listOf(models.getValue("b1"))))
+        assertTrue(scoped.impact.contains(PreferKey.aiReadAloudRoleBackupModelId))
+        assertEquals(AppConfig.AiBatchDeleteResult.REFERENCED, AppConfig.commitAiBatchDelete(scoped))
+        assertNull(AppConfig.previewAiModelBatch(providers.getValue("b"), listOf(models.getValue("a1"))))
+        assertEquals(before, prefs.all)
+    }
+
+    @Test fun batchProviderCommitRejectsChangedMembershipAndPreservesUnrelatedEdit() {
+        seed()
+        val providers = AppConfig.aiProviderList.associateBy { it.id }
+        val selected = listOf(providers.getValue("empty"), providers.getValue("b"))
+        val plan = checkNotNull(AppConfig.previewAiProviderBatch(selected))
+        val extra = AiModelConfig("b3", "b", "new-after-confirmation")
+        AppConfig.aiModelConfigList = AppConfig.aiModelConfigList + extra
+        assertEquals(AppConfig.AiBatchDeleteResult.STALE, AppConfig.commitAiBatchDelete(plan))
+        assertEquals(setOf("empty", "a", "b"), AppConfig.aiProviderList.map { it.id }.toSet())
+        assertTrue(extra in AppConfig.aiModelConfigList)
+        val current = checkNotNull(AppConfig.previewAiProviderBatch(selected))
+        // Both A and B share a display name. Reordering must not retarget
+        // the selected provider identities or change the confirmed cascade.
+        assertTrue(AppConfig.reorderAiProviders(listOf("empty", "a", "b"), listOf("b", "a", "empty")))
+        val updatedA = providers.getValue("a").copy(name = "Unrelated edit", apiKey = "synthetic-updated")
+        AppConfig.aiProviderList = AppConfig.aiProviderList.map { if (it.id == "a") updatedA else it }
+        assertEquals(AppConfig.AiBatchDeleteResult.REMOVED, AppConfig.commitAiBatchDelete(current))
+        assertEquals(listOf(updatedA), AppConfig.aiProviderList)
+        assertEquals(listOf("a1"), AppConfig.aiModelConfigList.map { it.id })
+        assertEquals("a1", AppConfig.aiCurrentModelId)
+        assertEquals(AppConfig.AiBatchDeleteResult.STALE, AppConfig.commitAiBatchDelete(current))
+    }
+
+    @Test fun batchModelCommitRejectsChangedOwnerAndIgnoresMatchingForeignLabel() {
+        seed()
+        val providers = AppConfig.aiProviderList.associateBy { it.id }
+        val models = AppConfig.aiModelConfigList.associateBy { it.id }
+        val b = providers.getValue("b")
+        val selected = listOf(models.getValue("b1"), models.getValue("b2"))
+        val plan = checkNotNull(AppConfig.previewAiModelBatch(b, selected))
+        AppConfig.aiProviderList = AppConfig.aiProviderList.map { if (it.id == "b") it.copy(apiKey = "synthetic-replaced") else it }
+        assertEquals(AppConfig.AiBatchDeleteResult.STALE, AppConfig.commitAiBatchDelete(plan))
+        assertEquals(3, AppConfig.aiModelConfigList.size)
+        val revisedB = AppConfig.aiProviderList.single { it.id == "b" }
+        val current = checkNotNull(AppConfig.previewAiModelBatch(revisedB, selected))
+        assertEquals(AppConfig.AiBatchDeleteResult.REMOVED, AppConfig.commitAiBatchDelete(current))
+        assertEquals(listOf(models.getValue("a1")), AppConfig.aiModelConfigList)
+        assertEquals(revisedB, AppConfig.aiProviderList.single { it.id == "b" })
+        assertEquals("a1", AppConfig.aiCurrentModelId)
+    }
+
     @Test fun realHttpCompletionUsesExactProviderAndNeverLeaksStaleOverride() = runBlocking {
         MockWebServer().use { a -> MockWebServer().use { b ->
             a.start(); b.start()

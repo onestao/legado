@@ -47,14 +47,15 @@ import androidx.compose.ui.unit.dp
 /** Only a real bottom-spanning dock may expose the source beneath its
  * material. A side-by-side/ambiguous control column retains the old scrim,
  * because the neighboring reader text still needs its original background. */
-internal data class PlayerDockScrimRegion(val topPx:Int,val sourceHeight:Int,val dockHeight:Int) {
+internal data class PlayerDockScrimRegion(val leftPx:Int,val topPx:Int,val sourceWidth:Int,
+    val sourceHeight:Int,val dockWidth:Int,val dockHeight:Int) {
     companion object {
         fun from(sourceWidth:Int,sourceHeight:Int,left:Int,top:Int,width:Int,height:Int):PlayerDockScrimRegion? {
             if(sourceWidth<=0||sourceHeight<=0||width<=0||height<=0||left<0||top<=0||
                 left.toLong()+width>sourceWidth||top.toLong()+height>sourceHeight)return null
             if(width.toLong()*100<sourceWidth.toLong()*75||
                 (sourceHeight-top-height).toLong()*100>sourceHeight.toLong()*20)return null
-            return PlayerDockScrimRegion(top,sourceHeight,height)
+            return PlayerDockScrimRegion(left,top,sourceWidth,sourceHeight,width,height)
         }
     }
     /** Original scrim unchanged above measured top, transition within dock. */
@@ -129,8 +130,10 @@ internal fun Modifier.playerBackdropOwner(owner: PlayerBackdropOwner): Modifier 
 /** The key retires the previous handle (including its deferred capture and
  * GraphicsLayer) when ownership changes. Never bind two consumers to one handle. */
 @Composable
-internal fun rememberPlayerBackdrop(owner: PlayerBackdropOwner): LegadoBackdrop? =
-    if (owner == PlayerBackdropOwner.NONE) null else key(owner) {
+internal fun rememberPlayerBackdrop(owner: PlayerBackdropOwner, readerOpacityPercent: Int? = null): LegadoBackdrop? =
+    // 100 means no acquisition, not a hidden glass layer behind an opaque tint.
+    // Leaving this branch retires the actual handle and its pending capture.
+    if (owner == PlayerBackdropOwner.NONE || readerOpacityPercent == 100) null else key(owner) {
         rememberLegadoBackdrop(allowBoundedStripCapture = true,
             captureRegion = if (owner == PlayerBackdropOwner.DOCK) LegadoBackdropRegion.BOTTOM
             else LegadoBackdropRegion.CENTER)
@@ -203,14 +206,15 @@ internal fun PlayerPrimaryOptic(
     size: Dp, shape: Shape, fill: Color, ink: Color, colors: PlayerColors,
     backdrop: LegadoBackdrop?, enabled: Boolean, exposedDock:Boolean = false,
     glassFill:Color=fill,glassInk:Color=ink,glassTintAlpha:Float=.35f,
+    readerOpacityPercent: Int? = null,
     content: @Composable BoxScope.(Color, Color, Modifier) -> Unit
 ) {
     val sourceBounds=if(backdrop!=null)remember(colors,exposedDock){
         playerAtmosphereSourceBounds(colors,exposedDock=exposedDock)
     }else emptyList()
     val tint=if(enabled&&backdrop!=null&&android.os.Build.VERSION.SDK_INT>=33)
-        remember(glassFill,glassInk,glassTintAlpha,sourceBounds) {
-            safeBackdropTint(glassFill,emptyList(),glassTintAlpha,listOf(glassInk),sourceBounds)
+        remember(glassFill,glassInk,glassTintAlpha,sourceBounds,readerOpacityPercent) {
+            safeBackdropTint(glassFill,emptyList(),glassTintAlpha,listOf(glassInk),sourceBounds,readerOpacityPercent)
         }else null
     val reader: RawBackdropReader? = if(tint!=null)backdrop?.rawSubregionReader()else null
     val animate = readerMotionEnabled(LocalContext.current, reader != null)
@@ -270,7 +274,8 @@ internal fun PlayerPrimaryOptic(
                 // Material should remain visible even while playback is paused.
                 // Still the same read-only local source and maximum held lens.
                 idleDepthFraction = .65f,
-                idleOffsetFraction = .80f
+                idleOffsetFraction = .80f,
+                readerOpacityPercent = readerOpacityPercent
             ))
         }
         // Do not cover a genuine read with the old opaque container. Before

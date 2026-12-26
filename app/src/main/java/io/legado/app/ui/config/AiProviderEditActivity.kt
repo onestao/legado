@@ -24,10 +24,13 @@ import io.legado.app.R
 import io.legado.app.base.BaseActivity
 import io.legado.app.constant.EventBus
 import io.legado.app.help.ai.AiChatService
+import io.legado.app.help.ai.AiProviderPreset
+import io.legado.app.help.ai.AiProviderPresets
 import io.legado.app.help.config.AppConfig
 import io.legado.app.ui.main.ai.AI_API_MODE_CHAT_COMPLETIONS
 import io.legado.app.ui.main.ai.AI_API_MODE_RESPONSES
 import io.legado.app.ui.main.ai.AiModelConfig
+import io.legado.app.ui.main.ai.AiChatException
 import io.legado.app.ui.main.ai.AiProviderConfig
 import io.legado.app.ui.widget.compose.ComposeActionListDialog
 import io.legado.app.ui.widget.compose.ComposeConfirmDialog
@@ -35,11 +38,13 @@ import io.legado.app.ui.widget.compose.ComposeFetchedModelDialog
 import io.legado.app.ui.widget.compose.LegadoMiuixActionButton
 import io.legado.app.ui.widget.compose.rememberAppDialogStyle
 import io.legado.app.ui.widget.compose.showComposeTextInputDialog
+import io.legado.app.ui.widget.compose.showComposeConfirmDialog
 import io.legado.app.ui.widget.compose.toMiuixPalette
 import io.legado.app.ui.widget.dialog.WaitDialog
 import io.legado.app.utils.postEvent
 import io.legado.app.utils.showDialogFragment
 import io.legado.app.utils.toastOnUi
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -56,9 +61,14 @@ class AiProviderEditActivity : BaseActivity<ViewBinding>() {
     private var apiMode by mutableStateOf(AI_API_MODE_CHAT_COMPLETIONS)
     private var modelList by mutableStateOf<List<AiModelConfig>>(emptyList())
     private var modelSummary by mutableStateOf("")
+    // Exact provider snapshot for the displayed model scope; never saved/logged.
+    private var modelScope by mutableStateOf<AiProviderConfig?>(null)
 
     private val waitDialog by lazy { WaitDialog(this) }
-    private var providerId: String? = null
+    private var providerId by mutableStateOf<String?>(null)
+    private var preset by mutableStateOf<AiProviderPreset?>(null)
+    private var loadedProvider: AiProviderConfig? = null
+    private var fetchingModels = false
 
     // Minimal ViewBinding shim: BaseActivity requires a ViewBinding.
     // We supply a plain LinearLayout that hosts the ComposeView.
@@ -91,11 +101,27 @@ class AiProviderEditActivity : BaseActivity<ViewBinding>() {
     // ── Lifecycle ────────────────────────────────────────────────────────────
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
-        providerId = intent.getStringExtra(EXTRA_PROVIDER_ID)
+        providerId = savedInstanceState?.getString(STATE_PROVIDER_ID) ?: intent.getStringExtra(EXTRA_PROVIDER_ID)
         val provider = currentProvider()
-        apiMode = normalizeApiMode(provider?.apiMode)
+        loadedProvider = provider
+        // Never revive a deleted provider as a new draft, or use preset data to
+        // override an existing record. Only the new-provider route prefills.
+        preset = if (providerId == null)
+            intent.getStringExtra(EXTRA_PRESET_ID)?.let(AiProviderPresets::find) else null
+        apiMode = normalizeApiMode(provider?.apiMode ?: preset?.apiMode)
         bindProvider(provider)
+        if (providerId == null) preset?.let { selected ->
+            providerName = selected.name
+            providerBaseUrl = selected.baseUrl
+        }
         reloadModels()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        // Only an already saved identity is carried through recreation, never
+        // unsaved credentials/headers or secret-bearing draft fields.
+        outState.putString(STATE_PROVIDER_ID, providerId)
+        super.onSaveInstanceState(outState)
     }
 
     override fun onDestroy() {
@@ -116,7 +142,7 @@ class AiProviderEditActivity : BaseActivity<ViewBinding>() {
         Column(modifier = Modifier.fillMaxSize()) {
             // Title bar
             AppDialogTitleBar(
-                title = stringResource(R.string.ai_edit_provider)
+                title = stringResource(if (providerId == null) R.string.ai_add_provider else R.string.ai_edit_provider)
             )
             // Tab bar
             AiProviderTabBar(
@@ -133,11 +159,14 @@ class AiProviderEditActivity : BaseActivity<ViewBinding>() {
                     models = modelList,
                     currentModelId = AppConfig.aiCurrentModelId,
                     providerName = modelSummary,
+                    providerScope = modelScope,
                     onModelClick = { showModelActions(it) },
+                    onBatchDelete = ::confirmBatchRemoveModels,
                     onAddModel = { showEditModelDialog() },
                     onFetchModels = { fetchModels() }
                 )
             } else {
+                if (providerId == null) preset?.let { AiProviderPresetHint(it) }
                 AiProviderConfigTab(
                     name = providerName,
                     onNameChange = { providerName = it },
@@ -178,14 +207,9 @@ class AiProviderEditActivity : BaseActivity<ViewBinding>() {
     // ── Tab switching ────────────────────────────────────────────────────────
 
     private fun switchTab(tab: String) {
+        if (tab == TAB_MODEL && currentSavedProvider() == null) return
         currentTab = tab
-        if (tab == TAB_MODEL) {
-            if (currentProviderOrSave() == null) {
-                currentTab = TAB_CONFIG
-            } else {
-                reloadModels()
-            }
-        }
+        if (tab == TAB_MODEL) reloadModels()
     }
 
     // ── Provider binding ─────────────────────────────────────────────────────
@@ -222,50 +246,113 @@ class AiProviderEditActivity : BaseActivity<ViewBinding>() {
 
     // ── Save / load ──────────────────────────────────────────────────────────
 
-    private fun saveProvider(showToast: Boolean): AiProviderConfig? {
+    private fun draftMatches(scope: AiProviderConfig): Boolean =
+        providerName.trim() == scope.name && providerBaseUrl.trim() == scope.baseUrl &&
+            providerApiKey.trim() == scope.apiKey && providerHeaders.trim() == scope.headers.orEmpty().trim() &&
+            apiMode == scope.apiMode && promptCache == scope.promptCache
+
+    private fun saveProvider(showToast: Boolean) {
         val name = providerName.trim()
         val baseUrl = providerBaseUrl.trim()
         val apiKey = providerApiKey.trim()
         val headers = providerHeaders.trim()
+        val selectedPreset = preset
         when {
-            name.isEmpty() -> {
-                toastOnUi(R.string.ai_provider_name_required)
-                return null
+            name.isEmpty() -> { toastOnUi(R.string.ai_provider_name_required); return }
+            baseUrl.isEmpty() -> { toastOnUi(R.string.ai_provider_url_required); return }
+            baseUrl.contains("{WorkspaceId}", ignoreCase = true) ||
+                AiProviderPresets.isWorkspaceTemplate(baseUrl) ||
+                (selectedPreset != null && AiProviderPresets.isWorkspaceTemplate(selectedPreset.baseUrl) &&
+                    AiProviderPresets.match(baseUrl)?.id != selectedPreset.id) -> {
+                toastOnUi(R.string.ai_preset_workspace_invalid); return
             }
-            baseUrl.isEmpty() -> {
-                toastOnUi(R.string.ai_provider_url_required)
-                return null
+            providerPresetEndpointKey(baseUrl, apiMode) == null -> {
+                toastOnUi(R.string.ai_preset_url_invalid); return
             }
         }
-        val providers = AppConfig.aiProviderList.toMutableList()
-        val oldProvider = currentProvider()
-        val updated = oldProvider?.copy(
-            name = name,
-            baseUrl = baseUrl,
-            apiKey = apiKey,
-            headers = headers,
-            apiMode = apiMode,
-            promptCache = promptCache
-        ) ?: AiProviderConfig(
-            name = name,
-            baseUrl = baseUrl,
-            apiKey = apiKey,
-            headers = headers,
-            apiMode = apiMode,
-            promptCache = promptCache
-        )
-        val index = providers.indexOfFirst { it.id == updated.id }
-        if (index >= 0) providers[index] = updated else providers.add(updated)
-        AppConfig.aiProviderList = providers
-        providerId = updated.id
-        notifyAiConfigChanged()
-        if (showToast) toastOnUi(R.string.ai_provider_saved)
-        reloadModels()
-        return updated
+        val expected = loadedProvider
+        if (providerId != null && (expected == null || currentProvider() != expected)) {
+            toastOnUi(R.string.ai_preset_stale); return
+        }
+        val updated = expected?.copy(name = name, baseUrl = baseUrl, apiKey = apiKey,
+            headers = headers, apiMode = apiMode, promptCache = promptCache)
+            ?: AiProviderConfig(name = name, baseUrl = baseUrl, apiKey = apiKey,
+                headers = headers, apiMode = apiMode, promptCache = promptCache)
+        val key = providerPresetEndpointKey(updated.baseUrl, updated.apiMode)
+        fun matchingAccounts() = AppConfig.aiProviderList.filter {
+            it.id != updated.id && key != null && providerPresetEndpointKey(it.baseUrl, it.apiMode) == key
+        }
+        fun duplicates(accounts: List<AiProviderConfig>): Boolean {
+            if (accounts.any { it.apiKey.trim() == updated.apiKey && it.headers.orEmpty().trim() == updated.headers.orEmpty().trim() }) {
+                toastOnUi(R.string.ai_preset_duplicate)
+                return true
+            }
+            if (accounts.any { it.name.trim().equals(updated.name, ignoreCase = true) }) {
+                toastOnUi(R.string.ai_preset_account_name_required)
+                return true
+            }
+            return false
+        }
+        fun commit(expectedAccounts: List<AiProviderConfig>? = null) {
+            if (isFinishing || isDestroyed || loadedProvider != expected || !draftMatches(updated)) {
+                toastOnUi(R.string.ai_preset_stale); return
+            }
+            if (expected == null) {
+                val accounts = matchingAccounts()
+                if (duplicates(accounts)) return
+                // A changed endpoint-account set requires another explicit review.
+                if (accounts != expectedAccounts.orEmpty()) {
+                    toastOnUi(R.string.ai_preset_stale); return
+                }
+            }
+            if (!AppConfig.saveAiProviderExact(expected, updated,
+                    if (expected == null) expectedAccounts.orEmpty() else null)) {
+                toastOnUi(R.string.ai_preset_save_failed); return
+            }
+            val saved = AppConfig.aiProviderList.firstOrNull { it.id == updated.id }
+            if (saved == null) { toastOnUi(R.string.ai_preset_save_failed); return }
+            providerId = saved.id
+            loadedProvider = saved
+            intent.putExtra(EXTRA_PROVIDER_ID, saved.id)
+            // Rebind the normalized persisted record without ever promoting a default.
+            apiMode = normalizeApiMode(saved.apiMode)
+            bindProvider(saved)
+            preset = null
+            notifyAiConfigChanged()
+            if (showToast) toastOnUi(R.string.ai_provider_saved)
+            reloadModels()
+        }
+        val accounts = if (expected == null) matchingAccounts() else emptyList()
+        if (expected == null && duplicates(accounts)) return
+        if (expected == null && accounts.isNotEmpty()) {
+            showComposeConfirmDialog(
+                title = getString(R.string.ai_preset_separate_account_title),
+                message = getString(R.string.ai_preset_separate_account_message),
+                positiveText = getString(R.string.action_save),
+                negativeText = getString(R.string.cancel),
+                onPositive = { commit(accounts) }
+            )
+        } else commit()
     }
 
-    private fun currentProviderOrSave(): AiProviderConfig? =
-        currentProvider() ?: saveProvider(showToast = false)
+    /** A tab click is navigation, not permission to save credentials or start a request. */
+    private fun currentSavedProvider(): AiProviderConfig? {
+        val saved = loadedProvider
+        if (saved == null || providerId == null || !draftMatches(saved)) {
+            toastOnUi(R.string.ai_preset_save_before_models)
+            return null
+        }
+        if (currentProvider() != saved) {
+            toastOnUi(R.string.ai_preset_stale)
+            reloadModels()
+            return null
+        }
+        return saved
+    }
+
+    private fun ownsModelScope(scope: AiProviderConfig): Boolean =
+        !isFinishing && !isDestroyed && currentTab == TAB_MODEL &&
+            providerId == scope.id && loadedProvider == scope && currentProvider() == scope
 
     private fun currentProvider(): AiProviderConfig? {
         val id = providerId ?: return null
@@ -274,6 +361,7 @@ class AiProviderEditActivity : BaseActivity<ViewBinding>() {
 
     private fun reloadModels() {
         val provider = currentProvider()
+        modelScope = provider
         val models = provider?.let { p ->
             AppConfig.aiModelConfigList.filter { it.providerId == p.id }
         }.orEmpty()
@@ -288,34 +376,49 @@ class AiProviderEditActivity : BaseActivity<ViewBinding>() {
     // ── Model CRUD ───────────────────────────────────────────────────────────
 
     private fun showEditModelDialog(model: AiModelConfig? = null) {
-        val provider = currentProviderOrSave() ?: return
+        val provider = currentSavedProvider() ?: return
         showComposeTextInputDialog(
             title = getString(if (model == null) R.string.ai_add_model else R.string.ai_edit_model),
             hint = getString(R.string.ai_model_input_hint),
             initialValue = model?.modelId.orEmpty(),
-            onPositive = { saveModel(provider.id, model, it) }
+            onPositive = { saveModel(provider, model, it) }
         )
     }
 
-    private fun saveModel(providerId: String, oldModel: AiModelConfig?, modelId: String) {
+    private fun saveModel(scope: AiProviderConfig, oldModel: AiModelConfig?, modelId: String) {
         val trimmedModelId = modelId.trim()
         if (trimmedModelId.isEmpty()) return
+        if (!ownsModelScope(scope)) {
+            toastOnUi(R.string.ai_preset_stale); reloadModels(); return
+        }
+        if (oldModel == null) {
+            when (AppConfig.appendAiModelsExact(scope, listOf(trimmedModelId))) {
+                null -> toastOnUi(R.string.ai_preset_stale)
+                0 -> toastOnUi(R.string.ai_model_exists)
+                else -> { notifyAiConfigChanged(); toastOnUi(R.string.ai_model_added) }
+            }
+            reloadModels()
+            return
+        }
+        val providerId = scope.id
         val models = AppConfig.aiModelConfigList.toMutableList()
+        if (models.firstOrNull { it.id == oldModel.id } != oldModel) {
+            toastOnUi(R.string.ai_preset_stale); reloadModels(); return
+        }
         val exists = models.any {
-            it.providerId == providerId && it.modelId == trimmedModelId && it.id != oldModel?.id
+            it.providerId == providerId && it.modelId == trimmedModelId && it.id != oldModel.id
         }
         if (exists) {
             toastOnUi(R.string.ai_model_exists)
             return
         }
-        val updated = oldModel?.copy(providerId = providerId, modelId = trimmedModelId)
-            ?: AiModelConfig(providerId = providerId, modelId = trimmedModelId)
+        val updated = oldModel.copy(providerId = providerId, modelId = trimmedModelId)
         val index = models.indexOfFirst { it.id == updated.id }
         if (index >= 0) models[index] = updated else models.add(updated)
         AppConfig.aiModelConfigList = models
         notifyAiConfigChanged()
         reloadModels()
-        toastOnUi(if (oldModel == null) R.string.ai_model_added else R.string.ai_model_saved)
+        toastOnUi(R.string.ai_model_saved)
     }
 
     private fun showModelActions(model: AiModelConfig) {
@@ -372,81 +475,129 @@ class AiProviderEditActivity : BaseActivity<ViewBinding>() {
         )
     }
 
+    private fun confirmBatchRemoveModels(selected: List<AiModelConfig>, onFinished: () -> Unit) {
+        val scope = modelScope
+        val plan = if (scope != null && currentTab == TAB_MODEL && providerId == scope.id)
+            AppConfig.previewAiModelBatch(scope, selected) else null
+        if (plan == null || scope == null) {
+            toastOnUi(R.string.ai_batch_stale); reloadModels(); onFinished(); return
+        }
+        if (plan.blocked) {
+            toastOnUi(R.string.ai_batch_reference_blocked); reloadModels(); return
+        }
+        showDialogFragment(ComposeConfirmDialog.create(
+            title = getString(R.string.ai_batch_model_title, plan.modelCount),
+            message = getString(R.string.ai_batch_model_message, scope.name,
+                selected.joinToString(" · ") { it.modelId }),
+            positiveText = getString(R.string.delete),
+            negativeText = getString(R.string.cancel),
+            dangerPositive = true,
+            messageInContent = true,
+            onPositive = {
+                val result = if (currentTab != TAB_MODEL || providerId != scope.id)
+                    AppConfig.AiBatchDeleteResult.STALE else AppConfig.commitAiBatchDelete(plan)
+                when (result) {
+                    AppConfig.AiBatchDeleteResult.REMOVED -> {
+                        notifyAiConfigChanged()
+                        toastOnUi(getString(R.string.ai_batch_removed, plan.modelCount))
+                    }
+                    AppConfig.AiBatchDeleteResult.STALE -> toastOnUi(R.string.ai_batch_stale)
+                    AppConfig.AiBatchDeleteResult.REFERENCED -> toastOnUi(R.string.ai_batch_reference_blocked)
+                    AppConfig.AiBatchDeleteResult.FAILED -> toastOnUi(R.string.ai_batch_save_failed)
+                }
+                reloadModels()
+                onFinished()
+            }
+        ))
+    }
+
     // ── Fetch remote models ──────────────────────────────────────────────────
 
     private fun fetchModels() {
-        val provider = currentProviderOrSave() ?: return
+        if (fetchingModels) return
+        val provider = currentSavedProvider() ?: return
+        if (!ownsModelScope(provider)) return
+        if (provider.baseUrl.contains("{WorkspaceId}", ignoreCase = true) ||
+            AiProviderPresets.isWorkspaceTemplate(provider.baseUrl)) {
+            toastOnUi(R.string.ai_preset_workspace_invalid); return
+        }
+        if (providerPresetEndpointKey(provider.baseUrl, provider.apiMode) == null) {
+            toastOnUi(R.string.ai_preset_url_invalid); return
+        }
+        fetchingModels = true
         waitDialog.setText(R.string.loading)
         waitDialog.show()
         lifecycleScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching { AiChatService.fetchModels(provider) }
+            val result = try {
+                Result.success(withContext(Dispatchers.IO) { AiChatService.fetchModels(provider) })
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Result.failure(error)
+            } finally {
+                fetchingModels = false
+                waitDialog.dismiss()
             }
-            waitDialog.dismiss()
-            result.onSuccess { modelIds ->
-                if (modelIds.isEmpty()) toastOnUi(R.string.ai_fetch_models_empty)
-                else showFetchedModelSelector(provider.id, modelIds)
-            }.onFailure {
-                toastOnUi(
-                    getString(R.string.ai_fetch_models_failed, it.localizedMessage ?: "Error")
-                )
+            if (!ownsModelScope(provider)) {
+                if (!isFinishing && !isDestroyed) { toastOnUi(R.string.ai_preset_stale); reloadModels() }
+                return@launch
             }
+            val modelIds = result.getOrNull().orEmpty()
+            if (modelIds.isNotEmpty()) showFetchedModelSelector(provider, modelIds)
+            else showSuggestedModelsOrError(provider, result.isSuccess, result.exceptionOrNull())
         }
     }
 
-    private fun showFetchedModelSelector(providerId: String, modelIds: List<String>) {
-        val fetchedModelIds = modelIds.asSequence()
-            .map { it.trim() }
-            .filter { it.isNotBlank() }
-            .distinct()
-            .toList()
-        if (fetchedModelIds.isEmpty()) {
-            toastOnUi(R.string.ai_fetch_models_empty)
+    private fun showSuggestedModelsOrError(scope: AiProviderConfig, empty: Boolean, error: Throwable? = null) {
+        // The catalog backend constructs AiChatException messages from fixed
+        // diagnostic strings/HTTP status, not server response text. Never expose
+        // other exception messages, causes, debugLog or configured URL/headers.
+        val reason = if (empty) getString(R.string.ai_fetch_models_empty)
+            else safeProviderCatalogDetail(error)?.let { getString(R.string.ai_preset_fetch_failed_detail, it) }
+                ?: getString(R.string.ai_preset_fetch_failed)
+        // Only the exact known endpoint and API mode qualify. Never infer from
+        // a user-chosen provider name, and never replace/clear the existing list.
+        val known = AiProviderPresets.match(scope.baseUrl)?.takeIf { it.apiMode == scope.apiMode }
+        val existing = AppConfig.aiModelConfigList.filter { it.providerId == scope.id }.map { it.modelId }.toSet()
+        val examples = known?.suggestedModels.orEmpty().distinct().filterNot { it.isBlank() || it in existing }
+        if (examples.isEmpty()) {
+            toastOnUi(reason)
             return
         }
-        val existingIds = AppConfig.aiModelConfigList
-            .filter { it.providerId == providerId }
-            .map { it.modelId }
-            .toSet()
-        showDialogFragment(
-            ComposeFetchedModelDialog.create(
-                modelIds = fetchedModelIds,
-                existingIds = existingIds,
-                onAddSingle = { modelId ->
-                    appendFetchedModels(providerId, listOf(modelId))
-                },
-                onAddSelected = { selectedIds ->
-                    appendFetchedModels(providerId, selectedIds)
-                },
-                onAddAll = { allIds ->
-                    appendFetchedModels(providerId, allIds)
-                }
-            )
-        )
+        showDialogFragment(AiProviderSuggestedModelsDialog.create(examples, reason) { selected ->
+            appendFetchedModels(scope, selected)
+        })
     }
 
-    private fun appendFetchedModels(providerId: String, modelIds: List<String>) {
-        val oldModels = AppConfig.aiModelConfigList
-        val existingIds = oldModels
-            .filter { it.providerId == providerId }
-            .map { it.modelId }
-            .toSet()
-        val newModels = modelIds.map { it.trim() }
-            .filter { it.isNotBlank() }
-            .distinct()
-            .filterNot { it in existingIds }
-            .map { AiModelConfig(providerId = providerId, modelId = it) }
-        if (newModels.isEmpty()) {
-            toastOnUi(R.string.ai_fetch_models_no_new)
+    private fun showFetchedModelSelector(scope: AiProviderConfig, modelIds: List<String>) {
+        val fetchedModelIds = modelIds.asSequence().map { it.trim() }.filter { it.isNotBlank() }.distinct().toList()
+        if (fetchedModelIds.isEmpty()) { showSuggestedModelsOrError(scope, empty = true); return }
+        val existingIds = AppConfig.aiModelConfigList.filter { it.providerId == scope.id }.map { it.modelId }.toSet()
+        // Retain live fetch search, single add, selection and add-all UX.
+        showDialogFragment(ComposeFetchedModelDialog.create(
+            modelIds = fetchedModelIds,
+            existingIds = existingIds,
+            onAddSingle = { appendFetchedModels(scope, listOf(it)) },
+            onAddSelected = { appendFetchedModels(scope, it) },
+            onAddAll = { appendFetchedModels(scope, it) }
+        ))
+    }
+
+    private fun appendFetchedModels(scope: AiProviderConfig, modelIds: List<String>) {
+        if (!ownsModelScope(scope)) {
+            if (!isFinishing && !isDestroyed) { toastOnUi(R.string.ai_preset_stale); reloadModels() }
             return
         }
-        AppConfig.aiModelConfigList = oldModels + newModels
-        if (AppConfig.aiCurrentModelId.isNullOrBlank()) {
-            AppConfig.aiCurrentModelId = newModels.first().id
+        when (val count = AppConfig.appendAiModelsExact(scope, modelIds)) {
+            null -> toastOnUi(R.string.ai_preset_stale)
+            0 -> toastOnUi(R.string.ai_fetch_models_no_new)
+            else -> {
+                notifyAiConfigChanged()
+                toastOnUi(getString(R.string.ai_fetch_models_success, count))
+            }
         }
-        notifyAiConfigChanged()
+        // No explicit default setter. AppConfig retains historical default policy.
         reloadModels()
-        toastOnUi(getString(R.string.ai_fetch_models_success, newModels.size))
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────────
@@ -462,7 +613,19 @@ class AiProviderEditActivity : BaseActivity<ViewBinding>() {
 
     companion object {
         const val EXTRA_PROVIDER_ID = "providerId"
+        const val EXTRA_PRESET_ID = "providerPresetId"
+        private const val STATE_PROVIDER_ID = "savedProviderId"
         private const val TAB_CONFIG = "config"
         private const val TAB_MODEL = "model"
     }
 }
+
+
+/** Display only the catalog's sanitized fixed diagnostics; discard unexpected
+ * content even if a future exception source changes. No raw response/cause. */
+internal fun safeProviderCatalogDetail(error: Throwable?): String? =
+    (error as? AiChatException)?.message?.trim()?.takeIf { message ->
+        message.length in 1..240 && message.none { it.isISOControl() } &&
+            !message.contains("://") && !message.contains("authorization", ignoreCase = true) &&
+            !message.contains("bearer", ignoreCase = true)
+    }

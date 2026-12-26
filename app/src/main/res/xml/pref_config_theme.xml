@@ -168,4 +168,46 @@
         android:title="@string/cover_config"
         app:iconSpaceReserved="false" />
 
+    <!-- Exact canonical rows and old field aliases route to the existing specialist editor.
+         No duplicate editable preference objects are introduced. -->
+    <io.legado.app.lib.prefs.Preference
+        android:key="uiDesignGlassBlurStrength"
+        android:title="@string/ui_design_glass_blur"
+        android:summary="@string/ui_design_glass_blur_summary" />
+    <io.legado.app.lib.prefs.Preference
+        android:key="uiReaderGlassOpacityPercent"
+        android:title="@string/appearance_reader_opacity"
+        android:summary="@string/appearance_group_effects_summary" />
+    <io.legado.app.lib.prefs.Preference
+        android:key="appearance_color_editor"
+        android:title="@string/appearance_original_color_editor"
+        android:summary="@string/appearance_original_color_editor_summary" />
+    <io.legado.app.lib.prefs.Preference
+        android:key="liquidGlassLevel"
+        android:title="@string/bottom_bar_opacity"
+        android:summary="@string/navigation_bar_manage_summary" />
+    <io.legado.app.lib.prefs.Preference
+        android:key="appearance_group_themes"
+        android:title="@string/appearance_group_themes"
+        android:summary="@string/appearance_group_themes_summary" />
+    <io.legado.app.lib.prefs.Preference
+        android:key="appearance_group_fonts"
+        android:title="@string/appearance_group_fonts"
+        android:summary="@string/appearance_group_fonts_summary" />
+    <io.legado.app.lib.prefs.Preference
+        android:key="appearance_group_home"
+        android:title="@string/appearance_group_home"
+        android:summary="@string/appearance_group_home_summary" />
+    <io.legado.app.lib.prefs.Preference
+        android:key="appearance_group_reader"
+        android:title="@string/appearance_group_reader"
+        android:summary="@string/appearance_group_reader_summary" />
+    <io.legado.app.lib.prefs.Preference
+        android:key="appearance_group_surfaces"
+        android:title="@string/appearance_group_surfaces"
+        android:summary="@string/appearance_group_surfaces_summary" />
+    <io.legado.app.lib.prefs.Preference
+        android:key="appearance_group_effects"
+        android:title="@string/appearance_group_effects"
+        android:summary="@string/appearance_group_effects_summary" />
 </androidx.preference.PreferenceScreen>

@@ -93,6 +93,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.LifecycleOwner
 import io.legado.app.R
+import io.legado.app.ui.book.read.smoothPlayerBackdropAcquisition
 import io.legado.app.BuildConfig
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.readaloud.speech.GlobalSpeechRateScale
@@ -101,6 +102,7 @@ import io.legado.app.help.readaloud.speech.SpeechRoute
 import io.legado.app.model.ReadAloud
 import io.legado.app.lib.theme.rememberUiDesignSettings
 import io.legado.app.lib.theme.rememberUiGlassBlurStrength
+import io.legado.app.lib.theme.rememberUiReaderGlassOpacity
 import io.legado.app.lib.theme.UiGlassBlurStrength
 import io.legado.app.lib.theme.UiDesignEngine
 import io.legado.app.ui.widget.compose.AppDialogStyle
@@ -325,24 +327,29 @@ internal fun SpeechRatePopupFrame(window: Window, title: String, valueLabel: Str
 @Composable
 internal fun SpeechRatePopupFrame(window: Window?, title: String, valueLabel: String, onDismiss: () -> Unit,
     inlineBackdrop: LegadoBackdrop?, content: @Composable (AppDialogStyle) -> Unit) =
-    PlayerControlPopupFrame(window, title, valueLabel, onDismiss, inlineBackdrop, "完成", R.drawable.ic_check, content)
+    PlayerControlPopupFrame(window, title, valueLabel, onDismiss, inlineBackdrop, "完成", R.drawable.ic_check,
+        readerOpacityPercent = rememberUiReaderGlassOpacity(), content = content)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun PlayerControlPopupFrame(window: Window?, title: String, valueLabel: String, onDismiss: () -> Unit,
     inlineBackdrop: LegadoBackdrop?, closeLabel: String, closeIcon: Int,
+    readerOpacityPercent: Int? = null,
+    smoothAcquisition: Boolean = false,
     content: @Composable (AppDialogStyle) -> Unit) {
     val requested = rememberAppDialogStyle()
     val config = LocalConfiguration.current
     val palettes = remember(requested.surface, requested.fieldSurface, requested.primaryText,
-        requested.secondaryText, requested.accent, requested.danger) {
+        requested.secondaryText, requested.accent, requested.danger, readerOpacityPercent) {
         fun palette(allowGlass: Boolean) = SpeedPopupMaterial.resolve(
             requested.surface.toArgb(), requested.fieldSurface.toArgb(), requested.primaryText.toArgb(),
-            requested.secondaryText.toArgb(), requested.accent.toArgb(), requested.danger.toArgb(), allowGlass)
+            requested.secondaryText.toArgb(), requested.accent.toArgb(), requested.danger.toArgb(), allowGlass, readerOpacityPercent)
         palette(true) to palette(false)
     }
-    val windowGlass = if (window != null) SpeedPopupWindowBackground(window, requested, palettes.first, palettes.second) else false
-    val localGlass = window == null && inlineBackdrop != null
+    val windowGlass = if (window != null) SpeedPopupWindowBackground(window, requested, palettes.first, palettes.second)
+        && readerOpacityPercent != 100 else false
+    val localGlass = window == null && inlineBackdrop != null &&
+        (readerOpacityPercent == null || (readerOpacityPercent in 0..99 && palettes.first.translucent))
     val glassActive = windowGlass || localGlass
     val paired = if (glassActive) palettes.first else palettes.second
     val style = requested.copy(
@@ -362,8 +369,9 @@ internal fun PlayerControlPopupFrame(window: Window?, title: String, valueLabel:
         // selected foregrounds as the material; PixelCopy is still required to show
         // the real text-bearing source passes through, not just a reported capability.
         val opticalEvidence = if (BuildConfig.DEBUG && localGlass && inlineBackdrop != null) {
-            val tint = remember(opaqueSurface, popupForegrounds, style.surface.alpha) {
-                safeBackdropTint(opaqueSurface, popupForegrounds, style.surface.alpha)
+            val tint = remember(opaqueSurface, popupForegrounds, style.surface.alpha, readerOpacityPercent) {
+                safeBackdropTint(opaqueSurface, popupForegrounds, style.surface.alpha, emptyList(),
+                    listOf(Color.Black, Color.White), readerOpacityPercent)
             }
             Modifier.semantics {
                 this[RatePopupOpticsDiagnosticsKey] = {
@@ -377,10 +385,16 @@ internal fun PlayerControlPopupFrame(window: Window?, title: String, valueLabel:
         } else Modifier
         val frame = Modifier.width(speedPopupWidthDp(config.screenWidthDp).dp)
             .heightIn(max = speedPopupHeightDp(config.screenHeightDp).dp)
-            .testTag("speed-popup-frame").then(opticalEvidence).legadoBackdropInteraction(inlineBackdrop)
+            .testTag("speed-popup-frame").then(opticalEvidence)
+            .legadoBackdropInteraction(if (readerOpacityPercent == null) inlineBackdrop else inlineBackdrop.takeIf { localGlass })
         Box(frame) {
-        if (localGlass) LegadoBackdropLayer(Modifier.matchParentSize(), inlineBackdrop, shape,
-            containerColor = opaqueSurface, foregrounds = popupForegrounds, tintAlpha = style.surface.alpha)
+        if (localGlass) {
+            val layer = if (smoothAcquisition) Modifier.matchParentSize().smoothPlayerBackdropAcquisition(
+                inlineBackdrop, shape, opaqueSurface) else Modifier.matchParentSize()
+            LegadoBackdropLayer(layer, inlineBackdrop, shape,
+            containerColor = opaqueSurface, foregrounds = popupForegrounds, tintAlpha = style.surface.alpha,
+            readerOpacityPercent = readerOpacityPercent)
+        }
         Surface(modifier = Modifier.fillMaxWidth(),
             color = if (glassActive) Color.Transparent else style.surface,
             shape = shape,

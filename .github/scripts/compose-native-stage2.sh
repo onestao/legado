@@ -25,6 +25,13 @@ case "$GROUP" in
   stage6-e) EXPECTED=5 ;;
   stage6-f) EXPECTED=3 ;;
   reader-glass) EXPECTED=7 ;;
+  appearance-ui) EXPECTED=13 ;;
+  appearance-policy) EXPECTED=10 ;;
+  ai-batch-ui) EXPECTED=4 ;;
+  provider-preset-ui) EXPECTED=3 ;;
+  provider-preset-policy) EXPECTED=13 ;;
+  player-catalog-ui) EXPECTED=3 ;;
+  engine-archive-ui) EXPECTED=2 ;;
   *) echo "Unknown native gate $GROUP" >&2; exit 2 ;;
 esac
 RESULT_BASENAME="compose-native-$GROUP-results"

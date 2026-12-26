@@ -85,6 +85,7 @@ import io.legado.app.lib.theme.UiGlassPolicy
 import io.legado.app.lib.theme.UiGlassBlurStrength
 import io.legado.app.lib.theme.rememberUiDesignSettings
 import io.legado.app.lib.theme.rememberUiGlassBlurStrength
+import io.legado.app.lib.theme.rememberUiReaderGlassOpacity
 import io.legado.app.lib.theme.bottomBackground
 import io.legado.app.lib.theme.rememberThemeUiPalette
 import io.legado.app.lib.theme.titleTypeface
@@ -394,7 +395,12 @@ class ReadMenu @JvmOverloads constructor(
     private fun ReadMenuContent() {
         colorTick
         val themeSignature = rememberThemeUiPalette().signature
-        val style = rememberReadMenuStyle()
+        val originalStyle = rememberReadMenuStyle()
+        val readerOpacity = rememberUiReaderGlassOpacity()
+        // An explicit setting never leaves sharp content showing through a
+        // fallback surface; legacy theme opacity is untouched when absent.
+        val style = if (readerOpacity == null) originalStyle else originalStyle.copy(
+            surface = originalStyle.surface.copy(alpha = 1f))
         val strength = rememberUiGlassBlurStrength()
         val settings = rememberUiDesignSettings()
         val controller = remember { ReaderMenuGlassController() }
@@ -406,6 +412,7 @@ class ReadMenu @JvmOverloads constructor(
         // Real geometry only after both animations settle; avoid sampling
         // transformed/off-source areas while showing or dismissing the menu.
         val unavailable = when {
+            readerOpacity == 100 -> ReaderMenuGlassReason.SOLID_OPACITY
             AppConfig.isEInkMode || !settings.glass || strength == UiGlassBlurStrength.OFF -> ReaderMenuGlassReason.DISABLED
             sampleSource == null -> ReaderMenuGlassReason.NO_SOURCE
             !topSettled || !bottomSettled -> ReaderMenuGlassReason.TRANSITION
@@ -414,8 +421,8 @@ class ReadMenu @JvmOverloads constructor(
         }
         val level = if (AppConfig.bottomBarEffectMode == "frosted") AppConfig.frostedGlassLevel
             else AppConfig.liquidGlassLevel
-        val tint = if (unavailable == null) remember(style.surface, style.primaryText, style.secondaryText, style.accent, level) {
-            readerMenuGlassTint(style, level.coerceIn(0, 100) / 100f)
+        val tint = if (unavailable == null) remember(style.surface, style.primaryText, style.secondaryText, style.accent, level, readerOpacity) {
+            readerMenuGlassTint(style, level.coerceIn(0, 100) / 100f, readerOpacity)
         } else null
         val allocation = ReaderMenuGlassPlan.allocate(unavailable == null && tint != null,
             measuredTop, measuredBottom, strength, unavailable ?: ReaderMenuGlassReason.CONTRAST)

@@ -263,9 +263,137 @@ READER_GLASS_CAPTURES = {
     READER_GLASS_CHROME + ".actualGlassLayerSoftwareFallbackPreservesActions": {"reader-menu-glass-software-fallback.png": (360, 640)},
 }
 READER_GLASS_XML_ONLY = set(READER_GLASS_GROUPS["reader-glass"]) - set(READER_GLASS_CAPTURES)
-EXACT_NATIVE_GROUPS = {**PHASE6_NATIVE_GROUPS, **READER_GLASS_GROUPS}
-EXACT_NATIVE_CAPTURES = {**PHASE6_NATIVE_CAPTURES, **READER_GLASS_CAPTURES}
-EXACT_NATIVE_XML_ONLY = PHASE6_NATIVE_XML_ONLY | READER_GLASS_XML_ONLY
+APPEARANCE_UI = MAIN + "NativeBVisualPagesTest"
+APPEARANCE_ROUTE = MAIN + "NativeMyExploreInteractionTest"
+APPEARANCE_PACKAGE = "io.legado.app.help.config.NativeAppearancePackageCompatibilityTest"
+APPEARANCE_PREF = CONFIG + "UiDesignSettingsRoundTripTest"
+APPEARANCE_CONTRACT = CONFIG + "compose.FullPageSettingsContractTest"
+OPACITY_BACKUP = "io.legado.app.help.storage.ReaderOpacityBackupTest"
+OPACITY_POLICY = "io.legado.app.ui.widget.compose.LegadoBackdropPolicyTest"
+OPACITY_RATE = READ + "config.ReaderSpeechRateOpacityTest"
+AI_BATCH_CORE = "io.legado.app.help.ai.AiProviderDefaultRoutingTest"
+AI_BATCH_UI = CONFIG + "NativeAiBatchDeleteTest"
+APPEARANCE_GROUPS = {
+    "appearance-ui": (
+        # First worker receives existing cold-start allowance; load real SDK35
+        # before the rest rather than risk a blind dependency timeout.
+        *methods(APPEARANCE_UI,"materialActualAppearanceFragmentApi35","miuixActualAppearanceFragmentApi35",
+          "materialAppearanceSearchRoutesToEffectsWithoutToggling",
+          "miuixAppearanceSearchRoutesToEffectsWithoutToggling", "actualReaderOpacityPickerCommitsOnlyConfirmAndResetsDefault",
+          "materialActualAppearanceHost","miuixActualAppearanceHost","materialActualAppearanceDark","miuixActualAppearanceLight"),
+        *methods(APPEARANCE_ROUTE,"materialUnifiedAppearancePageAndRoutes","miuixUnifiedAppearancePageAndRoutes"),
+        *methods(APPEARANCE_PACKAGE,"legacyDayAndNightPackagesKeepOriginalFieldsAssetsAndIndependentReaderGlass",
+          "legacyRedGzipStillMapsBothThemesAndEncryptedPrivateFormatStaysRejected"),
+    ),
+    "appearance-policy": (
+        *methods(READER_GLASS_PLAN,"explicitOpacityKeepsLegacyAndNeverReducesRequestedMinimum"),
+        *methods(OPACITY_BACKUP,"readerOpacityFollowsThemeIgnoreAndTypedPrivatePreferencePath"),
+        *methods(APPEARANCE_PREF,"readerOpacityIsIndependentTypedAndLegacyAbsent"),
+        *methods(OPACITY_POLICY,"explicitReaderOpacityIsMinimumAndLegacySolverUnchangedAcrossTheRange",
+          "explicitReaderOpacityChecksActualTextAndControlColorsAgainstEverySourceCorner"),
+        *methods(OPACITY_RATE,"explicitReaderPopupOpacityKeepsContrastAndDoesNotClampHighValuesToLegacy"),
+        *methods(APPEARANCE_CONTRACT,"appearanceOldFieldsResolveOneCanonicalDestinationAndQuickControlsStayOnOverview"),
+        *methods(AI_BATCH_CORE,"batchDeleteRefusesCurrentAndSceneReferencesAndRechecksBeforeCommit",
+         "batchProviderCommitRejectsChangedMembershipAndPreservesUnrelatedEdit",
+         "batchModelCommitRejectsChangedOwnerAndIgnoresMatchingForeignLabel"),
+    ),
+    "ai-batch-ui": methods(AI_BATCH_UI,
+        "materialProviderBatchSelectionAndExactDelete","miuixProviderBatchSelectionAndExactDelete",
+        "materialModelBatchSelectionAndScopedDelete","miuixModelBatchSelectionAndScopedDelete"),
+}
+APPEARANCE_SOURCE_FILES = {cls: "app/src/test/java/" + cls.replace(".","/") + ".kt"
+    for cls in {m.rsplit(".",1)[0] for group in APPEARANCE_GROUPS.values() for m in group}}
+APPEARANCE_CAPTURES = {
+    APPEARANCE_UI+".materialAppearanceSearchRoutesToEffectsWithoutToggling": {"actual-appearance-effects-MATERIAL_EXPRESSIVE.png":(390,820)},
+    APPEARANCE_UI+".miuixAppearanceSearchRoutesToEffectsWithoutToggling": {"actual-appearance-effects-MIUIX.png":(390,820)},
+    APPEARANCE_UI+".actualReaderOpacityPickerCommitsOnlyConfirmAndResetsDefault": {
+        "actual-reader-opacity-picker-high-MIUIX.png":(390,820),"actual-reader-opacity-default-MIUIX.png":(390,820)},
+    APPEARANCE_UI+".materialActualAppearanceHost":{"actual-appearance-MATERIAL_EXPRESSIVE-light.png":(390,820)},
+    APPEARANCE_UI+".miuixActualAppearanceHost":{"actual-appearance-MIUIX-dark.png":(390,820)},
+    APPEARANCE_UI+".materialActualAppearanceDark":{"actual-appearance-MATERIAL_EXPRESSIVE-dark.png":(390,820)},
+    APPEARANCE_UI+".miuixActualAppearanceLight":{"actual-appearance-MIUIX-light.png":(390,820)},
+    APPEARANCE_ROUTE+".materialUnifiedAppearancePageAndRoutes":{"appearance-MATERIAL_EXPRESSIVE-top.png":(420,820)},
+    APPEARANCE_ROUTE+".miuixUnifiedAppearancePageAndRoutes":{"appearance-MIUIX-top.png":(420,820)},
+}
+for engine,method in (("MATERIAL_EXPRESSIVE","materialActualAppearanceFragmentApi35"),("MIUIX","miuixActualAppearanceFragmentApi35")):
+    required={f"actual-appearance-fragment-{engine}-api35.png":(390,820)}
+    required.update({f"actual-appearance-fragment-{engine}-{mode}-api35.png":(390,820)
+                     for mode in ("SYSTEM","EXISTING","SEED")})
+    if engine=="MIUIX":required[f"actual-appearance-fragment-dynamic-switch-{engine}-api35.png"]=(390,820)
+    APPEARANCE_CAPTURES[APPEARANCE_UI+"."+method]=required
+for engine, prefix in (("MATERIAL_EXPRESSIVE","material"),("MIUIX","miuix")):
+    for scope,method in (("provider","ProviderBatchSelectionAndExactDelete"),("model","ModelBatchSelectionAndScopedDelete")):
+        APPEARANCE_CAPTURES[AI_BATCH_UI+"."+prefix+method] = {
+            f"ai-batch-{scope}-{state}-{engine}.png":(390,844) for state in ("selection","confirmation")}
+APPEARANCE_XML_ONLY = {m for group in APPEARANCE_GROUPS.values() for m in group} - set(APPEARANCE_CAPTURES)
+PROVIDER_PRESET_UI = CONFIG + "NativeAiProviderPresetTest"
+PROVIDER_PRESET_POLICY = "io.legado.app.help.ai.AiProviderPresetsTest"
+PROVIDER_PRESET_PERSISTENCE = "io.legado.app.help.ai.AiProviderPresetPersistenceTest"
+PROVIDER_PRESET_GROUPS = {
+    "provider-preset-ui": methods(PROVIDER_PRESET_UI,
+        "materialActualPresetSearchCancelAndEditableSave",
+        "miuixActualPresetSearchCancelAndEditableSave",
+        "actualPresetLocalFetchAndStaleSelectionDoesNotRetarget"),
+    "provider-preset-policy": (*methods(PROVIDER_PRESET_POLICY,
+        "catalogPresetIdsAreUniqueAndRegionsRemainDistinct",
+        "knownAndCustomVersionedEndpointsPreserveConfiguredOriginAndFullEndpoint",
+        "workspaceTemplateAndUntrustedHostsNeverBecomeNativeCatalog",
+        "listModelsFiltersExplicitNonTextAndPreservesUnknownAcrossPages",
+        "workspaceCatalogUsesBoundedSameHostPagesAndExactModelIds",
+        "claudeNativeCatalogUsesVersionAndKeyWithoutBearerAndPages",
+        "catalogRejectsRedirectAndRedactsErrorsWithoutSecondRequest",
+        "catalogRejectsRepeatedCursorAndUnboundedPayload",
+        "catalogCancellationStopsWithoutFallbackOrRetry",
+        "glmListUnavailableUsesExplicitErrorAndNeverCrossesOrigin"),
+        *methods(PROVIDER_PRESET_PERSISTENCE,"exactProviderSaveRejectsStaleRemovalAndRetainsOtherAccount",
+          "distinctNamedAccountsAllowedButAmbiguousNewPresetNotMerged",
+          "exactModelAppendPreservesExistingDefaultReferencesAndRejectsStaleScope")),
+}
+PROVIDER_PRESET_CAPTURES = {
+    PROVIDER_PRESET_UI + "." + method: {
+        f"ai-provider-presets-{engine}.png": (390,820),
+        f"ai-provider-preset-edit-{engine}.png": (390,820),
+    }
+    for engine,method in (
+        ("MATERIAL_EXPRESSIVE","materialActualPresetSearchCancelAndEditableSave"),
+        ("MIUIX","miuixActualPresetSearchCancelAndEditableSave"),
+    )
+}
+PROVIDER_PRESET_XML_ONLY = {m for group in PROVIDER_PRESET_GROUPS.values() for m in group} - set(PROVIDER_PRESET_CAPTURES)
+PROVIDER_PRESET_SOURCE_FILES = {cls: "app/src/test/java/" + cls.replace(".","/") + ".kt"
+    for cls in {m.rsplit(".",1)[0] for group in PROVIDER_PRESET_GROUPS.values() for m in group}}
+PLAYER_CATALOG_UI = AUDIO + "NativeAudioCatalogStabilityTest"
+PLAYER_ACQUISITION_POLICY = READ + "PlayerBackdropAcquisitionTest"
+PLAYER_CATALOG_GROUPS = {"player-catalog-ui": (*methods(PLAYER_CATALOG_UI,
+    "materialCatalogPagingKeepsFrameAndBackground","miuixCatalogPagingKeepsFrameAndBackground"),
+    *methods(PLAYER_ACQUISITION_POLICY,"onlyActualNewGenerationMayRevealAndMissImmediatelyResets"))}
+PLAYER_CATALOG_CAPTURES = {
+    PLAYER_CATALOG_UI + "." + method: {
+        f"audio-catalog-{engine}-{stage}.png":(360,720)
+        for stage in ("initial","loading","last-page")
+    }
+    for engine,method in (
+      ("MATERIAL_EXPRESSIVE","materialCatalogPagingKeepsFrameAndBackground"),
+      ("MIUIX","miuixCatalogPagingKeepsFrameAndBackground"))
+}
+PLAYER_CATALOG_SOURCE_FILES = {cls: "app/src/test/java/" + cls.replace(".","/") + ".kt"
+    for cls in (PLAYER_CATALOG_UI,PLAYER_ACQUISITION_POLICY)}
+PLAYER_CATALOG_XML_ONLY = set(PLAYER_CATALOG_GROUPS["player-catalog-ui"]) - set(PLAYER_CATALOG_CAPTURES)
+ENGINE_ARCHIVE_GROUPS = {"engine-archive-ui": methods(APPEARANCE_UI,
+    "materialActualEngineArchiveNavigationAndRestore", "miuixActualEngineArchiveNavigationAndRestore")}
+ENGINE_ARCHIVE_CAPTURES = {
+    APPEARANCE_UI + "." + method: {
+        f"actual-engine-available-{engine}.png": (390,820),
+        f"actual-engine-archive-{engine}.png": (390,820),
+    }
+    for engine,method in (
+        ("MATERIAL_EXPRESSIVE","materialActualEngineArchiveNavigationAndRestore"),
+        ("MIUIX","miuixActualEngineArchiveNavigationAndRestore"),
+    )
+}
+EXACT_NATIVE_GROUPS = {**PHASE6_NATIVE_GROUPS, **READER_GLASS_GROUPS, **APPEARANCE_GROUPS, **PROVIDER_PRESET_GROUPS, **PLAYER_CATALOG_GROUPS, **ENGINE_ARCHIVE_GROUPS}
+EXACT_NATIVE_CAPTURES = {**PHASE6_NATIVE_CAPTURES, **READER_GLASS_CAPTURES, **APPEARANCE_CAPTURES, **PROVIDER_PRESET_CAPTURES, **PLAYER_CATALOG_CAPTURES, **ENGINE_ARCHIVE_CAPTURES}
+EXACT_NATIVE_XML_ONLY = PHASE6_NATIVE_XML_ONLY | READER_GLASS_XML_ONLY | APPEARANCE_XML_ONLY | PROVIDER_PRESET_XML_ONLY | PLAYER_CATALOG_XML_ONLY
 ALL_GROUPS = {**GROUPS, **EXACT_NATIVE_GROUPS}
 
 BACKUP_XML_ONLY = ("io.legado.app.help.storage.NativeAiProviderBackupRoundTripTest."
@@ -382,6 +510,31 @@ def validate_manifest():
             or len(READER_GLASS_CAPTURES) != 3 or len(READER_GLASS_XML_ONLY) != 4
             or set(READER_GLASS_SOURCE_FILES) != {m.rsplit(".", 1)[0] for m in reader_glass}):
         raise ValueError("wrong reader glass visual/XML contract")
+    appearance=[m for group in APPEARANCE_GROUPS.values() for m in group]
+    if ({g:len(v) for g,v in APPEARANCE_GROUPS.items()} != {"appearance-ui":13,"appearance-policy":10,"ai-batch-ui":4}
+            or len(set(appearance))!=27 or set(appearance)&(set(flattened)|set(phase6)|set(phase6_ef)|set(reader_glass))):
+        raise ValueError("wrong appearance or batch AI exact additive scope")
+    if (set(APPEARANCE_CAPTURES)&APPEARANCE_XML_ONLY or set(APPEARANCE_CAPTURES)|APPEARANCE_XML_ONLY!=set(appearance)
+          or len(APPEARANCE_CAPTURES)!=15 or len(APPEARANCE_XML_ONLY)!=12):
+        raise ValueError("wrong appearance exact visual/XML partition")
+    provider=[m for group in PROVIDER_PRESET_GROUPS.values() for m in group]
+    if ({g:len(v) for g,v in PROVIDER_PRESET_GROUPS.items()} != {"provider-preset-ui":3,"provider-preset-policy":13}
+            or len(set(provider)) != 16 or set(provider)&(set(flattened)|set(phase6)|set(phase6_ef)|set(reader_glass)|set(appearance))):
+        raise ValueError("wrong exact additive supplier preset scope")
+    if (set(PROVIDER_PRESET_CAPTURES)&PROVIDER_PRESET_XML_ONLY
+            or set(PROVIDER_PRESET_CAPTURES)|PROVIDER_PRESET_XML_ONLY!=set(provider)
+            or len(PROVIDER_PRESET_CAPTURES)!=2 or len(PROVIDER_PRESET_XML_ONLY)!=14
+            or sum(map(len,PROVIDER_PRESET_CAPTURES.values()))!=4):
+        raise ValueError("wrong exact supplier preset visual/XML partition")
+    catalog=set(PLAYER_CATALOG_GROUPS["player-catalog-ui"])
+    if (len(catalog)!=3 or catalog&(set(flattened)|set(phase6)|set(phase6_ef)|set(reader_glass)|set(appearance)|set(provider))
+            or set(PLAYER_CATALOG_CAPTURES)&PLAYER_CATALOG_XML_ONLY or set(PLAYER_CATALOG_CAPTURES)|PLAYER_CATALOG_XML_ONLY!=catalog
+            or len(PLAYER_CATALOG_CAPTURES)!=2 or len(PLAYER_CATALOG_XML_ONLY)!=1 or sum(map(len,PLAYER_CATALOG_CAPTURES.values()))!=6):
+        raise ValueError("wrong exact player catalog scope or capture partition")
+    archive=set(ENGINE_ARCHIVE_GROUPS["engine-archive-ui"])
+    if (len(archive)!=2 or archive&(set(flattened)|set(phase6)|set(phase6_ef)|set(reader_glass)|set(appearance)|set(provider)|catalog)
+            or set(ENGINE_ARCHIVE_CAPTURES)!=archive or sum(map(len,ENGINE_ARCHIVE_CAPTURES.values()))!=4):
+        raise ValueError("wrong exact engine archive scope or capture partition")
 
 
 def validate_phase6_source(root, groups=PHASE6_GROUPS, sources=PHASE6_SOURCE_FILES):
@@ -412,7 +565,47 @@ def validate_phase6_ef_source(root):
 
 
 def validate_reader_glass_source(root):
-    validate_phase6_source(root, READER_GLASS_GROUPS, READER_GLASS_SOURCE_FILES)
+    # One new exact additive plan method is in the same class but executed only
+    # by the new policy group, so old seven-worker receipt remains unchanged.
+    plan_extra=tuple(n for n in APPEARANCE_GROUPS["appearance-policy"] if n.rsplit(".",1)[0]==READER_GLASS_PLAN)
+    validate_phase6_source(root, {"reader-glass": READER_GLASS_GROUPS["reader-glass"]+plan_extra}, READER_GLASS_SOURCE_FILES)
+
+
+def validate_appearance_source(root):
+    # Some existing classes contain unrelated historical methods. Pin each
+    # selected method declaration and exact class; do not silently claim other tests.
+    for cls,path in APPEARANCE_SOURCE_FILES.items():
+        text=(pathlib.Path(root)/path).read_text()
+        name=cls.rsplit(".",1)[1]
+        if len(re.findall(r"(?m)^class "+re.escape(name)+r"\s*[{(:]",text)) != 1:
+            raise ValueError("missing appearance source class "+cls)
+        declarations=re.findall(r"(?m)^    @Test(?:[ \t]+@Config\([^)]*\))?\s+fun\s+(\w+)\s*\(",text)
+        expected={m.rsplit(".",1)[1] for group in APPEARANCE_GROUPS.values() for m in group if m.rsplit(".",1)[0]==cls}
+        if any(declarations.count(m)!=1 for m in expected):
+            raise ValueError("wrong appearance exact source method declarations "+cls)
+        if cls in (APPEARANCE_PACKAGE, AI_BATCH_UI, OPACITY_BACKUP, OPACITY_RATE) and set(declarations)!=expected:
+            raise ValueError("unexpected extra new-class declarations "+cls)
+
+
+def validate_provider_preset_source(root):
+    validate_phase6_source(root, PROVIDER_PRESET_GROUPS, PROVIDER_PRESET_SOURCE_FILES)
+
+
+def validate_player_catalog_source(root):
+    validate_phase6_source(root, PLAYER_CATALOG_GROUPS, PLAYER_CATALOG_SOURCE_FILES)
+
+
+def validate_engine_archive_source(root):
+    # NativeBVisualPagesTest also contains historical methods; require the
+    # exact new declarations once, not exclusivity of this shared test class.
+    text=(pathlib.Path(root)/APPEARANCE_SOURCE_FILES[APPEARANCE_UI]).read_text()
+    simple=APPEARANCE_UI.rsplit(".",1)[1]
+    if len(re.findall(r"(?m)^class "+re.escape(simple)+r"\s*[{(:]",text))!=1:
+        raise ValueError("missing engine archive source class")
+    declarations=re.findall(r"(?m)^    @Test(?:[ \t]+@Config\([^)]*\))?\s+fun\s+(\w+)\s*\(",text)
+    for method in ENGINE_ARCHIVE_GROUPS["engine-archive-ui"]:
+        if declarations.count(method.rsplit(".",1)[1])!=1:
+            raise ValueError("missing/duplicate engine archive method "+method)
 
 
 def case_failed(case):

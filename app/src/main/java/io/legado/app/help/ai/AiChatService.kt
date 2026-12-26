@@ -6,6 +6,8 @@ import io.legado.app.data.entities.BookCharacter
 import io.legado.app.help.book.characterBookKey
 import io.legado.app.help.character.BookCharacterProfileMeta
 import io.legado.app.help.config.AppConfig
+import io.legado.app.help.http.dns.DnsScope
+import io.legado.app.help.http.dns.withDnsScope
 import io.legado.app.help.http.addHeaders
 import io.legado.app.help.http.newCallResponse
 import io.legado.app.help.http.aiHttpClient as okHttpClient
@@ -219,7 +221,7 @@ object AiChatService {
             }
             val requestLog = StringBuilder().apply {
                 if (frozen != null) return@apply
-                append("url=${endpoint.chatUrl}").append('\n')
+                append("url=${AiProviderEndpoints.diagnosticLabel(endpoint.chatUrl)}").append('\n')
                 append("model=${endpoint.model}").append('\n')
                 append("apiMode=${endpoint.apiMode}").append('\n')
                 append("provider=${endpoint.provider?.name.orEmpty()}").append('\n')
@@ -320,37 +322,21 @@ object AiChatService {
         )
     }
 
-    suspend fun fetchModels(provider: AiProviderConfig): List<String> {
-        val baseUrl = provider.baseUrl.trim()
-        require(baseUrl.isNotBlank()) { "Base URL is empty" }
-        val response = okHttpClient.newCallResponse {
-            url(resolveModelsUrl(baseUrl))
-            addHeader("Accept", "application/json")
-            provider.apiKey.trim().takeIf { it.isNotBlank() }?.let {
-                addHeader("Authorization", "Bearer $it")
-            }
-            addHeaders(parseCustomHeaders(provider.headers.orEmpty()))
-        }
-        response.use { rawResponse ->
-            val payload = rawResponse.body?.string().orEmpty()
-            if (!rawResponse.isSuccessful) {
-                throw AiChatException(
-                    message = extractError(payload).ifBlank {
-                        "${rawResponse.code} ${rawResponse.message}"
-                    },
-                    debugLog = safeDebugLog("url=${resolveModelsUrl(baseUrl)}\nresponse=$payload\n")
-                )
-            }
-            val root = JSONObject(payload)
-            val data = root.optJSONArray("data") ?: return emptyList()
-            return buildList {
-                for (index in 0 until data.length()) {
-                    val item = data.optJSONObject(index) ?: continue
-                    item.optString("id").trim().takeIf { it.isNotBlank() }?.let(::add)
-                }
-            }.distinct()
-        }
+    suspend fun fetchModels(provider: AiProviderConfig): List<String> = fetchModels(provider, strictAiHttpClient)
+
+    // Provider authentication does not use the shared book-source client with
+    // permissive certificate validation or Cronet redirect/fallback behavior.
+    private val strictAiHttpClient by lazy {
+        OkHttpClient.Builder().withDnsScope(DnsScope.AI)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .followRedirects(false).followSslRedirects(false)
+            .retryOnConnectionFailure(false).build()
     }
+
+    // Same production entry path with a loopback transport seam; no provider
+    // credentials or live model generation are needed to exercise catalog behavior.
+    internal suspend fun fetchModels(provider: AiProviderConfig, clientOverride: OkHttpClient): List<String> =
+        AiProviderModelCatalog.fetch(provider, clientOverride, parseCustomHeaders(provider.headers.orEmpty()))
 
     suspend fun chatStream(
         messages: List<AiChatMessage>,
@@ -409,7 +395,7 @@ object AiChatService {
             }
         }
         val requestLog = StringBuilder().apply {
-            append("url=$chatUrl").append('\n')
+            append("url=${AiProviderEndpoints.diagnosticLabel(chatUrl)}").append('\n')
             append("model=$model").append('\n')
             append("apiMode=$apiMode").append('\n')
             append("provider=${provider?.name.orEmpty()}").append('\n')
@@ -571,7 +557,8 @@ object AiChatService {
         }
     }
 
-    private fun aiChatHttpClient(firstResponseTimeoutMillis: Long = 0L) = okHttpClient.newBuilder()
+    private fun aiChatHttpClient(firstResponseTimeoutMillis: Long = 0L, strictOfficial: Boolean = false) =
+        (if (strictOfficial) strictAiHttpClient else okHttpClient).newBuilder()
         .connectTimeout(60, TimeUnit.SECONDS)
         .writeTimeout(300, TimeUnit.SECONDS)
         .readTimeout(
@@ -742,14 +729,24 @@ object AiChatService {
             currentCoroutineContext().ensureActive()
             requestGuard()
         }
-        val response = (clientOverride ?: aiChatHttpClient(firstResponseTimeoutMillis)).newCallResponse {
+        // Do not carry provider credentials to a redirected official endpoint.
+        // Custom inference behavior remains unchanged for existing deployments.
+        val knownOfficial = AiProviderEndpoints.isKnownOfficialChatUrl(chatUrl)
+        val selectedClient = clientOverride ?: aiChatHttpClient(firstResponseTimeoutMillis, knownOfficial)
+        val requestClient = if (knownOfficial) selectedClient.newBuilder()
+            .followRedirects(false).followSslRedirects(false).build() else selectedClient
+        val response = requestClient.newCallResponse {
             url(chatUrl)
             addHeader("Accept", "text/event-stream, application/json")
             addHeader("Content-Type", "application/json")
             providerApiKey.trim().takeIf { it.isNotBlank() }?.let {
                 addHeader("Authorization", "Bearer $it")
             }
-            addHeaders(parseCustomHeaders(providerHeaders))
+            val customHeaders = parseCustomHeaders(providerHeaders)
+            if (knownOfficial) require(customHeaders.keys.none {
+                it.equals("Host", true) || it.equals("Proxy-Authorization", true)
+            }) { "不允许覆盖官方服务的 Host 或代理认证请求头" }
+            addHeaders(customHeaders)
             postJson(requestBody)
             requestGuard?.invoke()
             onDispatch?.invoke()
@@ -1798,34 +1795,8 @@ object AiChatService {
         return false
     }
 
-    private fun resolveChatUrl(baseUrl: String, apiMode: String): String {
-        val normalized = baseUrl.trim().trimEnd('/')
-        if (apiMode == AI_API_MODE_RESPONSES) {
-            return when {
-                normalized.endsWith("/responses") -> normalized
-                normalized.endsWith("/chat/completions") -> normalized.removeSuffix("/chat/completions") + "/responses"
-                normalized.endsWith("/v1") -> "$normalized/responses"
-                else -> "$normalized/v1/responses"
-            }
-        }
-        return when {
-            normalized.endsWith("/chat/completions") -> normalized
-            normalized.endsWith("/responses") -> normalized.removeSuffix("/responses") + "/chat/completions"
-            normalized.endsWith("/v1") -> "$normalized/chat/completions"
-            else -> "$normalized/v1/chat/completions"
-        }
-    }
-
-    private fun resolveModelsUrl(baseUrl: String): String {
-        val normalized = baseUrl.trim().trimEnd('/')
-        return when {
-            normalized.endsWith("/models") -> normalized
-            normalized.endsWith("/chat/completions") -> normalized.removeSuffix("/chat/completions") + "/models"
-            normalized.endsWith("/responses") -> normalized.removeSuffix("/responses") + "/models"
-            normalized.endsWith("/v1") -> "$normalized/models"
-            else -> "$normalized/v1/models"
-        }
-    }
+    private fun resolveChatUrl(baseUrl: String, apiMode: String): String =
+        AiProviderEndpoints.chatUrl(baseUrl, apiMode)
 
     private fun extractError(body: String): String {
         if (body.isBlank()) return ""

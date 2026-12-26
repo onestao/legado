@@ -31,10 +31,16 @@ import io.legado.app.ui.config.compose.SettingSectionSpec
 import io.legado.app.ui.config.compose.SettingSwitchSpec
 import io.legado.app.utils.postEvent
 import io.legado.app.utils.startActivity
+import io.legado.app.ui.widget.number.NumberPickerDialog
+import io.legado.app.ui.book.read.config.AudioResourceManagementActivity
 
 class ThemeConfigFragment : ComposeSettingFragment(), ColorPickerDialogListener {
 
-    override val titleRes: Int = R.string.appearance_settings
+    private val selectedSection: AppearanceSection?
+        get() = AppearanceSection.fromName(activity?.intent?.getStringExtra(AppearanceSettingsRoutes.SECTION_EXTRA))
+
+    override val titleRes: Int
+        get() = selectedSection?.titleRes ?: R.string.appearance_settings
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -52,10 +58,57 @@ class ThemeConfigFragment : ComposeSettingFragment(), ColorPickerDialogListener 
             ?.setColorPickerDialogListener(this)
     }
 
-    override fun buildPageSpec(): SettingPageSpec = appearancePageSpec()
+    override fun buildPageSpec(): SettingPageSpec = destinationPageSpec(selectedSection)
+
+    override fun normalizeTargetKey(rawKey: String): String = AppearanceSettingsRoutes.canonicalKey(rawKey)
+
+    /** Canonical catalog remains complete. Root and child pages are projections of the
+     * same callbacks, not cloned settings or a second preference store. */
+    internal fun destinationPageSpec(section: AppearanceSection?): SettingPageSpec {
+        val all = appearancePageSpec().sections.flatMap { it.items }
+        if (section == null) {
+            val quick = all.filter { it.key in AppearanceSettingsRoutes.quickKeys }
+            return SettingPageSpec(R.string.appearance_settings, listOf(
+                SettingSectionSpec(items = quick),
+                SettingSectionSpec(getString(R.string.appearance_group_browse), AppearanceSection.entries.map { destination ->
+                    SettingActionSpec(destination.routeKey, getString(destination.titleRes),
+                        onClick = { openAppearanceSection(destination) },
+                        summary = getString(destination.summaryRes))
+                })
+            ))
+        }
+        val items = all.filter { AppearanceSettingsRoutes.groupFor(it.key) == section &&
+            it.key !in AppearanceSettingsRoutes.quickKeys }
+        val advanced = when (section) {
+            AppearanceSection.THEMES -> setOf(UiDesignPreferences.SEED_ARGB, UiDesignPreferences.PALETTE_STYLE, PreferKey.launcherIcon)
+            AppearanceSection.HOME -> setOf(PreferKey.mainTransparentStatusBar, PreferKey.immersiveManageBar, ConfigTag.WELCOME_CONFIG)
+            AppearanceSection.EFFECTS -> setOf(PreferKey.highBrush, PreferKey.antiAlias)
+            else -> emptySet()
+        }
+        val primary = items.filterNot { it.key in advanced }
+        val extra = items.filter { it.key in advanced }
+        val sections = buildList {
+            if (primary.isNotEmpty()) add(SettingSectionSpec(items = primary))
+            // Cross-link only: no duplicate capsule preference or second storage path.
+            if (section == AppearanceSection.READER) add(SettingSectionSpec(items = listOf(
+                SettingActionSpec("appearance_reader_audio_link", getString(R.string.appearance_reader_audio_link),
+                    onClick = { AudioResourceManagementActivity.start(requireContext(), AudioResourceManagementActivity.Section.CAPSULE) },
+                    summary = getString(R.string.appearance_reader_audio_link_summary))
+            )))
+            if (extra.isNotEmpty()) add(SettingSectionSpec(getString(R.string.appearance_group_advanced), extra))
+        }
+        return SettingPageSpec(section.titleRes, sections)
+    }
+
+    private fun openAppearanceSection(section: AppearanceSection) = startActivity<ConfigActivity> {
+        putExtra("configTag", ConfigTag.THEME_CONFIG)
+        putExtra(AppearanceSettingsRoutes.SECTION_EXTRA, section.name)
+    }
 
     override fun pageHeaderKeys(page: SettingPageSpec): Set<String> =
-        appearanceHeaderKeys(page, UiDesignPreferences.read(requireContext()).engine, AppConfig.isEInkMode)
+        if (selectedSection == null)
+            appearanceHeaderKeys(page, UiDesignPreferences.read(requireContext()).engine, AppConfig.isEInkMode)
+        else emptySet()
 
     @Composable override fun PageHeader(page: SettingPageSpec, onItemClick: (SettingItemSpec) -> Unit) =
         AppearanceControls(page, onItemClick)
@@ -63,8 +116,19 @@ class ThemeConfigFragment : ComposeSettingFragment(), ColorPickerDialogListener 
     /** One appearance page: actual preference-backed controls and existing specialist editors.
      * Grouped by the same user-facing domains as legado-vox/legado-with-MD3, not by storage modules.
      */
-    internal fun appearancePageSpec(): SettingPageSpec = SettingPageSpec(
-        titleRes = titleRes,
+    internal fun appearancePageSpec(): SettingPageSpec {
+        val legacy = completeSettingsCatalog().sections.flatMap { it.items }
+        val ordered = AppearanceSection.entries.map { section ->
+            SettingSectionSpec(getString(section.titleRes), legacy.filter {
+                AppearanceSettingsRoutes.groupFor(it.key) == section
+            })
+        }
+        check(ordered.sumOf { it.items.size } == legacy.size) { "Appearance route catalog has an unmapped setting" }
+        return SettingPageSpec(R.string.appearance_settings, ordered)
+    }
+
+    private fun completeSettingsCatalog(): SettingPageSpec = SettingPageSpec(
+        titleRes = R.string.appearance_settings,
         sections = listOf(
             designSection(),
             SettingSectionSpec(
@@ -79,16 +143,14 @@ class ThemeConfigFragment : ComposeSettingFragment(), ColorPickerDialogListener 
                                 if (it == 0) getString(R.string.appearance_system_font_scale)
                                 else String.format(java.util.Locale.ROOT, "%.1f", it / 10f)
                             }),
-                        searchKeys = listOf(PreferKey.fontScale, PreferKey.fontScaleN, PreferKey.uiFontPath,
-                            PreferKey.uiFontPathN, PreferKey.titleFontPath, PreferKey.titleFontPathN),
+                        searchKeys = AppearanceSettingsRoutes.searchAliases(AppearanceSettingsRoutes.FONT_EDITOR),
                         onClick = { openCurrentThemeEditor(AppearanceThemeEditorGroup.FONT) }
                     ),
                     SettingActionSpec(
                         key = AppearanceSettingsRoutes.BACKGROUND_EDITOR,
                         title = getString(R.string.appearance_background_settings),
                         summary = getString(R.string.appearance_background_settings_summary),
-                        searchKeys = listOf(PreferKey.bgImage, PreferKey.bgImageN, PreferKey.bookInfoBgImage,
-                            PreferKey.bookInfoBgImageN, PreferKey.panelBgImage, PreferKey.panelBgImageN),
+                        searchKeys = AppearanceSettingsRoutes.searchAliases(AppearanceSettingsRoutes.BACKGROUND_EDITOR),
                         onClick = { openCurrentThemeEditor(AppearanceThemeEditorGroup.IMAGE) }
                     )
                 )
@@ -107,8 +169,7 @@ class ThemeConfigFragment : ComposeSettingFragment(), ColorPickerDialogListener 
                         key = KEY_NAVIGATION_BAR_MANAGE,
                         title = getString(R.string.navigation_bar_manage),
                         summary = getString(R.string.navigation_bar_manage_summary),
-                        searchKeys = listOf(PreferKey.bottomBarLayoutMode, PreferKey.bottomBarEffectMode,
-                            PreferKey.mainLayoutPreset),
+                        searchKeys = AppearanceSettingsRoutes.searchAliases(KEY_NAVIGATION_BAR_MANAGE),
                         onClick = { startActivity<NavigationBarManageActivity>() }
                     ),
                     SettingActionSpec(
@@ -165,7 +226,7 @@ class ThemeConfigFragment : ComposeSettingFragment(), ColorPickerDialogListener 
                         key = AppearanceSettingsRoutes.SURFACE_EDITOR,
                         title = getString(R.string.appearance_surface_settings),
                         summary = getString(R.string.appearance_surface_settings_summary),
-                        searchKeys = listOf(PreferKey.uiCornerEffectLevel),
+                        searchKeys = AppearanceSettingsRoutes.searchAliases(AppearanceSettingsRoutes.SURFACE_EDITOR),
                         onClick = { openCurrentThemeEditor(AppearanceThemeEditorGroup.INTERFACE) }
                     ),
                     SettingActionSpec(
@@ -271,6 +332,7 @@ class ThemeConfigFragment : ComposeSettingFragment(), ColorPickerDialogListener 
                     summary = getString(R.string.theme_mode_desc),
                     options = arrayOptions(R.array.theme_mode, R.array.theme_mode_v),
                     selectedValue = stringSetting(PreferKey.themeMode, "0"),
+                    searchKeys = AppearanceSettingsRoutes.searchAliases(PreferKey.themeMode),
                     onSelected = { updateStringSetting(PreferKey.themeMode, it) }
                 ),
                 SettingChoiceSpec(
@@ -286,15 +348,9 @@ class ThemeConfigFragment : ComposeSettingFragment(), ColorPickerDialogListener 
                     }),
                     onSelected = { value -> updateDesign { it.copy(colorMode = UiDesignColorMode.valueOf(value)) } }
                 ),
-                SettingSwitchSpec(
-                    key = "appearance_eink_toggle",
-                    title = resources.getStringArray(R.array.theme_mode).last(),
-                    checked = AppConfig.isEInkMode,
-                    visible = true,
-                    onCheckedChange = { checked -> updateStringSetting(PreferKey.themeMode, if (checked) "3" else "0") }
-                ),
                 glassSetting(),
                 glassBlurSetting(),
+                readerGlassOpacitySetting(),
                 SettingActionSpec(
                     key = UiDesignPreferences.SEED_ARGB,
                     title = getString(R.string.ui_design_seed),
@@ -324,6 +380,13 @@ class ThemeConfigFragment : ComposeSettingFragment(), ColorPickerDialogListener 
                     title = getString(R.string.appearance_kit_manage),
                     summary = getString(R.string.appearance_kit_summary),
                     onClick = { startActivity<AppearanceKitActivity>() }
+                ),
+                SettingActionSpec(
+                    key = AppearanceSettingsRoutes.COLOR_EDITOR,
+                    title = getString(R.string.appearance_original_color_editor),
+                    summary = getString(R.string.appearance_original_color_editor_summary),
+                    searchKeys = AppearanceSettingsRoutes.searchAliases(AppearanceSettingsRoutes.COLOR_EDITOR),
+                    onClick = { openCurrentThemeEditor(AppearanceThemeEditorGroup.COLOR) }
                 ),
                 SettingActionSpec(
                     key = KEY_THEME_MANAGE,
@@ -417,6 +480,34 @@ class ThemeConfigFragment : ComposeSettingFragment(), ColorPickerDialogListener 
             onSelected = { value ->
                 UiDesignPreferences.writeGlassBlur(context, UiGlassBlurStrength.fromPref(value))
                 refreshSettings()
+            }
+        )
+    }
+
+    private fun readerGlassOpacitySetting(): SettingActionSpec {
+        val context = requireContext()
+        val opacity = UiDesignPreferences.readReaderGlassOpacity(context)
+        val label = opacity?.let { getString(R.string.appearance_reader_opacity_value, it) }
+            ?: getString(R.string.appearance_reader_opacity_default)
+        return SettingActionSpec(
+            key = UiDesignPreferences.READER_GLASS_OPACITY,
+            title = getString(R.string.appearance_reader_opacity),
+            summary = getString(R.string.appearance_reader_opacity_summary, label),
+            onClick = {
+                NumberPickerDialog(context)
+                    .setTitle(getString(R.string.appearance_reader_opacity))
+                    .setMinValue(0)
+                    .setMaxValue(100)
+                    // Only used as picker initial value; opening/canceling Default never writes.
+                    .setValue(opacity ?: 50)
+                    .setCustomButton(R.string.appearance_reader_opacity_reset) {
+                        UiDesignPreferences.resetReaderGlassOpacity(context)
+                        refreshSettings()
+                    }
+                    .show { value ->
+                        UiDesignPreferences.writeReaderGlassOpacity(context, value)
+                        refreshSettings()
+                    }
             }
         )
     }

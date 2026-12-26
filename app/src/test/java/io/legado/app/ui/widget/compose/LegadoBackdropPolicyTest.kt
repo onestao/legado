@@ -148,4 +148,52 @@ class LegadoBackdropPolicyTest {
         assertNull(safeBackdropTint(Color.Black, listOf(Color.Black), .80f))
         assertNull(safeBackdropTint(Color.White, listOf(Color.Black), Float.NaN))
     }
+
+    @Test fun explicitReaderOpacityIsMinimumAndLegacySolverUnchangedAcrossTheRange() {
+        val surface=Color.White
+        val text=listOf(Color.Black)
+        val unknown=listOf(Color.Black,Color.White)
+        val known=listOf(Color.White)
+        val legacy=safeBackdropTint(surface,text,.44f,emptyList(),unknown)
+        assertEquals(legacy,safeBackdropTint(surface,text,.44f,emptyList(),unknown,readerOpacityPercent=null))
+        assertEquals(0f,checkNotNull(safeBackdropTint(surface,text,.44f,emptyList(),known,0)).alpha,0f)
+        val floor=checkNotNull(safeBackdropTint(surface,text,.44f,emptyList(),unknown,0))
+        assertTrue("Unknown black/white source requires a real contrast floor",floor.alpha>0f)
+        for(percent in 0..99){
+            val tint=checkNotNull(safeBackdropTint(surface,text,.44f,emptyList(),unknown,percent))
+            val minimum=kotlin.math.ceil(percent*255.0/100.0).toFloat()/255f
+            assertTrue("Explicit $percent% never reduced by legacy ceiling",tint.alpha>=minimum-0.000001f)
+            assertTrue(tint.alpha<1f)
+            for(bg in unknown){
+                val visible=tint.compositeOver(bg)
+                val contrast=(visible.luminance()+.05f)/(Color.Black.luminance()+.05f)
+                assertTrue("Actual ink on valid source must meet AA",contrast>=4.5f)
+            }
+        }
+        assertNull(safeBackdropTint(surface,text,.44f,emptyList(),unknown,100))
+        assertNull(safeBackdropTint(surface,listOf(surface),.44f,emptyList(),listOf(surface),99))
+        assertNull(safeBackdropTint(surface,emptyList(),.44f,emptyList(),unknown,91))
+    }
+
+    @Test fun explicitReaderOpacityChecksActualTextAndControlColorsAgainstEverySourceCorner() {
+        val surface=Color(0xff17222a)
+        val text=listOf(Color.White,Color(0xffdddddd))
+        val controls=listOf(Color(0xff9ed1dd))
+        val unknown=listOf(Color.Black,Color.White)
+        for(percent in listOf(0,91,99)){
+            val tint=checkNotNull(safeBackdropTint(surface,text,.44f,controls,unknown,percent))
+            assertEquals(tint,safeBackdropTint(surface,text,.44f,controls,listOf(Color.Transparent),percent))
+            for(bg in unknown){
+                val visible=tint.compositeOver(bg)
+                fun contrast(ink:Color):Float {
+                    val foreground=ink.compositeOver(visible).luminance()
+                    val background=visible.luminance()
+                    return (maxOf(foreground,background)+.05f)/(minOf(foreground,background)+.05f)
+                }
+                assertTrue(text.all{contrast(it)>=4.5f})
+                assertTrue(controls.all{contrast(it)>=3f})
+            }
+        }
+        assertNull(safeBackdropTint(surface,listOf(surface),.44f,controls,listOf(surface),91))
+    }
 }

@@ -1,6 +1,7 @@
 package io.legado.app.ui.book.read
 
 import android.graphics.Color as AndroidColor
+import android.graphics.drawable.ColorDrawable
 import android.graphics.RectF
 import android.view.MotionEvent
 import android.view.ViewGroup
@@ -96,6 +97,9 @@ import io.legado.app.help.readaloud.speech.GlobalSpeechRateScale
 import io.legado.app.lib.theme.UiGlassPolicy
 import io.legado.app.lib.theme.rememberUiDesignSettings
 import io.legado.app.lib.theme.rememberUiGlassBlurStrength
+import io.legado.app.lib.theme.rememberUiReaderGlassOpacity
+import io.legado.app.lib.theme.safeReaderGlassTint
+import io.legado.app.lib.theme.ReaderGlassControl
 import io.legado.app.lib.theme.UiGlassBlurStrength
 import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.lib.theme.ThemeStore
@@ -749,8 +753,24 @@ internal fun canUseLiquidGlass(
 internal fun capsuleLiveGlassAllowed(
     designEnabled: Boolean,
     blurStrength: UiGlassBlurStrength,
-    rendererPolicyAllowed: Boolean
-): Boolean = designEnabled && blurStrength != UiGlassBlurStrength.OFF && rendererPolicyAllowed
+    rendererPolicyAllowed: Boolean,
+    requestedOpacity: Int? = null
+): Boolean = designEnabled && blurStrength != UiGlassBlurStrength.OFF && rendererPolicyAllowed &&
+    requestedOpacity != 100
+
+/** Keep shell opacity and control contrast separate from optical geometry. */
+internal fun capsuleExplicitGlassTint(palette: ReadAloudCapsulePalette, requestedOpacity: Int): Color? =
+    safeReaderGlassTint(
+        containerColor = Color(palette.surfaceBaseArgb),
+        requestedOpacity = requestedOpacity,
+        textForegrounds = listOf(palette.textPrimary, palette.textSecondary),
+        layeredControls = listOf(
+            ReaderGlassControl(palette.primaryPlayingContent, palette.primaryPlayingFill),
+            ReaderGlassControl(palette.primaryPausedContent, palette.primaryPausedFill),
+            ReaderGlassControl(palette.secondaryContent, palette.secondaryFill),
+            ReaderGlassControl(palette.activeQuickContent, palette.activeQuickFill)
+        )
+    )
 
 @Composable
 private fun CapsuleGlassShell(
@@ -765,13 +785,18 @@ private fun CapsuleGlassShell(
 ) {
     val effectMode = AppConfig.bottomBarEffectMode
     val blurStrength = rememberUiGlassBlurStrength()
+    val readerOpacity = rememberUiReaderGlassOpacity()
+    val explicitTint = remember(palette, readerOpacity) {
+        readerOpacity?.let { capsuleExplicitGlassTint(palette, it) }
+    }
     // Reduced motion affects animation, never the ability to render a static
     // material; the actual hardware/low-RAM/eInk/OFF gates remain in the renderer.
     val glassEnabled = capsuleLiveGlassAllowed(
         designEnabled = rememberUiDesignSettings().glass,
         blurStrength = blurStrength,
-        rendererPolicyAllowed = canUseLiquidGlass(palette.eInk, isEpubMode, glassSampleSource, effectMode)
-    )
+        rendererPolicyAllowed = canUseLiquidGlass(palette.eInk, isEpubMode, glassSampleSource, effectMode),
+        requestedOpacity = readerOpacity
+    ) && (readerOpacity == null || explicitTint != null)
     // The legacy sampler can fail to initialize; only draw translucent material
     // after it has actually bound, otherwise use a native opaque shell.
     var rendererReady by remember(glassEnabled, glassSampleSource) { mutableStateOf(false) }
@@ -859,7 +884,16 @@ private fun CapsuleGlassShell(
                     view.setDispersion(dispersion)
                     view.setRefractionHeight(refractionHeight)
                     view.setRefractionOffset(refractionOffset)
-                    view.setTintAlpha(tintAlpha)
+                    // Explicit opacity has one contrast-guarded tint layer.
+                    // On readiness loss the native underlay is solid, even
+                    // before the Compose readiness callback is delivered.
+                    if (readerOpacity != null) {
+                        val solid = palette.surfaceSolid.copy(alpha = 1f).toArgb()
+                        if ((view.background as? ColorDrawable)?.color != solid) view.setBackgroundColor(solid)
+                    } else if (view.background is ColorDrawable) {
+                        view.background = null
+                    }
+                    view.setTintAlpha(if (readerOpacity == null) tintAlpha else 0f)
                     view.setTintColorRed(AndroidColor.red(palette.surfaceBaseArgb) / 255f)
                     view.setTintColorGreen(AndroidColor.green(palette.surfaceBaseArgb) / 255f)
                     view.setTintColorBlue(AndroidColor.blue(palette.surfaceBaseArgb) / 255f)
@@ -878,6 +912,8 @@ private fun CapsuleGlassShell(
                 .background(
                     if (palette.eInk || !liveGlass) {
                         Brush.verticalGradient(listOf(palette.surfaceSolid.copy(alpha = 1f), palette.surfaceSolid.copy(alpha = 1f)))
+                    } else if (explicitTint != null) {
+                        Brush.verticalGradient(listOf(explicitTint, explicitTint))
                     } else {
                         Brush.verticalGradient(
                             0f to palette.glassTop,
@@ -887,7 +923,7 @@ private fun CapsuleGlassShell(
                     }
                 )
                 .then(
-                    if (!palette.eInk && liveGlass) {
+                    if (!palette.eInk && liveGlass && readerOpacity == null) {
                         Modifier.background(
                             Brush.verticalGradient(
                                 0f to palette.topHighlight,
@@ -1636,7 +1672,8 @@ internal fun ReadAloudInReaderCapsuleOverlay(
     val glassActive = capsuleLiveGlassAllowed(
         designEnabled = rememberUiDesignSettings().glass,
         blurStrength = rememberUiGlassBlurStrength(),
-        rendererPolicyAllowed = canUseLiquidGlass(AppConfig.isEInkMode, isEpubMode, glassSampleSource, effectMode)
+        rendererPolicyAllowed = canUseLiquidGlass(AppConfig.isEInkMode, isEpubMode, glassSampleSource, effectMode),
+        requestedOpacity = rememberUiReaderGlassOpacity()
     )
     val palette = rememberCapsulePalette(
         readerBgArgb = readerBgArgb,

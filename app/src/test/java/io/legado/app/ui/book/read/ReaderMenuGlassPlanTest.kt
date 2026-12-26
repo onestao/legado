@@ -7,6 +7,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import io.legado.app.lib.theme.UiGlassBlurStrength
+import io.legado.app.lib.theme.safeReaderGlassTint
+import io.legado.app.lib.theme.ReaderGlassControl
 import io.legado.app.ui.widget.compose.AppDialogStyle
 import org.junit.Assert.*
 import org.junit.Test
@@ -52,6 +54,36 @@ class ReaderMenuGlassPlanTest {
             assertEquals(reason, fallback.reason)
             assertEquals(0, fallback.totalPixels)
         }
+    }
+
+    @Test fun explicitOpacityKeepsLegacyAndNeverReducesRequestedMinimum() {
+        for ((surface, ink) in listOf(Color.White to Color.Black, Color.Black to Color.White)) {
+            val style = AppDialogStyle(ink, surface, surface, surface, ink, ink, ink, ink,
+                24.dp, 12.dp, FontFamily.Default, FontFamily.Default)
+            assertEquals(readerMenuGlassTint(style, .45f), readerMenuGlassTint(style, .45f, null))
+            for (requested in listOf(0, 40, 91, 99)) {
+                val tint = checkNotNull(readerMenuGlassTint(style, .25f, requested))
+                assertTrue(tint.alpha >= requested / 100f && tint.alpha < 1f)
+                for (source in listOf(Color.Black, Color.White, Color.Red, Color.Green, Color.Blue)) {
+                    val bg = tint.compositeOver(source).luminance()
+                    val fg = ink.luminance()
+                    assertTrue((maxOf(bg, fg) + .05f) / (minOf(bg, fg) + .05f) >= 4.5f)
+                }
+            }
+            assertNull(readerMenuGlassTint(style, .25f, 100))
+            assertNull(readerMenuGlassTint(style.copy(secondaryText = surface), .25f, 0))
+        }
+        val plan = ReaderMenuGlassPlan.allocate(false, IntSize(900, 400), IntSize(900, 700),
+            UiGlassBlurStrength.HIGH, ReaderMenuGlassReason.SOLID_OPACITY)
+        assertEquals(0, plan.totalPixels)
+        assertEquals(ReaderMenuGlassReason.SOLID_OPACITY, plan.reason)
+        // Known bright source permits a zero tint; unknown source needs contrast.
+        assertEquals(0f, checkNotNull(safeReaderGlassTint(Color.White, 0, listOf(Color.Black),
+            sourceBackgrounds = listOf(Color.White))).alpha, .001f)
+        assertTrue(checkNotNull(safeReaderGlassTint(Color.White, 0, listOf(Color.Black))).alpha > 0f)
+        // A white glyph on its own black fill must not be tested against bare white.
+        assertNotNull(safeReaderGlassTint(Color.White, 99, listOf(Color.Black),
+            layeredControls = listOf(ReaderGlassControl(Color.White, Color.Black))))
     }
 
     @Test fun tintProtectsActualLightAndDarkInkWithoutOpaqueFake() {

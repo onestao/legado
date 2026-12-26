@@ -1,0 +1,13 @@
+<resources>
+    <string name="ai_batch_selected_count">已选择 %1$d 项</string>
+    <string name="ai_batch_select_visible">全选当前结果</string>
+    <string name="ai_batch_long_press_hint">长按条目可进入多选模式。</string>
+    <string name="ai_batch_provider_title">删除 %1$d 个服务商？</string>
+    <string name="ai_batch_provider_message">已选服务商：%1$s\n关联的 %2$d 个模型也会从本应用删除，其他服务商和模型不会删除。</string>
+    <string name="ai_batch_model_title">删除 %1$d 个模型？</string>
+    <string name="ai_batch_model_message">所属服务商：%1$s\n已选模型：%2$s\n仅从本应用删除上述模型。</string>
+    <string name="ai_batch_reference_blocked">所选项目包含当前服务商或默认/场景正在引用的模型。请先更换相关引用或取消选中受保护项目。本次没有删除任何项目。</string>
+    <string name="ai_batch_stale">所选项目或所属服务商已发生变化，请重新核对列表并选择。本次没有删除任何项目。</string>
+    <string name="ai_batch_save_failed">未能确认删除已保存，请刷新列表后再尝试。</string>
+    <string name="ai_batch_removed">已删除 %1$d 项</string>
+</resources>

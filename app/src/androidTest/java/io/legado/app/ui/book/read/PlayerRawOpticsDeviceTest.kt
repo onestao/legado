@@ -136,6 +136,7 @@ class PlayerRawOpticsDeviceTest {
         val oldInk=AppConfig.isEInkMode;val oldDesign=UiDesignPreferences.read(app)
         val oldBlur=UiDesignPreferences.readGlassBlur(app)
         val oldRate=AppConfig.ttsSpeechRatePercent
+        val oldReaderOpacity=UiDesignPreferences.readReaderGlassOpacity(app)
         File(out,"$name-metrics.txt").delete()
         val runField=BaseReadAloudService::class.java.getDeclaredField("isRun").apply{isAccessible=true}
         val pauseField=BaseReadAloudService::class.java.getDeclaredField("pause").apply{isAccessible=true}
@@ -154,6 +155,7 @@ class PlayerRawOpticsDeviceTest {
                 UiDesignPreferences.write(app,oldDesign.copy(engine=engine,colorMode=UiDesignColorMode.SEED,
                     seedArgb=0xff808080.toInt(),paletteStyle="NEUTRAL",glass=true,uiFontScale=10))
                 UiDesignPreferences.writeGlassBlur(app,UiGlassBlurStrength.HIGH)
+                UiDesignPreferences.resetReaderGlassOpacity(app)
             }
             ActivityScenario.launch<AudioResourceManagementActivity>(
                 Intent(app,AudioResourceManagementActivity::class.java)).use{scenario->
@@ -269,6 +271,40 @@ class PlayerRawOpticsDeviceTest {
                     assertEquals(a.frame,b.frame)
                     assertEquals(aOptics.tintArgb,checkNotNull(b.optics).tintArgb)
                     val opticalB=real("blur-b")
+                    // Reader opacity is independent of blur or lens strength. 100
+                    // retires the source handle, not an opaque cover over live glass.
+                    scenario.onActivity{UiDesignPreferences.writeReaderGlassOpacity(app,100)}
+                    val solid=modal("explicit 100% no modal optical owner handle"){it.optics==null}
+                    assertEquals(listOf("MODAL"),solid.ownerNames)
+                    assertTrue(solid.sourceInside&&solid.modalOutside&&!solid.nestedRawConsumer)
+                    assertEquals(UiGlassBlurStrength.HIGH,UiDesignPreferences.readGlassBlur(app))
+                    real("explicit-opacity-100")
+                    click("speed-popup-close")
+                    val solidDock=await(scenario,"player-transport-play","explicit 100% no dock raw sampler"){
+                        it.sample==null&&!it.localScrim&&it.ordinaryScrim
+                    }
+                    assertNull(solidDock.sample)
+                    click(chip)
+                    assertNull(modal("reopened solid popup"){it.optics==null}.optics)
+                    scenario.onActivity{UiDesignPreferences.writeReaderGlassOpacity(app,0)}
+                    val minimum=modal("explicit 0% still contrast safe"){it.optics?.let{d->d.rendered&&d.currentStatic}==true}
+                    requireOptics(minimum)
+                    real("explicit-opacity-0-safe")
+                    scenario.onActivity{UiDesignPreferences.writeReaderGlassOpacity(app,99)}
+                    val high=modal("explicit 99% actual high-opacity capture"){it.optics?.let{d->
+                        d.rendered&&d.currentStatic&&d.tintArgb?.let{argb->AndroidColor.alpha(argb)>=253}==true
+                    }==true}
+                    requireOptics(high)
+                    assertEquals(checkNotNull(minimum.optics).captures,checkNotNull(high.optics).captures)
+                    real("explicit-opacity-99")
+                    scenario.onActivity{UiDesignPreferences.resetReaderGlassOpacity(app)}
+                    val reset=modal("reset recovers exact legacy tint"){it.optics?.let{d->
+                        d.rendered&&d.currentStatic&&d.tintArgb==aOptics.tintArgb
+                    }==true}
+                    requireOptics(reset)
+                    assertEquals(checkNotNull(high.optics).captures,checkNotNull(reset.optics).captures)
+                    assertEquals(UiGlassBlurStrength.HIGH,UiDesignPreferences.readGlassBlur(app))
+                    real("explicit-opacity-reset-legacy")
                     scenario.onActivity{UiDesignPreferences.writeGlassBlur(app,UiGlassBlurStrength.OFF)}
                     modal("genuine ordinary fallback"){it.optics==null}
                     val offB=real("off-b")
@@ -289,6 +325,8 @@ class PlayerRawOpticsDeviceTest {
                 prefs.edit().also{if(oldThemePref==null)it.remove(PreferKey.themeMode)else it.putString(PreferKey.themeMode,oldThemePref)}.commit()
                 AppConfig.themeMode=oldTheme;AppConfig.isEInkMode=oldInk
                 UiDesignPreferences.write(app,oldDesign);UiDesignPreferences.writeGlassBlur(app,oldBlur)
+                if(oldReaderOpacity==null)UiDesignPreferences.resetReaderGlassOpacity(app)
+                else UiDesignPreferences.writeReaderGlassOpacity(app,oldReaderOpacity)
             }
             cover.delete()
         }

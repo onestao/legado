@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.viewinterop.AndroidView
 import io.legado.app.BuildConfig
 import io.legado.app.lib.theme.UiGlassBlurStrength
+import io.legado.app.lib.theme.safeReaderGlassTint
 import io.legado.app.ui.widget.StableLiquidGlassView
 import io.legado.app.ui.widget.compose.AppDialogStyle
 import io.legado.app.ui.widget.compose.safeBackdropTint
@@ -29,7 +30,7 @@ import io.legado.app.ui.widget.compose.safeBackdropTint
 internal enum class ReaderMenuGlassSlot { TOP, BOTTOM }
 
 internal enum class ReaderMenuGlassReason {
-    DISABLED, UNSUPPORTED, NO_SOURCE, TRANSITION, CONTRAST, NOT_MEASURED,
+    DISABLED, SOLID_OPACITY, UNSUPPORTED, NO_SOURCE, TRANSITION, CONTRAST, NOT_MEASURED,
     BOTH, BOTTOM_ONLY_BUDGET, TOP_ONLY_BUDGET, OVER_BUDGET
 }
 
@@ -135,11 +136,13 @@ internal class ReaderMenuGlassController {
 
 /** Keep real theme foregrounds and status icons readable over arbitrary
  * page/image colors. If safe tint is impossible, use the existing solid style. */
-internal fun readerMenuGlassTint(style: AppDialogStyle, requestedAlpha: Float): Color? {
+internal fun readerMenuGlassTint(style: AppDialogStyle, requestedAlpha: Float, requestedOpacity: Int? = null): Color? {
     val statusInk = if (ReaderChromeContrast.prefersDarkIcons(style.surface.toArgb())) Color.Black else Color.White
-    return safeBackdropTint(style.surface.copy(alpha = 1f),
-        listOf(style.primaryText, style.secondaryText, statusInk),
-        requestedAlpha, controlForegrounds = listOf(style.accent, style.primaryText))
+    val texts = listOf(style.primaryText, style.secondaryText, statusInk)
+    val controls = listOf(style.accent, style.primaryText)
+    return if (requestedOpacity == null) safeBackdropTint(style.surface.copy(alpha = 1f),
+        texts, requestedAlpha, controlForegrounds = controls)
+    else safeReaderGlassTint(style.surface, requestedOpacity, texts, controls)
 }
 
 /** Actual native LiquidGlass underneath original Compose controls.

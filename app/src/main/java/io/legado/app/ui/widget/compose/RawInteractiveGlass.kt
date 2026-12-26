@@ -48,10 +48,11 @@ internal fun Modifier.rawInteractiveLens(
     // A bounded player primary control can opt into a stronger real idle lens.
     idleDepthFraction:Float = .30f,
     idleOffsetFraction:Float = .42f,
+    readerOpacityPercent: Int? = null,
 ): Modifier {
     val opaque = containerColor.copy(alpha = 1f)
-    val tint = remember(opaque, foregrounds, tintAlpha, controlForegrounds, sourceBackgrounds) {
-        safeBackdropTint(opaque, foregrounds, tintAlpha, controlForegrounds, sourceBackgrounds)
+    val tint = remember(opaque, foregrounds, tintAlpha, controlForegrounds, sourceBackgrounds, readerOpacityPercent) {
+        safeBackdropTint(opaque, foregrounds, tintAlpha, controlForegrounds, sourceBackgrounds, readerOpacityPercent)
     }
     if (reader == null || Build.VERSION.SDK_INT < 33 || tint == null ||
         (shape !is RoundedCornerShape && shape !is AbsoluteRoundedCornerShape))

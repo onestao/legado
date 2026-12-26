@@ -80,6 +80,7 @@ class NativeReadAloudModePagerTest {
         val host=ComposeView(activity);val root=FrameLayout(activity)
         val selected=mutableStateOf(ReadAloudPlayerPanel.DisplayMode.Scene)
         var sceneClicks=0;var globalClicks=0;var correctionClicks=0
+        var closeClicks=0;var settingsClicks=0
         val seekCalls = mutableListOf<Float>()
         val progress = mutableStateOf(0f)
         try {
@@ -93,9 +94,11 @@ class NativeReadAloudModePagerTest {
             host.setContent { LegadoComposeTheme {
                 val colors=rememberPlayerColors(ReaderSheetStyle.resolve(activity))
                 Column {
-                    // Actual portrait header central width after both side controls and page padding.
-                    Box(Modifier.width((width-124).dp)) {
-                        ModeSwitch(selected.value,true,colors) { if(it==ReadAloudPlayerPanel.DisplayMode.Scene)sceneClicks++;selected.value=it }
+                    // Mount the complete actual header (side controls AND modes)
+                    // rather than approximating its center width in isolation.
+                    MinimalHeader(selected.value,true,colors,{closeClicks++},{settingsClicks++}) {
+                        if(it==ReadAloudPlayerPanel.DisplayMode.Scene)sceneClicks++
+                        selected.value=it
                     }
                     QuickSpeedStrip(ReadAloudPlayerPanel.PlayerUiState(speechRate=160,followSystemSpeechRate=false,
                         voiceSpeedCorrection=1.05f),colors,
@@ -128,6 +131,18 @@ class NativeReadAloudModePagerTest {
                 assertTrue("$key click available",tag(key).config.getOrNull(SemanticsActions.OnClick)?.action!=null)
             }
             assertEquals(1,modeNames.map{tag("$it:visual").boundsInRoot.height}.distinct().size)
+            val modeVisual=tag("player-mode:Scene:visual").boundsInRoot
+            for (key in listOf("player-header-collapse","player-header-settings")) {
+                val hit=tag(key).boundsInRoot;val touch=tag(key).touchBoundsInRoot
+                val visual=tag("$key:visual").boundsInRoot
+                assertTrue("$key actual full hit",touch.width>=48*density-1f && touch.height>=48*density-1f)
+                assertEquals("$key same visual height as mode pill",modeVisual.height,visual.height,1f)
+                assertEquals("$key same vertical center as mode pill",modeVisual.center.y,visual.center.y,1f)
+                assertEquals("$key centered artwork",hit.center.y,visual.center.y,1f)
+                assertTrue("$key compact visual",visual.height<hit.height-3*density)
+                assertTrue(checkNotNull(tag(key).config.getOrNull(SemanticsActions.OnClick)?.action)())
+            }
+            assertEquals(1,closeClicks);assertEquals(1,settingsClicks)
             assertEquals(true,tag("player-mode:Scene").config.getOrNull(SemanticsProperties.Selected))
             assertTrue(checkNotNull(tag("player-mode:Scene").config.getOrNull(SemanticsActions.OnClick)?.action)())
             assertEquals(1,sceneClicks)

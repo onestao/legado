@@ -29,6 +29,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import io.legado.app.R
 import io.legado.app.constant.PreferKey
+import io.legado.app.utils.getPrefString
 import io.legado.app.help.config.AppConfig
 import io.legado.app.lib.theme.ThemeStore
 import io.legado.app.lib.theme.UiDesignColorMode
@@ -62,32 +63,40 @@ internal fun AppearanceControls(page: SettingPageSpec, onItemClick: (SettingItem
     val colors = items[UiDesignPreferences.COLOR_MODE] ?: return
     val settings = rememberUiDesignSettings()
     val palette = rememberReadableFullPageSettingPalette()
+    val context = LocalContext.current
+    val currentTheme = context.getPrefString(if (AppConfig.isNightTheme) PreferKey.dNThemeName else PreferKey.dThemeName)
+        ?.takeIf { it.isNotBlank() } ?: context.getString(R.string.appearance_current_theme_default)
     if (settings.engine != UiDesignEngine.MATERIAL_EXPRESSIVE || AppConfig.isEInkMode) {
         val nativeItems = page.sections.first().items.filter { it.visible }
         AppNativeSectionSurface(palette, Modifier.fillMaxWidth(), drawPanelImage = false) {
+            // Actual theme name and palette reference, not a simulated optical effect.
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)
+                .testTag("appearance-palette-preview"), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(context.getString(R.string.appearance_current_theme), color = palette.secondaryText,
+                        style = MaterialTheme.typography.labelMedium)
+                    Text(currentTheme, color = palette.primaryText, style = MaterialTheme.typography.titleMedium,
+                        maxLines = 2)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.primaryContainer,
+                        MaterialTheme.colorScheme.surfaceContainerHigh).forEach { color ->
+                        Box(Modifier.size(24.dp).clip(CircleShape).background(color).border(
+                            1.dp, palette.divider, CircleShape))
+                    }
+                }
+            }
+            HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = palette.divider)
             nativeItems.forEachIndexed { index, spec ->
                 if (index > 0) HorizontalDivider(Modifier.padding(start = 16.dp, end = 16.dp), color = palette.divider)
                 val modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("appearance-head:" + spec.key)
-                if (spec.key == UiDesignPreferences.COLOR_MODE && spec is SettingChoiceSpec) {
-                    // Only show a direct dynamic-colour switch when Android actually exposes system colors.
-                    val dynamic = spec.options.firstOrNull { it.value == UiDesignColorMode.SYSTEM.name }
-                    if (dynamic != null) {
-                        SuperSwitch(checked = spec.selectedValue == UiDesignColorMode.SYSTEM.name,
-                            onCheckedChange = { checked ->
-                                spec.onSelected(if (checked) UiDesignColorMode.SYSTEM.name else UiDesignColorMode.EXISTING.name)
-                            }, title = dynamic.label.toString(), enabled = spec.enabled,
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("appearance-dynamic-switch"))
-                        HorizontalDivider(Modifier.padding(start = 16.dp, end = 16.dp), color = palette.divider)
-                    }
-                }
                 when (spec) {
                     is SettingChoiceSpec -> SuperArrow(title = spec.title.toString(), enabled = spec.enabled,
                         modifier = modifier,
                         endActions = { Text(spec.selectedLabel.toString(), color = palette.secondaryText,
                             style = MaterialTheme.typography.bodyMedium, maxLines = 2, textAlign = TextAlign.End,
                             modifier = Modifier.widthIn(max = 148.dp)) }, onClick = {
-                            if (spec.key == PreferKey.themeMode) onItemClick(spec.copy(options = spec.options.filterNot { it.value == "3" }))
-                            else onItemClick(spec)
+                            onItemClick(spec)
                         })
                     is SettingSwitchSpec -> SuperSwitch(checked = spec.checked, onCheckedChange = spec.onCheckedChange,
                         title = spec.title.toString(), summary = spec.summary?.toString(), enabled = spec.enabled, modifier = modifier)
@@ -100,10 +109,13 @@ internal fun AppearanceControls(page: SettingPageSpec, onItemClick: (SettingItem
         }
         return
     }
-    val context = LocalContext.current
     val scheme = MaterialTheme.colorScheme
     val fontScale = LocalDensity.current.fontScale
     Column(Modifier.fillMaxWidth().padding(bottom = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(context.getString(R.string.appearance_current_theme), color = palette.secondaryText,
+            style = MaterialTheme.typography.labelMedium)
+        Text(currentTheme, color = palette.primaryText, style = MaterialTheme.typography.titleMedium,
+            maxLines = 2, textAlign = TextAlign.Center)
         // Small actual palette preview, not an image or a replacement settings store.
         Box(Modifier.padding(vertical = 10.dp).size(76.dp, 140.dp)
             .clip(RoundedCornerShape(13.dp))
@@ -124,37 +136,49 @@ internal fun AppearanceControls(page: SettingPageSpec, onItemClick: (SettingItem
                 Box(Modifier.align(Alignment.Center).size(16.dp, 8.dp).clip(CircleShape).background(scheme.primary))
             }
         }
-        val ordinaryModes = mode.options.filter { it.value != "3" }
-        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().testTag("appearance-mode-segments"), space = 0.dp) {
-            ordinaryModes.forEach { option ->
-                SegmentedButton(selected = option.value == mode.selectedValue,
-                    onClick = { mode.onSelected(option.value) },
-                    shape = RoundedCornerShape(22.dp), border = BorderStroke(0.dp, Color.Transparent),
-                    colors = SegmentedButtonDefaults.colors(
-                        activeContainerColor = scheme.secondaryContainer,
-                        activeContentColor = scheme.onSecondaryContainer,
-                        inactiveContainerColor = scheme.surfaceContainerLow,
-                        inactiveContentColor = scheme.onSurfaceVariant),
-                    modifier = Modifier.padding(horizontal = 2.dp).heightIn(min = 48.dp), enabled = mode.enabled,
-                    icon = {}) {
-                    Row(verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        val tint = if (option.value == mode.selectedValue) scheme.onSecondaryContainer else scheme.onSurfaceVariant
-                        if (option.value == "2") {
-                            Canvas(Modifier.size(16.dp)) {
-                                val outer = Path().apply { addOval(Rect(0f, 0f, size.width, size.height)) }
-                                val inner = Path().apply { addOval(Rect(size.width*.32f, -size.height*.15f,
-                                    size.width*1.18f, size.height*.75f)) }
-                                drawPath(Path.combine(PathOperation.Difference, outer, inner), tint)
+        BoxWithConstraints(Modifier.fillMaxWidth().testTag("appearance-mode-segments")) {
+            if (maxWidth < 340.dp || fontScale > 1.2f) {
+                // The four complete options remain accessible in a single picker
+                // when a four-way segmented control would truncate translated text.
+                OutlinedButton(onClick = { onItemClick(mode) }, enabled = mode.enabled,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                    Text(mode.title.toString() + " · " + mode.selectedLabel)
+                }
+            } else {
+                val ordinaryModes = mode.options
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth(), space = 0.dp) {
+                    ordinaryModes.forEach { option ->
+                        SegmentedButton(selected = option.value == mode.selectedValue,
+                            onClick = { mode.onSelected(option.value) },
+                            shape = RoundedCornerShape(22.dp), border = BorderStroke(0.dp, Color.Transparent),
+                            colors = SegmentedButtonDefaults.colors(
+                                activeContainerColor = scheme.secondaryContainer,
+                                activeContentColor = scheme.onSecondaryContainer,
+                                inactiveContainerColor = scheme.surfaceContainerLow,
+                                inactiveContentColor = scheme.onSurfaceVariant),
+                            modifier = Modifier.padding(horizontal = 2.dp).heightIn(min = 48.dp).testTag("appearance-mode:" + option.value), enabled = mode.enabled,
+                            icon = {}) {
+                            Row(verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                val tint = if (option.value == mode.selectedValue) scheme.onSecondaryContainer else scheme.onSurfaceVariant
+                                if (option.value == "2") {
+                                    Canvas(Modifier.size(16.dp)) {
+                                        val outer = Path().apply { addOval(Rect(0f, 0f, size.width, size.height)) }
+                                        val inner = Path().apply { addOval(Rect(size.width*.32f, -size.height*.15f,
+                                            size.width*1.18f, size.height*.75f)) }
+                                        drawPath(Path.combine(PathOperation.Difference, outer, inner), tint)
+                                    }
+                                } else if (option.value != "3") {
+                                    Icon(painterResource(if (option.value == "0") R.drawable.ic_brightness_auto else R.drawable.ic_daytime),
+                                        contentDescription = null, tint = tint, modifier = Modifier.size(16.dp))
+                                }
+                                Text(option.label.toString(), textAlign = TextAlign.Center,
+                                    style = MaterialTheme.typography.labelLarge, maxLines = 2)
                             }
-                        } else {
-                            Icon(painterResource(if (option.value == "0") R.drawable.ic_brightness_auto else R.drawable.ic_daytime),
-                                contentDescription = null, tint = tint, modifier = Modifier.size(16.dp))
                         }
-                        Text(option.label.toString(), textAlign = TextAlign.Center,
-                            style = MaterialTheme.typography.labelLarge, maxLines = 2)
                     }
                 }
+
             }
         }
 

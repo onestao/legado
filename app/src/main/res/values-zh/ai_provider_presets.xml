@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ai_preset_picker_title">添加 AI 提供商</string>
+    <string name="ai_preset_picker_description">选择可编辑的连接模板，或自定义接口。保存仅记录连接，获取模型是单独的请求。</string>
+    <string name="ai_preset_search">搜索提供商、地区或模型 ID</string>
+    <string name="ai_preset_domestic">中国大陆</string>
+    <string name="ai_preset_international">国际服务</string>
+    <string name="ai_preset_aggregator">聚合平台</string>
+    <string name="ai_preset_local">本地或自建服务</string>
+    <string name="ai_preset_custom">自定义提供商</string>
+    <string name="ai_preset_custom_summary">手动填写兼容 OpenAI 的接口</string>
+    <string name="ai_preset_no_matches">未找到匹配的预设</string>
+    <string name="ai_preset_choose">选择</string>
+    <string name="ai_preset_configured">添加其他账户</string>
+    <string name="ai_preset_endpoint_note">请使用对应服务及地区的凭据，实际可用范围取决于账户。</string>
+    <string name="ai_preset_local_note">请按设备或服务器实际地址修改。本机回环地址指当前 Android 设备。</string>
+    <string name="ai_preset_workspace_note">请将官方接口地址中的 {WorkspaceId} 替换为控制台的真实工作空间 ID，再保存或获取模型。</string>
+    <string name="ai_preset_workspace_invalid">请在对应地区的官方工作空间地址中填写有效的 Workspace ID 后再继续。</string>
+    <string name="ai_preset_example_label">文档模型示例：%1$s</string>
+    <string name="ai_preset_draft">模板：%1$s · 可编辑，尚未保存</string>
+    <string name="ai_preset_url_invalid">请输入有效 HTTP 或 HTTPS 接口地址，不含地址中的凭据或片段。</string>
+    <string name="ai_preset_save_before_models">请先明确保存当前连接，再管理或获取模型。</string>
+    <string name="ai_preset_stale">提供商已变更或被删除，请重新打开后重试；此次未修改任何配置。</string>
+    <string name="ai_preset_duplicate">已有相同接口与凭据的提供商，请直接编辑原有配置。</string>
+    <string name="ai_preset_account_name_required">同一接口的不同账户需使用可区分的名称。</string>
+    <string name="ai_preset_separate_account_title">添加独立的提供商账户？</string>
+    <string name="ai_preset_separate_account_message">该接口已有配置。是否使用当前不同名称与凭据保存为独立账户？原提供商和模型路由不变。</string>
+    <string name="ai_preset_save_failed">保存未成功或该提供商已被其他操作变更，请重新打开并重试。</string>
+    <string name="ai_preset_fetch_failed">获取实时模型列表失败。请检查连接与凭据，现有模型保持不变。</string>
+    <string name="ai_preset_suggestions_title">文档模型示例（非实时列表）</string>
+    <string name="ai_preset_suggestions_warning">%1$s\n以下文档示例 ID 不保证当前账户可用；请手动选择要尝试的模型，现有模型保持不变。</string>
+    <string name="ai_preset_add_examples">添加所选（%1$d）</string>
+    <string name="ai_preset_select_examples">请选择示例</string>
+    <string name="ai_preset_claude_note">原生模型列表；当前聊天仅使用兼容模式，不代表支持原生 Messages 接口。</string>
+    <string name="ai_preset_gemini_note">Gemini 的 OpenAI 兼容地址，不代表支持原生 Gemini 的所有功能。</string>
+    <string name="ai_preset_fetch_failed_detail">获取实时模型列表失败：%1$s 现有模型保持不变。</string>
+</resources>

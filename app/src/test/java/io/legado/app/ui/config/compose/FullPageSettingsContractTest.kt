@@ -3,6 +3,8 @@ package io.legado.app.ui.config.compose
 import io.legado.app.constant.PreferKey
 import io.legado.app.ui.config.ConfigTag
 import io.legado.app.ui.config.AppearanceSettingsRoutes
+import io.legado.app.ui.config.AppearanceSection
+import io.legado.app.lib.theme.UiDesignPreferences
 import io.legado.app.ui.config.configMenuHostWidthDp
 import org.junit.Assert.*
 import org.junit.Test
@@ -61,6 +63,39 @@ class FullPageSettingsContractTest {
         assertEquals(ConfigTag.WELCOME_CONFIG, AppearanceSettingsRoutes.resolveConfigTag(ConfigTag.WELCOME_CONFIG, PreferKey.welcomeImage))
         assertTrue(AppearanceSettingsRoutes.isLegacyCapsuleTarget(ConfigTag.THEME_CONFIG, "read_aloud_capsule_manage"))
         assertFalse(AppearanceSettingsRoutes.isLegacyCapsuleTarget(ConfigTag.OTHER_CONFIG, "read_aloud_capsule_manage"))
+    }
+    @Test fun appearanceOldFieldsResolveOneCanonicalDestinationAndQuickControlsStayOnOverview() {
+        val cases = mapOf(
+            PreferKey.cNAccent to AppearanceSection.THEMES,
+            PreferKey.uiFontColorN to AppearanceSection.FONTS,
+            PreferKey.bgImageNBlurring to AppearanceSection.SURFACES,
+            PreferKey.dialogAlphaN to AppearanceSection.SURFACES,
+            PreferKey.themeCardBackgroundBlurN to AppearanceSection.SURFACES,
+            PreferKey.liquidGlassLevel to AppearanceSection.HOME,
+            PreferKey.frostedGlassLevel to AppearanceSection.HOME,
+            PreferKey.defaultHomePage to AppearanceSection.HOME,
+            UiDesignPreferences.GLASS_BLUR to AppearanceSection.EFFECTS,
+            UiDesignPreferences.READER_GLASS_OPACITY to AppearanceSection.EFFECTS,
+            "epub_loading_templates" to AppearanceSection.READER
+        )
+        cases.forEach { (key, section) ->
+            assertEquals(key, section, AppearanceSettingsRoutes.sectionForTarget(key))
+        }
+        val legacyKeys = AppearanceSettingsRoutes.aliases.values.flatten()
+        assertEquals("each old alias has one owner", legacyKeys.toSet().size, legacyKeys.size)
+        AppearanceSettingsRoutes.aliases.forEach { (owner, aliases) ->
+            aliases.forEach { alias -> assertEquals(owner, AppearanceSettingsRoutes.canonicalKey(alias)) }
+        }
+        AppearanceSettingsRoutes.quickKeys.forEach { assertNull(AppearanceSettingsRoutes.sectionForTarget(it)) }
+        assertNull(AppearanceSettingsRoutes.sectionForTarget("unknown"))
+        assertEquals(6, AppearanceSection.entries.map { it.routeKey }.toSet().size)
+        AppearanceSection.entries.forEach { assertEquals(it, AppearanceSettingsRoutes.sectionForTarget(it.routeKey)) }
+        assertEquals(PreferKey.themeMode, AppearanceSettingsRoutes.canonicalKey("appearance_eink_toggle"))
+        assertNull(AppearanceSection.fromName("unknown"))
+        var opened = false
+        val opacity = SettingActionSpec(UiDesignPreferences.READER_GLASS_OPACITY, "Opacity", { opened = true })
+        assertTrue(dispatchSettingSearchTarget(opacity, true) { (it as SettingActionSpec).onClick() })
+        assertTrue(opened) // opens only the picker, no generic value toggle
     }
     @Test fun reserveToolbarOnlyForActualMenuProviders() {
         assertTrue(configMenuHostWidthDp(ConfigTag.BACKUP_CONFIG) > configMenuHostWidthDp(ConfigTag.THEME_CONFIG))

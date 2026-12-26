@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ai_preset_picker_title">Add a provider</string>
+    <string name="ai_preset_picker_description">Choose an editable connection template or enter your own. Save stores the connection; fetching models is a separate request.</string>
+    <string name="ai_preset_search">Search provider, region or model ID</string>
+    <string name="ai_preset_domestic">China mainland</string>
+    <string name="ai_preset_international">International</string>
+    <string name="ai_preset_aggregator">Aggregators</string>
+    <string name="ai_preset_local">Local / self-hosted</string>
+    <string name="ai_preset_custom">Custom provider</string>
+    <string name="ai_preset_custom_summary">Enter your own OpenAI-compatible connection</string>
+    <string name="ai_preset_no_matches">No matching presets</string>
+    <string name="ai_preset_choose">Choose</string>
+    <string name="ai_preset_configured">Add another account</string>
+    <string name="ai_preset_endpoint_note">Use the corresponding service and region credentials. Availability depends on your account.</string>
+    <string name="ai_preset_local_note">Edit the address for your own device or server. The loopback address refers to this Android device.</string>
+    <string name="ai_preset_workspace_note">Replace {WorkspaceId} in the official URL with the workspace ID from your console before saving or fetching models.</string>
+    <string name="ai_preset_workspace_invalid">Enter a valid Workspace ID in the corresponding official workspace URL before continuing.</string>
+    <string name="ai_preset_example_label">Documented model examples: %1$s</string>
+    <string name="ai_preset_draft">Template: %1$s · editable, not saved yet</string>
+    <string name="ai_preset_url_invalid">Enter a valid HTTP or HTTPS API address without credentials or a fragment.</string>
+    <string name="ai_preset_save_before_models">Save this connection first before managing or fetching models.</string>
+    <string name="ai_preset_stale">This provider changed or was removed. Reopen it and try again; nothing was changed.</string>
+    <string name="ai_preset_duplicate">A provider with this connection and credentials already exists. Edit that provider instead.</string>
+    <string name="ai_preset_account_name_required">Use a distinct name to distinguish separate accounts at the same endpoint.</string>
+    <string name="ai_preset_separate_account_title">Add a separate provider account?</string>
+    <string name="ai_preset_separate_account_message">This API endpoint is already configured. Save a separate account with this distinct name and credentials? Existing providers and model routes will not be changed.</string>
+    <string name="ai_preset_save_failed">The provider could not be saved or was changed by another operation. Reopen and retry.</string>
+    <string name="ai_preset_fetch_failed">Could not fetch the live model list. Check the connection and credentials; existing models are unchanged.</string>
+    <string name="ai_preset_suggestions_title">Documented examples (not a live list)</string>
+    <string name="ai_preset_suggestions_warning">%1$s\nThese documented example IDs may not be available to your account. Manually choose only IDs you intend to try. Existing models stay unchanged.</string>
+    <string name="ai_preset_add_examples">Add selected (%1$d)</string>
+    <string name="ai_preset_select_examples">Select examples</string>
+    <string name="ai_preset_claude_note">Native model catalog; chat is limited to compatible modes. Native Messages support is not implied.</string>
+    <string name="ai_preset_gemini_note">OpenAI-compatible Gemini endpoint; native Gemini features are not implied.</string>
+    <string name="ai_preset_fetch_failed_detail">Could not fetch the live model list: %1$s Existing models are unchanged.</string>
+</resources>

@@ -1,6 +1,11 @@
 package io.legado.app.ui.config
 
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.activity.compose.BackHandler
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -53,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.legado.app.R
 import io.legado.app.ui.main.ai.AiModelConfig
+import io.legado.app.ui.main.ai.AiProviderConfig
 import io.legado.app.ui.widget.compose.AppDialogFrame
 import io.legado.app.ui.widget.compose.AppDialogStyle
 import io.legado.app.ui.widget.compose.LegadoMiuixActionButton
@@ -282,13 +288,28 @@ fun AiModelManageTab(
     models: List<AiModelConfig>,
     currentModelId: String?,
     providerName: String,
+    providerScope: AiProviderConfig?,
     onModelClick: (AiModelConfig) -> Unit,
+    onBatchDelete: (List<AiModelConfig>, () -> Unit) -> Unit,
     onAddModel: () -> Unit,
     onFetchModels: () -> Unit
 ) {
     val style = rememberAppDialogStyle()
     val palette = style.toMiuixPalette()
     var query by rememberSaveable(providerName) { mutableStateOf("") }
+    // A provider edit/replacement resets the selection, even if model IDs
+    // happen to be unchanged. No provider snapshot goes into saved state.
+    var selectedModels by remember(providerScope) { mutableStateOf<List<AiModelConfig>>(emptyList()) }
+    val selectionMode = selectedModels.isNotEmpty()
+    fun clearSelection() { selectedModels = emptyList() }
+    fun toggle(model: AiModelConfig) {
+        selectedModels = if (selectedModels.any { it.id == model.id })
+            selectedModels.filterNot { it.id == model.id } else selectedModels + model
+    }
+    BackHandler(enabled = selectionMode) { clearSelection() }
+    LaunchedEffect(models) {
+        if (selectedModels.any { it !in models }) clearSelection()
+    }
     val shownModels = remember(models, query) {
         models.filter { model -> query.isBlank() ||
             model.modelId.contains(query.trim(), ignoreCase = true) }
@@ -312,7 +333,9 @@ fun AiModelManageTab(
             query, { query = it }, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
             singleLine = true, label = "搜索模型 ID"
         )
-        Text("${shownModels.size} / ${models.size}", color = style.secondaryText,
+        Text(if (selectionMode) stringResource(R.string.ai_batch_selected_count, selectedModels.size)
+            else "${shownModels.size} / ${models.size} · " + stringResource(R.string.ai_batch_long_press_hint),
+            color = style.secondaryText,
             fontSize = 13.sp, modifier = Modifier.padding(horizontal = 18.dp))
         // Model list
         LazyColumn(
@@ -329,12 +352,19 @@ fun AiModelManageTab(
                     model = model,
                     isCurrent = model.id == currentModelId,
                     style = style,
-                    onClick = { onModelClick(model) }
+                    onClick = { if (selectionMode) toggle(model) else onModelClick(model) },
+                    onLongClick = { toggle(model) },
+                    selectionMode = selectionMode,
+                    isSelected = selectedModels.any { it.id == model.id }
                 )
             }
         }
         // Action bar
-        Row(
+        if (selectionMode) AiBatchSelectionBar(palette,
+            onSelectVisible = { selectedModels = (selectedModels + shownModels).distinctBy { it.id } },
+            onCancel = ::clearSelection,
+            onDelete = { onBatchDelete(selectedModels.toList(), ::clearSelection) })
+        else Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 16.dp),
@@ -358,17 +388,22 @@ fun AiModelManageTab(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun AiModelItem(
     model: AiModelConfig,
     isCurrent: Boolean,
     style: AppDialogStyle,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    selectionMode: Boolean,
+    isSelected: Boolean
 ) {
     LegadoMiuixCard(
         modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick),
+            .fillMaxWidth().testTag("ai-model-row-${model.id}")
+            .then(if (selectionMode) Modifier.semantics { selected = isSelected } else Modifier)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
         color = style.fieldSurface,
         contentColor = style.primaryText,
         cornerRadius = style.actionRadius,
@@ -398,7 +433,8 @@ private fun AiModelItem(
                 }
             }
             Spacer(modifier = Modifier.width(8.dp))
-            LegadoMiuixActionButton(
+            if (selectionMode) Checkbox(checked = isSelected, onCheckedChange = null)
+            else LegadoMiuixActionButton(
                 text = stringResource(R.string.more),
                 palette = style.toMiuixPalette(),
                 onClick = onClick,

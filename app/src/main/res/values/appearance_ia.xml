@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="appearance_current_theme">Current theme package</string>
+    <string name="appearance_current_theme_default">Built-in / default theme</string>
+    <string name="appearance_group_browse">Customize appearance</string>
+    <string name="appearance_group_advanced">Advanced</string>
+    <string name="appearance_group_themes">Themes &amp; colors</string>
+    <string name="appearance_group_themes_summary">Appearance kits, theme packages, original colors and palette</string>
+    <string name="appearance_group_fonts">Fonts &amp; text</string>
+    <string name="appearance_group_fonts_summary">App text size and theme fonts; reader text is separate</string>
+    <string name="appearance_group_home">Home &amp; navigation</string>
+    <string name="appearance_group_home_summary">Home page, top bar, bottom bar, search and launch screen</string>
+    <string name="appearance_group_reader">Reader &amp; read-aloud</string>
+    <string name="appearance_group_reader_summary">Reader templates, bubbles and floating read-aloud capsule</string>
+    <string name="appearance_group_surfaces">Backgrounds, cards &amp; covers</string>
+    <string name="appearance_group_surfaces_summary">Images, corners, surfaces, dialog opacity and book covers</string>
+    <string name="appearance_group_effects">Glass &amp; performance</string>
+    <string name="appearance_group_effects_summary">Live backdrop blur, reader glass opacity and rendering options</string>
+    <string name="appearance_original_color_editor">Original theme colors</string>
+    <string name="appearance_original_color_editor_summary">Edit the current theme package; generated palettes do not replace its saved colors</string>
+    <string name="appearance_reader_audio_link">Floating read-aloud capsule</string>
+    <string name="appearance_reader_audio_link_summary">Open its existing settings in Audio resources</string>
+    <string name="appearance_reader_opacity">Reader glass opacity</string>
+    <string name="appearance_reader_opacity_value">%1$d%%</string>
+    <string name="appearance_reader_opacity_default">Default (theme and surface-specific)</string>
+    <string name="appearance_reader_opacity_reset">Restore default</string>
+    <string name="appearance_reader_opacity_summary">%1$s · 0%% requests more transparency; 100%% is solid. Actual opacity may increase for readable text or unsupported glass.</string>
+</resources>

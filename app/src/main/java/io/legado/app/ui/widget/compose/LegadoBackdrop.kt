@@ -69,6 +69,7 @@ import io.legado.app.help.config.AppConfig
 import io.legado.app.lib.theme.rememberUiDesignSettings
 import io.legado.app.lib.theme.rememberUiGlassBlurStrength
 import io.legado.app.lib.theme.UiGlassBlurStrength
+import io.legado.app.lib.theme.safeReaderGlassTint
 import kotlin.math.min
 import kotlin.math.floor
 import kotlin.math.ceil
@@ -561,9 +562,9 @@ private val UnknownBackdropBounds = listOf(Color.Black, Color.White)
 internal fun LegadoBackdropLayer(
     modifier: Modifier, backdrop: LegadoBackdrop?, shape: Shape, containerColor: Color,
     foregrounds: List<Color>, controlForegrounds: List<Color> = emptyList(),
-    lensEnabled: Boolean = true, tintAlpha: Float = .44f
+    lensEnabled: Boolean = true, tintAlpha: Float = .44f, readerOpacityPercent: Int? = null
 ) = LegadoBackdropLayer(modifier, backdrop, shape, containerColor, foregrounds, controlForegrounds,
-    lensEnabled, tintAlpha, sourceBackgrounds = UnknownBackdropBounds)
+    lensEnabled, tintAlpha, sourceBackgrounds = UnknownBackdropBounds, readerOpacityPercent = readerOpacityPercent)
 
 /** Known-source overload: caller must supply opaque conservative RGB envelope corners for
  * all actual composited source pixels. Unknown or malformed samples use black/white bounds. */
@@ -571,7 +572,8 @@ internal fun LegadoBackdropLayer(
 internal fun LegadoBackdropLayer(
     modifier: Modifier, backdrop: LegadoBackdrop?, shape: Shape, containerColor: Color,
     foregrounds: List<Color>, controlForegrounds: List<Color> = emptyList(),
-    lensEnabled: Boolean = true, tintAlpha: Float = .44f, sourceBackgrounds: List<Color>
+    lensEnabled: Boolean = true, tintAlpha: Float = .44f, sourceBackgrounds: List<Color>,
+    readerOpacityPercent: Int? = null
 ) {
     val opaque = containerColor.copy(alpha = 1f)
     Box(modifier.drawWithContent {
@@ -581,7 +583,7 @@ internal fun LegadoBackdropLayer(
             drawOutline(shape.createOutline(size, layoutDirection, this), opaque)
         }
     }.legadoBackdropMaterial(backdrop, shape, containerColor, foregrounds, lensEnabled,
-        tintAlpha, controlForegrounds, sourceBackgrounds))
+        tintAlpha, controlForegrounds, sourceBackgrounds, readerOpacityPercent))
 }
 
 private class BackdropDrawPass {
@@ -605,13 +607,14 @@ internal fun Modifier.legadoBackdropMaterial(backdrop: LegadoBackdrop?, shape: S
 @Composable
 internal fun Modifier.legadoBackdropMaterial(backdrop: LegadoBackdrop?, shape: Shape,
     containerColor: Color, foregrounds: List<Color> = emptyList(), lensEnabled: Boolean = true,
-    tintAlpha: Float = .44f, controlForegrounds: List<Color>, sourceBackgrounds: List<Color>): Modifier {
+    tintAlpha: Float = .44f, controlForegrounds: List<Color>, sourceBackgrounds: List<Color>,
+    readerOpacityPercent: Int? = null): Modifier {
     val opaque = containerColor.copy(alpha = 1f)
     if (backdrop == null || (!backdrop.directMode && !backdrop.stripMode))
         return background(opaque, shape)
     // Per-surface controls are independent from bottom navigation preferences.
     // All real foregrounds rendered directly on this surface must remain AA.
-    val tint = safeBackdropTint(opaque, foregrounds, tintAlpha, controlForegrounds, sourceBackgrounds)
+    val tint = safeBackdropTint(opaque, foregrounds, tintAlpha, controlForegrounds, sourceBackgrounds, readerOpacityPercent)
     if (tint == null) {
         SideEffect { backdrop.status("foreground contrast requires solid material") }
         return background(opaque, shape)
@@ -661,7 +664,12 @@ internal fun safeBackdropTint(containerColor: Color, foregrounds: List<Color>,
         foregrounds, requestedAlpha, controlForegrounds, UnknownBackdropBounds)
 
 internal fun safeBackdropTint(containerColor: Color, foregrounds: List<Color>,
-    requestedAlpha: Float, controlForegrounds: List<Color>, sourceBackgrounds: List<Color>): Color? {
+    requestedAlpha: Float, controlForegrounds: List<Color>, sourceBackgrounds: List<Color>,
+    readerOpacityPercent: Int? = null): Color? {
+    // Reader-only explicit preference. The original solver remains byte-for-byte
+    // below for legacy/null and for all unrelated surfaces, including audiobook.
+    if (readerOpacityPercent != null) return safeReaderGlassTint(containerColor, readerOpacityPercent,
+        foregrounds, controlForegrounds, sourceBackgrounds)
     if ((foregrounds.isEmpty() && controlForegrounds.isEmpty()) || !requestedAlpha.isFinite()) return null
     val validBounds = sourceBackgrounds.isNotEmpty() && sourceBackgrounds.size <= 8 && sourceBackgrounds.all {
         it.alpha == 1f && it.red.isFinite() && it.green.isFinite() && it.blue.isFinite()

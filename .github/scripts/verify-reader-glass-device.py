@@ -26,7 +26,8 @@ CAPSULE_IMAGES = tuple(CAPSULE + f"scale-{scale}-{kind}-phase{phase}.png"
       "configured-tint-no-blur", "configured-tint-no-blur-fine") for phase in (0, 1))
 RATE_IMAGES = tuple(RATE + prefix + "-" + kind + ".png"
     for prefix in RATE_PREFIXES for kind in ("unobscured-a","unobscured-b","blur-a",
-    "blur-a-idle","blur-b","off-a","off-b","analytical-tint-only-a","analytical-tint-only-b"))
+    "blur-a-idle","blur-b","off-a","off-b","analytical-tint-only-a","analytical-tint-only-b",
+    "explicit-opacity-100","explicit-opacity-0-safe","explicit-opacity-99","explicit-opacity-reset-legacy"))
 METRICS = (CAPSULE+"metrics.txt", *(RATE+p+"-metrics.txt" for p in RATE_PREFIXES))
 
 def files():

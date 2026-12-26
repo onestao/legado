@@ -39,6 +39,7 @@ import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.LooperMode
 import splitties.init.injectAsAppCtx
 import java.time.Duration
+import kotlinx.coroutines.CompletableDeferred
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk=[28], application=Application::class, manifest=Config.NONE, qualifiers="w360dp-h540dp-mdpi")
@@ -66,6 +67,7 @@ class NativeReadAloudChapterBrowseTest {
         val requests = mutableListOf<ReadAloudChapterPageRequest>()
         val selected = mutableListOf<Pair<String,Int>>()
         var full = 0
+        var pendingPage: CompletableDeferred<Unit>? = null
         val host = ComposeView(activity)
         val frame = Bitmap.createBitmap(360,540,Bitmap.Config.ARGB_8888)
         try {
@@ -86,9 +88,10 @@ class NativeReadAloudChapterBrowseTest {
                         colors, { full++ }, { b,i -> selected += b to i },
                         loadPage = { request ->
                             requests += request
+                            pendingPage?.await()
                             db.bookChapterDao.getChapterList(request.bookUrl,request.range.first,request.range.last)
                                 .map { ReadAloudChapterBrowseRow(it.bookUrl,it.index,it.title,it.isVolume) }
-                        })
+                        }, reserveViewport = true)
                 }
             }
             fun root(v:View):ViewRootForTest? {
@@ -117,8 +120,19 @@ class NativeReadAloudChapterBrowseTest {
             assertTrue(node("player-catalog-row:14").config.getOrNull(SemanticsProperties.Selected)==true)
             captureVerifiedNativeView(host, "native-chapter-browse-${engine.name}-$night-initial")
             // Browsing only; neither selection nor full-catalog side effect.
+            val viewport = node("player-catalog-viewport").boundsInRoot
+            val header = node("player-catalog-header").boundsInRoot
+            pendingPage = CompletableDeferred()
             click("player-catalog-next")
             assertEquals(24..25,requests.last().range)
+            assertTrue(node("player-catalog-loading").boundsInRoot.height > 0)
+            assertEquals(viewport,node("player-catalog-viewport").boundsInRoot)
+            assertEquals(header,node("player-catalog-header").boundsInRoot)
+            pendingPage!!.complete(Unit);pendingPage = null
+            settle()
+            assertTrue(node("player-catalog-row:24").boundsInRoot.height > 0)
+            assertEquals(viewport,node("player-catalog-viewport").boundsInRoot)
+            assertEquals(header,node("player-catalog-header").boundsInRoot)
             assertTrue(selected.isEmpty())
             assertEquals(14,current.value)
             assertEquals(0,full)
@@ -148,6 +162,7 @@ class NativeReadAloudChapterBrowseTest {
             ReadAloudPlayerDisplayPreferences.write(activity,100)
             assertEquals(100,ReadAloudPlayerDisplayPreferences.read(prefs))
         } finally {
+            pendingPage?.cancel()
             host.disposeComposition(); frame.recycle(); db.close()
             UiDesignPreferences.write(activity,savedDesign)
             AppConfig.themeMode=oldTheme

@@ -33,7 +33,7 @@ internal fun AudioPlayerRateSheet(timer: Boolean, state: AudioPlayerUiState,
     val value=if(timer)stringResource(R.string.timer_m,actual) else "%.1f×".format(java.util.Locale.ROOT,audioPopupSpeed(actual))
     val title=stringResource(if(timer) R.string.set_timer else R.string.speed_control)
     PlayerControlPopupDialog(onDismiss,inlineHost=true,inlineBackdrop=backdrop,modalLabel=title,dismissLabel=stringResource(R.string.back)){window,localBackdrop->
-        PlayerControlPopupFrame(window,title,value,onDismiss,localBackdrop,stringResource(R.string.back),R.drawable.ic_check){style->
+        PlayerControlPopupFrame(window,title,value,onDismiss,localBackdrop,stringResource(R.string.back),R.drawable.ic_check,smoothAcquisition=true){style->
             var draft by remember(timer,state.bookUrl,actual) { mutableIntStateOf(actual) }
             CompactRateSlider(draft.toFloat(),{raw->
                 val next=if(timer)raw.roundToInt().coerceIn(0,180) else (raw/10f).roundToInt().times(10).coerceIn(50,300)
@@ -56,7 +56,7 @@ internal fun AudioPlayerCacheRangeSheet(state:AudioPlayerUiState,onDismiss:()->U
     val range=audioCacheChapterRange(first,last,state.cacheTotal)
     val title=stringResource(R.string.offline_cache)
     PlayerControlPopupDialog(onDismiss,inlineHost=true,inlineBackdrop=backdrop,modalLabel=title,dismissLabel=stringResource(R.string.cancel)){window,localBackdrop->
-        PlayerControlPopupFrame(window,title,"",onDismiss,localBackdrop,stringResource(R.string.cancel),R.drawable.ic_arrow_back){style->
+        PlayerControlPopupFrame(window,title,"",onDismiss,localBackdrop,stringResource(R.string.cancel),R.drawable.ic_arrow_back,smoothAcquisition=true){style->
             AudioRangeField(first,stringResource(R.string.start_chapter),style,"audio-cache-start"){first=it}
             AudioRangeField(last,stringResource(R.string.end),style,"audio-cache-end"){last=it}
             if(range==null)Text(stringResource(R.string.audio_player_invalid_cache_range),color=style.danger)

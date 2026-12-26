@@ -50,6 +50,7 @@ object UiDesignPreferences {
     const val GLASS = "uiDesignGlass"
     const val FONT_SCALE = "uiDesignFontScale"
     const val GLASS_BLUR = "uiDesignGlassBlurStrength"
+    const val READER_GLASS_OPACITY = "uiReaderGlassOpacityPercent"
     // Blur is independently observed by renderer roots; it is not a palette key,
     // so adjusting it must not rebuild every application theme or font wrapper.
     fun readGlassBlur(context: Context): UiGlassBlurStrength =
@@ -59,6 +60,20 @@ object UiDesignPreferences {
     fun writeGlassBlur(context: Context, value: UiGlassBlurStrength) {
         context.defaultSharedPreferences.edit().putString(GLASS_BLUR, value.name).apply()
     }
+    /** Absent or malformed means the exact original per-surface opacity.
+     * Explicit Int 0..100 is independent of radius and application palette. */
+    fun readReaderGlassOpacity(context: Context): Int? =
+        runCatching { context.defaultSharedPreferences.getInt(READER_GLASS_OPACITY, -1) }
+            .getOrNull()?.takeIf { it in 0..100 }
+
+    fun writeReaderGlassOpacity(context: Context, value: Int) {
+        context.defaultSharedPreferences.edit().putInt(READER_GLASS_OPACITY, value.coerceIn(0, 100)).apply()
+    }
+
+    fun resetReaderGlassOpacity(context: Context) {
+        context.defaultSharedPreferences.edit().remove(READER_GLASS_OPACITY).apply()
+    }
+
     val keys: Set<String> = setOf(ENGINE, COLOR_MODE, SEED_ARGB, PALETTE_STYLE, GLASS, FONT_SCALE)
     val paletteStyles: Set<String> = setOf("TONAL_SPOT", "NEUTRAL", "VIBRANT", "EXPRESSIVE")
 
@@ -140,4 +155,22 @@ fun rememberUiGlassBlurStrength(): UiGlassBlurStrength {
         onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
     return strength
+}
+
+/** Independent subscription: no whole-theme recompose or opacity default migration. */
+@Composable
+fun rememberUiReaderGlassOpacity(): Int? {
+    val context = LocalContext.current
+    var opacity by remember(context) { mutableStateOf(UiDesignPreferences.readReaderGlassOpacity(context)) }
+    DisposableEffect(context) {
+        val prefs = context.defaultSharedPreferences
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == null || key == UiDesignPreferences.READER_GLASS_OPACITY)
+                opacity = UiDesignPreferences.readReaderGlassOpacity(context)
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        opacity = UiDesignPreferences.readReaderGlassOpacity(context)
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    return opacity
 }
