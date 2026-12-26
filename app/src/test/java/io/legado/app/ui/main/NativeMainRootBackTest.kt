@@ -439,4 +439,78 @@ class NativeMainRootBackTest {
         }
     }
 
+    @Test fun actualQuietOrdinaryRootsAndEinkFallback() {
+        assumeTrue(System.getProperty("native.qa.resources.enabled") == "true")
+        assumeTrue(System.getProperty("native.qa.mainShell.enabled") == "true")
+        val app = RuntimeEnvironment.getApplication()
+        app.injectAsAppCtx()
+        @Suppress("DEPRECATION")
+        val fixture = checkNotNull(shadowOf(app.packageManager).getInternalMutablePackageInfo(app.packageName))
+        @Suppress("DEPRECATION")
+        if (fixture.signatures.isNullOrEmpty()) fixture.signatures = arrayOf(Signature(byteArrayOf(11, 12, 13)))
+        val prefs = app.defaultSharedPreferences
+        val keys = UiDesignPreferences.keys + setOf(PreferKey.themeMode)
+        val saved = prefs.all.filterKeys { it in keys }
+        val oldEink = AppConfig.isEInkMode
+        val oldTheme = AppConfig.themeMode
+        try {
+            AppConfig.themeMode = "1"
+            AppConfig.isEInkMode = false
+            for (engine in io.legado.app.lib.theme.UiDesignEngine.entries) {
+                UiDesignPreferences.write(app, UiDesignPreferences.read(app).copy(engine = engine, glass = false))
+                val routes = listOf(io.legado.app.ui.about.AboutActivity::class.java,
+                    io.legado.app.ui.config.BookInfoManageActivity::class.java)
+                for (route in routes) {
+                    val owner = Robolectric.buildActivity(route).create().start().resume().visible()
+                    try {
+                        val activity = owner.get()
+                        val root = activity.window.decorView
+                        repeat(12) {
+                            Snapshot.sendApplyNotifications()
+                            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
+                            activity.supportFragmentManager.executePendingTransactions()
+                            root.measure(View.MeasureSpec.makeMeasureSpec(390, View.MeasureSpec.EXACTLY),
+                                View.MeasureSpec.makeMeasureSpec(820, View.MeasureSpec.EXACTLY))
+                            root.layout(0, 0, 390, 820)
+                        }
+                        assertTrue("Actual quiet route ${route.simpleName} attached", root.isAttachedToWindow)
+                        assertTrue("Actual quiet route ${route.simpleName} measured", root.width > 0 && root.height > 0)
+                        val dispatcher = activity.onBackPressedDispatcher
+                        assertFalse("Quiet ${route.simpleName} must release Android Back", dispatcher.hasEnabledCallbacks())
+                        dispatcher.dispatchOnBackStarted(BackEventCompat(0f, 410f, .25f, BackEventCompat.EDGE_LEFT))
+                        dispatcher.dispatchOnBackProgressed(BackEventCompat(40f, 410f, .65f, BackEventCompat.EDGE_LEFT))
+                        dispatcher.dispatchOnBackCancelled()
+                        assertFalse(activity.isFinishing)
+                        assertSame(root, activity.window.decorView)
+                        assertFalse(dispatcher.hasEnabledCallbacks())
+                    } finally { owner.pause().stop().destroy() }
+                }
+            }
+            AppConfig.isEInkMode = true
+            val owner = Robolectric.buildActivity(io.legado.app.ui.about.AboutActivity::class.java)
+                .create().start().resume().visible()
+            try {
+                val activity = owner.get()
+                assertTrue("E-ink keeps original terminal Back owner", activity.onBackPressedDispatcher.hasEnabledCallbacks())
+                activity.onBackPressedDispatcher.onBackPressed()
+                assertTrue(activity.isFinishing)
+            } finally { owner.pause().stop().destroy() }
+        } finally {
+            AppConfig.themeMode = oldTheme
+            AppConfig.isEInkMode = oldEink
+            prefs.edit().also { editor ->
+                keys.forEach { editor.remove(it) }
+                saved.forEach { (key, value) -> when (value) {
+                    is Boolean -> editor.putBoolean(key, value)
+                    is Int -> editor.putInt(key, value)
+                    is Float -> editor.putFloat(key, value)
+                    is String -> editor.putString(key, value)
+                    is Long -> editor.putLong(key, value)
+                    is Set<*> -> editor.putStringSet(key, value.filterIsInstance<String>().toSet())
+                    else -> Unit
+                } }
+            }.commit()
+        }
+    }
+
 }

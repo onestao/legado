@@ -663,8 +663,8 @@ class GateTests(unittest.TestCase):
         q=DEFS
         q["validate_predictive_source"](SCRIPT.parent.parent.parent)
         self.assertEqual({g:len(ms) for g,ms in q["PREDICTIVE_GROUPS"].items()},
-            {"predictive-binding":8,"predictive-main":3,"predictive-rate":3,"predictive-player":2,"predictive-search":5})
-        self.assertEqual(len(q["PREDICTIVE_XML_ONLY"]),21)
+            {"predictive-binding":8,"predictive-main":4,"predictive-rate":3,"predictive-player":2,"predictive-search":5})
+        self.assertEqual(len(q["PREDICTIVE_XML_ONLY"]),22)
         self.assertFalse(q["PREDICTIVE_XML_ONLY"] & set(q["EXACT_NATIVE_CAPTURES"]))
         self.assertEqual(sorted(map(len,q["PREDICTIVE_CORE"].values())),[3,3,6])
         for group,methods in q["PREDICTIVE_GROUPS"].items():

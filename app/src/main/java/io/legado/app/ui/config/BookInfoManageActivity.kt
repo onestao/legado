@@ -16,6 +16,9 @@ import io.legado.app.utils.toastOnUi
 import io.legado.app.utils.viewbindingdelegate.viewBinding
 
 class BookInfoManageActivity : BaseActivity<ActivityThemeManageBinding>() {
+    // Quiet page exits belong to Android; existing modal owners remain unchanged.
+    override val usePlatformRootBack get() = !io.legado.app.help.config.AppConfig.isEInkMode
+
 
     override val binding by viewBinding(ActivityThemeManageBinding::inflate)
 

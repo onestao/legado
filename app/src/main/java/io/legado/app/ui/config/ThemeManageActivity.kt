@@ -149,6 +149,9 @@ import java.util.Locale
 class ThemeManageActivity : BaseActivity<ActivityThemeManageBinding>(),
     ColorPickerDialogListener,
     FontSelectDialog.CallBack {
+    // Quiet page exits belong to Android; existing modal owners remain unchanged.
+    override val usePlatformRootBack get() = !AppConfig.isEInkMode
+
 
     override val binding by viewBinding(ActivityThemeManageBinding::inflate)
 

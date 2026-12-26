@@ -62,6 +62,9 @@ import kotlinx.coroutines.launch
  */
 class ReplaceRuleActivity : VMBaseActivity<ActivityReplaceRuleBinding, ReplaceRuleViewModel>(),
     SelectActionBar.CallBack {
+    // Quiet page exits belong to Android; existing modal owners remain unchanged.
+    override val usePlatformRootBack get() = !io.legado.app.help.config.AppConfig.isEInkMode
+
     override val binding by viewBinding(ActivityReplaceRuleBinding::inflate)
     override val viewModel by viewModels<ReplaceRuleViewModel>()
     private val importRecordKey = "replaceRuleRecordKey"

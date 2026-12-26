@@ -72,6 +72,9 @@ class BookshelfManageActivity :
     BookAdapter.CallBack,
     SourcePickerDialog.Callback,
     GroupSelectDialog.CallBack {
+    // Quiet page exits belong to Android; existing modal owners remain unchanged.
+    override val usePlatformRootBack get() = !AppConfig.isEInkMode
+
 
     override val binding by viewBinding(ActivityArrangeBookBinding::inflate)
     override val viewModel by viewModels<BookshelfManageViewModel>()

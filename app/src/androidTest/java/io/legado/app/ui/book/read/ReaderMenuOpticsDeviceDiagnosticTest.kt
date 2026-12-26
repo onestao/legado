@@ -143,7 +143,9 @@ class ReaderMenuOpticsDeviceDiagnosticTest {
         var changed = 0.0
         var fine = 0.0
         var n = 0
-        for (y in roi.top until roi.bottom-1 step 2) for (x in roi.left until roi.right step 2) {
+        // Both vertical edge parities are necessary: the four-pixel source stripes
+        // can align exactly between even-sampled rows in one region.
+        for (y in roi.top until roi.bottom-1) for (x in roi.left until roi.right step 2) {
             val d = luma(a.getPixel(x,y))-luma(b.getPixel(x,y))
             val dy = luma(a.getPixel(x,y+1))-luma(b.getPixel(x,y+1))
             changed += abs(d)
@@ -365,7 +367,9 @@ class ReaderMenuOpticsDeviceDiagnosticTest {
                     for((region,roi)in bounds){
                         val raw=metrics(rawA,rawB,roi)
                         assertTrue("Nontrivial source A/B input $region",raw.changed>3.0)
-                        val opaque=sampled[UiGlassBlurStrength.OFF.name]?.get(region)
+                        assertTrue("Nontrivial source fine-edge input $region",raw.fineDifferenceEdge>3.0)
+                        val opaque=checkNotNull(sampled[UiGlassBlurStrength.OFF.name]?.get(region))
+                        assertTrue("OFF does not reveal controlled content in $region",opaque.changed<1.0 && opaque.fineDifferenceEdge<1.0)
                         for(strength in listOf(UiGlassBlurStrength.HIGH,UiGlassBlurStrength.MEDIUM)){
                             val live=sampled[strength.name]?.get(region)
                             // A later admission can reveal a new region not

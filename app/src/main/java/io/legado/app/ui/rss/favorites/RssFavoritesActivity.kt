@@ -36,6 +36,9 @@ import kotlinx.coroutines.withContext
 
 /** Native Compose chrome, existing real pager and per-group RSS Fragments. */
 class RssFavoritesActivity : BaseActivity<ActivityRssFavoritesBinding>() {
+    // Quiet page exits belong to Android; existing modal owners remain unchanged.
+    override val usePlatformRootBack get() = !io.legado.app.help.config.AppConfig.isEInkMode
+
 
     override val binding by viewBinding(ActivityRssFavoritesBinding::inflate)
     private var groups by mutableStateOf<List<String>>(emptyList())

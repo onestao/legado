@@ -93,6 +93,9 @@ class BookInfoComposeActivity :
     ChangeBookSourceDialog.CallBack,
     ChangeCoverDialog.CallBack,
     VariableDialog.Callback {
+    // Quiet page exits belong to Android; existing modal owners remain unchanged.
+    override val usePlatformRootBack get() = !AppConfig.isEInkMode
+
 
     private lateinit var composeView: ComposeView
     private lateinit var refreshLayout: SwipeRefreshLayout

@@ -411,7 +411,8 @@ PREDICTIVE_GROUPS = {
     "predictive-main": methods(PREDICTIVE_MAIN,
         "actualFolderAndTabCancelCommitAndQuietRootRelease",
         "actualSidebarRevealCancelCommitAndStaleTerminalLease",
-        "actualSettingRoutesReleaseNativeRootAndRetainWindowOwner"),
+        "actualSettingRoutesReleaseNativeRootAndRetainWindowOwner",
+        "actualQuietOrdinaryRootsAndEinkFallback"),
     "predictive-rate": methods(PREDICTIVE_RATE,
         "materialGlobalRateNativeProgressCancelAndCommit",
         "miuixGlobalRateNativeProgressCancelAndCommit",
@@ -426,7 +427,7 @@ PREDICTIVE_GROUPS = {
         "replacedRealPreviewSameUrlDoesNotReceiveStaleBack",
         "actualSearchPreviewEmptyRefillConsumesStaleTerminal"),
 }
-PREDICTIVE_COUNTS = {"predictive-binding":8,"predictive-main":3,"predictive-rate":3,"predictive-player":2,"predictive-search":5}
+PREDICTIVE_COUNTS = {"predictive-binding":8,"predictive-main":4,"predictive-rate":3,"predictive-player":2,"predictive-search":5}
 PREDICTIVE_XML_ONLY = {m for names in PREDICTIVE_GROUPS.values() for m in names}
 PREDICTIVE_CORE = {
     "io.legado.app.ui.widget.compose.PredictiveBackGestureSessionTest": {
@@ -624,7 +625,7 @@ def validate_manifest():
     predictive = [m for names in PREDICTIVE_GROUPS.values() for m in names]
     core = {f"{cls}.{name}" for cls,names in PREDICTIVE_CORE.items() for name in names}
     if ({g:len(v) for g,v in PREDICTIVE_GROUPS.items()}!=PREDICTIVE_COUNTS
-            or len(predictive)!=21 or len(set(predictive))!=21 or set(predictive)&prior
+            or len(predictive)!=22 or len(set(predictive))!=22 or set(predictive)&prior
             or set(predictive)!=PREDICTIVE_XML_ONLY or set(predictive)&set(EXACT_NATIVE_CAPTURES)
             or sorted(map(len,PREDICTIVE_CORE.values()))!=[3,3,6] or len(core)!=12
             or core&(prior|set(predictive)|{f"{cls}.{m}" for cls,ms in CORE.items() for m in ms})

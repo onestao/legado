@@ -37,7 +37,7 @@ case "$GROUP" in
   engine-archive-ui) EXPECTED=2 ;;
   player-underlap-ui) EXPECTED=3 ;;
   predictive-binding) EXPECTED=8 ;;
-  predictive-main) EXPECTED=3 ;;
+  predictive-main) EXPECTED=4 ;;
   predictive-player) EXPECTED=2 ;;
   role-popup-ui) EXPECTED=3 ;;
   predictive-rate) EXPECTED=3 ;;

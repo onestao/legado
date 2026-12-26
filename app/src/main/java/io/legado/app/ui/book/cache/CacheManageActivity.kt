@@ -46,6 +46,9 @@ class CacheManageActivity :
     VMBaseActivity<ActivityCacheManageBinding, CacheManageViewModel>(),
     CacheManageAdapter.Callback,
     CacheChapterDialog.Callback {
+    // Quiet page exits belong to Android; existing modal owners remain unchanged.
+    override val usePlatformRootBack get() = !io.legado.app.help.config.AppConfig.isEInkMode
+
 
     companion object {
         const val EXTRA_INITIAL_SEARCH_KEY = "initialSearchKey"

@@ -313,7 +313,7 @@ def verify_predictive_native(root, identity, existing):
         require(json.loads((directory/"execution-profile.json").read_text())==predictive_profile(group,identity),
                 "wrong predictive native execution profile")
         additional|=actual
-    require(len(additional)==21,"wrong exact predictive native method count")
+    require(len(additional)==22,"wrong exact predictive native method count")
     return additional
 
 
@@ -395,11 +395,11 @@ def verify(root, identity):
     chapter_core=verify_chapter_core(root/"legado-compose-chapter-core",identity)
     require(not chapter_core&(core3|core4|playback|original_native|predictive_core),"duplicate chapter core methods")
     predictive_native=verify_predictive_native(root,identity,original_native|core3|core4|playback|predictive_core|chapter_core)
-    require(len(original_native|predictive_native)==173,"wrong complete predictive native logical count")
+    require(len(original_native|predictive_native)==174,"wrong complete predictive native logical count")
     underlap=verify_player_underlap(root,identity,original_native|predictive_native|core3|core4|playback|predictive_core|chapter_core)
-    require(len(original_native|predictive_native|underlap)==176,"wrong complete player underlap logical count")
+    require(len(original_native|predictive_native|underlap)==177,"wrong complete player underlap logical count")
     role=verify_role_ux(root,identity,original_native|predictive_native|underlap|core3|core4|playback|predictive_core|chapter_core)
-    require(len(original_native|predictive_native|underlap|role)==179,"wrong complete role logical count")
+    require(len(original_native|predictive_native|underlap|role)==180,"wrong complete role logical count")
     # Keep the established receipt line for old evidence consumers. The extra
     # line is mandatory only for new source runs containing these Phase6 gates.
     print("PASS full same-run acceptance: 25 exact core + 66 native, no failures/skips/timeouts")
@@ -413,9 +413,9 @@ def verify(root, identity):
     print("PASS engine archive navigation and restore: 2 exact additional methods, 4 captures, no failures/skips/timeouts; software UI evidence only")
     print("PASS chapter handoff/audio queue 13 + role presentation 3 exact JVM methods, no failures/skips; not actual transition latency")
     print("PASS predictive Back core: 12 exact JVM methods, no failures/skips; original 25+9 unchanged")
-    print("PASS predictive Back software hosts: 21 exact XML-only native methods, no failures/skips/timeouts; 173 logical native methods; real OS gesture/device animation not accepted here")
-    print("PASS real player underlap: 3 exact native software methods, 2 captures, 176 logical native; not real hardware optical seam proof")
-    print("PASS role popup/library: 3 exact native methods, 4 captures, 179 logical native; not actual voice audition/device route proof")
+    print("PASS predictive Back software hosts: 22 exact XML-only native methods, no failures/skips/timeouts; 174 logical native methods; real OS gesture/device animation not accepted here")
+    print("PASS real player underlap: 3 exact native software methods, 2 captures, 177 logical native; not real hardware optical seam proof")
+    print("PASS role popup/library: 3 exact native methods, 4 captures, 180 logical native; not actual voice audition/device route proof")
     print(json.dumps(proof, sort_keys=True))
 
 def main():

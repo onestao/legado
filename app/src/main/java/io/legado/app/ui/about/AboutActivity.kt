@@ -19,6 +19,9 @@ import io.legado.app.utils.viewbindingdelegate.viewBinding
 
 
 class AboutActivity : BaseActivity<ActivityAboutBinding>() {
+    // Quiet page exits belong to Android; existing modal owners remain unchanged.
+    override val usePlatformRootBack get() = !io.legado.app.help.config.AppConfig.isEInkMode
+
 
     override val binding by viewBinding(ActivityAboutBinding::inflate)
 

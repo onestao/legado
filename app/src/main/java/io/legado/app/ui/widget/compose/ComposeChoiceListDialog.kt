@@ -22,6 +22,8 @@ import io.legado.app.R
 
 class ComposeChoiceListDialog : ComposeDialogFragment() {
 
+    override val predictiveDismissPreview = true
+
     private var onSelected: ((Int) -> Unit)? = null
 
     override fun onCreateView(

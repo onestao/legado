@@ -27,6 +27,9 @@ import io.legado.app.utils.viewbindingdelegate.viewBinding
  */
 class TocActivity : VMBaseActivity<ActivityChapterListBinding, TocViewModel>(),
     TxtTocRuleDialog.CallBack {
+    // Quiet page exits belong to Android; existing modal owners remain unchanged.
+    override val usePlatformRootBack get() = !io.legado.app.help.config.AppConfig.isEInkMode
+
 
     override val binding by viewBinding(ActivityChapterListBinding::inflate)
     override val viewModel by viewModels<TocViewModel>()

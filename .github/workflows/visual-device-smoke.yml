@@ -469,7 +469,7 @@ jobs:
           host_sample() {
             local label="$1" path="visual-device-results/host-resource-$1.txt"
             { date -u; free -m; ps -p "$VISUAL_EMULATOR_PID" -o pid,ppid,stat,rss,vsz,etimes,comm || true
-              for f in /sys/fs/cgroup/memory.current /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory.events; do
+              for f in /sys/fs/cgroup/memory.current /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory.events /sys/fs/cgroup/cpu.stat /proc/pressure/cpu /proc/pressure/memory /proc/pressure/io; do
                 if [ -r "$f" ]; then printf '%s:\n' "$f"; cat "$f"; fi
               done
               timeout 5 adb devices -l || true
@@ -560,6 +560,11 @@ jobs:
             if timeout 5 adb get-state 2>/dev/null | grep -qx device; then
               pull_method_evidence "$log"
               timeout 15 adb logcat -d -t 800 -s AndroidRuntime:E LegadoPlayerOptics:I LegadoG1Main:I > "$log.renderer.txt" || true
+              # Keep each disposable process's bounded crash/ANR and renderer
+              # evidence before another method or guest can overwrite it.
+              timeout 15 adb logcat -b crash -d -t 160 > "$log.crash.txt" || true
+              timeout 15 adb logcat -b events -d -t 350 -s am_proc_died:I am_crash:I am_anr:I wm_on_resume_called:I > "$log.events.txt" || true
+              timeout 15 adb shell dumpsys gfxinfo "$PKG" framestats > "$log.framestats.txt" || true
             fi
             if [ "$log" = visual-device-results/instrumentation-g1-main.txt ]; then
               # Keep bounded fixture-time system evidence before any force-stop or later optical tests.
@@ -606,7 +611,36 @@ jobs:
             test "${#reader_filters[@]}" = 3
             for entry in "${reader_filters[@]}"; do
               [ "$cleanup_failed" = false ] || break
-              run_tests "${entry#*:}" "visual-device-results/instrumentation-${entry%%:*}.txt" </dev/null
+              if [ "${entry%%:*}" = reader-capsule ]; then
+                # Establish the first reduced-motion stage before the fresh
+                # instrumentation process starts; the method still checks
+                # actual ValueAnimator state for both 0 and 1.
+                scale_before="$(timeout 15 adb shell settings get global animator_duration_scale | tr -d '\r')"
+                if [[ "$scale_before" == null || "$scale_before" =~ ^[0-9]+([.][0-9]+)?$ ]] &&
+                   timeout 15 adb shell settings put global animator_duration_scale 0 &&
+                   [[ "$(timeout 15 adb shell settings get global animator_duration_scale | tr -d '\r')" =~ ^0(\.0+)?$ ]]; then
+                  printf 'prior=%s pre_process=0\n' "$scale_before" > visual-device-results/reader-capsule-scale-before.txt
+                  run_tests "${entry#*:}" "visual-device-results/instrumentation-${entry%%:*}.txt" </dev/null
+                else
+                  mark_group_failure "reader capsule initial scale0 setup not verified"
+                fi
+                restored=0
+                if [[ "$scale_before" == null ]]; then
+                  timeout 15 adb shell settings delete global animator_duration_scale || restored=1
+                elif [[ "$scale_before" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+                  timeout 15 adb shell settings put global animator_duration_scale "$scale_before" || restored=1
+                else
+                  restored=1
+                fi
+                [[ "$(timeout 15 adb shell settings get global animator_duration_scale | tr -d '\r')" == "$scale_before" ]] || restored=1
+                printf 'prior=%s restored_ok=%s\n' "$scale_before" "$((1-restored))" > visual-device-results/reader-capsule-scale-restored.txt
+                if [ "$restored" -ne 0 ]; then
+                  mark_group_failure "reader capsule scale restoration not verified"
+                  cleanup_failed=true
+                fi
+              else
+                run_tests "${entry#*:}" "visual-device-results/instrumentation-${entry%%:*}.txt" </dev/null
+              fi
             done
           fi
           if [ "$cleanup_failed" = true ]; then

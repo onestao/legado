@@ -169,6 +169,9 @@ class BookInfoActivity :
     ChangeBookSourceDialog.CallBack,
     ChangeCoverDialog.CallBack,
     VariableDialog.Callback {
+    // Quiet page exits belong to Android; existing modal owners remain unchanged.
+    override val usePlatformRootBack get() = !AppConfig.isEInkMode
+
 
     private enum class DetailPage {
         INTRO, TOC

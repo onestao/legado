@@ -49,6 +49,9 @@ import java.util.Date
 import java.util.Locale
 
 class ReadRecordActivity : BaseActivity<ActivityReadRecordBinding>() {
+    // Quiet page exits belong to Android; existing modal owners remain unchanged.
+    override val usePlatformRootBack get() = !AppConfig.isEInkMode
+
 
     override val binding by viewBinding(ActivityReadRecordBinding::inflate)
 

@@ -23,6 +23,9 @@ import kotlinx.coroutines.withContext
 
 /** Native Compose chrome; the existing local image/font WebView renderer stays native. */
 class ReaderAssetPreviewActivity : BaseActivity<ViewBinding>() {
+    // Quiet page exits belong to Android; existing modal owners remain unchanged.
+    override val usePlatformRootBack get() = !io.legado.app.help.config.AppConfig.isEInkMode
+
     private lateinit var root: ComposeView
     override val binding: ViewBinding by lazy {
         root = ComposeView(this).apply {

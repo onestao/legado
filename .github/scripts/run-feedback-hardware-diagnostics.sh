@@ -82,5 +82,59 @@ if fresh; then
 else
     mkdir -p "$OUT/settings-back";printf 'NOT_RUN: fresh disposable fixture failed\n' > "$OUT/settings-back/result.txt";overall=1
 fi
+if fresh; then
+    mkdir -p "$OUT/ordinary-back"
+    set +e
+    bash .github/scripts/run-ordinary-predictive-device.sh "$SERIAL" "$OUT/ordinary-back" > "$OUT/ordinary-back/wrapper.log" 2>&1
+    code=$?
+    set -e
+    printf '%s\n' "$code" > "$OUT/ordinary-back/wrapper.exit"
+    if [[ "$code" == 0 ]]; then printf 'OS_CROSS_ACTIVITY_METHOD_AND_PROTO_PASS; whole display held review required\n' > "$OUT/ordinary-back/result.txt"; else printf 'FAIL_OR_NOT_PROVED\n' > "$OUT/ordinary-back/result.txt"; overall=1; fi
+else
+    mkdir -p "$OUT/ordinary-back";printf 'NOT_RUN: fresh disposable fixture failed\n' > "$OUT/ordinary-back/result.txt";overall=1
+fi
+# ChoiceDialog is real composited pixels but synthetic AndroidX dispatcher, not OS input.
+# Establish system scale BEFORE the disposable app/test starts and restore it.
+choice_scale="$(shell settings get global animator_duration_scale)"
+mkdir -p "$OUT/choice-dialog-back"
+if [[ "$choice_scale" == null || "$choice_scale" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+    set +e
+    (
+        set -euo pipefail
+        restore_choice_scale() {
+            local rc=$? restored=0
+            trap - EXIT
+            set +e
+            if [[ "$choice_scale" == null ]]; then shell settings delete global animator_duration_scale || restored=1
+            else shell settings put global animator_duration_scale "$choice_scale" || restored=1; fi
+            [[ "$(shell settings get global animator_duration_scale)" == "$choice_scale" ]] || restored=1
+            printf 'prior_scale=%s restored_ok=%s\n' "$choice_scale" "$((1-restored))" > "$OUT/choice-dialog-back/scale-restored.txt"
+            [[ "$restored" == 0 ]] || exit 1
+            exit "$rc"
+        }
+        trap restore_choice_scale EXIT
+        shell settings put global animator_duration_scale 1
+        [[ "$(shell settings get global animator_duration_scale)" =~ ^1(\.0+)?$ ]]
+        printf 'scale_before_process=1\n' > "$OUT/choice-dialog-back/scale-before-process.txt"
+        overall=0
+        case_run choice-dialog-back 'io.legado.app.ui.widget.compose.ChoiceDialogPredictiveBackDeviceTest#actualChoiceDialogRevealReverseCancelAndCommitOnRetainedSettings' reader_back_fixture choice-dialog-back \
+            retained-settings.png dialog-full.png dialog-progress60.png dialog-progress100.png dialog-reverse25.png dialog-cancelled.png dialog-committed.png metrics.txt
+        if [[ "$overall" == 0 ]]; then
+            log="$OUT/choice-dialog-back/instrumentation.txt"
+            [[ "$(grep -Fxc 'INSTRUMENTATION_STATUS: test=actualChoiceDialogRevealReverseCancelAndCommitOnRetainedSettings' "$log")" == 2 ]]
+            [[ "$(grep -Fxc 'INSTRUMENTATION_STATUS: class=io.legado.app.ui.widget.compose.ChoiceDialogPredictiveBackDeviceTest' "$log")" == 2 ]]
+            [[ "$(grep -Fxc 'INSTRUMENTATION_STATUS_CODE: 1' "$log")" == 1 ]]
+            [[ "$(grep -Fxc 'INSTRUMENTATION_STATUS_CODE: 0' "$log")" == 1 ]]
+            grep -Fq 'commitHeldTransform=true' "$OUT/choice-dialog-back/metrics.txt"
+        fi
+        exit "$overall"
+    )
+    choice_code=$?
+    set -e
+    [[ "$choice_code" == 0 ]] || overall=1
+else
+    printf 'NOT_RUN: invalid animation scale receipt\n' > "$OUT/choice-dialog-back/result.txt"
+    overall=1
+fi
 printf 'feedback_cases_exit=%s; reader admission and actual pixel proof must be adjudicated separately\n' "$overall" > "$OUT/summary.txt"
 exit "$overall"

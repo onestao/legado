@@ -925,6 +925,182 @@ class MainChromeInteractiveDeviceTest {
         }
     }
 
+    @Test fun actualQuietOrdinaryActivityCrossActivityPredictiveBack() {
+        requireFixture()
+        assertEquals("Dedicated disposable emulator-only fixture", "true",
+            InstrumentationRegistry.getArguments().getString("legadoPredictiveOrdinaryFixture"))
+        assertTrue(Build.VERSION.SDK_INT >= 34)
+        assertEquals(2, Settings.Secure.getInt(app.contentResolver, "navigation_mode", -1))
+        assertTrue(android.animation.ValueAnimator.areAnimatorsEnabled())
+        assertFalse(BaseReadAloudService.isRun)
+        assertFalse(AudioPlayService.isRun)
+        val evidence=File(app.filesDir,"visual-device-instrumentation/predictive-ordinary").apply { mkdirs() }
+        val automation=inst.uiAutomation
+        val log=File(evidence,"metrics.txt")
+        log.writeText("sdk=${Build.VERSION.SDK_INT} navigation_mode=2 source=GLOBAL_TOUCHSCREEN\n")
+        var resumedPage: Activity?=null
+        val application=app.applicationContext as Application
+        val tracker=object:Application.ActivityLifecycleCallbacks {
+            override fun onActivityCreated(a:Activity,b:Bundle?) {}
+            override fun onActivityStarted(a:Activity) {}
+            override fun onActivityResumed(a:Activity) { resumedPage=a }
+            override fun onActivityPaused(a:Activity) { if(resumedPage===a) resumedPage=null }
+            override fun onActivityStopped(a:Activity) {}
+            override fun onActivitySaveInstanceState(a:Activity,b:Bundle) {}
+            override fun onActivityDestroyed(a:Activity) { if(resumedPage===a) resumedPage=null }
+        }
+        fun <T> bounded(label:String, block:()->T):T {
+            val task=FutureTask(java.util.concurrent.Callable { block() })
+            Thread(task,"settings-predictive-$label").apply {isDaemon=true;start()}
+            try { return task.get(6,TimeUnit.SECONDS) }
+            catch(f:ExecutionException) {throw(f.cause?:f)}
+            catch(_:TimeoutException) {task.cancel(true);throw AssertionError("Settings predictive deadline: $label")}
+        }
+        fun capture(name:String):Pair<Int,Int> = bounded("screen") {
+            val bitmap=checkNotNull(automation.takeScreenshot())
+            try {
+                File(evidence,"$name.png").outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG,100,it)) }
+                bitmap.width to bitmap.height
+            } finally { bitmap.recycle() }
+        }
+        fun dump(name:String) = bounded("window-dump") {
+            val pipe=automation.executeShellCommand("dumpsys window --proto")
+            ParcelFileDescriptor.AutoCloseInputStream(pipe).use { input ->
+                val file=File(evidence,"$name-window.pb")
+                file.outputStream().use { output ->
+                    val buffer=ByteArray(8192)
+                    var total=0
+                    while(true) {
+                        val n=input.read(buffer); if(n<0) break
+                        total+=n;check(total<=16*1024*1024) {"WindowManager dump too large"}
+                        output.write(buffer,0,n)
+                    }
+                    assertTrue(total>0)
+                }
+            }
+        }
+        fun awaitPage(type:Class<out Activity>, expectedSection:String?=null):Activity {
+            val deadline=SystemClock.uptimeMillis()+12_000
+            while(SystemClock.uptimeMillis()<deadline) {
+                val active=main("actual ordinary window") {
+                    resumedPage?.takeIf { type.isInstance(it) && !it.isFinishing && !it.isDestroyed &&
+                        it.hasWindowFocus() && (it !is ConfigActivity ||
+                            it.intent.getStringExtra(AppearanceSettingsRoutes.SECTION_EXTRA)==expectedSection &&
+                            it.supportFragmentManager.findFragmentById(R.id.configFrameLayout)?.isResumed==true) }
+                }
+                if(active!=null)return active
+                SystemClock.sleep(100)
+            }
+            fail("Actual page never became resumed/focused: ${type.simpleName} section=$expectedSection")
+            error("unreachable")
+        }
+        fun gesture(w:Int,h:Int,terminal:Int,held:()->Unit) {
+            val down=SystemClock.uptimeMillis();val y=h/2f
+            var last=1;var finished=false
+            fun send(action:Int, x:Int) {
+                assertTrue("Real system input rejected $action",bounded("touch") {
+                    val event=MotionEvent.obtain(down,SystemClock.uptimeMillis(),action,x.toFloat(),y,0)
+                    event.source=InputDevice.SOURCE_TOUCHSCREEN
+                    try { automation.injectInputEvent(event,true) } finally {event.recycle()}
+                })
+            }
+            send(MotionEvent.ACTION_DOWN,last)
+            try {
+                repeat(10) { i -> SystemClock.sleep(32);last=1+(w*4/5-1)*(i+1)/10;send(MotionEvent.ACTION_MOVE,last) }
+                SystemClock.sleep(220);held()
+                send(terminal,last);finished=true
+            } finally { if(!finished)send(MotionEvent.ACTION_CANCEL,last) }
+        }
+        fun assertQuiet(a:androidx.activity.ComponentActivity) = main("quiet settings dispatcher") {
+            assertFalse("Actual quiet ordinary route must release app Back callback",a.onBackPressedDispatcher.hasEnabledCallbacks())
+            assertFalse(a.isFinishing)
+        }
+        val prefs=app.defaultSharedPreferences
+        val keys=UiDesignPreferences.keys+setOf(PreferKey.themeMode,PreferKey.defaultHomePage,
+            PreferKey.mainDoubleBackExit,PreferKey.defaultToRead,PreferKey.autoRefresh,
+            PreferKey.autoCheckNewBackup,"autoUpdateVariant")
+        val saved=prefs.all.filterKeys {it in keys}
+        val oldEink=AppConfig.isEInkMode
+        val savedLocal=mapOf("privacyPolicyOk" to LocalConfig.contains("privacyPolicyOk"),
+            "appVersionCode" to LocalConfig.contains("appVersionCode"),"password" to LocalConfig.contains("password"))
+        val oldPrivacy=LocalConfig.privacyPolicyOk
+        val oldVersion=LocalConfig.versionCode
+        assertTrue(LocalConfig.password.isNullOrEmpty())
+        val oldPasswordPresent=LocalConfig.password!=null
+        main("register actual settings lifecycle tracker") {application.registerActivityLifecycleCallbacks(tracker)}
+        try {
+            LocalConfig.privacyPolicyOk=true
+            LocalConfig.versionCode=app.packageManager.getPackageInfo(app.packageName,0).longVersionCode
+            LocalConfig.password=""
+            prefs.edit().putString(PreferKey.themeMode,"1").putString(PreferKey.defaultHomePage,"bookshelf")
+                .putBoolean(PreferKey.mainDoubleBackExit,false).putBoolean(PreferKey.defaultToRead,false)
+                .putBoolean(PreferKey.autoRefresh,false).putBoolean(PreferKey.autoCheckNewBackup,false)
+                .putBoolean("autoUpdateVariant",false).commit()
+            AppConfig.isEInkMode=false
+            UiDesignPreferences.write(app,UiDesignPreferences.read(app).copy(engine=UiDesignEngine.MATERIAL_EXPRESSIVE,glass=false))
+            MainSession().use { scenario ->
+                scenario.launch(checkNotNull(app.packageManager.getLaunchIntentForPackage(app.packageName)))
+                scenario.onActivity { a ->
+                    a.startActivity(Intent(a,ConfigActivity::class.java).putExtra("configTag",ConfigTag.THEME_CONFIG)
+                        .putExtra(AppearanceSettingsRoutes.SECTION_EXTRA,AppearanceSection.HOME.name))
+                }
+                val parent=awaitPage(ConfigActivity::class.java,AppearanceSection.HOME.name) as ConfigActivity
+                assertQuiet(parent)
+                val (w,h)=capture("settings-parent-before")
+                assertTrue(w>0 && h>w)
+                main("launch actual navigation bar destination from its appearance section") {
+                    parent.startActivity(Intent(parent,io.legado.app.ui.config.NavigationBarManageActivity::class.java))
+                }
+                val child=awaitPage(io.legado.app.ui.config.NavigationBarManageActivity::class.java)
+                    as androidx.activity.ComponentActivity
+                assertQuiet(child);capture("settings-child-before");dump("settings-child-before")
+                gesture(w,h,MotionEvent.ACTION_CANCEL) {capture("settings-child-held");dump("settings-child-held")}
+                assertSame(child,awaitPage(child.javaClass));assertQuiet(child)
+                SystemClock.sleep(320);capture("settings-child-cancelled");dump("settings-child-cancelled")
+                gesture(w,h,MotionEvent.ACTION_UP) {capture("settings-child-commit-held");dump("settings-child-commit-held")}
+                assertSame(parent,awaitPage(ConfigActivity::class.java,AppearanceSection.HOME.name))
+                assertQuiet(parent);SystemClock.sleep(320);capture("settings-parent-return");dump("settings-parent-return")
+                gesture(w,h,MotionEvent.ACTION_UP) {capture("settings-parent-held");dump("settings-parent-held")}
+                waitFor(scenario,"Actual Main survives settings return") { it.hasWindowFocus() }
+                capture("main-before-list")
+                scenario.onActivity { a ->
+                    a.startActivity(Intent(a,io.legado.app.ui.book.bookmark.AllBookmarkActivity::class.java))
+                }
+                val list=awaitPage(io.legado.app.ui.book.bookmark.AllBookmarkActivity::class.java)
+                    as androidx.activity.ComponentActivity
+                assertQuiet(list);capture("list-before");dump("list-before")
+                gesture(w,h,MotionEvent.ACTION_CANCEL) {capture("list-held");dump("list-held")}
+                assertSame(list,awaitPage(list.javaClass));assertQuiet(list)
+                SystemClock.sleep(320);capture("list-cancelled");dump("list-cancelled")
+                gesture(w,h,MotionEvent.ACTION_UP) {capture("list-commit-held");dump("list-commit-held")}
+                waitFor(scenario,"Actual Main survives bookmark list return") {it.hasWindowFocus()}
+                SystemClock.sleep(320);capture("main-return");dump("main-return")
+                log.appendText("ACTUAL_ORDINARY_ACTIVITY_CROSS_ACTIVITY_CANCEL_AND_COMMIT=PASS\nWM_TYPE_AND_WHOLE_DISPLAY_HELD_REVIEW=REQUIRED\n")
+            }
+        } finally {
+            main("unregister and close only the disposable settings fixture") {
+                resumedPage?.takeUnless{it is MainActivity}?.finish();application.unregisterActivityLifecycleCallbacks(tracker)
+            }
+            prefs.edit().also { editor ->
+                keys.forEach {editor.remove(it)}
+                saved.forEach{(key,value)->when(value){
+                    is String -> editor.putString(key,value)
+                    is Boolean -> editor.putBoolean(key,value)
+                    is Int -> editor.putInt(key,value)
+                    is Long -> editor.putLong(key,value)
+                    is Float -> editor.putFloat(key,value)
+                    is Set<*> -> editor.putStringSet(key,value.filterIsInstance<String>().toSet())
+                    else -> Unit
+                }}
+            }.commit()
+            LocalConfig.privacyPolicyOk=oldPrivacy
+            LocalConfig.versionCode=oldVersion
+            LocalConfig.password=if(oldPasswordPresent) "" else null
+            LocalConfig.edit().also { ed -> savedLocal.filterValues { !it }.keys.forEach {key -> ed.remove(key)} }.commit()
+            AppConfig.isEInkMode=oldEink
+        }
+    }
+
     @Test fun productionMainChromeUsesRealCacheAndSingleRoute() {
         requireFixture()
         checkpoint("fixture verified")
