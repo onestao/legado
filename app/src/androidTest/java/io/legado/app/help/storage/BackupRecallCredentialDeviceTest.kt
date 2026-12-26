@@ -25,6 +25,9 @@ import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.security.KeyStore
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 /** Only a fresh disposable offline emulator may establish this synthetic PIN.
  * No injected result/grant, real user password, screenshot or plaintext output. */
@@ -35,12 +38,48 @@ class BackupRecallCredentialDeviceTest {
     private val pin="739482" // fixture-only; not a user credential
     private val marker="/data/local/tmp/legado-backup-recall-fixture"
     private val keyguard get()=ctx.getSystemService(KeyguardManager::class.java)
+    /** UiAutomation starts an executable directly (Runtime.exec), not a
+     * shell parser. Use a real shell's stdin and a bounded exact exit receipt.
+     * All commands are fixed synthetic fixture operations, never user input.
+     * Suppress output of the commands; never log a PIN or passphrase. */
     private fun shell(command:String):Boolean {
-        val output=ParcelFileDescriptor.AutoCloseInputStream(
-            inst.uiAutomation.executeShellCommand("($command) >/dev/null 2>&1; echo \$?"))
-            .bufferedReader().use{it.readText().trim()}
-        return output=="0"
+        val pipes=inst.uiAutomation.executeShellCommandRw("/system/bin/sh")
+        val task=FutureTask<Boolean>{
+            val script="($command) >/dev/null 2>&1\n" +
+                "status=\$?\nprintf 'LGC_EXIT=%s\\n' \"\$status\"\nexit \"\$status\"\n"
+            ParcelFileDescriptor.AutoCloseOutputStream(pipes[1]).use{
+                it.write(script.toByteArray(Charsets.UTF_8))
+                it.flush()
+            }
+            ParcelFileDescriptor.AutoCloseInputStream(pipes[0]).use{input->
+                val bytes=ByteArray(64)
+                var length=0
+                while(length<bytes.size){
+                    val count=input.read(bytes,length,bytes.size-length)
+                    if(count<0)break
+                    if(count==0)continue
+                    length+=count
+                }
+                length<bytes.size&&String(bytes,0,length,Charsets.UTF_8)=="LGC_EXIT=0\n"
+            }
+        }
+        return try{
+            Thread(task,"backup-recall-fixture-shell").apply{isDaemon=true}.start()
+            task.get(20,TimeUnit.SECONDS)
+        }catch(_:TimeoutException){
+            task.cancel(true)
+            false
+        }finally{
+            // Close both directions even on error or timeout. CI additionally
+            // bounds instrumentation and verifies fixture-owned lock cleanup.
+            pipes.forEach{runCatching{it.close()}}
+        }
     }
+    private fun offline():Boolean = shell(
+        "airplane=\$(settings get global airplane_mode_on) || exit 11; " +
+        "route4=\$(ip -4 route show default) || exit 12; " +
+        "route6=\$(ip -6 route show default) || exit 13; " +
+        "test \"\$airplane\" = 1 && test -z \"\$route4\" && test -z \"\$route6\"")
     private fun await(label:String,condition:()->Boolean){
         val deadline=SystemClock.uptimeMillis()+15_000L
         while(SystemClock.uptimeMillis()<deadline){
@@ -80,7 +119,8 @@ class BackupRecallCredentialDeviceTest {
         require(InstrumentationRegistry.getArguments().getString("backup_recall_fixture")=="disposable-emulator-only")
         require(Build.VERSION.SDK_INT>=33&&
             (Build.FINGERPRINT.lowercase().contains("generic")||Build.MODEL.lowercase().contains("sdk")))
-        check(shell("test \"\$(settings get global airplane_mode_on)\" = 1 && test -z \"\$(ip -4 route show default)\" && test -z \"\$(ip -6 route show default)\""))
+        check(shell("true")&&!shell("false")){"Fixture shell exit status unavailable"}
+        check(offline()){"Fixture must be offline with successful route probes"}
         val kg=checkNotNull(keyguard)
         assertFalse("Refuse non-fixture device credential",kg.isDeviceSecure)
         assertTrue("No prior fixture marker",shell("test ! -e $marker"))
@@ -176,7 +216,7 @@ class BackupRecallCredentialDeviceTest {
             assertEquals(basicClock,BackupProtectionState.lastBasicBackup(ctx))
             assertEquals(BackupProtectionState.AutomaticMode.PAUSED,BackupProtectionState.automaticMode(ctx))
             assertTrue("Only previously encrypted credential remains",prefs.getString("password_v1",null)==encrypted)
-            assertTrue("Network remains offline",shell("test \"\$(settings get global airplane_mode_on)\" = 1 && test -z \"\$(ip -4 route show default)\" && test -z \"\$(ip -6 route show default)\""))
+            assertTrue("Network remains offline",offline())
         }finally{
             password.fill('\u0000')
             prefs.edit().clear().commit()
