@@ -650,6 +650,11 @@ jobs:
             while IFS= read -r file; do pull_evidence "$file"; done < <(python3 .github/scripts/verify-reader-glass-device.py files)
           fi
           timeout 15 adb logcat -d -s LegadoBackdrop:D LegadoG0:I LegadoG1Main:I LegadoPlayerOptics:I LegadoReaderCapsuleQA:I LegadoReaderMenuGlass:D AndroidRuntime:E > visual-device-results/instrumentation-renderer.txt || true
+      - name: Verify exact optical and predictive evidence after collection
+        if: ${{ always() && steps.pin.outputs.has_instrumentation == 'true' }}
+        shell: bash
+        run: |
+          set -euo pipefail
           HAS_G0="${{ steps.pin.outputs.has_g0 }}" HAS_PHASE4="${{ steps.pin.outputs.has_phase4 }}" HAS_READER_GLASS="${{ steps.pin.outputs.has_reader_glass }}" HAS_PREDICTIVE_SYSTEM="${{ steps.pin.outputs.has_predictive_system }}" python3 - <<'PY'
           import os, collections, re
           from pathlib import Path

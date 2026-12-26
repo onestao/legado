@@ -336,7 +336,14 @@ abstract class BaseActivity<VB : ViewBinding>(
     @SuppressLint("ObsoleteSdkInt")
     private fun currentDisplay(): Display? {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            display
+            try {
+                display
+            } catch (_: UnsupportedOperationException) {
+                // A locale/font configuration wrapper may not be associated
+                // with a display during early attachment. The Activity's own
+                // WindowManager is display-bound, not the system primary.
+                window.decorView.display ?: windowManager.defaultDisplay
+            }
         } else {
             windowManager.defaultDisplay
         }

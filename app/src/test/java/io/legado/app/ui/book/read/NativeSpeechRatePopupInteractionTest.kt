@@ -291,6 +291,10 @@ class NativeSpeechRatePopupInteractionTest {
                 settle()
             }
             if (predictive) {
+                // Mount and lay out the same actual QuickSpeedStrip before its
+                // first semantic action, as in the existing non-predictive route.
+                settle()
+                assertEquals(false, tag(host,"player-speed-global").config.getOrNull(SemanticsProperties.Selected))
                 // AndroidX's programmatic native callback dispatch exercises the
                 // actual attached UI route; this is not a physical swipe test.
                 // The synthetic opaque backing makes a fixed corner a real pixel

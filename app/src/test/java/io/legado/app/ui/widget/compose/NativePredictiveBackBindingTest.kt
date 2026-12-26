@@ -1,6 +1,7 @@
 package io.legado.app.ui.widget.compose
 
 import android.app.Application
+import android.os.Looper
 import android.view.View
 import android.widget.FrameLayout
 import androidx.activity.BackEventCompat
@@ -10,6 +11,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.OnBackPressedDispatcher
 import androidx.activity.OnBackPressedDispatcherOwner
 import androidx.activity.setViewTreeOnBackPressedDispatcherOwner
+import androidx.activity.findViewTreeOnBackPressedDispatcherOwner
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleRegistry
 import org.junit.Assert.*
@@ -17,6 +19,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 /** Real AndroidX dispatcher and attached view owner, with synthetic native
@@ -208,7 +211,16 @@ class NativePredictiveBackBindingTest {
         try {
             dialog.setContentView(content)
             dialog.show()
+            // Robolectric schedules the real Dialog ViewRoot attach on the main
+            // looper. Drain only bounded single tasks until that actual attachment,
+            // not all delayed framework callbacks and not a simulated view owner.
+            val looper = shadowOf(Looper.getMainLooper())
+            repeat(24) {
+                if (!content.isAttachedToWindow) looper.runOneTask()
+            }
             assertTrue(content.isAttachedToWindow)
+            assertTrue(checkNotNull(dialog.window).decorView.isAttachedToWindow)
+            assertSame(dialog, content.findViewTreeOnBackPressedDispatcherOwner())
             binding.attach()
             val dispatcher = dialog.onBackPressedDispatcher
             assertTrue(dispatcher.hasEnabledCallbacks())

@@ -78,6 +78,31 @@ class NativeMainRootBackTest {
             val owner = Robolectric.buildActivity(MainActivity::class.java).create().start().resume().visible()
             try {
                 val a = owner.get()
+                // On API 35 the locale/font Context can lack a display during
+                // early creation; verify real window display policy, not a
+                // suppressed refresh call or an invented display ID.
+                @Suppress("DEPRECATION")
+                val windowDisplay = a.window.decorView.display ?: a.windowManager.defaultDisplay
+                val oldHighRefresh = AppConfig.useHighRefreshRate
+                try {
+                    val mode = windowDisplay.mode
+                    val sameResolution = windowDisplay.supportedModes.filter {
+                        it.physicalWidth == mode.physicalWidth && it.physicalHeight == mode.physicalHeight
+                    }
+                    for (high in listOf(false, true)) {
+                        AppConfig.useHighRefreshRate = high
+                        a.applyPreferredRefreshRate()
+                        val expected = if (high) sameResolution.maxByOrNull { it.refreshRate }
+                            else sameResolution.filter { it.refreshRate <= 61f }.maxByOrNull { it.refreshRate }
+                                ?: sameResolution.minByOrNull { it.refreshRate }
+                        assertEquals(expected?.modeId ?: 0, a.window.attributes.preferredDisplayModeId)
+                        assertEquals(expected?.refreshRate ?: if (high) 0f else 60f,
+                            a.window.attributes.preferredRefreshRate, .001f)
+                    }
+                } finally {
+                    AppConfig.useHighRefreshRate = oldHighRefresh
+                    a.applyPreferredRefreshRate()
+                }
                 val dispatcher = a.onBackPressedDispatcher
                 val root = a.findViewById<View>(android.R.id.content)
                 fun settle() {

@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.Settings
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -51,6 +52,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.LooperMode
+import org.robolectric.shadows.ShadowChoreographer
 import splitties.init.injectAsAppCtx
 import java.time.Duration
 
@@ -87,6 +89,9 @@ class NativeSearchBookPreviewBackTest {
         val oldCover = AppConfig.useDefaultCover
         val setter = ValueAnimator::class.java.getMethod("setDurationScale", Float::class.javaPrimitiveType)
         val oldDuration = ValueAnimator::class.java.getMethod("getDurationScale").invoke(null) as Float
+        val oldFramePaused = ShadowChoreographer.isPaused()
+        val oldFrameDelay = ShadowChoreographer.getFrameDelay()
+        val oldAnimatorSetting = Settings.Global.getString(activity.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE)
         val host = ComposeView(activity)
         val root = FrameLayout(activity)
         val width = 360
@@ -103,7 +108,16 @@ class NativeSearchBookPreviewBackTest {
         var dismissals = 0
         val dispatcher = activity.onBackPressedDispatcher
         try {
+            // The Compose window's time-driven animator observes the actual
+            // global setting; the platform ValueAnimator switch alone is not
+            // a deterministic window-recomposer duration-scale fixture.
+            assertTrue(Settings.Global.putFloat(activity.contentResolver,Settings.Global.ANIMATOR_DURATION_SCALE,1f))
             setter.invoke(null, 1f)
+            // PAUSED looper alone doesn't define vsync cadence. Use the same
+            // explicit frame scheduling as the existing native player visual
+            // fixtures; each settle iteration advances one 16ms interval.
+            ShadowChoreographer.setPaused(true)
+            ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
             AppConfig.isEInkMode = eink
             prefs.edit().remove(PreferKey.coverCollectionDay).remove(PreferKey.coverCollectionNight).commit()
             AppConfig.useDefaultCover = true // no Glide/network cover request
@@ -277,10 +291,26 @@ class NativeSearchBookPreviewBackTest {
             assertEquals(0,opens)
             assertEquals(0,loads)
             open()
+            assertEquals("New ordinary preview has no stale predictive frame",PredictiveBackPreview.Idle,visual())
+            val ordinaryCard = checkNotNull(node("search-book-preview-card")).boundsInRoot
+            val ordinaryScrim = cornerRed()
+            val ordinaryStart = SystemClock.uptimeMillis()
             dispatcher.onBackPressed() // regular Back, commit-only API
             if (!eink) {
+                assertTrue("Ordinary non-eInk fixture enables animations",ValueAnimator.areAnimatorsEnabled())
                 settle(3)
-                assertNotNull("Ordinary animated dismiss still exists before completion",node("search-book-preview"))
+                val elapsed = SystemClock.uptimeMillis() - ordinaryStart
+                val early = node("search-book-preview")
+                println("SEARCH ordinary dismiss early elapsedMs=$elapsed present=${early != null} " +
+                    "card=${node("search-book-preview-card")?.boundsInRoot} parentBack=$parentBack")
+                assertTrue("Early sample must occur within the actual 190ms exit: $elapsed",elapsed in 1L until 190L)
+                assertNotNull("Ordinary animated dismiss still exists before completion",early)
+                assertEquals(0,parentBack)
+                assertEquals(0,opens)
+                assertEquals(PredictiveBackPreview.Idle,visual())
+                assertNotEquals("Real card begins its ordinary geometry transition",
+                    ordinaryCard,checkNotNull(node("search-book-preview-card")).boundsInRoot)
+                assertTrue("Ordinary time-driven scrim clears",cornerRed()>ordinaryScrim)
             }
             settle()
             assertNull(node("search-book-preview"))
@@ -292,7 +322,10 @@ class NativeSearchBookPreviewBackTest {
         } finally {
             host.disposeComposition()
             controller.pause().stop().destroy()
+            Settings.Global.putString(activity.contentResolver,Settings.Global.ANIMATOR_DURATION_SCALE,oldAnimatorSetting)
             setter.invoke(null,oldDuration)
+            ShadowChoreographer.setFrameDelay(oldFrameDelay)
+            ShadowChoreographer.setPaused(oldFramePaused)
             AppConfig.isEInkMode = oldEInk
             AppConfig.useDefaultCover = oldCover
             prefs.edit().also { editor ->
