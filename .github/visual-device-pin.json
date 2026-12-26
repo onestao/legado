@@ -1,23 +1,23 @@
 {
   "build_branch": "compose",
-  "build_run": 51864356068,
-  "build_head": "cb8ef893d2d9720c1358d53b2af0763e40eb8144",
-  "artifact_id": 17879442169,
+  "build_run": 51883167917,
+  "build_head": "ac1844d4fef570332b422dbbe6862b8c33a954ad",
+  "artifact_id": 17887505267,
   "artifact_name": "legado-debug-apk-arm64-v8a",
-  "artifact_bytes": 59631970,
-  "artifact_digest": "sha256:670d2aed62936e8d23041ffb7cfb29c3096de6594bf081116c344386ce3dfef9",
-  "apk_sha256": "929e69d30d996991bf844a951000fe3bde6811c7b35a24e193016b32e04a50c9",
-  "apk_bytes": 65848006,
-  "version_code": 29970689,
-  "version_name": "3.26.12260729debug",
+  "artifact_bytes": 59771126,
+  "artifact_digest": "sha256:db777fc4215873a1233ea93d9de5ee4256506a2749594fd51ea47cb354c57492",
+  "apk_sha256": "53907f43ab127d1068f103377637f3bd6a229bdd8740847e2675489343bdb76f",
+  "apk_bytes": 66003187,
+  "version_code": 29970860,
+  "version_name": "3.26.12261020debug",
   "instrumentation": {
-    "artifact_id": 17878874170,
+    "artifact_id": 17886833566,
     "artifact_name": "legado-device-tests-arm64-v8a",
-    "artifact_bytes": 1910202,
-    "artifact_digest": "sha256:ca434afdccddf8d82e5d7aaa3d3cae76fda1a87d2c5362a0a3da3ca839f2c88c",
-    "apk_sha256": "df1941962b3acbd2c9f853ba7b3a8bb2d3dc31399cfdcc5579bf3fdeac5d3cb1",
-    "apk_bytes": 2020366,
+    "artifact_bytes": 1978727,
+    "artifact_digest": "sha256:9a5446398e6bc2c21dd8b9e68d6405170b2de1a180df90d4c03cb9f2566fcd59",
+    "apk_sha256": "671e43be6675479cefa4cceb87af96c50c3873e2564c1ff1b3674467cb3c8074",
+    "apk_bytes": 2090299,
     "test_class": "io.legado.app.ui.widget.compose.LegadoBackdropDeviceTest"
   },
-  "device_suite": "phase4-g1"
+  "device_suite": "phase4-g1-reader-glass"
 }
