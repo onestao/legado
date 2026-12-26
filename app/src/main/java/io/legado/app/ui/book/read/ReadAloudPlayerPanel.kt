@@ -2580,9 +2580,12 @@ private fun ReadAloudPlayerContent(
                 sheetBackEpoch == sheetDestination.openEpoch &&
                 ReadBook.book === sheetDestination.full.book) sheetVisible = false
         })
+    // Read the animation receipt during composition. The child completing
+    // its transition must invalidate this publication, including on reopen.
+    val fullBackPresentationEligible = expandedRoute && noHigherPlayerRoute && !sheetVisible
+    val fullBackPresentationSettled = expandedRoute && fullBackSettled && animatePanelChanges
     SideEffect {
-        onFullBackPresentation(expandedRoute && noHigherPlayerRoute && !sheetVisible,
-            fullBackSettled && animatePanelChanges)
+        onFullBackPresentation(fullBackPresentationEligible, fullBackPresentationSettled)
     }
     val backActionBlocked by rememberUpdatedState(sheetBackPreview.active || fullBackPreview.active)
     val sheetEnter = if (animatePanelChanges) {
@@ -2625,8 +2628,9 @@ private fun ReadAloudPlayerContent(
             enter = slideInVertically(animationSpec = panelSpatial) { it } + fadeIn(panelEffects),
             exit = slideOutVertically(animationSpec = panelSpatial) { it } + fadeOut(panelEffects)
         ) {
-            SideEffect { fullBackSettled = expandedRoute && transition.currentState == EnterExitState.Visible &&
-                transition.targetState == EnterExitState.Visible && !transition.isRunning }
+            val actualFullBackSettled = expandedRoute && transition.currentState == EnterExitState.Visible &&
+                transition.targetState == EnterExitState.Visible && !transition.isRunning
+            SideEffect { fullBackSettled = actualFullBackSettled }
             val settledBackdrop = playerBackdrop.takeIf { !transition.isRunning }
             val backdrop = settledBackdrop.takeIf { backdropOwner == PlayerBackdropOwner.DOCK }
             val dockGeometry=remember{PlayerDockGeometry()}
@@ -2900,8 +2904,9 @@ private fun ReadAloudPlayerContent(
                     enter = sheetEnter,
                     exit = sheetExit
                 ) {
-                    SideEffect { sheetBackSettled = sheetRoute && transition.currentState == EnterExitState.Visible &&
-                        transition.targetState == EnterExitState.Visible && !transition.isRunning }
+                    val actualSheetBackSettled = sheetRoute && transition.currentState == EnterExitState.Visible &&
+                        transition.targetState == EnterExitState.Visible && !transition.isRunning
+                    SideEffect { sheetBackSettled = actualSheetBackSettled }
                     PlayerSheetPanel(
                         sheet = activeSheet,
                         // Animated sheet geometry must settle before the only

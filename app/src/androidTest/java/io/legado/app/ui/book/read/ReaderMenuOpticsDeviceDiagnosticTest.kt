@@ -79,12 +79,14 @@ class ReaderMenuOpticsDeviceDiagnosticTest {
         else emptyList()
 
     private data class Lens(val region: String, val rect: Rect, val status: String,
-        val ready: Boolean, val pixels: Int, val captures: Int)
+        val ready: Boolean, val pixels: Int, val captures: Int,
+        val recordedRevision: Long?)
 
     private fun menuLenses(menu: ReadMenu): List<Lens> = lenses(menu).map {
         val bounds = rect(it)
         Lens(if (bounds.centerY() < rect(menu).centerY()) "top" else "bottom", bounds,
-            it.readerMenuCaptureStatus(), it.glassReady, it.nativeCapturePixels, it.nativeCaptureCount)
+            it.readerMenuCaptureStatus(), it.glassReady, it.nativeCapturePixels, it.nativeCaptureCount,
+            it.nativeCaptureDiagnostics?.recordedRevision)
     }.sortedBy { it.region }
 
     private fun snapshot(window: Window, name: String): Bitmap {
@@ -199,7 +201,7 @@ class ReaderMenuOpticsDeviceDiagnosticTest {
             val intent = Intent(app,ReadBookActivity::class.java).putExtra("bookUrl",book.bookUrl)
                 .putExtra("inBookshelf", true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             ActivityScenario.launch<ReadBookActivity>(intent).use { scenario ->
-                lateinit var source: FrameLayout
+                lateinit var source: ReaderGlassContentLayout
                 lateinit var menu: ReadMenu
                 lateinit var panel: ReadAloudPlayerPanel
                 lateinit var window: Window
@@ -262,6 +264,7 @@ class ReaderMenuOpticsDeviceDiagnosticTest {
                     main { source.addView(pattern,FrameLayout.LayoutParams(-1,-1)) }
                     val sampled = mutableMapOf<String, Map<String,PairMetrics>>()
                     val bounds = mutableMapOf<String, Rect>()
+                    val liveRegions = mutableMapOf<String, Set<String>>()
                     for (strength in listOf(UiGlassBlurStrength.HIGH,UiGlassBlurStrength.MEDIUM,UiGlassBlurStrength.OFF)) {
                         main { UiDesignPreferences.writeGlassBlur(app,strength) }
                         // Admission may deliberately omit a region. Wait only
@@ -269,14 +272,32 @@ class ReaderMenuOpticsDeviceDiagnosticTest {
                         // explicit rejection instead of forcing both to exist.
                         var last:List<Lens> = emptyList()
                         var capsuleRetired=false
+                        var applied:ReaderMenuGlassPlan?=null
                         val deadline=SystemClock.uptimeMillis()+12_000L
+                        var appliedSettled=false
                         while(SystemClock.uptimeMillis()<deadline){
-                            main{last=menuLenses(menu);capsuleRetired=lenses(panel).isEmpty()}
-                            if(strength==UiGlassBlurStrength.OFF && last.isEmpty()&&capsuleRetired)break
-                            if(last.isNotEmpty()&&last.all{it.ready||it.status.startsWith("GEOMETRY_OUTSIDE")||
-                                    it.status=="OVER_BUDGET"||it.status=="RENDERER_FAILED"})break
+                            main{
+                                last=menuLenses(menu);capsuleRetired=lenses(panel).isEmpty()
+                                applied=menu.appliedGlassPlanForTest?.takeIf{it.first==strength}?.second
+                            }
+                            val plan=applied
+                            if(plan!=null && plan.reason!=ReaderMenuGlassReason.TRANSITION &&
+                                plan.reason!=ReaderMenuGlassReason.NOT_MEASURED &&
+                                plan.topRequested>0 && plan.bottomRequested>0) {
+                                val expected=buildSet {
+                                    if(plan.topPixels>0)add("top")
+                                    if(plan.bottomPixels>0)add("bottom")
+                                }
+                                val sameAllocation=last.map{it.region}.toSet()==expected &&
+                                    last.all{it.ready || it.status.startsWith("GEOMETRY_OUTSIDE") ||
+                                        it.status=="OVER_BUDGET" || it.status=="RENDERER_FAILED"}
+                                if(sameAllocation && (strength!=UiGlassBlurStrength.OFF || capsuleRetired)){
+                                    appliedSettled=true;break
+                                }
+                            }
                             SystemClock.sleep(80)
                         }
+                        assertTrue("Applied strength=$strength plan=$applied and actual lenses=$last capsuleRetired=$capsuleRetired",appliedSettled)
                         if(strength==UiGlassBlurStrength.OFF)assertTrue("OFF releases real menu and capsule renderers",
                             last.isEmpty()&&capsuleRetired)
                         assertTrue(last.filter{it.ready}.sumOf{it.pixels}<=strength.capturePixels)
@@ -291,21 +312,35 @@ class ReaderMenuOpticsDeviceDiagnosticTest {
                             "capsulePixels=$capsulePixels capsuleCaptures=$capsuleCaptures " +
                             "observedAggregatePixels=${last.sumOf{it.pixels}+capsulePixels}")
                         if(strength==UiGlassBlurStrength.OFF)assertEquals("OFF releases capsule sampling",0,capsulePixels)
+                        liveRegions[strength.name]=last.filter{it.ready}.map{it.region}.toSet()
                         last.filter{it.ready}.forEach{bounds[it.region]=it.rect}
                         fun changeAndCapture(alternate:Boolean,label:String):Bitmap{
                             val prior=mutableMapOf<String,Int>()
                             main{menuLenses(menu).filter{it.ready}.forEach{prior[it.region]=it.captures}}
                             patternState(alternate)
+                            var revision:Long?=null
+                            main{revision=source.glassContentRevision}
+                            assertNotNull("Actual attached source revision",revision)
+                            val targetRevision=checkNotNull(revision)
                             if(prior.isNotEmpty()) {
                                 val cap=SystemClock.uptimeMillis()+3000L
                                 var refreshed=false
                                 while(SystemClock.uptimeMillis()<cap&&!refreshed) {
-                                    refreshed=observe{menuLenses(menu).filter{it.ready}.any{
-                                        it.captures>(prior[it.region]?:Int.MAX_VALUE)}}
+                                    refreshed=observe{
+                                        val current=menuLenses(menu).associateBy{it.region}
+                                        prior.all{(region,count)->current[region]?.let{
+                                            it.ready && it.captures>count &&
+                                                (it.recordedRevision ?: -1L)>=targetRevision
+                                        }==true}
+                                    }
                                     if(!refreshed)SystemClock.sleep(80)
                                 }
-                                log("strength=$strength changedSourceObserved=$refreshed")
+                                log("strength=$strength targetRevision=$targetRevision allReadyRegionsRefreshed=$refreshed")
+                                assertTrue("All admitted live regions must refresh actual source revision $targetRevision; prior=$prior",refreshed)
                             }
+                            val committed=CountDownLatch(1)
+                            main{menu.viewTreeObserver.registerFrameCommitCallback{committed.countDown()};menu.invalidate()}
+                            assertTrue("Actual consumer frame committed before PixelCopy",committed.await(5,TimeUnit.SECONDS))
                             return image("${strength.name.lowercase()}-$label")
                         }
                         // Start far apart from the previous case so neither
@@ -337,6 +372,12 @@ class ReaderMenuOpticsDeviceDiagnosticTest {
                             // present in a prior capture. Report missing rather
                             // than fabricating a metric for a rejected region.
                             log("region=$region strength=$strength raw=$raw observed=$live off=$opaque")
+                            if(region in liveRegions[strength.name].orEmpty()){
+                                val actual=checkNotNull(live)
+                                assertTrue("Real source response $region $strength",actual.changed>1.0)
+                                assertTrue("Fine source detail attenuated $region $strength",
+                                    actual.fineDifferenceEdge<raw.fineDifferenceEdge*.5)
+                            }
                         }
                     }
                     // Diagnostic is intentionally not a two-region optical release

@@ -1049,6 +1049,12 @@ class PlayerRawOpticsDeviceTest {
                         val offObserved = await(scenario, tag, "unchanged actual neutral shader baseline") {
                             it.coverReady && it.sample?.let { sample -> sample.sampleAvailable && sample.actualChromatic == false } == true
                         }
+                        // Persist both actual producer receipts BEFORE any baseline assertion.
+                        // sourceCaptureState already reports the real source/captured revisions,
+                        // current plan and deferred/cause flags; do not trigger another draw.
+                        val neutralReceipt="neutral-baseline-before=$before\nneutral-baseline-after-copy=$offObserved"
+                        File(out,"$name-metrics.txt").appendText("$neutralReceipt\n")
+                        android.util.Log.i("LegadoPlayerOptics","$name $neutralReceipt")
                         assertEquals(false,offObserved.sample!!.actualChromatic)
                         assertEquals(rect, rawRect(offObserved))
                         assertEquals(before.sample!!.canonicalCaptures, offObserved.sample!!.canonicalCaptures)
@@ -1263,7 +1269,8 @@ class PlayerRawOpticsDeviceTest {
                             // Measure delivered events at the real window, without consuming or
                             // substituting them; the native gesture detector remains unchanged.
                             data class TouchReceipt(val action:Int,val eventTime:Long,val downTime:Long,
-                                val dispatchAt:Long,val x:Float,val y:Float,val handled:Boolean)
+                                val dispatchAt:Long,val dispatchReturnedAt:Long,
+                                val x:Float,val y:Float,val handled:Boolean)
                             val receipts=mutableListOf<TouchReceipt>()
                             lateinit var heldTarget:Observation
                             lateinit var originalCallback:Window.Callback
@@ -1279,7 +1286,7 @@ class PlayerRawOpticsDeviceTest {
                                         val action=event.actionMasked;val time=event.eventTime;val start=event.downTime
                                         val x=event.x;val y=event.y
                                         val handled=originalCallback.dispatchTouchEvent(event)
-                                        receipts+=TouchReceipt(action,time,start,at,x,y,handled)
+                                        receipts+=TouchReceipt(action,time,start,at,SystemClock.uptimeMillis(),x,y,handled)
                                         return handled
                                     }
                                 }
@@ -1299,6 +1306,10 @@ class PlayerRawOpticsDeviceTest {
                                 SystemClock.sleep(longTimeout+100L)
                                 val observationDeadline=SystemClock.uptimeMillis()
                                 val initialStop=stop.get()
+                                val initialStoppedAt=stoppedAt.get()
+                                // Thread state is a point observation, not proof of the cause of a delay.
+                                // No frame callback, additional frame or Main barrier is inserted here.
+                                val mainStateAtObservation=android.os.Looper.getMainLooper().thread.state
                                 // No extended hold or polling for a passing count: synchronize
                                 // the original observation with the real Main queue, then require
                                 // the callback timestamp to have met the original deadline.
@@ -1312,7 +1323,9 @@ class PlayerRawOpticsDeviceTest {
                                 }
                                 val message="within-slop down=$d move=$moved returned=$returned " +
                                     "dx=$dx slop=$nativeSlop timeout=$longTimeout observed=$observationDeadline " +
-                                    "mainAt=$mainAt stoppedAt=$actualStopAt initialStop=$initialStop " +
+                                    "mainAt=$mainAt mainBarrierDelay=${mainAt-observationDeadline} " +
+                                    "mainStateAtObservation=$mainStateAtObservation stoppedAt=$actualStopAt " +
+                                    "initialStop=$initialStop initialStoppedAt=$initialStoppedAt " +
                                     "stopCount=$heldStop receipts=$delivered"
                                 File(out,"$name-metrics.txt").appendText("$message\n")
                                 android.util.Log.i("LegadoPlayerOptics","$name $message")

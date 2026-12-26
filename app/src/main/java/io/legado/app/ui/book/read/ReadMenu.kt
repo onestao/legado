@@ -361,6 +361,8 @@ class ReadMenu @JvmOverloads constructor(
     private var bottomMenuBounds by mutableStateOf<RectF?>(null)
     private var colorTick by mutableIntStateOf(0)
     private var readerMenuGlassSourceState by mutableStateOf<ViewGroup?>(null)
+    internal var appliedGlassPlanForTest: Pair<UiGlassBlurStrength, ReaderMenuGlassPlan>? = null
+        private set
     // endregion
 
     init {
@@ -440,8 +442,14 @@ class ReadMenu @JvmOverloads constructor(
                     "adjustedForeground=${glassAppearance?.adjustedForeground} tintAlpha=${tint?.alpha}")
         }
         // Reconfigure one owner atomically; no independent budget races.
-        SideEffect { controller.configure(sampleSource, strength, allocation) }
-        DisposableEffect(controller) { onDispose { controller.clear() } }
+        SideEffect {
+            controller.configure(sampleSource, strength, allocation)
+            if (io.legado.app.BuildConfig.DEBUG) appliedGlassPlanForTest = strength to allocation
+        }
+        DisposableEffect(controller) { onDispose {
+            controller.clear()
+            if (io.legado.app.BuildConfig.DEBUG) appliedGlassPlanForTest = null
+        } }
         val spatial = readerSpatialMotion(menuAnimationEnabled, fast = true)
         val effects = readerEffectsMotion(menuAnimationEnabled)
         LaunchedEffect(closeEpoch, topMenuVisibility.isIdle, bottomMenuVisibility.isIdle,

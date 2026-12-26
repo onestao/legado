@@ -128,7 +128,14 @@ class NativeReaderPlayerBackDeviceTest {
                         var ok=false;main{ok=predicate()};if(ok)return
                         SystemClock.sleep(80)
                     }
-                    fail("Actual native reader-player $label")
+                    var diagnostics = ""
+                    main {
+                        val target = panel.fullBackDestination()
+                        diagnostics = "expanded=${panel.isExpanded()} overlay=${panel.isAnyOverlayActive()} " +
+                            "settled=${panel.fullBackMotionSettled()} owns=${panel.ownsFullBackDestination(target)} " +
+                            "openToken=${target.openToken} childCount=${panel.childCount}"
+                    }
+                    fail("Actual native reader-player $label; $diagnostics")
                 }
                 fun preview():PredictiveBackPreview?=roots(panel).flatMap{
                     it.semanticsOwner.getAllSemanticsNodes(false)
@@ -148,14 +155,18 @@ class NativeReaderPlayerBackDeviceTest {
                     assertSame(producer,source);assertEquals(position,ReadBook.durChapterIndex to ReadBook.durChapterPos)
                 }
                 fun expand(){
+                    lateinit var previous: PlayerFullBackDestination
                     main{
+                        previous=panel.fullBackDestination()
                         running.setBoolean(null,true);pause.setBoolean(null,true)
                         panel.setForegroundActive(true);panel.onAloudState(Status.PAUSE,autoExpand=false)
                         panel.openFromBottom(force=true)
                     }
-                    await("actual settled expanded route"){
-                        panel.isExpanded()&&panel.fullBackMotionSettled()&&
-                            panel.ownsFullBackDestination(panel.fullBackDestination())
+                    await("actual settled expanded route after token ${previous.openToken}"){
+                        val current=panel.fullBackDestination()
+                        current.book===previous.book&&current.openToken!=previous.openToken&&
+                            panel.isExpanded()&&panel.fullBackMotionSettled()&&
+                            panel.ownsFullBackDestination(current)
                     }
                 }
                 fun start(){
@@ -191,7 +202,10 @@ class NativeReaderPlayerBackDeviceTest {
                     main{unchanged()}
                     start();progress(.7f)
                     main{it.onBackPressedDispatcher.onBackPressed()}
-                    await("commit existing collapse action"){!panel.isExpanded()&&panel.isAnyOverlayActive()}
+                    await("commit existing collapse action"){
+                        !panel.isExpanded()&&panel.isAnyOverlayActive()&&!panel.fullBackMotionSettled()&&
+                            !panel.ownsFullBackDestination(panel.fullBackDestination())
+                    }
                     main{unchanged();assertFalse(it.isFinishing)}
                     expand();start();progress(.5f)
                     // Actual external service STOP handling, with no real

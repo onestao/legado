@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<io.legado.app.ui.book.read.ReaderGlassRootLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:orientation="vertical">
 
-    <FrameLayout
+    <io.legado.app.ui.book.read.ReaderGlassContentLayout
         android:id="@+id/read_content_container"
         android:layout_width="match_parent"
         android:layout_height="match_parent">
@@ -20,7 +20,7 @@
             android:layout_height="match_parent"
             android:visibility="gone" />
 
-    </FrameLayout>
+    </io.legado.app.ui.book.read.ReaderGlassContentLayout>
 
     <View
         android:id="@+id/text_menu_position"
@@ -81,4 +81,4 @@
         android:layout_height="match_parent"
         android:visibility="gone" />
 
-</FrameLayout>
+</io.legado.app.ui.book.read.ReaderGlassRootLayout>
