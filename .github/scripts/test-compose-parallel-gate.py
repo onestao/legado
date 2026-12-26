@@ -453,7 +453,7 @@ class FailClosedTests(unittest.TestCase):
                 helpers["write_report"](out/"xml",[method],filename=f"TEST-{cls}.xml")
         expected=qa["PREDICTIVE_XML_ONLY"]
         self.assertEqual(G["verify_predictive_native"](self.root,I,set()),expected)
-        self.assertEqual(len(expected),21)
+        self.assertEqual(len(expected),22)
         with self.assertRaisesRegex(ValueError,"duplicate additive predictive"):
             G["verify_predictive_native"](self.root,I,{next(iter(expected))})
         d=self.root/"legado-compose-native-predictive-main"
