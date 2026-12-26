@@ -117,26 +117,44 @@ internal fun SharedPlayerHeaderFrame(modifier: Modifier = Modifier, content: @Co
         horizontalArrangement = Arrangement.spacedBy(4.dp), content = content)
 }
 
-/** One requested optical owner per full-screen player. The renderer independently
- * checks permission, lifecycle, hardware, geometry and budget. No capture while
- * the player is hidden, covered by an unrelated overlay, or scene fullscreen. */
+/** Actual requested optical route per handle. The player may have multiple
+ * visible consumers of one base; each is independently gated and budgeted. */
 internal enum class PlayerBackdropOwner { NONE, DOCK, SHEET, MODAL }
 
 internal val PlayerBackdropOwnerKey = SemanticsPropertyKey<String>("PlayerBackdropOwner")
 
+internal data class PlayerBackdropRegionReceipt(
+    val budgetPixels: Int, val recordedPixels: Int, val currentStatic: Boolean,
+    val captureCount: Int, val sourceState: String)
+internal val PlayerBackdropRegionsKey =
+    SemanticsPropertyKey<() -> List<PlayerBackdropRegionReceipt>>("PlayerBackdropRegions")
+
+internal fun Modifier.playerBackdropRegions(backdrops: List<LegadoBackdrop>): Modifier =
+    if (BuildConfig.DEBUG) semantics {
+        this[PlayerBackdropRegionsKey] = {
+            backdrops.map { handle ->
+                val size = handle.recordedPlan?.recorded
+                PlayerBackdropRegionReceipt(handle.capturePixelBudget,
+                    size?.let { it.width * it.height } ?: 0,
+                    handle.isCurrentStaticCaptureForTest(), handle.captureCount, handle.captureStateForTest())
+            }
+        }
+    } else this
+
 internal fun Modifier.playerBackdropOwner(owner: PlayerBackdropOwner): Modifier =
     semantics { this[PlayerBackdropOwnerKey] = owner.name }
 
-/** The key retires the previous handle (including its deferred capture and
- * GraphicsLayer) when ownership changes. Never bind two consumers to one handle. */
+/** One consumer per handle. A shared base can serve several independently
+ * bounded handles; the key retires an inactive handle and deferred capture. */
 @Composable
-internal fun rememberPlayerBackdrop(owner: PlayerBackdropOwner, readerOpacityPercent: Int? = null): LegadoBackdrop? =
+internal fun rememberPlayerBackdrop(owner: PlayerBackdropOwner, readerOpacityPercent: Int? = null,
+    strengthOverride: UiGlassBlurStrength? = null, budgetDivisor: Int = 1): LegadoBackdrop? =
     // 100 means no acquisition, not a hidden glass layer behind an opaque tint.
     // Leaving this branch retires the actual handle and its pending capture.
     if (owner == PlayerBackdropOwner.NONE || readerOpacityPercent == 100) null else key(owner) {
         rememberLegadoBackdrop(allowBoundedStripCapture = true,
             captureRegion = if (owner == PlayerBackdropOwner.DOCK) LegadoBackdropRegion.BOTTOM
-            else LegadoBackdropRegion.CENTER)
+            else LegadoBackdropRegion.CENTER, strengthOverride = strengthOverride, budgetDivisor = budgetDivisor)
     }
 
 /** Debug-only, fixed-geometry chromatic A/B. No app preference or release
@@ -207,10 +225,12 @@ internal fun PlayerPrimaryOptic(
     backdrop: LegadoBackdrop?, enabled: Boolean, exposedDock:Boolean = false,
     glassFill:Color=fill,glassInk:Color=ink,glassTintAlpha:Float=.35f,
     readerOpacityPercent: Int? = null,
+    realTextSource: Boolean = false,
     content: @Composable BoxScope.(Color, Color, Modifier) -> Unit
 ) {
-    val sourceBounds=if(backdrop!=null)remember(colors,exposedDock){
-        playerAtmosphereSourceBounds(colors,exposedDock=exposedDock)
+    val sourceBounds=if(backdrop!=null)remember(colors,exposedDock,realTextSource){
+        if (realTextSource) listOf(Color.Black, Color.White)
+        else playerAtmosphereSourceBounds(colors,exposedDock=exposedDock)
     }else emptyList()
     val tint=if(enabled&&backdrop!=null&&android.os.Build.VERSION.SDK_INT>=33)
         remember(glassFill,glassInk,glassTintAlpha,sourceBounds,readerOpacityPercent) {

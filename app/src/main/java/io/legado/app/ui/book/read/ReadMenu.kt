@@ -60,6 +60,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.dp
@@ -85,7 +86,9 @@ import io.legado.app.lib.theme.UiGlassPolicy
 import io.legado.app.lib.theme.UiGlassBlurStrength
 import io.legado.app.lib.theme.rememberUiDesignSettings
 import io.legado.app.lib.theme.rememberUiGlassBlurStrength
-import io.legado.app.lib.theme.rememberUiReaderGlassOpacity
+import io.legado.app.lib.theme.UiGlassSurface
+import io.legado.app.lib.theme.rememberUiGlassSurface
+import io.legado.app.lib.theme.UiDesignPreferences
 import io.legado.app.lib.theme.bottomBackground
 import io.legado.app.lib.theme.rememberThemeUiPalette
 import io.legado.app.lib.theme.titleTypeface
@@ -398,12 +401,9 @@ class ReadMenu @JvmOverloads constructor(
         colorTick
         val themeSignature = rememberThemeUiPalette().signature
         val originalStyle = rememberReadMenuStyle()
-        val readerOpacity = rememberUiReaderGlassOpacity()
-        // An explicit setting never leaves sharp content showing through a
-        // fallback surface; legacy theme opacity is untouched when absent.
-        val style = if (readerOpacity == null) originalStyle else originalStyle.copy(
-            surface = originalStyle.surface.copy(alpha = 1f))
-        val strength = rememberUiGlassBlurStrength()
+        val topSetting = rememberUiGlassSurface(UiGlassSurface.READER_TOP)
+        val bottomSetting = rememberUiGlassSurface(UiGlassSurface.READER_BOTTOM)
+        val style = originalStyle.copy(surface = originalStyle.surface.copy(alpha = 1f))
         val settings = rememberUiDesignSettings()
         val controller = remember { ReaderMenuGlassController() }
         var measuredTop by remember { mutableStateOf(IntSize.Zero) }
@@ -411,39 +411,35 @@ class ReadMenu @JvmOverloads constructor(
         val topSettled = topMenuVisibility.isIdle && topMenuVisibility.currentState && topMenuVisibility.targetState
         val bottomSettled = bottomMenuVisibility.isIdle && bottomMenuVisibility.currentState && bottomMenuVisibility.targetState
         val sampleSource = readerMenuGlassSourceState
-        // Real geometry only after both animations settle; avoid sampling
-        // transformed/off-source areas while showing or dismissing the menu.
         val unavailable = when {
-            readerOpacity == 100 -> ReaderMenuGlassReason.SOLID_OPACITY
-            AppConfig.isEInkMode || !settings.glass || strength == UiGlassBlurStrength.OFF -> ReaderMenuGlassReason.DISABLED
+            AppConfig.isEInkMode || !settings.glass -> ReaderMenuGlassReason.DISABLED
             sampleSource == null -> ReaderMenuGlassReason.NO_SOURCE
             !topSettled || !bottomSettled -> ReaderMenuGlassReason.TRANSITION
-            !UiGlassPolicy.allowed(context) -> ReaderMenuGlassReason.UNSUPPORTED
+            !UiDesignPreferences.isGlassHardwareAllowed(context) -> ReaderMenuGlassReason.UNSUPPORTED
             else -> null
         }
-        val level = if (AppConfig.bottomBarEffectMode == "frosted") AppConfig.frostedGlassLevel
-            else AppConfig.liquidGlassLevel
-        val glassAppearance = if (unavailable == null) remember(style, level, readerOpacity) {
-            readerMenuGlassAppearance(style, level.coerceIn(0, 100) / 100f, readerOpacity)
-        } else null
-        val tint = glassAppearance?.tint
-        val allocation = ReaderMenuGlassPlan.allocate(unavailable == null && tint != null,
-            measuredTop, measuredBottom, strength, unavailable ?: ReaderMenuGlassReason.CONTRAST)
+        val topAppearance = if (unavailable == null && topSetting.strength != UiGlassBlurStrength.OFF)
+            remember(style,topSetting) { readerAdaptiveAppearance(style,topSetting.opacityPercent) } else null
+        val bottomAppearance = if (unavailable == null && bottomSetting.strength != UiGlassBlurStrength.OFF)
+            remember(style,bottomSetting) { readerAdaptiveAppearance(style,bottomSetting.opacityPercent) } else null
+        val topStrength = if(topAppearance != null) topSetting.strength else UiGlassBlurStrength.OFF
+        val bottomStrength = if(bottomAppearance != null) bottomSetting.strength else UiGlassBlurStrength.OFF
+        val strength = if(topStrength.capturePixels >= bottomStrength.capturePixels) topStrength else bottomStrength
+        val allocation = ReaderMenuGlassPlan.allocateAdaptive(measuredTop,measuredBottom,
+            topStrength,bottomStrength,unavailable)
         val topGlass = allocation.topPixels > 0
         val bottomGlass = allocation.bottomPixels > 0
-        val topStyle = if (topGlass) glassAppearance?.style ?: style else style
-        val bottomStyle = if (bottomGlass) glassAppearance?.style ?: style else style
-        // Reason-only diagnostic, no reader data, geometry/strength/alpha
-        // changes only; do not log each frame or sample source pixels.
-        LaunchedEffect(allocation, glassAppearance?.adjustedForeground, tint?.alpha, strength) {
+        val topStyle = if (topGlass) topAppearance?.style ?: style else style
+        val bottomStyle = if (bottomGlass) bottomAppearance?.style ?: style else style
+        LaunchedEffect(allocation,topSetting,bottomSetting,topAppearance,bottomAppearance) {
             if (io.legado.app.BuildConfig.DEBUG) android.util.Log.d("LegadoReaderMenuGlass",
                 "menu admission=${allocation.reason} requested=${allocation.topRequested}+${allocation.bottomRequested} " +
-                    "allocated=${allocation.totalPixels}/${strength.capturePixels} " +
-                    "adjustedForeground=${glassAppearance?.adjustedForeground} tintAlpha=${tint?.alpha}")
+                    "allocated=${allocation.totalPixels} capsuleReserve=600000 budget=${strength.capturePixels} " +
+                    "topRequestedOpacity=${topSetting.opacityPercent} topEffectiveAlpha=${topAppearance?.tint?.alpha} " +
+                    "bottomRequestedOpacity=${bottomSetting.opacityPercent} bottomEffectiveAlpha=${bottomAppearance?.tint?.alpha}")
         }
-        // Reconfigure one owner atomically; no independent budget races.
         SideEffect {
-            controller.configure(sampleSource, strength, allocation)
+            controller.configure(sampleSource, topStrength, allocation, bottomStrength)
             if (io.legado.app.BuildConfig.DEBUG) appliedGlassPlanForTest = strength to allocation
         }
         DisposableEffect(controller) { onDispose {
@@ -483,22 +479,29 @@ class ReadMenu @JvmOverloads constructor(
                 val statusBarHeight = WindowInsets.statusBars
                     .asPaddingValues()
                     .calculateTopPadding()
-                Box(Modifier.fillMaxWidth().onSizeChanged {
-                    if (measuredTop != it) measuredTop = it
-                }) {
-                    if (topGlass && tint != null) {
-                        ReaderMenuGlassLayer(controller, ReaderMenuGlassSlot.TOP, strength,
-                            style.surface, tint, 0.dp)
-                    }
-                    val surfaceColor = if (topGlass) Color.Transparent else style.surface
-                Column(
-                    modifier = Modifier.fillMaxWidth().background(surfaceColor)
-                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-                ) {
-                    // One shared sampler (when admitted) also covers the status padding.
-                    Spacer(
-                        modifier = Modifier.fillMaxWidth().height(statusBarHeight)
-                    )
+                // Keep the actual system inset separate and solid for status-icon
+                // contrast. Only the control card below is floating and sampled.
+                Column(Modifier.fillMaxWidth()) {
+                    Spacer(Modifier.fillMaxWidth().height(statusBarHeight).background(style.surface))
+                    BoxWithConstraints(Modifier.fillMaxWidth()
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
+                        val sideInset = when {
+                            AppConfig.isEInkMode || maxWidth < 320.dp -> 0.dp
+                            maxWidth < 350.dp -> 4.dp
+                            else -> 12.dp
+                        }
+                        val topRadius = if (AppConfig.isEInkMode || maxWidth < 320.dp) 0.dp
+                            else style.panelRadius.coerceIn(20.dp,28.dp)
+                        Box(Modifier.fillMaxWidth()
+                            .padding(horizontal = sideInset, vertical = if (topRadius > 0.dp) 4.dp else 0.dp)
+                            .clip(RoundedCornerShape(topRadius))
+                            .onSizeChanged { if (measuredTop != it) measuredTop = it }) {
+                            if (topGlass && topAppearance != null) {
+                                ReaderMenuGlassLayer(controller, ReaderMenuGlassSlot.TOP, topStrength,
+                                    style.surface, topAppearance.tint, topRadius)
+                            }
+                            val surfaceColor = if (topGlass) Color.Transparent else style.surface
+                            Column(Modifier.fillMaxWidth().background(surfaceColor)) {
                     // Toolbar（书名 + 换源/刷新/缓存 + 三点菜单）
                     ReadMenuTitleBar(
                         state = ReadMenuTitleBarState(
@@ -578,7 +581,9 @@ class ReadMenu @JvmOverloads constructor(
                         )
                     }
                 }
-                } // top glass owner
+                        } // measured rounded card
+                    } // safe horizontal viewport
+                } // system inset + card
             }
 
             // 底部菜单
@@ -589,11 +594,11 @@ class ReadMenu @JvmOverloads constructor(
                 exit = slideOutVertically(animationSpec = spatial) { it } + fadeOut(effects)
             ) {
                 val layer: (@Composable BoxScope.() -> Unit)? =
-                    if (bottomGlass && tint != null) {
+                    if (bottomGlass && bottomAppearance != null) {
                         {
                             val radius = style.panelRadius.coerceIn(24.dp, 32.dp)
-                            ReaderMenuGlassLayer(controller, ReaderMenuGlassSlot.BOTTOM, strength,
-                                style.surface, tint, radius)
+                            ReaderMenuGlassLayer(controller, ReaderMenuGlassSlot.BOTTOM, bottomStrength,
+                                style.surface, bottomAppearance.tint, radius)
                         }
                     } else null
                 ReadMenuBottomPanel(style = bottomStyle, backdrop = layer, onSize = {

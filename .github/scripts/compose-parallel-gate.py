@@ -226,7 +226,7 @@ def verify_appearance(root, identity, existing):
         actual=verify_group(root / f"legado-compose-native-{group}", group, methods, identity)
         require(not actual&(existing|additional),"duplicate additive appearance/AI methods")
         additional|=actual
-    require(len(additional)==27,"wrong exact additional appearance/AI method count")
+    require(len(additional)==30,"wrong exact additional appearance/AI method count")
     return additional
 
 
@@ -382,24 +382,24 @@ def verify(root, identity):
     glass = verify_reader_glass(root, identity, all_native | phase6 | phase6_ef | core3 | core4)
     require(len(all_native | phase6 | phase6_ef | glass) == 104, "wrong additive glass-regression native count")
     appearance=verify_appearance(root, identity, all_native | phase6 | phase6_ef | glass | core3 | core4)
-    require(len(all_native | phase6 | phase6_ef | glass | appearance)==131,"wrong additive appearance/AI native count")
+    require(len(all_native | phase6 | phase6_ef | glass | appearance)==134,"wrong additive appearance/AI native count")
     presets=verify_provider_presets(root, identity, all_native | phase6 | phase6_ef | glass | appearance | core3 | core4)
-    require(len(all_native | phase6 | phase6_ef | glass | appearance | presets)==147,"wrong additive supplier preset native count")
+    require(len(all_native | phase6 | phase6_ef | glass | appearance | presets)==150,"wrong additive supplier preset native count")
     catalog=verify_player_catalog(root, identity, all_native | phase6 | phase6_ef | glass | appearance | presets | core3 | core4)
-    require(len(all_native | phase6 | phase6_ef | glass | appearance | presets | catalog)==150,"wrong exact player catalog additive count")
+    require(len(all_native | phase6 | phase6_ef | glass | appearance | presets | catalog)==153,"wrong exact player catalog additive count")
     archive=verify_engine_archive(root, identity, all_native | phase6 | phase6_ef | glass | appearance | presets | catalog | core3 | core4)
-    require(len(all_native | phase6 | phase6_ef | glass | appearance | presets | catalog | archive)==152,"wrong exact engine archive additive count")
+    require(len(all_native | phase6 | phase6_ef | glass | appearance | presets | catalog | archive)==155,"wrong exact engine archive additive count")
     original_native=all_native|phase6|phase6_ef|glass|appearance|presets|catalog|archive
     predictive_core=verify_predictive_core(root/"legado-compose-predictive-core",identity)
     require(not predictive_core&(core3|core4|playback|original_native),"duplicate predictive core methods")
     chapter_core=verify_chapter_core(root/"legado-compose-chapter-core",identity)
     require(not chapter_core&(core3|core4|playback|original_native|predictive_core),"duplicate chapter core methods")
     predictive_native=verify_predictive_native(root,identity,original_native|core3|core4|playback|predictive_core|chapter_core)
-    require(len(original_native|predictive_native)==174,"wrong complete predictive native logical count")
+    require(len(original_native|predictive_native)==177,"wrong complete predictive native logical count")
     underlap=verify_player_underlap(root,identity,original_native|predictive_native|core3|core4|playback|predictive_core|chapter_core)
-    require(len(original_native|predictive_native|underlap)==177,"wrong complete player underlap logical count")
+    require(len(original_native|predictive_native|underlap)==180,"wrong complete player underlap logical count")
     role=verify_role_ux(root,identity,original_native|predictive_native|underlap|core3|core4|playback|predictive_core|chapter_core)
-    require(len(original_native|predictive_native|underlap|role)==180,"wrong complete role logical count")
+    require(len(original_native|predictive_native|underlap|role)==183,"wrong complete role logical count")
     # Keep the established receipt line for old evidence consumers. The extra
     # line is mandatory only for new source runs containing these Phase6 gates.
     print("PASS full same-run acceptance: 25 exact core + 66 native, no failures/skips/timeouts")
@@ -407,15 +407,15 @@ def verify(root, identity):
     print("PASS Phase6 A/B/C/D same-run acceptance: 23 exact additional native methods (13 visual / 10 XML-only; 16 exact captures), no failures/skips/timeouts")
     print("PASS Phase6 E/F same-run acceptance: 8 exact additional native methods (6 visual / 2 XML-only; 6 exact captures), no failures/skips/timeouts")
     print("PASS reader glass source/lifecycle regression: 7 exact additional methods (3 visual software / 4 XML-only), no failures/skips/timeouts; not hardware blur evidence")
-    print("PASS appearance/opacity/AI selection regression: 27 exact additional methods (15 visual / 12 XML-only; 27 captures); no failures/skips/timeouts")
+    print("PASS appearance/opacity/AI selection regression: 30 exact additional methods (15 visual / 15 XML-only; 27 captures); no failures/skips/timeouts")
     print("PASS provider preset discovery and management: 16 exact additional methods (2 visual / 14 XML-only; 4 captures), no failures/skips/timeouts")
     print("PASS audio catalog paging stability: 3 exact additional methods (2 visual / 1 XML-only), 6 captures, no failures/skips/timeouts; software UI evidence only")
     print("PASS engine archive navigation and restore: 2 exact additional methods, 4 captures, no failures/skips/timeouts; software UI evidence only")
     print("PASS chapter handoff/audio queue 13 + role presentation 3 exact JVM methods, no failures/skips; not actual transition latency")
     print("PASS predictive Back core: 12 exact JVM methods, no failures/skips; original 25+9 unchanged")
-    print("PASS predictive Back software hosts: 22 exact XML-only native methods, no failures/skips/timeouts; 174 logical native methods; real OS gesture/device animation not accepted here")
-    print("PASS real player underlap: 3 exact native software methods, 2 captures, 177 logical native; not real hardware optical seam proof")
-    print("PASS role popup/library: 3 exact native methods, 4 captures, 180 logical native; not actual voice audition/device route proof")
+    print("PASS predictive Back software hosts: 22 exact XML-only native methods, no failures/skips/timeouts; 177 logical native methods; real OS gesture/device animation not accepted here")
+    print("PASS real player underlap: 3 exact native software methods, 2 captures, 180 logical native; not real hardware optical seam proof")
+    print("PASS role popup/library: 3 exact native methods, 4 captures, 183 logical native; not actual voice audition/device route proof")
     print(json.dumps(proof, sort_keys=True))
 
 def main():

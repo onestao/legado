@@ -39,8 +39,10 @@
         app:layout_constraintBottom_toBottomOf="parent"
         tools:ignore="RtlSymmetry">
 
-        <FrameLayout
+        <io.legado.app.ui.main.MainNavigationPressLayout
             android:id="@+id/bottom_navigation_glass"
+            android:clipChildren="false"
+            android:clipToPadding="false"
             android:layout_width="0dp"
             android:layout_height="@dimen/main_bottom_bar_height"
             android:layout_marginEnd="@dimen/main_bottom_bar_gap"
@@ -118,7 +120,7 @@
                 android:layout_height="match_parent"
                 android:visibility="gone" />
 
-        </FrameLayout>
+        </io.legado.app.ui.main.MainNavigationPressLayout>
 
         <FrameLayout
             android:id="@+id/search_button_container"

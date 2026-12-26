@@ -14,6 +14,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -35,6 +36,11 @@ import androidx.compose.ui.graphics.toArgb
 internal fun playerDockUnderlapHeight(
     landscape: Boolean, veryShort: Boolean, eInk: Boolean, bodyEligible: Boolean
 ): Dp = if (landscape || veryShort || eInk || !bodyEligible) 0.dp else 18.dp
+
+/** The real portrait body extends under the entire measured dock. A separate
+ * small material feather is independent of the underlying text viewport. */
+internal fun playerGlassBodyUnderlap(measuredDock: Dp, blocked: Boolean): Dp =
+    if (blocked || !measuredDock.value.isFinite() || measuredDock <= 0.dp) 0.dp else measuredDock
 
 internal val playerDockUnderlapStops = listOf(
     0f to .56f, .20f to .64f, .48f to .83f, .76f to .97f, 1f to 1f
@@ -121,6 +127,51 @@ internal fun Modifier.playerDockMaterialUnderlap(underlap: Dp, budget: Int): Mod
                 }
             }
         }
+
+/** Real canonical material fills the entire rounded dock. A small progressive
+ * tint is drawn directly over the optical material (no full-size DstIn layer,
+ * no second capture). Its controls are later siblings and remain sharp. */
+internal fun Modifier.playerDockGlassMaterial(enabled: Boolean, tone: Color): Modifier =
+    if (!enabled) this else testTag("player-dock-underlap-material")
+        .pointerInput(Unit) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                down.consume()
+                do {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    event.changes.forEach { it.consume() }
+                } while (event.changes.any { it.pressed })
+            }
+        }
+        .drawWithCache {
+            val corner = CornerRadius(28.dp.toPx())
+            val outline = Path().apply { addRoundRect(RoundRect(Rect(0f,0f,size.width,size.height),corner)) }
+            val gradient = Brush.verticalGradient(0f to tone.copy(alpha=0f),
+                .28f to tone.copy(alpha=.02f), .72f to tone.copy(alpha=.10f),
+                1f to tone.copy(alpha=.16f))
+            onDrawWithContent {
+                drawContent()
+                clipPath(outline) { drawRect(gradient) }
+            }
+        }
+
+/** Actual text is unbounded black/white content, unlike the atmosphere.
+ * Prefer normal theme ink when it is safe without raising the whole surface
+ * excessively. Otherwise strengthen ink locally to the panel polarity,
+ * retaining the theme accent only when its contrast is also proven.
+ * Requested opacity remains a minimum; safety may require more than 39%. */
+internal fun playerRealGlassControlColors(colors: PlayerColors, opacity: Int): PlayerColors {
+    if (opacity >= 100) return colors
+    val bounds = listOf(Color.Black, Color.White)
+    val maximumVisible = maxOf(.60f, opacity.coerceIn(0,100) / 100f)
+    val preferred = safeBackdropTint(colors.panelStrong, listOf(colors.primaryText, colors.secondaryText),
+        opacity / 100f, listOf(colors.accent), bounds, opacity)
+    if (preferred != null && preferred.alpha <= maximumVisible) return colors
+    val ink = if (colors.panelStrong.luminance() >= .179f) Color.Black else Color.White
+    val accent = safeBackdropTint(colors.panelStrong,listOf(ink),opacity / 100f,
+        listOf(colors.accent),bounds,opacity)?.takeIf {it.alpha <= maximumVisible}?.let { colors.accent } ?: ink
+    return colors.copy(primaryText=ink,secondaryText=ink,subtleText=ink,accent=accent)
+}
 
 /** A static theme-derived continuity surface, never a stale screenshot.
  * The virtual source is clamped INSIDE the same conservative RGB envelope

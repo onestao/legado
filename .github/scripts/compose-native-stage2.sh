@@ -29,7 +29,7 @@ case "$GROUP" in
   stage6-f) EXPECTED=3 ;;
   reader-glass) EXPECTED=7 ;;
   appearance-ui) EXPECTED=13 ;;
-  appearance-policy) EXPECTED=10 ;;
+  appearance-policy) EXPECTED=13 ;;
   ai-batch-ui) EXPECTED=4 ;;
   provider-preset-ui) EXPECTED=3 ;;
   provider-preset-policy) EXPECTED=13 ;;

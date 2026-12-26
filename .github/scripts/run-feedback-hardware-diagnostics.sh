@@ -66,9 +66,9 @@ case_run() {
     fi
 }
 case_run rounded-dock 'io.legado.app.ui.book.read.PlayerRawOpticsDeviceTest#ttsMiuixLightActualRoundedDockAndSheetContinuity' '' player-optics \
-    rounded-dock-MIUIX-light-scene-a.png rounded-dock-MIUIX-light-scene-a-idle.png rounded-dock-MIUIX-light-scene-b.png rounded-dock-MIUIX-light-role-open.png rounded-dock-MIUIX-light-catalog-open.png rounded-dock-MIUIX-light-closed.png rounded-dock-MIUIX-light-metrics.txt
+    rounded-dock-MIUIX-light-scene-a.png rounded-dock-MIUIX-light-scene-a-idle.png rounded-dock-MIUIX-light-scene-b.png rounded-dock-MIUIX-light-role-open.png rounded-dock-MIUIX-light-role-open-changed.png rounded-dock-MIUIX-light-catalog-open.png rounded-dock-MIUIX-light-catalog-open-changed.png rounded-dock-MIUIX-light-closed.png rounded-dock-MIUIX-light-metrics.txt
 case_run reader-menu 'io.legado.app.ui.book.read.ReaderMenuOpticsDeviceDiagnosticTest#actualNativeReaderMenuAndCapsuleMeasuredAdmissionAndPixelCopy' reader_menu_fixture reader-menu \
-    actual-text-menu-closed.png actual-text-menu-and-capsule.png unobscured-a.png unobscured-b.png high-a.png high-b.png medium-a.png medium-b.png off-a.png off-b.png metrics.txt admission-log.txt
+    actual-text-menu-closed.png actual-text-menu-and-capsule.png actual-text-independent-top-off.png actual-text-both-low.png actual-text-both-off.png unobscured-a.png unobscured-b.png high-a.png high-b.png medium-a.png medium-b.png off-a.png off-b.png metrics.txt admission-log.txt
 case_run reader-full-back 'io.legado.app.ui.book.read.NativeReaderPlayerBackDeviceTest#actualNativeExpandedPanelBackRevealCancelCommitAndExternalStopLease' reader_back_fixture reader-player-back \
     full.png progress-60.png progress-100.png progress-reverse-25.png cancelled.png metrics.txt
 if fresh; then

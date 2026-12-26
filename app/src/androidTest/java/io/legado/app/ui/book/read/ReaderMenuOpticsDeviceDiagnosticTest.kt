@@ -31,6 +31,8 @@ import io.legado.app.help.config.TextReadEnginePolicy
 import io.legado.app.lib.theme.UiDesignEngine
 import io.legado.app.lib.theme.UiDesignPreferences
 import io.legado.app.lib.theme.UiGlassBlurStrength
+import io.legado.app.lib.theme.UiGlassSurface
+import io.legado.app.lib.theme.UiGlassSurfaceSettings
 import io.legado.app.model.ReadBook
 import io.legado.app.model.localBook.LocalBook
 import io.legado.app.service.BaseReadAloudService
@@ -175,12 +177,12 @@ class ReaderMenuOpticsDeviceDiagnosticTest {
         val pref = app.defaultSharedPreferences
         // No external progress sync, no first-open help or source/network work.
         val fixtureKeys = listOf(PreferKey.syncBookProgress, PreferKey.syncBookProgressPlus,
-            PreferKey.showReadTitleAddition, PreferKey.showBrightnessView, PreferKey.themeMode)
+            PreferKey.showReadTitleAddition, PreferKey.showBrightnessView, PreferKey.themeMode) + UiDesignPreferences.glassSurfaceKeys
         val saved = pref.all.filterKeys { it in fixtureKeys }
         val helpKeys = listOf("readHelpVersion", "readMenuHelpVersion")
         val helpSaved = LocalConfig.all.filterKeys { it in helpKeys }
         val file = File.createTempFile("menu-optics-native-fixture-", ".txt", app.cacheDir)
-        file.writeText("Chapter 1\n" + "Synthetic reader text. 甲乙丙丁戊己庚辛。\n".repeat(120))
+        file.writeText("Chapter 1\nSynthetic reader text.\n" + ("雨落在旧城的屋檐上，清晨的街道还没有完全醒来。远处的钟声穿过薄雾，像是从另一个时空传来的回应。\n"+"林遥合上书，把窗台上的茶杯移到一旁。微光照亮木桌上的字迹，她忽然发现，每一页都藏着自己没有留意的细节。\n"+"沿着石板路往前走，街角那家花店已经开门。淡黄色的灯光在雨幕里晕开，风带着湿润的草木气息。\n").repeat(40))
         val book = LocalBook.importFile(Uri.fromFile(file))
         val captures = mutableListOf<Bitmap>()
         val runField = BaseReadAloudService::class.java.getDeclaredField("isRun").apply { isAccessible = true }
@@ -198,6 +200,7 @@ class ReaderMenuOpticsDeviceDiagnosticTest {
                 AppConfig.isEInkMode = false
                 UiDesignPreferences.write(app,oldDesign.copy(engine=UiDesignEngine.MATERIAL_EXPRESSIVE,glass=true))
                 UiDesignPreferences.resetReaderGlassOpacity(app)
+                pref.edit().also { e -> UiDesignPreferences.glassSurfaceKeys.forEach { e.remove(it) } }.commit()
                 UiDesignPreferences.writeGlassBlur(app,UiGlassBlurStrength.HIGH)
             }
             val intent = Intent(app,ReadBookActivity::class.java).putExtra("bookUrl",book.bookUrl)
@@ -262,8 +265,44 @@ class ReaderMenuOpticsDeviceDiagnosticTest {
                         menu.isShown && menu.bottomMenuBoundsIn(source)?.let{it.width()>0&&it.height()>0}==true &&
                             panel.isShown && lenses(panel).any{it.glassReady}
                     }}
+                    await("both ordinary text menu lenses ready") { observe {
+                        menuLenses(menu).filter{it.ready}.map{it.region}.toSet()==setOf("top","bottom")
+                    }}
                     snapshot(window,"actual-text-menu-and-capsule").recycle()
-                    main { source.addView(pattern,FrameLayout.LayoutParams(-1,-1)) }
+                    // Same actual text/background, preference-only changes; no stripe fixture.
+                    main {
+                        UiDesignPreferences.setReaderGlassLinked(app,false)
+                        UiDesignPreferences.writeGlassSurface(app,UiGlassSurface.READER_TOP,
+                            UiGlassSurfaceSettings(UiGlassBlurStrength.OFF,39))
+                        UiDesignPreferences.writeGlassSurface(app,UiGlassSurface.READER_BOTTOM,
+                            UiGlassSurfaceSettings(UiGlassBlurStrength.LOW,39))
+                    }
+                    await("independent real top OFF bottom LOW") { observe {
+                        menuLenses(menu).map{it.region}.toSet()==setOf("bottom") &&
+                            menuLenses(menu).single().ready
+                    }}
+                    snapshot(window,"actual-text-independent-top-off").recycle()
+                    main {
+                        UiDesignPreferences.writeGlassSurface(app,UiGlassSurface.READER_TOP,
+                            UiGlassSurfaceSettings(UiGlassBlurStrength.LOW,39))
+                    }
+                    await("both ordinary text LOW") { observe {
+                        menu.appliedGlassPlanForTest?.first==UiGlassBlurStrength.LOW &&
+                            menuLenses(menu).filter{it.ready}.map{it.region}.toSet()==setOf("top","bottom")
+                    }}
+                    snapshot(window,"actual-text-both-low").recycle()
+                    main {
+                        UiDesignPreferences.writeGlassSurface(app,UiGlassSurface.READER_TOP,
+                            UiGlassSurfaceSettings(UiGlassBlurStrength.OFF,39))
+                        UiDesignPreferences.writeGlassSurface(app,UiGlassSurface.READER_BOTTOM,
+                            UiGlassSurfaceSettings(UiGlassBlurStrength.OFF,39))
+                    }
+                    await("both independently OFF") { observe { menuLenses(menu).isEmpty() }}
+                    snapshot(window,"actual-text-both-off").recycle()
+                    main {
+                        pref.edit().also { e -> UiDesignPreferences.glassSurfaceKeys.forEach { e.remove(it) } }.commit()
+                        source.addView(pattern,FrameLayout.LayoutParams(-1,-1))
+                    }
                     val sampled = mutableMapOf<String, Map<String,PairMetrics>>()
                     val bounds = mutableMapOf<String, Rect>()
                     val liveRegions = mutableMapOf<String, Set<String>>()
@@ -300,6 +339,9 @@ class ReaderMenuOpticsDeviceDiagnosticTest {
                             SystemClock.sleep(80)
                         }
                         assertTrue("Applied strength=$strength plan=$applied and actual lenses=$last capsuleRetired=$capsuleRetired",appliedSettled)
+                        assertTrue("Adaptive plan must be the actual applied reader policy",checkNotNull(applied).adaptive)
+                        assertTrue("Ready reader charges four logical gradient planes",last.filter{it.ready}.all{it.pixels>0 && it.pixels%4==0})
+                        if(strength!=UiGlassBlurStrength.OFF) assertEquals("Both adaptive regions actually ready",setOf("top","bottom"),last.filter{it.ready}.map{it.region}.toSet())
                         if(strength==UiGlassBlurStrength.OFF)assertTrue("OFF releases real menu and capsule renderers",
                             last.isEmpty()&&capsuleRetired)
                         assertTrue(last.filter{it.ready}.sumOf{it.pixels}<=strength.capturePixels)
@@ -313,6 +355,7 @@ class ReaderMenuOpticsDeviceDiagnosticTest {
                             "actualMenuRegions=$last menuBudget=${strength.capturePixels} " +
                             "capsulePixels=$capsulePixels capsuleCaptures=$capsuleCaptures " +
                             "observedAggregatePixels=${last.sumOf{it.pixels}+capsulePixels}")
+                        assertTrue("Aggregate logical capture charge incl capsule",last.sumOf{it.pixels}+capsulePixels<=strength.capturePixels)
                         if(strength==UiGlassBlurStrength.OFF)assertEquals("OFF releases capsule sampling",0,capsulePixels)
                         liveRegions[strength.name]=last.filter{it.ready}.map{it.region}.toSet()
                         last.filter{it.ready}.forEach{bounds[it.region]=it.rect}
@@ -409,7 +452,7 @@ class ReaderMenuOpticsDeviceDiagnosticTest {
                 if(oldOpacity==null)UiDesignPreferences.resetReaderGlassOpacity(app)
                 else UiDesignPreferences.writeReaderGlassOpacity(app,oldOpacity)
                 pref.edit().also{editor->fixtureKeys.forEach{editor.remove(it)};saved.forEach{(k,v)->when(v){
-                    is Boolean->editor.putBoolean(k,v);is String->editor.putString(k,v);else->Unit
+                    is Boolean->editor.putBoolean(k,v);is String->editor.putString(k,v);is Int->editor.putInt(k,v);else->Unit
                 }}}.commit()
                 LocalConfig.edit().also{editor->helpKeys.forEach{editor.remove(it)};helpSaved.forEach{(k,v)->
                     if(v is Int)editor.putInt(k,v)

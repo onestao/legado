@@ -1146,6 +1146,23 @@ class MainChromeInteractiveDeviceTest {
                             r.successfulDraws>0 && r.lastSampleAvailable }==true
                     }
                     snapshot(scenario,"$name-product.png").recycle()
+                    scenario.onActivity { a ->
+                        fun icons(v: View): List<MainChromeIconView> = when (v) {
+                            is MainChromeIconView -> listOf(v)
+                            is ViewGroup -> (0 until v.childCount).flatMap { icons(v.getChildAt(it)) }
+                            else -> emptyList()
+                        }
+                        val glyphs = icons(a.findViewById(R.id.main_native_chrome))
+                        assertEquals("Five actual AndroidView glyphs", 5, glyphs.size)
+                        assertEquals("Exactly one checked (filled stock selector) glyph", 1,
+                            glyphs.count { android.R.attr.state_checked in it.drawableState })
+                        glyphs.forEach { glyph ->
+                            assertEquals(glyph.isSelected, android.R.attr.state_checked in glyph.drawableState)
+                            glyph.drawable?.let { drawable ->
+                                assertEquals(glyph.isSelected, android.R.attr.state_checked in drawable.state)
+                            }
+                        }
+                    }
                     scenario.onActivity{a->
                         val source=a.findViewById<MainGlassContentLayout>(R.id.content_container)
                         val revision=checkNotNull(source.glassContentRevision)
@@ -1374,8 +1391,24 @@ class MainChromeInteractiveDeviceTest {
                     val stats=slots.getValue(R.id.menu_read_record)
                     scenario.onActivity { it.setMainChromeChromaticForTest(false) }
                     scenario.onActivity{assertTrue(it.window.decorView.hasWindowFocus())}
+                    var outerBoundsBefore = Rect()
+                    scenario.onActivity { a ->
+                        val outer = a.findViewById<MainNavigationPressLayout>(R.id.bottom_navigation_glass)
+                        val xy = IntArray(2).also(outer::getLocationInWindow)
+                        outerBoundsBefore = Rect(xy[0], xy[1], xy[0] + outer.width, xy[1] + outer.height)
+                        assertEquals(1f, outer.visualPressScale, .001f)
+                    }
                     val down=SystemClock.uptimeMillis()
                     send(down,MotionEvent.ACTION_DOWN,book.centerX(),book.centerY())
+                    waitFor(scenario,"actual entire shell expands without moving hit bounds") { a ->
+                        a.findViewById<MainNavigationPressLayout>(R.id.bottom_navigation_glass).visualPressScale > 1.02f
+                    }
+                    scenario.onActivity { a ->
+                        val outer = a.findViewById<MainNavigationPressLayout>(R.id.bottom_navigation_glass)
+                        val xy = IntArray(2).also(outer::getLocationInWindow)
+                        assertEquals(outerBoundsBefore, Rect(xy[0], xy[1], xy[0] + outer.width, xy[1] + outer.height))
+                        assertEquals(slots, tabBounds(a))
+                    }
                     waitFor(scenario,"actual pressed raw draw") {
                         checkNotNull(it.mainChromeRawReaderForTest).successfulDraws>draws
                     }
@@ -1430,6 +1463,9 @@ class MainChromeInteractiveDeviceTest {
                         assertEquals("Real static source must not recapture during lens-only gesture",count,host.nativeCaptureCount)
                     }
                     send(down,MotionEvent.ACTION_CANCEL,stats.centerX(),book.centerY())
+                    waitFor(scenario,"whole shell springs back on canceled drag") { a ->
+                        abs(a.findViewById<MainNavigationPressLayout>(R.id.bottom_navigation_glass).visualPressScale - 1f) < .001f
+                    }
                     SystemClock.sleep(350)
                     scenario.onActivity { a -> assertEquals(R.id.menu_bookshelf,selected(a)) }
                     snapshot(scenario,"$name-cancel.png").recycle()
@@ -1465,6 +1501,9 @@ class MainChromeInteractiveDeviceTest {
                     send(tap,MotionEvent.ACTION_DOWN,me.centerX(),me.centerY())
                     send(tap,MotionEvent.ACTION_UP,me.centerX(),me.centerY())
                     waitFor(scenario,"ordinary tap route") { selected(it)==R.id.menu_my_config }
+                    waitFor(scenario,"whole shell springs back on tap release") { a ->
+                        abs(a.findViewById<MainNavigationPressLayout>(R.id.bottom_navigation_glass).visualPressScale - 1f) < .001f
+                    }
                     snapshot(scenario,"$name-profile.png").recycle()
                     UiDesignPreferences.writeGlassBlur(app,UiGlassBlurStrength.OFF)
                     scenario.recreate()

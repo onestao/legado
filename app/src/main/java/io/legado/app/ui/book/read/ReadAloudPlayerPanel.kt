@@ -170,7 +170,7 @@ import com.bumptech.glide.request.target.CustomTarget
 import com.bumptech.glide.request.transition.Transition
 import io.legado.app.ui.widget.compose.BookCoverImage
 import io.legado.app.ui.widget.compose.LegadoComposeTheme
-import io.legado.app.ui.widget.compose.legadoBackdropSource
+import io.legado.app.ui.widget.compose.legadoBackdropSources
 import io.legado.app.ui.widget.compose.LegadoBackdropLayer
 import io.legado.app.ui.widget.compose.legadoBackdropInteraction
 import io.legado.app.ui.widget.compose.useMiuixChrome
@@ -230,7 +230,13 @@ import io.legado.app.data.entities.Book
 import io.legado.app.ui.widget.compose.AppPredictiveBackHandler
 import io.legado.app.ui.widget.compose.PredictiveBackPreview
 import io.legado.app.service.BaseReadAloudService
-import io.legado.app.lib.theme.rememberUiReaderGlassOpacity
+import io.legado.app.lib.theme.rememberUiGlassSurface
+import io.legado.app.lib.theme.UiGlassSurface
+import io.legado.app.lib.theme.UiGlassBlurStrength
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.snapshotFlow
 import io.legado.app.lib.theme.composeActionRadius
 import io.legado.app.lib.theme.composeActionShape
 import io.legado.app.lib.theme.composePanelShape
@@ -2531,9 +2537,23 @@ private fun ReadAloudPlayerContent(
         sheetVisible && activeSheet != PlayerSheet.None -> PlayerBackdropOwner.SHEET
         else -> PlayerBackdropOwner.DOCK
     }
-    val readerOpacityPercent = rememberUiReaderGlassOpacity()
-    val playerBackdrop = rememberPlayerBackdrop(backdropOwner, readerOpacityPercent)
-    val rateBackdrop = playerBackdrop.takeIf { backdropOwner == PlayerBackdropOwner.MODAL }
+    val dockGlass = rememberUiGlassSurface(UiGlassSurface.PLAYER_DOCK)
+    val sheetGlass = rememberUiGlassSurface(UiGlassSurface.PLAYER_SHEET)
+    val readerOpacityPercent = dockGlass.opacityPercent
+    val liveBase = backdropOwner != PlayerBackdropOwner.NONE
+    val dockRequested = liveBase && dockGlass.strength != UiGlassBlurStrength.OFF && dockGlass.opacityPercent < 100
+    val sheetRequested = liveBase && sheetVisible && activeSheet != PlayerSheet.None &&
+        sheetGlass.strength != UiGlassBlurStrength.OFF && sheetGlass.opacityPercent < 100
+    val modalRequested = liveBase && rateModalVisible &&
+        sheetGlass.strength != UiGlassBlurStrength.OFF && sheetGlass.opacityPercent < 100
+    val divisor = listOf(dockRequested, sheetRequested, modalRequested).count { it }.coerceAtLeast(1)
+    val dockHandle = rememberPlayerBackdrop(if (dockRequested) PlayerBackdropOwner.DOCK else PlayerBackdropOwner.NONE,
+        dockGlass.opacityPercent, dockGlass.strength, divisor)
+    val sheetHandle = rememberPlayerBackdrop(if (sheetRequested) PlayerBackdropOwner.SHEET else PlayerBackdropOwner.NONE,
+        sheetGlass.opacityPercent, sheetGlass.strength, divisor)
+    val rateBackdrop = rememberPlayerBackdrop(if (modalRequested) PlayerBackdropOwner.MODAL else PlayerBackdropOwner.NONE,
+        sheetGlass.opacityPercent, sheetGlass.strength, divisor)
+    var bodySourceRevision by remember { mutableIntStateOf(0) }
     val sceneFullscreenTopInset = if (sceneFullscreenActive) {
         (sceneFullscreenTopBarHeight + 8.dp).coerceAtLeast(58.dp)
     } else {
@@ -2631,66 +2651,50 @@ private fun ReadAloudPlayerContent(
             val actualFullBackSettled = expandedRoute && transition.currentState == EnterExitState.Visible &&
                 transition.targetState == EnterExitState.Visible && !transition.isRunning
             SideEffect { fullBackSettled = actualFullBackSettled }
-            val settledBackdrop = playerBackdrop.takeIf { !transition.isRunning }
-            val backdrop = settledBackdrop.takeIf { backdropOwner == PlayerBackdropOwner.DOCK }
+            val backdrop = dockHandle.takeIf { !transition.isRunning }
+            val settledSheet = sheetHandle.takeIf { !transition.isRunning }
+            val modalSource = rateBackdrop.takeIf { !transition.isRunning }
             val dockGeometry=remember{PlayerDockGeometry()}
             val exposedRegion=dockGeometry.region.takeIf{backdrop!=null}
-            val modalSource = settledBackdrop.takeIf { backdropOwner == PlayerBackdropOwner.MODAL }
-            // Only this owner captures the real text-bearing player behind the inline
-            // rate dialog. The dialog and its dim scrim are later siblings outside
-            // this Box. Dock/sheet use ordinary material while MODAL owns the handle;
-            // never capture a subtree with its own glass consumer or stack recordings.
-            val modalSourceModifier = if (backdropOwner == PlayerBackdropOwner.MODAL) {
-                Modifier.testTag("player-rate-modal-source").legadoBackdropSource(modalSource,
-                    sourceVersion = playerRateBackdropVersion(state, coverVersion, activeSheet, sheetVisible),
-                    animated = fluidMoving)
-            } else Modifier
             Box(modifier = Modifier.fillMaxSize()
-                .then(modalSourceModifier)
                 .then(if (rateModalVisible) Modifier.semantics { hideFromAccessibility() } else Modifier)) {
-                // Dock/sheet continue to record only the trusted, contrast-bounded
-                // atmosphere. The separately owned modal samples its real parent
-                // player content above; do not record the atmosphere a second time.
-                SharedPlayerAtmosphere(
-                    state = PlayerAtmosphereInput(state.coverUrl, state.sourceOrigin, state.coverForcePath, state.foregroundActive, state.playing),
-                    colors = colors,
-                    animateFluid = !sceneFullscreenActive,
-                    modifier = Modifier.playerBackdropOwner(backdropOwner)
-                        .legadoBackdropSource(settledBackdrop.takeUnless { backdropOwner == PlayerBackdropOwner.MODAL },
-                            sourceVersion = listOf(coverVersion,exposedRegion), animated = fluidMoving && !sceneFullscreenActive),
-                    onCoverChanged = { coverContentVersion++ },dockGeometry=dockGeometry,exposedRegion=exposedRegion
-                )
-        BoxWithConstraints(
-            modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)
-        ) {
-            val viewportWidth = maxWidth
-            val viewportHeight = maxHeight
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val inset = WindowInsets.safeDrawing.asPaddingValues()
+            val direction = LocalLayoutDirection.current
+            val viewportWidth = (maxWidth - inset.calculateLeftPadding(direction) -
+                inset.calculateRightPadding(direction)).coerceAtLeast(1.dp)
+            val viewportHeight = (maxHeight - inset.calculateTopPadding() -
+                inset.calculateBottomPadding()).coerceAtLeast(1.dp)
             val landscape = viewportWidth > viewportHeight
-            val short = maxHeight < 660.dp
-            val veryShort = maxHeight < 560.dp
-            val sidePadding = if (landscape) 16.dp else if (maxWidth < 360.dp) 12.dp else 16.dp
+            val short = viewportHeight < 660.dp
+            val veryShort = viewportHeight < 560.dp
+            val sidePadding = if (landscape) 16.dp else if (viewportWidth < 360.dp) 12.dp else 16.dp
             val bottomPadding = if (veryShort) 8.dp else 12.dp
-            val dockSidePadding = if (maxWidth < 360.dp) 10.dp else 12.dp
+            val dockSidePadding = if (viewportWidth < 360.dp) 10.dp else 12.dp
+            var headerHeight by remember { mutableStateOf(0.dp) }
             val dockVisibility = remember { MutableTransitionState(!sceneFullscreenActive) }
                 .apply { targetState = !sceneFullscreenActive }
             var measuredControlsHeight by remember { mutableStateOf(0.dp) }
-            val maskBudget = playerDockMaskBudget(playerBackdrop?.capturePixelBudget)
-            val measuredDock = dockGeometry.region
-            val dockUnderlap = playerDockUnderlapHeight(landscape, veryShort, AppConfig.isEInkMode,
-                dockVisibility.isIdle && dockVisibility.currentState && !sceneFullscreenActive &&
-                    viewportHeight - measuredControlsHeight > 200.dp && !state.roleBlockingCurrentContent &&
-                    state.mode != ReadAloudPlayerPanel.DisplayMode.Immersive && readerOpacityPercent != 100 &&
-                    measuredDock?.let { playerDockMaskFits(it.dockWidth,it.dockHeight,maskBudget) } == true)
+                        val measuredDock = dockGeometry.region
+            val dockUnderlap = playerGlassBodyUnderlap(measuredControlsHeight,
+                landscape || veryShort || AppConfig.isEInkMode || !dockVisibility.currentState ||
+                    !dockVisibility.isIdle || sceneFullscreenActive || viewportHeight - measuredControlsHeight <= 200.dp ||
+                    state.roleBlockingCurrentContent || state.mode == ReadAloudPlayerPanel.DisplayMode.Immersive ||
+                    readerOpacityPercent == 100 || dockGlass.strength == UiGlassBlurStrength.OFF ||
+                    (backdrop == null && backdropOwner != PlayerBackdropOwner.SHEET && backdropOwner != PlayerBackdropOwner.MODAL))
+            val materialFade = dockUnderlap > 0.dp
             // Sheet/modal owns the sole live recorder. Retire dock optics as
             // before, but keep a safe approximate resting palette instead of
             // instantly flashing to the plain white opaque native material.
-            val modalDockContinuity = playerBackdrop != null &&
-                (backdropOwner == PlayerBackdropOwner.SHEET || backdropOwner == PlayerBackdropOwner.MODAL)
+            val modalDockContinuity = dockRequested && backdrop == null && (settledSheet != null || modalSource != null)
             val continuityTone = remember(colors, measuredDock != null, readerOpacityPercent) {
                 playerDockContinuityColor(colors, measuredDock != null, readerOpacityPercent)
             }
             val dockSurface = if (modalDockContinuity) continuityTone else colors.panelStrong
 
+            val dockColors = if (dockHandle != null) remember(colors, readerOpacityPercent) {
+                playerRealGlassControlColors(colors, readerOpacityPercent)
+            } else colors
             val controls: @Composable () -> Unit = {
                 Box(
                     modifier = Modifier.fillMaxWidth()
@@ -2705,15 +2709,15 @@ private fun ReadAloudPlayerContent(
                     // The material-only sibling can fail closed on a genuinely
                     // software DrawScope without suppressing native controls.
                     LegadoBackdropLayer(
-                        modifier = Modifier.matchParentSize().playerDockMaterialUnderlap(dockUnderlap,maskBudget)
+                        modifier = Modifier.matchParentSize().playerDockGlassMaterial(materialFade, dockSurface)
                             .smoothPlayerBackdropAcquisition(backdrop, RoundedCornerShape(28.dp),
                                 continuityTone, replaceMissingSurface = true),
                         backdrop = backdrop,
                         shape = RoundedCornerShape(28.dp),
                         containerColor = dockSurface,
-                        foregrounds = listOf(colors.primaryText, colors.secondaryText),
-                        controlForegrounds = listOf(colors.accent),
-                        sourceBackgrounds = remember(colors,exposedRegion!=null) { playerAtmosphereSourceBounds(colors,exposedDock=exposedRegion!=null) },
+                        foregrounds = listOf(dockColors.primaryText, dockColors.secondaryText),
+                        controlForegrounds = listOf(dockColors.accent),
+                        sourceBackgrounds = listOf(Color.Black, Color.White),
                         readerOpacityPercent = readerOpacityPercent
                     )
                     Column(
@@ -2722,10 +2726,10 @@ private fun ReadAloudPlayerContent(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(0.dp)
                     ) {
-                        MinimalProgress(state, colors, { if (!backActionBlocked) onProgressSeek(it) })
+                        MinimalProgress(state, dockColors, { if (!backActionBlocked) onProgressSeek(it) })
                         QuickSpeedStrip(
                             state = state,
-                            colors = colors,
+                            colors = dockColors,
                             globalEditing = globalSpeedDialogVisible,
                             correctionEditing = voiceSpeedDialogTarget != null,
                             onOpenGlobalSpeed = { if (!backActionBlocked) { voiceSpeedDialogTarget = null; globalSpeedDialogVisible = true } },
@@ -2745,7 +2749,7 @@ private fun ReadAloudPlayerContent(
                         )
                         PlayerControlDock(
                             state = state,
-                            colors = colors,
+                            colors = dockColors,
                             compact = landscape || veryShort,
                             backdrop = backdrop,
                             exposedDock=exposedRegion!=null,
@@ -2773,9 +2777,22 @@ private fun ReadAloudPlayerContent(
                 }
             }
 
+            // Exactly one actual base renderer: atmosphere and body. Dock/sheet
+            // are subsequent siblings, never recursively recorded by their own handle.
+            val baseBackdrops = listOfNotNull(backdrop, settledSheet, modalSource)
+            Box(Modifier.fillMaxSize().playerBackdropOwner(backdropOwner)
+                .playerBackdropRegions(baseBackdrops)
+                .then(if (rateModalVisible) Modifier.testTag("player-rate-modal-source") else Modifier)
+                .legadoBackdropSources(baseBackdrops,
+                    sourceVersion = playerBodyBackdropVersion(state, coverVersion, bodySourceRevision, exposedRegion),
+                    animated = fluidMoving && !sceneFullscreenActive)) {
+                SharedPlayerAtmosphere(
+                    state = PlayerAtmosphereInput(state.coverUrl, state.sourceOrigin, state.coverForcePath, state.foregroundActive, state.playing),
+                    colors = colors, animateFluid = !sceneFullscreenActive,
+                    onCoverChanged = { coverContentVersion++ },dockGeometry=dockGeometry,exposedRegion=exposedRegion)
+                CompositionLocalProvider(LocalPlayerBodySourceChanged provides { if (baseBackdrops.isNotEmpty()) bodySourceRevision++ }) {
             Column(
-                modifier = Modifier
-                    .fillMaxSize()
+                modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)
                     .padding(bottom = bottomPadding),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
@@ -2786,7 +2803,7 @@ private fun ReadAloudPlayerContent(
                     exit = shrinkVertically(tween(160, easing = FastOutSlowInEasing)) +
                             fadeOut(tween(140, easing = FastOutSlowInEasing))
                 ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Column(Modifier.onGloballyPositioned { headerHeight = with(density) { it.size.height.toDp() } }, horizontalAlignment = Alignment.CenterHorizontally) {
                         MinimalHeader(
                             mode = state.mode,
                             multiRoleEnabled = state.multiRoleEnabled,
@@ -2834,11 +2851,7 @@ private fun ReadAloudPlayerContent(
                         )
                         if (!sceneFullscreenActive) {
                             val controlsWidth = (viewportWidth * 0.42f).coerceAtMost(320.dp)
-                            Box(
-                                modifier = Modifier.width(controlsWidth).fillMaxHeight()
-                                    .verticalScroll(rememberScrollState()),
-                                contentAlignment = Alignment.Center
-                            ) { controls() }
+                            Spacer(Modifier.width(controlsWidth).fillMaxHeight())
                         }
                     }
                 } else {
@@ -2859,13 +2872,31 @@ private fun ReadAloudPlayerContent(
                         modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = sidePadding)
                             .playerDockUnderlapBody(dockUnderlap, 28.dp, sidePadding-dockSidePadding)
                     )
-                    AnimatedVisibility(
-                        visibleState = dockVisibility,
+                    // Reserve the real measured control height; the body modifier
+                    // extends its draw/scroll viewport beneath this existing space.
+                    if (dockVisibility.currentState || dockVisibility.targetState)
+                        Spacer(Modifier.height(measuredControlsHeight))
+                }
+            }
+                }
+            }
+            Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)
+                .padding(bottom = bottomPadding)) {
+                if (landscape) {
+                    if (!sceneFullscreenActive) {
+                        Box(Modifier.align(Alignment.CenterEnd)
+                            .padding(top = headerHeight, end = sidePadding)
+                            .width((viewportWidth * 0.42f).coerceAtMost(320.dp))
+                            .fillMaxHeight().verticalScroll(rememberScrollState()),
+                            contentAlignment = Alignment.Center) { controls() }
+                    }
+                } else {
+                    AnimatedVisibility(visibleState = dockVisibility,
+                        modifier = Modifier.align(Alignment.BottomCenter),
                         enter = fadeIn(tween(180, easing = FastOutSlowInEasing)) +
-                                expandVertically(tween(180, easing = FastOutSlowInEasing)),
+                            expandVertically(tween(180, easing = FastOutSlowInEasing)),
                         exit = shrinkVertically(tween(160, easing = FastOutSlowInEasing)) +
-                                fadeOut(tween(140, easing = FastOutSlowInEasing))
-                    ) {
+                            fadeOut(tween(140, easing = FastOutSlowInEasing))) {
                         Box(Modifier.padding(horizontal = dockSidePadding)) { controls() }
                     }
                 }
@@ -2883,7 +2914,7 @@ private fun ReadAloudPlayerContent(
             }
             Box(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)
                     .padding(
                         start = sidePadding,
                         end = sidePadding,
@@ -2911,12 +2942,10 @@ private fun ReadAloudPlayerContent(
                         sheet = activeSheet,
                         // Animated sheet geometry must settle before the only
                         // consumer is attached; its outgoing frame remains ordinary.
-                        backdrop = settledBackdrop.takeIf {
-                            backdropOwner == PlayerBackdropOwner.SHEET && !transition.isRunning
-                        },
+                        backdrop = settledSheet.takeIf { !transition.isRunning },
                         state = state,
-                        colors = colors,
-                        readerOpacityPercent = readerOpacityPercent,
+                        colors = if (sheetHandle != null) playerRealGlassControlColors(colors, sheetGlass.opacityPercent) else colors,
+                        readerOpacityPercent = sheetGlass.opacityPercent,
                         onOpenChapterList = { if (!backActionBlocked) onOpenChapterList() },
                         chapterOpenToken = chapterSheetOpenToken,
                         chapterSheetVisible = sheetVisible && activeSheet == PlayerSheet.Chapter,
@@ -2955,6 +2984,7 @@ private fun ReadAloudPlayerContent(
                     onExit = { sceneFullscreen = false },
                     modifier = Modifier
                         .align(Alignment.TopCenter)
+                        .padding(top = inset.calculateTopPadding())
                         .onGloballyPositioned { coordinates ->
                             sceneFullscreenTopBarHeight = with(density) {
                                 coordinates.size.height.toDp()
@@ -3056,6 +3086,15 @@ private fun ReadAloudPlayerContent(
  * The source recorder still imposes the existing CENTER region, margin and pixel
  * budget. Only the active modal uses this projection; it is never logged/stored.
  */
+private val LocalPlayerBodySourceChanged = compositionLocalOf<() -> Unit> { {} }
+
+private fun playerBodyBackdropVersion(state: ReadAloudPlayerPanel.PlayerUiState, cover: Any,
+    scrollRevision: Int, geometry: Any?): List<Any?> = listOf(cover, geometry, scrollRevision,
+    state.mode, state.bookName, state.author, state.coverAllowNameOverlay, state.chapterTitle,
+    state.chapterKey, state.paragraphKey, state.paragraphText, state.currentCueIndex,
+    state.focusText, state.nearbyParagraphs, state.textCues, state.sceneSegments,
+    state.multiRoleEnabled, state.roleBlockingCurrentContent, state.roleBlockingText)
+
 private fun playerRateBackdropVersion(state: ReadAloudPlayerPanel.PlayerUiState,
     coverVersion: Any, sheet: PlayerSheet, sheetVisible: Boolean): List<Any?> = listOf(
     coverVersion, state.mode, state.bookName, state.author, state.coverAllowNameOverlay,
@@ -5284,6 +5323,11 @@ private fun ScenePlayerStage(
             contentAlignment = Alignment.TopCenter
         ) {
             val listState = rememberLazyListState()
+            val sourceChanged by rememberUpdatedState(LocalPlayerBodySourceChanged.current)
+            LaunchedEffect(listState, textScale) {
+                snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
+                    .collect { sourceChanged() }
+            }
             val density = LocalDensity.current
             val currentIndex = state.currentCueIndex.coerceIn(
                 0,
@@ -5841,6 +5885,11 @@ private fun LyricCueBody(
         )
     }
     val listState = rememberLazyListState()
+            val sourceChanged by rememberUpdatedState(LocalPlayerBodySourceChanged.current)
+            LaunchedEffect(listState, textScale) {
+                snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
+                    .collect { sourceChanged() }
+            }
     var userTouching by remember(state.chapterKey) { mutableStateOf(false) }
     var programmaticScroll by remember(state.chapterKey) { mutableStateOf(false) }
     var lastCenteredTarget by remember(state.chapterKey) { mutableStateOf<Int?>(null) }
@@ -6212,7 +6261,7 @@ internal fun SharedPlayerTransportRow(playing: Boolean, busy: Boolean, compact: 
             PlayerPrimaryOptic(playSize,playShape,
                 if(modalContinuity)glassFill else playFill,if(modalContinuity)glassInk else playInk,
                 colors,opticalBackdrop,playEnabled,exposedDock,
-                glassFill,glassInk,if(miuix).25f else .35f,readerOpacityPercent) { fill,actualInk,diagnostic ->
+                glassFill,glassInk,if(miuix).25f else .35f,readerOpacityPercent,realTextSource = tagPrefix == "player") { fill,actualInk,diagnostic ->
                 val playModifier = Modifier.size(playSize).testTag("$tagPrefix-transport-play").then(diagnostic)
                 if (onStopLongPress != null) {
                     Box(playModifier.clip(playShape)
@@ -6347,7 +6396,7 @@ private fun PlayerSheetPanel(
         LegadoBackdropLayer(Modifier.matchParentSize(), backdrop, panelShape, colors.panelStrong,
             foregrounds = listOf(colors.primaryText, colors.secondaryText),
             controlForegrounds = listOf(colors.accent),
-            sourceBackgrounds = remember(colors) { playerAtmosphereSourceBounds(colors) },
+            sourceBackgrounds = listOf(Color.Black, Color.White),
             readerOpacityPercent = readerOpacityPercent)
         Box {
             AnimatedContent(

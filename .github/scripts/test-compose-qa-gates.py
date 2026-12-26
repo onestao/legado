@@ -230,8 +230,8 @@ class GateTests(unittest.TestCase):
         groups=DEFS["APPEARANCE_GROUPS"]
         captures=DEFS["APPEARANCE_CAPTURES"]
         self.assertEqual({g:len(v) for g,v in groups.items()},
-                         {"appearance-ui":13,"appearance-policy":10,"ai-batch-ui":4})
-        self.assertEqual((len(captures),len(DEFS["APPEARANCE_XML_ONLY"]),sum(map(len,captures.values()))),(15,12,27))
+                         {"appearance-ui":13,"appearance-policy":13,"ai-batch-ui":4})
+        self.assertEqual((len(captures),len(DEFS["APPEARANCE_XML_ONLY"]),sum(map(len,captures.values()))),(15,15,27))
         DEFS["validate_appearance_source"](SCRIPT.parent.parent.parent)
         for group,names in groups.items():
             self.assertEqual(self.cli("methods",group).stdout.splitlines(),list(names))

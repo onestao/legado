@@ -33,7 +33,7 @@ internal enum class ReaderMenuGlassSlot { TOP, BOTTOM }
 
 internal enum class ReaderMenuGlassReason {
     DISABLED, SOLID_OPACITY, UNSUPPORTED, NO_SOURCE, TRANSITION, CONTRAST, NOT_MEASURED,
-    BOTH, BOTTOM_ONLY_BUDGET, TOP_ONLY_BUDGET, OVER_BUDGET
+    BOTH, BOTTOM_ONLY_BUDGET, TOP_ONLY_BUDGET, OVER_BUDGET, ADAPTIVE_BOTH, ADAPTIVE_TOP, ADAPTIVE_BOTTOM
 }
 
 /** One allocation for the actual measured pixel areas, not dp guesses.
@@ -44,7 +44,8 @@ internal data class ReaderMenuGlassPlan(
     val bottomPixels: Int = 0,
     val topRequested: Long = 0,
     val bottomRequested: Long = 0,
-    val reason: ReaderMenuGlassReason = ReaderMenuGlassReason.NOT_MEASURED
+    val reason: ReaderMenuGlassReason = ReaderMenuGlassReason.NOT_MEASURED,
+    val adaptive: Boolean = false
 ) {
     val totalPixels: Int get() = topPixels + bottomPixels
 
@@ -52,6 +53,34 @@ internal data class ReaderMenuGlassPlan(
         if (slot == ReaderMenuGlassSlot.TOP) topPixels else bottomPixels
 
     companion object {
+        /** Allocate logical pixel-plane charge; renderer independently scales
+         * actual target plus halo to this charge. Reserve existing capsule cap
+         * from aggregate menu budget even when capsule isn't mounted. */
+        fun allocateAdaptive(
+            top: IntSize, bottom: IntSize,
+            topStrength: UiGlassBlurStrength, bottomStrength: UiGlassBlurStrength,
+            unavailableReason: ReaderMenuGlassReason? = null
+        ): ReaderMenuGlassPlan {
+            val t = top.width.coerceAtLeast(0).toLong() * top.height.coerceAtLeast(0)
+            val b = bottom.width.coerceAtLeast(0).toLong() * bottom.height.coerceAtLeast(0)
+            fun none(reason: ReaderMenuGlassReason) =
+                ReaderMenuGlassPlan(topRequested = t, bottomRequested = b, reason = reason, adaptive = true)
+            if (unavailableReason != null) return none(unavailableReason)
+            if (t <= 0 || b <= 0) return none(ReaderMenuGlassReason.NOT_MEASURED)
+            val ta = if (topStrength == UiGlassBlurStrength.OFF) 0L else t
+            val ba = if (bottomStrength == UiGlassBlurStrength.OFF) 0L else b
+            if (ta+ba==0L) return none(ReaderMenuGlassReason.DISABLED)
+            val cap = (maxOf(topStrength.capturePixels,bottomStrength.capturePixels)-600_000).coerceAtLeast(0)
+            if (cap<8) return none(ReaderMenuGlassReason.OVER_BUDGET)
+            val topShare=if(ta==0L) 0 else if(ba==0L) cap else
+                (cap.toDouble()*ta/(ta+ba)).toInt().coerceIn(4,cap-4)
+            val bottomShare=if(ba==0L) 0 else cap-topShare
+            return ReaderMenuGlassPlan(topShare,bottomShare,t,b,
+                if(topShare>0 && bottomShare>0) ReaderMenuGlassReason.ADAPTIVE_BOTH
+                else if(topShare>0) ReaderMenuGlassReason.ADAPTIVE_TOP else ReaderMenuGlassReason.ADAPTIVE_BOTTOM,
+                adaptive=true)
+        }
+
         fun allocate(
             enabled: Boolean, top: IntSize, bottom: IntSize, strength: UiGlassBlurStrength,
             unavailableReason: ReaderMenuGlassReason = ReaderMenuGlassReason.DISABLED
@@ -84,20 +113,23 @@ internal class ReaderMenuGlassController {
     private val views = mutableMapOf<ReaderMenuGlassSlot, StableLiquidGlassView>()
     private var source: ViewGroup? = null
     private var strength = UiGlassBlurStrength.OFF
+    private var secondaryStrength = UiGlassBlurStrength.OFF
     private var plan = ReaderMenuGlassPlan()
 
-    fun configure(newSource: ViewGroup?, newStrength: UiGlassBlurStrength, newPlan: ReaderMenuGlassPlan) {
+    fun configure(newSource: ViewGroup?, newStrength: UiGlassBlurStrength, newPlan: ReaderMenuGlassPlan,
+        newBottomStrength: UiGlassBlurStrength = newStrength) {
         val accepted = newPlan.takeIf {
-            newSource != null && newStrength != UiGlassBlurStrength.OFF &&
+            newSource != null && (newStrength != UiGlassBlurStrength.OFF || newBottomStrength != UiGlassBlurStrength.OFF) &&
                 it.topPixels >= 0 && it.bottomPixels >= 0 &&
-                it.topPixels.toLong() + it.bottomPixels.toLong() <= newStrength.capturePixels
+                it.topPixels.toLong() + it.bottomPixels.toLong() <= maxOf(newStrength.capturePixels,newBottomStrength.capturePixels)
         } ?: newPlan.copy(topPixels = 0, bottomPixels = 0)
-        if (source === newSource && strength == newStrength && plan == accepted) return
+        if (source === newSource && strength == newStrength && secondaryStrength == newBottomStrength && plan == accepted) return
         // A cross-composition geometry or strength change must never retain a
         // previous region beside its new allocation beyond the selected cap.
         views.values.forEach { it.bind(null) }
         source = newSource
         strength = newStrength
+        secondaryStrength = newBottomStrength
         plan = accepted
         if (BuildConfig.DEBUG) Log.d("LegadoReaderMenuGlass",
             "admission=${plan.reason} strength=$strength requested=${plan.topRequested}+${plan.bottomRequested} " +
@@ -122,6 +154,7 @@ internal class ReaderMenuGlassController {
         views.clear()
         source = null
         strength = UiGlassBlurStrength.OFF
+        secondaryStrength = UiGlassBlurStrength.OFF
         plan = ReaderMenuGlassPlan()
     }
 
@@ -130,7 +163,8 @@ internal class ReaderMenuGlassController {
         if (pixels <= 0 || source == null) {
             view.bind(null)
         } else {
-            view.setReaderMenuCapturePolicy(strength.intervalMs, pixels)
+            val slotStrength = if (slot == ReaderMenuGlassSlot.TOP) strength else secondaryStrength
+            view.setReaderMenuCapturePolicy(slotStrength.intervalMs, pixels)
             view.bind(source)
         }
     }
@@ -184,6 +218,20 @@ internal fun readerMenuGlassAppearance(
     )
     val checked = readerMenuGlassTint(adjusted, requestedAlpha, requestedOpacity) ?: return null
     return ReaderMenuGlassAppearance(adjusted, checked, true)
+}
+
+/** Prefer the requested opacity over marginal custom ink. Both candidates
+ * still pass the unchanged extreme-composite contrast solver. No theme write. */
+internal fun readerAdaptiveAppearance(style: AppDialogStyle, opacityPercent: Int): ReaderMenuGlassAppearance? {
+    if (opacityPercent == 100) return null
+    val original = readerMenuGlassAppearance(style,opacityPercent/100f,opacityPercent)
+    val ink = if (ReaderChromeContrast.prefersDarkIcons(style.surface.toArgb()))
+        Color.Black else Color.White
+    val neutral = style.copy(primaryText=ink,secondaryText=ink,accent=ink,
+        onAccent=if(ink==Color.Black)Color.White else Color.Black)
+    val safer=readerMenuGlassAppearance(neutral,opacityPercent/100f,opacityPercent)
+        ?.copy(adjustedForeground=true)
+    return listOfNotNull(original,safer).minByOrNull { it.tint.alpha }
 }
 
 /** Actual native LiquidGlass underneath original Compose controls.
@@ -243,6 +291,7 @@ internal fun BoxScope.ReaderMenuGlassLayer(
                 setDraggableEnabled(false)
                 setElasticEnabled(false)
                 setTouchEffectEnabled(false)
+                enableReaderMenuAdaptiveRenderer(slot == ReaderMenuGlassSlot.BOTTOM)
                 styleView(this)
                 onGlassReadyChanged = { ready = it; report(this) }
                 if (BuildConfig.DEBUG) addOnLayoutChangeListener(layoutReporter)

@@ -97,6 +97,7 @@ object BackupConfig {
         UiDesignPreferences.GLASS,
         UiDesignPreferences.GLASS_BLUR,
         UiDesignPreferences.READER_GLASS_OPACITY,
+        *UiDesignPreferences.glassSurfaceKeys.toTypedArray(),
         UiDesignPreferences.FONT_SCALE,
         PreferKey.cPrimary,
         PreferKey.cAccent,

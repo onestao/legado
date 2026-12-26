@@ -61,6 +61,9 @@ class NativePlayerDockUnderlapTest {
 
     @Test fun underlapPolicyAndAccessibleClearViewportBoundaries() {
         assertEquals(18.dp, playerDockUnderlapHeight(false,false,false,true))
+        assertEquals(208.dp, playerGlassBodyUnderlap(208.dp,false))
+        assertEquals(0.dp, playerGlassBodyUnderlap(208.dp,true))
+        assertEquals(0.dp, playerGlassBodyUnderlap(0.dp,false))
         assertEquals(0.dp, playerDockUnderlapHeight(true,false,false,true))
         assertEquals(0.dp, playerDockUnderlapHeight(false,true,false,true))
         assertEquals(0.dp, playerDockUnderlapHeight(false,false,true,true))

@@ -267,6 +267,7 @@ APPEARANCE_UI = MAIN + "NativeBVisualPagesTest"
 APPEARANCE_ROUTE = MAIN + "NativeMyExploreInteractionTest"
 APPEARANCE_PACKAGE = "io.legado.app.help.config.NativeAppearancePackageCompatibilityTest"
 APPEARANCE_PREF = CONFIG + "UiDesignSettingsRoundTripTest"
+GLASS_SURFACE_PREF = CONFIG + "UiGlassSurfacePreferencesTest"
 APPEARANCE_CONTRACT = CONFIG + "compose.FullPageSettingsContractTest"
 OPACITY_BACKUP = "io.legado.app.help.storage.ReaderOpacityBackupTest"
 OPACITY_POLICY = "io.legado.app.ui.widget.compose.LegadoBackdropPolicyTest"
@@ -289,6 +290,9 @@ APPEARANCE_GROUPS = {
         *methods(READER_GLASS_PLAN,"explicitOpacityKeepsLegacyAndNeverReducesRequestedMinimum"),
         *methods(OPACITY_BACKUP,"readerOpacityFollowsThemeIgnoreAndTypedPrivatePreferencePath"),
         *methods(APPEARANCE_PREF,"readerOpacityIsIndependentTypedAndLegacyAbsent"),
+        *methods(GLASS_SURFACE_PREF,"defaultsLegacyFallbackAndCorruptTypes",
+          "readerLinkPreservesVisibleValuesAndIndependentWrites",
+          "differentSurfacesResetDoNotChangeExistingPreferences"),
         *methods(OPACITY_POLICY,"explicitReaderOpacityIsMinimumAndLegacySolverUnchangedAcrossTheRange",
           "explicitReaderOpacityChecksActualTextAndControlColorsAgainstEverySourceCorner"),
         *methods(OPACITY_RATE,"explicitReaderPopupOpacityKeepsContrastAndDoesNotClampHighValuesToLegacy"),
@@ -597,11 +601,11 @@ def validate_manifest():
             or set(READER_GLASS_SOURCE_FILES) != {m.rsplit(".", 1)[0] for m in reader_glass}):
         raise ValueError("wrong reader glass visual/XML contract")
     appearance=[m for group in APPEARANCE_GROUPS.values() for m in group]
-    if ({g:len(v) for g,v in APPEARANCE_GROUPS.items()} != {"appearance-ui":13,"appearance-policy":10,"ai-batch-ui":4}
-            or len(set(appearance))!=27 or set(appearance)&(set(flattened)|set(phase6)|set(phase6_ef)|set(reader_glass))):
+    if ({g:len(v) for g,v in APPEARANCE_GROUPS.items()} != {"appearance-ui":13,"appearance-policy":13,"ai-batch-ui":4}
+            or len(set(appearance))!=30 or set(appearance)&(set(flattened)|set(phase6)|set(phase6_ef)|set(reader_glass))):
         raise ValueError("wrong appearance or batch AI exact additive scope")
     if (set(APPEARANCE_CAPTURES)&APPEARANCE_XML_ONLY or set(APPEARANCE_CAPTURES)|APPEARANCE_XML_ONLY!=set(appearance)
-          or len(APPEARANCE_CAPTURES)!=15 or len(APPEARANCE_XML_ONLY)!=12):
+          or len(APPEARANCE_CAPTURES)!=15 or len(APPEARANCE_XML_ONLY)!=15):
         raise ValueError("wrong appearance exact visual/XML partition")
     provider=[m for group in PROVIDER_PRESET_GROUPS.values() for m in group]
     if ({g:len(v) for g,v in PROVIDER_PRESET_GROUPS.items()} != {"provider-preset-ui":3,"provider-preset-policy":13}
@@ -724,7 +728,7 @@ def validate_appearance_source(root):
         expected={m.rsplit(".",1)[1] for group in APPEARANCE_GROUPS.values() for m in group if m.rsplit(".",1)[0]==cls}
         if any(declarations.count(m)!=1 for m in expected):
             raise ValueError("wrong appearance exact source method declarations "+cls)
-        if cls in (APPEARANCE_PACKAGE, AI_BATCH_UI, OPACITY_BACKUP, OPACITY_RATE) and set(declarations)!=expected:
+        if cls in (APPEARANCE_PACKAGE, AI_BATCH_UI, OPACITY_BACKUP, OPACITY_RATE, GLASS_SURFACE_PREF) and set(declarations)!=expected:
             raise ValueError("unexpected extra new-class declarations "+cls)
 
 

@@ -35,6 +35,7 @@ import androidx.constraintlayout.widget.ConstraintLayout
 import androidx.constraintlayout.widget.ConstraintSet
 import androidx.activity.viewModels
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -80,6 +81,9 @@ import io.legado.app.lib.theme.ThemeStore
 import io.legado.app.lib.theme.UiGlassPolicy
 import io.legado.app.help.config.ThemeModeTransitionGate
 import io.legado.app.lib.theme.UiDesignPreferences
+import io.legado.app.lib.theme.UiGlassSurface
+import io.legado.app.lib.theme.UiGlassBlurStrength
+import io.legado.app.lib.theme.rememberUiGlassSurface
 import io.legado.app.lib.theme.UiDesignEngine
 import io.legado.app.lib.theme.UiCorner
 import io.legado.app.lib.theme.applyUiTitleTypeface
@@ -248,6 +252,8 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     private fun initNativeMainChrome() = binding.run {
         mainNativeChrome.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
         mainNativeChrome.setContent {
+            val navProfile = rememberUiGlassSurface(UiGlassSurface.MAIN_NAV)
+            LaunchedEffect(navProfile) { scheduleLiquidGlassSetup() }
             MainNativeChrome(mainChromeSnapshot, onClick = ::dispatchMainChromeItem,
                 onLongClick = ::longPressMainChromeItem, rawHost = bottomNavigationGlassView,
                 onDragCommit = ::commitMainChromeDrag,
@@ -282,7 +288,8 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     }
 
     private fun liquidMainChromeReady() = usesNativeMainChrome() && !isStandardBottomMode() &&
-        AppConfig.bottomBarEffectMode == "glass" && UiGlassPolicy.allowed(this) &&
+        AppConfig.bottomBarEffectMode == "glass" && UiDesignPreferences.isGlassHardwareAllowed(this) &&
+        UiDesignPreferences.readGlassSurface(this, UiGlassSurface.MAIN_NAV).let { it.strength != UiGlassBlurStrength.OFF && it.opacityPercent < 100 } &&
         binding.bottomNavigationGlassView.isShown && binding.bottomNavigationGlassView.glassReady
 
     private fun longPressMainChromeItem(itemId: Int) {
@@ -295,6 +302,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         // INVISIBLE keeps its geometry but removes all interaction and accessibility targeting.
         bottomNavigationView.visibility = if (native) View.INVISIBLE else View.VISIBLE
         mainNativeChrome.visibility = if (native) View.VISIBLE else View.GONE
+        bottomNavigationGlass.pressMotionEnabled = native && !isStandardBottomMode() && mainPageMotionEnabled()
         if (native) {
             bottomNavigationIndicatorContainer.animate().cancel()
             bottomIndicatorAnimator.cancel()
@@ -329,6 +337,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
 
     private fun publishMainChromeSnapshot() = binding.run {
         if (!usesNativeMainChrome()) return@run
+        bottomNavigationGlass.pressMotionEnabled = !isStandardBottomMode() && mainPageMotionEnabled()
         val selectedId = getBottomNavigationItemId(pagePosition)
         val menu = bottomNavigationView.menu
         val tabs = buildList {
@@ -355,7 +364,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         mainChromeSnapshot = MainChromeSnapshot(tabs, selectedId, isStandardBottomMode(),
             animate = mainPageMotionEnabled(), pagerProgress = progress,
             liquidLensReady = liquidMainChromeReady(),
-            lensDepthDp = UiDesignPreferences.readGlassBlur(this@MainActivity).lensDp)
+            lensDepthDp = UiDesignPreferences.readGlassSurface(this@MainActivity, UiGlassSurface.MAIN_NAV).strength.lensDp)
     }
     private val sidebarTouchSlop by lazy {
         ViewConfiguration.get(this).scaledTouchSlop
@@ -1884,7 +1893,11 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
                 syncSearchButtonTint()
                 return
             }
-            val effectMode = if (UiGlassPolicy.allowed(this@MainActivity)) AppConfig.bottomBarEffectMode else "solid"
+            val navProfile = UiDesignPreferences.readGlassSurface(this@MainActivity, UiGlassSurface.MAIN_NAV)
+            val effectAllowed = if (nativeFloating) UiDesignPreferences.isGlassHardwareAllowed(this@MainActivity) &&
+                navProfile.strength != UiGlassBlurStrength.OFF && navProfile.opacityPercent < 100
+                else UiGlassPolicy.allowed(this@MainActivity)
+            val effectMode = if (effectAllowed) AppConfig.bottomBarEffectMode else "solid"
             if (standardMode) {
                 bottomNavigationGlassView.visibility = android.view.View.GONE
                 bottomNavigationIndicatorGlassView.visibility = android.view.View.GONE
@@ -1950,9 +1963,13 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
             val frostedMode = effectMode == "frosted"
             // Background blur strength is independent of the existing bar
             // transparency/opacity and frosted-vs-liquid material choice.
-            val blurStrength = UiDesignPreferences.readGlassBlur(this@MainActivity)
+            val blurStrength = if (nativeFloating) navProfile.strength else UiDesignPreferences.readGlassBlur(this@MainActivity)
             val blurRadius = (blurStrength.blurDp * if (frostedMode) 1.35f else 1f).dpToPx()
-            val tintAlpha = if (frostedMode) {
+            val tintAlpha = if (nativeFloating) {
+                // The rim contributes a little light tint separately. Keep the broad
+                // sampled source visible while the user controls its material tint.
+                (navProfile.opacityPercent / 100f - .08f).coerceIn(0f, .92f)
+            } else if (frostedMode) {
                 0.05f + glassLevel * 0.10f
             } else {
                 0.02f + glassLevel * 0.05f
@@ -2020,7 +2037,9 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
                 tintAlpha = tintAlpha,
                 elasticEnabled = true,
                 touchEffectEnabled = true,
-                pixelSafePill = true
+                pixelSafePill = true,
+                captureStrength = blurStrength,
+                materialTintColor = if (nativeFloating) bottomBackground else Color.WHITE
             )
             if (!standardMode) {
                 setupLiquidGlassView(
@@ -2033,7 +2052,9 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
                     tintAlpha = tintAlpha,
                     elasticEnabled = true,
                     touchEffectEnabled = true,
-                    pixelSafePill = false
+                    pixelSafePill = false,
+                    captureStrength = blurStrength,
+                    materialTintColor = if (nativeFloating) bottomBackground else Color.WHITE
                 )
             }
             if (!usesNativeMainChrome()) setupLiquidGlassView(
@@ -2413,8 +2434,9 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         elasticEnabled: Boolean,
         touchEffectEnabled: Boolean,
         pixelSafePill: Boolean = false,
+        captureStrength: UiGlassBlurStrength = UiDesignPreferences.readGlassBlur(this),
+        materialTintColor: Int = Color.WHITE,
     ) {
-        val captureStrength = UiDesignPreferences.readGlassBlur(this)
         liquidGlassView.setCapturePolicy(captureStrength.intervalMs, captureStrength.capturePixels)
         liquidGlassView.bind(binding.contentContainer)
         liquidGlassView.setCornerRadius(cornerRadius)
@@ -2423,9 +2445,9 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         liquidGlassView.setDispersion(dispersion)
         liquidGlassView.setBlurRadius(blurRadius)
         liquidGlassView.setTintAlpha(tintAlpha)
-        liquidGlassView.setTintColorRed(1f)
-        liquidGlassView.setTintColorGreen(1f)
-        liquidGlassView.setTintColorBlue(1f)
+        liquidGlassView.setTintColorRed(Color.red(materialTintColor) / 255f)
+        liquidGlassView.setTintColorGreen(Color.green(materialTintColor) / 255f)
+        liquidGlassView.setTintColorBlue(Color.blue(materialTintColor) / 255f)
         liquidGlassView.setDraggableEnabled(false)
         liquidGlassView.setElasticEnabled(elasticEnabled)
         liquidGlassView.setTouchEffectEnabled(touchEffectEnabled)

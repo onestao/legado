@@ -1,5 +1,7 @@
 package io.legado.app.lib.theme
 
+import android.app.ActivityManager
+import android.os.Build
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.runtime.Composable
@@ -11,6 +13,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import io.legado.app.utils.defaultSharedPreferences
+import io.legado.app.help.config.AppConfig
 
 enum class UiDesignEngine { MIUIX, MATERIAL_EXPRESSIVE }
 enum class UiDesignColorMode { EXISTING, SYSTEM, SEED }
@@ -29,6 +32,10 @@ enum class UiGlassBlurStrength(val blurDp: Float, val lensDp: Float,
             entries.firstOrNull { it.name == value } ?: MEDIUM
     }
 }
+
+enum class UiGlassSurface { READER_TOP, READER_BOTTOM, PLAYER_DOCK, PLAYER_SHEET, MAIN_NAV }
+
+data class UiGlassSurfaceSettings(val strength: UiGlassBlurStrength, val opacityPercent: Int)
 
 data class UiDesignSettings(
     val engine: UiDesignEngine = UiDesignEngine.MIUIX,
@@ -72,6 +79,72 @@ object UiDesignPreferences {
 
     fun resetReaderGlassOpacity(context: Context) {
         context.defaultSharedPreferences.edit().remove(READER_GLASS_OPACITY).apply()
+    }
+
+    const val READER_GLASS_LINKED = "uiReaderGlassLinked"
+    private const val SURFACE_PREFIX = "uiGlassSurface."
+    fun surfaceStrengthKey(surface: UiGlassSurface) = SURFACE_PREFIX + surface.name + ".blur"
+    fun surfaceOpacityKey(surface: UiGlassSurface) = SURFACE_PREFIX + surface.name + ".opacity"
+    private val readerSurfaces = setOf(UiGlassSurface.READER_TOP, UiGlassSurface.READER_BOTTOM)
+    val glassSurfaceKeys: Set<String> = setOf(READER_GLASS_LINKED) +
+        UiGlassSurface.entries.flatMap { listOf(surfaceStrengthKey(it), surfaceOpacityKey(it)) }
+
+    fun isGlassHardwareAllowed(context: Context): Boolean = UiGlassPolicy.allowed(
+        Build.VERSION.SDK_INT, AppConfig.isEInkMode,
+        context.getSystemService(ActivityManager::class.java)?.isLowRamDevice ?: true,
+        read(context).glass
+    )
+
+    fun isReaderGlassLinked(context: Context): Boolean =
+        runCatching { context.defaultSharedPreferences.getBoolean(READER_GLASS_LINKED, true) }.getOrDefault(true)
+
+    private fun readUnlinkedGlass(context: Context, surface: UiGlassSurface): UiGlassSurfaceSettings {
+        val prefs = context.defaultSharedPreferences
+        fun strength(key: String): UiGlassBlurStrength? {
+            val name = runCatching { prefs.getString(key, null) }.getOrNull()
+            return UiGlassBlurStrength.entries.firstOrNull { it.name == name }
+        }
+        val opacity = runCatching { prefs.getInt(surfaceOpacityKey(surface), -1) }.getOrNull()
+            ?.takeIf { it in 0..100 }
+            ?: if (surface in readerSurfaces) readReaderGlassOpacity(context) else null
+        return UiGlassSurfaceSettings(
+            strength(surfaceStrengthKey(surface)) ?: strength(GLASS_BLUR) ?: UiGlassBlurStrength.LOW,
+            opacity ?: 39
+        )
+    }
+
+    fun readGlassSurface(context: Context, surface: UiGlassSurface): UiGlassSurfaceSettings =
+        readUnlinkedGlass(context, if (surface in readerSurfaces && isReaderGlassLinked(context))
+            UiGlassSurface.READER_TOP else surface)
+
+    private fun SharedPreferences.Editor.putSurface(surface: UiGlassSurface, value: UiGlassSurfaceSettings) {
+        putString(surfaceStrengthKey(surface), value.strength.name)
+        putInt(surfaceOpacityKey(surface), value.opacityPercent.coerceIn(0, 100))
+    }
+
+    fun writeGlassSurface(context: Context, surface: UiGlassSurface, value: UiGlassSurfaceSettings) {
+        context.defaultSharedPreferences.edit().apply {
+            if (surface in readerSurfaces && isReaderGlassLinked(context)) readerSurfaces.forEach { putSurface(it, value) }
+            else putSurface(surface, value)
+        }.apply()
+    }
+
+    fun resetGlassSurface(context: Context, surface: UiGlassSurface) {
+        context.defaultSharedPreferences.edit().apply {
+            val targets = if (surface in readerSurfaces && isReaderGlassLinked(context)) readerSurfaces else setOf(surface)
+            targets.forEach { remove(surfaceStrengthKey(it)); remove(surfaceOpacityKey(it)) }
+        }.apply()
+    }
+
+    /** Link intentionally adopts the currently visible top value. Unlink
+     * freezes that value in both slots, so no hidden stale bottom setting jumps in. */
+    fun setReaderGlassLinked(context: Context, linked: Boolean) {
+        if (isReaderGlassLinked(context) == linked) return
+        val top = readGlassSurface(context, UiGlassSurface.READER_TOP)
+        context.defaultSharedPreferences.edit().apply {
+            putBoolean(READER_GLASS_LINKED, linked)
+            readerSurfaces.forEach { putSurface(it, top) }
+        }.apply()
     }
 
     val keys: Set<String> = setOf(ENGINE, COLOR_MODE, SEED_ARGB, PALETTE_STYLE, GLASS, FONT_SCALE)
@@ -173,4 +246,25 @@ fun rememberUiReaderGlassOpacity(): Int? {
         onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
     return opacity
+}
+
+/** Local observation; adjust surface settings without recreating the theme roots. */
+@Composable
+fun rememberUiGlassSurface(surface: UiGlassSurface): UiGlassSurfaceSettings {
+    val context = LocalContext.current
+    var settings by remember(context, surface) {
+        mutableStateOf(UiDesignPreferences.readGlassSurface(context, surface))
+    }
+    DisposableEffect(context, surface) {
+        val prefs = context.defaultSharedPreferences
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == null || key in UiDesignPreferences.glassSurfaceKeys ||
+                key == UiDesignPreferences.GLASS_BLUR || key == UiDesignPreferences.READER_GLASS_OPACITY)
+                settings = UiDesignPreferences.readGlassSurface(context, surface)
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        settings = UiDesignPreferences.readGlassSurface(context, surface)
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    return settings
 }

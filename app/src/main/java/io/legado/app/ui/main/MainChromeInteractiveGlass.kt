@@ -5,6 +5,9 @@ import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraintsScope
 import androidx.compose.foundation.layout.absoluteOffset
@@ -130,7 +133,7 @@ internal fun Modifier.mainChromeDrag(
 /** Draw one bounded selected lens behind the real row; no duplicate row/gesture. */
 @Composable
 internal fun BoxWithConstraintsScope.MainChromeGlassLens(
-    motion: MainChromeOpticalMotion, snapshot: MainChromeSnapshot, reader: RawBackdropReader,
+    motion: MainChromeOpticalMotion, snapshot: MainChromeSnapshot, reader: RawBackdropReader?,
     surface: Color, active: Color, ink: Color, inactive: Color, chromatic: Boolean,
 ) {
     val selected = motion.slots[snapshot.selectedMenuId] ?: return
@@ -150,14 +153,21 @@ internal fun BoxWithConstraintsScope.MainChromeGlassLens(
             else spring(.79f,440f), label = "Bottom lens position")
     val density = LocalDensity.current
     val width = with(density) { selected.width.toDp() }
-    val lensW = (width * (.82f + .12f * p + .04f * motion.speed * p)).coerceIn(38.dp, maxWidth)
-    val lensH = (maxHeight * (.86f + .09f * p)).coerceAtMost(maxHeight)
+    val lensW = (width * (.93f + .03f * p + .02f * motion.speed * p)).coerceIn(38.dp, maxWidth)
+    val lensH = (maxHeight * (.90f + .03f * p)).coerceAtMost(maxHeight)
     // Real physical position, not Layer scale/translation so raw sample maps exactly.
     val x = (with(density) { position.toDp() } - lensW / 2f).coerceIn(0.dp, maxWidth - lensW)
     val y = (maxHeight - lensH) / 2f
-    Box(Modifier.absoluteOffset(x = x, y = y).size(lensW, lensH).rawInteractiveLens(
-        reader, RoundedCornerShape(50), surface, foregrounds = listOf(active,ink),
+    val shape = RoundedCornerShape(50)
+    val material = if (reader != null) Modifier.rawInteractiveLens(
+        reader, shape, surface, foregrounds = listOf(active,ink),
         controlForegrounds = listOf(active,inactive), pressure = p,
         lightAngle = motion.angle, lensDp = snapshot.lensDepthDp,
-        chromatic = chromatic))
+        chromatic = chromatic) else Modifier
+    // Distinguish selected glass even on low contrast ordinary book covers.
+    // The underlying raw lens remains the optical owner, not a second capture.
+    val selectedTone = lerp(surface, active, .23f)
+    Box(Modifier.absoluteOffset(x = x, y = y).size(lensW, lensH).then(material)
+        .background(selectedTone.copy(alpha = if (reader == null) .82f else .31f), shape)
+        .border(1.dp, active.copy(alpha = .48f), shape))
 }

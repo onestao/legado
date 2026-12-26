@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="glass_legacy_blur">Legacy default blur</string>
+    <string name="glass_legacy_reader_opacity">Legacy reader default opacity</string>
+    <string name="glass_reader_top">Reader top bar</string>
+    <string name="glass_reader_bottom">Reader bottom bar</string>
+    <string name="glass_player_dock">Player control bar</string>
+    <string name="glass_player_sheet">Player sheets</string>
+    <string name="glass_main_nav">Home bottom bar</string>
+    <string name="glass_reader_link">Link reader top and bottom</string>
+    <string name="glass_reader_link_summary">Use the top settings for both bars. Turn off to adjust them separately.</string>
+    <string name="glass_surface_blur">%1$s · blur</string>
+    <string name="glass_linked_bottom">Follows the top bar while linked.</string>
+    <string name="glass_surface_unavailable">Live glass is unavailable under current device or appearance settings.</string>
+    <string name="glass_surface_blur_summary">Independent blur strength; Off disables this surface’s live glass.</string>
+    <string name="glass_surface_opacity">%1$s · opacity</string>
+    <string name="glass_surface_opacity_summary">Requested opacity: %1$d%%. Contrast protection may adapt controls.</string>
+    <string name="glass_surface_reset">Reset this surface</string>
+</resources>

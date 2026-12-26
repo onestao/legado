@@ -272,7 +272,8 @@
     },
     "io.legado.app.help.storage.BackupConfigReadonlyTest": {
       "methods": [
-        "missingIgnoreFileIsNotCreatedByReadAndExplicitSaveStillWrites"
+        "missingIgnoreFileIsNotCreatedByReadAndExplicitSaveStillWrites",
+        "scopedGlassFollowsThemeIgnoreAndPrivateTypedRestore"
       ],
       "path": "app/src/test/java/io/legado/app/help/storage/BackupConfigReadonlyTest.kt"
     },

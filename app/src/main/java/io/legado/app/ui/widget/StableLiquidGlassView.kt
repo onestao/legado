@@ -453,6 +453,7 @@ class StableLiquidGlassView @JvmOverloads constructor(
     private var captureIntervalMs = 67L
     private var capturePixelBudget = DEFAULT_NATIVE_CAPTURE_CAP
     private var readerMenuAllocation = false
+    private var readerAdaptiveCapture = false
     private var reportedReady = false
     private var observedSource: ViewGroup? = null
     private var sourceObserver: ViewTreeObserver? = null
@@ -496,6 +497,7 @@ class StableLiquidGlassView @JvmOverloads constructor(
 
     fun setCapturePolicy(intervalMs: Long, pixelBudget: Int) {
         readerMenuAllocation = false
+        readerAdaptiveCapture = false
         configureCapturePolicy(intervalMs, pixelBudget, DEFAULT_NATIVE_CAPTURE_CAP)
     }
 
@@ -506,8 +508,18 @@ class StableLiquidGlassView @JvmOverloads constructor(
         configureCapturePolicy(intervalMs, allocatedPixels, READER_MENU_CAPTURE_CAP)
     }
 
+    /** Reader menu opt-in only. Renderer records bounded reduced-resolution
+     * nodes, not a consumer-sized third-party texture. The generic path and
+     * legacy controller seam remain unchanged. */
+    internal fun enableReaderMenuAdaptiveRenderer(edgeFromTop: Boolean) {
+        check(sampleSource == null && glass == null)
+        readerAdaptiveCapture = true
+        rendererFactory = { ctx, _ -> ReaderMenuRenderNodeRenderer(ctx, this, edgeFromTop) { blurRadius } }
+    }
+
     private fun fitsReaderMenuAllocation(w: Int = width, h: Int = height): Boolean =
-        !readerMenuAllocation || (w > 0 && h > 0 && w.toLong() * h <= capturePixelBudget)
+        !readerMenuAllocation || (w > 0 && h > 0 &&
+            (readerAdaptiveCapture || w.toLong() * h <= capturePixelBudget))
 
     private fun configureCapturePolicy(intervalMs: Long, pixelBudget: Int, limit: Int) {
         val nextInterval = intervalMs.coerceIn(50L, 200L)

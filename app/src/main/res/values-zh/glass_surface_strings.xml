@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="glass_legacy_blur">旧版默认模糊强度</string>
+    <string name="glass_legacy_reader_opacity">旧版阅读默认不透明度</string>
+    <string name="glass_reader_top">阅读顶栏</string>
+    <string name="glass_reader_bottom">阅读底栏</string>
+    <string name="glass_player_dock">播放控制栏</string>
+    <string name="glass_player_sheet">播放弹窗</string>
+    <string name="glass_main_nav">主页底栏</string>
+    <string name="glass_reader_link">阅读顶栏和底栏联动</string>
+    <string name="glass_reader_link_summary">顶栏设置同时应用到底栏；关闭即可独立调节。</string>
+    <string name="glass_surface_blur">%1$s · 模糊度</string>
+    <string name="glass_linked_bottom">联动开启，跟随顶栏设置。</string>
+    <string name="glass_surface_unavailable">当前设备或外观设置不允许实时玻璃。</string>
+    <string name="glass_surface_blur_summary">独立调整模糊强度；关闭则不启用此区域实时玻璃。</string>
+    <string name="glass_surface_opacity">%1$s · 不透明度</string>
+    <string name="glass_surface_opacity_summary">设定不透明度：%1$d%%；控件对比度可能自动调整。</string>
+    <string name="glass_surface_reset">恢复此区域默认值</string>
+</resources>

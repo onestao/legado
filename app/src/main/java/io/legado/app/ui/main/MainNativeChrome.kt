@@ -10,6 +10,7 @@ import android.widget.ImageView
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -202,23 +203,23 @@ internal fun MainNativeChrome(snapshot: MainChromeSnapshot, onClick: (Int) -> Un
             }
             Row(Modifier.fillMaxWidth().fillMaxHeight().horizontalScroll(scroll).selectableGroup()) {
                 snapshot.tabs.forEach { tab -> key(tab.menuId) {
-                    MainChromeSlot(tab, snapshot, miuix, Modifier.width(slotWidth), onClick, longAction)
+                    MainChromeSlot(tab, snapshot, miuix, Modifier.width(slotWidth), onClick, longAction, localFloatingIndicator = !snapshot.standard)
                 } }
             }
         } else if (!snapshot.standard) {
             Box(Modifier.fillMaxWidth().fillMaxHeight()
-                .then(if (optical) Modifier.onGloballyPositioned {
+                .onGloballyPositioned {
                     motion.origin = it.localToWindow(Offset.Zero)
-                } else Modifier)
+                }
                 .mainChromeDrag(optical, motion, snapshot, onDragCommit)) {
-                if (reader != null) this@BoxWithConstraints.MainChromeGlassLens(
+                this@BoxWithConstraints.MainChromeGlassLens(
                     motion, snapshot, reader, surface, active, ink, inactive, chromatic)
                 val slots: @Composable RowScope.() -> Unit = {
                     snapshot.tabs.forEach { tab -> key(tab.menuId) {
                         MainChromeSlot(tab, snapshot, miuix, Modifier.weight(1f)
-                            .then(if (optical) Modifier.onGloballyPositioned {
+                            .onGloballyPositioned {
                                 motion.slot(tab.menuId, tab.enabled, it)
-                            } else Modifier),
+                            },
                             onClick, longAction)
                     } }
                 }
@@ -286,6 +287,7 @@ internal fun mainChromeReadableAccent(accent: Color, surface: Color): Color {
 private fun MainChromeSlot(
     tab: MainChromeTab, snapshot: MainChromeSnapshot, miuix: Boolean, modifier: Modifier,
     onClick: (Int) -> Unit, onLongClick: (Int) -> Unit,
+    localFloatingIndicator: Boolean = false,
 ) {
     val selected = MainChromeNavigationPolicy.isSelected(tab.menuId, snapshot.selectedMenuId)
     val animatedIndicator by animateFloatAsState(
@@ -308,6 +310,7 @@ private fun MainChromeSlot(
     val shape = RoundedCornerShape(20.dp)
     Column(
         modifier = modifier.fillMaxHeight().clip(shape)
+            .then(if (localFloatingIndicator) Modifier.background(lerp(surface, active, .22f).copy(alpha = indicator * .82f), shape) else Modifier)
             .combinedClickable(
                 role = Role.Tab,
                 enabled = tab.enabled,
@@ -327,14 +330,14 @@ private fun MainChromeSlot(
                     .height(if (snapshot.standard) 30.dp else 28.dp).clip(RoundedCornerShape(50))
                     .background(pill.copy(alpha = indicator * .88f)))
             }
-            MainChromeIcon(tab, 24, selected, stockTint)
+            MainChromeIcon(tab, if (!snapshot.standard && selected) 26 else 24, selected, stockTint)
         }
         // Every visible slot uses the same label baseline and weight. The
         // full localized menu title remains its accessibility description.
         Text(
             if (snapshot.standard) tab.title else tab.shortTitle,
             color = if (selected) active else ink,
-            fontWeight = FontWeight.Normal,
+            fontWeight = if (!snapshot.standard && selected) FontWeight.SemiBold else FontWeight.Normal,
             fontSize = if (snapshot.standard) 12.sp else 11.sp,
             lineHeight = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 2.dp),
@@ -348,7 +351,7 @@ private fun MainChromeIcon(tab: MainChromeTab, iconDp: Int, selected: Boolean, t
         if (tab.badge > 0) Badge { Text(tab.badge.toString(), maxLines = 1) }
     }) {
         AndroidView(
-            factory = { context -> ImageView(context).apply {
+            factory = { context -> MainChromeIconView(context).apply {
                 scaleType = ImageView.ScaleType.CENTER_INSIDE
                 importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
                 isFocusable = false
@@ -365,5 +368,15 @@ private fun MainChromeIcon(tab: MainChromeTab, iconDp: Int, selected: Boolean, t
             onRelease = { it.setImageDrawable(null) },
             modifier = Modifier.size(iconDp.dp),
         )
+    }
+}
+
+/** Stock menus use state_checked (not state_selected) for the filled glyph. Keep both
+ * states for theme-supplied selectors, without replacing their drawables. */
+internal class MainChromeIconView(context: Context) : ImageView(context) {
+    override fun onCreateDrawableState(extraSpace: Int): IntArray {
+        val state = super.onCreateDrawableState(extraSpace + 1)
+        if (isSelected) mergeDrawableStates(state, intArrayOf(android.R.attr.state_checked))
+        return state
     }
 }

@@ -31,6 +31,7 @@ import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.translate
@@ -68,6 +69,7 @@ import io.legado.app.BuildConfig
 import io.legado.app.help.config.AppConfig
 import io.legado.app.lib.theme.rememberUiDesignSettings
 import io.legado.app.lib.theme.rememberUiGlassBlurStrength
+import io.legado.app.lib.theme.UiDesignPreferences
 import io.legado.app.lib.theme.UiGlassBlurStrength
 import io.legado.app.lib.theme.safeReaderGlassTint
 import kotlin.math.min
@@ -154,9 +156,11 @@ internal class LegadoBackdrop(
     private val captureRegion: LegadoBackdropRegion,
     val strength: UiGlassBlurStrength,
     private val lowRam: Boolean,
-    private val host: View
+    private val host: View,
+    budgetDivisor: Int = 1
 ) : Backdrop {
-    val capturePixelBudget = LegadoBackdropPolicy.captureBudget(strength, lowRam)
+    // All consumers of one real base share one conservative aggregate bound.
+    val capturePixelBudget = LegadoBackdropPolicy.captureBudget(strength, lowRam) / budgetDivisor.coerceAtLeast(1)
     private val intervalMs = LegadoBackdropPolicy.captureInterval(strength, lowRam)
     // Only drawing scopes read these revisions. Geometry and content changes do
     // NOT recompose the entire page. A consumer-only refresh never dirties the
@@ -379,28 +383,34 @@ internal class LegadoBackdrop(
 
     internal fun directSource(): Modifier = Modifier.layerBackdrop(direct)
     internal fun stripSource(): Modifier = Modifier.drawWithContent {
-        // The real source draws once; a clipped, bounded recording is only made
-        // for a new source version/geometry or an active, rate-limited motion frame.
         val requestedRevision = sourceRevision
         drawContent()
-        if (!drawContext.canvas.nativeCanvas.isHardwareAccelerated) return@drawWithContent
+        recordStrip(this, requestedRevision)
+    }
+
+    internal fun requestedStripRevision(): Int = sourceRevision
+
+    // One actual base can feed multiple independently bounded consumers; the
+    // caller draws the base once, then invokes this for each disjoint region.
+    internal fun recordStrip(source: ContentDrawScope, requestedRevision: Int) = with(source) {
+        if (!drawContext.canvas.nativeCanvas.isHardwareAccelerated) return@with
         val plan = capturePlan
-        if (sourceFrozen && plan != null && recordedPlan == plan) return@drawWithContent
+        if (sourceFrozen && plan != null && recordedPlan == plan) return@with
         if (!stripMode || stripFailed || plan == null) {
             if (recordedPlan != null) consumerRevision++
             recordedPlan = null
-            return@drawWithContent
+            return@with
         }
         val geometryChanged = recordedPlan != plan
         val contentChanged = capturedRevision != requestedRevision
-        if (!geometryChanged && !contentChanged && !sourceDynamic) return@drawWithContent
+        if (!geometryChanged && !contentChanged && !sourceDynamic) return@with
         val now = SystemClock.uptimeMillis()
         val remaining = intervalMs - (now - lastCaptureMs)
         if (!geometryChanged && remaining > 0) {
             // Dynamic content naturally supplies another actual draw. A discrete
             // cover/cue/page change is guaranteed ONE deferred capture if idle.
             if (contentChanged) deferCapture(remaining)
-            return@drawWithContent
+            return@with
         }
         cancelDeferredCapture()
         val rect = plan.rect
@@ -411,7 +421,7 @@ internal class LegadoBackdrop(
                     scale(capture.width.toFloat() / rect.width, capture.height.toFloat() / rect.height,
                         pivot = Offset.Zero) {
                         translate(left = -rect.left.toFloat(), top = -rect.top.toFloat()) {
-                            this@drawWithContent.drawContent()
+                            source.drawContent()
                         }
                     }
                 }
@@ -441,11 +451,13 @@ internal fun rememberLegadoBackdrop(allowBoundedStripCapture: Boolean = false): 
 
 @Composable
 internal fun rememberLegadoBackdrop(allowBoundedStripCapture: Boolean = false,
-    captureRegion: LegadoBackdropRegion): LegadoBackdrop? {
+    captureRegion: LegadoBackdropRegion, strengthOverride: UiGlassBlurStrength? = null,
+    budgetDivisor: Int = 1): LegadoBackdrop? {
     val view = LocalView.current
     val owner = LocalLifecycleOwner.current
     val context = LocalContext.current
-    val strength = rememberUiGlassBlurStrength()
+    val globalStrength = rememberUiGlassBlurStrength()
+    val strength = strengthOverride ?: globalStrength
     val lowRam = remember(context) {
         context.getSystemService(ActivityManager::class.java)?.isLowRamDevice == true
     }
@@ -472,7 +484,8 @@ internal fun rememberLegadoBackdrop(allowBoundedStripCapture: Boolean = false,
     }
     val permission = rememberUiDesignSettings().glass
     val enabled = LegadoBackdropPolicy.enabled(Build.VERSION.SDK_INT,
-        permission, AppConfig.isEInkMode, hardware) && foreground && strength != UiGlassBlurStrength.OFF
+        permission, AppConfig.isEInkMode, hardware) && foreground && strength != UiGlassBlurStrength.OFF &&
+        (strengthOverride == null || UiDesignPreferences.isGlassHardwareAllowed(context))
     if (!enabled) {
         LaunchedEffect(permission, AppConfig.isEInkMode, hardware, foreground, strength) {
             Log.d("LegadoBackdrop", "disabled sdk=${Build.VERSION.SDK_INT} permission=$permission eInk=${AppConfig.isEInkMode} hardware=$hardware foreground=$foreground strength=$strength")
@@ -481,8 +494,8 @@ internal fun rememberLegadoBackdrop(allowBoundedStripCapture: Boolean = false,
     }
     val layer = rememberLayerBackdrop()
     val strip = rememberGraphicsLayer()
-    val result = remember(layer, strip, allowBoundedStripCapture, captureRegion, strength, lowRam, view) {
-        LegadoBackdrop(layer, strip, allowBoundedStripCapture, captureRegion, strength, lowRam, view)
+    val result = remember(layer, strip, allowBoundedStripCapture, captureRegion, strength, lowRam, view, budgetDivisor) {
+        LegadoBackdrop(layer, strip, allowBoundedStripCapture, captureRegion, strength, lowRam, view, budgetDivisor)
     }
     DisposableEffect(result) { onDispose { result.clearSource() } }
     return result
@@ -523,6 +536,41 @@ internal fun Modifier.legadoBackdropSource(backdrop: LegadoBackdrop?, freeze: Bo
             backdrop.stripMode -> backdrop.stripSource()
             else -> Modifier
         })
+    }
+
+/**
+ * A shared player base: no chained capture modifiers, no consumer inside the
+ * base. Each live handle owns a bounded strip and shares the capture budget.
+ * No duplicate full-size layer or bitmap; record only current region when its
+ * revision/geometry needs it. The same real source is drawn once per display.
+ */
+internal fun Modifier.legadoBackdropSources(backdrops: List<LegadoBackdrop>,
+    sourceVersion: Any?, animated: Boolean = false): Modifier =
+    if (backdrops.isEmpty()) this else composed {
+        val margins = with(LocalDensity.current) {
+            backdrops.map { (it.strength.blurDp + it.strength.lensDp + 4f).dp.roundToPx() }
+        }
+        SideEffect { backdrops.forEach { it.configureSource(sourceVersion, animated, false) } }
+        // Each handle also has its own lifecycle disposal in rememberLegadoBackdrop.
+        DisposableEffect(backdrops) { onDispose { backdrops.forEach { it.clearSource() } } }
+        this.onGloballyPositioned { coordinates ->
+            backdrops.forEachIndexed { index, backdrop ->
+                if (backdrop.sourceSize != coordinates.size) {
+                    backdrop.recordedPlan = null
+                    backdrop.sourceSize = coordinates.size
+                }
+                backdrop.directMode = false
+                backdrop.stripMode = backdrop.allowBoundedStripCapture && coordinates.size.width > 0 && coordinates.size.height > 0
+                if (!backdrop.stripMode) backdrop.recordedPlan = null
+                backdrop.sourceCoordinates = coordinates
+                backdrop.marginPx = margins[index]
+                backdrop.updateCapturePlan()
+            }
+        }.drawWithContent {
+            val revisions = backdrops.map { it.requestedStripRevision() }
+            drawContent()
+            backdrops.forEachIndexed { index, backdrop -> backdrop.recordStrip(this, revisions[index]) }
+        }
     }
 
 /** Attached to the actual foreground parent so pressed or dragged child controls update the

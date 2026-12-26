@@ -119,7 +119,7 @@ class PlayerRawOpticsDeviceTest {
             return ModalObservation(rect(frame),foreground,
                 frame.config.getOrNull(RatePopupOpticsDiagnosticsKey)?.invoke(),
                 inside(checkNotNull(tag("player-cover-atmosphere")),source)&&
-                    inside(checkNotNull(tag("player-control-dock")),source)&&
+                    !inside(checkNotNull(tag("player-control-dock")),source)&&
                     nodes.any{inside(it,source)&&it.config.getOrNull(SemanticsProperties.Text)
                         ?.any{t->t.text.contains("國國國")||t.text.contains("一一一")}==true},
                 !inside(frame,source)&&!inside(checkNotNull(tag("speed-popup-inline-host")),source),
@@ -288,7 +288,8 @@ class PlayerRawOpticsDeviceTest {
                     await(scenario,"player-transport-play","real local cover and dock"){it.coverReady&&it.sample?.sampleAvailable==true}
                     if(roundedDockOnly) {
                         data class DockEvidence(val rect:IntRect,val policy:PlayerDockPresentationSnapshot,
-                            val owners:List<String>,val raw:Boolean,val mask:Boolean,val external:Boolean,val density:Float)
+                            val owners:List<String>,val raw:Boolean,val mask:Boolean,val external:Boolean,val density:Float,
+                            val regions:List<PlayerBackdropRegionReceipt>)
                         fun dock(label:String,check:(DockEvidence)->Boolean):DockEvidence {
                             val deadline=SystemClock.uptimeMillis()+15_000
                             var last:DockEvidence?=null
@@ -303,10 +304,11 @@ class PlayerRawOpticsDeviceTest {
                                         last=DockEvidence(IntRect(pos[0]+b.left.roundToInt(),pos[1]+b.top.roundToInt(),
                                             pos[0]+b.right.roundToInt(),pos[1]+b.bottom.roundToInt()),policy,
                                             nodes.mapNotNull{it.config.getOrNull(PlayerBackdropOwnerKey)},
-                                            nodes.any{it.config.getOrNull(PlayerLensDiagnosticsKey)!=null},
+                                            nodes.any{it.config.getOrNull(PlayerLensDiagnosticsKey)?.invoke()?.sampleAvailable==true},
                                             nodes.any{it.config.getOrNull(SemanticsProperties.TestTag)=="player-dock-underlap-material"},
                                             nodes.any{it.config.getOrNull(SemanticsProperties.TestTag)=="player-dock-transition-strip"},
-                                            activity.resources.displayMetrics.density)
+                                            activity.resources.displayMetrics.density,
+                                            nodes.firstNotNullOfOrNull { it.config.getOrNull(PlayerBackdropRegionsKey)?.invoke() }.orEmpty())
                                         break
                                     }
                                 }
@@ -323,24 +325,29 @@ class PlayerRawOpticsDeviceTest {
                                 // layout, not an invented optical source. Alternating sides
                                 // change actual bubble pixels while cover/source stays fixed.
                                 val segments=(0..2).map { i ->
-                                    val line=if(alternate)"一".repeat(12) else "國".repeat(12)
-                                    val text=when(i){0->List(18){line}.joinToString("\n");2->"Fixture final cue";else->line}
+                                    val line=if(alternate)
+                                        "暮色将近，湖面上的波纹逐渐平静。远处的灯火在雨幕中缓缓亮起。"
+                                    else
+                                        "雨落在旧城的屋檐上，清晨的小路还没有完全醒来。钟声从薄雾里传来。"
+                                    val text=when(i){0->List(12){line}.joinToString("\n");2->"Fixture final cue";else->line}
                                     ReadAloudPlayerPanel.SceneSegmentUi(i,"rounded-dock-$i",text,"character",
                                         1L,"Fixture actor","","",!alternate,false,i==0,i*20)
                                 }
                                 setter.invoke(panel,current.copy(mode=ReadAloudPlayerPanel.DisplayMode.Scene,
-                                    chapterKey="rounded-dock-fixture",currentCueIndex=0,paragraphIndex=0,
+                                    chapterKey="rounded-dock-fixture-$alternate",currentCueIndex=0,paragraphIndex=0,
                                     sceneSegments=segments,voiceBookUrl="fixture://rounded-dock-local"))
                             }
                         }
                         scene(false)
                         val aDock=dock("actual scene with inside mask"){it.owners==listOf("DOCK")&&
-                            it.policy.underlapDp==18f&&it.mask&&!it.external&&it.raw}
+                            it.policy.underlapDp>18f&&abs(it.policy.underlapDp*it.density-it.rect.height)<=2f&&it.mask&&!it.external&&it.raw&&
+                            it.regions.size==1&&it.regions.all{r->r.currentStatic&&r.recordedPixels>0}}
                         SystemClock.sleep(450)
                         val aFrame=real("scene-a")
                         val idleFrame=real("scene-a-idle")
                         scene(true);SystemClock.sleep(450)
-                        val bDock=dock("alternate actual scene"){it.owners==listOf("DOCK")&&it.mask&&!it.external}
+                        val bDock=dock("alternate actual scene"){it.owners==listOf("DOCK")&&it.mask&&!it.external&&it.raw&&
+                            it.regions.size==1&&it.regions.single().currentStatic&&it.regions.single().captureCount>aDock.regions.single().captureCount}
                         assertEquals(aDock.rect,bDock.rect)
                         val bFrame=real("scene-b")
                         val r=aDock.rect
@@ -390,24 +397,32 @@ class PlayerRawOpticsDeviceTest {
                             if(!finalClear)SystemClock.sleep(80)
                         }
                         assertTrue("Real final dialogue can scroll fully clear and remains actionable",finalClear)
+                        val scrolled=dock("real list scroll source"){ it.raw&&it.regions.size==1&&
+                            it.regions.single().currentStatic&&it.regions.single().captureCount>bDock.regions.single().captureCount }
+                        File(out,"$name-metrics.txt").appendText("scrollRegion=${scrolled.regions.single()}\n")
                         fun sheet(feature:String,label:String){
+                            scene(true); SystemClock.sleep(450)
                             click(feature)
-                            val shown=dock("$label static continuity"){it.owners==listOf("SHEET")&&
-                                it.policy.modalContinuity&&!it.raw&&it.mask&&!it.external}
+                            val shown=dock("$label live dock"){it.owners==listOf("SHEET")&&
+                                !it.policy.modalContinuity&&it.raw&&it.mask&&!it.external&&it.regions.size==2&&
+                                it.regions.all{r->r.currentStatic&&r.recordedPixels>0}}
                             assertEquals(r,shown.rect)
-                            assertEquals(shown.policy.continuityArgb,shown.policy.surfaceArgb)
-                            assertNotEquals("Modal material does not revert to original white/opaque panel",
-                                aDock.policy.surfaceArgb,shown.policy.surfaceArgb)
+                            assertTrue("Combined recorded pixels charged to previous one-region budget",
+                                shown.regions.sumOf { it.budgetPixels }<=aDock.regions.sumOf { it.budgetPixels }&&
+                                shown.regions.all { it.recordedPixels<=it.budgetPixels })
                             val frame=real(label)
-                            // Flat dock side margin, below the fade and away from
-                            // buttons/labels. Real PixelCopy must agree with tone.
-                            val x=r.left+(6*shown.density).roundToInt();val y=(r.top+r.bottom)/2
-                            val actual=frame.getPixel(x,y);val expected=shown.policy.surfaceArgb
-                            val delta=maxOf(abs(AndroidColor.red(actual)-AndroidColor.red(expected)),
-                                abs(AndroidColor.green(actual)-AndroidColor.green(expected)),
-                                abs(AndroidColor.blue(actual)-AndroidColor.blue(expected)))
-                            File(out,"$name-metrics.txt").appendText("$label dockTonePixel=$actual expected=$expected delta=$delta\n")
-                            assertTrue("Actual modal dock has the predicted safe continuity surface",delta<=4)
+                            // Exercise a real base text revision while the sheet
+                            // is visible; the unobscured dock must still use its
+                            // own current optical region rather than a static tint.
+                            scene(false); SystemClock.sleep(450)
+                            val changedDock=dock("$label new source"){it.raw&&!it.policy.modalContinuity&&it.regions.size==2&&
+                                it.regions.zip(shown.regions).all{(now,old)->now.currentStatic&&now.captureCount>old.captureCount}}
+                            val changedFrame=real("$label-changed")
+                            var liveDelta=0L
+                            for(y in y0 until y1)for(x in r.left+margin until r.right-margin)
+                                liveDelta+=colorDelta(x,y,frame,changedFrame)
+                            File(out,"$name-metrics.txt").appendText("$label liveDockSourceDelta=$liveDelta regions=${changedDock.regions}\n")
+                            assertTrue("Actual visible dock responds to new real text under active sheet",liveDelta>noise&&liveDelta>0)
                             click(feature)
                             val closed=dock("$label release"){it.owners==listOf("DOCK")&&!it.policy.modalContinuity&&it.raw}
                             assertEquals(r,closed.rect)

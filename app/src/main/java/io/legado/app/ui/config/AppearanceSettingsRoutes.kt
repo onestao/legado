@@ -67,7 +67,7 @@ internal object AppearanceSettingsRoutes {
         AppearanceSection.READER to setOf("bubble_manage", "epub_loading_templates", "share_note_template_manage"),
         AppearanceSection.SURFACES to setOf(BACKGROUND_EDITOR, SURFACE_EDITOR, "book_info_manage", ConfigTag.COVER_CONFIG),
         AppearanceSection.EFFECTS to setOf(UiDesignPreferences.GLASS, UiDesignPreferences.GLASS_BLUR,
-            UiDesignPreferences.READER_GLASS_OPACITY, PreferKey.highBrush, PreferKey.antiAlias)
+            UiDesignPreferences.READER_GLASS_OPACITY, PreferKey.highBrush, PreferKey.antiAlias) + UiDesignPreferences.glassSurfaceKeys
     )
 
     fun groupFor(key: String): AppearanceSection? = keys.entries.firstOrNull { canonicalKey(key) in it.value }?.key

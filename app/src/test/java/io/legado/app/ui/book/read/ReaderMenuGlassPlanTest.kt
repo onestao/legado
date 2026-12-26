@@ -42,6 +42,18 @@ class ReaderMenuGlassPlanTest {
         val high = plan(IntSize(1080, 480), IntSize(1000, 1050), UiGlassBlurStrength.HIGH)
         assertEquals(ReaderMenuGlassReason.BOTH, high.reason)
         assertEquals(1_568_400, high.totalPixels)
+        for (width in listOf(1080,1440)) {
+            val top = IntSize(width,width*398/931)
+            val bottom = IntSize(width,width*948/850)
+            val both = ReaderMenuGlassPlan.allocateAdaptive(top,bottom,UiGlassBlurStrength.LOW,UiGlassBlurStrength.HIGH)
+            assertEquals(ReaderMenuGlassReason.ADAPTIVE_BOTH,both.reason)
+            assertTrue(both.topPixels>0 && both.bottomPixels>0)
+            assertTrue(both.totalPixels+600_000<=UiGlassBlurStrength.HIGH.capturePixels)
+            val lower = ReaderMenuGlassPlan.allocateAdaptive(top,bottom,UiGlassBlurStrength.OFF,UiGlassBlurStrength.MEDIUM)
+            assertEquals(0,lower.topPixels)
+            assertTrue(lower.bottomPixels>0)
+            assertTrue(lower.totalPixels+600_000<=UiGlassBlurStrength.MEDIUM.capturePixels)
+        }
     }
 
     @Test fun deterministicPriorityAndFailClosedGeometry() {
