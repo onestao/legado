@@ -1,5 +1,6 @@
 package io.legado.app.ui.book.read
 
+import android.app.Application
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
@@ -12,7 +13,14 @@ import io.legado.app.lib.theme.ReaderGlassControl
 import io.legado.app.ui.widget.compose.AppDialogStyle
 import org.junit.Assert.*
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+// The marginal-foreground branch uses AndroidX ColorUtils and real android.graphics.Color.
+// Use the same resource-free Android runtime as the neighboring reader glass controller tests.
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], application = Application::class, manifest = Config.NONE)
 class ReaderMenuGlassPlanTest {
     private fun plan(t: IntSize, b: IntSize, strength: UiGlassBlurStrength) =
         ReaderMenuGlassPlan.allocate(true, t, b, strength)
