@@ -23,6 +23,7 @@ CASES={
     "legacy":{"io.legado.app.help.storage.PendingArchiveKeystoreDeviceTest#actualLegacyRestoreKeepsLocalDataAndRetainsOriginalWithDeviceKey"},
     "bgm":{"io.legado.app.help.storage.ProtectedBgmAssetsDeviceTest#actualProtectedAudioBytesDormantNoAliasAndNoResurrection"},
     "backup-recall":{"io.legado.app.help.storage.BackupRecallCredentialDeviceTest#actualScreenCredentialCancelSuccessAndSecureReveal"},
+    "role-back":{"io.legado.app.ui.book.character.CharacterRoleBackDeviceTest#actualRoleRootsQuickPickerDirtyRelationAndCastingEntry"},
     "bgm-integration":{"io.legado.app.help.storage.ProtectedBgmAssetsDeviceTest#actualFullWriterAndExplicitRetainedContinuation"},
 }
 def require(ok,message):
@@ -69,12 +70,13 @@ def verify(root):
         require(re.search(rf"^OK \({len(expected)} tests?\)$",text,re.M) and
                 re.search(r"^INSTRUMENTATION_CODE: -1$",text,re.M),"missing successful instrumentation completion")
         require(not all_seen&expected,"duplicate Android method");all_seen|=expected
-    require(len(all_seen-CASES["rss-migration"]-CASES["backup-recall"])==7,"expected exact seven original Android methods")
-    require(len(CASES["rss-migration"])==2 and len(CASES["backup-recall"])==1 and len(all_seen)==10,"expected exact two RSS migration and one actual recall methods")
+    require(len(all_seen-CASES["rss-migration"]-CASES["backup-recall"]-CASES["role-back"])==7,"expected exact seven original Android methods")
+    require(len(CASES["rss-migration"])==2 and len(CASES["backup-recall"])==1 and len(CASES["role-back"])==1 and len(all_seen)==11,"expected exact two RSS migration, one actual recall and one actual role owner method")
     require((root/"stage5-backup-recall-cleanup.txt").read_text().splitlines()==["PASS synthetic credential cleared by verified test"],"missing verified synthetic credential cleanup")
     print("PASS stage5 actual Android migration/keystore/protected audio 7/7 (not Stage4 optical acceptance)")
     print("PASS Phase6 actual Android RSS history schema migration 2/2 (not Stage4 optical acceptance)")
     print("PASS actual OS screen credential cancel/success and secure reveal 1/1 (not synthetic JVM authorization)")
+    print("PASS actual role root/modal/dirty/casting-entry/eInk system key 1/1 (not physical edge or cast-operation acceptance)")
     INDEPENDENT["verify_evidence"](root/"independent-install",proof)
 if __name__=="__main__":
     p=argparse.ArgumentParser();p.add_argument("action",choices=("prepare","verify"))

@@ -39,6 +39,8 @@ class BookCharacterManageActivity : BaseActivity<ViewBinding>(
     fullScreen = false,
     imageBg = false
 ) {
+    override val usePlatformRootBack get() = !io.legado.app.help.config.AppConfig.isEInkMode
+    private lateinit var roleBack: CharacterRoleBackOwner
 
     private lateinit var composeView: ComposeView
     override val binding: ViewBinding by lazy {
@@ -55,6 +57,7 @@ class BookCharacterManageActivity : BaseActivity<ViewBinding>(
     private var loadGeneration = 0L
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
+        roleBack = CharacterRoleBackOwner(this, usePlatformRootBack)
         bookUrl = intent.getStringExtra(EXTRA_BOOK_URL)
             ?: ReadBook.book?.bookUrl
             ?: ""
@@ -102,7 +105,7 @@ class BookCharacterManageActivity : BaseActivity<ViewBinding>(
         }
         val pageMode = getPrefBoolean(PreferKey.readAloudByPage)
         val rolesEnabled = AppConfig.aiReadAloudRoleEnabled
-        lifecycleScope.launch {
+        roleBack.launch(lifecycleScope, CharacterRoleBackReason.IDENTITY_MIGRATION) {
             val data = withContext(IO) {
                 val key = BookCharacterIdentityMigrator.migrate(book)
                 val library = appDb.bookCharacterDao.characters(key)
@@ -183,7 +186,7 @@ class BookCharacterManageActivity : BaseActivity<ViewBinding>(
         val key = characterBookKey
         if (castingBusy || key.isBlank()) return
         castingBusy = true
-        lifecycleScope.launch {
+        roleBack.launch(lifecycleScope, CharacterRoleBackReason.CASTING) {
             try {
                 val plan = withContext(IO) { CharacterCastingBatch.execute(key).plan }
                 if (isFinishing || isDestroyed || key != characterBookKey) return@launch
@@ -219,7 +222,7 @@ class BookCharacterManageActivity : BaseActivity<ViewBinding>(
     private fun applyBatchCasting(key: String, token: String) {
         if (castingBusy || key != characterBookKey) return
         castingBusy = true
-        lifecycleScope.launch {
+        roleBack.launch(lifecycleScope, CharacterRoleBackReason.CASTING) {
             try {
                 val result = withContext(IO) { CharacterCastingBatch.execute(key, previewToken = token) }
                 if (!result.applied) {
@@ -243,7 +246,7 @@ class BookCharacterManageActivity : BaseActivity<ViewBinding>(
         alert("删除角色") {
             setMessage("确定删除「${character.displayName()}」？相关关系也会删除。")
             yesButton {
-                lifecycleScope.launch {
+                roleBack.launch(lifecycleScope, CharacterRoleBackReason.DELETE) {
                     withContext(IO) {
                         appDb.bookCharacterDao.deleteCharacterWithRelations(character)
                     }

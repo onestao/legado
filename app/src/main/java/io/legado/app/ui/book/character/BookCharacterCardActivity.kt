@@ -29,6 +29,8 @@ class BookCharacterCardActivity : BaseActivity<ViewBinding>(
     fullScreen = false,
     imageBg = false
 ) {
+    override val usePlatformRootBack get() = !io.legado.app.help.config.AppConfig.isEInkMode
+    private lateinit var roleBack: CharacterRoleBackOwner
 
     private lateinit var composeView: ComposeView
     override val binding: ViewBinding by lazy {
@@ -41,12 +43,15 @@ class BookCharacterCardActivity : BaseActivity<ViewBinding>(
     private var characterId: Long = 0L
     private var characterUuid: String = ""
     private var pendingVoicePicker = false
+    private var pendingPickerLease: CharacterRoleBackState.Lease? = null
+    private val visiblePickerLeases = mutableMapOf<Any, CharacterRoleBackState.Lease>()
     private var voicePickerRequested by mutableStateOf(false)
     private var character by mutableStateOf<BookCharacter?>(null)
     private var speechEngines by mutableStateOf<List<CharacterSpeechEngineUi>>(emptyList())
     private var allCatalogSpeechEngines by mutableStateOf<List<CharacterSpeechEngineUi>>(emptyList())
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
+        roleBack = CharacterRoleBackOwner(this, usePlatformRootBack)
         bookUrl = intent.getStringExtra(BookCharacterManageActivity.EXTRA_BOOK_URL).orEmpty()
         characterBookKey = intent.getStringExtra(BookCharacterManageActivity.EXTRA_CHARACTER_BOOK_KEY).orEmpty()
         characterId = intent.getLongExtra(BookCharacterManageActivity.EXTRA_CHARACTER_ID, 0L)
@@ -55,6 +60,7 @@ class BookCharacterCardActivity : BaseActivity<ViewBinding>(
         pendingVoicePicker = savedInstanceState == null && BookCharacter.validEntityUuid(characterUuid) &&
             characterBookKey.isNotBlank() && bookUrl.isNotBlank() &&
             intent.getBooleanExtra(EXTRA_OPEN_VOICE_PICKER, false)
+        if (pendingVoicePicker) pendingPickerLease = roleBack.begin(CharacterRoleBackReason.QUICK_PICKER_PENDING)
         intent.removeExtra(EXTRA_OPEN_VOICE_PICKER)
         composeView.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
         composeView.setContent {
@@ -67,7 +73,13 @@ class BookCharacterCardActivity : BaseActivity<ViewBinding>(
                     allCatalogSpeechEngines = allCatalogSpeechEngines,
                     onSpeechRouteChange = ::updateSpeechRoute,
                     openVoicePickerRequested = voicePickerRequested,
-                    onVoicePickerRequestConsumed = { voicePickerRequested = false }
+                    onVoicePickerRequestConsumed = {
+                        voicePickerRequested = false
+                        // Compose acquires the real picker visibility lease first.
+                        roleBack.end(pendingPickerLease)
+                        pendingPickerLease = null
+                    },
+                    onVoicePickerVisibilityChanged = ::onVoicePickerVisibilityChanged
                 )
             }
         }
@@ -113,9 +125,20 @@ class BookCharacterCardActivity : BaseActivity<ViewBinding>(
         }
     }
 
+    private fun onVoicePickerVisibilityChanged(owner: Any, visible: Boolean) {
+        if (visible) {
+            if (owner !in visiblePickerLeases) {
+                visiblePickerLeases[owner] = roleBack.begin(CharacterRoleBackReason.PICKER_VISIBLE)
+            }
+        } else {
+            // A disposed older composition cannot release a newer picker.
+            roleBack.end(visiblePickerLeases.remove(owner))
+        }
+    }
+
     private fun updateSpeechRoute(routeJson: String) {
         val item = character ?: return
-        lifecycleScope.launch {
+        roleBack.launch(lifecycleScope, CharacterRoleBackReason.SPEECH_WRITE) {
             val updated = item.withManualVoiceRoute(routeJson).copy(
                 updatedAt = System.currentTimeMillis()
             )

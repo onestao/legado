@@ -561,6 +561,14 @@
         "synchronousLaunchFailureCannotAuthorizeWithoutNewRequest"
       ],
       "path": "app/src/test/java/io/legado/app/help/storage/BackupRevealRequestGateTest.kt"
+    },
+    "io.legado.app.ui.book.character.CharacterRoleBackStateTest": {
+      "methods": [
+        "overlappingCastingDeleteAndMigrationReleaseOnlyLastOwner",
+        "quickPickerToVisibleToSpeechWriteNeverReleasesEarly",
+        "foreignAndDisposedEditorLeasesCannotReleaseNewOwner"
+      ],
+      "path": "app/src/test/java/io/legado/app/ui/book/character/CharacterRoleBackStateTest.kt"
     }
   }
 }

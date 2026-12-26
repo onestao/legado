@@ -27,6 +27,8 @@ class BookCharacterRelationActivity : BaseActivity<ViewBinding>(
     fullScreen = false,
     imageBg = false
 ) {
+    override val usePlatformRootBack get() = !io.legado.app.help.config.AppConfig.isEInkMode
+    private lateinit var roleBack: CharacterRoleBackOwner
 
     private lateinit var composeView: ComposeView
     override val binding: ViewBinding by lazy {
@@ -41,13 +43,16 @@ class BookCharacterRelationActivity : BaseActivity<ViewBinding>(
     private var selectedCenterId by mutableStateOf(0L)
     private var selectedRelation by mutableStateOf<BookCharacterRelation?>(null)
     private var editingRelation by mutableStateOf<RelationEditDraft?>(null)
+    private var editorLease by mutableStateOf<CharacterRoleBackState.Lease?>(null)
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
+        roleBack = CharacterRoleBackOwner(this, usePlatformRootBack)
         bookUrl = intent.getStringExtra(BookCharacterManageActivity.EXTRA_BOOK_URL).orEmpty()
         characterBookKey = intent.getStringExtra(BookCharacterManageActivity.EXTRA_CHARACTER_BOOK_KEY).orEmpty()
         composeView.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
         composeView.setContent {
             LegadoComposeTheme {
+                val activeEditorOwner = editorLease
                 CharacterRelationScreen(
                     characters = characters,
                     relations = relations,
@@ -58,8 +63,8 @@ class BookCharacterRelationActivity : BaseActivity<ViewBinding>(
                     onAddRelation = ::addRelation,
                     onEditRelation = ::editRelation,
                     onDeleteRelation = ::confirmDeleteRelation,
-                    onSaveRelation = ::saveRelation,
-                    onDismissEdit = { editingRelation = null },
+                    onSaveRelation = { saveRelation(it, activeEditorOwner) },
+                    onDismissEdit = { closeRelationEditor(activeEditorOwner) },
                     onSelectCenter = { selectedCenterId = it },
                     onOpenCard = ::openCharacterCard,
                     onSelectRelation = { selectedRelation = it },
@@ -87,35 +92,40 @@ class BookCharacterRelationActivity : BaseActivity<ViewBinding>(
             relations = emptyList()
             return
         }
+        // Identity migration can write. Keep the prior terminal owner until
+        // publication, unlike the simple already-keyed read-only load.
+        val migrationLease = if (characterBookKey.isBlank()) roleBack.begin(CharacterRoleBackReason.IDENTITY_MIGRATION) else null
         lifecycleScope.launch {
-            val data = withContext(IO) {
-                val key = characterBookKey.ifBlank {
-                    BookCharacterIdentityMigrator.migrate(appDb.bookDao.getBook(bookUrl))
+            try {
+                val data = withContext(IO) {
+                    val key = characterBookKey.ifBlank {
+                        BookCharacterIdentityMigrator.migrate(appDb.bookDao.getBook(bookUrl))
+                    }
+                    characterBookKey = key
+                    appDb.bookCharacterDao.characters(key) to appDb.bookCharacterDao.relations(key)
                 }
-                characterBookKey = key
-                appDb.bookCharacterDao.characters(key) to appDb.bookCharacterDao.relations(key)
-            }
-            val validCharacters = data.first
-            val validIds = validCharacters.map { it.id }.toSet()
-            val validRelations = data.second.filter {
-                it.fromCharacterId in validIds && it.toCharacterId in validIds
-            }
-            val relatedIds = validRelations
-                .flatMap { listOf(it.fromCharacterId, it.toCharacterId) }
-                .toSet()
-            characters = validCharacters
-            relations = validRelations
-            val centerCandidates = if (relatedIds.isNotEmpty()) {
-                validCharacters.filter { it.id in relatedIds }
-            } else {
-                emptyList()
-            }
-            if (selectedCenterId !in relatedIds) {
-                selectedCenterId = centerCandidates.firstOrNull { it.roleLevel == BookCharacter.ROLE_MAIN }?.id
-                    ?: centerCandidates.firstOrNull { it.roleLevel == BookCharacter.ROLE_IMPORTANT }?.id
-                    ?: centerCandidates.firstOrNull()?.id
-                    ?: 0L
-            }
+                val validCharacters = data.first
+                val validIds = validCharacters.map { it.id }.toSet()
+                val validRelations = data.second.filter {
+                    it.fromCharacterId in validIds && it.toCharacterId in validIds
+                }
+                val relatedIds = validRelations
+                    .flatMap { listOf(it.fromCharacterId, it.toCharacterId) }
+                    .toSet()
+                characters = validCharacters
+                relations = validRelations
+                val centerCandidates = if (relatedIds.isNotEmpty()) {
+                    validCharacters.filter { it.id in relatedIds }
+                } else {
+                    emptyList()
+                }
+                if (selectedCenterId !in relatedIds) {
+                    selectedCenterId = centerCandidates.firstOrNull { it.roleLevel == BookCharacter.ROLE_MAIN }?.id
+                        ?: centerCandidates.firstOrNull { it.roleLevel == BookCharacter.ROLE_IMPORTANT }?.id
+                        ?: centerCandidates.firstOrNull()?.id
+                        ?: 0L
+                }
+            } finally { roleBack.end(migrationLease) }
         }
     }
 
@@ -124,24 +134,41 @@ class BookCharacterRelationActivity : BaseActivity<ViewBinding>(
             toastOnUi("至少需要两个角色")
             return
         }
-        editingRelation = RelationEditDraft(
+        openRelationEditor(RelationEditDraft(
             fromCharacterId = selectedCenterId.takeIf { it > 0L } ?: characters.first().id,
             toCharacterId = characters.firstOrNull { it.id != selectedCenterId }?.id ?: characters.last().id
-        )
+        ))
     }
 
     private fun editRelation(relation: BookCharacterRelation) {
-        editingRelation = relation.toDraft()
+        openRelationEditor(relation.toDraft())
     }
 
-    private fun saveRelation(draft: RelationEditDraft) {
+    private fun openRelationEditor(draft: RelationEditDraft) {
+        // Bridge the interval before the existing CharacterBackHandler enters
+        // composition. Once visible, its dirty-draft logic remains topmost.
+        val previous = editorLease
+        editorLease = roleBack.begin(CharacterRoleBackReason.RELATION_EDITOR)
+        editingRelation = draft
+        roleBack.end(previous)
+    }
+
+    private fun closeRelationEditor(owner: CharacterRoleBackState.Lease?) {
+        if (owner == null || editorLease !== owner) return
+        editingRelation = null
+        editorLease = null
+        roleBack.end(owner)
+    }
+
+    private fun saveRelation(draft: RelationEditDraft, owner: CharacterRoleBackState.Lease?) {
+        if (owner == null || editorLease !== owner) return
         val from = draft.fromCharacterId
         val to = draft.toCharacterId
         if (from <= 0L || to <= 0L || from == to) {
             toastOnUi("请选择两个不同角色")
             return
         }
-        lifecycleScope.launch {
+        roleBack.launch(lifecycleScope, CharacterRoleBackReason.RELATION_WRITE) {
             withContext(IO) {
                 val old = draft.id.takeIf { it > 0L }?.let { appDb.bookCharacterDao.getRelation(it) }
                 val now = System.currentTimeMillis()
@@ -164,7 +191,8 @@ class BookCharacterRelationActivity : BaseActivity<ViewBinding>(
                     appDb.bookCharacterDao.insertRelation(saving)
                 }
             }
-            editingRelation = null
+            // A late write may not close a replacement editor.
+            closeRelationEditor(owner)
             load()
         }
     }
@@ -173,7 +201,7 @@ class BookCharacterRelationActivity : BaseActivity<ViewBinding>(
         alert("删除关系") {
             setMessage("确定删除「${relation.displayName()}」？")
             yesButton {
-                lifecycleScope.launch {
+                roleBack.launch(lifecycleScope, CharacterRoleBackReason.DELETE) {
                     withContext(IO) {
                         appDb.bookCharacterDao.deleteRelation(relation)
                     }

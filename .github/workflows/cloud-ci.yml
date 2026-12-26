@@ -1594,7 +1594,9 @@ jobs:
     if: ${{ !cancelled() && needs.compose-identity.result == 'success' && needs.check-and-build.outputs.package_verified == 'true' && github.event_name == 'push' && github.ref_name == 'compose' && !contains(github.event.head_commit.message, '[visual-smoke-only]') && !contains(github.event.head_commit.message, '[visual-diagnostic-only]') }}
     needs: [compose-identity, check-and-build]
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    # Eight extra bounded minutes permit the new independent role owner group.
+    # No existing group or per-step device deadline changes.
+    timeout-minutes: 48
     env:
       PKG: io.legado.app.tts.test
       AVD_NAME: legado_stage5_api36
@@ -1771,16 +1773,17 @@ jobs:
           test -z "$(adb shell ip -6 route show default | tr -d '\r')"
           adb install -r "$VISUAL_TEST_APK" | tee visual-device-results/stage5-instrumentation-install.txt
           grep -Fx Success visual-device-results/stage5-instrumentation-install.txt
-          run_group() {
-            local group="$1" filter="$2"
-            shift 2
+          run_group_timed() {
+            local limit="$1" group="$2" filter="$3"
+            shift 3
             set +e
-            timeout 180 adb shell am instrument -w -r -e class "$filter" "$@" "$PKG.test/androidx.test.runner.AndroidJUnitRunner" | tee "visual-device-results/stage5-$group.txt"
+            timeout "$limit" adb shell am instrument -w -r -e class "$filter" "$@" "$PKG.test/androidx.test.runner.AndroidJUnitRunner" | tee "visual-device-results/stage5-$group.txt"
             local results=("${PIPESTATUS[@]}")
             set -e
             printf '%s\n' "${results[@]}" > "visual-device-results/stage5-$group.exit"
             # Exact final verifier rejects timeouts, failures and missing methods.
           }
+          run_group() { run_group_timed 180 "$@"; }
           run_group migration 'io.legado.app.BookCharacterIdentityMigrationTest#migration116To117PreservesRolesRoutesEdgesAndHistory,io.legado.app.BookCharacterIdentityMigrationTest#migration117To118PreservesBindingsTiersIdentityEdgesAndLegacyUnknown'
           run_group rss-migration 'io.legado.app.RssReadHistoryIdentityMigrationTest#migration118To119PreservesAllFieldsAndIndependentSourceHistoryAndArticleReadState,io.legado.app.RssReadHistoryIdentityMigrationTest#migration117Through119RetainsRolePolicyDefaultsAndLegacyHistory'
           run_group protection 'io.legado.app.help.storage.BackupProtectionKeystoreDeviceTest#realIndependentEncryptedCredentialAndMissingKeyFailClosed'
@@ -1852,6 +1855,20 @@ jobs:
             printf '%s\n' 'sanitized diagnostic capture unavailable' >> visual-device-results/stage5-backup-recall-diagnostic.txt
           cleanup_recall
           trap - EXIT
+          # Independent role navigation/guard fixture, fresh disposable target.
+          # System-key only, no actual cast/AI request or optical acceptance.
+          test "$GITHUB_ACTIONS" = true && test "$PKG" = io.legado.app.tts.test
+          test "$(adb -s "$serial" shell settings get global airplane_mode_on | tr -d '\r')" = 1
+          test -z "$(adb -s "$serial" shell ip -4 route show default | tr -d '\r')"
+          test -z "$(adb -s "$serial" shell ip -6 route show default | tr -d '\r')"
+          timeout 15 adb -s "$serial" shell am force-stop "$PKG.test"
+          timeout 15 adb -s "$serial" shell am force-stop "$PKG"
+          timeout 30 adb -s "$serial" shell pm clear "$PKG" | grep -Fx Success
+          run_group_timed 480 role-back 'io.legado.app.ui.book.character.CharacterRoleBackDeviceTest#actualRoleRootsQuickPickerDirtyRelationAndCastingEntry' -e role_back_fixture disposable-emulator-only
+          # Isolate the sibling DAV test even if the role group timed out; the
+          # exact role result remains failed and must not become PASS by clearing.
+          timeout 15 adb -s "$serial" shell am force-stop "$PKG.test"
+          timeout 15 adb -s "$serial" shell am force-stop "$PKG"
           python3 .github/scripts/compose-stage5-independent-dav.py --serial "${SERIALS[0]}" \
             --app-apk "$VISUAL_APK" --test-apk "$VISUAL_TEST_APK" \
             --proof visual-device-results/stage5-build-identity.json --evidence visual-device-results/independent-install

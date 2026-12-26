@@ -518,7 +518,8 @@ fun CharacterCardScreen(
     allCatalogSpeechEngines: List<CharacterSpeechEngineUi> = speechEngines,
     onSpeechRouteChange: (String) -> Unit = {},
     openVoicePickerRequested: Boolean = false,
-    onVoicePickerRequestConsumed: () -> Unit = {}
+    onVoicePickerRequestConsumed: () -> Unit = {},
+    onVoicePickerVisibilityChanged: (Any, Boolean) -> Unit = { _, _ -> }
 ) {
     val style = rememberCharacterStyle()
     CharacterScaffold(
@@ -544,7 +545,7 @@ fun CharacterCardScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             item { CharacterHeroCard(character, speechEngines, allCatalogSpeechEngines, onSpeechRouteChange,
-                openVoicePickerRequested, onVoicePickerRequestConsumed) }
+                openVoicePickerRequested, onVoicePickerRequestConsumed, onVoicePickerVisibilityChanged) }
             item {
                 KnowledgeOutlineAction(onClick = { expandedProfile = !expandedProfile },
                     modifier = Modifier.fillMaxWidth().testTag("role-profile-expand")) {
@@ -571,7 +572,8 @@ private fun CharacterHeroCard(
     allCatalogSpeechEngines: List<CharacterSpeechEngineUi>,
     onSpeechRouteChange: (String) -> Unit,
     openVoicePickerRequested: Boolean,
-    onVoicePickerRequestConsumed: () -> Unit
+    onVoicePickerRequestConsumed: () -> Unit,
+    onVoicePickerVisibilityChanged: (Any, Boolean) -> Unit
 ) {
     val style = rememberCharacterStyle()
     Box(
@@ -634,7 +636,8 @@ private fun CharacterHeroCard(
                 allCatalogSpeechEngines = allCatalogSpeechEngines,
                 onChange = onSpeechRouteChange,
                 openPickerRequested = openVoicePickerRequested,
-                onPickerRequestConsumed = onVoicePickerRequestConsumed
+                onPickerRequestConsumed = onVoicePickerRequestConsumed,
+                onPickerVisibilityChanged = onVoicePickerVisibilityChanged
             )
         }
     }
@@ -648,16 +651,28 @@ private fun CharacterSpeechRouteQuickSwitch(
     allCatalogSpeechEngines: List<CharacterSpeechEngineUi> = speechEngines,
     onChange: (String) -> Unit,
     openPickerRequested: Boolean = false,
-    onPickerRequestConsumed: () -> Unit = {}
+    onPickerRequestConsumed: () -> Unit = {},
+    onPickerVisibilityChanged: (Any, Boolean) -> Unit = { _, _ -> }
 ) {
     val style = rememberCharacterStyle()
     val route = remember(speechRouteJson) { SpeechRoute.fromJson(speechRouteJson) }
     val groups = remember(speechEngines) { speechEngines.map { it.group } }
     val allGroups = remember(allCatalogSpeechEngines) { allCatalogSpeechEngines.map { it.group } }
     var pickerVisible by remember { mutableStateOf(false) }
+    val pickerOwner = remember { Any() }
+    val currentPickerVisibilityChanged by rememberUpdatedState(onPickerVisibilityChanged)
+    DisposableEffect(pickerOwner) {
+        onDispose { if (pickerVisible) currentPickerVisibilityChanged(pickerOwner, false) }
+    }
+    fun openPicker() {
+        if (!pickerVisible) {
+            onPickerVisibilityChanged(pickerOwner, true)
+            pickerVisible = true
+        }
+    }
     LaunchedEffect(openPickerRequested) {
         if (openPickerRequested) {
-            pickerVisible = true
+            openPicker()
             onPickerRequestConsumed()
         }
     }
@@ -683,7 +698,7 @@ private fun CharacterSpeechRouteQuickSwitch(
                     modifier = Modifier.padding(top = 3.dp)
                 )
             }
-            SmallAction("选择／试听", { pickerVisible = true })
+            SmallAction("选择／试听", ::openPicker)
         }
     }
     if (pickerVisible) {
@@ -691,10 +706,15 @@ private fun CharacterSpeechRouteQuickSwitch(
             title = "角色配音",
             groups = groups,
             currentRoute = route,
-            onDismiss = { pickerVisible = false },
+            onDismiss = {
+                pickerVisible = false
+                onPickerVisibilityChanged(pickerOwner, false)
+            },
             onRouteSelected = { selectedRoute ->
                 pickerVisible = false
-                onChange(selectedRoute.toJson())
+                // The Activity acquires its write lease synchronously in onChange.
+                try { onChange(selectedRoute.toJson()) }
+                finally { onPickerVisibilityChanged(pickerOwner, false) }
             }
         )
     }

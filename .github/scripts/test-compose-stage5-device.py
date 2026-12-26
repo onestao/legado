@@ -93,8 +93,9 @@ class Stage5DeviceContract(unittest.TestCase):
     def test_exact_new_methods_and_successful_parser_fixture(self):
         for group,method in BGM_GROUPS.items():
             self.assertEqual(CASES[group],{method})
-        self.assertEqual(sum(len(v) for k,v in CASES.items() if k not in ("rss-migration","backup-recall")),7)
+        self.assertEqual(sum(len(v) for k,v in CASES.items() if k not in ("rss-migration","backup-recall","role-back")),7)
         self.assertEqual(CASES["backup-recall"], {"io.legado.app.help.storage.BackupRecallCredentialDeviceTest#actualScreenCredentialCancelSuccessAndSecureReveal"})
+        self.assertEqual(CASES["role-back"], {"io.legado.app.ui.book.character.CharacterRoleBackDeviceTest#actualRoleRootsQuickPickerDirtyRelationAndCastingEntry"})
         self.assertEqual(CASES["rss-migration"],{
             "io.legado.app.RssReadHistoryIdentityMigrationTest#migration118To119PreservesAllFieldsAndIndependentSourceHistoryAndArticleReadState",
             "io.legado.app.RssReadHistoryIdentityMigrationTest#migration117Through119RetainsRolePolicyDefaultsAndLegacyHistory",
@@ -104,6 +105,7 @@ class Stage5DeviceContract(unittest.TestCase):
         self.assertIn("7/7",output.getvalue())
         self.assertIn("RSS history schema migration 2/2",output.getvalue())
         self.assertIn("actual OS screen credential cancel/success and secure reveal 1/1",output.getvalue())
+        self.assertIn("actual role root/modal/dirty/casting-entry/eInk system key 1/1",output.getvalue())
         receipt=self.root/"stage5-backup-recall-cleanup.txt"
         original=receipt.read_text()
         receipt.write_text("recovery only\n")
@@ -112,6 +114,15 @@ class Stage5DeviceContract(unittest.TestCase):
         recall=self.root/"stage5-backup-recall.txt"
         recall.write_text(recall.read_text().replace("STATUS_CODE: 0","STATUS_CODE: -3",1))
         with self.assertRaisesRegex(ValueError,"failure/skip backup-recall"):self.verify(self.root)
+    def test_role_back_missing_skip_and_wrong_method_are_rejected(self):
+        p=self.root/"stage5-role-back.txt"
+        original=p.read_text()
+        p.write_text(original.replace("STATUS_CODE: 0","STATUS_CODE: -3",1))
+        with self.assertRaisesRegex(ValueError,"failure/skip role-back"):self.verify(self.root)
+        p.write_text(original.replace("actualRoleRootsQuickPickerDirtyRelationAndCastingEntry","wrongMethod"))
+        with self.assertRaisesRegex(ValueError,"missing/duplicate/unexpected Android instrumentation methods role-back"):self.verify(self.root)
+        p.unlink()
+        with self.assertRaises(FileNotFoundError):self.verify(self.root)
     def test_rss_migration_missing_or_skipped_is_rejected(self):
         p=self.root/"stage5-rss-migration.txt"
         old=p.read_text()
