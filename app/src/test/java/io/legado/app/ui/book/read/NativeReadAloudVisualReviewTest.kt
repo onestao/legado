@@ -436,6 +436,33 @@ class NativeReadAloudVisualReviewTest {
             click("player-feature-timer")
             assertOwner(PlayerBackdropOwner.SHEET)
             drawFrame().recycle()
+            // PlayerSheetPanel's outer clickable merges passive Text children
+            // into the sheet owner. The nested timer action remains separately
+            // actionable, so use the actual unmerged tree for the status tag,
+            // never a global text search or the merged-only action-tag helper.
+            fun assertTimerStatus(expectedText:String) {
+                val unmerged=host.semanticsOwner.getAllSemanticsNodes(false)
+                val statuses=unmerged.filter { it.config.getOrNull(SemanticsProperties.TestTag)=="player-timer-state" }
+                assertEquals("Exactly one real TimerSheet status Text",1,statuses.size)
+                val status=statuses.single()
+                assertTrue("Real timer status must be displayed",
+                    status.boundsInRoot.width>0f && status.boundsInRoot.height>0f)
+                assertTrue("Exact real timer status label: $expectedText",
+                    status.config.getOrNull(SemanticsProperties.Text)?.any { it.text==expectedText }==true)
+                val off=unmerged.single { it.config.getOrNull(SemanticsProperties.TestTag)=="player-timer-off" }
+                val sheetOwner=checkNotNull(generateSequence(status.parent) { it.parent }.firstOrNull {
+                    it.config.getOrNull(SemanticsActions.OnClick)?.action!=null
+                }) { "Status must belong to the real clickable sheet owner" }
+                assertTrue("Status and timer-off action share the same actual sheet",
+                    generateSequence(off.parent) { it.parent }.any { it.id==sheetOwner.id })
+                val mergedOwner=checkNotNull(nodes().firstOrNull { it.id==sheetOwner.id }) {
+                    "The real sheet owner must remain in merged semantics"
+                }
+                val mergedText=mergedOwner.config.getOrNull(SemanticsProperties.Text)?.map { it.text }.orEmpty()
+                println("VISUAL timer status mergedSheetId=${sheetOwner.id} expected=$expectedText merged=$mergedText bounds=${status.boundsInRoot}")
+                assertTrue("Sheet's merged text exposes the same actual timer status",expectedText in mergedText)
+            }
+            assertTimerStatus(activity.getString(R.string.timer_m,state().timerMinute))
             val clear=tag("player-timer-off")
             assertTrue("Actual explicit timer-off action",
                 clear.config.getOrNull(SemanticsProperties.Text)?.any { it.text==activity.getString(R.string.timer_turn_off) }==true)
@@ -452,9 +479,7 @@ class NativeReadAloudVisualReviewTest {
             assertEquals(0,state().timerMinute)
             assertEquals(0,AppConfig.ttsTimer)
             assertEquals(true,tag("player-timer-off").config.getOrNull(SemanticsProperties.Selected))
-            assertTrue(tag("player-timer-state").config.getOrNull(SemanticsProperties.Text)?.any {
-                it.text==activity.getString(R.string.timer_off_state)
-            }==true)
+            assertTimerStatus(activity.getString(R.string.timer_off_state))
             assertOwner(PlayerBackdropOwner.SHEET)
             activity.onBackPressedDispatcher.onBackPressed()
             settle(root)

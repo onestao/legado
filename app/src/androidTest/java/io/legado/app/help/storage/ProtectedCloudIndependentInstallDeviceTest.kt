@@ -5,17 +5,22 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.legado.app.constant.PreferKey
 import io.legado.app.data.appDb
+import io.legado.app.data.entities.AiReadAloudRoleCache
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookCharacter
 import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.ReadAloudBgmTrack
+import io.legado.app.data.entities.HttpTTS
 import io.legado.app.help.AppCloudStorage
+import io.legado.app.help.DefaultData
 import io.legado.app.help.ai.AiReadAloudRoleService
+import io.legado.app.help.ai.AiReadAloudRoleState
 import io.legado.app.help.book.BookIdentity
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.LocalConfig
 import io.legado.app.help.crypto.CompatibleProtectedBackupZip
+import io.legado.app.help.readaloud.plugin.TtsPluginManager
 import io.legado.app.lib.cloud.CloudStorageType
 import io.legado.app.lib.cloud.OfflinePrivateDavFixture
 import io.legado.app.lib.cloud.CloudBackupScanFailure
@@ -31,6 +36,8 @@ import io.legado.app.utils.NetworkUtils
 import io.legado.app.utils.defaultSharedPreferences
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -38,6 +45,7 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
+import java.util.concurrent.Callable
 
 /**
  * ONLY on disposable test emulator installs, explicit fixture gate and loopback
@@ -69,7 +77,7 @@ class ProtectedCloudIndependentInstallDeviceTest {
             put("data".toByteArray());putInt(size)
         }.array()
     }
-    private fun initialize(owner:String):String{
+    private suspend fun initialize(owner:String):String{
         require(context.packageName=="io.legado.app.tts.test"&&context.applicationInfo.uid==android.os.Process.myUid())
         require(args.getString("independent_fixture")=="disposable-emulator-only")
         require(android.os.Build.FINGERPRINT.lowercase().contains("generic")||
@@ -107,8 +115,52 @@ class ProtectedCloudIndependentInstallDeviceTest {
             region="us-east-1",pathStyle=true,accessKey="synthetic-$owner",secretKey="synthetic-secret-$owner")
         S3ContainerManager.saveContainers(listOf(container))
         S3ContainerManager.selectContainer(S3ContainerScope.MAIN_BACKUP,container.id)
+        awaitActualStartupCatalog(owner)
         return base
     }
+
+    // The role proof's voiceHash depends on the actual HTTP catalog and the
+    // plugin catalog publication. App startup imports bundled HTTP rows in a
+    // separate coroutine and refreshes plugins asynchronously after onCreate.
+    // Both independent installs must observe those real inputs before using
+    // CURRENT. Do not force initialization, insert substitute engines, retry
+    // reidentification, or set an arbitrary catalog version in the fixture.
+    private data class BundledVoiceRow(val id:Long,val name:String,val speakers:String,val emotions:String)
+    private fun List<HttpTTS>.bundledVoiceRows()=map{
+        BundledVoiceRow(it.id,it.name,it.speakersJson,it.emotionsJson)
+    }.toSet()
+    private fun actualBundledVoiceRows()=appDb.httpTTSDao.all.bundledVoiceRows()
+    private suspend fun awaitActualStartupCatalog(owner:String) {
+        val bundled=DefaultData.httpTTS.bundledVoiceRows()
+        check(bundled.isNotEmpty()&&bundled.size==DefaultData.httpTTS.size){
+            "Fixture requires actual bundled HTTP engine declarations"
+        }
+        try{
+            // Within the existing outer instrumentation cap; no sleep or
+            // retries after a failed scientific/safety assertion.
+            withTimeout(5_000L){
+                TtsPluginManager.catalogVersion.first{it>0L}
+                appDb.httpTTSDao.flowAll().first{it.size==bundled.size&&it.bundledVoiceRows()==bundled}
+            }
+            assertTrue("Real initial plugin catalog must have been published",TtsPluginManager.catalogVersion.value>0L)
+            assertTrue("Exact fresh bundled HTTP engine membership must match",bundled==actualBundledVoiceRows())
+        }finally{
+            // Only fixed counts and booleans from the disposable fixture.
+            runCatching{
+                val actual=actualBundledVoiceRows()
+                android.util.Log.i("LegadoFixtureRole","owner=$owner startupCatalogReady="+
+                    (TtsPluginManager.catalogVersion.value>0L&&actual==bundled)+
+                    " bundledRows=${bundled.size} actualRows=${actual.size}")
+            }.onFailure{
+                android.util.Log.i("LegadoFixtureRole","owner=$owner startupProbeFailed=true")
+            }
+        }
+    }
+    private fun proofRowCount():Int=appDb.query(
+        "SELECT count(*) FROM caches WHERE substr(`key`,1,length(?))=?",
+        arrayOf<Any>("readaloud.role.local-proof.v1.","readaloud.role.local-proof.v1.")
+    ).use{cursor->check(cursor.moveToFirst());cursor.getInt(0)}
+
     private fun seedRole(id:Long):BookCharacter{
         appDb.bookSourceDao.insert(BookSource(bookSourceUrl=book.origin,bookSourceName="Synthetic independent"))
         appDb.bookDao.insert(book)
@@ -177,9 +229,29 @@ class ProtectedCloudIndependentInstallDeviceTest {
                 AiReadAloudRoleService.RequestResult(segments=listOf(
                     AiReadAloudRoleService.Segment(0,0,4,"character",role.name,characterId=role.id,confidence=1.0)),
                     aiRequired=true,aiSatisfied=true)}
+            val beforeCatalog=TtsPluginManager.catalogVersion.value
+            val beforeBundled=actualBundledVoiceRows()
             val result=AiReadAloudRoleService.reidentifyChapter(book,chapter,text)
-            checkNotNull(appDb.aiReadAloudRoleCacheDao.get(result.cacheKey))
-            assertEquals(1,RestoreRoleCacheReferences.captureBackup(appDb,appDb.bookCharacterDao.allCharacters()).evidence.size)
+            val row=checkNotNull(appDb.aiReadAloudRoleCacheDao.get(result.cacheKey))
+            // Match the actual writer's read snapshot boundary; never create
+            // proof here or change the original hard acceptance requirement.
+            val snapshot=appDb.runInTransaction(Callable {
+                RestoreRoleCacheReferences.captureBackup(appDb,appDb.bookCharacterDao.allCharacters())
+            })
+            runCatching{
+                android.util.Log.i("LegadoFixtureRole","owner=A roleSuccess=${result.status==AiReadAloudRoleState.STATUS_SUCCESS}"+
+                    " rowSuccess=${row.status==AiReadAloudRoleCache.STATUS_SUCCESS} segments=${result.segmentCount}"+
+                    " sameCurrentOwner=${ReadBook.book===book&&ReadBook.curTextChapter===chapter&&chapter.isCompleted}"+
+                    " pluginEpochStable=${TtsPluginManager.catalogVersion.value==beforeCatalog}"+
+                    " bundledRowsStable=${actualBundledVoiceRows()==beforeBundled}"+
+                    " committedRows=${snapshot.rows.size} rawProofRows=${proofRowCount()} evidenceRows=${snapshot.evidence.size}")
+            }.onFailure{
+                android.util.Log.i("LegadoFixtureRole","owner=A roleProbeFailed=true evidenceRows=${snapshot.evidence.size}")
+            }
+            assertEquals(AiReadAloudRoleState.STATUS_SUCCESS,result.status)
+            assertEquals(AiReadAloudRoleCache.STATUS_SUCCESS,row.status)
+            assertTrue(result.segmentCount>0)
+            assertEquals(1,snapshot.evidence.size)
             result.cacheKey
         }finally{AiReadAloudRoleService.batchAssignmentExecutorOverride=null;ReadBook.curTextChapter=null;ReadBook.book=null}
         val out=File(context.cacheDir,"independent-source-local").apply{check(mkdir())}
