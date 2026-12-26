@@ -16,7 +16,7 @@ import androidx.compose.ui.res.stringResource
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
-import androidx.activity.compose.BackHandler
+import io.legado.app.ui.widget.compose.AppChromeBackHandler
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -1031,7 +1031,7 @@ private fun SpeakEngineScreen(
         viewTab = nextTab
         if (nextTab == 1) scope.launch { archivedListState.scrollToItem(0) }
     }
-    BackHandler(enabled = viewTab == 1) { switchTab(0) }
+    AppChromeBackHandler(enabled = viewTab == 1) { switchTab(0) }
 
     fun startOrStopPreview(group: SpeechVoiceEngineGroup, isArchivedRow: Boolean) {
         val stop = previewGroupKey == group.key
@@ -1530,7 +1530,8 @@ private fun SpeakEngineScreen(
                                     if (ok) {
                                         suggestionReviews = suggestionReviews?.drop(1)
                                         httpGroupFilter = HTTP_FILTER_ALL
-                                        query = ""
+                                        // Smart grouping applies only to available sources.
+                                        activeQuery = ""
                                     }
                                 }
                             }

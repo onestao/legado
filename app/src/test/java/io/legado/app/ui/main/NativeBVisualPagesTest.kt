@@ -699,14 +699,18 @@ class NativeBVisualPagesTest {
                 val node = checkNotNull(clickable(label, description))
                 assertTrue(checkNotNull(node.config.getOrNull(SemanticsActions.OnClick)?.action)())
             }
+            fun searchValue() = nodes(root).firstOrNull { SemanticsActions.SetText in it.config }
+                ?.config?.getOrNull(SemanticsProperties.EditableText)?.text
             fun search(text: String) {
                 val field = nodes(root).first { SemanticsActions.SetText in it.config }
                 assertTrue(checkNotNull(field.config.getOrNull(SemanticsActions.SetText)?.action)(AnnotatedString(text)))
+                waitFor("actual search value $text") { searchValue() == text }
             }
             fun openArchive() {
                 click(activity.getString(R.string.more_menu), true)
                 click("失效归档 (1)")
-                waitFor("archive list") { tagged("engine-archive-list") != null && texts(root).contains(archived.name) }
+                waitFor("archive list") { tagged("engine-archive-list") != null &&
+                    searchValue() == "" && texts(root).contains(archived.name) }
             }
             waitFor("available main list") { tagged("engine-available-list") != null && texts(root).contains(active.name) }
             assertNotNull(tagged("engine-global-default"))
@@ -723,12 +727,14 @@ class NativeBVisualPagesTest {
             // Do not inherit the available search; archive search is independent.
             search("不可能匹配")
             waitFor("empty archive search") { texts(root).contains("没有匹配的朗读引擎") }
-            search("")
-            waitFor("archive search cleared") { texts(root).contains(archived.name) }
+            search(archived.name)
+            waitFor("distinct archive search") { texts(root).contains(archived.name) }
             click("复测")
             waitFor("real pending preview") { requests.get() == 1 && texts(root).any { it.startsWith("正在合成") } }
             activity.onBackPressedDispatcher.onBackPressed()
-            waitFor("system back canceled preview") { tagged("engine-available-list") != null && canceled.get() == 1 }
+            waitFor("system back canceled preview and retained active query") {
+                tagged("engine-available-list") != null && canceled.get() == 1 && searchValue() == active.name
+            }
             assertFalse(activity.isFinishing)
             assertEquals(0, plays.get())
             assertTrue(TtsEngineMetadataStore.isHttpArchived(archived.id))
@@ -744,13 +750,17 @@ class NativeBVisualPagesTest {
                 texts(root).contains("暂无失效归档音源") }
             assertEquals(group.id, TtsEngineMetadataStore.httpGroupMembership()[archived.id])
             assertEquals(archived, io { appDb.httpTTSDao.get(archived.id) })
+            search("归档独立空查询")
+            waitFor("distinct archive query after restore") { texts(root).contains("没有匹配的朗读引擎") }
             click("返回可用项")
-            waitFor("explicit return") { tagged("engine-available-list") != null && texts(root).contains(active.name) }
+            waitFor("explicit return retained active query") {
+                tagged("engine-available-list") != null && searchValue() == active.name && texts(root).contains(active.name)
+            }
             assertEquals(active.id.toString(), AppConfig.ttsEngine)
             // Previous active query survives; after changing it restored source is reachable in its group.
             assertFalse(texts(root).contains(archived.name))
             search(archived.name)
-            waitFor("restored source active") { texts(root).contains(archived.name) }
+            waitFor("restored source appears exactly once") { texts(root).count { it == archived.name } == 1 }
             assertFalse(texts(root).contains("恢复使用"))
             assertFalse(texts(root).contains("复测"))
             assertEquals(2, requests.get())
@@ -768,8 +778,14 @@ class NativeBVisualPagesTest {
             click("失效归档 (0)")
             waitFor("empty archive reentry") { tagged("engine-archive-list") != null &&
                 texts(root).contains("暂无失效归档音源") }
+            search("归档独立工具栏查询")
+            waitFor("distinct archive toolbar query") { texts(root).contains("没有匹配的朗读引擎") }
             click(activity.getString(R.string.back), true)
-            waitFor("archive toolbar back") { tagged("engine-available-list") != null && texts(root).contains(archived.name) }
+            waitFor("archive toolbar back retained active query") {
+                tagged("engine-available-list") != null && searchValue() == archived.name &&
+                    texts(root).count { it == archived.name } == 1
+            }
+            assertEquals(active.id.toString(), AppConfig.ttsEngine)
             assertFalse(texts(root).any { it.startsWith("已选 ") || it == "退出批量" })
             // Toolbar from ordinary list returns to the embedded resource hub, not a second activity.
             click(activity.getString(R.string.back), true)

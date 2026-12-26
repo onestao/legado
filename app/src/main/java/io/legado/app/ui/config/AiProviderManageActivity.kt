@@ -13,7 +13,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import androidx.compose.foundation.clickable
-import androidx.activity.compose.BackHandler
+import io.legado.app.ui.widget.compose.AppChromeBackHandler
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.foundation.layout.Arrangement
@@ -308,7 +308,7 @@ private fun AiProviderManageScreen(
         selectedProviders = if (selectedProviders.any { it.id == provider.id })
             selectedProviders.filterNot { it.id == provider.id } else selectedProviders + provider
     }
-    BackHandler(enabled = selectionMode) { clearSelection() }
+    AppChromeBackHandler(enabled = selectionMode) { clearSelection() }
     LaunchedEffect(providers) {
         if (selectedProviders.any { it !in providers }) clearSelection()
     }

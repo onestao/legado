@@ -1,7 +1,7 @@
 package io.legado.app.ui.config
 
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.activity.compose.BackHandler
+import io.legado.app.ui.widget.compose.AppChromeBackHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
@@ -306,7 +306,7 @@ fun AiModelManageTab(
         selectedModels = if (selectedModels.any { it.id == model.id })
             selectedModels.filterNot { it.id == model.id } else selectedModels + model
     }
-    BackHandler(enabled = selectionMode) { clearSelection() }
+    AppChromeBackHandler(enabled = selectionMode) { clearSelection() }
     LaunchedEffect(models) {
         if (selectedModels.any { it !in models }) clearSelection()
     }
