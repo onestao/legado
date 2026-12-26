@@ -57,6 +57,8 @@ jobs:
           event=json.loads(pathlib.Path(env['GITHUB_EVENT_PATH']).read_text())
           previous=event['before']
           a3_ordinary_only='[a3-ordinary-route-only]' in event['head_commit']['message']
+          a3_startup_retry='[a3-route-startup-retry]' in event['head_commit']['message']
+          assert not a3_startup_retry or a3_ordinary_only, 'Startup recovery requires the exact A3 route-only marker'
           # One explicitly reviewed offline-fixture-only retry of the same Stage3 R2 APK.
           r2_fixture_retry=(pin['build_branch']=='compose' and
                             previous=='31895fad6dcdb480572ce402088a7ea557ec39e2' and
@@ -100,29 +102,50 @@ jobs:
               return True
           git=lambda *args: subprocess.check_output(['git',*args],text=True).strip()
           offset_control_retry=exact_offset_control_retry(pin,previous,git)
-          if a3_ordinary_only:
-              # One exact A3 device-only proof; never substitutes for strict optical acceptance.
+          def verify_exact_a3_route(pin,previous,event,env,git,has_phase4,has_reader_glass,startup_retry):
+              # Exact A3 proof and a single reviewed same-pair startup recovery.
               assert '[visual-smoke-only]' in event['head_commit']['message']
+              assert '[a3-ordinary-route-only]' in event['head_commit']['message']
+              assert ('[a3-route-startup-retry]' in event['head_commit']['message'])==startup_retry
               assert pin['build_branch']=='compose' and pin['build_run']==52015014841
-              assert previous==pin['build_head']=='0503ea5c02e15640711692f3cceb664ef4938b9a'
-              assert git('rev-parse','HEAD^')==previous and git('rev-parse',previous+'^{tree}')=='e9285b440a7c0c3e61529459e7180bb98ac7e5ed'
+              assert pin['build_head']=='0503ea5c02e15640711692f3cceb664ef4938b9a'
+              assert git('rev-parse','HEAD^')==previous
+              assert git('rev-parse',pin['build_head']+'^{tree}')=='e9285b440a7c0c3e61529459e7180bb98ac7e5ed'
               assert event['after']==env['GITHUB_SHA']==git('rev-parse','HEAD')
-              assert set(git('diff','--name-only',previous,'HEAD').splitlines())=={
-                  '.github/visual-device-pin.json','.github/workflows/visual-device-smoke.yml'}
-              assert git('rev-parse','HEAD:.github/visual-device-pin.json')=='4e1ac0b09170450cfef6fc979814e45d52fcd143'
-              assert git('hash-object','.github/visual-device-pin.json')=='4e1ac0b09170450cfef6fc979814e45d52fcd143'
+              pin_path='.github/visual-device-pin.json'
+              workflow_path='.github/workflows/visual-device-smoke.yml'
+              if startup_retry:
+                  assert previous=='9dc5f0bca4462be377a7dbebea7c3627778f194f'
+                  assert git('rev-parse',previous+'^{tree}')=='13a7a9cc1551d00770b65782c18d9d47e4322151'
+                  assert git('rev-parse',previous+'^')==pin['build_head']
+                  assert set(git('diff','--name-only',pin['build_head'],previous).splitlines())=={pin_path,workflow_path}
+                  assert git('diff','--name-only',previous,'HEAD')==workflow_path
+                  assert git('rev-parse',previous+':'+workflow_path)=='9b6147547a88849b807c982c4ba21b48a4630d1a'
+                  assert git('rev-parse',previous+':'+pin_path)=='4e1ac0b09170450cfef6fc979814e45d52fcd143'
+              else:
+                  assert previous==pin['build_head']
+                  assert set(git('diff','--name-only',previous,'HEAD').splitlines())=={pin_path,workflow_path}
+              assert git('rev-parse','HEAD:'+pin_path)==git('hash-object',pin_path)=='4e1ac0b09170450cfef6fc979814e45d52fcd143'
               assert has_phase4 and has_reader_glass and pin.get('instrumentation')
               expected_source={
                   '.github/scripts/run-ordinary-predictive-device.sh':'9ba5c9cb3efdbb5076f564f2f3a74723cbaede6b',
                   '.github/scripts/verify-ordinary-predictive-device.py':'76a319869771002d0a45238a2e5efe1679eecf76',
                   'app/src/androidTest/java/io/legado/app/ui/main/MainChromeInteractiveDeviceTest.kt':'ea6412e5518174d45ad9f95ac984da9a03e3c953'}
+              if startup_retry:
+                  expected_source['.github/scripts/visual-device-smoke.py']='02e817372a29c847b318f3a319ba14f845e63f05'
               for path,sha in expected_source.items():
-                  assert git('rev-parse',previous+':'+path)==git('rev-parse','HEAD:'+path)==git('hash-object',path)==sha,path
+                  assert git('rev-parse',pin['build_head']+':'+path)==git('rev-parse',previous+':'+path)==git('rev-parse','HEAD:'+path)==git('hash-object',path)==sha,path
+              return expected_source
+          if a3_ordinary_only:
+              expected_source=verify_exact_a3_route(pin,previous,event,env,git,has_phase4,has_reader_glass,a3_startup_retry)
           if pin['build_branch']=='compose':
               if previous!=pin['build_head']:
                   git=lambda *args: subprocess.check_output(['git',*args],text=True).strip()
                   assert git('rev-parse','HEAD^')==previous
-                  if offset_control_retry:
+                  if a3_startup_retry:
+                      # Exact route-only source/pin/parent/changed-path proof above.
+                      assert a3_ordinary_only and has_phase4 and has_reader_glass
+                  elif offset_control_retry:
                       # The exact pair and exact changed blobs were checked above.
                       assert has_phase4 and has_reader_glass
                   elif isolated_guest_retry:
@@ -184,7 +207,7 @@ jobs:
           phys_paths=('.github/scripts/run-predictive-physical-device.sh','.github/scripts/decode-predictive-wm-back.py')
           assert all((subprocess.run(['git','cat-file','-e',pin['build_head']+':'+path],capture_output=True).returncode==0)==has_predictive_system for path in phys_paths), 'Physical Back test and proof scripts must match exact source'
           if has_phase4:
-              assert pin['build_branch']=='compose' and (pin['build_head']==previous or isolated_guest_retry or paginated_artifact_retry or offset_control_retry)
+              assert pin['build_branch']=='compose' and (pin['build_head']==previous or isolated_guest_retry or paginated_artifact_retry or offset_control_retry or a3_startup_retry)
               assert subprocess.check_output(['git','rev-parse','HEAD^'],text=True).strip()==previous
               expected_changed={'.github/visual-device-pin.json'}
               if isolated_guest_retry or paginated_artifact_retry or a3_ordinary_only: expected_changed.add('.github/workflows/visual-device-smoke.yml')
@@ -232,6 +255,7 @@ jobs:
               fp.write(f"has_predictive_system={'true' if has_predictive_system else 'false'}\n")
               fp.write(f"offset_control_retry={'true' if offset_control_retry else 'false'}\n")
               fp.write(f"a3_ordinary_only={'true' if a3_ordinary_only else 'false'}\n")
+              fp.write(f"a3_startup_retry={'true' if a3_startup_retry else 'false'}\n")
               boundary_path='app/src/androidTest/java/io/legado/app/model/ReadBookBoundaryDiagnosticDeviceTest.kt'
               boundary_exists=subprocess.run(['git','cat-file','-e',pin['build_head']+':'+boundary_path],capture_output=True).returncode==0
               fp.write(f"has_boundary_diagnostic={'true' if boundary_exists else 'false'}\n")
@@ -257,7 +281,9 @@ jobs:
                         'source_ci_run':pin['build_run'],'workflow_commit':git('rev-parse','HEAD'),
                         'workflow_tree':git('rev-parse','HEAD^{tree}'),'pin_blob':git('rev-parse','HEAD:.github/visual-device-pin.json'),
                         'workflow_sha256':hashlib.sha256(pathlib.Path('.github/workflows/visual-device-smoke.yml').read_bytes()).hexdigest(),
-                        'source_verifiers':expected_source}
+                        'source_verifiers':expected_source,
+                        'startup_recovery':a3_startup_retry,
+                        'prior_runner_commit':previous}
               pathlib.Path('visual-device-results/ordinary-proof-provenance.json').write_text(json.dumps(evidence,indent=2)+'\n')
           if offset_control_retry:
               import hashlib
@@ -511,11 +537,84 @@ jobs:
           out=visual-device-results/ordinary-a3
           mkdir -p "$out"
           printf '%s\n' 'NOT_PROVED: targeted ordinary route proof only; NOT full optical acceptance' > "$out/summary.txt"
+          # Startup recovery is one explicit precondition check, not a retry of
+          # instrumentation, nor a relaxation of the real Main Handler or route deadlines.
+          startup_receipt() {
+            local label="$1"
+            { date -u; free -m; ps -p "$VISUAL_EMULATOR_PID" -o pid,ppid,stat,rss,vsz,etimes,comm || true
+              for f in /proc/pressure/cpu /proc/pressure/memory /proc/pressure/io /sys/fs/cgroup/cpu.stat; do
+                if [ -r "$f" ]; then printf '%s:\n' "$f"; cat "$f"; fi
+              done
+            } > "$out/startup-host-$label.txt" 2>&1
+            timeout 15 adb -s "$serial" logcat -d -s LegadoG1Main:V | tail -n 500 > "$out/startup-main-$label.txt" || true
+            timeout 15 adb -s "$serial" logcat -d -s AndroidRuntime:E Choreographer:I HWUI:I | tail -n 400 > "$out/startup-renderer-$label.txt" || true
+            local path=files/visual-device-instrumentation/g1-main/main-deadline.txt
+            if timeout 15 adb -s "$serial" shell run-as "$PKG" test -f "$path"; then
+              if timeout 15 adb -s "$serial" exec-out run-as "$PKG" cat "$path" > "$out/main-deadline-$label.txt.partial" &&
+                 test -s "$out/main-deadline-$label.txt.partial"; then
+                mv "$out/main-deadline-$label.txt.partial" "$out/main-deadline-$label.txt"
+                sha256sum "$out/main-deadline-$label.txt" > "$out/main-deadline-$label.sha256.txt"
+              else
+                printf '%s\n' 'deadline file present but copy incomplete' > "$out/main-deadline-$label.status.txt"
+              fi
+            else
+              printf '%s\n' 'no deadline file observed (not a pass)' > "$out/main-deadline-$label.status.txt"
+            fi
+          }
+          if [ "${{ steps.pin.outputs.a3_startup_retry }}" = true ]; then
+            # Exactly this already-verified disposable guest and source helper.
+            test "$(adb -s "$serial" shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+            test "$(adb -s "$serial" shell am get-current-user | tr -d '\r')" = 0
+            test "$(adb -s "$serial" shell settings get global airplane_mode_on | tr -d '\r')" = 1
+            route4=$(adb -s "$serial" shell ip -4 route show default | tr -d '\r')
+            route6=$(adb -s "$serial" shell ip -6 route show default | tr -d '\r')
+            test -z "$route4" && test -z "$route6"
+            export ANDROID_SERIAL="$serial"
+            export A3_STARTUP_OUT="$out/startup"
+            mkdir -p "$A3_STARTUP_OUT"
+            startup_receipt before-warm
+            adb -s "$serial" logcat -c
+            set +e
+            timeout 480 python3 - <<'PY_WARM' > "$out/startup.log" 2>&1
+          import os,pathlib,runpy
+          # Reuse only the exact source's existing first-run UI handlers.
+          scope=runpy.run_path('.github/scripts/visual-device-smoke.py')
+          scope['capture'].__globals__['OUT']=pathlib.Path(os.environ['A3_STARTUP_OUT'])
+          assert scope['PKG']=='io.legado.app.tts.test' and os.environ.get('GITHUB_ACTIONS')=='true'
+          def offline():
+              assert scope['shell']('settings','get','global','airplane_mode_on').strip()=='1'
+              assert not scope['shell']('ip','-4','route','show','default').strip()
+              assert not scope['shell']('ip','-6','route','show','default').strip()
+          offline()
+          scope['start']('io.legado.app.ui.main.MainActivity')
+          root=scope['handle_local_first_run'](scope['hierarchy']('first-run'))
+          root=scope['handle_local_first_help'](root)
+          scope['handle_local_first_password'](root)
+          root=scope['capture']('warm-main','MainActivity')
+          assert scope['locate'](root,{'Me','我的'},bottom=True), 'Actual Main navigation not visible'
+          assert scope['locate'](root,{'Books','书架','Bookshelf'},bottom=True), 'Actual Books navigation not visible'
+          focus=[line.strip() for line in scope['shell']('dumpsys','window','windows').splitlines() if 'mCurrentFocus=' in line]
+          assert len(focus)==1 and (scope['PKG']+'/io.legado.app.ui.main.MainActivity') in focus[0], 'Actual Main window not focused'
+          pathlib.Path(os.environ['A3_STARTUP_OUT'],'focus.txt').write_text(focus[0]+'\n')
+          offline()
+          scope['mark']('PASS actual warm Main resumed, visible navigation, focused window; route proof still pending')
+          PY_WARM
+            warm_code=$?
+            set -e
+            printf '%s\n' "$warm_code" > "$out/startup.exit"
+            startup_receipt after-warm
+            cat "$out/startup.log"
+            test "$warm_code" = 0
+            timeout 15 adb -s "$serial" shell run-as "$PKG" test ! -e files/visual-device-instrumentation
+          fi
           set +e
           bash .github/scripts/run-ordinary-predictive-device.sh "$serial" "$out" > "$out/wrapper.log" 2>&1
           code=$?
           set -e
           printf '%s\n' "$code" > "$out/wrapper.exit"
+          if [ "${{ steps.pin.outputs.a3_startup_retry }}" = true ]; then
+            startup_receipt after-wrapper
+          fi
           cat "$out/wrapper.log"
           test "$code" = 0
           grep -Eq ' restored_ok=1$' "$out/config-restoration.txt"
