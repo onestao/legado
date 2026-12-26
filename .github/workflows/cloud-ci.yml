@@ -877,7 +877,7 @@ jobs:
           ROBOLECTRIC_REPO_URL: https://maven-central.storage-download.googleapis.com/maven2
         run: |
           set -euo pipefail
-          ./gradlew :app:compileAppDebugUnitTestKotlin :app:compileAppDebugUnitTestJavaWithJavac \
+          bash .github/scripts/prepare-native-gradle.sh :app:compileAppDebugUnitTestKotlin :app:compileAppDebugUnitTestJavaWithJavac \
             :app:packageAppDebugUnitTestForUnitTest :app:generateAppDebugUnitTestConfig \
             --no-build-cache -Pkotlin.incremental=false -PnativeQaResources=true \
             "-Porg.gradle.java.installations.paths=$NATIVE_QA_JAVA_HOME" \
@@ -1172,7 +1172,7 @@ jobs:
           ROBOLECTRIC_REPO_URL: https://maven-central.storage-download.googleapis.com/maven2
         run: |
           set -euo pipefail
-          ./gradlew :app:compileAppDebugUnitTestKotlin :app:compileAppDebugUnitTestJavaWithJavac \
+          bash .github/scripts/prepare-native-gradle.sh :app:compileAppDebugUnitTestKotlin :app:compileAppDebugUnitTestJavaWithJavac \
             :app:packageAppDebugUnitTestForUnitTest :app:generateAppDebugUnitTestConfig \
             --no-build-cache -Pkotlin.incremental=false -PnativeQaResources=true \
             "-Porg.gradle.java.installations.paths=$NATIVE_QA_JAVA_HOME" \

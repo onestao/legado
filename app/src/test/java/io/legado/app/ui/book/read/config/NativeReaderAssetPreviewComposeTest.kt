@@ -38,6 +38,12 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.annotation.RealObject
+import org.robolectric.shadow.api.Shadow
+import org.robolectric.shadows.ShadowWebView
+import org.robolectric.util.ReflectionHelpers.ClassParameter
 import org.robolectric.annotation.LooperMode
 import splitties.init.injectAsAppCtx
 import java.io.File
@@ -47,7 +53,8 @@ import java.time.Duration
 /** Actual preview Activity/Compose chrome/native WebView, synthetic local assets.
  * Does not claim that Robolectric renders Chromium image/font content as a device does. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk=[28], qualifiers="zh-rCN-w390dp-h820dp-mdpi", application=Application::class, manifest=Config.NONE)
+@Config(sdk=[28], qualifiers="zh-rCN-w390dp-h820dp-mdpi", application=Application::class, manifest=Config.NONE,
+    shadows=[ReaderAssetPreviewGeometryShadow::class])
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @LooperMode(LooperMode.Mode.PAUSED)
 class NativeReaderAssetPreviewComposeTest {
@@ -94,7 +101,7 @@ class NativeReaderAssetPreviewComposeTest {
     }
     private fun await(label:String,root:View,width:Int,height:Int,check:()->Boolean) {
         repeat(120){settle(root,width,height);if(check())return;Thread.sleep(20)}
-        fail("Missing real $label")
+        fail("Missing real $label; native views=" + views(root).filterIsInstance<WebView>().map { "${it.width}x${it.height}; measured=${it.measuredWidth}x${it.measuredHeight}; attached=${it.isAttachedToWindow}" })
     }
     private fun capture(root:View,width:Int,height:Int,name:String) {
         System.getProperty("native.qa.preview.dir")?.let{path->
@@ -119,7 +126,12 @@ class NativeReaderAssetPreviewComposeTest {
         assertFalse(web.settings.allowFileAccess)
         assertFalse(web.settings.allowContentAccess)
         assertTrue(web.settings.blockNetworkLoads)
-        assertTrue(web.width>0&&web.height>0)
+        val holder=checkNotNull(web.parent as? View)
+        assertTrue("Actual Compose interop holder is laid out: ${holder.width}x${holder.height}",
+            holder.width>0&&holder.height>0)
+        assertTrue("Actual native WebView is laid out: ${web.width}x${web.height}, measured=${web.measuredWidth}x${web.measuredHeight}",
+            web.width>0&&web.height>0)
+        assertTrue("WebView stays inside its Compose holder",web.width<=holder.width&&web.height<=holder.height)
         val local=ReaderAssetReferences.url(asset.id)
         val client=checkNotNull(web.webViewClient)
         val response=checkNotNull(client.shouldInterceptRequest(web,request(local)))
@@ -154,7 +166,7 @@ class NativeReaderAssetPreviewComposeTest {
         var activity=owner.get()
         var root=activity.findViewById<ViewGroup>(android.R.id.content)
         try {
-            await("image preview",root,390,820){views(root).filterIsInstance<WebView>().singleOrNull()?.tag is String}
+            await("image preview",root,390,820){views(root).filterIsInstance<WebView>().singleOrNull()?.let { it.tag is String && it.width>0 && it.height>0 } == true}
             assertNotNull(activity.findViewById<View>(R.id.compose_root))
             val first=views(root).filterIsInstance<WebView>().single()
             checkInfo(root,"96 × 64",asset.name)
@@ -169,7 +181,7 @@ class NativeReaderAssetPreviewComposeTest {
             capture(root,390,820,"reader-asset-preview-material-image")
             owner.recreate()
             activity=owner.get();root=activity.findViewById(android.R.id.content)
-            await("recreated image preview",root,390,820){views(root).filterIsInstance<WebView>().singleOrNull()?.tag is String}
+            await("recreated image preview",root,390,820){views(root).filterIsInstance<WebView>().singleOrNull()?.let { it.tag is String && it.width>0 && it.height>0 } == true}
             assertTrue("Old native WebView released",shadowOf(first).wasDestroyCalled())
             val second=views(root).filterIsInstance<WebView>().single()
             assertNotSame(first,second)
@@ -190,7 +202,7 @@ class NativeReaderAssetPreviewComposeTest {
             Intent(app,ReaderAssetPreviewActivity::class.java).putExtra("assetId",asset.id)).setup()
         val activity=owner.get();val root=activity.findViewById<ViewGroup>(android.R.id.content)
         try {
-            await("font preview",root,320,640){views(root).filterIsInstance<WebView>().singleOrNull()?.tag is String}
+            await("font preview",root,320,640){views(root).filterIsInstance<WebView>().singleOrNull()?.let { it.tag is String && it.width>0 && it.height>0 } == true}
             val web=views(root).filterIsInstance<WebView>().single()
             checkInfo(root,activity.getString(R.string.reader_assets_fonts),asset.name)
             val html=web.tag as String
@@ -216,12 +228,59 @@ class NativeReaderAssetPreviewComposeTest {
         assertNull(ReaderAssets.store.find(absent))
         val before=ReaderAssets.store.library()
         val owner=Robolectric.buildActivity(ReaderAssetPreviewActivity::class.java,
-            Intent(app,ReaderAssetPreviewActivity::class.java).putExtra("assetId",absent)).setup()
+            Intent(app,ReaderAssetPreviewActivity::class.java).putExtra("assetId",absent))
+        // Explicit lifecycle steps make host startup vs finish/cleanup diagnosable.
+        owner.create()
+        System.err.println("Missing asset preview: created")
+        owner.start().postCreate(null).resume().postResume().visible()
         val activity=owner.get();val root=activity.findViewById<ViewGroup>(android.R.id.content)
         try{
-            await("missing asset finish",root,390,820){activity.isFinishing}
+            System.err.println("Missing asset preview: visible")
+            assertNotNull(activity.findViewById<View>(R.id.compose_root))
+            val main=shadowOf(Looper.getMainLooper())
+            // No unbounded drain of a finishing window, toast or Compose frame queue.
+            // Process one queued main task at a time so the real IO failure can finish.
+            for(attempt in 0 until 120){
+                assertTrue("Missing asset never attaches a renderer",views(root).filterIsInstance<WebView>().isEmpty())
+                if(activity.isFinishing)break
+                Snapshot.sendApplyNotifications()
+                repeat(4){ if(!activity.isFinishing) main.runOneTask() }
+                if(!activity.isFinishing) {
+                    root.measure(View.MeasureSpec.makeMeasureSpec(390,View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(820,View.MeasureSpec.EXACTLY))
+                    root.layout(0,0,390,820)
+                }
+                Thread.sleep(20)
+            }
+            assertTrue("Missing asset must finish its actual Activity",activity.isFinishing)
             assertTrue(views(root).filterIsInstance<WebView>().isEmpty())
             assertEquals(before,ReaderAssets.store.library())
+            System.err.println("Missing asset preview: verified finish and unchanged store")
         }finally{owner.pause().stop().destroy()}
     }
+}
+
+
+/** Robolectric lacks a Chromium provider to implement native measure/frame calls.
+ * Same geometry-only bridge as PagingWebViewShadow; no renderer, network, client,
+ * security setting, HTML, or destroy callback is supplied or altered by this shadow.
+ * The parent AndroidView still measures and places this actual view. */
+@Implements(WebView::class)
+class ReaderAssetPreviewGeometryShadow : ShadowWebView() {
+    @RealObject private lateinit var realWebView:WebView
+
+    @Implementation
+    protected fun onMeasure(widthMeasureSpec:Int,heightMeasureSpec:Int) {
+        View::class.java.getDeclaredMethod("setMeasuredDimension",Int::class.javaPrimitiveType,Int::class.javaPrimitiveType)
+            .apply { isAccessible=true }.invoke(realWebView,
+                View.MeasureSpec.getSize(widthMeasureSpec), View.MeasureSpec.getSize(heightMeasureSpec))
+    }
+
+    @Implementation
+    protected fun setFrame(left:Int,top:Int,right:Int,bottom:Int):Boolean =
+        Shadow.directlyOn(realWebView,View::class.java,"setFrame",
+            ClassParameter.from(Int::class.javaPrimitiveType!!,left),
+            ClassParameter.from(Int::class.javaPrimitiveType!!,top),
+            ClassParameter.from(Int::class.javaPrimitiveType!!,right),
+            ClassParameter.from(Int::class.javaPrimitiveType!!,bottom))
 }

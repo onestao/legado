@@ -103,6 +103,16 @@ class NativeParagraphRuleEditComposeTest {
         val activity get() = owner.get()
         private val root get() = activity.findViewById<ViewGroup>(android.R.id.content)
         private val frame = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        // A popup can schedule recurring position callbacks before its window is
+        // attached, and again while disposal/pending action awaits a frame.
+        // Once this host opens a real overflow, never drain the Looper through
+        // an entire time slice; preserve the one-task boundary through save.
+        private var popupTransition = false
+        private var modalFrame = 0
+        fun checkpoint(step: String) {
+            println("PARAGRAPH-EDITOR-NATIVE $step")
+            System.out.flush()
+        }
         private fun views(view: View): List<View> = listOf(view) +
             if (view is ViewGroup) (0 until view.childCount).flatMap { views(view.getChildAt(it)) } else emptyList()
         private fun windowViews(): List<View> {
@@ -115,24 +125,60 @@ class NativeParagraphRuleEditComposeTest {
             it.isAttachedToWindow && it.javaClass.name == "androidx.compose.ui.window.PopupLayout"
         }.flatMap(::views)).filterIsInstance<ViewRootForTest>().distinct()
             .flatMap { it.semanticsOwner.getAllSemanticsNodes(merged) }
-        fun settle() {
-            repeat(4) {
-                Snapshot.sendApplyNotifications()
+        fun settle(trace: Boolean = false) {
+            fun step(name: String, action: () -> Unit) {
+                if (trace) checkpoint("$name begin")
+                action()
+                if (trace) checkpoint("$name end")
+            }
+            repeat(4) { turn ->
+                step("snapshot $turn") { Snapshot.sendApplyNotifications() }
                 val looper = shadowOf(Looper.getMainLooper())
-                if (windowViews().any { it.javaClass.name == "androidx.compose.ui.window.PopupLayout" }) {
-                    looper.runOneTask()
-                } else looper.idleFor(Duration.ofMillis(16))
-                root.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
-                    View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
-                root.layout(0, 0, width, height)
-                frame.eraseColor(0)
-                root.draw(Canvas(frame))
+                val modal = popupTransition || windowViews().any {
+                    it.javaClass.name == "androidx.compose.ui.window.PopupLayout"
+                }
+                step(if (modal) "modal single task $turn" else "normal frame $turn") {
+                    if (modal) looper.runOneTask() else looper.idleFor(Duration.ofMillis(16))
+                }
+                val refresh = !modal || root.isLayoutRequested || modalFrame++ % 8 == 0
+                step("root layout $turn") {
+                    root.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+                    root.layout(0, 0, width, height)
+                }
+                step("root draw $turn") {
+                    if (refresh) {
+                        frame.eraseColor(0)
+                        root.draw(Canvas(frame))
+                    }
+                }
+                if (popupTransition) {
+                    // Actual PopupLayout owns a separate View tree. Draw only a
+                    // placed window, on geometry requests or periodic refresh,
+                    // as in the established native overflow fixture.
+                    step("actual popup draw $turn") {
+                        windowViews().filter {
+                            it.javaClass.name == "androidx.compose.ui.window.PopupLayout" &&
+                                it.isAttachedToWindow && it.width > 0 && it.height > 0 &&
+                                (refresh || it.isLayoutRequested)
+                        }.forEach { popup ->
+                            frame.eraseColor(0)
+                            popup.draw(Canvas(frame))
+                        }
+                    }
+                }
             }
         }
         fun await(label: String, cond: () -> Boolean) {
-            repeat(100) {
-                settle()
-                if (cond()) return
+            if (popupTransition) checkpoint("await $label begin")
+            repeat(100) { iteration ->
+                val trace = popupTransition && iteration % 25 == 0
+                if (trace) checkpoint("await $label task $iteration")
+                settle(trace)
+                if (cond()) {
+                    if (popupTransition) checkpoint("await $label passed")
+                    return
+                }
                 Thread.sleep(20)
             }
             val native = ParagraphEditField.entries.map { field ->
@@ -178,19 +224,38 @@ class NativeParagraphRuleEditComposeTest {
         }
         fun click(label: Int) {
             await("action " + app.getString(label)) { action(label) != null }
+            if (popupTransition) checkpoint("click actual resource $label begin")
             assertTrue(checkNotNull(action(label))())
+            if (popupTransition) checkpoint("click actual resource $label end")
         }
         fun openMore() {
             await("overflow anchor") { action(R.string.more) != null || action(R.string.more_menu) != null }
+            // Set before invoking the real semantics action. Checking only for
+            // an existing PopupLayout is too late on Robolectric.
+            popupTransition = true
+            checkpoint("overflow click begin")
             assertTrue(checkNotNull(action(R.string.more) ?: action(R.string.more_menu))())
+            checkpoint("overflow click end")
         }
         fun awaitBindingStarts() {
-            repeat(1000) {
-                Snapshot.sendApplyNotifications()
-                // One real main-Looper turn: don't idle across all three staged
-                // bind posts, or the busy window would disappear before the probe.
-                shadowOf(Looper.getMainLooper()).runOneTask()
-                if (activity.findViewById<EditText>(R.id.et_script)?.isEnabled == false) return
+            checkpoint("await actual paste busy begin")
+            fun busyNow() = activity.findViewById<EditText>(R.id.et_script)?.isEnabled == false
+            repeat(1000) { iteration ->
+                if (iteration % 100 == 0) checkpoint("await actual paste busy task $iteration")
+                // Check before advancing; parsingPaste disables fields
+                // synchronously if the callback has just dispatched.
+                if (!busyNow()) {
+                    Snapshot.sendApplyNotifications()
+                    // One real main-Looper turn: don't idle across all three staged
+                    // bind posts, or the busy window disappears before the probe.
+                    shadowOf(Looper.getMainLooper()).runOneTask()
+                }
+                if (busyNow()) {
+                    assertTrue("All real editor fields disabled in paste busy window",
+                        ParagraphEditField.entries.all { !edit(it).isEnabled })
+                    checkpoint("await actual paste busy passed")
+                    return
+                }
                 Thread.sleep(2)
             }
             fail("new binding did not disable native actions")
@@ -313,19 +378,25 @@ class NativeParagraphRuleEditComposeTest {
         theme(UiDesignEngine.MATERIAL_EXPRESSIVE, false)
         val (original, other) = seed()
         Host(original.id, 390, 820).use { host ->
+            host.checkpoint("paste test actual host created")
             host.waitReady()
+            host.checkpoint("paste test initial fields and save ready")
             val staleSave = checkNotNull(host.action(R.string.action_save))
             val imported = ParagraphRule(id = other.id, name = "clipboard", script = "const imported = 2;",
                 jsLib = "let newLib = 3;", order = 99)
             val clip = app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             clip.setPrimaryClip(ClipData.newPlainText("fixture", GSON.toJson(imported)))
+            host.checkpoint("paste test clipboard set")
             host.openMore()
             host.click(R.string.paste_rule)
             host.awaitBindingStarts()
             // Invoke the previously exposed save action before the newly posted binds.
             // The Activity must refuse this stale action, independent of stale semantics.
+            host.checkpoint("stale save action begin")
             staleSave()
+            host.checkpoint("stale save action returned")
             assertEquals(original, io { appDb.paragraphRuleDao.get(original.id) })
+            host.checkpoint("original Room row unchanged during paste")
             host.waitReady()
             assertEquals(imported.script, host.edit(ParagraphEditField.SCRIPT).text.toString())
             assertEquals(imported.jsLib, host.edit(ParagraphEditField.LIBRARY).text.toString())
@@ -336,6 +407,7 @@ class NativeParagraphRuleEditComposeTest {
             assertEquals(original.order, saved.order)
             assertEquals(imported.script, saved.script)
             assertEquals(other, io { appDb.paragraphRuleDao.get(other.id) })
+            host.checkpoint("paste test identity/order/other row passed")
         }
     }
 

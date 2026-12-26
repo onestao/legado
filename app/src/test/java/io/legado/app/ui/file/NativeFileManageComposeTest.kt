@@ -160,8 +160,8 @@ class NativeFileManageComposeTest {
         private val frame = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         private fun views(view: View): List<View> = listOf(view) +
             if (view is ViewGroup) (0 until view.childCount).flatMap { views(view.getChildAt(it)) } else emptyList()
-        private fun nodes(view: View = root) = views(view).filterIsInstance<ViewRootForTest>()
-            .flatMap { it.semanticsOwner.getAllSemanticsNodes(false) }
+        private fun nodes(view: View = root, merged: Boolean = false) = views(view).filterIsInstance<ViewRootForTest>()
+            .flatMap { it.semanticsOwner.getAllSemanticsNodes(merged) }
         fun tag(tag: String) = nodes().firstOrNull { it.config.getOrNull(SemanticsProperties.TestTag) == tag }
         fun dialogs() = activity.supportFragmentManager.fragments.filterIsInstance<ComposeConfirmDialog>()
             .filter { it.dialog?.window?.decorView?.isAttachedToWindow == true }
@@ -178,6 +178,18 @@ class NativeFileManageComposeTest {
                 root.layout(0, 0, width, height)
                 frame.eraseColor(0)
                 root.draw(Canvas(frame))
+                // DialogFragment owns a separate Window. Drawing only the
+                // Activity leaves its Compose semantics unmeasured in this
+                // paused native Robolectric host.
+                dialogs().forEach { dialog ->
+                    dialog.dialog?.window?.decorView?.takeIf(View::isAttachedToWindow)?.let { view ->
+                        view.measure(View.MeasureSpec.makeMeasureSpec(width - 24, View.MeasureSpec.EXACTLY),
+                            View.MeasureSpec.makeMeasureSpec(height - 48, View.MeasureSpec.AT_MOST))
+                        view.layout(0, 0, view.measuredWidth, view.measuredHeight)
+                        view.draw(Canvas(frame))
+                    }
+                }
+                Snapshot.sendApplyNotifications()
             }
         }
 
@@ -187,7 +199,12 @@ class NativeFileManageComposeTest {
                 if (predicate()) return
                 Thread.sleep(20)
             }
-            fail("missing actual $label; semantics=${nodes().map { it.config }}")
+            fail("missing actual $label; semantics=${nodes().map { it.config }}; dialogs=" +
+                dialogs().map { dialog ->
+                    val view = checkNotNull(dialog.dialog?.window?.decorView)
+                    "size=${view.width}x${view.height}; merged=${nodes(view, true).map { it.config }};" +
+                        " unmerged=${nodes(view).map { it.config }}"
+                })
         }
         fun row(name: String) = "file-row:$name"
         fun waitRow(name: String) = await("row $name") { tag(row(name)) != null }
@@ -208,10 +225,17 @@ class NativeFileManageComposeTest {
         fun confirm(label: Int) {
             fun action(): (() -> Boolean)? {
                 val dialog = dialogs().lastOrNull()?.dialog?.window?.decorView ?: return null
-                return nodes(dialog).firstNotNullOfOrNull { node ->
-                    if (node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == app.getString(label) } == true)
-                        node.config.getOrNull(SemanticsActions.OnClick)?.action else null
+                // The actual action's Text is a child of its clickable
+                // button in the unmerged tree. Use the accessibility-merged
+                // node of the visible, enabled dialog action, not its callback.
+                val candidates = nodes(dialog, merged = true).filter { node ->
+                    node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == activity.getString(label) } == true &&
+                        node.config.getOrNull(SemanticsActions.OnClick)?.action != null &&
+                        node.config.getOrNull(SemanticsProperties.Disabled) == null &&
+                        node.boundsInRoot.width >= 40f && node.boundsInRoot.height >= 40f
                 }
+                check(candidates.size <= 1) { "Multiple visible dialog actions for label ${activity.getString(label)}" }
+                return candidates.singleOrNull()?.config?.getOrNull(SemanticsActions.OnClick)?.action
             }
             await("dialog action") { action() != null }
             modalTransition = true
