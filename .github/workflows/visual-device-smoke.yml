@@ -25,7 +25,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: 3
+          fetch-depth: 4
       - name: Read and validate explicit device artifact pin
         id: pin
         shell: bash
@@ -59,22 +59,31 @@ jobs:
                             pin['build_run']==51729657372)
           # One exact same-APK workflow-only recovery after two guest disconnects.
           isolated_guest_retry=(pin['build_branch']=='compose' and
-                                previous=='b5f6969f6d47d135f67086479101a71b404810bb' and
+                                previous in ('b5f6969f6d47d135f67086479101a71b404810bb','04e8417c4ffab25a882893143206faae6c475d28') and
                                 pin['build_head']=='b87f602f43864eb81e6ce4b9186be76a74b3437d' and
                                 pin['build_run']==51913758797)
           if pin['build_branch']=='compose':
               if previous!=pin['build_head']:
                   git=lambda *args: subprocess.check_output(['git',*args],text=True).strip()
-                  assert git('rev-parse','HEAD^')==previous and git('rev-parse',previous+'^')==pin['build_head']
+                  assert git('rev-parse','HEAD^')==previous
                   if isolated_guest_retry:
-                      assert git('diff','--name-only',pin['build_head'],previous)=='.github/visual-device-pin.json'
+                      if previous=='04e8417c4ffab25a882893143206faae6c475d28':
+                          assert git('rev-parse',previous+'^')=='b5f6969f6d47d135f67086479101a71b404810bb'
+                          assert git('rev-parse',previous+'~2')==pin['build_head']
+                          assert set(git('diff','--name-only',pin['build_head'],previous).splitlines())=={
+                              '.github/visual-device-pin.json','.github/workflows/visual-device-smoke.yml'}
+                      else:
+                          assert git('rev-parse',previous+'^')==pin['build_head']
+                          assert git('diff','--name-only',pin['build_head'],previous)=='.github/visual-device-pin.json'
                       assert git('diff','--name-only',previous,'HEAD')=='.github/workflows/visual-device-smoke.yml'
                   elif r2_fixture_retry:
+                      assert git('rev-parse',previous+'^')==pin['build_head']
                       assert set(git('diff','--name-only',pin['build_head'],previous).splitlines())=={
                           '.github/visual-device-pin.json','.github/workflows/visual-device-smoke.yml'}
                       assert set(git('diff','--name-only',previous,'HEAD').splitlines())=={
                           '.github/scripts/visual-device-smoke.py','.github/workflows/visual-device-smoke.yml'}
                   else:
+                      assert git('rev-parse',previous+'^')==pin['build_head']
                       # Original reviewed SDK-loader retry after a pre-installation failure.
                       assert previous=='bcfb543adc5ca6762fe27c30e3bc674c8f029c75'
                       assert pin['build_head']=='b7b0f4019bd3faeaabc7019837040effca80b424'
@@ -440,6 +449,18 @@ jobs:
               sleep 1
             done
             [ -z "$devices" ] || return 1
+            # The official guest restart logs proved /dev/kvm lost caller access.
+            # Re-apply only the original disposable runner's per-user ACL.
+            {
+              ls -l /dev/kvm
+              test -c /dev/kvm || return 1
+              if ! test -r /dev/kvm || ! test -w /dev/kvm; then
+                sudo setfacl -m "u:$(id -un):rw" /dev/kvm || return 1
+              fi
+              test -r /dev/kvm && test -w /dev/kvm || return 1
+              ls -l /dev/kvm
+              "$sdk/emulator/emulator" -accel-check || return 1
+            } > "visual-device-results/group-$label-kvm.txt" 2>&1
             unset ANDROID_SDK_HOME
             nohup "$sdk/emulator/emulator" -avd "$AVD_NAME" -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader -memory 3072 -cores 2 -wipe-data > "$RUNNER_TEMP/visual-emulator-$label.log" 2>&1 &
             VISUAL_EMULATOR_PID=$!
