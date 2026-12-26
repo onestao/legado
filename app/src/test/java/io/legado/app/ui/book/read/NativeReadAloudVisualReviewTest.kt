@@ -296,16 +296,17 @@ class NativeReadAloudVisualReviewTest {
                 val correction=tag("player-speed-correction").boundsInRoot
                 assertTrue("Actual safe top inset respected: $top",top.top>=39f)
                 assertTrue("Top is above actual reading body",top.bottom<=body.top+1)
-                assertTrue("Reading body remains visible",body.height>0f&&body.bottom<=dock.top+19)
+                // This fixture deliberately turns glass OFF. An opaque dock must
+                // reserve its whole height, not obscure text under a fake strip.
+                // The separate real-device optical suite verifies the full
+                // rounded material and actual text underlap when glass is ON.
+                assertTrue("Reading body is visible and never covered with glass OFF",
+                    body.height>0f&&body.bottom<=dock.top+1f)
                 assertFalse(nodes().any { it.config.getOrNull(SemanticsProperties.TestTag)=="player-dock-transition-strip" })
-                val material=nodes().firstOrNull { it.config.getOrNull(SemanticsProperties.TestTag)=="player-dock-underlap-material" }
-                if(modeValue==ReadAloudPlayerPanel.DisplayMode.Immersive) assertNull(material)
-                else {
-                    val actual=checkNotNull(material)
-                    assertEquals("Fade is inside actual rounded dock, not exterior",dock,actual.boundsInRoot)
-                    assertEquals(18f,checkNotNull(tag("player-control-dock").config.getOrNull(PlayerDockPresentationKey)).underlapDp,0f)
-                    assertNull(actual.config.getOrNull(SemanticsActions.OnClick))
-                }
+                assertNull("No underlap material when glass is OFF",nodes().firstOrNull {
+                    it.config.getOrNull(SemanticsProperties.TestTag)=="player-dock-underlap-material" })
+                assertEquals("No hidden underlap behind opaque material",0f,
+                    checkNotNull(tag("player-control-dock").config.getOrNull(PlayerDockPresentationKey)).underlapDp,0f)
                 assertTrue("Actual progress is before rate controls",progress.bottom<=minOf(rate.top,correction.top)+1)
                 assertTrue("Bottom dock inside safe screen",dock.bottom<=821f&&dock.left>=0&&dock.right<=390)
                 for(t in listOf("player-transport-play","player-feature-chapter","player-feature-timer",
@@ -500,13 +501,13 @@ class NativeReadAloudVisualReviewTest {
                 click(chip)
                 assertOwner(PlayerBackdropOwner.MODAL)
                 // Actual source ownership: the full expanded text-bearing player
-                // and ordinary dock are ancestors' descendants, not the modal UI.
+                // is an ancestor's descendant, while dock and modal controls are siblings.
                 // This remains software geometry proof only, not a blur claim.
                 val source=tag("player-rate-modal-source")
                 fun insideSource(node: androidx.compose.ui.semantics.SemanticsNode):Boolean =
                     generateSequence(node.parent){ it.parent }.any{ it.id==source.id }
                 assertTrue("Actual atmosphere is in the rate-modal source",insideSource(tag("player-cover-atmosphere")))
-                assertTrue("Actual dock is in the rate-modal source",insideSource(tag("player-control-dock")))
+                assertFalse("Actual dock is outside the rate-modal source to prevent recursive capture",insideSource(tag("player-control-dock")))
                 assertTrue("Actual player text is in the rate-modal source",nodes().any { node ->
                     insideSource(node) && node.config.getOrNull(SemanticsProperties.Text)
                         ?.any { it.text.contains(paragraphs[2]) }==true

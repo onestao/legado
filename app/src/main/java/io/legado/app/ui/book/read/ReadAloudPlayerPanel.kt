@@ -134,6 +134,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -2675,7 +2677,7 @@ private fun ReadAloudPlayerContent(
             val dockVisibility = remember { MutableTransitionState(!sceneFullscreenActive) }
                 .apply { targetState = !sceneFullscreenActive }
             var measuredControlsHeight by remember { mutableStateOf(0.dp) }
-                        val measuredDock = dockGeometry.region
+            val measuredDock = dockGeometry.region
             val dockUnderlap = playerGlassBodyUnderlap(measuredControlsHeight,
                 landscape || veryShort || AppConfig.isEInkMode || !dockVisibility.currentState ||
                     !dockVisibility.isIdle || sceneFullscreenActive || viewportHeight - measuredControlsHeight <= 200.dp ||
@@ -2702,8 +2704,8 @@ private fun ReadAloudPlayerContent(
                         .testTag("player-control-dock")
                         .playerDockPresentation(dockUnderlap,modalDockContinuity,dockSurface,continuityTone)
                         .then(dockGeometry.dockModifier())
-                        .onGloballyPositioned { coordinates ->
-                            measuredControlsHeight = with(density) { coordinates.size.height.toDp() }
+                        .onSizeChanged { size ->
+                            measuredControlsHeight = with(density) { size.height.toDp() }
                         }
                 ) {
                     // The material-only sibling can fail closed on a genuinely
@@ -2780,6 +2782,11 @@ private fun ReadAloudPlayerContent(
             // Exactly one actual base renderer: atmosphere and body. Dock/sheet
             // are subsequent siblings, never recursively recorded by their own handle.
             val baseBackdrops = listOfNotNull(backdrop, settledSheet, modalSource)
+            // Measure the independent controls first, then the recorded base.
+            // Their measured height is available in the same layout pass, even
+            // on an eInk/software/no-animation initial mount or theme change.
+            // Placement order remains base then controls to avoid recursion.
+            Layout(modifier = Modifier.fillMaxSize(), content = {
             Box(Modifier.fillMaxSize().playerBackdropOwner(backdropOwner)
                 .playerBackdropRegions(baseBackdrops)
                 .then(if (rateModalVisible) Modifier.testTag("player-rate-modal-source") else Modifier)
@@ -2875,7 +2882,15 @@ private fun ReadAloudPlayerContent(
                     // Reserve the real measured control height; the body modifier
                     // extends its draw/scroll viewport beneath this existing space.
                     if (dockVisibility.currentState || dockVisibility.targetState)
-                        Spacer(Modifier.height(measuredControlsHeight))
+                        Spacer(Modifier.layout { measurable, constraints ->
+                            // Read in measurement, not composition. The dock is
+                            // already measured by the parent Layout in this pass.
+                            val reserved = measuredControlsHeight.roundToPx()
+                                .coerceIn(constraints.minHeight, constraints.maxHeight)
+                            val spacer = measurable.measure(constraints.copy(
+                                minHeight = reserved, maxHeight = reserved))
+                            layout(spacer.width, spacer.height) { spacer.placeRelative(0, 0) }
+                        })
                 }
             }
                 }
@@ -2899,6 +2914,14 @@ private fun ReadAloudPlayerContent(
                             fadeOut(tween(140, easing = FastOutSlowInEasing))) {
                         Box(Modifier.padding(horizontal = dockSidePadding)) { controls() }
                     }
+                }
+            }
+            }) { measurables, constraints ->
+                val dockOverlay = measurables[1].measure(constraints)
+                val base = measurables[0].measure(constraints)
+                layout(base.width, base.height) {
+                    base.placeRelative(0, 0)
+                    dockOverlay.placeRelative(0, 0)
                 }
             }
             if (sheetVisible && activeSheet != PlayerSheet.None) {
