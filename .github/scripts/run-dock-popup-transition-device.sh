@@ -8,7 +8,14 @@ SERIAL="$1"
 OUT="${2:?dedicated output directory required}"
 # Explicit source-pinned V1 only; old two-argument invocation remains exact.
 primary_args=()
-if [[ "$#" == 3 ]]; then
+crash_diagnostic=false
+monitor_rc=0
+if [[ "$#" == 4 ]]; then
+    [[ "$3" == --primary-block-v1 && "$4" == --player-crash-diagnostic ]]
+    [[ "${EXACT_TARGET_SCOPE:-}" == dock-popup-transition ]]
+    primary_args=(--primary-block-v1)
+    crash_diagnostic=true
+elif [[ "$#" == 3 ]]; then
     [[ "$3" == --primary-block-v1 ]]
     primary_args=(--primary-block-v1)
 else [[ "$#" == 2 ]]; fi
@@ -45,6 +52,24 @@ installed_sha() {
 installed_app="$(installed_sha "$PKG")"
 installed_test="$(installed_sha "$PKG.test")"
 [[ "$installed_app" == "$PREDICTIVE_APP_SHA256" && "$installed_test" == "$PREDICTIVE_TEST_SHA256" ]]
+if [[ "$crash_diagnostic" == true ]]; then
+    crash_boot_id="$(shell cat /proc/sys/kernel/random/boot_id)"
+    crash_fingerprint="$(shell getprop ro.build.fingerprint)"
+    [[ "$crash_boot_id" =~ ^[a-f0-9-]{36}$ && "$crash_fingerprint" =~ ^[A-Za-z0-9_./:=+-]+$ ]]
+    test -f "${RUNNER_TEMP:?}/startup-pair-monitor.sh"
+    source "$RUNNER_TEMP/startup-pair-monitor.sh"
+fi
+same_crash_guest() {
+    local listing
+    listing="$(timeout 15 adb devices | awk 'NR>1 && NF {print $1" "$2}')" || return 1
+    [[ "$listing" == "$SERIAL device" &&
+       "$(shell cat /proc/sys/kernel/random/boot_id)" == "$crash_boot_id" &&
+       "$(shell getprop ro.build.fingerprint)" == "$crash_fingerprint" &&
+       "$(shell getprop ro.kernel.qemu)" == 1 && "$(shell getprop ro.build.version.sdk)" == 36 &&
+       "$(shell am get-current-user)" == 0 &&
+       "$(installed_sha "$PKG")" == "$PREDICTIVE_APP_SHA256" &&
+       "$(installed_sha "$PKG.test")" == "$PREDICTIVE_TEST_SHA256" ]] && offline
+}
 {
     printf 'source_commit=%s\nsource_tree=%s\nsource_ci_run=%s\napp_artifact_id=%s\ntest_artifact_id=%s\n' "$PREDICTIVE_SOURCE_COMMIT" "$PREDICTIVE_SOURCE_TREE" "$PREDICTIVE_SOURCE_CI_RUN_ID" "$PREDICTIVE_APP_ARTIFACT_ID" "$PREDICTIVE_TEST_ARTIFACT_ID"
     printf 'app_apk_sha256=%s\ntest_apk_sha256=%s\ninstalled_app_sha256=%s\ninstalled_test_sha256=%s\n' "$PREDICTIVE_APP_SHA256" "$PREDICTIVE_TEST_SHA256" "$installed_app" "$installed_test"
@@ -76,6 +101,17 @@ restore() {
     local rc=$? failed=0 now_size='' now_density=''
     trap - EXIT INT TERM
     set +e
+    if [[ "$crash_diagnostic" == true ]]; then
+        # The monitor finalizes exit-info before any fixture force-stop or
+        # display restoration, including early aborts during instrumentation.
+        if [[ -n "${PLAYER_CRASH_MONITOR_PID:-}" && "${PLAYER_CRASH_MONITOR_FINISHED:-0}" != 1 ]]; then
+            player_crash_diag_finish "$rc" || monitor_rc=1
+        fi
+        if ! same_crash_guest; then
+            printf '%s\n' 'display_override_restored=0' > "$OUT/config-restoration.txt"
+            if [[ "$rc" == 0 ]]; then exit 1; else exit "$rc"; fi
+        fi
+    fi
     shell am force-stop "$PKG.test" || failed=1
     shell am force-stop "$PKG" || failed=1
     if [[ -n "$old_size" ]]; then shell wm size "$old_size" || failed=1
@@ -90,6 +126,7 @@ restore() {
     offline || failed=1
     printf 'display_override_restored=%s\n' "$((1-failed))" > "$OUT/config-restoration.txt"
     [[ "$failed" == 0 ]] || exit 1
+    if [[ "$crash_diagnostic" == true && "$monitor_rc" != 0 && "$rc" == 0 ]]; then exit 1; fi
     exit "$rc"
 }
 trap restore EXIT
@@ -111,11 +148,21 @@ offline
 GUEST=files/visual-device-instrumentation/dock-popup-transition
 timeout 15 "${ADB[@]}" shell run-as "$PKG" test ! -e "$GUEST"
 METHOD=io.legado.app.ui.book.read.PlayerRawOpticsDeviceTest#ttsMiuixLightActualDockPopupTransitionDiagnostic
+if [[ "$crash_diagnostic" == true ]]; then
+    same_crash_guest
+    player_crash_diag_start "$SERIAL"
+fi
 set +e
 timeout --kill-after=15 345 "${ADB[@]}" shell -T am instrument -w -r -e class "$METHOD" -e dock_transition_fixture disposable-emulator-only "$PKG.test/androidx.test.runner.AndroidJUnitRunner" </dev/null | tr -d '\r' | tee "$OUT/instrumentation-dock-popup-transition.txt"
 status=("${PIPESTATUS[@]}")
 set -e
 printf '%s\n' "${status[@]}" > "$OUT/instrumentation-dock-popup-transition.txt.exit"
+if [[ "$crash_diagnostic" == true ]]; then
+    # No application stop, restore or other mutation before diagnostic exit
+    # records have been captured. Preserve the original test gate regardless.
+    player_crash_diag_finish "${status[0]}" || monitor_rc=1
+    same_crash_guest
+fi
 if [[ "${status[0]}" != 0 ]]; then
     timeout 15 "${ADB[@]}" shell am force-stop "$PKG.test" || true
     timeout 15 "${ADB[@]}" shell am force-stop "$PKG" || true
@@ -141,4 +188,5 @@ printf '%s\n' "${files[@]}" | LC_ALL=C sort > "$OUT/expected-evidence-files.txt"
 cmp "$OUT/guest-evidence-files.txt" "$OUT/expected-evidence-files.txt"
 (cd "$OUT/dock-popup-transition" && sha256sum -c ../evidence-sha256.txt)
 offline
+[[ "$monitor_rc" == 0 ]]
 python3 .github/scripts/verify-dock-popup-transition-device.py "$OUT/dock-popup-transition" "$OUT/instrumentation-dock-popup-transition.txt" "${primary_args[@]}" > "$OUT/dock-popup-transition-gate.json"
