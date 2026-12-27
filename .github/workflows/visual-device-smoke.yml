@@ -11,13 +11,13 @@ permissions:
 
 jobs:
   visual-device-smoke:
-    name: ${{ matrix.scope == 'reader-rule' && 'A6 reader-rule physical proof' || matrix.scope == 'adaptive-feather' && 'Adaptive feather high-DPI proof' || contains(github.event.head_commit.message, '[a4-role-physical-only]') && 'A4 role physical proof (NOT full optical acceptance)' || contains(github.event.head_commit.message, '[a4-app-a3-warm-route-only]') && 'A3 route proof on A4 app (NOT full optical acceptance)' || contains(github.event.head_commit.message, '[a3-ordinary-route-only]') && 'A3 ordinary route proof (NOT full optical acceptance)' || 'visual-device-smoke' }}
+    name: ${{ matrix.scope == 'dock-acquisition' && 'Dock acquisition diagnostic (NOT optical acceptance)' || matrix.scope == 'reader-rule' && 'A6 reader-rule physical proof' || matrix.scope == 'adaptive-feather' && 'Adaptive feather high-DPI proof' || contains(github.event.head_commit.message, '[a4-role-physical-only]') && 'A4 role physical proof (NOT full optical acceptance)' || contains(github.event.head_commit.message, '[a4-app-a3-warm-route-only]') && 'A3 route proof on A4 app (NOT full optical acceptance)' || contains(github.event.head_commit.message, '[a3-ordinary-route-only]') && 'A3 ordinary route proof (NOT full optical acceptance)' || 'visual-device-smoke' }}
     if: ${{ github.repository == 'onestao/legado' && github.event_name == 'push' && github.ref_name == 'compose' && contains(github.event.head_commit.message, '[visual-smoke-only]') }}
     strategy:
       fail-fast: false
       max-parallel: 2
       matrix:
-        scope: ${{ fromJSON(contains(github.event.head_commit.message, '[a6-reader-rule-adaptive-feather-only]') && '["reader-rule","adaptive-feather"]' || '["legacy"]') }}
+        scope: ${{ fromJSON(contains(github.event.head_commit.message, '[a6-reader-rule-adaptive-feather-only]') && '["reader-rule","adaptive-feather"]' || contains(github.event.head_commit.message, '[dock-acquisition-diagnostic-only]') && '["dock-acquisition"]' || '["legacy"]') }}
     runs-on: ubuntu-latest
     # Same bounded old/G0 tests plus four independently bounded Phase4 methods.
     # Cold SDK/boot caps are unchanged (10+4+4 min); up to 6 x 180 s test
@@ -67,9 +67,11 @@ jobs:
           a4_route_warm='[a4-app-a3-warm-route-only]' in event['head_commit']['message']
           role_physical_only='[a4-role-physical-only]' in event['head_commit']['message']
           dual_only='[a6-reader-rule-adaptive-feather-only]' in event['head_commit']['message']
+          dock_only='[dock-acquisition-diagnostic-only]' in event['head_commit']['message']
           scope=env['EXACT_TARGET_SCOPE']
-          assert (dual_only and scope in ('reader-rule','adaptive-feather')) or (not dual_only and scope=='legacy')
-          assert not dual_only or not any((role_physical_only,a3_ordinary_only,a3_startup_retry,a4_route_warm))
+          assert (dual_only and scope in ('reader-rule','adaptive-feather')) or (dock_only and scope=='dock-acquisition') or (not dual_only and not dock_only and scope=='legacy')
+          assert not dual_only or not any((role_physical_only,a3_ordinary_only,a3_startup_retry,a4_route_warm,dock_only))
+          assert not dock_only or not any((role_physical_only,a3_ordinary_only,a3_startup_retry,a4_route_warm,dual_only))
           reader_only=dual_only and scope=='reader-rule'
           feather_only=dual_only and scope=='adaptive-feather'
           assert not role_physical_only or not (a3_ordinary_only or a3_startup_retry or a4_route_warm), 'Role physical mode is distinct from A3 modes'
@@ -236,7 +238,34 @@ jobs:
               for path,sha in expected_source.items():
                   assert git('rev-parse',previous+':'+path)==git('rev-parse','HEAD:'+path)==git('hash-object',path)==sha,path
               return expected_source
-          if dual_only:
+          def verify_exact_dock(pin,previous,event,env,git,has_phase4,has_reader_glass):
+              assert '[visual-smoke-only]' in event['head_commit']['message'] and '[dock-acquisition-diagnostic-only]' in event['head_commit']['message']
+              assert env['EXACT_TARGET_SCOPE']=='dock-acquisition'
+              assert pin['build_branch']=='compose' and pin['build_run']==52044881537
+              assert pin['build_head']==previous=='f13b07fd41290d57ed857546fe44c7606bbc5ecd'
+              assert git('rev-parse','HEAD^')==previous
+              assert git('rev-parse',previous+'^{tree}')=='8f65258cb4799aaae0a5a903c84ed5a09f48dfb4'
+              assert event['after']==env['GITHUB_SHA']==git('rev-parse','HEAD')
+              pin_path='.github/visual-device-pin.json'
+              workflow_path='.github/workflows/visual-device-smoke.yml'
+              assert set(git('diff','--name-only',previous,'HEAD').splitlines())=={pin_path,workflow_path}
+              assert git('rev-parse',previous+':'+workflow_path)=='de00a8908f5a9d3f530dbd5101df0538e265efce'
+              assert git('rev-parse',previous+':'+pin_path)=='08306bafd8c8d005971eb97b278d930be7d04457'
+              assert git('rev-parse','HEAD:'+pin_path)==git('hash-object',pin_path)=='1dfcec3e3eefd3ce727bbd80e959aaa1557caca7'
+              assert has_phase4 and has_reader_glass and pin.get('instrumentation')
+              expected_source={
+                  '.github/scripts/run-dock-acquisition-device.sh':'61037986e585bbcec1db15a55c29b99fb1c0f5b3',
+                  '.github/scripts/verify-dock-acquisition-device.py':'e77cf295a22644af0ad6637c599f8c0ed18e5258',
+                  'app/src/androidTest/java/io/legado/app/ui/book/read/PlayerRawOpticsDeviceTest.kt':'c7ad79e08c8dd83fc174fb3998c3152af9916647',
+                  '.github/scripts/compose-qa-verify.py':'7444d52590008424e21c22dc421b57885e396f38',
+                  '.github/scripts/visual-device-smoke.py':'02e817372a29c847b318f3a319ba14f845e63f05'}
+              for path,sha in expected_source.items():
+                  assert git('rev-parse',previous+':'+path)==git('rev-parse','HEAD:'+path)==git('hash-object',path)==sha,path
+              return expected_source
+          if dock_only:
+              assert not any((r2_fixture_retry,isolated_guest_retry,paginated_artifact_retry,offset_control_retry))
+              expected_source=verify_exact_dock(pin,previous,event,env,git,has_phase4,has_reader_glass)
+          elif dual_only:
               assert not any((r2_fixture_retry,isolated_guest_retry,paginated_artifact_retry,offset_control_retry))
               expected_source=verify_exact_dual(pin,previous,event,env,git,has_phase4,has_reader_glass)
           elif role_physical_only:
@@ -318,7 +347,7 @@ jobs:
               assert pin['build_branch']=='compose' and (pin['build_head']==previous or isolated_guest_retry or paginated_artifact_retry or offset_control_retry or a3_startup_retry)
               assert subprocess.check_output(['git','rev-parse','HEAD^'],text=True).strip()==previous
               expected_changed={'.github/visual-device-pin.json'}
-              if isolated_guest_retry or paginated_artifact_retry or a3_ordinary_only or role_physical_only or dual_only: expected_changed.add('.github/workflows/visual-device-smoke.yml')
+              if isolated_guest_retry or paginated_artifact_retry or a3_ordinary_only or role_physical_only or dual_only or dock_only: expected_changed.add('.github/workflows/visual-device-smoke.yml')
               if offset_control_retry:
                   expected_changed|={'.github/workflows/visual-device-smoke.yml',
                                     '.github/scripts/verify-phase4-device.py',
@@ -366,11 +395,12 @@ jobs:
               fp.write(f"a3_startup_retry={'true' if a3_startup_retry else 'false'}\n")
               fp.write(f"a4_route_warm={'true' if a4_route_warm else 'false'}\n")
               fp.write(f"role_physical_only={'true' if role_physical_only else 'false'}\n")
-              fp.write(f"target_only={'true' if (a3_ordinary_only or role_physical_only or dual_only) else 'false'}\n")
+              fp.write(f"target_only={'true' if (a3_ordinary_only or role_physical_only or dual_only or dock_only) else 'false'}\n")
               fp.write(f"navigation_only={'true' if (a3_ordinary_only or role_physical_only or reader_only) else 'false'}\n")
               fp.write(f"reader_only={'true' if reader_only else 'false'}\n")
               fp.write(f"feather_only={'true' if feather_only else 'false'}\n")
-              fp.write(f"exact_attempt_one={'true' if (role_physical_only or dual_only) else 'false'}\n")
+              fp.write(f"dock_only={'true' if dock_only else 'false'}\n")
+              fp.write(f"exact_attempt_one={'true' if (role_physical_only or dual_only or dock_only) else 'false'}\n")
               boundary_path='app/src/androidTest/java/io/legado/app/model/ReadBookBoundaryDiagnosticDeviceTest.kt'
               boundary_exists=subprocess.run(['git','cat-file','-e',pin['build_head']+':'+boundary_path],capture_output=True).returncode==0
               fp.write(f"has_boundary_diagnostic={'true' if boundary_exists else 'false'}\n")
@@ -409,6 +439,15 @@ jobs:
                         'workflow_sha256':hashlib.sha256(pathlib.Path('.github/workflows/visual-device-smoke.yml').read_bytes()).hexdigest(),
                         'source_verifiers':expected_source}
               pathlib.Path('visual-device-results/dual-target-provenance.json').write_text(json.dumps(evidence,indent=2)+'\n')
+          if dock_only:
+              import hashlib
+              evidence={'mode':'DOCK_ACQUISITION_DIAGNOSTIC_ONLY_NOT_FULL_OPTICAL_ACCEPTANCE',
+                        'source_commit':pin['build_head'],'source_tree':git('rev-parse',previous+'^{tree}'),
+                        'source_ci_run':pin['build_run'],'source_attempt':1,'workflow_commit':git('rev-parse','HEAD'),
+                        'workflow_tree':git('rev-parse','HEAD^{tree}'),'pin_blob':git('rev-parse','HEAD:.github/visual-device-pin.json'),
+                        'workflow_sha256':hashlib.sha256(pathlib.Path('.github/workflows/visual-device-smoke.yml').read_bytes()).hexdigest(),
+                        'source_verifiers':expected_source}
+              pathlib.Path('visual-device-results/dock-diagnostic-provenance.json').write_text(json.dumps(evidence,indent=2)+'\n')
           if role_physical_only:
               import hashlib
               evidence={'mode':'A4_ROLE_PHYSICAL_ONLY_NOT_FULL_OPTICAL_ACCEPTANCE',
@@ -959,6 +998,39 @@ jobs:
           (cd "$out/adaptive-feather" && sha256sum -c ../evidence-sha256.txt)
           python3 .github/scripts/verify-adaptive-feather-device.py "$out/adaptive-feather" "$out/instrumentation-adaptive-feather.txt" > "$out/final-gate.json"
           printf '%s\n' 'PASS high-DPI adaptive feather receipts; whole-display visual review REQUIRED; full PixelCopy optical acceptance NOT_EVALUATED' > "$out/summary.txt"
+      - name: Dock acquisition diagnostic receipt only
+        if: ${{ steps.pin.outputs.dock_only == 'true' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_ACTIONS" = true && test "$PKG" = io.legado.app.tts.test
+          mapfile -t rows < <(adb devices | awk 'NR>1 && NF {print $1" "$2}')
+          test "${#rows[@]}" -eq 1
+          [[ "${rows[0]}" =~ ^emulator-[0-9]+\ device$ ]]
+          serial="${rows[0]% device}"
+          adb -s "$serial" install -r "$VISUAL_TEST_APK" | tee visual-device-results/instrumentation-install.txt
+          grep -Fx Success visual-device-results/instrumentation-install.txt
+          export PREDICTIVE_SOURCE_COMMIT="$BUILD_HEAD" PREDICTIVE_SOURCE_TREE="$(git rev-parse "$BUILD_HEAD^{tree}")"
+          export PREDICTIVE_SOURCE_CI_RUN_ID="$BUILD_RUN" PREDICTIVE_APP_ARTIFACT_ID="$BUILD_ARTIFACT_ID" PREDICTIVE_TEST_ARTIFACT_ID="$DEVICE_TEST_ARTIFACT_ID"
+          export PREDICTIVE_APP_SHA256="$EXPECTED_APK_SHA256" PREDICTIVE_TEST_SHA256="$DEVICE_TEST_APK_SHA256"
+          out=visual-device-results/dock-acquisition-diagnostic
+          mkdir -p "$out"
+          printf '%s\n' 'NOT_PROVED: dock acquisition diagnostic only' > "$out/summary.txt"
+          set +e
+          bash .github/scripts/run-dock-acquisition-device.sh "$serial" "$out" > "$out/wrapper.log" 2>&1
+          code=$?
+          set -e
+          printf '%s\n' "$code" > "$out/wrapper.exit"
+          cat "$out/wrapper.log"
+          test "$code" = 0
+          grep -Fx 'display_override_restored=1' "$out/config-restoration.txt"
+          cmp "$out/wm-size-before.txt" "$out/wm-size-restored.txt"
+          cmp "$out/wm-density-before.txt" "$out/wm-density-restored.txt"
+          cmp "$out/guest-evidence-files.txt" "$out/expected-evidence-files.txt"
+          test "$(wc -l < "$out/evidence-sha256.txt")" -eq 11
+          (cd "$out/dock-acquisition" && sha256sum -c ../evidence-sha256.txt)
+          python3 .github/scripts/verify-dock-acquisition-device.py "$out/dock-acquisition" "$out/instrumentation-dock-acquisition.txt" > "$out/final-gate.json"
+          printf '%s\n' 'PASS dock acquisition DIAGNOSTIC COLLECTION only; whole-display visual review REQUIRED; full optical acceptance NOT_EVALUATED' > "$out/summary.txt"
       - name: Run exact same-build Compose and native Window PixelCopy tests
         if: ${{ steps.pin.outputs.has_instrumentation == 'true' && steps.pin.outputs.target_only != 'true' }}
         shell: bash
@@ -1490,7 +1562,7 @@ jobs:
         uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ${{ steps.pin.outputs.reader_only == 'true' && 'a6-reader-rule-physical-results-api36' || steps.pin.outputs.feather_only == 'true' && 'adaptive-feather-high-dpi-results-api36' || steps.pin.outputs.role_physical_only == 'true' && 'role-a4-physical-results-api36' || steps.pin.outputs.a4_route_warm == 'true' && 'ordinary-a3-route-on-a4-warm-results-api36' || steps.pin.outputs.a3_ordinary_only == 'true' && 'ordinary-a3-route-results-api36' || 'visual-device-results-api36' }}
+          name: ${{ steps.pin.outputs.dock_only == 'true' && 'dock-acquisition-diagnostic-results-api36' || steps.pin.outputs.reader_only == 'true' && 'a6-reader-rule-physical-results-api36' || steps.pin.outputs.feather_only == 'true' && 'adaptive-feather-high-dpi-results-api36' || steps.pin.outputs.role_physical_only == 'true' && 'role-a4-physical-results-api36' || steps.pin.outputs.a4_route_warm == 'true' && 'ordinary-a3-route-on-a4-warm-results-api36' || steps.pin.outputs.a3_ordinary_only == 'true' && 'ordinary-a3-route-results-api36' || 'visual-device-results-api36' }}
           path: visual-device-results/
           if-no-files-found: warn
           retention-days: 3
