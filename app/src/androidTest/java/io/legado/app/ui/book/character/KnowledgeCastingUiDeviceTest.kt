@@ -156,14 +156,29 @@ class KnowledgeCastingUiDeviceTest {
         throw AssertionError("Actual casting UI missing: "+label)
     }
     private fun text(label:String)=waitFor(label){visibleNodes().firstOrNull{exact(it,label)}}
-    private fun click(label:String){
-        val n=text(label)
+    private fun click(label:String)=clickNode(text(label),label)
+
+    private fun clickNode(n:AccessibilityNodeInfo,label:String){
         var v:AccessibilityNodeInfo?=n
         while(v!=null){
             if(v.isVisibleToUser&&v.isEnabled&&v.isClickable&&v.performAction(AccessibilityNodeInfo.ACTION_CLICK))return
             v=v.parent
         }
         throw AssertionError("Actual casting action not clickable: "+label)
+    }
+
+    private fun clickDialog(title:String,action:String){
+        // Material3 AlertDialog uses the active dialog window. Require the
+        // exact prompt and one matching confirm action in that same fresh
+        // window; never click the duplicate underlying preview action.
+        val confirm=waitFor("Exact casting confirmation: "+title){
+            val visible=visibleNodes()
+            val prompt=visible.singleOrNull{exact(it,title)} ?: return@waitFor null
+            visible.singleOrNull{exact(it,action)&&it.windowId==prompt.windowId}?.takeIf{node->
+                generateSequence(node){it.parent}.any{it.windowId==prompt.windowId&&it.isVisibleToUser&&it.isEnabled&&it.isClickable}
+            }
+        }
+        clickNode(confirm,action)
     }
     // The checkbox and label are sibling Compose semantics nodes. Match
     // this exact labelled row, never a generic checkable element.
@@ -296,7 +311,7 @@ class KnowledgeCastingUiDeviceTest {
             check(appDb.knowledgeDao.all().none{it.scope==bookKey||it.scope==otherKey})
             phase=Phase.CATALOG_SEED
             appDb.httpTTSDao.insertRestoredSource(engine)
-            groupId=groupDao.insertRestoredGroup(ReadAloudSpeakerGroup(name=groupName,enabled=true,castingGender="auto"))
+            groupId=groupDao.insertRestoredGroup(ReadAloudSpeakerGroup(name=groupName,enabled=true,castingGender="neutral"))
             check(groupId>0L)
             groupDao.insertRestoredGroupItems(listOf("held" to "已占用音色","free" to "空闲音色").mapIndexed{index,p->
                 ReadAloudSpeakerGroupItem(groupId=groupId,engineType=SpeechRoute.ENGINE_HTTP,engineValue=engine.id.toString(),
@@ -304,12 +319,16 @@ class KnowledgeCastingUiDeviceTest {
                     sourceGroupName="本地声明",sortOrder=index)
             })
             val group=SpeechVoiceGroupRepository.managedGroups(appDb.httpTTSDao.all).single{it.group.id==groupId}
+            // The synthetic name has no gender marker. Unknown roles require an
+            // explicitly neutral group; AUTO would correctly reject this fixture.
+            assertEquals("neutral",group.group.castingGender)
             assertEquals(setOf("held","free"),group.routes.map{it.toneID}.toSet())
             val held=group.routes.single{it.toneID=="held"}.copy(source=SpeechRoute.SOURCE_MANUAL)
             val free=group.routes.single{it.toneID=="free"}.copy(source=SpeechRoute.SOURCE_AUTO)
             assertTrue(SpeechRouteAvailability.isPlayable(held)&&SpeechRouteAvailability.isPlayable(free))
             phase=Phase.ROLE_SEED
             val blank=insert(bookKey,"空白角色")
+            assertEquals(BookCharacter.GENDER_UNKNOWN,blank.gender)
             insert(bookKey,"已配置角色",held.toJson())
             insert(bookKey,"手动默认角色",policy=BookCharacter.VOICE_BINDING_MANUAL_DEFAULT)
             insert(bookKey,"未知旧绑定","unrecognized-fixture-$tag")
@@ -340,9 +359,9 @@ class KnowledgeCastingUiDeviceTest {
             phase=Phase.PREVIEW_CAPTURE
             capture("01-preview")
             phase=Phase.APPLY_OPEN
-            click("确认应用");text("应用所选变更？")
-            phase=Phase.APPLY_CONFIRM
             click("确认应用")
+            phase=Phase.APPLY_CONFIRM
+            clickDialog("应用所选变更？","确认应用")
             phase=Phase.APPLY_RESULT
             text("操作结果");text("已保存 1 项修改。")
             phase=Phase.APPLY_DB
@@ -362,7 +381,7 @@ class KnowledgeCastingUiDeviceTest {
             phase=Phase.UNDO_PREVIEW_CAPTURE
             capture("03-undo-preview")
             phase=Phase.UNDO_CONFIRM
-            click("确认撤销整批");text("撤销整批变更？");click("确认撤销")
+            click("确认撤销整批");clickDialog("撤销整批变更？","确认撤销")
             phase=Phase.UNDO_RESULT
             text("操作结果");text("已撤销 1 项。后续修改未被覆盖。")
             phase=Phase.UNDO_DB
