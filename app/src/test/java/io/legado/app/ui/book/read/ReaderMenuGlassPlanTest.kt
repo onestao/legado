@@ -74,6 +74,70 @@ class ReaderMenuGlassPlanTest {
             assertEquals(reason, fallback.reason)
             assertEquals(0, fallback.totalPixels)
         }
+        // Fresh menu visibility is gated on both actual assigned slots; an
+        // unmeasured first composition neither paints nor falls back early.
+        val pending = ReaderMenuOpeningPhase.WAITING
+        fun decision(phase: ReaderMenuOpeningPhase, p: ReaderMenuGlassPlan,
+            topReady: Boolean = false, bottomReady: Boolean = false,
+            unavailable: ReaderMenuGlassReason? = null) =
+            readerMenuOpeningDecision(phase,unavailable,p,topReady,bottomReady)
+        val unmeasured = ReaderMenuGlassPlan.allocateAdaptive(IntSize.Zero,b,
+            UiGlassBlurStrength.HIGH,UiGlassBlurStrength.HIGH)
+        val both = ReaderMenuGlassPlan.allocateAdaptive(t,b,
+            UiGlassBlurStrength.HIGH,UiGlassBlurStrength.HIGH)
+        val bottom = ReaderMenuGlassPlan.allocateAdaptive(t,b,
+            UiGlassBlurStrength.OFF,UiGlassBlurStrength.HIGH)
+        val top = ReaderMenuGlassPlan.allocateAdaptive(t,b,
+            UiGlassBlurStrength.HIGH,UiGlassBlurStrength.OFF)
+        assertEquals(pending,decision(pending,unmeasured,true,true))
+        assertEquals(pending,decision(pending,both,false,false))
+        assertEquals(pending,decision(pending,both,true,false))
+        assertEquals(pending,decision(pending,both,false,true))
+        assertEquals(ReaderMenuOpeningPhase.GLASS,decision(pending,both,true,true))
+        assertEquals(ReaderMenuOpeningPhase.GLASS,decision(pending,bottom,false,true))
+        assertEquals(ReaderMenuOpeningPhase.GLASS,decision(pending,top,true,false))
+        assertEquals(pending,decision(pending,bottom,true,false))
+        assertEquals(pending,decision(pending,top,false,true))
+        for (reason in listOf(ReaderMenuGlassReason.CONTRAST,ReaderMenuGlassReason.DISABLED,
+            ReaderMenuGlassReason.UNSUPPORTED,ReaderMenuGlassReason.NO_SOURCE)) {
+            val absent = ReaderMenuGlassPlan.allocateAdaptive(t,b,
+                UiGlassBlurStrength.HIGH,UiGlassBlurStrength.HIGH,reason)
+            assertEquals(ReaderMenuOpeningPhase.COMMIT_SOLID,
+                decision(pending,absent,true,true,reason))
+            assertEquals(ReaderMenuOpeningPhase.SOLID,
+                decision(ReaderMenuOpeningPhase.COMMIT_SOLID,absent))
+        }
+        val commitSolid = ReaderMenuOpeningPhase.COMMIT_SOLID
+        assertEquals(commitSolid,decision(commitSolid,both,true,true))
+        val timeout = ReaderMenuGlassPlan.allocateAdaptive(t,b,
+            UiGlassBlurStrength.OFF,UiGlassBlurStrength.OFF,ReaderMenuGlassReason.INITIAL_TIMEOUT)
+        assertEquals(ReaderMenuOpeningPhase.SOLID,decision(commitSolid,timeout))
+        // A late optical capture cannot turn the intentional visible fallback
+        // into a second presentation. A fresh open starts with WAITING again.
+        assertEquals(ReaderMenuOpeningPhase.SOLID,
+            decision(ReaderMenuOpeningPhase.SOLID,both,true,true))
+        assertEquals(ReaderMenuOpeningPhase.LEGACY_SOLID,
+            decision(ReaderMenuOpeningPhase.LEGACY_SOLID,both,true,true))
+        assertEquals(ReaderMenuOpeningPhase.GLASS,
+            decision(ReaderMenuOpeningPhase.GLASS,both,false,false))
+        assertTrue(READER_MENU_MAX_INITIAL_WAIT_MS in 1L..1_000L)
+        // Reversing a close after readiness commitment does not start a new
+        // admission clock and cannot leave a still-hidden GLASS indefinitely.
+        val start = 5_000L
+        fun remaining(phase: ReaderMenuOpeningPhase, hidden: Boolean, closing: Boolean, now: Long) =
+            readerMenuInitialWaitRemaining(phase,hidden,closing,start,now)
+        val glass = ReaderMenuOpeningPhase.GLASS
+        assertEquals(1_000L,remaining(pending,true,false,start))
+        assertEquals(600L,remaining(glass,true,false,start+400))
+        assertNull(remaining(glass,true,true,start+550))
+        assertEquals(200L,remaining(glass,true,false,start+800))
+        assertEquals(0L,remaining(glass,true,false,start+1000))
+        assertEquals(0L,remaining(glass,true,false,start+3000))
+        assertNull(remaining(glass,false,false,start+150))
+        assertNull(remaining(pending,true,true,start+150))
+        assertNull(remaining(ReaderMenuOpeningPhase.COMMIT_SOLID,true,false,start+200))
+        assertNull(remaining(ReaderMenuOpeningPhase.LEGACY_SOLID,false,false,start))
+
     }
 
     @Test fun explicitOpacityKeepsLegacyAndNeverReducesRequestedMinimum() {

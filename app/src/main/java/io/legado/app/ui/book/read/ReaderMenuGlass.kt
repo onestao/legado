@@ -8,10 +8,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
@@ -33,7 +30,56 @@ internal enum class ReaderMenuGlassSlot { TOP, BOTTOM }
 
 internal enum class ReaderMenuGlassReason {
     DISABLED, SOLID_OPACITY, UNSUPPORTED, NO_SOURCE, TRANSITION, CONTRAST, NOT_MEASURED,
+    INITIAL_FALLBACK, INITIAL_TIMEOUT,
     BOTH, BOTTOM_ONLY_BUDGET, TOP_ONLY_BUDGET, OVER_BUDGET, ADAPTIVE_BOTH, ADAPTIVE_TOP, ADAPTIVE_BOTTOM
+}
+
+/** Fresh opening admission. No wait for intentional solid settings, no old
+ * sample across close. For an optical opening, a real ready slot wins
+ * immediately; the maximum wait merely bounds failure so controls return. */
+internal const val READER_MENU_MAX_INITIAL_WAIT_MS = 1_000L
+internal enum class ReaderMenuOpeningPhase { LEGACY_SOLID, WAITING, GLASS, COMMIT_SOLID, SOLID }
+
+/** The original trigger owns a single deadline even across a reversed
+ * close; a GLASS commit is still pending until its first permitted draw. */
+internal fun readerMenuInitialWaitRemaining(phase: ReaderMenuOpeningPhase,
+    withheld: Boolean, closing: Boolean, startedMs: Long, nowMs: Long): Long? =
+    if (withheld && !closing && (phase == ReaderMenuOpeningPhase.WAITING ||
+            phase == ReaderMenuOpeningPhase.GLASS))
+        (READER_MENU_MAX_INITIAL_WAIT_MS - (nowMs-startedMs).coerceAtLeast(0L)).coerceAtLeast(0L)
+    else null
+
+internal data class ReaderMenuVisibleFrame(
+    val phase: ReaderMenuOpeningPhase, val topReady: Boolean, val bottomReady: Boolean,
+    val topSurfaceArgb: Int, val bottomSurfaceArgb: Int,
+    val topPrimaryArgb: Int, val bottomPrimaryArgb: Int,
+    val topSecondaryArgb: Int, val bottomSecondaryArgb: Int,
+    val topAccentArgb: Int, val bottomAccentArgb: Int,
+    val topTintArgb: Int?, val bottomTintArgb: Int?,
+    val reason: ReaderMenuGlassReason
+)
+internal data class ReaderMenuOpeningReceipt(
+    val epoch: Long, val phase: ReaderMenuOpeningPhase, val withheld: Boolean,
+    val suppressedDraws: Int, val visibleDraws: Int,
+    val firstVisible: ReaderMenuVisibleFrame?, val committed: ReaderMenuVisibleFrame?,
+    val fallbackReason: ReaderMenuGlassReason?, val startedMs: Long, val firstVisibleMs: Long?,
+    val firstVisibleTopRevision: Long?, val firstVisibleBottomRevision: Long?
+)
+internal fun readerMenuOpeningDecision(
+    phase: ReaderMenuOpeningPhase, unavailable: ReaderMenuGlassReason?,
+    allocation: ReaderMenuGlassPlan, topReady: Boolean, bottomReady: Boolean
+): ReaderMenuOpeningPhase = when (phase) {
+    ReaderMenuOpeningPhase.WAITING -> when {
+        unavailable != null -> ReaderMenuOpeningPhase.COMMIT_SOLID
+        allocation.reason == ReaderMenuGlassReason.NOT_MEASURED -> phase
+        allocation.totalPixels <= 0 -> ReaderMenuOpeningPhase.COMMIT_SOLID
+        (allocation.topPixels == 0 || topReady) && (allocation.bottomPixels == 0 || bottomReady) ->
+            ReaderMenuOpeningPhase.GLASS
+        else -> phase
+    }
+    ReaderMenuOpeningPhase.COMMIT_SOLID ->
+        if (allocation.totalPixels == 0) ReaderMenuOpeningPhase.SOLID else phase
+    else -> phase // Visible mode is never reset by a late initial recording.
 }
 
 /** One allocation for the actual measured pixel areas, not dp guesses.
@@ -149,6 +195,17 @@ internal class ReaderMenuGlassController {
         view.bind(null)
     }
 
+    fun isReady(slot: ReaderMenuGlassSlot): Boolean =
+        plan.pixels(slot) > 0 && views[slot]?.glassReady == true
+
+    /** Reader's initial display only; do not alter the live interval policy.
+     * The adaptive renderer supplies its actual revision receipt on all builds. */
+    fun currentRevision(slot: ReaderMenuGlassSlot, expectedSource: ViewGroup?): Long? {
+        if (expectedSource == null || source !== expectedSource || !isReady(slot)) return null
+        val receipt = views[slot]?.nativeCaptureDiagnostics ?: return null
+        return receipt.producerRevision?.takeIf { it == receipt.recordedRevision }
+    }
+
     fun clear() {
         views.values.forEach { it.bind(null) }
         views.clear()
@@ -244,9 +301,10 @@ internal fun BoxScope.ReaderMenuGlassLayer(
     strength: UiGlassBlurStrength,
     opaque: Color,
     tint: Color,
-    radius: Dp
+    radius: Dp,
+    ready: Boolean,
+    onReadyChanged: (Boolean) -> Unit
 ) {
-    var ready by remember(controller, slot) { mutableStateOf(false) }
     val density = LocalDensity.current
     val radiusPx = with(density) { radius.toPx() }
     val blurPx = strength.blurDp * density.density
@@ -293,7 +351,7 @@ internal fun BoxScope.ReaderMenuGlassLayer(
                 setTouchEffectEnabled(false)
                 enableReaderMenuAdaptiveRenderer(slot == ReaderMenuGlassSlot.BOTTOM)
                 styleView(this)
-                onGlassReadyChanged = { ready = it; report(this) }
+                onGlassReadyChanged = { onReadyChanged(it); report(this) }
                 if (BuildConfig.DEBUG) addOnLayoutChangeListener(layoutReporter)
                 controller.register(slot, this)
                 report(this)
@@ -301,13 +359,14 @@ internal fun BoxScope.ReaderMenuGlassLayer(
         },
         update = { view ->
             styleView(view)
-            ready = view.glassReady
+            onReadyChanged(view.glassReady)
             report(view)
         },
         onRelease = { view ->
             if (BuildConfig.DEBUG) view.removeOnLayoutChangeListener(layoutReporter)
             view.onGlassReadyChanged = null
             controller.unregister(slot, view)
+            onReadyChanged(controller.isReady(slot))
         }
     )
     Box(Modifier.matchParentSize().background(if (ready) tint else opaque.copy(alpha = 1f)))

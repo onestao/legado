@@ -1,0 +1,441 @@
+package io.legado.app.ui.book.read
+
+import android.animation.ValueAnimator
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.Rect
+import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.ParcelFileDescriptor
+import android.os.SystemClock
+import android.view.InputDevice
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.ViewTreeObserver
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import io.legado.app.R
+import io.legado.app.constant.PreferKey
+import io.legado.app.data.appDb
+import io.legado.app.help.book.BookHelp
+import io.legado.app.help.config.AppConfig
+import io.legado.app.help.config.LocalConfig
+import io.legado.app.help.config.TextReadEnginePolicy
+import io.legado.app.lib.theme.UiDesignColorMode
+import io.legado.app.lib.theme.UiDesignEngine
+import io.legado.app.lib.theme.UiDesignPreferences
+import io.legado.app.lib.theme.UiGlassBlurStrength
+import io.legado.app.lib.theme.UiGlassSurface
+import io.legado.app.lib.theme.UiGlassSurfaceSettings
+import io.legado.app.model.ReadBook
+import io.legado.app.model.localBook.LocalBook
+import io.legado.app.service.AudioPlayService
+import io.legado.app.service.BaseReadAloudService
+import io.legado.app.ui.widget.StableLiquidGlassView
+import io.legado.app.utils.FileDoc
+import io.legado.app.utils.defaultSharedPreferences
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+import java.util.concurrent.Callable
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+
+/** Normal native TXT reader only. Actual touch, motion, renderer and display;
+ * no TTS, injected pattern layer, PixelCopy, user books or network. */
+@RunWith(AndroidJUnit4::class)
+class ReaderMenuOpeningDeviceTest {
+    private val inst=InstrumentationRegistry.getInstrumentation()
+    private val ctx=inst.targetContext
+    private val handler=Handler(Looper.getMainLooper())
+    private fun <T> bounded(label:String,block:()->T):T {
+        val task=FutureTask(Callable{block()})
+        Thread(task,"reader-menu-opening-"+label).apply{isDaemon=true;start()}
+        try{return task.get(10,TimeUnit.SECONDS)}
+        catch(f:ExecutionException){throw(f.cause?:f)}
+        catch(_:TimeoutException){task.cancel(true);throw AssertionError("Reader menu deadline: "+label)}
+    }
+    private fun <T> main(label:String,block:()->T):T {
+        val task=FutureTask(Callable{block()})
+        check(handler.post(task))
+        try{return task.get(6,TimeUnit.SECONDS)}
+        catch(f:ExecutionException){throw(f.cause?:f)}
+        catch(_:TimeoutException){task.cancel(true);throw AssertionError("Reader main deadline: "+label)}
+    }
+    private fun offline():Boolean {
+        val pipes=inst.uiAutomation.executeShellCommandRw("/system/bin/sh")
+        try{return bounded("offline"){
+            val script="set -eu\n"+
+                "airplane=\$(settings get global airplane_mode_on)\n"+
+                "route4=\$(ip -4 route show default)\nroute6=\$(ip -6 route show default)\n"+
+                "test \"\$airplane\" = 1\ntest -z \"\$route4\"\ntest -z \"\$route6\"\n"+
+                "printf 'READER_OPENING_OFFLINE_OK\\n'\n"
+            ParcelFileDescriptor.AutoCloseOutputStream(pipes[1]).use{it.write(script.toByteArray(Charsets.UTF_8))}
+            ParcelFileDescriptor.AutoCloseInputStream(pipes[0]).use{
+                val b=ByteArray(48);var n=0
+                while(n<b.size){val count=it.read(b,n,b.size-n);if(count<0)break;if(count>0)n+=count}
+                n<b.size&&String(b,0,n,Charsets.UTF_8)=="READER_OPENING_OFFLINE_OK\n"
+            }
+        }}finally{pipes.forEach{runCatching{it.close()}}}
+    }
+    private fun await(label:String,condition:()->Boolean){
+        val deadline=SystemClock.uptimeMillis()+15_000L
+        while(SystemClock.uptimeMillis()<deadline){if(condition())return;SystemClock.sleep(20)}
+        fail("Actual reader menu did not reach "+label)
+    }
+    private fun rect(view:View):Rect {
+        val xy=IntArray(2);view.getLocationOnScreen(xy)
+        return Rect(xy[0],xy[1],xy[0]+view.width,xy[1]+view.height)
+    }
+    private fun lenses(view:View):List<StableLiquidGlassView> =
+        if(view is StableLiquidGlassView)listOf(view)
+        else if(view is ViewGroup)(0 until view.childCount).flatMap{lenses(view.getChildAt(it))}
+        else emptyList()
+    private fun lensJson(menu:ReadMenu):JSONArray {
+        val mid=rect(menu).centerY()
+        return JSONArray(lenses(menu).map{
+            val r=rect(it)
+            JSONObject().put("region",if(r.centerY()<mid)"top" else "bottom")
+                .put("rect",JSONArray(listOf(r.left,r.top,r.right,r.bottom)))
+                .put("ready",it.glassReady).put("status",it.readerMenuCaptureStatus())
+                .put("pixels",it.nativeCapturePixels).put("captures",it.nativeCaptureCount)
+                .put("revision",it.nativeCaptureDiagnostics?.recordedRevision ?: JSONObject.NULL)
+        }.sortedBy{it.getString("region")})
+    }
+    private fun frame(value:ReaderMenuVisibleFrame?):Any = value?.let{
+        JSONObject().put("phase",it.phase.name).put("topReady",it.topReady).put("bottomReady",it.bottomReady)
+            .put("topSurface",it.topSurfaceArgb).put("bottomSurface",it.bottomSurfaceArgb)
+            .put("topPrimary",it.topPrimaryArgb).put("bottomPrimary",it.bottomPrimaryArgb)
+            .put("topSecondary",it.topSecondaryArgb).put("bottomSecondary",it.bottomSecondaryArgb)
+            .put("topAccent",it.topAccentArgb).put("bottomAccent",it.bottomAccentArgb)
+            .put("topTint",it.topTintArgb ?: JSONObject.NULL).put("bottomTint",it.bottomTintArgb ?: JSONObject.NULL)
+            .put("reason",it.reason.name)
+    } ?: JSONObject.NULL
+    private fun receipt(value:ReaderMenuOpeningReceipt?):Any = value?.let{
+        JSONObject().put("epoch",it.epoch).put("phase",it.phase.name).put("withheld",it.withheld)
+            .put("startedMs",it.startedMs).put("firstVisibleMs",it.firstVisibleMs ?: JSONObject.NULL)
+            .put("firstVisibleTopRevision",it.firstVisibleTopRevision ?: JSONObject.NULL)
+            .put("firstVisibleBottomRevision",it.firstVisibleBottomRevision ?: JSONObject.NULL)
+            .put("suppressedDraws",it.suppressedDraws).put("visibleDraws",it.visibleDraws)
+            .put("firstVisible",frame(it.firstVisible)).put("committed",frame(it.committed))
+            .put("fallbackReason",it.fallbackReason?.name ?: JSONObject.NULL)
+    } ?: JSONObject.NULL
+    private fun requireGlass(r:ReaderMenuOpeningReceipt){
+        assertEquals("No solid fallback after a healthy opening",ReaderMenuOpeningPhase.GLASS,r.phase)
+        assertFalse(r.withheld)
+        assertNull(r.fallbackReason)
+        val first=checkNotNull(r.firstVisible)
+        val current=checkNotNull(r.committed)
+        for(f in listOf(first,current)){
+            assertEquals(ReaderMenuOpeningPhase.GLASS,f.phase)
+            assertTrue("Both actual regions ready from first drawn card",f.topReady&&f.bottomReady)
+            assertEquals(ReaderMenuGlassReason.ADAPTIVE_BOTH,f.reason)
+            assertTrue(Color.alpha(checkNotNull(f.topTintArgb)) in 1..254)
+            assertTrue(Color.alpha(checkNotNull(f.bottomTintArgb)) in 1..254)
+        }
+        assertEquals("No foreground or surface palette change after first visible draw",first,current)
+        assertTrue(r.visibleDraws>0)
+        assertTrue("Actual first drawn current top source revision",checkNotNull(r.firstVisibleTopRevision)>=0L)
+        assertTrue("Actual first drawn current bottom source revision",checkNotNull(r.firstVisibleBottomRevision)>=0L)
+        assertEquals("Both actual lenses sample the same first source generation",r.firstVisibleTopRevision,r.firstVisibleBottomRevision)
+        assertTrue("Bounded healthy opening first draw",checkNotNull(r.firstVisibleMs)-r.startedMs in 0L..1500L)
+    }
+    private fun tap(x:Int,y:Int){
+        bounded("actual touch"){
+            val down=SystemClock.uptimeMillis()
+            for(action in intArrayOf(MotionEvent.ACTION_DOWN,MotionEvent.ACTION_UP)){
+                val e=MotionEvent.obtain(down,SystemClock.uptimeMillis(),action,x.toFloat(),y.toFloat(),0)
+                e.source=InputDevice.SOURCE_TOUCHSCREEN
+                try{assertTrue(inst.uiAutomation.injectInputEvent(e,true))}finally{e.recycle()}
+            }
+        }
+    }
+    private fun screenshot(out:File,name:String):Bitmap = bounded("whole-display"){
+        val b=checkNotNull(inst.uiAutomation.takeScreenshot())
+        try{
+            assertEquals(1440,b.width);assertEquals(3168,b.height)
+            File(out,name+".png").outputStream().use{assertTrue(b.compress(Bitmap.CompressFormat.PNG,100,it))}
+            b
+        }catch(t:Throwable){b.recycle();throw t}
+    }
+    /** The source is the actual native TXT page; prove real glyph-like dark
+     * contrast exists inside each later card ROI in the unoccluded screenshot.
+     * This is not an optical metric or a replacement for whole-display review. */
+    private fun glyphEvidence(closed:Bitmap,area:Rect):JSONObject {
+        val roi=Rect(area).apply{inset((width()*.10f).toInt(),(height()*.10f).toInt())}
+        check(roi.width()>0&&roi.height()>0&&Rect(0,0,closed.width,closed.height).contains(roi))
+        val hist=IntArray(256);var n=0
+        for(y in roi.top until roi.bottom step 3)for(x in roi.left until roi.right step 3){
+            val c=closed.getPixel(x,y)
+            val lum=(.2126*Color.red(c)+.7152*Color.green(c)+.0722*Color.blue(c)).toInt().coerceIn(0,255)
+            hist[lum]++;n++
+        }
+        var count=0;var background=0
+        while(background<255&&count+hist[background]<n*7/10){count+=hist[background];background++}
+        val dark=hist.take((background-25).coerceAtLeast(0)).sum()
+        assertTrue("Actual underlying text contrast in $roi",n>100&&dark>=16&&dark<n/2)
+        return JSONObject().put("roi",JSONArray(listOf(roi.left,roi.top,roi.right,roi.bottom)))
+            .put("samples",n).put("backgroundLuma70",background).put("darkSamples",dark)
+    }
+
+    @Test fun actualNormalReaderGlassFirstOpenAndReopenNoWhiteFlash(){
+        require(ctx.packageName=="io.legado.app.tts.test"&&ctx.applicationInfo.uid==android.os.Process.myUid())
+        require(InstrumentationRegistry.getArguments().getString("reader_opening_fixture")=="disposable-emulator-only")
+        require(Build.VERSION.SDK_INT==36&&(Build.FINGERPRINT.lowercase().contains("generic")||Build.MODEL.lowercase().contains("sdk")))
+        check(offline()&&ReadBook.book==null&&!BaseReadAloudService.isRun&&!AudioPlayService.isRun)
+        assertTrue(ValueAnimator.areAnimatorsEnabled())
+        assertEquals(560,ctx.resources.displayMetrics.densityDpi)
+        val out=File(ctx.filesDir,"visual-device-instrumentation/reader-menu-opening")
+        check(!out.exists()&&out.mkdirs())
+        val trace=JSONArray()
+        val records=JSONArray()
+        var cancelled:Any=JSONObject.NULL
+        fun persist(){File(out,"opening.json").writeText(JSONObject().put("frames",trace).put("opens",records)
+            .put("pendingCancellation",cancelled).toString(2))}
+        val pref=ctx.defaultSharedPreferences
+        val keys=listOf(PreferKey.syncBookProgress,PreferKey.syncBookProgressPlus,PreferKey.showReadTitleAddition,
+            PreferKey.showBrightnessView,PreferKey.themeMode)+UiDesignPreferences.glassSurfaceKeys
+        val saved=pref.all.filterKeys{it in keys}
+        val helpKeys=listOf("readHelpVersion","readMenuHelpVersion")
+        val helpSaved=LocalConfig.all.filterKeys{it in helpKeys}
+        val oldEngine=AppConfig.textReadEngine;val oldEink=AppConfig.isEInkMode;val oldTheme=AppConfig.themeMode
+        val oldDesign=UiDesignPreferences.read(ctx);val oldBlur=UiDesignPreferences.readGlassBlur(ctx)
+        val oldOpacity=UiDesignPreferences.readReaderGlassOpacity(ctx)
+        val file=File.createTempFile("reader-menu-opening-fixture-",".txt",ctx.cacheDir)
+        val marker="Synthetic opening reader"
+        file.writeText("Chapter 1\n"+(marker+" 雨后山间薄雾渐散，林中落叶轻响。灰瓦石桥连着街角，灯影在水中摇曳。\n"+
+            "巷口旧木门缓缓开启，纸上墨色深浅交错。湖边芦苇随风起伏，远处白鹭掠过平静水面。\n").repeat(120))
+        val uri=Uri.fromFile(file);val expectedUrl=FileDoc.fromUri(uri,false).toString()
+        val book=try{check(appDb.bookDao.getBook(expectedUrl)==null);LocalBook.importFile(uri).also{check(it.bookUrl==expectedUrl)}}
+        catch(t:Throwable){file.delete();throw t}
+        try{
+            main("configure normal text reader"){
+                pref.edit().putBoolean(PreferKey.syncBookProgress,false).putBoolean(PreferKey.syncBookProgressPlus,false)
+                    .putBoolean(PreferKey.showReadTitleAddition,true).putBoolean(PreferKey.showBrightnessView,true).commit()
+                LocalConfig.edit().putInt("readHelpVersion",1).putInt("readMenuHelpVersion",1).commit()
+                AppConfig.themeMode="1";AppConfig.textReadEngine=TextReadEnginePolicy.NATIVE;AppConfig.isEInkMode=false
+                UiDesignPreferences.write(ctx,oldDesign.copy(engine=UiDesignEngine.MIUIX,colorMode=UiDesignColorMode.SEED,
+                    seedArgb=0xffa92525.toInt(),paletteStyle="TONAL_SPOT",glass=true))
+                UiDesignPreferences.writeGlassBlur(ctx,UiGlassBlurStrength.HIGH)
+                UiDesignPreferences.writeGlassSurface(ctx,UiGlassSurface.READER_TOP,UiGlassSurfaceSettings(UiGlassBlurStrength.HIGH,39))
+                UiDesignPreferences.writeGlassSurface(ctx,UiGlassSurface.READER_BOTTOM,UiGlassSurfaceSettings(UiGlassBlurStrength.HIGH,39))
+            }
+            for(surface in listOf(UiGlassSurface.READER_TOP,UiGlassSurface.READER_BOTTOM)){
+                assertEquals(UiGlassSurfaceSettings(UiGlassBlurStrength.HIGH,39),UiDesignPreferences.readGlassSurface(ctx,surface))
+            }
+            val entry=Intent(ctx,ReadBookActivity::class.java).putExtra("bookUrl",book.bookUrl)
+                .putExtra("inBookshelf",true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            ActivityScenario.launch<ReadBookActivity>(entry).use{scenario->
+                lateinit var reader:ReadBookActivity;lateinit var source:View;lateinit var native:View;lateinit var menu:ReadMenu;lateinit var root:View
+                scenario.onActivity{
+                    reader=it;source=checkNotNull(it.findViewById(R.id.read_content_container))
+                    native=checkNotNull(it.findViewById(R.id.read_view));menu=checkNotNull(it.findViewById(R.id.read_menu))
+                    root=it.window.decorView
+                }
+                await("real native reader text and closed menu"){main("reader ready"){
+                    reader.hasWindowFocus()&&ReadBook.book?.bookUrl==book.bookUrl&&ReadBook.curTextChapter?.isCompleted==true&&
+                        ReadBook.curTextChapter?.pages?.any{it.text.contains(marker)}==true&&source.isShown&&native.isShown&&
+                        !menu.isShown&&menu.childCount==0&&root.isHardwareAccelerated
+                }}
+                val pos=main("reader position"){ReadBook.durChapterIndex to ReadBook.durChapterPos}
+                fun stillReader(){assertTrue(main("same reader"){
+                    !reader.isFinishing&&!reader.isDestroyed&&reader.hasWindowFocus()&&ReadBook.book?.bookUrl==book.bookUrl&&
+                        pos==(ReadBook.durChapterIndex to ReadBook.durChapterPos)&&source===reader.findViewById<View>(R.id.read_content_container)&&
+                        native===reader.findViewById<View>(R.id.read_view)&&native.isShown&&!BaseReadAloudService.isRun&&!AudioPlayService.isRun
+                })}
+                var priorEpoch:Long?=null
+                for(index in 1..2){
+                    val prefix="open"+index
+                    stillReader()
+                    val before=screenshot(out,prefix+"-closed")
+                    val frames=mutableListOf<JSONObject>()
+                    var active=true
+                    val listener=ViewTreeObserver.OnPreDrawListener{
+                        if(active&&frames.size<180){
+                            val time=SystemClock.uptimeMillis()
+                            val pre=receipt(menu.openingPresentationForTest)
+                            val shown=menu.isShown
+                            root.viewTreeObserver.registerFrameCommitCallback{
+                                val commit=SystemClock.uptimeMillis()
+                                val deliver={
+                                    if(active&&frames.size<180){
+                                        frames+=JSONObject().put("preMs",time).put("commitMs",commit).put("observedMs",SystemClock.uptimeMillis())
+                                            .put("shown",shown).put("pre",pre).put("post",receipt(menu.openingPresentationForTest))
+                                    }
+                                    Unit
+                                }
+                                if(Looper.myLooper()==Looper.getMainLooper())deliver() else handler.post{deliver()}
+                            }
+                        }
+                        true
+                    }
+                    main("trace pre-registration"){root.viewTreeObserver.addOnPreDrawListener(listener)}
+                    val opened=SystemClock.uptimeMillis()
+                    try{
+                        val point=main("touch center"){rect(native).let{it.centerX() to it.centerY()}}
+                        tap(point.first,point.second)
+                        await("first actual drawn card"){main("first drawn"){
+                            menu.isShown&&menu.openingPresentationForTest?.let{it.epoch!=priorEpoch&&it.visibleDraws>0&&it.firstVisible!=null}==true
+                        }}
+                        val first=main("first visible receipt"){checkNotNull(menu.openingPresentationForTest)}
+                        val captureStart=SystemClock.uptimeMillis()
+                        screenshot(out,prefix+"-first").recycle()
+                        val captureEnd=SystemClock.uptimeMillis()
+                        // Retain the earliest actual display even if the gate fails.
+                        requireGlass(first)
+                        // This pause captures the actual settled presentation, not
+                        // a readiness synchronization or a substitute for early evidence.
+                        SystemClock.sleep(350)
+                        await("both live native lenses"){main("ready lenses"){lenses(menu).let{
+                            it.size==2&&it.all{v->v.glassReady&&v.nativeCapturePixels>0&&v.nativeCaptureCount>0}
+                        }}}
+                        val settled=main("settled receipt"){checkNotNull(menu.openingPresentationForTest)}
+                        screenshot(out,prefix+"-settled").recycle()
+                        requireGlass(settled)
+                        assertEquals(first.epoch,settled.epoch);assertEquals(first.firstVisible,settled.firstVisible)
+                        assertEquals(first.firstVisibleTopRevision,settled.firstVisibleTopRevision)
+                        assertEquals(first.firstVisibleBottomRevision,settled.firstVisibleBottomRevision)
+                        val nativeEvidence=main("actual lens and glyph geometry"){lensJson(menu)}
+                        assertEquals(2,nativeEvidence.length())
+                        val glyphs=JSONObject()
+                        for(i in 0 until nativeEvidence.length()){
+                            val v=nativeEvidence.getJSONObject(i);val r=v.getJSONArray("rect")
+                            assertTrue("Actual producer revision",v.getLong("revision")>=0L)
+                            glyphs.put(v.getString("region"),glyphEvidence(before,Rect(r.getInt(0),r.getInt(1),r.getInt(2),r.getInt(3))))
+                        }
+                        assertEquals(setOf("top","bottom"),glyphs.keys().asSequence().toSet())
+                        val committedFrames=main("stop early trace"){
+                            active=false;root.viewTreeObserver.removeOnPreDrawListener(listener);frames.toList()
+                        }
+                        assertTrue("Actual committed-frame trace must not be saturated",committedFrames.size in 1..179)
+                        val visible=committedFrames.filter{row->
+                            row.getLong("preMs")>=opened&&row.getLong("commitMs")>=checkNotNull(first.firstVisibleMs)&&row.getBoolean("shown")&&
+                                (row.opt("post") as? JSONObject)?.let{it.optLong("epoch")==first.epoch&&it.optInt("visibleDraws")>0}==true
+                        }
+                        assertTrue("First visible draw independently frame-committed",visible.isNotEmpty())
+                        val firstCommit=visible.first().getLong("commitMs")
+                        val firstDraw=checkNotNull(first.firstVisibleMs)
+                        assertTrue("Early capture near first committed display",firstCommit>=firstDraw&&captureStart<=firstDraw+500&&captureEnd>=firstCommit)
+                        for(row in committedFrames){
+                            for(key in listOf("pre","post")){
+                                val r=row.opt(key) as? JSONObject ?: continue
+                                if(r.optLong("epoch")!=first.epoch)continue
+                                assertTrue("Only healthy opening phases",r.getString("phase") in setOf("WAITING","GLASS"))
+                                if(r.getBoolean("withheld")){
+                                    assertTrue("No drawn/interactable pending card",r.getInt("visibleDraws")==0&&r.isNull("firstVisible")&&r.isNull("firstVisibleMs")&&
+                                        r.isNull("firstVisibleTopRevision")&&r.isNull("firstVisibleBottomRevision"))
+                                }
+                                if(r.getString("phase")=="WAITING")assertTrue(r.getBoolean("withheld"))
+                                if(r.getInt("visibleDraws")>0){
+                                    assertFalse(r.getBoolean("withheld"))
+                                    assertEquals("GLASS",r.getString("phase"))
+                                    assertEquals(frame(first.firstVisible).toString(),r.getJSONObject("firstVisible").toString())
+                                    assertEquals(frame(first.firstVisible).toString(),r.getJSONObject("committed").toString())
+                                    assertEquals(checkNotNull(first.firstVisibleTopRevision),r.getLong("firstVisibleTopRevision"))
+                                    assertEquals(checkNotNull(first.firstVisibleBottomRevision),r.getLong("firstVisibleBottomRevision"))
+                                }
+                            }
+                        }
+                        trace.put(JSONObject().put("open",index).put("rows",JSONArray(committedFrames)))
+                        records.put(JSONObject().put("open",index).put("tapMs",opened).put("firstCaptureStartMs",captureStart)
+                            .put("firstCaptureEndMs",captureEnd).put("firstCommitMs",firstCommit)
+                            .put("first",receipt(first)).put("settled",receipt(settled)).put("lenses",nativeEvidence).put("glyphs",glyphs))
+                        persist()
+                        priorEpoch=settled.epoch
+                        val close=main("dismiss point"){rect(native).let{it.centerX() to it.centerY()}}
+                        tap(close.first,close.second)
+                        await("fully closed and unmounted"){main("actual closed menu"){!menu.isShown&&menu.childCount==0&&lenses(menu).isEmpty()}}
+                        stillReader()
+                        records.getJSONObject(records.length()-1).put("closedAndUnmounted",true).put("sameReaderPage",true)
+                        persist()
+                    }finally{
+                        val partial=main("remove trace listener"){
+                            active=false;root.viewTreeObserver.removeOnPreDrawListener(listener);frames.toList()
+                        }
+                        // Incomplete evidence on failure is retained, never promoted.
+                        if(trace.length()<index){
+                            trace.put(JSONObject().put("open",index).put("rows",JSONArray(partial)))
+                            persist()
+                        }
+                        before.recycle()
+                    }
+                }
+                stillReader()
+                // Separate deterministic pending-host cancellation AFTER the two
+                // actual touch openings. This exercises the real owner before
+                // its first frame without injecting a fake readiness event.
+                var completed=false
+                val pending=main("pending touch and close"){
+                    val accessibility=menu.importantForAccessibility
+                    val focusability=menu.descendantFocusability
+                    menu.runMenuIn(anim=true)
+                    val r=checkNotNull(menu.openingPresentationForTest)
+                    assertTrue(r.epoch!=priorEpoch&&r.phase==ReaderMenuOpeningPhase.WAITING&&r.withheld)
+                    assertEquals(0,r.visibleDraws);assertNull(r.firstVisible)
+                    assertNull(r.firstVisibleTopRevision);assertNull(r.firstVisibleBottomRevision)
+                    assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS,menu.importantForAccessibility)
+                    assertEquals(ViewGroup.FOCUS_BLOCK_DESCENDANTS,menu.descendantFocusability)
+                    val down=SystemClock.uptimeMillis()
+                    for(action in intArrayOf(MotionEvent.ACTION_DOWN,MotionEvent.ACTION_UP)){
+                        val e=MotionEvent.obtain(down,SystemClock.uptimeMillis(),action,
+                            menu.width/2f,menu.height*.80f,0)
+                        e.source=InputDevice.SOURCE_TOUCHSCREEN
+                        try{assertTrue("Pending hidden controls consume touch",menu.dispatchTouchEvent(e))}finally{e.recycle()}
+                    }
+                    assertEquals(r,menu.openingPresentationForTest)
+                    menu.runMenuOut(anim=true){completed=true}
+                    Triple(r,accessibility,focusability)
+                }
+                await("pending close/unmount"){main("actual pending cancellation"){
+                    completed&&!menu.isShown&&menu.childCount==0&&lenses(menu).isEmpty()
+                }}
+                val after=main("pending close restored owner"){
+                    assertEquals(pending.second,menu.importantForAccessibility)
+                    assertEquals(pending.third,menu.descendantFocusability)
+                    checkNotNull(menu.openingPresentationForTest)
+                }
+                assertEquals(pending.first.epoch,after.epoch)
+                assertEquals(ReaderMenuOpeningPhase.LEGACY_SOLID,after.phase)
+                assertFalse(after.withheld);assertNull(after.firstVisible);assertEquals(0,after.visibleDraws)
+                assertNull(after.firstVisibleTopRevision);assertNull(after.firstVisibleBottomRevision)
+                stillReader()
+                cancelled=JSONObject().put("before",receipt(pending.first)).put("after",receipt(after))
+                    .put("touchConsumed",true).put("focusAndAccessRestored",true)
+                    .put("unmounted",true).put("sameReaderPage",true)
+                persist()
+            }
+            assertEquals(2,records.length());assertEquals(2,trace.length());check(cancelled is JSONObject);check(offline())
+        }finally{
+            main("restore reader fixture"){
+                AppConfig.textReadEngine=oldEngine;AppConfig.isEInkMode=oldEink;AppConfig.themeMode=oldTheme
+                UiDesignPreferences.write(ctx,oldDesign);UiDesignPreferences.writeGlassBlur(ctx,oldBlur)
+                if(oldOpacity==null)UiDesignPreferences.resetReaderGlassOpacity(ctx) else UiDesignPreferences.writeReaderGlassOpacity(ctx,oldOpacity)
+                pref.edit().also{e->keys.forEach{e.remove(it)};saved.forEach{(k,v)->when(v){
+                    is Boolean->e.putBoolean(k,v);is String->e.putString(k,v);is Int->e.putInt(k,v);else->error("unexpected fixture pref type")
+                }}}.commit()
+                LocalConfig.edit().also{e->helpKeys.forEach{e.remove(it)};helpSaved.forEach{(k,v)->if(v is Int)e.putInt(k,v)}}.commit()
+                assertEquals(saved,pref.all.filterKeys{it in keys})
+                assertEquals(helpSaved,LocalConfig.all.filterKeys{it in helpKeys})
+                assertEquals(oldEngine,AppConfig.textReadEngine);assertEquals(oldEink,AppConfig.isEInkMode);assertEquals(oldTheme,AppConfig.themeMode)
+                assertEquals(oldDesign,UiDesignPreferences.read(ctx));assertEquals(oldBlur,UiDesignPreferences.readGlassBlur(ctx))
+                assertEquals(oldOpacity,UiDesignPreferences.readReaderGlassOpacity(ctx))
+            }
+            appDb.bookChapterDao.getChapterList(book.bookUrl).forEach{BookHelp.delContent(book,it)}
+            appDb.bookDao.getBook(book.bookUrl)?.let{check(it.bookUrl==expectedUrl);appDb.bookDao.delete(it)}
+            check(appDb.bookDao.getBook(book.bookUrl)==null)
+            check(!file.exists()||file.delete())
+        }
+        check(offline())
+        File(out,"cleanup.txt").writeText("READER_OPENING_OFFLINE_SCOPED_CLEANUP=PASS\n")
+    }
+}

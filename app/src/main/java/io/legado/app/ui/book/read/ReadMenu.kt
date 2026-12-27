@@ -2,15 +2,20 @@ package io.legado.app.ui.book.read
 
 import android.content.Context
 import android.database.ContentObserver
+import android.graphics.Canvas
 import android.graphics.RectF
 import android.net.Uri
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.AttributeSet
+import android.view.MotionEvent
 import android.view.ViewGroup
+import android.view.View
 import android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
 import android.widget.FrameLayout
 import android.widget.SeekBar
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -87,6 +92,7 @@ import io.legado.app.lib.theme.UiGlassBlurStrength
 import io.legado.app.lib.theme.rememberUiDesignSettings
 import io.legado.app.lib.theme.rememberUiGlassBlurStrength
 import io.legado.app.lib.theme.UiGlassSurface
+import io.legado.app.lib.theme.UiGlassSurfaceSettings
 import io.legado.app.lib.theme.rememberUiGlassSurface
 import io.legado.app.lib.theme.UiDesignPreferences
 import io.legado.app.lib.theme.bottomBackground
@@ -102,6 +108,8 @@ import io.legado.app.model.ReadBook
 import io.legado.app.model.SourceCallBack
 import io.legado.app.ui.browser.WebViewActivity
 import io.legado.app.ui.widget.ModernActionPopup
+import io.legado.app.ui.widget.GlassContentRevisionSource
+import kotlinx.coroutines.delay
 import io.legado.app.ui.widget.compose.AppDialogStyle
 import io.legado.app.utils.activity
 import io.legado.app.utils.buildMainHandler
@@ -198,6 +206,9 @@ class ReadMenu @JvmOverloads constructor(
         closeEpoch = null
         onMenuOutEnd = null
         menuAnimationEnabled = readerMotionEnabled(context, anim)
+        // Withhold a fresh optical presentation before the first visible frame.
+        // Repeated show requests while already mounted must not restart admission.
+        if (!presentationStarted) beginMenuPresentation()
         callBack.onMenuShow()
         this.visibility = VISIBLE
         menuComposition.mount()
@@ -219,7 +230,7 @@ class ReadMenu @JvmOverloads constructor(
         callBack.onMenuHide()
         topMenuVisibility.targetState = false
         bottomMenuVisibility.targetState = false
-        if (!menuAnimationEnabled || visibility != VISIBLE ||
+        if (menuDrawWithheld || !menuAnimationEnabled || visibility != VISIBLE ||
             (topMenuVisibility.isIdle && bottomMenuVisibility.isIdle &&
                 !topMenuVisibility.currentState && !bottomMenuVisibility.currentState)) post { finishMenuOut(token) }
     }
@@ -229,6 +240,7 @@ class ReadMenu @JvmOverloads constructor(
         val completion = onMenuOutEnd
         visibility = INVISIBLE
         menuComposition.unmount()
+        endMenuPresentation()
         topMenuVisibility = MutableTransitionState(false)
         bottomMenuVisibility = MutableTransitionState(false)
         bottomMenuBounds = null
@@ -364,6 +376,133 @@ class ReadMenu @JvmOverloads constructor(
     private var bottomMenuBounds by mutableStateOf<RectF?>(null)
     private var colorTick by mutableIntStateOf(0)
     private var readerMenuGlassSourceState by mutableStateOf<ViewGroup?>(null)
+    private var openingPhase by mutableStateOf(ReaderMenuOpeningPhase.LEGACY_SOLID)
+    // Native dispatchDraw is withheld, not the underlying reading page. Geometry,
+    // pre-draw capture and source revision remain live at the FINAL coordinates.
+    private var menuDrawWithheld = false
+    private var openingDrawReady: (() -> Boolean)? = null
+    private var withheldGesture = false
+    private var savedAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+    private var savedDescendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+    private data class OpeningPreferences(val glass: Boolean,
+        val top: UiGlassSurfaceSettings, val bottom: UiGlassSurfaceSettings)
+    private var openingPreferences: OpeningPreferences? = null
+    private var explicitPreferenceChange = false
+    private var presentationStarted = false
+    private var presentationEpoch = 0L
+    private var presentationStartedMs = 0L
+    private var firstVisibleMs: Long? = null
+    private var firstVisibleTopRevision: Long? = null
+    private var firstVisibleBottomRevision: Long? = null
+    private var initialFallbackReason: ReaderMenuGlassReason? = null
+    private var suppressedDraws = 0
+    private var visibleDraws = 0
+    private var firstVisibleFrame: ReaderMenuVisibleFrame? = null
+    private var committedFrame: ReaderMenuVisibleFrame? = null
+    internal val openingPresentationForTest: ReaderMenuOpeningReceipt?
+        get() = if (io.legado.app.BuildConfig.DEBUG)
+            ReaderMenuOpeningReceipt(presentationEpoch,openingPhase,menuDrawWithheld,
+                suppressedDraws,visibleDraws,firstVisibleFrame,committedFrame,initialFallbackReason,
+                presentationStartedMs,firstVisibleMs,firstVisibleTopRevision,firstVisibleBottomRevision)
+        else null
+
+    private fun setMenuDrawWithheld(value: Boolean) {
+        if (menuDrawWithheld == value) return
+        menuDrawWithheld = value
+        if (value) {
+            savedAccessibility = importantForAccessibility
+            savedDescendantFocusability = descendantFocusability
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        } else {
+            importantForAccessibility = savedAccessibility
+            descendantFocusability = savedDescendantFocusability
+        }
+        invalidate()
+    }
+
+    private fun currentOpeningPreferences(): OpeningPreferences = OpeningPreferences(
+        UiDesignPreferences.read(context).glass,
+        UiDesignPreferences.readGlassSurface(context,UiGlassSurface.READER_TOP),
+        UiDesignPreferences.readGlassSurface(context,UiGlassSurface.READER_BOTTOM))
+
+    private fun beginMenuPresentation() {
+        presentationStarted = true
+        presentationEpoch++
+        presentationStartedMs = SystemClock.uptimeMillis()
+        firstVisibleMs = null
+        firstVisibleTopRevision = null
+        firstVisibleBottomRevision = null
+        suppressedDraws = 0
+        visibleDraws = 0
+        firstVisibleFrame = null
+        committedFrame = null
+        openingDrawReady = null
+        explicitPreferenceChange = false
+        val chosen = currentOpeningPreferences()
+        openingPreferences = chosen
+        val selected = listOf(chosen.top,chosen.bottom).filter { it.strength != UiGlassBlurStrength.OFF }
+        initialFallbackReason = when {
+            AppConfig.isEInkMode || !chosen.glass || selected.isEmpty() -> ReaderMenuGlassReason.DISABLED
+            selected.all { it.opacityPercent >= 100 } -> ReaderMenuGlassReason.SOLID_OPACITY
+            readerMenuGlassSourceState == null -> ReaderMenuGlassReason.NO_SOURCE
+            readerMenuGlassSourceState !is GlassContentRevisionSource ||
+                !UiDesignPreferences.isGlassHardwareAllowed(context) -> ReaderMenuGlassReason.UNSUPPORTED
+            else -> null
+        }
+        val eligible = initialFallbackReason == null
+        openingPhase = if (eligible) ReaderMenuOpeningPhase.WAITING else ReaderMenuOpeningPhase.LEGACY_SOLID
+        setMenuDrawWithheld(eligible)
+    }
+
+    private fun endMenuPresentation() {
+        openingDrawReady = null
+        setMenuDrawWithheld(false)
+        withheldGesture = false
+        presentationStarted = false
+        openingPreferences = null
+        explicitPreferenceChange = false
+        openingPhase = ReaderMenuOpeningPhase.LEGACY_SOLID
+    }
+
+    override fun dispatchDraw(canvas: Canvas) {
+        if (menuDrawWithheld) {
+            // Native source capture runs at pre-draw. Recheck the actual live
+            // renderer at this first permitted draw, not just the earlier
+            // Compose readiness callback (layout/source can change in between).
+            if (closeEpoch == null && openingPhase == ReaderMenuOpeningPhase.GLASS &&
+                openingDrawReady?.invoke() == true) {
+                openingDrawReady = null
+                setMenuDrawWithheld(false)
+            } else {
+                if (io.legado.app.BuildConfig.DEBUG) suppressedDraws++
+                return
+            }
+        }
+        super.dispatchDraw(canvas)
+        if (io.legado.app.BuildConfig.DEBUG && visibility == VISIBLE && committedFrame != null) {
+            visibleDraws++
+            if (firstVisibleFrame == null) {
+                firstVisibleFrame = committedFrame
+                firstVisibleMs = SystemClock.uptimeMillis()
+                android.util.Log.d("LegadoReaderMenuGlass", "opening epoch=$presentationEpoch firstVisible=" +
+                    "${firstVisibleFrame?.phase} elapsedMs=${checkNotNull(firstVisibleMs)-presentationStartedMs} " +
+                    "topReady=${firstVisibleFrame?.topReady} bottomReady=${firstVisibleFrame?.bottomReady} " +
+                    "topRevision=$firstVisibleTopRevision bottomRevision=$firstVisibleBottomRevision " +
+                    "fallback=$initialFallbackReason suppressedDraws=$suppressedDraws")
+            }
+        }
+    }
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        // A gesture begun before presentation is never forwarded merely because
+        // the material became ready between its DOWN and UP.
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) withheldGesture = menuDrawWithheld
+        val consume = menuDrawWithheld || withheldGesture
+        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL)
+            withheldGesture = false
+        return if (consume) true else super.dispatchTouchEvent(event)
+    }
     internal var appliedGlassPlanForTest: Pair<UiGlassBlurStrength, ReaderMenuGlassPlan>? = null
         private set
     // endregion
@@ -384,6 +523,7 @@ class ReadMenu @JvmOverloads constructor(
         bottomMenuVisibility.targetState = false
         visibility = INVISIBLE
         menuComposition.unmount()
+        endMenuPresentation()
         topMenuVisibility = MutableTransitionState(false)
         bottomMenuVisibility = MutableTransitionState(false)
         bottomMenuBounds = null
@@ -408,14 +548,23 @@ class ReadMenu @JvmOverloads constructor(
         val controller = remember { ReaderMenuGlassController() }
         var measuredTop by remember { mutableStateOf(IntSize.Zero) }
         var measuredBottom by remember { mutableStateOf(IntSize.Zero) }
-        val topSettled = topMenuVisibility.isIdle && topMenuVisibility.currentState && topMenuVisibility.targetState
-        val bottomSettled = bottomMenuVisibility.isIdle && bottomMenuVisibility.currentState && bottomMenuVisibility.targetState
+        var topNativeReady by remember { mutableStateOf(false) }
+        var bottomNativeReady by remember { mutableStateOf(false) }
+        val phase = openingPhase
+        val staged = phase != ReaderMenuOpeningPhase.LEGACY_SOLID
+        // Intentional preference edits *after* the opening may still change
+        // the live material; only automatic late initial admission is latched.
+        val currentPreferences = OpeningPreferences(settings.glass,topSetting,bottomSetting)
+        val changedByUser = explicitPreferenceChange || (!menuDrawWithheld &&
+            openingPreferences?.let { it != currentPreferences } == true)
         val sampleSource = readerMenuGlassSourceState
         val unavailable = when {
             AppConfig.isEInkMode || !settings.glass -> ReaderMenuGlassReason.DISABLED
             sampleSource == null -> ReaderMenuGlassReason.NO_SOURCE
-            !topSettled || !bottomSettled -> ReaderMenuGlassReason.TRANSITION
             !UiDesignPreferences.isGlassHardwareAllowed(context) -> ReaderMenuGlassReason.UNSUPPORTED
+            phase == ReaderMenuOpeningPhase.COMMIT_SOLID ||
+                (phase == ReaderMenuOpeningPhase.SOLID || phase == ReaderMenuOpeningPhase.LEGACY_SOLID) &&
+                    !changedByUser -> initialFallbackReason ?: ReaderMenuGlassReason.INITIAL_FALLBACK
             else -> null
         }
         val topAppearance = if (unavailable == null && topSetting.strength != UiGlassBlurStrength.OFF)
@@ -438,9 +587,94 @@ class ReadMenu @JvmOverloads constructor(
                     "topRequestedOpacity=${topSetting.opacityPercent} topEffectiveAlpha=${topAppearance?.tint?.alpha} " +
                     "bottomRequestedOpacity=${bottomSetting.opacityPercent} bottomEffectiveAlpha=${bottomAppearance?.tint?.alpha}")
         }
+        // Timeout is a MAXIMUM readiness wait, never a fixed presentation
+        // delay. A valid current recording releases the gate at its commit.
+        // On an initial failure, show one intentional solid presentation for
+        // this open, never late-swap that visible solid to glass.
+        // One deadline for the opening, including the interval between
+        // readiness commitment and the first actual permitted hardware draw.
+        LaunchedEffect(presentationEpoch,closeEpoch) {
+            // A close can be reversed before its posted finish consumes the
+            // epoch, even after GLASS was committed but the first draw is still
+            // withheld. Resume the same original deadline, never a new wait.
+            val remaining = readerMenuInitialWaitRemaining(openingPhase,menuDrawWithheld,
+                closeEpoch != null,presentationStartedMs,SystemClock.uptimeMillis())
+            if (remaining != null) {
+                delay(remaining)
+                if (readerMenuInitialWaitRemaining(openingPhase,menuDrawWithheld,
+                        closeEpoch != null,presentationStartedMs,SystemClock.uptimeMillis()) != null) {
+                    openingDrawReady = null
+                    initialFallbackReason = ReaderMenuGlassReason.INITIAL_TIMEOUT
+                    openingPhase = ReaderMenuOpeningPhase.COMMIT_SOLID
+                }
+            }
+        }
         SideEffect {
+            if (changedByUser && !menuDrawWithheld) explicitPreferenceChange = true
             controller.configure(sampleSource, topStrength, allocation, bottomStrength)
-            if (io.legado.app.BuildConfig.DEBUG) appliedGlassPlanForTest = strength to allocation
+            val currentTopReady = topGlass && topNativeReady && controller.isReady(ReaderMenuGlassSlot.TOP)
+            val currentBottomReady = bottomGlass && bottomNativeReady && controller.isReady(ReaderMenuGlassSlot.BOTTOM)
+            val opening = closeEpoch == null && topMenuVisibility.targetState && bottomMenuVisibility.targetState
+            val decision = if (opening) readerMenuOpeningDecision(phase,unavailable,allocation,
+                currentTopReady,currentBottomReady) else phase
+            // The current composition already has the correct contrast palette
+            // AND the tint corresponding to its native readiness. Release
+            // native drawing only after this commit, on the same UI thread.
+            if (io.legado.app.BuildConfig.DEBUG) {
+                appliedGlassPlanForTest = strength to allocation
+                committedFrame = ReaderMenuVisibleFrame(decision,currentTopReady,currentBottomReady,
+                    topStyle.surface.toArgb(),bottomStyle.surface.toArgb(),
+                    topStyle.primaryText.toArgb(),bottomStyle.primaryText.toArgb(),
+                    topStyle.secondaryText.toArgb(),bottomStyle.secondaryText.toArgb(),
+                    topStyle.accent.toArgb(),bottomStyle.accent.toArgb(),
+                    if (currentTopReady) topAppearance?.tint?.toArgb() else null,
+                    if (currentBottomReady) bottomAppearance?.tint?.toArgb() else null,
+                    allocation.reason)
+            }
+            if (opening && openingPhase == phase) {
+                if (phase == ReaderMenuOpeningPhase.WAITING && decision == ReaderMenuOpeningPhase.COMMIT_SOLID)
+                    initialFallbackReason = unavailable ?: if (topAppearance == null && bottomAppearance == null &&
+                        listOf(topSetting,bottomSetting).any { it.strength != UiGlassBlurStrength.OFF &&
+                            it.opacityPercent < 100 }) ReaderMenuGlassReason.CONTRAST else allocation.reason
+                if (decision != phase) openingPhase = decision
+                if (decision == ReaderMenuOpeningPhase.GLASS && menuDrawWithheld) {
+                    // The palette/tint in this committed composition must
+                    // match the ready slots; the draw guard also rechecks
+                    // renderer validity after the next real pre-draw.
+                    val admittedEpoch = presentationEpoch
+                    val admittedColorTick = colorTick
+                    openingDrawReady = if (allocation.totalPixels > 0 &&
+                        (!topGlass || currentTopReady) && (!bottomGlass || currentBottomReady)) {
+                        {
+                            if (presentationEpoch != admittedEpoch || readerMenuGlassSourceState !== sampleSource ||
+                                colorTick != admittedColorTick || currentOpeningPreferences() != currentPreferences ||
+                                AppConfig.isEInkMode || !UiDesignPreferences.isGlassHardwareAllowed(context))
+                                false
+                            else {
+                                // A ready boolean can legitimately retain a
+                                // throttled old recording during real damage.
+                                // Only the first visible frame waits for the
+                                // exact current producer generation. The live
+                                // renderer's later interval policy is unchanged.
+                                val topRev = if (topGlass)
+                                    controller.currentRevision(ReaderMenuGlassSlot.TOP,sampleSource) else null
+                                val bottomRev = if (bottomGlass)
+                                    controller.currentRevision(ReaderMenuGlassSlot.BOTTOM,sampleSource) else null
+                                val current = (!topGlass || topRev != null) && (!bottomGlass || bottomRev != null)
+                                if (current && io.legado.app.BuildConfig.DEBUG) {
+                                    firstVisibleTopRevision = topRev
+                                    firstVisibleBottomRevision = bottomRev
+                                }
+                                current
+                            }
+                        }
+                    } else null
+                    if (openingDrawReady != null) invalidate()
+                } else if (decision == ReaderMenuOpeningPhase.SOLID && menuDrawWithheld) {
+                    openingDrawReady = null
+                    setMenuDrawWithheld(false)
+                }
+            }
         }
         DisposableEffect(controller) { onDispose {
             controller.clear()
@@ -473,8 +707,8 @@ class ReadMenu @JvmOverloads constructor(
             AnimatedVisibility(
                 visibleState = topMenuVisibility,
                 modifier = Modifier.align(Alignment.TopCenter),
-                enter = slideInVertically(animationSpec = spatial) { -it } + fadeIn(effects),
-                exit = slideOutVertically(animationSpec = spatial) { -it } + fadeOut(effects)
+                enter = if (staged) EnterTransition.None else slideInVertically(animationSpec = spatial) { -it } + fadeIn(effects),
+                exit = if (staged) fadeOut(effects) else slideOutVertically(animationSpec = spatial) { -it } + fadeOut(effects)
             ) {
                 val statusBarHeight = WindowInsets.statusBars
                     .asPaddingValues()
@@ -498,7 +732,7 @@ class ReadMenu @JvmOverloads constructor(
                             .onSizeChanged { if (measuredTop != it) measuredTop = it }) {
                             if (topGlass && topAppearance != null) {
                                 ReaderMenuGlassLayer(controller, ReaderMenuGlassSlot.TOP, topStrength,
-                                    style.surface, topAppearance.tint, topRadius)
+                                    style.surface, topAppearance.tint, topRadius,topNativeReady) { topNativeReady = it }
                             }
                             val surfaceColor = if (topGlass) Color.Transparent else style.surface
                             Column(Modifier.fillMaxWidth().background(surfaceColor)) {
@@ -590,15 +824,15 @@ class ReadMenu @JvmOverloads constructor(
             AnimatedVisibility(
                 visibleState = bottomMenuVisibility,
                 modifier = Modifier.align(Alignment.BottomCenter),
-                enter = slideInVertically(animationSpec = spatial) { it } + fadeIn(effects),
-                exit = slideOutVertically(animationSpec = spatial) { it } + fadeOut(effects)
+                enter = if (staged) EnterTransition.None else slideInVertically(animationSpec = spatial) { it } + fadeIn(effects),
+                exit = if (staged) fadeOut(effects) else slideOutVertically(animationSpec = spatial) { it } + fadeOut(effects)
             ) {
                 val layer: (@Composable BoxScope.() -> Unit)? =
                     if (bottomGlass && bottomAppearance != null) {
                         {
                             val radius = style.panelRadius.coerceIn(24.dp, 32.dp)
                             ReaderMenuGlassLayer(controller, ReaderMenuGlassSlot.BOTTOM, bottomStrength,
-                                style.surface, bottomAppearance.tint, radius)
+                                style.surface, bottomAppearance.tint, radius,bottomNativeReady) { bottomNativeReady = it }
                         }
                     } else null
                 ReadMenuBottomPanel(style = bottomStyle, backdrop = layer, onSize = {

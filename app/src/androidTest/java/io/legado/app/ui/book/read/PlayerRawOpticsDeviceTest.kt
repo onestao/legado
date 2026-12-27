@@ -51,6 +51,7 @@ import io.legado.app.ui.book.read.config.AudioResourceManagementActivity
 import io.legado.app.ui.book.read.config.ReaderSheetStyle
 import io.legado.app.ui.book.read.config.RatePopupOpticsDiagnosticsKey
 import io.legado.app.ui.book.read.config.RatePopupOpticsSnapshot
+import io.legado.app.ui.book.read.config.RatePopupInlineScrimAlphaKey
 import io.legado.app.help.readaloud.speech.SpeechRoute
 import io.legado.app.ui.widget.compose.safeBackdropTint
 import androidx.compose.ui.graphics.toArgb
@@ -155,6 +156,22 @@ class PlayerRawOpticsDeviceTest {
             roundedDockOnly=true,adaptiveFeatherOnly=true,acquisitionDiagnosticOnly=true)
     }
 
+    // Same real player scene; exercise actual pointer opening/closing events
+    // and retain pre-click/committed draw trace. Diagnostic, not acceptance.
+    @Test fun ttsMiuixLightActualDockPopupTransitionDiagnostic() {
+        require(app.packageName=="io.legado.app.tts.test" && app.applicationInfo.uid==android.os.Process.myUid())
+        require(InstrumentationRegistry.getArguments().getString("dock_transition_fixture")=="disposable-emulator-only")
+        require(Build.VERSION.SDK_INT==36 && (Build.FINGERPRINT.lowercase().contains("generic") ||
+            Build.MODEL.lowercase().contains("sdk")))
+        check(featherOffline())
+        check(!BaseReadAloudService.isRun && !io.legado.app.service.AudioPlayService.isRun &&
+            io.legado.app.model.ReadBook.book==null)
+        assertEquals(560,app.resources.displayMetrics.densityDpi)
+        assertTrue(android.animation.ValueAnimator.areAnimatorsEnabled())
+        exerciseRateModal(UiDesignEngine.MIUIX,false,"player-speed-global",
+            roundedDockOnly=true,adaptiveFeatherOnly=true,acquisitionDiagnosticOnly=true,transitionDiagnosticOnly=true)
+    }
+
     private fun <T> featherBounded(label:String,block:()->T):T {
         val task=java.util.concurrent.FutureTask(java.util.concurrent.Callable{block()})
         Thread(task,"adaptive-feather-"+label).apply{isDaemon=true;start()}
@@ -222,15 +239,16 @@ class PlayerRawOpticsDeviceTest {
     }
 
     private fun exerciseRateModal(engine:UiDesignEngine,dark:Boolean,chip:String,roundedDockOnly:Boolean=false,
-        adaptiveFeatherOnly:Boolean=false, acquisitionDiagnosticOnly:Boolean=false) {
+        adaptiveFeatherOnly:Boolean=false, acquisitionDiagnosticOnly:Boolean=false,transitionDiagnosticOnly:Boolean=false) {
         assertEquals("io.legado.app.tts.test",app.packageName)
         assertTrue(Build.VERSION.SDK_INT>=33)
-        val name=if(acquisitionDiagnosticOnly)"dock-acquisition" else if(adaptiveFeatherOnly)"adaptive-feather" else if(roundedDockOnly)"rounded-dock-MIUIX-light" else "rate-modal-"+engine.name+"-"+chip
+        val name=if(transitionDiagnosticOnly)"dock-popup-transition" else if(acquisitionDiagnosticOnly)"dock-acquisition" else if(adaptiveFeatherOnly)"adaptive-feather" else if(roundedDockOnly)"rounded-dock-MIUIX-light" else "rate-modal-"+engine.name+"-"+chip
         val out=if(adaptiveFeatherOnly)File(app.filesDir,"visual-device-instrumentation/"+name).apply{
             check(!exists()&&mkdirs())
         }else this.out
         val featherReceipts=if(adaptiveFeatherOnly&&!acquisitionDiagnosticOnly)org.json.JSONArray() else null
-        val acquisitionReceipts=if(acquisitionDiagnosticOnly)org.json.JSONArray() else null
+        val acquisitionReceipts=if(acquisitionDiagnosticOnly&&!transitionDiagnosticOnly)org.json.JSONArray() else null
+        val transitionReceipts=if(transitionDiagnosticOnly)org.json.JSONArray() else null
         val prefs=app.defaultSharedPreferences
         val oldTheme=AppConfig.themeMode;val oldThemePref=prefs.getString(PreferKey.themeMode,null)
         val oldInk=AppConfig.isEInkMode;val oldDesign=UiDesignPreferences.read(app)
@@ -488,7 +506,9 @@ class PlayerRawOpticsDeviceTest {
                                 val count:Int,val acquisition:PlayerAcquisitionSnapshot?,val presentation:PlayerDockPresentationSnapshot?,
                                 val raw:Boolean,val mask:Boolean,val regions:List<PlayerBackdropRegionReceipt>,
                                 val density:Float,val animatorsEnabled:Boolean,val eInk:Boolean,
-                                val glyphLayouts:Int,val glyphs:Int,val glyphHits:Int, val overlayOverlap:Boolean?) {
+                                val glyphLayouts:Int,val glyphs:Int,val glyphHits:Int, val overlayOverlap:Boolean?,
+                                val drawMatches:Int,val draw:PlayerAcquisitionDrawSnapshot?,val palette:PlayerDockPaletteSnapshot?,
+                                val scrimMatches:Int,val scrimAlpha:Float?) {
                                 fun innerReady(expected:Int)=regions.size==expected&&regions.all{it.currentStatic&&it.recordedPixels>0}&&
                                     regions.firstOrNull()?.let{it.featherDrawnPixels>0&&it.featherDrawnPixels==it.featherReservedPixels}==true
                                 fun json(time:Long):org.json.JSONObject {
@@ -512,13 +532,29 @@ class PlayerRawOpticsDeviceTest {
                                         .put("recorded",r.recordedPixels).put("reserved",r.featherReservedPixels)
                                         .put("drawn",r.featherDrawnPixels).put("captures",r.captureCount).put("static",r.currentStatic)
                                         .put("regionReceipt",r.toString()))}
+                                    if(transitionDiagnosticOnly){
+                                        result.put("drawMatches",drawMatches)
+                                            .put("actualDraw",draw?.let{d->org.json.JSONObject().put("sequence",d.sequence)
+                                                .put("atMs",d.atMs).put("hardware",d.hardware).put("valid",d.valid)
+                                                .put("rendered",d.rendered).put("overlayAlpha",d.overlayAlpha.toDouble())
+                                                .put("opaqueReplacement",d.opaqueReplacement).put("generation",d.generation)
+                                                .put("live",d.live).put("budget",d.budget).put("captures",d.captures)
+                                                .put("handleToken",d.handleToken).put("divisor",d.divisor?:org.json.JSONObject.NULL)
+                                                .put("requestedOpacity",d.requestedOpacity?:org.json.JSONObject.NULL)
+                                                .put("surfaceArgb",d.surfaceArgb?:org.json.JSONObject.NULL)
+                                                .put("candidateTintArgb",d.candidateTintArgb?:org.json.JSONObject.NULL)
+                                                .put("sourceState",d.sourceState)}?:org.json.JSONObject.NULL)
+                                            .put("palette",palette?.let{p->org.json.JSONObject().put("primaryArgb",p.primaryArgb)
+                                                .put("secondaryArgb",p.secondaryArgb).put("accentArgb",p.accentArgb)}?:org.json.JSONObject.NULL)
+                                            .put("scrimMatches",scrimMatches).put("scrimAlpha",scrimAlpha?.toDouble()?:org.json.JSONObject.NULL)
+                                    }
                                     return result.put("regions",list)
                                 }
                             }
                             fun intersects(a:IntRect,b:IntRect)=a.left<b.right&&a.right>b.left&&a.top<b.bottom&&a.bottom>b.top
-                            fun observe(includeGlyphs:Boolean,expectedOwners:Int):Probe? {
+                            fun observe(includeGlyphs:Boolean,expectedOwners:Int,onActivity:AudioResourceManagementActivity?=null):Probe? {
                                 var found:Probe?=null
-                                scenario.onActivity{activity->
+                                fun sample(activity:AudioResourceManagementActivity){
                                     for(root in roots(activity.window.decorView)){
                                         // false = unmerged tree: retain actual material and Text nodes,
                                         // matching the existing hardware dock fixture.
@@ -545,6 +581,19 @@ class PlayerRawOpticsDeviceTest {
                                         val acquisition=acquisitionNodes.singleOrNull()?.takeIf{candidate->
                                             materials.singleOrNull()?.let{inside(candidate,it)||inside(it,candidate)}==true
                                         }?.config?.getOrNull(PlayerAcquisitionKey)?.invoke()
+                                        val drawNodes=if(transitionDiagnosticOnly)nodes.filter{node->
+                                            inside(node,dockNode)&&node.config.getOrNull(PlayerAcquisitionDrawKey)!=null
+                                        }else emptyList()
+                                        val draw=drawNodes.singleOrNull()?.takeIf{candidate->
+                                            materials.singleOrNull()?.let{inside(candidate,it)||inside(it,candidate)}==true
+                                        }?.config?.getOrNull(PlayerAcquisitionDrawKey)?.invoke()
+                                        val palette=if(transitionDiagnosticOnly)dockNode.config.getOrNull(PlayerDockPaletteKey) else null
+                                        val scrims=if(transitionDiagnosticOnly)nodes.filter{
+                                            it.config.getOrNull(RatePopupInlineScrimAlphaKey)!=null
+                                        }else emptyList()
+                                        val scrim=scrims.singleOrNull()?.takeIf{
+                                            it.config.getOrNull(SemanticsProperties.TestTag)=="speed-popup-inline-host"
+                                        }?.config?.getOrNull(RatePopupInlineScrimAlphaKey)
                                         val presentation=dockNode.config.getOrNull(PlayerDockPresentationKey)
                                         val owners=nodes.mapNotNull{it.config.getOrNull(PlayerBackdropOwnerKey)}
                                         val regions=nodes.firstNotNullOfOrNull{it.config.getOrNull(PlayerBackdropRegionsKey)?.invoke()}.orEmpty()
@@ -595,11 +644,152 @@ class PlayerRawOpticsDeviceTest {
                                         found=Probe(owners.singleOrNull(),rect,roi,acquisitionNodes.size,acquisition,presentation,
                                             nodes.any{it.config.getOrNull(PlayerLensDiagnosticsKey)?.invoke()?.sampleAvailable==true},
                                             materials.isNotEmpty(),regions,density,android.animation.ValueAnimator.areAnimatorsEnabled(),
-                                            AppConfig.isEInkMode,layouts,glyphs,glyphHits,overlap)
+                                            AppConfig.isEInkMode,layouts,glyphs,glyphHits,overlap,drawNodes.size,draw,palette,scrims.size,scrim)
                                         break
                                     }
                                 }
+                                if(onActivity!=null)sample(onActivity) else scenario.onActivity{sample(it)}
                                 return found
+                            }
+                            if(transitionDiagnosticOnly) {
+                                val receipts=checkNotNull(transitionReceipts)
+                                val handler=Handler(Looper.getMainLooper())
+                                lateinit var activity:AudioResourceManagementActivity
+                                lateinit var rootView:View
+                                scenario.onActivity{activity=it;rootView=it.window.decorView}
+                                fun probeJson(p:Probe?,time:Long):org.json.JSONObject =
+                                    p?.json(time)?:org.json.JSONObject().put("timeMs",time).put("present",false)
+                                // A fixed ROI band derived from the most restrictive
+                                // three-region allocation permits direct comparisons.
+                                fun sample()=observe(false,3)
+                                fun onMain(block:()->Unit){
+                                    scenario.onActivity{block()}
+                                }
+                                fun snapshot(label:String){
+                                    val b=featherBounded("transition-display"){checkNotNull(instrumentation.uiAutomation.takeScreenshot())}
+                                    try{
+                                        assertEquals(1440,b.width);assertEquals(3168,b.height)
+                                        File(out,label+".png").outputStream().use{assertTrue(b.compress(Bitmap.CompressFormat.PNG,100,it))}
+                                    }finally{b.recycle()}
+                                }
+                                fun owner(label:String,expected:String,count:Int):Probe{
+                                    val deadline=SystemClock.uptimeMillis()+8_000L
+                                    var last:Probe?=null;var key:List<String>?=null;var stableSince=0L
+                                    do{
+                                        val p=sample()
+                                        if(p!=null&&p.owner==expected){
+                                            last=p
+                                            val next=p.takeIf{it.innerReady(count)&&it.acquisition?.let{a->a.live&&a.maskAlpha==0f}==true}
+                                                ?.regions?.map{it.toString()}
+                                            val now=SystemClock.uptimeMillis()
+                                            if(next==null||next!=key)stableSince=now
+                                            else if(now-stableSince>=300L)return p
+                                            key=next
+                                        }else{key=null;stableSince=0L}
+                                        SystemClock.sleep(50)
+                                    }while(SystemClock.uptimeMillis()<deadline)
+                                    // A real mismatch is diagnostic evidence, not a
+                                    // reason to fabricate a settled ready receipt.
+                                    return checkNotNull(last){"Actual owner did not reach "+label}
+                                }
+                                fun point(tag:String):Pair<Int,Int>{
+                                    val matches=mutableListOf<Pair<Int,Int>>()
+                                    onMain{
+                                        for(root in roots(activity.window.decorView)){
+                                            val nodes=root.semanticsOwner.getAllSemanticsNodes(false)
+                                            val offset=IntArray(2);root.view.getLocationOnScreen(offset)
+                                            for(node in nodes.filter{it.config.getOrNull(SemanticsProperties.TestTag)==tag}){
+                                                val b=node.boundsInRoot
+                                                if(b.width>0&&b.height>0)matches+=
+                                                    (offset[0]+b.center.x.roundToInt()) to (offset[1]+b.center.y.roundToInt())
+                                            }
+                                        }
+                                    }
+                                    assertEquals("Exact actual touch target "+tag,1,matches.size)
+                                    return matches.single().also{assertTrue(it.first in 0..1439&&it.second in 0..3167)}
+                                }
+                                fun touch(down:Long,action:Int,x:Int,y:Int){
+                                    val event=MotionEvent.obtain(down,SystemClock.uptimeMillis(),action,x.toFloat(),y.toFloat(),0)
+                                    event.source=InputDevice.SOURCE_TOUCHSCREEN
+                                    try{assertTrue(featherBounded("actual popup touch"){instrumentation.uiAutomation.injectInputEvent(event,true)})}
+                                    finally{event.recycle()}
+                                }
+                                fun event(label:String,tag:String,from:String,fromCount:Int,to:String,toCount:Int){
+                                    val before=owner(label+" before",from,fromCount)
+                                    val beforeTime=SystemClock.uptimeMillis()
+                                    val p=point(tag)
+                                    snapshot(label+"-before")
+                                    val frames=mutableListOf<org.json.JSONObject>()
+                                    var active=true
+                                    val listener=android.view.ViewTreeObserver.OnPreDrawListener{
+                                        if(active&&frames.size<180){
+                                            val t=SystemClock.uptimeMillis()
+                                            val pre=probeJson(observe(false,3,activity),t)
+                                            rootView.viewTreeObserver.registerFrameCommitCallback{
+                                                val commit=SystemClock.uptimeMillis()
+                                                val deliver={
+                                                    if(active&&frames.size<180){
+                                                        val now=SystemClock.uptimeMillis()
+                                                        frames+=org.json.JSONObject().put("preMs",t).put("commitMs",commit)
+                                                            .put("observedMs",now).put("pre",pre)
+                                                            .put("post",probeJson(observe(false,3,activity),now))
+                                                    }
+                                                    Unit
+                                                }
+                                                if(Looper.myLooper()==Looper.getMainLooper())deliver() else handler.post{deliver()}
+                                            }
+                                        }
+                                        true
+                                    }
+                                    val record=org.json.JSONObject().put("label",label).put("tag",tag)
+                                        .put("from",from).put("fromCount",fromCount).put("to",to).put("toCount",toCount)
+                                        .put("touch",org.json.JSONArray(listOf(p.first,p.second)))
+                                        .put("before",before.json(beforeTime))
+                                    receipts.put(record)
+                                    onMain{rootView.viewTreeObserver.addOnPreDrawListener(listener)}
+                                    try{
+                                        val down=SystemClock.uptimeMillis()
+                                        touch(down,MotionEvent.ACTION_DOWN,p.first,p.second)
+                                        val downEnd=SystemClock.uptimeMillis()
+                                        SystemClock.sleep(35)
+                                        val up=SystemClock.uptimeMillis()
+                                        touch(down,MotionEvent.ACTION_UP,p.first,p.second)
+                                        val upEnd=SystemClock.uptimeMillis()
+                                        val earlyBefore=sample()
+                                        val earlyStart=SystemClock.uptimeMillis()
+                                        snapshot(label+"-early")
+                                        val earlyEnd=SystemClock.uptimeMillis()
+                                        val earlyAfter=sample()
+                                        val earlyAfterTime=SystemClock.uptimeMillis()
+                                        val remaining=up+300L-earlyAfterTime
+                                        if(remaining>0)SystemClock.sleep(remaining)
+                                        // Freeze the early frame trace before the
+                                        // independent settled observation.
+                                        onMain{active=false;rootView.viewTreeObserver.removeOnPreDrawListener(listener)}
+                                        record.put("downMs",down).put("downEndMs",downEnd).put("upMs",up).put("upEndMs",upEnd)
+                                            .put("earlyStartMs",earlyStart).put("earlyEndMs",earlyEnd)
+                                            .put("earlyBefore",probeJson(earlyBefore,earlyStart))
+                                            .put("earlyAfter",probeJson(earlyAfter,earlyAfterTime))
+                                        val settled=owner(label+" after",to,toCount)
+                                        val settledTime=SystemClock.uptimeMillis()
+                                        snapshot(label+"-settled")
+                                        record.put("settled",settled.json(settledTime))
+                                        assertEquals(from,before.owner);assertEquals(to,settled.owner)
+                                    }finally{
+                                        onMain{active=false;rootView.viewTreeObserver.removeOnPreDrawListener(listener)}
+                                        record.put("frames",org.json.JSONArray(frames))
+                                        File(out,"transition.json").writeText(receipts.toString(2)+"\n")
+                                    }
+                                    assertTrue("Bounded actual committed-frame timeline",frames.size in 1..179)
+                                }
+                                scene(false)
+                                event("sheet-open","player-feature-chapter","DOCK",1,"SHEET",2)
+                                event("modal-open","player-speed-global","SHEET",2,"MODAL",3)
+                                event("modal-close","speed-popup-close","MODAL",3,"SHEET",2)
+                                event("sheet-close","player-feature-chapter","SHEET",2,"DOCK",1)
+                                assertEquals(oldRate,AppConfig.ttsSpeechRatePercent)
+                                check(featherOffline())
+                                return@use
                             }
                             data class Captured(val rect:IntRect,val roi:IntRect,val pixels:IntArray,val record:org.json.JSONObject)
                             fun capture(label:String,owner:String,count:Int):Captured {
@@ -996,7 +1186,10 @@ class PlayerRawOpticsDeviceTest {
                 assertEquals(wasRunning,runField.getBoolean(null));assertEquals(wasPaused,pauseField.getBoolean(null))
             }else cover.delete()
         }
-        if(acquisitionDiagnosticOnly){
+        if(transitionDiagnosticOnly){
+            assertEquals(4,checkNotNull(transitionReceipts).length())
+            File(out,"cleanup.txt").writeText("DOCK_POPUP_TRANSITION_OFFLINE_SCOPED_CLEANUP=PASS\n")
+        }else if(acquisitionDiagnosticOnly){
             assertEquals(9,checkNotNull(acquisitionReceipts).length())
             File(out,"cleanup.txt").writeText("DOCK_ACQUISITION_OFFLINE_SCOPED_CLEANUP=PASS\n")
         }else if(adaptiveFeatherOnly){

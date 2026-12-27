@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""Targeted actual normal-reader first-open/reopen receipt only.
+No full optical claim: real whole-display frames still require visual review."""
+import json
+import re
+import runpy
+import sys
+from pathlib import Path
+
+validate_png=runpy.run_path(str(Path(__file__).with_name("compose-qa-verify.py")))["validate_png"]
+DIAGNOSTIC_METHOD="io.legado.app.ui.book.read.ReaderMenuOpeningDeviceTest#actualNormalReaderGlassFirstOpenAndReopenNoWhiteFlash"
+def verify_instrumentation(path):
+    cls,method=DIAGNOSTIC_METHOD.split("#")
+    current={};events=[]
+    for line in Path(path).read_text(errors="strict").splitlines():
+        if line.startswith("INSTRUMENTATION_STATUS: "):
+            key,sep,value=line.removeprefix("INSTRUMENTATION_STATUS: ").partition("=")
+            assert key and sep and key not in current,"malformed/duplicate instrumentation status key"
+            current[key]=value
+        elif line.startswith("INSTRUMENTATION_STATUS_CODE: "):
+            code=int(line.rsplit(" ",1)[1])
+            assert code in (0,1),"failed/ignored instrumentation status"
+            assert current.get("class")==cls and current.get("test")==method,"unexpected instrumentation method"
+            assert current.get("numtests")=="1" and current.get("current")=="1" and current.get("id")=="AndroidJUnitRunner","wrong exact runner receipt"
+            events.append(code);current={}
+        elif re.fullmatch(r"OK \(\d+ tests?\)",line):
+            assert line=="OK (1 test)" and not current,"wrong runner completion"
+            events.append("OK")
+        elif line.startswith("INSTRUMENTATION_CODE: "):
+            assert line=="INSTRUMENTATION_CODE: -1" and not current,"unexpected runner exit"
+            events.append("END")
+        elif line.startswith(("INSTRUMENTATION_FAILED", "INSTRUMENTATION_ABORTED","FAILURES!!!","INSTRUMENTATION_RESULT: shortMsg=","INSTRUMENTATION_RESULT: longMsg=")):
+            raise AssertionError("instrumentation error receipt")
+    assert not current and events==[1,0,"OK","END"],"missing/duplicate/out-of-order runner receipts"
+
+
+
+def unique_dict(pairs):
+    result={}
+    for key,value in pairs:
+        assert key not in result,"duplicate receipt key"
+        result[key]=value
+    return result
+
+def integer(value,lo=0,hi=None):
+    assert type(value) is int and value>=lo and (hi is None or value<=hi)
+    return value
+
+def valid_rect(r):
+    assert isinstance(r,list) and len(r)==4 and all(type(x) is int for x in r)
+    return 0<=r[0]<r[2]<=1440 and 0<=r[1]<r[3]<=3168
+
+
+FRAME_KEYS={"phase","topReady","bottomReady","topSurface","bottomSurface","topPrimary","bottomPrimary",
+            "topSecondary","bottomSecondary","topAccent","bottomAccent","topTint","bottomTint","reason"}
+RECEIPT_KEYS={"epoch","phase","withheld","startedMs","firstVisibleMs","suppressedDraws","visibleDraws",
+              "firstVisible","committed","fallbackReason","firstVisibleTopRevision","firstVisibleBottomRevision"}
+def glass_frame(f):
+    assert isinstance(f,dict) and set(f)==FRAME_KEYS
+    assert f["phase"]=="GLASS" and f["reason"]=="ADAPTIVE_BOTH"
+    assert f["topReady"] is True and f["bottomReady"] is True
+    for k in FRAME_KEYS-{"phase","reason","topReady","bottomReady"}:
+        assert type(f[k]) is int and -(2**31)<=f[k]<=2**31-1
+    assert all(0<((f[k]>>24)&255)<255 for k in ("topTint","bottomTint"))
+
+def receipt(r,epoch=None):
+    assert isinstance(r,dict) and set(r)==RECEIPT_KEYS
+    integer(r["epoch"]);integer(r["startedMs"]);integer(r["suppressedDraws"]);integer(r["visibleDraws"])
+    assert type(r["withheld"]) is bool
+    if epoch is not None:assert r["epoch"]==epoch
+    if r["firstVisibleMs"] is not None:integer(r["firstVisibleMs"],lo=r["startedMs"])
+    if r["firstVisible"] is None:
+        assert r["firstVisibleMs"] is None and r["visibleDraws"]==0
+        assert r["firstVisibleTopRevision"] is None and r["firstVisibleBottomRevision"] is None
+    else:assert r["firstVisibleMs"] is not None and r["visibleDraws"]>0
+    if r["withheld"]:assert r["firstVisible"] is None and r["visibleDraws"]==0
+    return r
+
+def healthy(r,epoch=None):
+    receipt(r,epoch)
+    assert r["phase"]=="GLASS" and r["withheld"] is False and r["fallbackReason"] is None and r["visibleDraws"]>0
+    glass_frame(r["firstVisible"]);glass_frame(r["committed"])
+    assert r["firstVisible"]==r["committed"],"visible card palette/ready state changed"
+    integer(r["firstVisibleTopRevision"]);integer(r["firstVisibleBottomRevision"])
+    assert r["firstVisibleTopRevision"]==r["firstVisibleBottomRevision"],"first top and bottom producer generations differ"
+    assert 0<=r["firstVisibleMs"]-r["startedMs"]<=1500,"opening exceeded bounded wait"
+
+def verify(path):
+    root=Path(path)
+    stages={f"open{i}-{s}.png" for i in (1,2) for s in ("closed","first","settled")}
+    assert {f.name for f in root.iterdir()}==stages|{"opening.json","cleanup.txt"},"missing or extra evidence"
+    assert (root/"cleanup.txt").read_text()=="READER_OPENING_OFFLINE_SCOPED_CLEANUP=PASS\n"
+    for s in stages:validate_png(root/s,True,(1440,3168))
+    all_receipts=json.loads((root/"opening.json").read_text(),object_pairs_hook=unique_dict)
+    assert set(all_receipts)=={"opens","frames","pendingCancellation"}
+    assert len(all_receipts["opens"])==len(all_receipts["frames"])==2
+    result=[];epochs=[]
+    for i,(o,t) in enumerate(zip(all_receipts["opens"],all_receipts["frames"]),1):
+        assert set(o)=={"open","tapMs","firstCaptureStartMs","firstCaptureEndMs","firstCommitMs","first","settled",
+                        "lenses","glyphs","closedAndUnmounted","sameReaderPage"}
+        assert o["open"]==i and o["closedAndUnmounted"] is True and o["sameReaderPage"] is True
+        assert set(t)=={"open","rows"} and t["open"]==i and 1<=len(t["rows"])<=179
+        first=o["first"];settled=o["settled"]
+        healthy(first);epoch=first["epoch"];epochs.append(epoch);healthy(settled,epoch)
+        assert first["firstVisible"]==settled["firstVisible"] and first["firstVisibleMs"]==settled["firstVisibleMs"]
+        assert first["startedMs"]==settled["startedMs"] and first["visibleDraws"]<=settled["visibleDraws"]
+        for k in ("firstVisibleTopRevision","firstVisibleBottomRevision"):assert first[k]==settled[k]
+        for k in ("tapMs","firstCaptureStartMs","firstCaptureEndMs","firstCommitMs"):integer(o[k])
+        assert o["tapMs"]<=first["startedMs"]<=first["firstVisibleMs"]<=o["firstCaptureStartMs"]<=o["firstCaptureEndMs"]
+        assert first["firstVisibleMs"]<=o["firstCommitMs"]<=o["firstCaptureEndMs"]
+        assert o["firstCaptureStartMs"]<=first["firstVisibleMs"]+500,"first captured display too late"
+        assert o["firstCaptureEndMs"]-o["firstCaptureStartMs"]<=10000
+        assert isinstance(o["lenses"],list) and len(o["lenses"])==2 and {v["region"] for v in o["lenses"]}=={"top","bottom"}
+        assert set(o["glyphs"])=={"top","bottom"}
+        charges=0
+        for l in o["lenses"]:
+            assert set(l)=={"region","rect","ready","status","pixels","captures","revision"}
+            assert l["ready"] is True and l["status"]=="READY" and valid_rect(l["rect"])
+            integer(l["pixels"],1,1_000_000);integer(l["captures"],1);integer(l["revision"])
+            assert l["pixels"]%4==0;charges+=l["pixels"]
+            g=o["glyphs"][l["region"]]
+            assert set(g)=={"roi","samples","backgroundLuma70","darkSamples"} and valid_rect(g["roi"])
+            x,y,X,Y=l["rect"];dx=int((X-x)*.10);dy=int((Y-y)*.10)
+            assert g["roi"]==[x+dx,y+dy,X-dx,Y-dy]
+            rw=g["roi"][2]-g["roi"][0];rh=g["roi"][3]-g["roi"][1]
+            assert g["samples"]==((rw+2)//3)*((rh+2)//3)
+            integer(g["samples"],101);integer(g["backgroundLuma70"],25,255);integer(g["darkSamples"],16)
+            assert g["darkSamples"]<g["samples"]/2
+        assert charges<=1_000_000,"both region charges exceed HIGH minus capsule reserve"
+        commits=[];last_pre=last_commit=last_observed=0
+        last_post_visible=0
+        for row in t["rows"]:
+            assert set(row)=={"preMs","commitMs","observedMs","shown","pre","post"}
+            pre=integer(row["preMs"],last_pre);commit=integer(row["commitMs"],max(pre,last_commit))
+            observed=integer(row["observedMs"],max(commit,last_observed));last_pre,last_commit,last_observed=pre,commit,observed
+            assert type(row["shown"]) is bool
+            for key in ("pre","post"):
+                r=row[key]
+                if r is None:continue
+                receipt(r)
+                if r["epoch"]!=epoch:continue
+                assert r["phase"] in ("GLASS","WAITING") and r["fallbackReason"] is None
+                if r["phase"]=="WAITING":assert r["withheld"]
+                if r["visibleDraws"]>0:
+                    healthy(r,epoch)
+                    assert r["firstVisible"]==first["firstVisible"] and r["firstVisibleMs"]==first["firstVisibleMs"]
+                    for k in ("firstVisibleTopRevision","firstVisibleBottomRevision"):assert r[k]==first[k]
+            r=row["post"]
+            if r is not None and r["epoch"]==epoch:
+                assert r["visibleDraws"]>=last_post_visible;last_post_visible=r["visibleDraws"]
+                if pre>=o["tapMs"] and commit>=first["firstVisibleMs"] and row["shown"] and r["visibleDraws"]>0:commits.append(commit)
+        assert commits and commits[0]==o["firstCommitMs"],"missing first committed visible frame"
+        result.append({"open":i,"firstDrawLatencyMs":first["firstVisibleMs"]-first["startedMs"],
+                       "firstCapturedAfterDrawMs":o["firstCaptureStartMs"]-first["firstVisibleMs"],
+                       "committedTraceRows":len(t["rows"]),"bothLivePixelCharge":charges,
+                       "sameReaderPage":True,"paletteStable":True,
+                       "firstVisibleTopRevision":first["firstVisibleTopRevision"],"firstVisibleBottomRevision":first["firstVisibleBottomRevision"]})
+    assert epochs[0]<epochs[1]
+    c=all_receipts["pendingCancellation"]
+    assert set(c)=={"before","after","touchConsumed","focusAndAccessRestored","unmounted","sameReaderPage"}
+    for k in ("touchConsumed","focusAndAccessRestored","unmounted","sameReaderPage"):assert c[k] is True
+    r=receipt(c["before"]);a=receipt(c["after"],r["epoch"])
+    assert r["epoch"]>epochs[-1] and r["phase"]=="WAITING" and r["withheld"] is True
+    assert r["visibleDraws"]==0 and r["firstVisible"] is None and r["fallbackReason"] is None
+    assert a["phase"]=="LEGACY_SOLID" and a["withheld"] is False and a["visibleDraws"]==0 and a["firstVisible"] is None
+    print(json.dumps({"opening_receipt":"PASS","full_optical_acceptance":"NOT_EVALUATED",
+        "whole_display_visual_review":"REQUIRED","pending_owner_cancellation":"PASS","opens":result,"fixture_cleanup":"PASS"},indent=2))
+if __name__=="__main__":
+    if len(sys.argv)!=3:sys.exit("usage: verify-reader-menu-opening-device.py EVIDENCE_DIR INSTRUMENTATION_LOG")
+    try:
+        verify_instrumentation(sys.argv[2]);verify(sys.argv[1])
+    except (AssertionError,OSError,ValueError,TypeError,KeyError) as exc:
+        print("READER_MENU_OPENING_INCOMPLETE:",exc,file=sys.stderr);sys.exit(2)

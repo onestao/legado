@@ -201,3 +201,12 @@ internal fun Modifier.playerDockPresentation(underlap: Dp, modal: Boolean,
         this[PlayerDockPresentationKey] = PlayerDockPresentationSnapshot(
             underlap.value,modal,surface.toArgb(),continuity.toArgb())
     } else this
+
+/** Actual control palette committed on the existing dock node (debug only). */
+internal data class PlayerDockPaletteSnapshot(val primaryArgb: Int, val secondaryArgb: Int, val accentArgb: Int)
+internal val PlayerDockPaletteKey = SemanticsPropertyKey<PlayerDockPaletteSnapshot>("PlayerDockPalette")
+internal fun Modifier.playerDockPalette(colors: PlayerColors): Modifier =
+    if (BuildConfig.DEBUG) semantics {
+        this[PlayerDockPaletteKey] = PlayerDockPaletteSnapshot(colors.primaryText.toArgb(),
+            colors.secondaryText.toArgb(),colors.accent.toArgb())
+    } else this

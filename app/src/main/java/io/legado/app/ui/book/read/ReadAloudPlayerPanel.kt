@@ -175,6 +175,7 @@ import io.legado.app.ui.widget.compose.LegadoComposeTheme
 import io.legado.app.ui.widget.compose.legadoBackdropSources
 import io.legado.app.ui.widget.compose.LegadoBackdropLayer
 import io.legado.app.ui.widget.compose.legadoBackdropInteraction
+import io.legado.app.ui.widget.compose.safeBackdropTint
 import io.legado.app.ui.widget.compose.useMiuixChrome
 import top.yukonga.miuix.kmp.basic.Button as MiuixButton
 import top.yukonga.miuix.kmp.basic.ButtonDefaults as MiuixButtonDefaults
@@ -2697,12 +2698,21 @@ private fun ReadAloudPlayerContent(
             val dockColors = if (dockHandle != null) remember(colors, readerOpacityPercent) {
                 playerRealGlassControlColors(colors, readerOpacityPercent)
             } else colors
+            // Same inputs/solver as the actual material. The draw receipt
+            // separately records if this candidate tint really had a sample.
+            val dockTintForDebug = if (io.legado.app.BuildConfig.DEBUG)
+                remember(dockSurface,dockColors,readerOpacityPercent) {
+                    safeBackdropTint(dockSurface.copy(alpha=1f),
+                        listOf(dockColors.primaryText,dockColors.secondaryText),.44f,
+                        listOf(dockColors.accent),listOf(Color.Black,Color.White),readerOpacityPercent)?.toArgb()
+                } else null
             val controls: @Composable () -> Unit = {
                 Box(
                     modifier = Modifier.fillMaxWidth()
                         .legadoBackdropInteraction(backdrop)
                         .testTag("player-control-dock")
                         .playerDockPresentation(dockUnderlap,modalDockContinuity,dockSurface,continuityTone)
+                        .playerDockPalette(dockColors)
                         .then(dockGeometry.dockModifier())
                         .onSizeChanged { size ->
                             measuredControlsHeight = with(density) { size.height.toDp() }
@@ -2713,7 +2723,11 @@ private fun ReadAloudPlayerContent(
                     LegadoBackdropLayer(
                         modifier = Modifier.matchParentSize().playerDockGlassMaterial(materialFade, dockSurface)
                             .smoothPlayerBackdropAcquisition(backdrop, RoundedCornerShape(28.dp),
-                                continuityTone, replaceMissingSurface = true),
+                                continuityTone, replaceMissingSurface = true,
+                                debugDivisor = if (io.legado.app.BuildConfig.DEBUG) divisor else null,
+                                debugOpacity = if (io.legado.app.BuildConfig.DEBUG) readerOpacityPercent else null,
+                                debugSurfaceArgb = if (io.legado.app.BuildConfig.DEBUG) dockSurface.toArgb() else null,
+                                debugTintArgb = dockTintForDebug),
                         backdrop = backdrop,
                         shape = RoundedCornerShape(28.dp),
                         containerColor = dockSurface,

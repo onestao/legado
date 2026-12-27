@@ -192,6 +192,7 @@ internal val RatePopupOpticsDiagnosticsKey =
 
 /** Numeric presentation evidence only, scoped to debug native tests. */
 internal val InlineRateBackPreviewKey = SemanticsPropertyKey<PredictiveBackPreview>("InlineRateBackPreview")
+internal val RatePopupInlineScrimAlphaKey = SemanticsPropertyKey<Float>("RatePopupInlineScrimAlpha")
 /** Debug-only evidence of the exact application callback passed to the native
  * action. A detached Compose clickable's semantic wrapper is not a callable
  * action: it may read a missing CompositionLocal before reaching onClick.
@@ -221,13 +222,17 @@ internal fun PlayerControlPopupDialog(onDismiss: () -> Unit, inlineHost: Boolean
             PredictiveBackPreview.Idle
         }
         val retainedProgress = if (preview.active) preview.progress else 0f
+        val scrimAlpha = .22f * (1f - retainedProgress)
         val focus = remember { FocusRequester() }
         LaunchedEffect(focus) { focus.requestFocus() }
         Box(Modifier.fillMaxSize().testTag("speed-popup-inline-host").semantics {
             dialog()
             paneTitle = modalLabel
             isTraversalGroup = true
-            if (BuildConfig.DEBUG && predictiveDestination != null) this[InlineRateBackPreviewKey] = preview
+            if (BuildConfig.DEBUG) {
+                this[RatePopupInlineScrimAlphaKey] = scrimAlpha
+                if (predictiveDestination != null) this[InlineRateBackPreviewKey] = preview
+            }
         }.then(if (predictiveDestination != null) Modifier.pointerInput(preview.active) {
             if (preview.active) {
                 // The prior page is only a visual preview, not a second interaction
@@ -237,7 +242,7 @@ internal fun PlayerControlPopupDialog(onDismiss: () -> Unit, inlineHost: Boolean
                 }
             }
         } else Modifier)) {
-            Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = .22f * (1f - retainedProgress)))
+            Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = scrimAlpha))
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null,
                     onClickLabel = dismissLabel, onClick = { if (!preview.active) onDismiss() }))
             // Padding belongs to the actual hosting Box: ordinary child width/height

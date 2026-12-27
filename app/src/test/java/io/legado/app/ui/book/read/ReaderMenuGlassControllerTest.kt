@@ -9,6 +9,7 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.compose.ui.unit.IntSize
 import io.legado.app.lib.theme.UiGlassBlurStrength
+import io.legado.app.ui.widget.NativeGlassCaptureDiagnostics
 import io.legado.app.ui.widget.StableGlassRenderer
 import io.legado.app.ui.widget.StableLiquidGlassView
 import org.junit.Assert.*
@@ -43,10 +44,13 @@ class ReaderMenuGlassControllerTest {
             var budget = 1_200_000
             val admitted = mutableMapOf<StableLiquidGlassView, Int>()
             val configured = mutableMapOf<StableLiquidGlassView, Pair<Long, Int>>()
+            val revisions = mutableMapOf<StableLiquidGlassView, Pair<Long?,Long?>>()
             for (host in listOf(top, bottom, defaultHost)) {
                 host.hardwareAvailable = { true }
                 host.rendererFactory = { ctx, _ -> object : StableGlassRenderer {
                     override val view = View(ctx)
+                    override val captureDiagnostics: NativeGlassCaptureDiagnostics?
+                        get() = revisions[host]?.let { NativeGlassCaptureDiagnostics(it.first,it.second,0,0,0) }
                     override fun configureCapture(intervalMs: Long, pixelBudget: Int) {
                         configured[host] = intervalMs to pixelBudget
                     }
@@ -89,11 +93,26 @@ class ReaderMenuGlassControllerTest {
             assertTrue(bottom.glassReady)
             assertEquals(1_150_000, admitted.values.sum())
             assertEquals(67L to 750_000, configured[bottom])
+            // First presentation is stricter than ordinary live readiness:
+            // missing / throttled / wrong-source receipts cannot reveal it.
+            assertNull(controller.currentRevision(ReaderMenuGlassSlot.TOP,source))
+            revisions[top] = 5L to 4L
+            assertTrue(controller.isReady(ReaderMenuGlassSlot.TOP))
+            assertNull(controller.currentRevision(ReaderMenuGlassSlot.TOP,source))
+            revisions[top] = 5L to 5L
+            assertEquals(5L,controller.currentRevision(ReaderMenuGlassSlot.TOP,source))
+            assertNull(controller.currentRevision(ReaderMenuGlassSlot.TOP,root))
+            assertNull(controller.currentRevision(ReaderMenuGlassSlot.TOP,null))
+            revisions[bottom] = (null as Long?) to 5L
+            assertNull(controller.currentRevision(ReaderMenuGlassSlot.BOTTOM,source))
             configure(UiGlassBlurStrength.LOW, 750)
             assertFalse(top.glassReady)
             assertTrue(bottom.glassReady)
             assertEquals(750_000, admitted.values.sum())
             assertEquals(100L to 750_000, configured[bottom])
+            assertNull(controller.currentRevision(ReaderMenuGlassSlot.TOP,source))
+            revisions[bottom] = 6L to 6L
+            assertEquals(6L,controller.currentRevision(ReaderMenuGlassSlot.BOTTOM,source))
 
             bottom.layoutParams = FrameLayout.LayoutParams(1000, 900, Gravity.BOTTOM)
             settle()
