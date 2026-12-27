@@ -7,6 +7,8 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.InputDevice
+import android.view.MotionEvent
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -159,7 +161,7 @@ class KnowledgeCastingUiDeviceTest {
         throw AssertionError("Actual casting UI missing: "+label)
     }
     private fun text(label:String)=waitFor(label){visibleNodes().firstOrNull{exact(it,label)}}
-    private fun click(label:String)=clickNode(text(label),label)
+    private fun click(label:String)=clickNode(label)
     private fun scrollFind(label:String):AccessibilityNodeInfo{
         for(direction in listOf(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD,AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)){
             repeat(8){
@@ -172,7 +174,7 @@ class KnowledgeCastingUiDeviceTest {
         }
         return text(label)
     }
-    private fun scrollClick(label:String)=clickNode(scrollFind(label),label)
+    private fun scrollClick(label:String)=clickNode(label,reveal=true)
     private fun refreshPoolAndWait(){
         scrollClick("刷新可用音色")
         var consecutive=0
@@ -188,27 +190,111 @@ class KnowledgeCastingUiDeviceTest {
         }
     }
 
-    private fun clickNode(n:AccessibilityNodeInfo,label:String){
-        var v:AccessibilityNodeInfo?=n
-        while(v!=null){
-            if(v.isVisibleToUser&&v.isEnabled&&v.isClickable&&v.performAction(AccessibilityNodeInfo.ACTION_CLICK))return
-            v=v.parent
+    private data class PhysicalTouchReceipt(
+        val windowId:Int,val rootBounds:Rect,val labelBounds:Rect,val actionBounds:Rect,
+        val viewportBounds:Rect,val x:Int,val y:Int,val checked:Boolean?=null
+    )
+    private data class StablePhysicalTouch(val receipt:PhysicalTouchReceipt,val observe:()->PhysicalTouchReceipt?)
+
+    private fun exactViewport(label:AccessibilityNodeInfo,action:AccessibilityNodeInfo,
+                              root:AccessibilityNodeInfo):Rect? {
+        fun scrollOwner(node:AccessibilityNodeInfo)=generateSequence(node.parent){it.parent}
+            .firstOrNull{it.isScrollable&&it.isVisibleToUser}
+        val a=scrollOwner(label);val b=scrollOwner(action)
+        val viewport=when{
+            a!=null&&b!=null&&a==b -> b
+            a==null&&b==null -> root
+            else -> return null
         }
-        throw AssertionError("Actual casting action not clickable: "+label)
+        if(!viewport.refresh()||!viewport.isVisibleToUser||viewport.windowId!=action.windowId)return null
+        return Rect().also(viewport::getBoundsInScreen).takeUnless{it.isEmpty}
+    }
+
+    private fun labelTouchObservation(label:String,dialogTitle:String?):PhysicalTouchReceipt? {
+        val root=automation.rootInActiveWindow?:return null
+        val visible=nodes(root).filter{it.isVisibleToUser&&it.packageName?.toString()==context.packageName}
+        val prompt=if(dialogTitle!=null)visible.singleOrNull{exact(it,dialogTitle)}?:return null else null
+        if(prompt!=null&&(!prompt.refresh()||!exact(prompt,checkNotNull(dialogTitle))||!prompt.isVisibleToUser))return null
+        val target=visible.singleOrNull{exact(it,label)&&(prompt==null||it.windowId==prompt.windowId)}?:return null
+        if(!target.refresh()||!exact(target,label)||!target.isVisibleToUser)return null
+        val action=generateSequence(target){it.parent}.firstOrNull{it.windowId==target.windowId&&it.isVisibleToUser&&
+            it.isEnabled&&it.isClickable&&it.actionList.any{item->item.id==AccessibilityNodeInfo.ACTION_CLICK}}?:return null
+        if(!action.refresh()||!target.refresh()||!exact(target,label)||!target.isVisibleToUser||
+            !action.isVisibleToUser||!action.isEnabled||!action.isClickable||action.windowId!=target.windowId||
+            action.actionList.none{it.id==AccessibilityNodeInfo.ACTION_CLICK})return null
+        if(prompt!=null&&(!prompt.refresh()||!exact(prompt,checkNotNull(dialogTitle))||prompt.windowId!=action.windowId))return null
+        if(!root.refresh()||!root.isVisibleToUser||root.windowId!=action.windowId)return null
+        val labelRect=Rect().also(target::getBoundsInScreen)
+        val actionRect=Rect().also(action::getBoundsInScreen)
+        val rootRect=Rect().also(root::getBoundsInScreen)
+        val viewport=exactViewport(target,action,root)?:return null
+        if(labelRect.isEmpty||actionRect.isEmpty||!actionRect.contains(labelRect)||!rootRect.contains(actionRect)||
+            !viewport.contains(actionRect)||!viewport.contains(labelRect))return null
+        return PhysicalTouchReceipt(action.windowId,rootRect,labelRect,actionRect,viewport,labelRect.centerX(),labelRect.centerY())
+    }
+
+    private fun revealTouch(label:String,observe:()->PhysicalTouchReceipt?){
+        reveal@ for(direction in listOf(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD,AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)){
+            for(step in 0 until 8){
+                if(observe()!=null)break@reveal
+                val visible=visibleNodes()
+                val title=visible.singleOrNull{exact(it,label)}
+                val scroll=title?.let{node->generateSequence(node.parent){it.parent}
+                    .firstOrNull{it.isVisibleToUser&&it.isScrollable&&it.actionList.any{action->action.id==direction}}}
+                    ?:visible.lastOrNull{it.isScrollable&&it.actionList.any{action->action.id==direction}}
+                scroll?.performAction(direction)
+                SystemClock.sleep(250)
+            }
+        }
+    }
+
+    private fun stableTouchReceipt(label:String,observe:()->PhysicalTouchReceipt?):StablePhysicalTouch {
+        val end=SystemClock.uptimeMillis()+15000L
+        var prior:PhysicalTouchReceipt?=null
+        var consecutive=0
+        while(SystemClock.uptimeMillis()<end){
+            val observed=observe()
+            consecutive=if(observed!=null&&observed==prior)consecutive+1 else if(observed!=null)1 else 0
+            prior=observed
+            if(observed!=null&&consecutive>=2)return StablePhysicalTouch(observed,observe)
+            SystemClock.sleep(100)
+        }
+        throw AssertionError("Actual physical target not stably actionable: "+label)
+    }
+
+    /** Exactly one physical pointer gesture. Accessibility action execution
+     * is intentionally not an acceptance claim; only target semantics and
+     * the real post-touch UI/DB state are evaluated. */
+    private fun physicalTap(target:StablePhysicalTouch){
+        requireOwner()
+        val receipt=target.receipt
+        // Re-query the exact actionable target immediately before the one pointer gesture.
+        assertEquals(receipt,target.observe())
+        val root=checkNotNull(automation.rootInActiveWindow)
+        assertTrue(root.refresh()&&root.isVisibleToUser&&root.windowId==receipt.windowId)
+        val current=Rect().also(root::getBoundsInScreen)
+        assertEquals(receipt.rootBounds,current)
+        assertTrue(current.contains(receipt.x,receipt.y)&&receipt.actionBounds.contains(receipt.x,receipt.y)&&
+            receipt.viewportBounds.contains(receipt.x,receipt.y))
+        val down=SystemClock.uptimeMillis()
+        for(action in intArrayOf(MotionEvent.ACTION_DOWN,MotionEvent.ACTION_UP)){
+            val event=MotionEvent.obtain(down,SystemClock.uptimeMillis(),action,receipt.x.toFloat(),receipt.y.toFloat(),0)
+            event.source=InputDevice.SOURCE_TOUCHSCREEN
+            try{assertTrue("One physical pointer event accepted",automation.injectInputEvent(event,true))}
+            finally{event.recycle()}
+            if(action==MotionEvent.ACTION_DOWN)SystemClock.sleep(32)
+        }
+    }
+
+    private fun clickNode(label:String,reveal:Boolean=false,dialogTitle:String?=null){
+        val observe={labelTouchObservation(label,dialogTitle)}
+        if(reveal)revealTouch(label,observe)
+        physicalTap(stableTouchReceipt(label,observe))
     }
 
     private fun clickDialog(title:String,action:String){
-        // Material3 AlertDialog uses the active dialog window. Require the
-        // exact prompt and one matching confirm action in that same fresh
-        // window; never click the duplicate underlying preview action.
-        val confirm=waitFor("Exact casting confirmation: "+title){
-            val visible=visibleNodes()
-            val prompt=visible.singleOrNull{exact(it,title)} ?: return@waitFor null
-            visible.singleOrNull{exact(it,action)&&it.windowId==prompt.windowId}?.takeIf{node->
-                generateSequence(node){it.parent}.any{it.windowId==prompt.windowId&&it.isVisibleToUser&&it.isEnabled&&it.isClickable}
-            }
-        }
-        clickNode(confirm,action)
+        // Exact active dialog window, no click-through to duplicate underlying button.
+        clickNode(action,dialogTitle=title)
     }
     // The checkbox and label are sibling Compose semantics nodes. Match
     // this exact labelled row, never a generic checkable element.
@@ -224,154 +310,84 @@ class KnowledgeCastingUiDeviceTest {
         return matches.singleOrNull()
     }
 
-    private fun groupCheck(label:String):AccessibilityNodeInfo {
-        repeat(8){
-            val vs=visibleNodes()
-            visibleGroupCheck(label,vs)?.let{return it}
-            val scroll=vs.firstOrNull{it.isScrollable&&
-                it.actionList.any{a->a.id==AccessibilityNodeInfo.ACTION_SCROLL_FORWARD}}
-            if(scroll!=null)scroll.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
-            SystemClock.sleep(250)
-        }
-        throw AssertionError("Exact group checkbox not found: "+label)
+    private fun checkboxTouchObservation(label:String,checked:Boolean):PhysicalTouchReceipt? {
+        val root=automation.rootInActiveWindow?:return null
+        val visible=nodes(root).filter{it.isVisibleToUser&&it.packageName?.toString()==context.packageName}
+        val title=visible.singleOrNull{exact(it,label)}?:return null
+        val check=visibleGroupCheck(label,visible)?:return null
+        if(!title.refresh()||!check.refresh()||!exact(title,label)||!title.isVisibleToUser||!check.isVisibleToUser||
+            !check.isEnabled||!check.isCheckable||!check.isClickable||check.isChecked!=checked||
+            title.windowId!=check.windowId||check.actionList.none{it.id==AccessibilityNodeInfo.ACTION_CLICK})return null
+        if(!root.refresh()||!root.isVisibleToUser||root.windowId!=check.windowId)return null
+        val titleBounds=Rect().also(title::getBoundsInScreen)
+        val checkBounds=Rect().also(check::getBoundsInScreen)
+        val rootBounds=Rect().also(root::getBoundsInScreen)
+        val viewport=exactViewport(title,check,root)?:return null
+        if(titleBounds.isEmpty||checkBounds.isEmpty||!viewport.contains(titleBounds)||!viewport.contains(checkBounds)||
+            !rootBounds.contains(titleBounds)||!rootBounds.contains(checkBounds)||checkBounds.right>titleBounds.left+16||
+            checkBounds.centerY() !in (titleBounds.top-24)..(titleBounds.bottom+24))return null
+        return PhysicalTouchReceipt(check.windowId,rootBounds,titleBounds,checkBounds,viewport,
+            checkBounds.centerX(),checkBounds.centerY(),checked)
     }
 
-    // ACTION_CLICK success is only an accepted input. Compose accessibility
-    // semantics may update on a later frame; require actual fresh desired
-    // state with the existing bounded 15s wait, without a second click.
-    private fun awaitGroupChecked(label:String,checked:Boolean):AccessibilityNodeInfo {
-        var consecutive=0
-        return waitFor("Exact selected group state: "+label){
-            val fresh=visibleGroupCheck(label)?.takeIf{it.refresh()&&it.isVisibleToUser&&it.isCheckable&&
-                it.isEnabled&&it.isClickable&&it.isChecked==checked}
-            consecutive=if(fresh!=null)consecutive+1 else 0
-            fresh?.takeIf{consecutive>=2}
-        }
+    /** Shared real checkbox path for group and exclusion rows: exact fresh
+     * same-viewport label/control, two stable observations, physical touch only. */
+    private fun stablePoolCheckbox(label:String,checked:Boolean,reveal:Boolean=true):StablePhysicalTouch {
+        val observe={checkboxTouchObservation(label,checked)}
+        if(reveal)revealTouch(label,observe)
+        return stableTouchReceipt("Exact checkbox "+label,observe)
     }
 
-    private fun poolCheck(label:String):AccessibilityNodeInfo {
-        for(direction in listOf(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD,AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)){
-            repeat(8){
-                val vs=visibleNodes();visibleGroupCheck(label,vs)?.let{return it}
-                vs.firstOrNull{it.isScrollable&&it.actionList.any{a->a.id==direction}}?.performAction(direction)
-                SystemClock.sleep(250)
-            }
-        }
-        throw AssertionError("Exact source checkbox not found: "+label)
-    }
-
-    private data class ExactCheckboxObservation(
-        val windowId:Int,val labelBounds:Rect,val checkBounds:Rect,val viewport:Rect,val checked:Boolean
-    )
-
-    /** The exclusion list is nested and virtualized. Reveal the actual row,
-     * then require two fresh stable actionable semantics observations, never
-     * a node kept from the scrolling frame. No repeat click on rejected input. */
-    private fun stablePoolCheckbox(label:String,checked:Boolean,reveal:Boolean=true):AccessibilityNodeInfo {
-        fun observe():Pair<ExactCheckboxObservation,AccessibilityNodeInfo>? {
-            val visible=visibleNodes()
-            val title=visible.singleOrNull{exact(it,label)}
-            val check=visibleGroupCheck(label,visible)
-            if(title==null||check==null||!title.refresh()||!check.refresh()||!exact(title,label)||
-                !title.isVisibleToUser||!check.isVisibleToUser||!check.isEnabled||!check.isCheckable||
-                !check.isClickable||check.isChecked!=checked||title.windowId!=check.windowId||
-                check.actionList.none{it.id==AccessibilityNodeInfo.ACTION_CLICK}){
-                return null
-            }
-            val titleBounds=Rect().also(title::getBoundsInScreen)
-            val checkBounds=Rect().also(check::getBoundsInScreen)
-            fun scrollOwner(node:AccessibilityNodeInfo)=generateSequence(node.parent){it.parent}
-                .firstOrNull{it.isScrollable&&it.isVisibleToUser}
-            val titleOwner=scrollOwner(title);val checkOwner=scrollOwner(check)
-            // When ancestry is exposed, both semantics must belong to the
-            // same real viewport. Only when neither exposes a scroll owner
-            // may the exact active window root serve as the bounded fallback.
-            val viewportNode=when {
-                titleOwner!=null&&checkOwner!=null&&titleOwner==checkOwner -> checkOwner
-                titleOwner==null&&checkOwner==null -> automation.rootInActiveWindow
-                else -> null
-            }
-            val viewport=viewportNode?.takeIf{it.refresh()&&it.isVisibleToUser&&it.windowId==check.windowId}
-                ?.let{Rect().also(it::getBoundsInScreen)}
-            if(viewport==null||titleBounds.isEmpty||checkBounds.isEmpty||!viewport.contains(titleBounds)||
-                !viewport.contains(checkBounds)||checkBounds.right>titleBounds.left+16||
-                checkBounds.centerY() !in (titleBounds.top-24)..(titleBounds.bottom+24)){
-                return null
-            }
-            return ExactCheckboxObservation(check.windowId,titleBounds,checkBounds,viewport,checked) to check
-        }
-        if(reveal){
-            // A visible but clipped lazy row is not actionable evidence.
-            // Reveal using bounded read-only scrolling before settling.
-            reveal@ for(direction in listOf(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD,AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)){
-                for(revealStep in 0 until 8){
-                    if(observe()!=null)break@reveal
-                    val visible=visibleNodes()
-                    val title=visible.singleOrNull{exact(it,label)}
-                    val scroll=title?.let{node->generateSequence(node.parent){it.parent}
-                        .firstOrNull{it.isVisibleToUser&&it.isScrollable&&it.actionList.any{action->action.id==direction}}}
-                        ?:visible.lastOrNull{it.isScrollable&&it.actionList.any{action->action.id==direction}}
-                    scroll?.performAction(direction)
-                    SystemClock.sleep(250)
-                }
-            }
-        }
-        var prior:ExactCheckboxObservation?=null
-        var consecutive=0
-        return waitFor("Stable exact exclusion checkbox: "+label){
-            val observation=observe()
-            if(observation==null){prior=null;consecutive=0;return@waitFor null}
-            val (now,node)=observation
-            consecutive=if(now==prior)consecutive+1 else 1
-            prior=now
-            node.takeIf{consecutive>=2}
-        }
-    }
-
-    private fun visiblePrioritySwitch():AccessibilityNodeInfo? {
-        val vs=visibleNodes()
-        val title=vs.singleOrNull{exact(it,"优先我选择的分组")} ?: return null
-        val subtitle=vs.singleOrNull{exact(it,"优先尝试已选组，找不到合格空闲音色时仍可使用其他可用音色。")} ?: return null
+    private fun priorityTouchObservation(checked:Boolean):PhysicalTouchReceipt? {
+        val root=automation.rootInActiveWindow?:return null
+        val visible=nodes(root).filter{it.isVisibleToUser&&it.packageName?.toString()==context.packageName}
+        val titleText="优先我选择的分组"
+        val subtitleText="优先尝试已选组，找不到合格空闲音色时仍可使用其他可用音色。"
+        val title=visible.singleOrNull{exact(it,titleText)}?:return null
+        val subtitle=visible.singleOrNull{exact(it,subtitleText)}?:return null
+        if(!title.refresh()||!subtitle.refresh()||!exact(title,titleText)||!exact(subtitle,subtitleText)||
+            !title.isVisibleToUser||!subtitle.isVisibleToUser||title.windowId!=subtitle.windowId)return null
         val a=Rect().also(title::getBoundsInScreen);val b=Rect().also(subtitle::getBoundsInScreen)
-        return vs.singleOrNull{node->
-            if(!node.isCheckable||!node.isEnabled||!node.isClickable)false else {
-                val r=Rect().also(node::getBoundsInScreen)
+        val node=visible.singleOrNull{candidate->
+            if(!candidate.isCheckable||!candidate.isEnabled||!candidate.isClickable)false else {
+                val r=Rect().also(candidate::getBoundsInScreen)
                 r.left>=maxOf(a.right,b.right)-16&&r.centerY() in minOf(a.top,b.top)..maxOf(a.bottom,b.bottom)
             }
-        }
+        }?:return null
+        if(!node.refresh()||!title.refresh()||!subtitle.refresh()||!exact(title,titleText)||!exact(subtitle,subtitleText)||
+            !node.isVisibleToUser||!node.isEnabled||!node.isCheckable||!node.isClickable||node.isChecked!=checked||
+            node.windowId!=title.windowId||node.windowId!=subtitle.windowId||node.actionList.none{it.id==AccessibilityNodeInfo.ACTION_CLICK})return null
+        if(!root.refresh()||!root.isVisibleToUser||root.windowId!=node.windowId)return null
+        val top=Rect().also(title::getBoundsInScreen);val bottom=Rect().also(subtitle::getBoundsInScreen)
+        val bounds=Rect().also(node::getBoundsInScreen);val rootBounds=Rect().also(root::getBoundsInScreen)
+        val viewport=exactViewport(title,node,root)?:return null
+        if(exactViewport(subtitle,node,root)!=viewport||top.isEmpty||bottom.isEmpty||bounds.isEmpty||
+            !viewport.contains(top)||!viewport.contains(bottom)||!viewport.contains(bounds)||!rootBounds.contains(bounds)||
+            bounds.left<maxOf(top.right,bottom.right)-16||bounds.centerY() !in minOf(top.top,bottom.top)..maxOf(top.bottom,bottom.bottom))return null
+        val labelBounds=Rect(top).apply{union(bottom)}
+        return PhysicalTouchReceipt(node.windowId,rootBounds,labelBounds,bounds,viewport,bounds.centerX(),bounds.centerY(),checked)
     }
-    private fun prioritySwitch():AccessibilityNodeInfo {
-        for(direction in listOf(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD,AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)){
-            repeat(8){
-                visiblePrioritySwitch()?.let{return it}
-                visibleNodes().firstOrNull{it.isScrollable&&it.actionList.any{a->a.id==direction}}?.performAction(direction)
-                SystemClock.sleep(250)
-            }
-        }
-        return waitFor("Exact priority toggle"){visiblePrioritySwitch()}
+
+    private fun stablePrioritySwitch(checked:Boolean,reveal:Boolean=true):StablePhysicalTouch {
+        val observe={priorityTouchObservation(checked)}
+        if(reveal)revealTouch("优先我选择的分组",observe)
+        return stableTouchReceipt("Exact priority toggle",observe)
     }
+
     private fun enablePriority(){
-        val off=prioritySwitch();assertFalse(off.isChecked)
-        assertTrue(off.performAction(AccessibilityNodeInfo.ACTION_CLICK))
-        var consecutive=0
-        waitFor("Explicit priority on"){
-            val node=visiblePrioritySwitch()?.takeIf{it.refresh()&&it.isChecked&&it.isVisibleToUser&&it.isEnabled}
-            consecutive=if(node!=null)consecutive+1 else 0
-            node?.takeIf{consecutive>=2}
-        }
+        physicalTap(stablePrioritySwitch(false))
+        stablePrioritySwitch(true,reveal=false)
     }
 
     private fun explicitGroup(label:String){
         phase=Phase.GROUP_INITIAL
-        val initial=groupCheck(label)
-        assertTrue("Known group is selected initially",initial.isChecked)
+        val initial=stablePoolCheckbox(label,true)
         phase=Phase.GROUP_DESELECT
-        assertTrue(initial.performAction(AccessibilityNodeInfo.ACTION_CLICK))
-        val unselected=awaitGroupChecked(label,false)
-        assertFalse("User explicitly deselects group",unselected.isChecked)
+        physicalTap(initial)
+        val unselected=stablePoolCheckbox(label,false,reveal=false)
         phase=Phase.GROUP_RESELECT
-        assertTrue(unselected.performAction(AccessibilityNodeInfo.ACTION_CLICK))
-        assertTrue("User explicitly selects only known group",awaitGroupChecked(label,true).isChecked)
+        physicalTap(unselected)
+        stablePoolCheckbox(label,true,reveal=false)
     }
     private fun capture(label:String){
         requireOwner();val bitmap=checkNotNull(automation.takeScreenshot())
@@ -520,9 +536,9 @@ class KnowledgeCastingUiDeviceTest {
                 phase=Phase.V3_POOL_SCOPE
                 val chosenLabel="$engineName · 4 种"
                 val excludedLabel="${checkNotNull(excludedEngine).name} · 1 种"
-                val chosenSource=poolCheck(chosenLabel);assertFalse(chosenSource.isChecked)
-                assertTrue(chosenSource.performAction(AccessibilityNodeInfo.ACTION_CLICK));awaitGroupChecked(chosenLabel,true)
-                assertFalse(poolCheck(excludedLabel).isChecked)
+                physicalTap(stablePoolCheckbox(chosenLabel,false))
+                stablePoolCheckbox(chosenLabel,true,reveal=false)
+                stablePoolCheckbox(excludedLabel,false)
                 phase=Phase.V3_POOL_PREVIEW
                 scrollClick("预览推荐分组");text("核对推荐分组");text("共选择 0 项")
                 assertEquals(initialGroups,groupDao.groups());assertEquals(initialItems,groupDao.items())
@@ -553,12 +569,12 @@ class KnowledgeCastingUiDeviceTest {
                 // Neither disabled group is enabled. The default all-voices
                 // preview must still work, including explicitly ungrouped free.
                 assertTrue(groupDao.enabledGroups().isEmpty())
-                assertFalse(prioritySwitch().isChecked)
+                stablePrioritySwitch(false)
                 scrollClick("排除不想用的音色")
                 for((index,label) in listOf("不要用音色","未选音色").withIndex()){
                     phase=if(index==0)Phase.V3_EXCLUDE_FIRST_ACTION else Phase.V3_EXCLUDE_SECOND_ACTION
                     val off=stablePoolCheckbox(label,false)
-                    assertTrue("Actual exact exclusion action accepted",off.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                    physicalTap(off)
                     phase=if(index==0)Phase.V3_EXCLUDE_FIRST_STATE else Phase.V3_EXCLUDE_SECOND_STATE
                     stablePoolCheckbox(label,true,reveal=false)
                 }
@@ -585,8 +601,8 @@ class KnowledgeCastingUiDeviceTest {
                 // Re-enter explicit priority after catalogue refresh; new group
                 // selection starts unchecked, and exclusions remain in force.
                 enablePriority()
-                val priorGroup=groupCheck(groupName);assertFalse(priorGroup.isChecked)
-                assertTrue(priorGroup.performAction(AccessibilityNodeInfo.ACTION_CLICK));awaitGroupChecked(groupName,true)
+                physicalTap(stablePoolCheckbox(groupName,false))
+                stablePoolCheckbox(groupName,true,reveal=false)
                 phase=Phase.V3_AUTO_PREVIEW
                 click("预览配音方案");text("核对与确认");text("共选择 1 项")
                 scrollFind("原自动音色 → 空闲音色")
@@ -616,6 +632,7 @@ class KnowledgeCastingUiDeviceTest {
                     .put("fixturePriorityGroupEnabled",true).put("autoPreviewNoWrites",true).put("appliedAuto",1)
                     .put("restoredAuto",1).put("protectedRolesPreserved",true).put("otherBookUnchanged",true)
                     .put("existingSeatReserved",true).put("autoSource",true).put("loopbackConnections",0)
+                    .put("interactionPath","PHYSICAL_TOUCH").put("accessibilityAction","NOT_EVALUATED")
             } else {
             enablePriority()
             explicitGroup(groupName)
