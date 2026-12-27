@@ -19,6 +19,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
@@ -90,6 +91,7 @@ class NativeReaderFloatingChromeTest {
                 val style=rememberAppDialogStyle()
                 expectedOpaque=style.surface.copy(alpha=1f).toArgb()
                 val controller=remember { ReaderMenuGlassController() }
+                val glassReady=remember { mutableStateOf(false) }
                 if(glassFallback) {
                     SideEffect {
                         controller.configure(source, UiGlassBlurStrength.MEDIUM,
@@ -106,7 +108,8 @@ class NativeReaderFloatingChromeTest {
                         ReaderFloatingMenuSurface(style,Modifier.heightIn(max=panelMax),onBounds={bounds=it.boundsInRoot()},
                             backdrop=if(glassFallback) {
                                 { ReaderMenuGlassLayer(controller, ReaderMenuGlassSlot.BOTTOM,
-                                    UiGlassBlurStrength.MEDIUM,style.surface,style.surface.copy(alpha=.4f),style.panelRadius) }
+                                    UiGlassBlurStrength.MEDIUM,style.surface,style.surface.copy(alpha=.4f),style.panelRadius,
+                                    glassReady.value) { glassReady.value=it } }
                             } else null){
                             ReaderMenuScrollableBody(PaddingValues(12.dp),6.dp){
                                 ReadMenuSeekBarRow(2,10,true,true,true,style,{actions+="prev"},{actions+="next"},{},{actions+="seek:$it"})
