@@ -14,7 +14,6 @@ import android.os.PowerManager
 import android.os.SystemClock
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.legado.app.constant.AppLog
@@ -398,14 +397,25 @@ class ReadAloudAcousticContinuityDeviceTest {
             appDb.bookDao.update(imported);appDb.bookChapterDao.insert(*chapters.toTypedArray())
             val entry=Intent(ctx,ReadBookActivity::class.java).putExtra("bookUrl",bookUrl)
                 .putExtra("inBookshelf",true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            ActivityScenario.launch<ReadBookActivity>(entry).use{scenario->
-                lateinit var reader:ReadBookActivity
-                scenario.onActivity{reader=it;fixtureReader=it}
+            // ActivityScenario's lifecycle tracker lost its current state when
+            // the real screen slept/woke (STARTED, no finish request). Launch
+            // the exact same-process Activity using Instrumentation instead,
+            // and dispose the actual owned Activity via its normal finish.
+            run playbackCase@{
+                check(ownershipVerified()&&offline()&&power.isInteractive&&!keyguard.isDeviceSecure&&!keyguard.isKeyguardLocked)
+                val reader=bounded("direct native reader launch"){
+                    inst.startActivitySync(entry) as ReadBookActivity
+                }
+                fixtureReader=reader
+                check(reader.packageName==ctx.packageName&&reader.intent.getStringExtra("bookUrl")==bookUrl)
+                result.put("readerDirectLaunch",true);persist()
                 var activityFailure:Throwable?=null
                 try{
                     await("native chapter ready"){main("reader ready"){
-                        reader.hasWindowFocus()&&ReadBook.book?.bookUrl==bookUrl&&
+                        reader.hasWindowFocus()&&!reader.isDestroyed&&!reader.isFinishing&&
+                            ReadBook.callBack===reader&&ReadBook.book?.bookUrl==bookUrl&&ReadBook.inBookshelf&&
                             ReadBook.durChapterIndex==0&&ReadBook.curTextChapter?.isCompleted==true&&ReadBook.chapterSize==2}}
+                    result.put("readerLaunchOwned",true);persist()
                     if(role){
                         await("cached role adjacent layout"){main("adjacent ready"){
                             ReadBook.nextTextChapter?.let{it.isCompleted&&it.chapter.index==1&&it.chapter.bookUrl==bookUrl}==true}}
@@ -437,7 +447,7 @@ class ReadAloudAcousticContinuityDeviceTest {
                             s.receipt.optInt("audioSessionId")>0) initial=s
                         else SystemClock.sleep(150)
                     }
-                    if(initial==null){result.put("outcome","NO_INITIAL_AUDIO");return@use}
+                    if(initial==null){result.put("outcome","NO_INITIAL_AUDIO");return@playbackCase}
                     val first=checkNotNull(initial)
                     check(first.receipt.optInt("cachedFiles")>0&&first.receipt.optLong("cachedBytes")>0)
                     result.put("firstPlayingMs",first.receipt.getLong("timeMs"))
@@ -489,7 +499,15 @@ class ReadAloudAcousticContinuityDeviceTest {
                     if(!power.isInteractive)setScreen(true)
                     main("stop exact audio owner"){if(BaseReadAloudService.isRunningForBook(bookUrl))ReadAloud.stop(reader)}
                     await("fixture service stopped",12_000){!BaseReadAloudService.isRun&&activeService()==null}
-                    result.put("serviceStopped",true)
+                    result.put("serviceStopped",true);persist()
+                    main("normal exact fixture reader finish"){
+                        check(ownershipVerified()&&power.isInteractive&&!keyguard.isDeviceSecure&&!keyguard.isKeyguardLocked)
+                        check(ReadBook.callBack===reader&&ReadBook.book?.bookUrl==bookUrl&&ReadBook.inBookshelf)
+                        check(!reader.isDestroyed&&!reader.isFinishing)
+                        reader.finish()
+                        check(reader.isFinishing){"Normal reader finish did not start"}
+                    }
+                    result.put("readerFinishRequested",true);persist()
                 }catch(cleanup:Throwable){
                     if(activityFailure!=null)activityFailure!!.addSuppressed(cleanup) else throw cleanup
                 }}
@@ -501,10 +519,9 @@ class ReadAloudAcousticContinuityDeviceTest {
             persist()
             if(!power.isInteractive)setScreen(true)
             await("no active playback on cleanup",10_000){!BaseReadAloudService.isRun&&activeService()==null}
-            // ActivityScenario.close() waits for its lifecycle monitor to observe
-            // DESTROYED. ReadBookActivity.onDestroy() calls super first, then
-            // unregisters this reader later. Do not mutate the singleton before
-            // the actual callback has detached, or forcibly unregister an owner.
+            // Require actual Activity destruction AND exact callback detachment.
+            // ReadBookActivity.onDestroy() unregisters this reader after super.
+            // Neither the model nor the fixture is allowed to fake either.
             val detachStart=SystemClock.elapsedRealtime()
             result.put("readerCallbackDetached",false);persist()
             var lastBlocked:JSONObject?=null
@@ -520,7 +537,7 @@ class ReadAloudAcousticContinuityDeviceTest {
                                 .put("isFinishing",(current as? ReadBookActivity)?.isFinishing?:JSONObject.NULL)
                             check(current===fixtureReader){"Unexpected callback owner during fixture disposal"}
                         }
-                        current==null
+                        current==null && fixtureReader?.isDestroyed==true
                     }
                 }
             }catch(detach:Throwable){
@@ -528,10 +545,10 @@ class ReadAloudAcousticContinuityDeviceTest {
                 catch(_:Throwable){detach.addSuppressed(IllegalStateException("Partial detach receipt not persisted"))}
                 throw detach
             }
-            result.put("readerCallbackDetached",true)
+            result.put("readerCallbackDetached",true).put("readerDestroyed",true)
                 .put("readerDetachObservedMs",SystemClock.elapsedRealtime()-detachStart);persist()
             main("clear detached exact fixture reader"){
-                check(ReadBook.callBack==null)
+                check(ReadBook.callBack==null&&fixtureReader?.isDestroyed==true)
                 check(ReadBook.book==null||ReadBook.book?.bookUrl==bookUrl)
                 if(ReadBook.book?.bookUrl==bookUrl){ReadBook.clearTextChapter();ReadBook.book=null}
             }

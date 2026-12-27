@@ -11,6 +11,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import io.legado.app.constant.PreferKey
 import io.legado.app.help.config.LocalConfig
 import io.legado.app.help.config.ReadBookConfig
+import io.legado.app.help.config.ReaderFontWeight
 import io.legado.app.help.crypto.CompatibleProtectedBackupZip
 import io.legado.app.help.reader.ReaderAssetFormat
 import io.legado.app.utils.NetworkUtils
@@ -116,7 +117,7 @@ class ProtectedAppearanceIndependentInstallDeviceTest {
     private fun privateTextSlot()=org.json.JSONArray(localLayoutFiles().getValue(nativeArray)).getJSONObject(0)
     private fun assertDiskLive() {
         for((name,raw) in localLayoutFiles()) {
-            assertEquals("Typed reader owner must persist its actual live value",raw,File(context.filesDir,name).readText())
+            assertTrue("Typed reader owner must persist its actual live value",raw==File(context.filesDir,name).readText())
         }
     }
     private suspend fun setSourceStyle(font:File,bg:File)=withContext(Dispatchers.Main.immediate) {
@@ -140,6 +141,51 @@ class ProtectedAppearanceIndependentInstallDeviceTest {
             ReadBookConfig.saveLayoutFiles()
             assertDiskLive()
         }finally{ReadBookConfig.selectLayout(old)}
+    }
+    /** The fresh synthetic native defaults may still store legacy weight 0
+     * (normal = 400). A normal full restore invokes the local reader repair.
+     * Establish the actual canonical B baseline first, while proving that
+     * this preflight converts only that one semantic representation and
+     * cannot conceal any other owner/field/credential change. */
+    private suspend fun canonicalTargetBaseline():Map<String,String> = withContext(Dispatchers.Main.immediate) {
+        val before=localLayoutFiles()
+        val selectionKeys=setOf(PreferKey.readStyleSelect,PreferKey.epubReadStyleSelect,PreferKey.comicStyleSelect)
+        val selection=prefs.all.filterKeys{it in selectionKeys}
+        val clock=LocalConfig.lastBackup
+        val localKey=LocalConfig.password
+        val localSecret=prefs.getString(PreferKey.webDavPassword,null)
+        val beforeNative=before.getValue(nativeArray)
+        val expectedNative=org.json.JSONArray(beforeNative)
+        assertTrue("Legacy normal weight must mean canonical 400",ReaderFontWeight.normalize(0)==400&&ReaderFontWeight.normalize(400)==400)
+        var legacyCount=0
+        for(i in 0 until expectedNative.length()){
+            val row=expectedNative.getJSONObject(i)
+            val weight=row.getInt("textBold")
+            assertTrue("Synthetic native default weight is neither legacy nor current normal",weight==0||weight==400)
+            if(weight==0){legacyCount++;row.put("textBold",400)}
+        }
+        val legacyField=Regex("""(?m)(^\s*"textBold"\s*:\s*)0(?=\s*[,}])""")
+        assertEquals(legacyCount,legacyField.findAll(beforeNative).count())
+        val expectedNativeRaw=legacyField.replace(beforeNative){it.groupValues[1]+"400"}
+        val first=ReadBookConfig.repairAndReload()
+        val after=localLayoutFiles()
+        assertTrue("Reader owner set changed during canonical fixture preflight",after.keys==before.keys)
+        assertTrue("Canonical preflight may normalize only native normal weight",expectedNativeRaw==after.getValue(nativeArray)&&
+            expectedNative.toString()==org.json.JSONArray(after.getValue(nativeArray)).toString())
+        for(owner in before.keys.filterNot{it==nativeArray})
+            assertTrue("Canonical preflight changed another reader owner",before.getValue(owner)==after.getValue(owner))
+        assertEquals(legacyCount>0,first.readConfigChanged)
+        assertFalse(first.shareConfigChanged)
+        assertDiskLive()
+        val second=ReadBookConfig.repairAndReload()
+        assertFalse(second.readConfigChanged);assertFalse(second.shareConfigChanged)
+        assertTrue("Canonical preflight is not idempotent",after==localLayoutFiles())
+        assertTrue("Canonical preflight changed reader owner selection",selection==prefs.all.filterKeys{it in selectionKeys})
+        assertEquals(clock,LocalConfig.lastBackup)
+        assertTrue("Local archive credential unchanged",localKey==LocalConfig.password)
+        assertTrue("Local cloud credential unchanged",localSecret==prefs.getString(PreferKey.webDavPassword,null))
+        assertDiskLive()
+        after
     }
     private suspend fun write(dir:File,protection:BackupProtection):File {
         check(dir.mkdir())
@@ -205,8 +251,8 @@ class ProtectedAppearanceIndependentInstallDeviceTest {
                     }
                     proof(native,0,"textFont",fontSha,srcFont)
                     proof(nativeArray,0,"bgStr",bgSha,srcBg)
-                    assertEquals(layouts.getValue(native),entryBytes(zip,native).toString(Charsets.UTF_8))
-                    assertEquals(layouts.getValue(nativeArray),entryBytes(zip,nativeArray).toString(Charsets.UTF_8))
+                    assertTrue("Archived native shared layout differs",layouts.getValue(native)==entryBytes(zip,native).toString(Charsets.UTF_8))
+                    assertTrue("Archived native style array differs",layouts.getValue(nativeArray)==entryBytes(zip,nativeArray).toString(Charsets.UTF_8))
                 }
             }
         }finally{inspectKey.fill('\u0000')}
@@ -239,7 +285,7 @@ class ProtectedAppearanceIndependentInstallDeviceTest {
         assertEquals(proof.getString("basicSha"),hash(basic))
         val targetBg=image("fixture-target-$run.png",Color.rgb(217,61,29))
         setTargetStyle(targetBg)
-        val original=localLayoutFiles()
+        val original=canonicalTargetBaseline()
         val originalBg=hash(targetBg)
         assertNotEquals(proof.getString("bgSha"),originalBg)
         val localClock=LocalConfig.lastBackup
@@ -251,7 +297,7 @@ class ProtectedAppearanceIndependentInstallDeviceTest {
             assertTrue(basicPreview.pendingSections.isEmpty())
             assertTrue(Restore.commitPrepared(basicPreview,emptySet()))
         }finally{Restore.discardPrepared(basicPreview)}
-        assertEquals(original,localLayoutFiles())
+        assertTrue("Unselected reader layouts changed",original==localLayoutFiles())
         assertEquals(localClock,LocalConfig.lastBackup);assertTrue("Local archive credential unchanged", localKey==LocalConfig.password)
         assertTrue("Local cloud credential unchanged", localSecret==prefs.getString(PreferKey.webDavPassword,null))
         assertTrue(RestorePendingArchives.list(context).isEmpty())
@@ -261,7 +307,7 @@ class ProtectedAppearanceIndependentInstallDeviceTest {
         try{Restore.prepareFetched(fetched,wrong);fail("Wrong password accepted")}
         catch(_:Restore.ArchivePasswordRejected){}
         assertTrue(wrong.all{it=='\u0000'})
-        assertEquals(original,localLayoutFiles())
+        assertTrue("Unselected reader layouts changed",original==localLayoutFiles())
         val first=Restore.prepareFetched(fetched,password())
         try {
             assertFalse(first.allowRemoteAssets)
@@ -270,7 +316,7 @@ class ProtectedAppearanceIndependentInstallDeviceTest {
                 it.kind==Restore.PendingSectionKind.TYPOGRAPHY_SHARED_TEXT})
             assertFalse(Restore.commitPrepared(first,emptySet()))
         }finally{Restore.discardPrepared(first)}
-        assertEquals(original,localLayoutFiles())
+        assertTrue("Unselected reader layouts changed",original==localLayoutFiles())
         assertTrue("Local archive credential unchanged", localKey==LocalConfig.password)
         assertTrue("Local cloud credential unchanged", localSecret==prefs.getString(PreferKey.webDavPassword,null))
         assertEquals(RestorePendingArchives.State.READY,RestorePendingArchives.list(context).single{it.id==fullSha}.state)
@@ -282,7 +328,7 @@ class ProtectedAppearanceIndependentInstallDeviceTest {
             val pendingType=font.pendingSections.single{it.kind==Restore.PendingSectionKind.TYPOGRAPHY_SHARED_TEXT&&it.fieldName=="textSize"}
             assertTrue(pendingType.available&&pendingType.requiresOverwrite)
             assertTrue(runCatching{Restore.commitPendingSections(font,setOf(selected.token,pendingType.token))}.isFailure)
-            assertEquals(original,localLayoutFiles())
+            assertTrue("Unselected reader layouts changed",original==localLayoutFiles())
             val outcome=Restore.commitPendingSections(font,setOf(selected.token))
             assertEquals(1,outcome.appearanceFieldsApplied)
             assertTrue(Restore.PendingSectionKind.APPEARANCE_SHARED_TEXT in outcome.applied)
@@ -295,8 +341,8 @@ class ProtectedAppearanceIndependentInstallDeviceTest {
         assertTrue(Typeface.createFromFile(restoredPath)!=null)
         assertEquals(27,shared(native).getInt("textSize"))
         assertEquals(6,shared(native).getInt("paddingTop"))
-        assertEquals(original.getValue(epub),localLayoutFiles().getValue(epub))
-        assertEquals(original.getValue(nativeArray),localLayoutFiles().getValue(nativeArray))
+        assertTrue("Unselected EPUB shared typography changed",original.getValue(epub)==localLayoutFiles().getValue(epub))
+        assertTrue("Unselected native styles changed",original.getValue(nativeArray)==localLayoutFiles().getValue(nativeArray))
         assertEquals(originalBg,hash(targetBg))
         val typography=Restore.prepareFetched(Restore.fetchPending(context,fullSha),password())
         try {
@@ -314,8 +360,8 @@ class ProtectedAppearanceIndependentInstallDeviceTest {
         assertEquals(25,shared(native).getInt("paddingTop"))
         assertEquals(restoredPath.absolutePath,shared(native).getString("textFont"))
         assertEquals(proof.getString("fontSha"),hash(restoredPath))
-        assertEquals(original.getValue(epub),localLayoutFiles().getValue(epub))
-        assertEquals(original.getValue(nativeArray),localLayoutFiles().getValue(nativeArray))
+        assertTrue("Unselected EPUB shared typography changed",original.getValue(epub)==localLayoutFiles().getValue(epub))
+        assertTrue("Unselected native styles changed",original.getValue(nativeArray)==localLayoutFiles().getValue(nativeArray))
         assertEquals(targetBg.absolutePath,privateTextSlot().getString("bgStr"))
         assertFalse(File(bgRoot,"fixture-source-$run.png").exists())
         assertEquals(originalBg,hash(targetBg))

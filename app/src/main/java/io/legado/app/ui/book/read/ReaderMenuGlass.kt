@@ -28,6 +28,8 @@ import io.legado.app.ui.widget.compose.safeBackdropTint
 
 internal enum class ReaderMenuGlassSlot { TOP, BOTTOM }
 
+internal data class ReaderMenuOpeningRecording(val revision: Long,val pixels: Int,val captures: Int)
+
 internal enum class ReaderMenuGlassReason {
     DISABLED, SOLID_OPACITY, UNSUPPORTED, NO_SOURCE, TRANSITION, CONTRAST, NOT_MEASURED,
     INITIAL_FALLBACK, INITIAL_TIMEOUT,
@@ -90,6 +92,24 @@ internal fun readerMenuMountSlot(phase: ReaderMenuOpeningPhase, allocation: Read
     slot: ReaderMenuGlassSlot, requested: Boolean): Boolean =
     requested && (allocation.pixels(slot) > 0 ||
         phase == ReaderMenuOpeningPhase.WAITING && allocation.reason == ReaderMenuGlassReason.NOT_MEASURED)
+
+/** Prepare the prospective foreground and tint before native measurement.
+ * This only affects the wholly withheld first layout, never grants pixels or
+ * permits a draw. An exact canonical plan must later match these slots. */
+internal fun readerMenuPrepareSlot(phase: ReaderMenuOpeningPhase, withheld: Boolean,
+    allocation: ReaderMenuGlassPlan, slot: ReaderMenuGlassSlot, requested: Boolean): Boolean =
+    requested && (allocation.pixels(slot) > 0 ||
+        (withheld && phase == ReaderMenuOpeningPhase.WAITING &&
+            allocation.reason == ReaderMenuGlassReason.NOT_MEASURED))
+
+internal fun readerMenuPreparedSlotsMatch(plan: ReaderMenuGlassPlan, topPrepared: Boolean,
+    bottomPrepared: Boolean): Boolean = plan.totalPixels > 0 &&
+    topPrepared == (plan.topPixels > 0) && bottomPrepared == (plan.bottomPixels > 0)
+
+internal fun readerMenuPreparedRevisionsMatch(plan: ReaderMenuGlassPlan, top: Long?, bottom: Long?): Boolean =
+    plan.totalPixels > 0 && (plan.topPixels > 0) == (top != null) &&
+        (plan.bottomPixels > 0) == (bottom != null) &&
+        (top == null || bottom == null || top == bottom)
 
 /** Identical canonical adaptive plan, only inside the original withheld
  * opening deadline. Real host placement and current source/epoch/preferences
@@ -222,8 +242,21 @@ internal class ReaderMenuGlassController {
      * measured card sizes. An already-admitted plan needs no early work.
      * This check itself cannot bind a renderer or allocate pixels. */
     fun hasOpeningMeasuredHosts(candidate: ReaderMenuGlassPlan, top: IntSize, bottom: IntSize): Boolean {
-        if (plan.totalPixels != 0 || candidate.totalPixels <= 0) return false
-        return ReaderMenuGlassSlot.entries.all { slot ->
+        return plan.totalPixels == 0 && candidate.totalPixels > 0 &&
+            hasPlacedHosts(candidate,top,bottom)
+    }
+
+    /** Opening draw lease must still describe the exact current canonical
+     * plan, source, strengths and laid-out host geometry. No binding here. */
+    fun hasOpeningCurrentPlan(expectedSource: ViewGroup?, candidate: ReaderMenuGlassPlan,
+        top: IntSize, bottom: IntSize, topStrength: UiGlassBlurStrength,
+        bottomStrength: UiGlassBlurStrength): Boolean =
+        expectedSource != null && source === expectedSource && candidate.totalPixels > 0 &&
+            plan == candidate && strength == topStrength && secondaryStrength == bottomStrength &&
+            hasPlacedHosts(candidate,top,bottom)
+
+    private fun hasPlacedHosts(candidate: ReaderMenuGlassPlan,top: IntSize,bottom: IntSize): Boolean =
+        ReaderMenuGlassSlot.entries.all { slot ->
             if (candidate.pixels(slot) == 0) true else {
                 val size = if (slot == ReaderMenuGlassSlot.TOP) top else bottom
                 val view = views[slot]
@@ -231,7 +264,6 @@ internal class ReaderMenuGlassController {
                     size.width > 0 && size.height > 0 && view.width == size.width && view.height == size.height
             }
         }
-    }
 
     fun isReady(slot: ReaderMenuGlassSlot): Boolean =
         plan.pixels(slot) > 0 && views[slot]?.glassReady == true
@@ -242,6 +274,18 @@ internal class ReaderMenuGlassController {
         if (expectedSource == null || source !== expectedSource || !isReady(slot)) return null
         val receipt = views[slot]?.nativeCaptureDiagnostics ?: return null
         return receipt.producerRevision?.takeIf { it == receipt.recordedRevision }
+    }
+
+    /** Exact current recorded native host, not the asynchronous UI callback. */
+    fun currentOpeningRecording(slot: ReaderMenuGlassSlot, expectedSource: ViewGroup?): ReaderMenuOpeningRecording? {
+        val currentSource = expectedSource ?: return null
+        val revision = currentRevision(slot,currentSource) ?: return null
+        val view = views[slot] ?: return null
+        if (!view.hasCurrentReaderOpeningRecording(currentSource)) return null
+        val pixels = view.nativeCapturePixels
+        val captures = view.nativeCaptureCount
+        if (revision < 0 || pixels <= 0 || pixels > plan.pixels(slot) || captures <= 0) return null
+        return ReaderMenuOpeningRecording(revision,pixels,captures)
     }
 
     fun clear() {
@@ -330,8 +374,11 @@ internal fun readerAdaptiveAppearance(style: AppDialogStyle, opacityPercent: Int
 }
 
 /** Actual native LiquidGlass underneath original Compose controls.
- * Only renderer readiness permits a translucent tint; no alpha-only fake
- * glass. This full-size passive backdrop never participates in layout/input. */
+ * A visible translucent tint requires renderer readiness. The wholly withheld
+ * initial composition may prepare it prospectively; its owner checks current
+ * native readiness and exact source revisions before allowing any draw.
+ * Opaque native underlay remains installed; no alpha-only fake glass.
+ * This full-size passive backdrop never participates in layout/input. */
 @Composable
 internal fun BoxScope.ReaderMenuGlassLayer(
     controller: ReaderMenuGlassController,
@@ -341,6 +388,7 @@ internal fun BoxScope.ReaderMenuGlassLayer(
     tint: Color,
     radius: Dp,
     ready: Boolean,
+    onNativeReadyNotificationForTest: ((Boolean) -> Unit)? = null,
     onReadyChanged: (Boolean) -> Unit
 ) {
     val density = LocalDensity.current
@@ -390,7 +438,10 @@ internal fun BoxScope.ReaderMenuGlassLayer(
                 enableReaderMenuAdaptiveRenderer(slot == ReaderMenuGlassSlot.BOTTOM)
                 styleView(this)
                 onGlassReadyChanged = { onReadyChanged(it); report(this) }
-                if (BuildConfig.DEBUG) addOnLayoutChangeListener(layoutReporter)
+                if (BuildConfig.DEBUG) {
+                    onReaderNativeReadyNotificationForTest = onNativeReadyNotificationForTest
+                    addOnLayoutChangeListener(layoutReporter)
+                }
                 controller.register(slot, this)
                 report(this)
             }
@@ -401,7 +452,10 @@ internal fun BoxScope.ReaderMenuGlassLayer(
             report(view)
         },
         onRelease = { view ->
-            if (BuildConfig.DEBUG) view.removeOnLayoutChangeListener(layoutReporter)
+            if (BuildConfig.DEBUG) {
+                view.removeOnLayoutChangeListener(layoutReporter)
+                view.onReaderNativeReadyNotificationForTest = null
+            }
             view.onGlassReadyChanged = null
             controller.unregister(slot, view)
             onReadyChanged(controller.isReady(slot))

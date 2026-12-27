@@ -45,10 +45,16 @@ class ReaderMenuGlassControllerTest {
             val admitted = mutableMapOf<StableLiquidGlassView, Int>()
             val configured = mutableMapOf<StableLiquidGlassView, Pair<Long, Int>>()
             val revisions = mutableMapOf<StableLiquidGlassView, Pair<Long?,Long?>>()
+            val recordings = mutableMapOf<StableLiquidGlassView, Pair<Int,Int>>()
+            val currentGeometry = mutableSetOf<StableLiquidGlassView>()
             for (host in listOf(top, bottom, defaultHost)) {
                 host.hardwareAvailable = { true }
                 host.rendererFactory = { ctx, _ -> object : StableGlassRenderer {
                     override val view = View(ctx)
+                    override val capturePixels get() = recordings[host]?.first ?: 0
+                    override val captureCount get() = recordings[host]?.second ?: 0
+                    override fun hasCurrentReaderOpeningRecording(expectedSource: ViewGroup) =
+                        expectedSource === source && host in currentGeometry
                     override val captureDiagnostics: NativeGlassCaptureDiagnostics?
                         get() = revisions[host]?.let { NativeGlassCaptureDiagnostics(it.first,it.second,0,0,0) }
                     override fun configureCapture(intervalMs: Long, pixelBudget: Int) {
@@ -99,6 +105,8 @@ class ReaderMenuGlassControllerTest {
             val early=ReaderMenuGlassPlan.allocateAdaptive(topSize,bottomSize,
                 UiGlassBlurStrength.MEDIUM,UiGlassBlurStrength.MEDIUM)
             assertTrue(controller.hasOpeningMeasuredHosts(early,topSize,bottomSize))
+            assertFalse(controller.hasOpeningCurrentPlan(source,early,topSize,bottomSize,
+                UiGlassBlurStrength.MEDIUM,UiGlassBlurStrength.MEDIUM))
             assertFalse(controller.hasOpeningMeasuredHosts(early,IntSize(999,400),bottomSize))
             assertFalse(controller.hasOpeningMeasuredHosts(early,topSize,IntSize.Zero))
             assertFalse(controller.hasOpeningMeasuredHosts(ReaderMenuGlassPlan(),topSize,bottomSize))
@@ -110,6 +118,17 @@ class ReaderMenuGlassControllerTest {
                 settle()
             }
             configure(UiGlassBlurStrength.MEDIUM, 750)
+            val current = ReaderMenuGlassPlan.allocate(true,topSize,bottomSize,UiGlassBlurStrength.MEDIUM)
+            assertTrue(controller.hasOpeningCurrentPlan(source,current,topSize,bottomSize,
+                UiGlassBlurStrength.MEDIUM,UiGlassBlurStrength.MEDIUM))
+            assertFalse(controller.hasOpeningCurrentPlan(source,early,topSize,bottomSize,
+                UiGlassBlurStrength.MEDIUM,UiGlassBlurStrength.MEDIUM))
+            assertFalse(controller.hasOpeningCurrentPlan(root,current,topSize,bottomSize,
+                UiGlassBlurStrength.MEDIUM,UiGlassBlurStrength.MEDIUM))
+            assertFalse(controller.hasOpeningCurrentPlan(source,current,IntSize(999,400),bottomSize,
+                UiGlassBlurStrength.MEDIUM,UiGlassBlurStrength.MEDIUM))
+            assertFalse(controller.hasOpeningCurrentPlan(source,current,topSize,bottomSize,
+                UiGlassBlurStrength.MEDIUM,UiGlassBlurStrength.LOW))
             assertTrue(top.glassReady)
             assertTrue(bottom.glassReady)
             assertEquals(1_150_000, admitted.values.sum())
@@ -123,6 +142,24 @@ class ReaderMenuGlassControllerTest {
             assertNull(controller.currentRevision(ReaderMenuGlassSlot.TOP,source))
             revisions[top] = 5L to 5L
             assertEquals(5L,controller.currentRevision(ReaderMenuGlassSlot.TOP,source))
+            assertNull(controller.currentOpeningRecording(ReaderMenuGlassSlot.TOP,source))
+            recordings[top] = 4 to 1
+            assertNull(controller.currentOpeningRecording(ReaderMenuGlassSlot.TOP,source))
+            currentGeometry.add(top)
+            assertEquals(ReaderMenuOpeningRecording(5L,4,1),
+                controller.currentOpeningRecording(ReaderMenuGlassSlot.TOP,source))
+            assertNull(controller.currentOpeningRecording(ReaderMenuGlassSlot.TOP,root))
+            currentGeometry.remove(top)
+            assertNull(controller.currentOpeningRecording(ReaderMenuGlassSlot.TOP,source))
+            currentGeometry.add(top)
+            recordings[top] = 400001 to 1
+            assertNull(controller.currentOpeningRecording(ReaderMenuGlassSlot.TOP,source))
+            recordings[top] = 4 to 0
+            assertNull(controller.currentOpeningRecording(ReaderMenuGlassSlot.TOP,source))
+            recordings[top] = 4 to 1
+            revisions[top] = 6L to 5L
+            assertNull(controller.currentOpeningRecording(ReaderMenuGlassSlot.TOP,source))
+            revisions[top] = 5L to 5L
             assertNull(controller.currentRevision(ReaderMenuGlassSlot.TOP,root))
             assertNull(controller.currentRevision(ReaderMenuGlassSlot.TOP,null))
             revisions[bottom] = (null as Long?) to 5L

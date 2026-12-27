@@ -55,6 +55,8 @@ internal interface StableGlassRenderer {
     val captureCount: Int get() = 0
     val capturePixels: Int get() = 0
     val captureDiagnostics: NativeGlassCaptureDiagnostics? get() = null
+    /** Opening-only exact draw lease, fail closed for ordinary renderers. */
+    fun hasCurrentReaderOpeningRecording(expectedSource: ViewGroup): Boolean = false
     fun init(source: ViewGroup)
     fun updateParameters()
     fun configureCapture(intervalMs: Long, pixelBudget: Int) = Unit
@@ -486,10 +488,15 @@ class StableLiquidGlassView @JvmOverloads constructor(
         applyConfigNow()
     }
     var onGlassReadyChanged: ((Boolean) -> Unit)? = null
+    /** Actual renderer notification, distinct from synchronous wrapper/update reads. */
+    internal var onReaderNativeReadyNotificationForTest: ((Boolean) -> Unit)? = null
     val glassReady: Boolean get() = glass?.isReady == true && boundSource === sampleSource
     internal val nativeCaptureCount: Int get() = glass?.captureCount ?: 0
     internal val nativeCapturePixels: Int get() = glass?.capturePixels ?: 0
     internal val nativeCaptureDiagnostics: NativeGlassCaptureDiagnostics? get() = glass?.captureDiagnostics
+    internal fun hasCurrentReaderOpeningRecording(expectedSource: ViewGroup): Boolean =
+        glassReady && sampleSource === expectedSource && boundSource === expectedSource &&
+            glass?.hasCurrentReaderOpeningRecording(expectedSource) == true
 
     internal fun drawCachedRawBackdrop(canvas: Canvas, consumer: View, windowX: Float,
         windowY: Float, sampleWidth: Int, sampleHeight: Int): Boolean =
@@ -836,8 +843,11 @@ class StableLiquidGlassView @JvmOverloads constructor(
             config = nextConfig
             glass = nextGlass
             nextGlass.configureCapture(captureIntervalMs, capturePixelBudget)
-            nextGlass.onReadyChanged {
-                if (glass === nextGlass && boundSource === sampleSource) reportReady()
+            nextGlass.onReadyChanged { actualReady ->
+                if (glass === nextGlass && boundSource === sampleSource) {
+                    if (BuildConfig.DEBUG) onReaderNativeReadyNotificationForTest?.invoke(actualReady)
+                    reportReady()
+                }
             }
             addView(nextGlass.view, 0, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
             layoutAdaptiveReaderChild()

@@ -97,6 +97,11 @@ import io.legado.app.lib.theme.UiGlassSurfaceSettings
 import io.legado.app.lib.theme.rememberUiGlassSurface
 import io.legado.app.lib.theme.UiDesignPreferences
 import io.legado.app.lib.theme.bottomBackground
+import io.legado.app.lib.theme.accentColor
+import io.legado.app.lib.theme.primaryColor
+import io.legado.app.lib.theme.primaryTextColor
+import io.legado.app.lib.theme.secondaryTextColor
+import io.legado.app.lib.theme.themeCardColorOrDefault
 import io.legado.app.lib.theme.rememberThemeUiPalette
 import io.legado.app.lib.theme.titleTypeface
 import io.legado.app.lib.theme.uiTypeface
@@ -400,6 +405,11 @@ class ReadMenu @JvmOverloads constructor(
     private var savedDescendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
     private data class OpeningPreferences(val glass: Boolean,
         val top: UiGlassSurfaceSettings, val bottom: UiGlassSurfaceSettings)
+    private data class OpeningThemeInputs(val base: Int,val card: Int,val primary: Int,
+        val accent: Int,val text: Int,val secondary: Int,val uiMode: Int)
+    private fun currentOpeningThemeInputs(base: Int = menuBaseColor()) = OpeningThemeInputs(
+        base,context.themeCardColorOrDefault(),context.primaryColor,context.accentColor,
+        context.primaryTextColor,context.secondaryTextColor,context.resources.configuration.uiMode)
     private var openingPreferences: OpeningPreferences? = null
     private var explicitPreferenceChange = false
     private var presentationStarted = false
@@ -414,13 +424,23 @@ class ReadMenu @JvmOverloads constructor(
     private var firstVisibleFrame: ReaderMenuVisibleFrame? = null
     private var committedFrame: ReaderMenuVisibleFrame? = null
 
-    /** Debug-only per-opening timing, independent of Compose state and no content. */
+    /** Debug-only per-opening timing, independent of Compose state and no content.
+     * Draw proof binds the already committed palette to the synchronous native
+     * recording; the asynchronous notification is tracked separately. */
     internal data class OpeningStageSize(val atMs: Long, val width: Int, val height: Int)
+    internal data class OpeningDrawProof(
+        val paletteEpoch: Long, val paletteCommittedMs: Long, val palette: ReaderMenuVisibleFrame,
+        val topReadyMs: Long?, val bottomReadyMs: Long?,
+        val top: ReaderMenuOpeningRecording?, val bottom: ReaderMenuOpeningRecording?,
+        val topSize: OpeningStageSize, val bottomSize: OpeningStageSize,
+        val topPixels: Int, val bottomPixels: Int
+    )
     internal data class OpeningStageTrace(
         val topMeasure: OpeningStageSize? = null, val bottomMeasure: OpeningStageSize? = null,
         val positivePlanMs: Long? = null, val topPixels: Int? = null, val bottomPixels: Int? = null,
         val topReadyCallbackMs: Long? = null, val bottomReadyCallbackMs: Long? = null,
-        val topAdmittedReadyMs: Long? = null, val bottomAdmittedReadyMs: Long? = null
+        val topAdmittedReadyMs: Long? = null, val bottomAdmittedReadyMs: Long? = null,
+        val drawProof: OpeningDrawProof? = null
     )
     private var openingStageTrace: OpeningStageTrace? = null
     internal val openingStagesForTest: OpeningStageTrace?
@@ -563,9 +583,11 @@ class ReadMenu @JvmOverloads constructor(
             // Native source capture runs at pre-draw. Recheck the actual live
             // renderer at this first permitted draw, not just the earlier
             // Compose readiness callback (layout/source can change in between).
-            if (closeEpoch == null && openingPhase == ReaderMenuOpeningPhase.GLASS &&
+            if (canvas.isHardwareAccelerated && closeEpoch == null && (openingPhase == ReaderMenuOpeningPhase.WAITING ||
+                    openingPhase == ReaderMenuOpeningPhase.GLASS) &&
                 openingDrawReady?.invoke() == true) {
                 openingDrawReady = null
+                openingPhase = ReaderMenuOpeningPhase.GLASS
                 setMenuDrawWithheld(false)
             } else {
                 if (io.legado.app.BuildConfig.DEBUG) suppressedDraws++
@@ -636,9 +658,12 @@ class ReadMenu @JvmOverloads constructor(
     // region Compose content
     @Composable
     private fun ReadMenuContent() {
-        colorTick
+        val compositionColorTick = colorTick
+        val compositionEpoch = presentationEpoch
         val themeSignature = rememberThemeUiPalette().signature
-        val originalStyle = rememberReadMenuStyle()
+        val compositionBaseColor = menuBaseColor()
+        val compositionThemeInputs = if (menuDrawWithheld) currentOpeningThemeInputs(compositionBaseColor) else null
+        val originalStyle = rememberReadMenuStyle(compositionBaseColor)
         val topSetting = rememberUiGlassSurface(UiGlassSurface.READER_TOP)
         val bottomSetting = rememberUiGlassSurface(UiGlassSurface.READER_BOTTOM)
         val style = originalStyle.copy(surface = originalStyle.surface.copy(alpha = 1f))
@@ -689,8 +714,40 @@ class ReadMenu @JvmOverloads constructor(
         // without inserting a fresh AndroidView/Box into the ready card.
         val mountTopHost = readerMenuMountSlot(phase,allocation,ReaderMenuGlassSlot.TOP,topAppearance != null)
         val mountBottomHost = readerMenuMountSlot(phase,allocation,ReaderMenuGlassSlot.BOTTOM,bottomAppearance != null)
-        val topStyle = if (topGlass) topAppearance?.style ?: style else style
-        val bottomStyle = if (bottomGlass) bottomAppearance?.style ?: style else style
+        // The hidden first composition owns the exact prospective optical
+        // palette, so real native readiness can be admitted by dispatchDraw
+        // without waiting another complete composition/layout. It still
+        // cannot draw unless actual measured allocation matches these slots.
+        val prepareTop = readerMenuPrepareSlot(phase,menuDrawWithheld,allocation,
+            ReaderMenuGlassSlot.TOP,topAppearance != null)
+        val prepareBottom = readerMenuPrepareSlot(phase,menuDrawWithheld,allocation,
+            ReaderMenuGlassSlot.BOTTOM,bottomAppearance != null)
+        val preparingFirstDraw = menuDrawWithheld && (phase == ReaderMenuOpeningPhase.WAITING ||
+            phase == ReaderMenuOpeningPhase.GLASS)
+        val prospectiveTop = preparingFirstDraw && prepareTop
+        val prospectiveBottom = preparingFirstDraw && prepareBottom
+        // Observe callback state for later live updates without allowing its
+        // posted notification to delay the first actual native-ready draw.
+        val topTintPrepared = if (prospectiveTop) true else {
+            topNativeReady
+            controller.isReady(ReaderMenuGlassSlot.TOP)
+        }
+        val bottomTintPrepared = if (prospectiveBottom) true else {
+            bottomNativeReady
+            controller.isReady(ReaderMenuGlassSlot.BOTTOM)
+        }
+        val topStyle = if (prepareTop) topAppearance?.style ?: style else style
+        val bottomStyle = if (prepareBottom) bottomAppearance?.style ?: style else style
+        fun frame(plan: ReaderMenuGlassPlan, f: ReaderMenuOpeningPhase,
+            topReady: Boolean, bottomReady: Boolean) =
+            ReaderMenuVisibleFrame(f,topReady,bottomReady,
+                topStyle.surface.toArgb(),bottomStyle.surface.toArgb(),
+                topStyle.primaryText.toArgb(),bottomStyle.primaryText.toArgb(),
+                topStyle.secondaryText.toArgb(),bottomStyle.secondaryText.toArgb(),
+                topStyle.accent.toArgb(),bottomStyle.accent.toArgb(),
+                if (topReady) topAppearance?.tint?.toArgb() else null,
+                if (bottomReady) bottomAppearance?.tint?.toArgb() else null,
+                plan.reason)
         LaunchedEffect(allocation,topSetting,bottomSetting,topAppearance,bottomAppearance) {
             if (io.legado.app.BuildConfig.DEBUG) android.util.Log.d("LegadoReaderMenuGlass",
                 "menu admission=${allocation.reason} requested=${allocation.topRequested}+${allocation.bottomRequested} " +
@@ -703,16 +760,16 @@ class ReadMenu @JvmOverloads constructor(
         // the truly placed passive hosts in global layout, before pre-draw;
         // binding inside Compose measurement could recursively add a child.
         // SideEffect and native dispatch still own palette and fresh-revision gates.
-        DisposableEffect(controller,presentationEpoch,phase,closeEpoch,sampleSource,
-            currentPreferences,colorTick,topStrength,bottomStrength,unavailable,allocation.reason) {
+        DisposableEffect(controller,compositionEpoch,phase,closeEpoch,sampleSource,
+            currentPreferences,compositionColorTick,topStrength,bottomStrength,unavailable,allocation.reason) {
             var dispose: (() -> Unit)? = null
             if (phase == ReaderMenuOpeningPhase.WAITING && menuDrawWithheld && closeEpoch == null &&
                 unavailable == null && allocation.reason == ReaderMenuGlassReason.NOT_MEASURED &&
                 sampleSource is GlassContentRevisionSource && isAttachedToWindow) {
                 val observer = viewTreeObserver
                 if (observer.isAlive) {
-                    val expectedEpoch = presentationEpoch
-                    val expectedColorTick = colorTick
+                    val expectedEpoch = compositionEpoch
+                    val expectedColorTick = compositionColorTick
                     val expectedSource = sampleSource
                     lateinit var listener: ViewTreeObserver.OnGlobalLayoutListener
                     lateinit var remove: () -> Unit
@@ -784,25 +841,18 @@ class ReadMenu @JvmOverloads constructor(
         SideEffect {
             if (changedByUser && !menuDrawWithheld) explicitPreferenceChange = true
             controller.configure(sampleSource, topStrength, allocation, bottomStrength)
-            val currentTopReady = topGlass && topNativeReady && controller.isReady(ReaderMenuGlassSlot.TOP)
-            val currentBottomReady = bottomGlass && bottomNativeReady && controller.isReady(ReaderMenuGlassSlot.BOTTOM)
+            val currentTopReady = topGlass && controller.isReady(ReaderMenuGlassSlot.TOP)
+            val currentBottomReady = bottomGlass && controller.isReady(ReaderMenuGlassSlot.BOTTOM)
             if (io.legado.app.BuildConfig.DEBUG) noteOpeningAllocation(allocation,currentTopReady,currentBottomReady)
             val opening = closeEpoch == null && topMenuVisibility.targetState && bottomMenuVisibility.targetState
             val decision = if (opening) readerMenuOpeningDecision(phase,unavailable,allocation,
                 currentTopReady,currentBottomReady) else phase
-            // The current composition already has the correct contrast palette
-            // AND the tint corresponding to its native readiness. Release
-            // native drawing only after this commit, on the same UI thread.
+            // The current composition already commits its contrast palette
+            // and prospective tint while withheld. The actual current native
+            // draw lease, not this receipt alone, permits visible drawing.
             if (io.legado.app.BuildConfig.DEBUG) {
                 appliedGlassPlanForTest = strength to allocation
-                committedFrame = ReaderMenuVisibleFrame(decision,currentTopReady,currentBottomReady,
-                    topStyle.surface.toArgb(),bottomStyle.surface.toArgb(),
-                    topStyle.primaryText.toArgb(),bottomStyle.primaryText.toArgb(),
-                    topStyle.secondaryText.toArgb(),bottomStyle.secondaryText.toArgb(),
-                    topStyle.accent.toArgb(),bottomStyle.accent.toArgb(),
-                    if (currentTopReady) topAppearance?.tint?.toArgb() else null,
-                    if (currentBottomReady) bottomAppearance?.tint?.toArgb() else null,
-                    allocation.reason)
+                committedFrame = frame(allocation,decision,currentTopReady,currentBottomReady)
             }
             if (opening && openingPhase == phase) {
                 if (phase == ReaderMenuOpeningPhase.WAITING && decision == ReaderMenuOpeningPhase.COMMIT_SOLID) {
@@ -812,36 +862,66 @@ class ReadMenu @JvmOverloads constructor(
                             it.opacityPercent < 100 }) ReaderMenuGlassReason.CONTRAST else allocation.reason
                 }
                 if (decision != phase) openingPhase = decision
-                if (decision == ReaderMenuOpeningPhase.GLASS && menuDrawWithheld) {
-                    // The palette/tint in this committed composition must
-                    // match the ready slots; the draw guard also rechecks
-                    // renderer validity after the next real pre-draw.
-                    val admittedEpoch = presentationEpoch
-                    val admittedColorTick = colorTick
-                    openingDrawReady = if (allocation.totalPixels > 0 &&
-                        (!topGlass || currentTopReady) && (!bottomGlass || currentBottomReady)) {
-                        {
-                            if (presentationEpoch != admittedEpoch || readerMenuGlassSourceState !== sampleSource ||
-                                colorTick != admittedColorTick || currentOpeningPreferences() != currentPreferences ||
-                                AppConfig.isEInkMode || !UiDesignPreferences.isGlassHardwareAllowed(context))
-                                false
-                            else {
-                                // A ready boolean can legitimately retain a
-                                // throttled old recording during real damage.
-                                // Only the first visible frame waits for the
-                                // exact current producer generation. The live
-                                // renderer's later interval policy is unchanged.
-                                val topRev = if (topGlass)
-                                    controller.currentRevision(ReaderMenuGlassSlot.TOP,sampleSource) else null
-                                val bottomRev = if (bottomGlass)
-                                    controller.currentRevision(ReaderMenuGlassSlot.BOTTOM,sampleSource) else null
-                                val current = (!topGlass || topRev != null) && (!bottomGlass || bottomRev != null)
-                                if (current && io.legado.app.BuildConfig.DEBUG) {
-                                    firstVisibleTopRevision = topRev
-                                    firstVisibleBottomRevision = bottomRev
-                                }
-                                current
+                if ((decision == ReaderMenuOpeningPhase.WAITING || decision == ReaderMenuOpeningPhase.GLASS) &&
+                    menuDrawWithheld) {
+                    // This SideEffect certifies that these exact prospective
+                    // foregrounds and tint are already applied in Compose.
+                    // The real draw checks current placed hosts, their actual
+                    // allocation and fresh producer receipts. No readiness-only
+                    // callback or guessed size can admit a visible frame.
+                    val preparedEpoch = compositionEpoch
+                    val preparedColorTick = compositionColorTick
+                    val preparedSource = sampleSource
+                    val preparedPaletteMs = if (io.legado.app.BuildConfig.DEBUG) SystemClock.uptimeMillis() else 0L
+                    val preparedPalette = if (io.legado.app.BuildConfig.DEBUG)
+                        frame(allocation,ReaderMenuOpeningPhase.GLASS,prepareTop,prepareBottom) else null
+                    openingDrawReady = if (unavailable == null && (prepareTop || prepareBottom) &&
+                        preparedSource is GlassContentRevisionSource) {
+                        ready@{
+                            fun timeLeft() = (readerMenuInitialWaitRemaining(openingPhase,menuDrawWithheld,
+                                closeEpoch != null,presentationStartedMs,SystemClock.uptimeMillis()) ?: 0L) > 0L
+                            if (!timeLeft() || !presentationStarted || presentationEpoch != preparedEpoch ||
+                                colorTick != preparedColorTick || readerMenuGlassSourceState !== preparedSource ||
+                                !preparedSource.isAttachedToWindow || !preparedSource.isShown ||
+                                !isAttachedToWindow || !isShown ||
+                                !topMenuVisibility.targetState || !bottomMenuVisibility.targetState)
+                                return@ready false
+                            val top = measuredTop
+                            val bottom = measuredBottom
+                            val realPlan = ReaderMenuGlassPlan.allocateAdaptive(top,bottom,topStrength,bottomStrength)
+                            if (!readerMenuPreparedSlotsMatch(realPlan,prepareTop,prepareBottom) ||
+                                !controller.hasOpeningCurrentPlan(preparedSource,realPlan,top,bottom,topStrength,bottomStrength))
+                                return@ready false
+                            if ((prepareTop && !controller.isReady(ReaderMenuGlassSlot.TOP)) ||
+                                (prepareBottom && !controller.isReady(ReaderMenuGlassSlot.BOTTOM)))
+                                return@ready false
+                            if (currentOpeningPreferences() != currentPreferences || AppConfig.isEInkMode ||
+                                !UiDesignPreferences.isGlassHardwareAllowed(context) ||
+                                compositionThemeInputs != currentOpeningThemeInputs() || !timeLeft())
+                                return@ready false
+                            val topRecord = if (prepareTop)
+                                controller.currentOpeningRecording(ReaderMenuGlassSlot.TOP,preparedSource) else null
+                            val bottomRecord = if (prepareBottom)
+                                controller.currentOpeningRecording(ReaderMenuGlassSlot.BOTTOM,preparedSource) else null
+                            if (!readerMenuPreparedRevisionsMatch(realPlan,topRecord?.revision,bottomRecord?.revision) ||
+                                !timeLeft()) return@ready false
+                            if (io.legado.app.BuildConfig.DEBUG) {
+                                val palette = checkNotNull(preparedPalette)
+                                firstVisibleTopRevision = topRecord?.revision
+                                firstVisibleBottomRevision = bottomRecord?.revision
+                                noteOpeningAllocation(realPlan,prepareTop,prepareBottom)
+                                val readyAt = SystemClock.uptimeMillis()
+                                openingStageTrace = openingStageTrace?.copy(drawProof = OpeningDrawProof(
+                                    preparedEpoch,preparedPaletteMs,palette,
+                                    readyAt.takeIf { prepareTop },readyAt.takeIf { prepareBottom },
+                                    topRecord,bottomRecord,
+                                    OpeningStageSize(readyAt,top.width,top.height),
+                                    OpeningStageSize(readyAt,bottom.width,bottom.height),
+                                    realPlan.topPixels,realPlan.bottomPixels))
+                                appliedGlassPlanForTest = strength to realPlan
+                                committedFrame = palette.copy(reason = realPlan.reason)
                             }
+                            true
                         }
                     } else null
                     if (openingDrawReady != null) invalidate()
@@ -910,12 +990,15 @@ class ReadMenu @JvmOverloads constructor(
                             }) {
                             if (mountTopHost && topAppearance != null) {
                                 ReaderMenuGlassLayer(controller, ReaderMenuGlassSlot.TOP, topStrength,
-                                    style.surface, topAppearance.tint, topRadius,topNativeReady) {
-                                    if (io.legado.app.BuildConfig.DEBUG && it) noteOpeningNativeReady(ReaderMenuGlassSlot.TOP)
+                                    style.surface, topAppearance.tint, topRadius,topTintPrepared,
+                                    onNativeReadyNotificationForTest = if (io.legado.app.BuildConfig.DEBUG) {
+                                        { ready: Boolean -> if (ready) noteOpeningNativeReady(ReaderMenuGlassSlot.TOP) }
+                                    } else null) {
                                     topNativeReady = it
+                                    if (it && menuDrawWithheld) invalidate()
                                 }
                             }
-                            val surfaceColor = if (topGlass) Color.Transparent else style.surface
+                            val surfaceColor = if (prepareTop) Color.Transparent else style.surface
                             Column(Modifier.fillMaxWidth().background(surfaceColor)) {
                     // Toolbar（书名 + 换源/刷新/缓存 + 三点菜单）
                     ReadMenuTitleBar(
@@ -1013,9 +1096,12 @@ class ReadMenu @JvmOverloads constructor(
                         {
                             val radius = style.panelRadius.coerceIn(24.dp, 32.dp)
                             ReaderMenuGlassLayer(controller, ReaderMenuGlassSlot.BOTTOM, bottomStrength,
-                                style.surface, bottomAppearance.tint, radius,bottomNativeReady) {
-                                if (io.legado.app.BuildConfig.DEBUG && it) noteOpeningNativeReady(ReaderMenuGlassSlot.BOTTOM)
+                                style.surface, bottomAppearance.tint, radius,bottomTintPrepared,
+                                onNativeReadyNotificationForTest = if (io.legado.app.BuildConfig.DEBUG) {
+                                    { ready: Boolean -> if (ready) noteOpeningNativeReady(ReaderMenuGlassSlot.BOTTOM) }
+                                } else null) {
                                 bottomNativeReady = it
+                                if (it && menuDrawWithheld) invalidate()
                             }
                         }
                     } else null
@@ -1166,8 +1252,8 @@ class ReadMenu @JvmOverloads constructor(
     fun menuChromeBackgroundColor(): Int = ReaderSheetStyle.resolve(context, menuBaseColor()).surface
 
     @Composable
-    private fun rememberReadMenuStyle(): AppDialogStyle {
-        val style = rememberReaderMenuDialogStyle(menuBaseColor())
+    private fun rememberReadMenuStyle(baseColor: Int): AppDialogStyle {
+        val style = rememberReaderMenuDialogStyle(baseColor)
         return style.copy(onAccent = Color(ReaderSheetStyle.readableColor(
             style.onAccent.toArgb(), intArrayOf(style.accent.toArgb()),
         )))

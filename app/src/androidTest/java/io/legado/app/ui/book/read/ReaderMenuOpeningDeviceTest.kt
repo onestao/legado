@@ -146,6 +146,15 @@ class ReaderMenuOpeningDeviceTest {
         .put("observedMs",row.observedMs).put("shown",row.shown).put("pre",receipt(row.pre)).put("post",receipt(row.post))
     private fun stageSize(s:ReadMenu.OpeningStageSize?):Any=s?.let{JSONObject().put("atMs",it.atMs)
         .put("width",it.width).put("height",it.height)} ?: JSONObject.NULL
+    private fun openingRecording(r:ReaderMenuOpeningRecording?):Any=r?.let{JSONObject()
+        .put("revision",it.revision).put("pixels",it.pixels).put("captures",it.captures)} ?: JSONObject.NULL
+    private fun drawProof(p:ReadMenu.OpeningDrawProof?):Any=p?.let{JSONObject()
+        .put("paletteEpoch",it.paletteEpoch).put("paletteCommittedMs",it.paletteCommittedMs)
+        .put("palette",frame(it.palette)).put("topReadyMs",it.topReadyMs ?: JSONObject.NULL)
+        .put("bottomReadyMs",it.bottomReadyMs ?: JSONObject.NULL)
+        .put("top",openingRecording(it.top)).put("bottom",openingRecording(it.bottom))
+        .put("topSize",stageSize(it.topSize)).put("bottomSize",stageSize(it.bottomSize))
+        .put("topPixels",it.topPixels).put("bottomPixels",it.bottomPixels)} ?: JSONObject.NULL
     private fun stages(s:ReadMenu.OpeningStageTrace?):Any=s?.let{JSONObject()
         .put("topMeasure",stageSize(it.topMeasure)).put("bottomMeasure",stageSize(it.bottomMeasure))
         .put("positivePlanMs",it.positivePlanMs ?: JSONObject.NULL)
@@ -153,7 +162,8 @@ class ReaderMenuOpeningDeviceTest {
         .put("topReadyCallbackMs",it.topReadyCallbackMs ?: JSONObject.NULL)
         .put("bottomReadyCallbackMs",it.bottomReadyCallbackMs ?: JSONObject.NULL)
         .put("topAdmittedReadyMs",it.topAdmittedReadyMs ?: JSONObject.NULL)
-        .put("bottomAdmittedReadyMs",it.bottomAdmittedReadyMs ?: JSONObject.NULL)} ?: JSONObject.NULL
+        .put("bottomAdmittedReadyMs",it.bottomAdmittedReadyMs ?: JSONObject.NULL)
+        .put("drawProof",drawProof(it.drawProof))} ?: JSONObject.NULL
     private fun requireGlass(r:ReaderMenuOpeningReceipt){
         assertEquals("No solid fallback after a healthy opening",ReaderMenuOpeningPhase.GLASS,r.phase)
         assertFalse(r.withheld)
@@ -359,7 +369,9 @@ class ReaderMenuOpeningDeviceTest {
                     val opened=SystemClock.uptimeMillis()
                     val diagnostic=JSONObject().put("open",index).put("tapMs",opened)
                         .put("firstCaptureStartMs",JSONObject.NULL).put("firstCaptureEndMs",JSONObject.NULL)
-                        .put("first",JSONObject.NULL).put("stagesAtFirst",JSONObject.NULL).put("lastStages",JSONObject.NULL)
+                        .put("first",JSONObject.NULL).put("stagesAtFirst",JSONObject.NULL)
+                        .put("stagesAtSettled",JSONObject.NULL).put("settledObservedMs",JSONObject.NULL)
+                        .put("lastStages",JSONObject.NULL)
                     diagnostics.put(diagnostic)
                     try{
                         val point=main("touch center"){rect(native).let{it.centerX() to it.centerY()}}
@@ -390,7 +402,16 @@ class ReaderMenuOpeningDeviceTest {
                         await("both live native lenses"){main("ready lenses"){lenses(menu).let{
                             it.size==2&&it.all{v->v.glassReady&&v.nativeCapturePixels>0&&v.nativeCaptureCount>0}
                         }}}
-                        val settled=main("settled receipt"){checkNotNull(menu.openingPresentationForTest)}
+                        val settledObservation=main("settled receipt"){Triple(
+                            checkNotNull(menu.openingPresentationForTest),menu.openingStagesForTest,SystemClock.uptimeMillis())}
+                        val settled=settledObservation.first
+                        diagnostic.put("stagesAtSettled",stages(settledObservation.second))
+                            .put("settledObservedMs",settledObservation.third)
+                        persist()
+                        val settledStages=checkNotNull(settledObservation.second)
+                        assertNotNull("Actual top native callback received by settled",settledStages.topReadyCallbackMs)
+                        assertNotNull("Actual bottom native callback received by settled",settledStages.bottomReadyCallbackMs)
+                        assertNotNull("Exact current native recording and committed palette at draw",observation.stages?.drawProof)
                         screenshot(out,prefix+"-settled").recycle()
                         requireGlass(settled)
                         assertEquals(first.epoch,settled.epoch);assertEquals(first.firstVisible,settled.firstVisible)

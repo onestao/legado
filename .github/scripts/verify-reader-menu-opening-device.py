@@ -112,11 +112,14 @@ def verify(path):
         assert o["firstCaptureEndMs"]-o["firstCaptureStartMs"]<=10000
         # Extra diagnostic evidence, not a substitute for any original gate.
         d=all_receipts["diagnostics"][i-1]
-        assert set(d)=={"open","tapMs","firstCaptureStartMs","firstCaptureEndMs","first","stagesAtFirst","lastStages"}
+        assert set(d)=={"open","tapMs","firstCaptureStartMs","firstCaptureEndMs","first","stagesAtFirst",
+                        "stagesAtSettled","settledObservedMs","lastStages"}
         for k in ("open","tapMs","firstCaptureStartMs","firstCaptureEndMs","first"):assert d[k]==o[k]
         stage_keys={"topMeasure","bottomMeasure","positivePlanMs","topPixels","bottomPixels",
-                    "topReadyCallbackMs","bottomReadyCallbackMs","topAdmittedReadyMs","bottomAdmittedReadyMs"}
-        for s in (d["stagesAtFirst"],d["lastStages"]):
+                    "topReadyCallbackMs","bottomReadyCallbackMs","topAdmittedReadyMs","bottomAdmittedReadyMs","drawProof"}
+        first_stage=d["stagesAtFirst"];settled_stage=d["stagesAtSettled"];last_stage=d["lastStages"]
+        settled_observed=integer(d["settledObservedMs"],first["firstVisibleMs"])
+        for s in (first_stage,settled_stage,last_stage):
             assert isinstance(s,dict) and set(s)==stage_keys
             for k in ("topMeasure","bottomMeasure"):
                 measured=s[k];assert isinstance(measured,dict) and set(measured)=={"atMs","width","height"}
@@ -125,9 +128,50 @@ def verify(path):
             integer(s["positivePlanMs"],max(s["topMeasure"]["atMs"],s["bottomMeasure"]["atMs"]),first["firstVisibleMs"])
             integer(s["topPixels"],1);integer(s["bottomPixels"],1);assert s["topPixels"]+s["bottomPixels"]<=1_000_000
             for region in ("top","bottom"):
-                integer(s[region+"ReadyCallbackMs"],first["startedMs"],first["firstVisibleMs"])
-                integer(s[region+"AdmittedReadyMs"],max(s[region+"ReadyCallbackMs"],s["positivePlanMs"]),first["firstVisibleMs"])
-        assert d["stagesAtFirst"]==d["lastStages"],"first admission diagnostic mutated"
+                integer(s[region+"AdmittedReadyMs"],s["positivePlanMs"],first["firstVisibleMs"])
+                if s is first_stage:
+                    if s[region+"ReadyCallbackMs"] is not None:
+                        integer(s[region+"ReadyCallbackMs"],first["startedMs"],first["firstVisibleMs"])
+                else:
+                    integer(s[region+"ReadyCallbackMs"],first["startedMs"],settled_observed)
+        # A native pre-draw records synchronously; its UI notification is
+        # asynchronous. The exact draw proof, not a notification, gates the
+        # first dispatch. Require both original notifications by settled.
+        callback_keys={"topReadyCallbackMs","bottomReadyCallbackMs"}
+        assert {k:v for k,v in first_stage.items() if k not in callback_keys}=={k:v for k,v in settled_stage.items() if k not in callback_keys},"first admission proof mutated"
+        assert settled_stage==last_stage,"settled diagnostic mutated"
+        for key in callback_keys:
+            if first_stage[key] is not None:assert first_stage[key]==settled_stage[key]
+            else:assert first["firstVisibleMs"]<=settled_stage[key]
+        proof=first_stage["drawProof"]
+        assert isinstance(proof,dict) and set(proof)=={"paletteEpoch","paletteCommittedMs","palette","topReadyMs","bottomReadyMs",
+            "top","bottom","topSize","bottomSize","topPixels","bottomPixels"}
+        assert proof["paletteEpoch"]==first["epoch"]
+        palette_ms=integer(proof["paletteCommittedMs"],first["startedMs"],first["firstVisibleMs"])
+        glass=first["firstVisible"];palette=proof["palette"]
+        assert isinstance(palette,dict) and set(palette)==set(glass)
+        assert palette["reason"] in ("NOT_MEASURED","ADAPTIVE_BOTH")
+        assert {k:v for k,v in palette.items() if k!="reason"}=={k:v for k,v in glass.items() if k!="reason"},"committed prospective palette mismatch"
+        both_pixels=0;total_native_charge=0
+        for region in ("top","bottom"):
+            ready_ms=integer(proof[region+"ReadyMs"],max(palette_ms,first_stage["positivePlanMs"],
+                first_stage[region+"AdmittedReadyMs"]),first["firstVisibleMs"])
+            assert ready_ms-first["startedMs"]<=1000,"native readiness/draw lease exceeded original deadline"
+            geom=proof[region+"Size"]
+            assert isinstance(geom,dict) and set(geom)=={"atMs","width","height"} and geom["atMs"]==ready_ms
+            integer(geom["width"],1);integer(geom["height"],1)
+            alloc=integer(proof[region+"Pixels"],1,1_000_000);both_pixels+=alloc
+            rec=proof[region]
+            assert isinstance(rec,dict) and set(rec)=={"revision","pixels","captures"}
+            revision_key="firstVisible"+region.capitalize()+"Revision"
+            assert integer(rec["revision"])==first[revision_key],"stale/native wrong producer recording"
+            charge=integer(rec["pixels"],1,alloc);assert charge%4==0;total_native_charge+=charge
+            integer(rec["captures"],1)
+        assert proof["topReadyMs"]==proof["bottomReadyMs"] and both_pixels==1_000_000 and total_native_charge<=both_pixels
+        top_area=proof["topSize"]["width"]*proof["topSize"]["height"]
+        bottom_area=proof["bottomSize"]["width"]*proof["bottomSize"]["height"]
+        expected_top=max(4,min(999996,int(1_000_000*top_area/(top_area+bottom_area))))
+        assert proof["topPixels"]==expected_top and proof["bottomPixels"]==1_000_000-expected_top,"draw plan is not exact canonical measured allocation"
         assert isinstance(o["lenses"],list) and len(o["lenses"])==2 and {v["region"] for v in o["lenses"]}=={"top","bottom"}
         assert set(o["glyphs"])=={"top","bottom"}
         charges=0
@@ -139,6 +183,8 @@ def verify(path):
             g=o["glyphs"][l["region"]]
             assert set(g)=={"roi","samples","backgroundLuma70","darkSamples"} and valid_rect(g["roi"])
             x,y,X,Y=l["rect"];dx=int((X-x)*.10);dy=int((Y-y)*.10)
+            draw_size=proof[l["region"]+"Size"]
+            assert (X-x,Y-y)==(draw_size["width"],draw_size["height"]),"draw and settled host geometry differ"
             assert g["roi"]==[x+dx,y+dy,X-dx,Y-dy]
             rw=g["roi"][2]-g["roi"][0];rh=g["roi"][3]-g["roi"][1]
             assert g["samples"]==((rw+2)//3)*((rh+2)//3)

@@ -19,14 +19,15 @@ import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewTreeObserver
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.ComponentActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
-import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.legado.app.R
+import io.legado.app.constant.PreferKey
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.rule.SearchRule
@@ -37,11 +38,13 @@ import androidx.appcompat.widget.SearchView
 import org.json.JSONArray
 import org.json.JSONObject
 import io.legado.app.help.config.AppConfig
+import io.legado.app.help.config.LocalConfig
 import io.legado.app.lib.theme.UiDesignEngine
 import io.legado.app.lib.theme.UiDesignPreferences
 import io.legado.app.model.ReadBook
 import io.legado.app.service.AudioPlayService
 import io.legado.app.service.BaseReadAloudService
+import io.legado.app.utils.defaultSharedPreferences
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -92,10 +95,16 @@ class SearchExploreBackDeviceTest {
     }
     private fun <T> main(label:String,block:()->T):T{
         requireOwner()
+        val handler=Handler(Looper.getMainLooper())
         val task=FutureTask(Callable{requireOwner();block()})
-        check(Handler(Looper.getMainLooper()).post(task))
+        check(handler.post(task))
         try{return task.get(6,TimeUnit.SECONDS)}
-        catch(t:Throwable){task.cancel(true);throw AssertionError("Search/Explore main: "+label,t)}
+        catch(f:ExecutionException){throw(f.cause?:f)}
+        catch(t:TimeoutException){
+            handler.removeCallbacks(task)
+            task.cancel(false) // never interrupt the actual Android UI thread
+            throw AssertionError("Search/Explore main: "+label,t)
+        }
     }
     private fun shell(command:String)=bounded("shell"){
         ParcelFileDescriptor.AutoCloseInputStream(inst.uiAutomation.executeShellCommand(command)).bufferedReader().use{it.readText().trim()}
@@ -310,17 +319,68 @@ class SearchExploreBackDeviceTest {
             }finally{if(!finished)send(MotionEvent.ACTION_CANCEL,last)}
         }
         val app=ctx.applicationContext as Application
+        // Same explicit Main lifecycle pattern already proved by the ordinary
+        // A3 fixture; no ActivityScenario global idle synchronization/relaunch.
+        // Main fields below are mutated/observed only on Android's main thread.
+        var currentMain:MainActivity?=null
+        var drawnMain:MainActivity?=null
+        var destroyedMain:MainActivity?=null
+        var mainCreates=0
+        var mainResumes=0
+        var drawObserver:Pair<View,ViewTreeObserver.OnDrawListener>?=null
+        fun removeDrawObserver(){
+            val pair=drawObserver?:return
+            drawObserver=null
+            if(pair.first.viewTreeObserver.isAlive)pair.first.viewTreeObserver.removeOnDrawListener(pair.second)
+        }
         val tracker=object:Application.ActivityLifecycleCallbacks{
-            override fun onActivityCreated(a:Activity,b:Bundle?){}
+            override fun onActivityCreated(a:Activity,b:Bundle?){
+                if(a !is MainActivity)return
+                currentMain=a;drawnMain=null;mainCreates++
+                removeDrawObserver()
+                val decor=a.window.decorView
+                val listener=object:ViewTreeObserver.OnDrawListener{
+                    override fun onDraw(){
+                        if(currentMain===a&&drawnMain!==a){
+                            drawnMain=a
+                            // Android disallows listener removal during its draw.
+                            Handler(Looper.getMainLooper()).post{
+                                if(ownershipVerified()&&drawObserver?.second===this)removeDrawObserver()
+                            }
+                        }
+                    }
+                }
+                drawObserver=decor to listener
+                decor.viewTreeObserver.addOnDrawListener(listener)
+            }
             override fun onActivityStarted(a:Activity){}
-            override fun onActivityResumed(a:Activity){resumed.set(a)}
+            override fun onActivityResumed(a:Activity){
+                resumed.set(a)
+                if(a===currentMain)mainResumes++
+            }
             override fun onActivityPaused(a:Activity){resumed.compareAndSet(a,null)}
             override fun onActivityStopped(a:Activity){}
             override fun onActivitySaveInstanceState(a:Activity,b:Bundle){}
-            override fun onActivityDestroyed(a:Activity){resumed.compareAndSet(a,null)}
+            override fun onActivityDestroyed(a:Activity){
+                resumed.compareAndSet(a,null)
+                if(a is MainActivity){
+                    destroyedMain=a
+                    if(currentMain===a){removeDrawObserver();currentMain=null;drawnMain=null}
+                }
+            }
         }
-
         val oldEink=AppConfig.isEInkMode
+        val prefs=ctx.defaultSharedPreferences
+        val prefKeys=UiDesignPreferences.keys+setOf(PreferKey.themeMode,PreferKey.defaultHomePage,
+            PreferKey.mainDoubleBackExit,PreferKey.defaultToRead,PreferKey.autoRefresh,
+            PreferKey.autoCheckNewBackup,"autoUpdateVariant")
+        val savedPrefs=prefs.all.filterKeys{it in prefKeys}
+        val savedLocal=mapOf("privacyPolicyOk" to LocalConfig.contains("privacyPolicyOk"),
+            "appVersionCode" to LocalConfig.contains("appVersionCode"),"password" to LocalConfig.contains("password"))
+        val oldPrivacy=LocalConfig.privacyPolicyOk
+        val oldVersion=LocalConfig.versionCode
+        check(LocalConfig.password.isNullOrEmpty()) // synthetic first-run only; never handle a real credential
+        val oldPasswordPresent=LocalConfig.password!=null
         val oldDesign=UiDesignPreferences.read(ctx)
         val oldIme=shell("settings get secure show_ime_with_hard_keyboard")
         require(oldIme=="null"||oldIme in setOf("0","1"))
@@ -349,24 +409,69 @@ class SearchExploreBackDeviceTest {
             assertEquals("1",shell("settings get secure show_ime_with_hard_keyboard"))
             main("fixture configuration"){
                 app.registerActivityLifecycleCallbacks(tracker);registered=true
+                // The host already exercised actual first-run agreement/help/
+                // password UI. This instrument process uses proven A3's
+                // deterministic disposable Main configuration, restored below.
+                LocalConfig.privacyPolicyOk=true
+                LocalConfig.versionCode=ctx.packageManager.getPackageInfo(ctx.packageName,0).longVersionCode
+                LocalConfig.password=""
+                check(prefs.edit().putString(PreferKey.themeMode,"1").putString(PreferKey.defaultHomePage,"bookshelf")
+                    .putBoolean(PreferKey.mainDoubleBackExit,false).putBoolean(PreferKey.defaultToRead,false)
+                    .putBoolean(PreferKey.autoRefresh,false).putBoolean(PreferKey.autoCheckNewBackup,false)
+                    .putBoolean("autoUpdateVariant",false).commit())
                 AppConfig.isEInkMode=false
                 UiDesignPreferences.write(ctx,oldDesign.copy(engine=UiDesignEngine.MATERIAL_EXPRESSIVE,glass=false))
             }
             assertEquals(UiDesignEngine.MATERIAL_EXPRESSIVE,UiDesignPreferences.read(ctx).engine)
             requireOwner();sourceDao.insert(source);inserted=true
             check(sourceDao.getBookSource(key)?.bookSourceName==token)
-            val entry=Intent(ctx,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            requireOwner()
-            val scenario=ActivityScenario.launch<MainActivity>(entry)
+            val entry=checkNotNull(ctx.packageManager.getLaunchIntentForPackage(ctx.packageName))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+            check(entry.component?.packageName==ctx.packageName) // WelcomeActivity is the real launcher
             try {
-                // A prewarmed singleTask Main can already be resumed before the
-                // tracker registered. Bind only the actual scenario RESUMED instance.
-                scenario.onActivity { actual ->
-                    requireOwner()
-                    check(actual.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))
-                    resumed.set(actual)
+                try {
+                    main("launch actual Main from exact launcher"){ctx.startActivity(entry)}
+                    await("actual Main CREATED/RESUMED/first hardware draw/focus"){
+                        main("actual Main window"){
+                            val a=currentMain
+                            if(a==null||a!==resumed.get()||a!==drawnMain||a.isDestroyed||a.isFinishing)false
+                            else {
+                                val decor=a.window.decorView
+                                decor.isAttachedToWindow&&decor.isHardwareAccelerated&&decor.width>0&&decor.height>0&&
+                                    decor.hasWindowFocus()&&a.hasWindowFocus()&&
+                                    a.findViewById<View>(R.id.main_native_chrome)?.isAttachedToWindow==true
+                            }
+                        }
+                    }
+                } catch(t:Throwable){
+                    // Failure-only evidence, same successful metrics/file set.
+                    // Preserve the original deadline rather than accepting a
+                    // resumed but unfocused Activity.
+                    runCatching{
+                        val detail=main("actual startup failure state"){
+                            val a=currentMain
+                            val d=a?.window?.decorView
+                            "creates="+mainCreates+" resumes="+mainResumes+" current="+(a!=null)+
+                                " sameResumed="+(a!=null&&a===resumed.get())+" drawn="+(a!=null&&a===drawnMain)+
+                                " focus="+a?.hasWindowFocus()+" decorFocus="+d?.hasWindowFocus()+
+                                " attached="+d?.isAttachedToWindow+" hardware="+d?.isHardwareAccelerated+
+                                " width="+d?.width+" height="+d?.height+" finishing="+a?.isFinishing+
+                                " destroyed="+a?.isDestroyed+" lifecycle="+a?.lifecycle?.currentState
+                        }
+                        record("MAIN_STARTUP_FAILURE "+detail+"\n")
+                    }
+                    runCatching{
+                        val actual=shell("dumpsys activity activities").lineSequence().map{it.trim()}
+                            .filter{it.startsWith("topResumedActivity=")||it.startsWith("mFocusedApp=")||
+                                it.startsWith("mCurrentFocus=")||it.startsWith("mFocusedWindow=")}.take(20)
+                        record(actual.joinToString("\n",postfix="\n"))
+                    }
+                    throw t
                 }
-                val parent=page(MainActivity::class.java)
+                val parent=main("bind actual new Main root"){
+                    check(mainCreates==1&&mainResumes>=1)
+                    checkNotNull(currentMain).also{check(it===resumed.get()&&it===drawnMain)}
+                }
                 fun sameParent(){
                     assertSame(parent,page(MainActivity::class.java))
                     await("actual Main navigation visible"){windowText("Books")&&windowText("Me")}
@@ -462,14 +567,33 @@ class SearchExploreBackDeviceTest {
                     }
                 }
             } finally {
-                requireOwner();scenario.close()
+                val closing=main("finish exact fixture Main"){currentMain?.also{it.finish()}}
+                if(closing!=null)await("actual fixture Main destroyed"){
+                    main("exact Main terminal"){destroyedMain===closing&&currentMain==null}
+                }
             }
             passedRoutes=true
         }finally{
             try { server.close(); if(passedRoutes)server.verify() } finally {
                 main("restore exact fixture config"){
-                    if(registered)app.unregisterActivityLifecycleCallbacks(tracker)
-                    AppConfig.isEInkMode=oldEink;UiDesignPreferences.write(ctx,oldDesign)
+                    if(registered){removeDrawObserver();app.unregisterActivityLifecycleCallbacks(tracker)}
+                    check(prefs.edit().also{editor->
+                        prefKeys.forEach{editor.remove(it)}
+                        savedPrefs.forEach{(key,value)->when(value){
+                            is String->editor.putString(key,value)
+                            is Boolean->editor.putBoolean(key,value)
+                            is Int->editor.putInt(key,value)
+                            is Long->editor.putLong(key,value)
+                            is Float->editor.putFloat(key,value)
+                            is Set<*>->editor.putStringSet(key,value.filterIsInstance<String>().toSet())
+                            else->Unit
+                        }}
+                    }.commit())
+                    LocalConfig.privacyPolicyOk=oldPrivacy
+                    LocalConfig.versionCode=oldVersion
+                    LocalConfig.password=if(oldPasswordPresent)"" else null
+                    check(LocalConfig.edit().also{ed->savedLocal.filterValues{!it}.keys.forEach{ed.remove(it)}}.commit())
+                    AppConfig.isEInkMode=oldEink
                 }
                 if(oldIme=="null")shell("settings delete secure show_ime_with_hard_keyboard")
                 else shell("settings put secure show_ime_with_hard_keyboard "+oldIme)

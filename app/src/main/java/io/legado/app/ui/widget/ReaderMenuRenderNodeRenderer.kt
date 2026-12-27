@@ -109,6 +109,31 @@ internal class ReaderMenuRenderNodeRenderer(
     override val capturePixels get() = captureCharge
     override val captureDiagnostics get() = NativeGlassCaptureDiagnostics(
         (source as? GlassContentRevisionSource)?.glassContentRevision, revision, 0, 0, 0)
+    /** A readiness bit/revision alone is insufficient: drawCached also rejects
+     * a moved target or absent node. Check its exact current placed rectangle,
+     * blur, attached hardware/source and actual recorded layer before the
+     * withheld parent can release. No re-record, allocation or invalidation. */
+    override fun hasCurrentReaderOpeningRecording(expectedSource: ViewGroup): Boolean {
+        val content = source ?: return false
+        val target = bounds ?: return false
+        val producer = content as? GlassContentRevisionSource ?: return false
+        if (content !== expectedSource || !ready || !node.hasDisplayList() || sample == null ||
+            !surface.isAttachedToWindow || !surface.isShown || !host.isAttachedToWindow ||
+            !host.isShown || !content.isAttachedToWindow || !content.isShown ||
+            !host.isHardwareAccelerated || !content.isHardwareAccelerated ||
+            host.windowToken != content.windowToken || surface.windowToken != host.windowToken ||
+            host.width <= 0 || host.height <= 0 || surface.width != host.width || surface.height != host.height ||
+            producer.glassContentRevision == null || producer.glassContentRevision != revision ||
+            lastBlur != blurRadius().coerceIn(.01f,96f) || captureCharge <= 0 || captureCharge > budget || captures <= 0)
+            return false
+        host.getLocationInWindow(hostPos)
+        content.getLocationInWindow(sourcePos)
+        val x=hostPos[0]-sourcePos[0]
+        val y=hostPos[1]-sourcePos[1]
+        // Same exact target rect as drawCached, still inside the producer.
+        return x>=0 && y>=0 && x.toLong()+host.width<=content.width && y.toLong()+host.height<=content.height &&
+            target.left==x && target.top==y && target.right==x+host.width && target.bottom==y+host.height
+    }
     override fun onReadyChanged(listener: ((Boolean) -> Unit)?) { readyListener = listener }
     override fun init(source: ViewGroup) {
         this.source = source
