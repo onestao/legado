@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   visual-device-smoke:
-    name: ${{ contains(github.event.head_commit.message, '[a4-app-a3-warm-route-only]') && 'A3 route proof on A4 app (NOT full optical acceptance)' || contains(github.event.head_commit.message, '[a3-ordinary-route-only]') && 'A3 ordinary route proof (NOT full optical acceptance)' || 'visual-device-smoke' }}
+    name: ${{ contains(github.event.head_commit.message, '[a4-role-physical-only]') && 'A4 role physical proof (NOT full optical acceptance)' || contains(github.event.head_commit.message, '[a4-app-a3-warm-route-only]') && 'A3 route proof on A4 app (NOT full optical acceptance)' || contains(github.event.head_commit.message, '[a3-ordinary-route-only]') && 'A3 ordinary route proof (NOT full optical acceptance)' || 'visual-device-smoke' }}
     if: ${{ github.repository == 'onestao/legado' && github.event_name == 'push' && github.ref_name == 'compose' && contains(github.event.head_commit.message, '[visual-smoke-only]') }}
     runs-on: ubuntu-latest
     # Same bounded old/G0 tests plus four independently bounded Phase4 methods.
@@ -59,6 +59,8 @@ jobs:
           a3_ordinary_only='[a3-ordinary-route-only]' in event['head_commit']['message']
           a3_startup_retry='[a3-route-startup-retry]' in event['head_commit']['message']
           a4_route_warm='[a4-app-a3-warm-route-only]' in event['head_commit']['message']
+          role_physical_only='[a4-role-physical-only]' in event['head_commit']['message']
+          assert not role_physical_only or not (a3_ordinary_only or a3_startup_retry or a4_route_warm), 'Role physical mode is distinct from A3 modes'
           assert not a4_route_warm or (a3_ordinary_only and not a3_startup_retry), 'A4-app A3 warm route marker requires exact route-only mode, not old startup retry'
           assert not a3_startup_retry or a3_ordinary_only, 'Startup recovery requires the exact A3 route-only marker'
           # One explicitly reviewed offline-fixture-only retry of the same Stage3 R2 APK.
@@ -163,7 +165,40 @@ jobs:
               for path,sha in expected_source.items():
                   assert git('rev-parse',pin['build_head']+':'+path)==git('rev-parse','HEAD:'+path)==git('hash-object',path)==sha,path
               return expected_source
-          if a4_route_warm:
+          def verify_exact_role_physical(pin,previous,event,env,git,has_phase4,has_reader_glass):
+              # One exact no-rebuild A4 physical fixture, not a product release.
+              assert '[visual-smoke-only]' in event['head_commit']['message']
+              assert '[a4-role-physical-only]' in event['head_commit']['message']
+              assert not any(marker in event['head_commit']['message'] for marker in
+                  ('[a3-ordinary-route-only]','[a3-route-startup-retry]','[a4-app-a3-warm-route-only]'))
+              assert pin['build_branch']=='compose' and pin['build_run']==52025170010
+              assert pin['build_head']==previous=='f172ca38a93c6d5ccbd6f291678a085dfc142e63'
+              assert git('rev-parse','HEAD^')==previous
+              assert git('rev-parse',previous+'^{tree}')=='2405134651b30abc3c02f6ef7c57c9487ceec9f8'
+              assert event['after']==env['GITHUB_SHA']==git('rev-parse','HEAD')
+              pin_path='.github/visual-device-pin.json'
+              workflow_path='.github/workflows/visual-device-smoke.yml'
+              assert set(git('diff','--name-only',previous,'HEAD').splitlines())=={pin_path,workflow_path}
+              assert git('rev-parse',previous+':'+workflow_path)=='7f00b9087b9c8e272faa7d56da694cca640eac0b'
+              assert git('rev-parse',previous+':'+pin_path)=='d0eed7878e4ed2615c61c95f57a3fd0ef83513ec'
+              assert git('rev-parse','HEAD:'+pin_path)==git('hash-object',pin_path)=='dbcbfe0d57679ba05bebf571035fefbd23d4da92'
+              assert has_phase4 and has_reader_glass and pin.get('instrumentation')
+              expected_source={
+                  '.github/scripts/run-role-predictive-device.sh':'c49c107c2d489416c1e0877c7c45f01707149730',
+                  '.github/scripts/verify-role-predictive-device.py':'dcce80ac728014c286d7c8a30baaba3256bec5dd',
+                  '.github/scripts/decode-predictive-wm-back.py':'b0f9b513ee42d01600f5b0364c3b14ea9e0976b9',
+                  '.github/scripts/compose-qa-verify.py':'7444d52590008424e21c22dc421b57885e396f38',
+                  '.github/scripts/visual-device-smoke.py':'02e817372a29c847b318f3a319ba14f845e63f05',
+                  'app/src/androidTest/java/io/legado/app/ui/book/character/CharacterRoleBackDeviceTest.kt':'611c7a515b8957c25018b30be80a0bfb3c147275'}
+              for path,sha in expected_source.items():
+                  assert git('rev-parse',pin['build_head']+':'+path)==git('rev-parse','HEAD:'+path)==git('hash-object',path)==sha,path
+              role_source=git('show',previous+':app/src/androidTest/java/io/legado/app/ui/book/character/CharacterRoleBackDeviceTest.kt')
+              assert 'fun actualQuietRolePhysicalCrossActivityCancelAndCommit()' in role_source
+              return expected_source
+          if role_physical_only:
+              assert not any((r2_fixture_retry,isolated_guest_retry,paginated_artifact_retry,offset_control_retry))
+              expected_source=verify_exact_role_physical(pin,previous,event,env,git,has_phase4,has_reader_glass)
+          elif a4_route_warm:
               expected_source=verify_exact_a4_app_a3_route(pin,previous,event,env,git,has_phase4,has_reader_glass)
           elif a3_ordinary_only:
               expected_source=verify_exact_a3_route(pin,previous,event,env,git,has_phase4,has_reader_glass,a3_startup_retry)
@@ -239,7 +274,7 @@ jobs:
               assert pin['build_branch']=='compose' and (pin['build_head']==previous or isolated_guest_retry or paginated_artifact_retry or offset_control_retry or a3_startup_retry)
               assert subprocess.check_output(['git','rev-parse','HEAD^'],text=True).strip()==previous
               expected_changed={'.github/visual-device-pin.json'}
-              if isolated_guest_retry or paginated_artifact_retry or a3_ordinary_only: expected_changed.add('.github/workflows/visual-device-smoke.yml')
+              if isolated_guest_retry or paginated_artifact_retry or a3_ordinary_only or role_physical_only: expected_changed.add('.github/workflows/visual-device-smoke.yml')
               if offset_control_retry:
                   expected_changed|={'.github/workflows/visual-device-smoke.yml',
                                     '.github/scripts/verify-phase4-device.py',
@@ -286,6 +321,8 @@ jobs:
               fp.write(f"a3_ordinary_only={'true' if a3_ordinary_only else 'false'}\n")
               fp.write(f"a3_startup_retry={'true' if a3_startup_retry else 'false'}\n")
               fp.write(f"a4_route_warm={'true' if a4_route_warm else 'false'}\n")
+              fp.write(f"role_physical_only={'true' if role_physical_only else 'false'}\n")
+              fp.write(f"target_only={'true' if (a3_ordinary_only or role_physical_only) else 'false'}\n")
               boundary_path='app/src/androidTest/java/io/legado/app/model/ReadBookBoundaryDiagnosticDeviceTest.kt'
               boundary_exists=subprocess.run(['git','cat-file','-e',pin['build_head']+':'+boundary_path],capture_output=True).returncode==0
               fp.write(f"has_boundary_diagnostic={'true' if boundary_exists else 'false'}\n")
@@ -316,6 +353,17 @@ jobs:
                         'warm_activity_receipt_gate':a4_route_warm,
                         'prior_runner_commit':previous}
               pathlib.Path('visual-device-results/ordinary-proof-provenance.json').write_text(json.dumps(evidence,indent=2)+'\n')
+          if role_physical_only:
+              import hashlib
+              evidence={'mode':'A4_ROLE_PHYSICAL_ONLY_NOT_FULL_OPTICAL_ACCEPTANCE',
+                        'source_commit':pin['build_head'],'source_tree':git('rev-parse',pin['build_head']+'^{tree}'),
+                        'source_ci_run':pin['build_run'],'workflow_commit':git('rev-parse','HEAD'),
+                        'workflow_tree':git('rev-parse','HEAD^{tree}'),'pin_blob':git('rev-parse','HEAD:.github/visual-device-pin.json'),
+                        'workflow_sha256':hashlib.sha256(pathlib.Path('.github/workflows/visual-device-smoke.yml').read_bytes()).hexdigest(),
+                        'source_verifiers':expected_source,
+                        'startup_warm_activity_receipt_gate':True,
+                        'prior_runner_commit':previous}
+              pathlib.Path('visual-device-results/role-proof-provenance.json').write_text(json.dumps(evidence,indent=2)+'\n')
           if offset_control_retry:
               import hashlib
               verifier_paths=('.github/workflows/visual-device-smoke.yml','.github/scripts/verify-phase4-device.py',
@@ -342,6 +390,7 @@ jobs:
       - name: Verify exact original build and retained artifact
         env:
           GH_TOKEN: ${{ github.token }}
+          ROLE_EXACT_BUILD: ${{ steps.pin.outputs.role_physical_only }}
         shell: bash
         run: |
           set -euo pipefail
@@ -355,6 +404,8 @@ jobs:
           assert str(run['id']) == env['BUILD_RUN'] and run['head_sha'] == env['BUILD_HEAD']
           assert run['head_branch'] == env['BUILD_BRANCH'] and run['event'] == 'push'
           assert run['status'] == 'completed' and run['conclusion'] == 'success'
+          if env.get('ROLE_EXACT_BUILD')=='true':
+              assert run['run_attempt']==1,'Role fixture requires exact source attempt 1'
           if json.loads(pathlib.Path('.github/visual-device-pin.json').read_text()).get('device_suite') in ('phase4-g1','phase4-g1-reader-glass'):
               assert run['name']=='Cloud Check & Build', 'Phase4 source must have completed full CI'
           pages = json.loads(pathlib.Path(env['RUNNER_TEMP'], 'build-artifacts.json').read_text())
@@ -547,8 +598,8 @@ jobs:
           adb shell dumpsys package "$PKG" > visual-device-results/installed-package.txt
           grep -F 'primaryCpuAbi=arm64-v8a' visual-device-results/installed-package.txt
           echo VISUAL_APP_INSTALLED=true >> "$GITHUB_ENV"
-      - name: A3 ordinary runtime and OS physical route proof (NOT full optical acceptance)
-        if: ${{ steps.pin.outputs.a3_ordinary_only == 'true' }}
+      - name: Targeted ordinary or role OS physical route proof (NOT full optical acceptance)
+        if: ${{ steps.pin.outputs.target_only == 'true' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -565,9 +616,16 @@ jobs:
           export PREDICTIVE_SOURCE_CI_RUN_ID="$BUILD_RUN"
           export PREDICTIVE_APP_ARTIFACT_ID="$BUILD_ARTIFACT_ID" PREDICTIVE_TEST_ARTIFACT_ID="$DEVICE_TEST_ARTIFACT_ID"
           export PREDICTIVE_APP_SHA256="$EXPECTED_APK_SHA256" PREDICTIVE_TEST_SHA256="$DEVICE_TEST_APK_SHA256"
-          out=visual-device-results/ordinary-a3
-          mkdir -p "$out"
-          printf '%s\n' 'NOT_PROVED: targeted ordinary route proof only; NOT full optical acceptance' > "$out/summary.txt"
+          export ROLE_PHYSICAL_ONLY="${{ steps.pin.outputs.role_physical_only }}"
+          if [ "$ROLE_PHYSICAL_ONLY" = true ]; then
+            out=visual-device-results/role-a4-physical
+            mkdir -p "$out"
+            printf '%s\n' 'NOT_PROVED: targeted role physical proof only; NOT full optical acceptance' > "$out/summary.txt"
+          else
+            out=visual-device-results/ordinary-a3
+            mkdir -p "$out"
+            printf '%s\n' 'NOT_PROVED: targeted ordinary route proof only; NOT full optical acceptance' > "$out/summary.txt"
+          fi
           # Startup recovery is one explicit precondition check, not a retry of
           # instrumentation, nor a relaxation of the real Main Handler or route deadlines.
           startup_receipt() {
@@ -592,7 +650,7 @@ jobs:
               printf '%s\n' 'no deadline file observed (not a pass)' > "$out/main-deadline-$label.status.txt"
             fi
           }
-          if [ "${{ steps.pin.outputs.a3_startup_retry }}" = true ] || [ "${{ steps.pin.outputs.a4_route_warm }}" = true ]; then
+          if [ "${{ steps.pin.outputs.a3_startup_retry }}" = true ] || [ "${{ steps.pin.outputs.a4_route_warm }}" = true ] || [ "$ROLE_PHYSICAL_ONLY" = true ]; then
             # Exactly this already-verified disposable guest and source helper.
             test "$(adb -s "$serial" shell getprop ro.kernel.qemu | tr -d '\r')" = 1
             test "$(adb -s "$serial" shell am get-current-user | tr -d '\r')" = 0
@@ -672,7 +730,7 @@ jobs:
               return {'component':expected,'activity_token':resumed,'focused_window_token':current,'flags':flags,
                       'activity_receipt_sha256':hashlib.sha256(raw).hexdigest(),'resumed_rows':resumed_rows,
                       'focused_app_rows':app_rows,'current_focus_rows':focus_rows,'focused_window_rows':window_rows}
-          if os.environ['A4_ROUTE_WARM']=='true':
+          if os.environ['A4_ROUTE_WARM']=='true' or os.environ['ROLE_PHYSICAL_ONLY']=='true':
               import json, hashlib
               output=pathlib.Path(os.environ['A3_STARTUP_OUT'])
               ready=verify_warm_activity_receipt(output/'warm-main-activities.txt',scope['PKG'])
@@ -693,24 +751,90 @@ jobs:
             startup_receipt after-warm
             cat "$out/startup.log"
             test "$warm_code" = 0
-            if [ "${{ steps.pin.outputs.a4_route_warm }}" = true ]; then
+            if [ "${{ steps.pin.outputs.a4_route_warm }}" = true ] || [ "$ROLE_PHYSICAL_ONLY" = true ]; then
               test -s "$A3_STARTUP_OUT/warm-main-readiness.json"
             fi
             timeout 15 adb -s "$serial" shell run-as "$PKG" test ! -e files/visual-device-instrumentation
           fi
           set +e
-          bash .github/scripts/run-ordinary-predictive-device.sh "$serial" "$out" > "$out/wrapper.log" 2>&1
-          code=$?
+          if [ "$ROLE_PHYSICAL_ONLY" = true ]; then
+            bash .github/scripts/run-role-predictive-device.sh "$serial" "$out" > "$out/wrapper.log" 2>&1
+            code=$?
+          else
+            bash .github/scripts/run-ordinary-predictive-device.sh "$serial" "$out" > "$out/wrapper.log" 2>&1
+            code=$?
+          fi
           set -e
           printf '%s\n' "$code" > "$out/wrapper.exit"
-          if [ "${{ steps.pin.outputs.a3_startup_retry }}" = true ] || [ "${{ steps.pin.outputs.a4_route_warm }}" = true ]; then
+          if [ "${{ steps.pin.outputs.a3_startup_retry }}" = true ] || [ "${{ steps.pin.outputs.a4_route_warm }}" = true ] || [ "$ROLE_PHYSICAL_ONLY" = true ]; then
             startup_receipt after-wrapper
           fi
           cat "$out/wrapper.log"
           test "$code" = 0
           grep -Eq ' restored_ok=1$' "$out/config-restoration.txt"
-          (cd "$out/predictive-ordinary" && sha256sum -c ../evidence-sha256.txt)
-          python3 - <<'PY'
+          if [ "$ROLE_PHYSICAL_ONLY" = true ]; then
+            cmp "$out/guest-evidence-files.txt" "$out/expected-evidence-files.txt"
+            test "$(wc -l < "$out/evidence-sha256.txt")" -eq 40
+            (cd "$out/predictive-role" && sha256sum -c ../evidence-sha256.txt)
+            python3 - <<'PY_ROLE'
+          import json,pathlib,hashlib,re,os
+          root=pathlib.Path('visual-device-results/role-a4-physical')
+          v=json.loads((root/'wm-role-gate.json').read_text())
+          assert v['os_server_role_cross_activity_gate']=='PASS' and not v['failed']
+          assert v['whole_display_previous_page_visual_review']=='REQUIRED'
+          assert v['reader_restoration']=='PASS' and v['fixture_cleanup']=='PASS'
+          assert v['physical_representatives']==[['BookCharacterCardActivity','BookCharacterManageActivity'],
+              ['BookCharacterRelationActivity','BookCharacterManageActivity'],['BookCharacterManageActivity','ReadBookActivity']]
+          opening={'role-card':'io.legado.app.ui.book.character.BookCharacterManageActivity',
+              'role-relation':'io.legado.app.ui.book.character.BookCharacterManageActivity',
+              'role-library':'io.legado.app.ui.book.read.ReadBookActivity'}
+          stages=('before','held','reversed','cancelled','commit-held','return')
+          names={prefix+'-'+stage for prefix in opening for stage in stages}
+          expected={name+ext for name in names for ext in ('.png','-window.pb')}|{prefix+'-parent-before.png' for prefix in opening}|{'metrics.txt'}
+          assert len(expected)==40 and set(v['decoded'])==names and len(names)==18
+          assert {p.name for p in (root/'predictive-role').iterdir()}==expected
+          for filename in ('guest-evidence-files.txt','expected-evidence-files.txt'):
+              lines=(root/filename).read_text().splitlines()
+              assert len(lines)==40 and set(lines)==expected
+          hashes=(root/'evidence-sha256.txt').read_text().splitlines()
+          digestmap={}
+          for line in hashes:
+              match=re.fullmatch(r'([0-9a-f]{64})  ([^/]+)',line)
+              assert match and match[2] not in digestmap
+              digestmap[match[2]]=match[1]
+          assert set(digestmap)==expected and all(hashlib.sha256((root/'predictive-role'/name).read_bytes()).hexdigest()==digest for name,digest in digestmap.items())
+          for prefix,dest in opening.items():
+              for stage in stages:
+                  name=prefix+'-'+stage; d=v['decoded'][name]
+                  if stage in ('held','reversed','commit-held'):
+                      assert d.get('animation_in_progress') is True and d.get('animation_running') is True
+                      assert d.get('last_back_type')==2 and d.get('main_open_activity')=='io.legado.app.tts.test/'+dest
+                  else:
+                      assert not d.get('animation_in_progress',False) and not d.get('animation_running',False)
+                      if d.get('back_navigation_serialized') is False:
+                          assert name=='role-card-before'
+          ready=json.loads((root/'startup/warm-main-readiness.json').read_text())
+          assert ready['component']=='io.legado.app.tts.test/io.legado.app.ui.main.MainActivity' and ready['actual_visible_navigation']==['Books','Me']
+          for key,name in (('activity_receipt_sha256','warm-main-activities.txt'),('xml_sha256','warm-main.xml'),('screenshot_sha256','warm-main.png')):
+              assert ready[key]==hashlib.sha256((root/'startup'/name).read_bytes()).hexdigest()
+          assert (root/'startup.exit').read_text().splitlines()==['0']
+          assert (root/'wrapper.exit').read_text().splitlines()==['0']
+          assert (root/'instrumentation-predictive-role.txt.exit').read_text().splitlines()==['0','0','0']
+          identity_lines=(root/'run-identity.txt').read_text().splitlines()
+          identity=dict(line.split('=',1) for line in identity_lines)
+          assert len(identity_lines)==len(identity)==13
+          assert re.fullmatch(r'emulator-[0-9]+',identity['serial']) and identity['build_fingerprint']
+          for key,value in {'source_commit':os.environ['BUILD_HEAD'],'source_tree':os.environ['PREDICTIVE_SOURCE_TREE'],
+                 'source_ci_run':os.environ['BUILD_RUN'],'app_artifact_id':os.environ['BUILD_ARTIFACT_ID'],'test_artifact_id':os.environ['DEVICE_TEST_ARTIFACT_ID'],
+                 'app_apk_sha256':os.environ['EXPECTED_APK_SHA256'],'test_apk_sha256':os.environ['DEVICE_TEST_APK_SHA256'],
+                 'installed_app_sha256':os.environ['EXPECTED_APK_SHA256'],'installed_test_sha256':os.environ['DEVICE_TEST_APK_SHA256'],
+                 'visual_run_id':os.environ['GITHUB_RUN_ID'],'visual_run_attempt':os.environ['GITHUB_RUN_ATTEMPT']}.items():
+              assert identity[key]==value,key
+          (root/'summary.txt').write_text('PASS 3 actual role roots, 9 held/reversed WM states and 9 idle states, reader/fixture cleanup; actual whole-display held/reversed visual review REQUIRED; NOT full optical acceptance or product release\n')
+          PY_ROLE
+          else
+            (cd "$out/predictive-ordinary" && sha256sum -c ../evidence-sha256.txt)
+            python3 - <<'PY'
           import json,pathlib
           root=pathlib.Path('visual-device-results/ordinary-a3')
           v=json.loads((root/'wm-ordinary-gate.json').read_text())
@@ -722,8 +846,9 @@ jobs:
           assert set(v['a3_physical_representatives'])=={'ShareNoteTemplateManageActivity'}
           (root/'summary.txt').write_text('PASS 12 quiet runtime/terminal roots and 3 physical representatives with WM proof; actual held whole-display review REQUIRED; NOT full optical acceptance\n')
           PY
+          fi
       - name: Run exact same-build Compose and native Window PixelCopy tests
-        if: ${{ steps.pin.outputs.has_instrumentation == 'true' && steps.pin.outputs.a3_ordinary_only != 'true' }}
+        if: ${{ steps.pin.outputs.has_instrumentation == 'true' && steps.pin.outputs.target_only != 'true' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -1037,7 +1162,7 @@ jobs:
           fi
           timeout 15 adb logcat -d -s LegadoBackdrop:D LegadoG0:I LegadoG1Main:I LegadoPlayerOptics:I LegadoReaderCapsuleQA:I LegadoReaderMenuGlass:D AndroidRuntime:E > visual-device-results/instrumentation-renderer.txt || true
       - name: Verify exact optical and predictive evidence after collection
-        if: ${{ always() && steps.pin.outputs.has_instrumentation == 'true' && steps.pin.outputs.a3_ordinary_only != 'true' }}
+        if: ${{ always() && steps.pin.outputs.has_instrumentation == 'true' && steps.pin.outputs.target_only != 'true' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -1156,7 +1281,7 @@ jobs:
           assert not failures and not diagnostic_failures and not predictive_failures, failures+diagnostic_failures+predictive_failures
           PY
       - name: Test actual offline UI (fresh synthetic app state)
-        if: ${{ always() && env.VISUAL_APP_INSTALLED == 'true' && steps.pin.outputs.a3_ordinary_only != 'true' }}
+        if: ${{ always() && env.VISUAL_APP_INSTALLED == 'true' && steps.pin.outputs.target_only != 'true' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -1172,7 +1297,7 @@ jobs:
           adb logcat -c
           timeout 480 python3 .github/scripts/visual-device-smoke.py
       - name: ReadBook chapter boundary baseline diagnosis (not acceptance)
-        if: ${{ always() && env.VISUAL_APP_INSTALLED == 'true' && steps.pin.outputs.has_boundary_diagnostic == 'true' && steps.pin.outputs.a3_ordinary_only != 'true' }}
+        if: ${{ always() && env.VISUAL_APP_INSTALLED == 'true' && steps.pin.outputs.has_boundary_diagnostic == 'true' && steps.pin.outputs.target_only != 'true' }}
         shell: bash
         continue-on-error: true
         run: |
@@ -1216,7 +1341,7 @@ jobs:
           printf 'baseline_diagnostic_exit=%s (NOT acceptance)\n' "$overall" > "$ROOT/summary.txt"
           exit "$overall"
       - name: Verify real-device targeted user feedback (separate cases, same APK)
-        if: ${{ always() && env.VISUAL_APP_INSTALLED == 'true' && steps.pin.outputs.has_feedback_diagnostics == 'true' && steps.pin.outputs.a3_ordinary_only != 'true' }}
+        if: ${{ always() && env.VISUAL_APP_INSTALLED == 'true' && steps.pin.outputs.has_feedback_diagnostics == 'true' && steps.pin.outputs.target_only != 'true' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -1253,7 +1378,7 @@ jobs:
         uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ${{ steps.pin.outputs.a4_route_warm == 'true' && 'ordinary-a3-route-on-a4-warm-results-api36' || steps.pin.outputs.a3_ordinary_only == 'true' && 'ordinary-a3-route-results-api36' || 'visual-device-results-api36' }}
+          name: ${{ steps.pin.outputs.role_physical_only == 'true' && 'role-a4-physical-results-api36' || steps.pin.outputs.a4_route_warm == 'true' && 'ordinary-a3-route-on-a4-warm-results-api36' || steps.pin.outputs.a3_ordinary_only == 'true' && 'ordinary-a3-route-results-api36' || 'visual-device-results-api36' }}
           path: visual-device-results/
           if-no-files-found: warn
           retention-days: 3
