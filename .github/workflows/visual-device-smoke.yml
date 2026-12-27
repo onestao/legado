@@ -17,7 +17,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        scope: ${{ fromJSON(contains(github.event.head_commit.message, '[route-execution-v3-fixture-only]') && '["route-execution-v3"]' || contains(github.event.head_commit.message, '[reader-opening-dock-popup-primary-v1-monitored-only]') && '["reader-opening","dock-popup-transition"]' || contains(github.event.head_commit.message, '[player-primary-crash-diagnostic-only]') && '["dock-popup-transition"]' || contains(github.event.head_commit.message, '[reader-opening-dock-popup-primary-v1-only]') && '["reader-opening","dock-popup-transition"]' || contains(github.event.head_commit.message, '[appearance-independent-only]') && '["appearance-independent"]' || contains(github.event.head_commit.message, '[reader-a7-startup-diagnostic-only]') && '["reader-opening","search-explore-a7"]' || contains(github.event.head_commit.message, '[reader-opening-acoustic-appearance-a7-retry-only]') && '["reader-opening","acoustic-continuity","appearance-independent","search-explore-a7"]' || contains(github.event.head_commit.message, '[reader-opening-acoustic-appearance-a7-only]') && '["reader-opening","acoustic-continuity","appearance-independent","search-explore-a7"]' || contains(github.event.head_commit.message, '[reader-opening-acoustic-appearance-only]') && '["reader-opening","acoustic-continuity","appearance-independent"]' || contains(github.event.head_commit.message, '[a6-reader-rule-adaptive-feather-only]') && '["reader-rule","adaptive-feather"]' || contains(github.event.head_commit.message, '[dock-acquisition-diagnostic-only]') && '["dock-acquisition"]' || contains(github.event.head_commit.message, '[reader-opening-dock-transition-only]') && '["reader-opening","dock-popup-transition"]' || '["legacy"]') }}
+        scope: ${{ fromJSON((contains(github.event.head_commit.message, '[route-execution-v3-fixture-only]') || contains(github.event.head_commit.message, '[route-execution-v3-fixture-recovery-only]')) && '["route-execution-v3"]' || contains(github.event.head_commit.message, '[reader-opening-dock-popup-primary-v1-monitored-only]') && '["reader-opening","dock-popup-transition"]' || contains(github.event.head_commit.message, '[player-primary-crash-diagnostic-only]') && '["dock-popup-transition"]' || contains(github.event.head_commit.message, '[reader-opening-dock-popup-primary-v1-only]') && '["reader-opening","dock-popup-transition"]' || contains(github.event.head_commit.message, '[appearance-independent-only]') && '["appearance-independent"]' || contains(github.event.head_commit.message, '[reader-a7-startup-diagnostic-only]') && '["reader-opening","search-explore-a7"]' || contains(github.event.head_commit.message, '[reader-opening-acoustic-appearance-a7-retry-only]') && '["reader-opening","acoustic-continuity","appearance-independent","search-explore-a7"]' || contains(github.event.head_commit.message, '[reader-opening-acoustic-appearance-a7-only]') && '["reader-opening","acoustic-continuity","appearance-independent","search-explore-a7"]' || contains(github.event.head_commit.message, '[reader-opening-acoustic-appearance-only]') && '["reader-opening","acoustic-continuity","appearance-independent"]' || contains(github.event.head_commit.message, '[a6-reader-rule-adaptive-feather-only]') && '["reader-rule","adaptive-feather"]' || contains(github.event.head_commit.message, '[dock-acquisition-diagnostic-only]') && '["dock-acquisition"]' || contains(github.event.head_commit.message, '[reader-opening-dock-transition-only]') && '["reader-opening","dock-popup-transition"]' || '["legacy"]') }}
     runs-on: ubuntu-latest
     # Same bounded old/G0 tests plus four independently bounded Phase4 methods.
     # Cold SDK/boot caps are unchanged (10+4+4 min); up to 6 x 180 s test
@@ -77,7 +77,10 @@ jobs:
           ui_primary_pair_only='[reader-opening-dock-popup-primary-v1-only]' in event['head_commit']['message']
           player_crash_only='[player-primary-crash-diagnostic-only]' in event['head_commit']['message']
           monitored_ui_pair_only='[reader-opening-dock-popup-primary-v1-monitored-only]' in event['head_commit']['message']
-          route_v3_only='[route-execution-v3-fixture-only]' in event['head_commit']['message']
+          route_v3_recovery='[route-execution-v3-fixture-recovery-only]' in event['head_commit']['message']
+          route_v3_original='[route-execution-v3-fixture-only]' in event['head_commit']['message']
+          assert not (route_v3_original and route_v3_recovery)
+          route_v3_only=route_v3_original or route_v3_recovery
           scope=env['EXACT_TARGET_SCOPE']
           assert (route_v3_only and scope=='route-execution-v3') or (monitored_ui_pair_only and scope in ('reader-opening','dock-popup-transition')) or (player_crash_only and scope=='dock-popup-transition') or (ui_primary_pair_only and scope in ('reader-opening','dock-popup-transition')) or (appearance_single_only and scope=='appearance-independent') or (startup_pair_only and scope in ('reader-opening','search-explore-a7')) or (quad_retry_only and scope in ('reader-opening','acoustic-continuity','appearance-independent','search-explore-a7')) or (quad_only and scope in ('reader-opening','acoustic-continuity','appearance-independent','search-explore-a7')) or (trio_only and scope in ('reader-opening','acoustic-continuity','appearance-independent')) or (dual_only and scope in ('reader-rule','adaptive-feather')) or (dock_only and scope=='dock-acquisition') or (opening_transition_only and scope in ('reader-opening','dock-popup-transition')) or (not route_v3_only and not monitored_ui_pair_only and not player_crash_only and not ui_primary_pair_only and not appearance_single_only and not startup_pair_only and not quad_retry_only and not quad_only and not trio_only and not dual_only and not dock_only and not opening_transition_only and scope=='legacy')
           assert not route_v3_only or not any((monitored_ui_pair_only,player_crash_only,ui_primary_pair_only,appearance_single_only,startup_pair_only,quad_retry_only,quad_only,trio_only,role_physical_only,a3_ordinary_only,a3_startup_retry,a4_route_warm,dual_only,dock_only,opening_transition_only))
@@ -922,20 +925,32 @@ jobs:
               for path,sha in expected_source.items():
                   assert git('rev-parse',source+':'+path)==git('rev-parse','HEAD:'+path)==git('hash-object',path)==sha,path
               return expected_source
-          def verify_exact_route_v3_fixture(pin,previous,event,env,git,has_phase4,has_reader_glass):
+          def verify_exact_route_v3_fixture(pin,previous,event,env,git,has_phase4,has_reader_glass,recovery):
               source=pin['build_head']
-              assert '[visual-smoke-only]' in event['head_commit']['message'] and '[route-execution-v3-fixture-only]' in event['head_commit']['message']
+              assert '[visual-smoke-only]' in event['head_commit']['message'] and ('[route-execution-v3-fixture-recovery-only]' if recovery else '[route-execution-v3-fixture-only]') in event['head_commit']['message']
               assert env['EXACT_TARGET_SCOPE']=='route-execution-v3' and env['GITHUB_RUN_ATTEMPT']=='1'
               assert pin['build_branch']=='compose' and pin['build_run']==52098888778
-              assert source==previous=='ab6ab51d81f5ac2f44c5e5db9c760786e406dbef'
-              assert git('rev-parse','HEAD^')==source
+              assert source=='ab6ab51d81f5ac2f44c5e5db9c760786e406dbef'
+              assert git('rev-parse','HEAD^')==previous
+              assert previous==('9449da44291eb7a75cad58b706397ea63de6653e' if recovery else source)
               assert git('rev-parse',source+'^')=='331c7f80ffa2d42785ac9256216447b81da02979'
               assert git('rev-parse',source+'^{tree}')=='136cc09b04d385f7f1a76ef2fbd288f6bb8ad0b6'
               assert git('rev-parse',source+'~1^{tree}')=='11560aca57442ca483903aa8c523b9ab380badd6'
               assert event['after']==env['GITHUB_SHA']==git('rev-parse','HEAD')
               pin_path='.github/visual-device-pin.json'
               workflow_path='.github/workflows/visual-device-smoke.yml'
-              assert set(git('diff','--name-only',source,'HEAD').splitlines())=={pin_path,workflow_path}
+              wrapper_path='.github/scripts/run-route-execution-file-restart-device.sh'
+              if recovery:
+                  assert git('rev-parse',previous+'^')==source
+                  assert git('rev-parse',previous+'^{tree}')=='e4395e37d6daa99f775e72a938b6d7bfce03abd2'
+                  assert set(git('diff','--name-only',source,previous).splitlines())=={pin_path,workflow_path}
+                  assert set(git('diff','--name-only',previous,'HEAD').splitlines())=={workflow_path,wrapper_path}
+                  assert git('rev-parse',previous+':'+workflow_path)=='3b6d990c6828e31e9289d2a1f69ee950575b1196'
+                  assert git('rev-parse',previous+':'+pin_path)=='4027803c51a7275fff4ca30514b28c3a408d0bc8'
+                  assert git('rev-parse',previous+':'+wrapper_path)=='1ba8e38eac8262c2cc55f1fe1362da39237fe5b9'
+                  assert set(git('diff','--name-only',source,'HEAD').splitlines())=={pin_path,workflow_path,wrapper_path}
+              else:
+                  assert set(git('diff','--name-only',source,'HEAD').splitlines())=={pin_path,workflow_path}
               assert git('rev-parse',source+':'+workflow_path)=='83b80431eccee060723c99db7ff17381602b4642'
               assert git('rev-parse',source+':'+pin_path)=='34670f425d8a100d39094e30b7c6293defb93e64'
               assert git('rev-parse','HEAD:'+pin_path)==git('hash-object',pin_path)=='4027803c51a7275fff4ca30514b28c3a408d0bc8'
@@ -967,11 +982,13 @@ jobs:
               assert not (set(batch)&set(helpers))
               expected_source=batch|helpers
               for path,sha in expected_source.items():
-                  assert git('rev-parse',source+':'+path)==git('rev-parse','HEAD:'+path)==git('hash-object',path)==sha,path
+                  assert git('rev-parse',source+':'+path)==sha,path
+                  host_sha='30e09c7c2d3944779de169446f51441f79b82181' if recovery and path==wrapper_path else sha
+                  assert git('rev-parse','HEAD:'+path)==git('hash-object',path)==host_sha,path
               return expected_source
           if route_v3_only:
               assert not any((r2_fixture_retry,isolated_guest_retry,paginated_artifact_retry,offset_control_retry))
-              expected_source=verify_exact_route_v3_fixture(pin,previous,event,env,git,has_phase4,has_reader_glass)
+              expected_source=verify_exact_route_v3_fixture(pin,previous,event,env,git,has_phase4,has_reader_glass,route_v3_recovery)
           elif monitored_ui_pair_only:
               assert not any((r2_fixture_retry,isolated_guest_retry,paginated_artifact_retry,offset_control_retry))
               expected_source=verify_exact_reader3_monitored_pair(pin,previous,event,env,git,has_phase4,has_reader_glass)
@@ -1016,7 +1033,10 @@ jobs:
               if previous!=pin['build_head']:
                   git=lambda *args: subprocess.check_output(['git',*args],text=True).strip()
                   assert git('rev-parse','HEAD^')==previous
-                  if player_crash_only:
+                  if route_v3_recovery:
+                      # Exact host-only retry already checked above, source and pin unchanged.
+                      assert route_v3_only and has_phase4 and has_reader_glass
+                  elif player_crash_only:
                       # Exact prior UI target, same source/pin and reviewed host-only wrapper above.
                       assert popup_transition_only and has_phase4 and has_reader_glass
                   elif startup_pair_only:
@@ -1074,6 +1094,8 @@ jobs:
           changed=set(subprocess.check_output(['git','diff','--name-only',pin['build_head'],'HEAD'],text=True).splitlines())
           allowed={'.github/visual-device-pin.json','.github/workflows/cloud-ci.yml',
                    '.github/workflows/visual-device-smoke.yml','.github/scripts/visual-device-smoke.py'}
+          if route_v3_recovery:
+              allowed.add('.github/scripts/run-route-execution-file-restart-device.sh')
           if player_crash_only:
               allowed.add('.github/scripts/run-dock-popup-transition-device.sh')
           if offset_control_retry:
@@ -1120,10 +1142,12 @@ jobs:
           phys_paths=('.github/scripts/run-predictive-physical-device.sh','.github/scripts/decode-predictive-wm-back.py')
           assert all((subprocess.run(['git','cat-file','-e',pin['build_head']+':'+path],capture_output=True).returncode==0)==has_predictive_system for path in phys_paths), 'Physical Back test and proof scripts must match exact source'
           if has_phase4:
-              assert pin['build_branch']=='compose' and (pin['build_head']==previous or isolated_guest_retry or paginated_artifact_retry or offset_control_retry or a3_startup_retry or startup_pair_only or player_crash_only)
+              assert pin['build_branch']=='compose' and (pin['build_head']==previous or isolated_guest_retry or paginated_artifact_retry or offset_control_retry or a3_startup_retry or startup_pair_only or player_crash_only or route_v3_recovery)
               assert subprocess.check_output(['git','rev-parse','HEAD^'],text=True).strip()==previous
               expected_changed={'.github/visual-device-pin.json'}
               if isolated_guest_retry or paginated_artifact_retry or a3_ordinary_only or role_physical_only or dual_only or dock_only or opening_transition_only or trio_only or quad_only or quad_retry_only or startup_pair_only or appearance_single_only or ui_primary_pair_only or player_crash_only or monitored_ui_pair_only or route_v3_only: expected_changed.add('.github/workflows/visual-device-smoke.yml')
+              if route_v3_recovery:
+                  expected_changed.add('.github/scripts/run-route-execution-file-restart-device.sh')
               if player_crash_only:
                   expected_changed.add('.github/scripts/run-dock-popup-transition-device.sh')
               if offset_control_retry:
@@ -1187,6 +1211,7 @@ jobs:
               fp.write(f"appearance_only={'true' if appearance_only else 'false'}\n")
               fp.write(f"appearance_single_only={'true' if appearance_single_only else 'false'}\n")
               fp.write(f"route_v3_only={'true' if route_v3_only else 'false'}\n")
+              fp.write(f"route_v3_recovery={'true' if route_v3_recovery else 'false'}\n")
               fp.write(f"a7_only={'true' if a7_only else 'false'}\n")
               fp.write(f"quad_retry_only={'true' if quad_retry_only else 'false'}\n")
               fp.write(f"startup_pair_only={'true' if startup_pair_only else 'false'}\n")
@@ -1263,7 +1288,9 @@ jobs:
                         'source_ci_run':pin['build_run'],'source_attempt':1,'workflow_commit':git('rev-parse','HEAD'),
                         'workflow_tree':git('rev-parse','HEAD^{tree}'),'pin_blob':git('rev-parse','HEAD:.github/visual-device-pin.json'),
                         'workflow_sha256':hashlib.sha256(pathlib.Path('.github/workflows/visual-device-smoke.yml').read_bytes()).hexdigest(),
-                        'source_verifiers':expected_source,'real_provider_charge':'NOT_EVALUATED',
+                        'source_verifiers':expected_source,'host_only_recovery':route_v3_recovery,
+                        'host_wrapper_blob':git('rev-parse','HEAD:.github/scripts/run-route-execution-file-restart-device.sh'),
+                        'real_provider_charge':'NOT_EVALUATED',
                         'normal_playback':'NOT_EVALUATED','production_route_execution':'NOT_EVALUATED'}
               pathlib.Path('visual-device-results/route-execution-v3-target-provenance.json').write_text(json.dumps(evidence,indent=2)+'\n')
           if appearance_single_only:
@@ -2711,6 +2738,9 @@ jobs:
           set -e
           printf '%s\n' "$code" > visual-device-results/route-v3-wrapper.exit
           if [[ "$code" != 0 ]]; then exit "$code"; fi
+          if [[ "${{ steps.pin.outputs.route_v3_recovery }}" == true ]]; then
+            printf '%s\n' status=PASS phase=PRETRAP_COMPLETE exit=0 | cmp - "$out.preflight.txt"
+          fi
           exact_pair || exit 1
           test -s "$out/final-gate.json"
           printf '%s\n' exact_fixture_stopped=1 exact_fixture_files_removed=1 owner_marker_removed=1 offline_identity_verified=1 | cmp - "$out/cleanup.txt"

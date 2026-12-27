@@ -6,6 +6,16 @@ set -euo pipefail
 SERIAL="$1"; OUT="${2:?dedicated output directory required}"
 umask 077
 [[ ! -e "$OUT" && ! -L "$OUT" ]]
+DIAGNOSTIC="$OUT.preflight.txt"
+[[ ! -e "$DIAGNOSTIC" && ! -L "$DIAGNOSTIC" ]]
+phase=FIXTURE_DIRECTORY
+preflight_failure() {
+    local rc=$?
+    trap - EXIT
+    printf 'status=FAILED\nphase=%s\nexit=%s\n' "$phase" "$rc" > "$DIAGNOSTIC" || true
+    exit "$rc"
+}
+trap preflight_failure EXIT
 mkdir "$OUT"
 PKG=io.legado.app.tts.test
 OWNER=route-execution-fixture-owner
@@ -27,12 +37,20 @@ offline() {
     r6="$(shell ip -6 route show default)" || return 1
     [[ -z "$r4" && -z "$r6" ]]
 }
-single_guest && offline && [[ "$(shell am get-started-user-state 0)" == RUNNING_UNLOCKED ]] || exit 1
+phase=GUEST_IDENTITY
+single_guest || exit 1
+phase=OFFLINE
+offline || exit 1
+phase=USER_UNLOCKED
+[[ "$(shell am get-started-user-state 0)" == RUNNING_UNLOCKED ]] || exit 1
+phase=SOURCE_METADATA
 for sha in "${PREDICTIVE_SOURCE_COMMIT:?}" "${PREDICTIVE_SOURCE_TREE:?}"; do [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; done
 for sha in "${PREDICTIVE_APP_SHA256:?}" "${PREDICTIVE_TEST_SHA256:?}"; do [[ "$sha" =~ ^[0-9a-f]{64}$ ]]; done
 [[ "${PREDICTIVE_SOURCE_CI_RUN_ID:?}" =~ ^[0-9]+$ ]]
 [[ "${PREDICTIVE_APP_ARTIFACT_ID:?}" =~ ^[0-9]+$ && "${PREDICTIVE_TEST_ARTIFACT_ID:?}" =~ ^[0-9]+$ ]]
+phase=HOST_APP_HASH
 [[ "$(sha256sum "${VISUAL_APK:?}"|cut -d' ' -f1)" == "$PREDICTIVE_APP_SHA256" ]]
+phase=HOST_TEST_HASH
 [[ "$(sha256sum "${VISUAL_TEST_APK:?}"|cut -d' ' -f1)" == "$PREDICTIVE_TEST_SHA256" ]]
 installed_sha() {
     local package="$1" paths base
@@ -42,24 +60,36 @@ installed_sha() {
     [[ "$base" =~ ^/data/app/[A-Za-z0-9_./=+~-]+/base\.apk$ ]] || return 1
     shell sha256sum "$base" | cut -d' ' -f1
 }
+phase=FINGERPRINT_BOOT
 fingerprint="$(shell getprop ro.build.fingerprint)"
 boot="$(shell cat /proc/sys/kernel/random/boot_id)"
 [[ "$fingerprint" =~ ^[A-Za-z0-9_./:=+-]+$ && "$boot" =~ ^[a-f0-9-]{36}$ ]]
-app_sha="$(installed_sha "$PKG")"; test_sha="$(installed_sha "$PKG.test")"
+phase=INSTALLED_APP_HASH
+app_sha="$(installed_sha "$PKG")"
+phase=INSTALLED_TEST_HASH
+test_sha="$(installed_sha "$PKG.test")"
+phase=INSTALLED_PAIR_COMPARE
 [[ "$app_sha" == "$PREDICTIVE_APP_SHA256" && "$test_sha" == "$PREDICTIVE_TEST_SHA256" ]]
 identity() {
     single_guest && offline && [[ "$(shell am get-started-user-state 0)" == RUNNING_UNLOCKED ]] &&
     [[ "$(shell getprop ro.build.fingerprint)" == "$fingerprint" && "$(shell cat /proc/sys/kernel/random/boot_id)" == "$boot" ]] &&
     [[ "$(installed_sha "$PKG")" == "$app_sha" && "$(installed_sha "$PKG.test")" == "$test_sha" ]]
 }
+phase=INITIAL_EXACT_IDENTITY
 identity || exit 1
-shell pm list instrumentation | grep -Fx "$PKG.test/androidx.test.runner.AndroidJUnitRunner (target=$PKG)" >/dev/null
+phase=INSTRUMENTATION_REGISTRATION
+instrumentation="$(shell pm list instrumentation "$PKG")"
+[[ "$instrumentation" == "instrumentation:$PKG.test/androidx.test.runner.AndroidJUnitRunner (target=$PKG)" ]]
 # Reject prior data before ever creating the owner. No pm clear or main DB access.
+phase=STALE_FIXTURE_ABSENCE
 shell "run-as $PKG sh -c 'set -eu; for p in databases cache files; do test ! -L \"\$p\"; done; for p in $OWNER $DB $DB-wal $DB-shm $DB-journal $CACHE $GUEST; do test ! -e \"\$p\"; test ! -L \"\$p\"; done'"
+phase=OWNER_TOKEN_GENERATE
 token="$(python3 -c 'import secrets;print(secrets.token_hex(24))')"
 [[ "$token" =~ ^[a-f0-9]{48}$ ]]
 owner_sha="$(printf %s "$token"|sha256sum|cut -d' ' -f1)"
+phase=OWNER_PRECREATE_IDENTITY
 identity || exit 1
+phase=OWNER_ATOMIC_CREATE
 shell "run-as $PKG sh -c 'umask 077; set -C; printf %s $token > $OWNER'"
 marker_exact() {
     local record hash path
@@ -142,6 +172,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+printf 'status=PASS\nphase=PRETRAP_COMPLETE\nexit=0\n' > "$DIAGNOSTIC"
 owned || exit 1
 {
     printf 'source_commit=%s\nsource_tree=%s\nsource_ci_run=%s\napp_artifact_id=%s\ntest_artifact_id=%s\n' "$PREDICTIVE_SOURCE_COMMIT" "$PREDICTIVE_SOURCE_TREE" "$PREDICTIVE_SOURCE_CI_RUN_ID" "$PREDICTIVE_APP_ARTIFACT_ID" "$PREDICTIVE_TEST_ARTIFACT_ID"
