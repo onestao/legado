@@ -17,7 +17,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        scope: ${{ fromJSON((contains(github.event.head_commit.message, '[casting-ui-owned-fixture-only]') || contains(github.event.head_commit.message, '[casting-ui-owned-fixture-diagnostic-only]') || contains(github.event.head_commit.message, '[casting-ui-owned-fixture-diagnostic-recovery-only]')) && '["casting-ui"]' || (contains(github.event.head_commit.message, '[route-execution-v3-fixture-only]') || contains(github.event.head_commit.message, '[route-execution-v3-fixture-recovery-only]')) && '["route-execution-v3"]' || contains(github.event.head_commit.message, '[reader-opening-dock-popup-primary-v1-monitored-only]') && '["reader-opening","dock-popup-transition"]' || contains(github.event.head_commit.message, '[player-primary-crash-diagnostic-only]') && '["dock-popup-transition"]' || contains(github.event.head_commit.message, '[reader-opening-dock-popup-primary-v1-only]') && '["reader-opening","dock-popup-transition"]' || contains(github.event.head_commit.message, '[appearance-independent-only]') && '["appearance-independent"]' || contains(github.event.head_commit.message, '[reader-a7-startup-diagnostic-only]') && '["reader-opening","search-explore-a7"]' || contains(github.event.head_commit.message, '[reader-opening-acoustic-appearance-a7-retry-only]') && '["reader-opening","acoustic-continuity","appearance-independent","search-explore-a7"]' || contains(github.event.head_commit.message, '[reader-opening-acoustic-appearance-a7-only]') && '["reader-opening","acoustic-continuity","appearance-independent","search-explore-a7"]' || contains(github.event.head_commit.message, '[reader-opening-acoustic-appearance-only]') && '["reader-opening","acoustic-continuity","appearance-independent"]' || contains(github.event.head_commit.message, '[a6-reader-rule-adaptive-feather-only]') && '["reader-rule","adaptive-feather"]' || contains(github.event.head_commit.message, '[dock-acquisition-diagnostic-only]') && '["dock-acquisition"]' || contains(github.event.head_commit.message, '[reader-opening-dock-transition-only]') && '["reader-opening","dock-popup-transition"]' || '["legacy"]') }}
+        scope: ${{ fromJSON(contains(github.event.head_commit.message, '[a7-2216-startup-physical-diagnostic-only]') && '["search-explore-a7"]' || (contains(github.event.head_commit.message, '[casting-ui-owned-fixture-only]') || contains(github.event.head_commit.message, '[casting-ui-owned-fixture-diagnostic-only]') || contains(github.event.head_commit.message, '[casting-ui-owned-fixture-diagnostic-recovery-only]')) && '["casting-ui"]' || (contains(github.event.head_commit.message, '[route-execution-v3-fixture-only]') || contains(github.event.head_commit.message, '[route-execution-v3-fixture-recovery-only]')) && '["route-execution-v3"]' || contains(github.event.head_commit.message, '[reader-opening-dock-popup-primary-v1-monitored-only]') && '["reader-opening","dock-popup-transition"]' || contains(github.event.head_commit.message, '[player-primary-crash-diagnostic-only]') && '["dock-popup-transition"]' || contains(github.event.head_commit.message, '[reader-opening-dock-popup-primary-v1-only]') && '["reader-opening","dock-popup-transition"]' || contains(github.event.head_commit.message, '[appearance-independent-only]') && '["appearance-independent"]' || contains(github.event.head_commit.message, '[reader-a7-startup-diagnostic-only]') && '["reader-opening","search-explore-a7"]' || contains(github.event.head_commit.message, '[reader-opening-acoustic-appearance-a7-retry-only]') && '["reader-opening","acoustic-continuity","appearance-independent","search-explore-a7"]' || contains(github.event.head_commit.message, '[reader-opening-acoustic-appearance-a7-only]') && '["reader-opening","acoustic-continuity","appearance-independent","search-explore-a7"]' || contains(github.event.head_commit.message, '[reader-opening-acoustic-appearance-only]') && '["reader-opening","acoustic-continuity","appearance-independent"]' || contains(github.event.head_commit.message, '[a6-reader-rule-adaptive-feather-only]') && '["reader-rule","adaptive-feather"]' || contains(github.event.head_commit.message, '[dock-acquisition-diagnostic-only]') && '["dock-acquisition"]' || contains(github.event.head_commit.message, '[reader-opening-dock-transition-only]') && '["reader-opening","dock-popup-transition"]' || '["legacy"]') }}
     runs-on: ubuntu-latest
     # Same bounded old/G0 tests plus four independently bounded Phase4 methods.
     # Cold SDK/boot caps are unchanged (10+4+4 min); up to 6 x 180 s test
@@ -87,8 +87,10 @@ jobs:
           assert sum((casting_normal,casting_recovery,casting_original))<=1
           casting_failed_diagnostic=casting_original or casting_recovery
           casting_only=casting_normal or casting_failed_diagnostic
+          a7_2216_only='[a7-2216-startup-physical-diagnostic-only]' in event['head_commit']['message']
           scope=env['EXACT_TARGET_SCOPE']
-          assert (casting_only and scope=='casting-ui') or (route_v3_only and scope=='route-execution-v3') or (monitored_ui_pair_only and scope in ('reader-opening','dock-popup-transition')) or (player_crash_only and scope=='dock-popup-transition') or (ui_primary_pair_only and scope in ('reader-opening','dock-popup-transition')) or (appearance_single_only and scope=='appearance-independent') or (startup_pair_only and scope in ('reader-opening','search-explore-a7')) or (quad_retry_only and scope in ('reader-opening','acoustic-continuity','appearance-independent','search-explore-a7')) or (quad_only and scope in ('reader-opening','acoustic-continuity','appearance-independent','search-explore-a7')) or (trio_only and scope in ('reader-opening','acoustic-continuity','appearance-independent')) or (dual_only and scope in ('reader-rule','adaptive-feather')) or (dock_only and scope=='dock-acquisition') or (opening_transition_only and scope in ('reader-opening','dock-popup-transition')) or (not casting_only and not route_v3_only and not monitored_ui_pair_only and not player_crash_only and not ui_primary_pair_only and not appearance_single_only and not startup_pair_only and not quad_retry_only and not quad_only and not trio_only and not dual_only and not dock_only and not opening_transition_only and scope=='legacy')
+          assert (a7_2216_only and scope=='search-explore-a7') or (casting_only and scope=='casting-ui') or (route_v3_only and scope=='route-execution-v3') or (monitored_ui_pair_only and scope in ('reader-opening','dock-popup-transition')) or (player_crash_only and scope=='dock-popup-transition') or (ui_primary_pair_only and scope in ('reader-opening','dock-popup-transition')) or (appearance_single_only and scope=='appearance-independent') or (startup_pair_only and scope in ('reader-opening','search-explore-a7')) or (quad_retry_only and scope in ('reader-opening','acoustic-continuity','appearance-independent','search-explore-a7')) or (quad_only and scope in ('reader-opening','acoustic-continuity','appearance-independent','search-explore-a7')) or (trio_only and scope in ('reader-opening','acoustic-continuity','appearance-independent')) or (dual_only and scope in ('reader-rule','adaptive-feather')) or (dock_only and scope=='dock-acquisition') or (opening_transition_only and scope in ('reader-opening','dock-popup-transition')) or (not a7_2216_only and not casting_only and not route_v3_only and not monitored_ui_pair_only and not player_crash_only and not ui_primary_pair_only and not appearance_single_only and not startup_pair_only and not quad_retry_only and not quad_only and not trio_only and not dual_only and not dock_only and not opening_transition_only and scope=='legacy')
+          assert not a7_2216_only or not any((casting_only,route_v3_only,monitored_ui_pair_only,player_crash_only,ui_primary_pair_only,appearance_single_only,startup_pair_only,quad_retry_only,quad_only,trio_only,role_physical_only,a3_ordinary_only,a3_startup_retry,a4_route_warm,dual_only,dock_only,opening_transition_only))
           assert not casting_only or not any((route_v3_only,monitored_ui_pair_only,player_crash_only,ui_primary_pair_only,appearance_single_only,startup_pair_only,quad_retry_only,quad_only,trio_only,role_physical_only,a3_ordinary_only,a3_startup_retry,a4_route_warm,dual_only,dock_only,opening_transition_only))
           assert not route_v3_only or not any((monitored_ui_pair_only,player_crash_only,ui_primary_pair_only,appearance_single_only,startup_pair_only,quad_retry_only,quad_only,trio_only,role_physical_only,a3_ordinary_only,a3_startup_retry,a4_route_warm,dual_only,dock_only,opening_transition_only))
           assert not monitored_ui_pair_only or not any((player_crash_only,ui_primary_pair_only,appearance_single_only,startup_pair_only,quad_retry_only,quad_only,trio_only,role_physical_only,a3_ordinary_only,a3_startup_retry,a4_route_warm,dual_only,dock_only,opening_transition_only))
@@ -105,7 +107,7 @@ jobs:
           opening_only=(monitored_ui_pair_only or ui_primary_pair_only or opening_transition_only or trio_only or quad_only or quad_retry_only or startup_pair_only) and scope=='reader-opening'
           audio_only=(trio_only or quad_only or quad_retry_only) and scope=='acoustic-continuity'
           appearance_only=(trio_only or quad_only or quad_retry_only or appearance_single_only) and scope=='appearance-independent'
-          a7_only=(quad_only or quad_retry_only or startup_pair_only) and scope=='search-explore-a7'
+          a7_only=(quad_only or quad_retry_only or startup_pair_only or a7_2216_only) and scope=='search-explore-a7'
           popup_transition_only=(monitored_ui_pair_only or player_crash_only or ui_primary_pair_only or opening_transition_only) and scope=='dock-popup-transition'
           player_monitor_popup=monitored_ui_pair_only and scope=='dock-popup-transition'
           reader_only=dual_only and scope=='reader-rule'
@@ -1104,7 +1106,47 @@ jobs:
               for path,sha in expected_source.items():
                   assert git('rev-parse',source+':'+path)==git('rev-parse','HEAD:'+path)==git('hash-object',path)==sha,path
               return expected_source
-          if casting_normal:
+          def verify_exact_a7_2216(pin,previous,event,env,git,has_phase4,has_reader_glass):
+              source=pin['build_head']
+              assert '[visual-smoke-only]' in event['head_commit']['message'] and '[a7-2216-startup-physical-diagnostic-only]' in event['head_commit']['message']
+              assert env['EXACT_TARGET_SCOPE']=='search-explore-a7' and env['GITHUB_RUN_ATTEMPT']=='1'
+              assert pin['build_branch']=='compose' and pin['build_run']==52121334211
+              assert source=='02ad817151dc0ac6fb4623a4c2bef4cf647a062a' and previous=='51bf7b8335e9635d83184d3b010833d8286940c6'
+              assert git('rev-parse','HEAD^')==previous and git('rev-parse',previous+'^')==source
+              assert git('rev-parse',source+'^{tree}')=='e328022f8ae7ddd37517836aa5b5771ce4878a7c'
+              assert git('rev-parse',previous+'^{tree}')=='2976ba3c57400ee6dd130c54fdf9d94b3e14edf8'
+              assert event['after']==env['GITHUB_SHA']==git('rev-parse','HEAD')
+              pin_path='.github/visual-device-pin.json'
+              workflow_path='.github/workflows/visual-device-smoke.yml'
+              assert set(git('diff','--name-only',source,previous).splitlines())=={pin_path,workflow_path}
+              assert set(git('diff','--name-only',source,'HEAD').splitlines())=={pin_path,workflow_path}
+              assert git('diff','--name-only',previous,'HEAD')==workflow_path
+              assert git('rev-parse',previous+':'+workflow_path)=='a0ed5637a1c7681b131e78749f60b55d88c0068f'
+              assert git('rev-parse',previous+':'+pin_path)==git('rev-parse','HEAD:'+pin_path)==git('hash-object',pin_path)=='88b827ec745aa0a5f7cec79c87c0c3ed50866fc5'
+              assert git('rev-parse','HEAD:'+workflow_path)==git('hash-object',workflow_path)
+              assert has_phase4 and has_reader_glass and pin.get('instrumentation')
+              expected={
+                  'app/src/main/java/io/legado/app/ui/main/MainActivity.kt':'f597347218888b07b749bb625db442980282c5fd',
+                  'app/src/main/java/io/legado/app/ui/welcome/WelcomeActivity.kt':'5a566a5d6e25964a80d6e6a849c5b31df8fa7f64',
+                  'app/src/main/java/io/legado/app/ui/book/search/SearchActivity.kt':'cd72d2a133ced9f3b9aca5ffc895adabe08ecce1',
+                  'app/src/main/java/io/legado/app/ui/book/search/SearchViewModel.kt':'18ce213c428d620946c153b5a74fc2d8138fd687',
+                  'app/src/main/java/io/legado/app/ui/book/search/SearchResultBackOwner.kt':'04dcdabe25f1e73f40d1e4812daa080ec1c22efe',
+                  'app/src/main/java/io/legado/app/ui/book/explore/ExploreShowActivity.kt':'251281afdc5c3b9551201a1121684badf48be3cd',
+                  'app/src/main/java/io/legado/app/ui/book/explore/ExploreShowViewModel.kt':'db47bfc121ad6cf8adb77a6b22514045428a8b6a',
+                  'app/src/androidTest/java/io/legado/app/ui/book/search/SearchExploreBackDeviceTest.kt':'390c10a3aa4ea646454009c0d373ce613000f1dd',
+                  'app/src/main/AndroidManifest.xml':'eb74363c476b3c5cc490a7ef89bf87b55ff89aab',
+                  '.github/scripts/prepare-offline-guest.sh':'957337bbfe4dd952c1746b413d202f7556197755',
+                  '.github/scripts/visual-device-smoke.py':'02e817372a29c847b318f3a319ba14f845e63f05',
+                  '.github/scripts/run-search-explore-predictive-device.sh':'d10a9ac28b1ee6875cc6f6813815c8173a28ec39',
+                  '.github/scripts/verify-search-explore-predictive-device.py':'8d3a04a48abcd57e1438d603d21b036fdbaf7398',
+                  '.github/scripts/decode-predictive-wm-back.py':'b0f9b513ee42d01600f5b0364c3b14ea9e0976b9'}
+              for path,sha in expected.items():
+                  assert git('rev-parse',source+':'+path)==git('rev-parse',previous+':'+path)==git('rev-parse','HEAD:'+path)==git('hash-object',path)==sha,path
+              return expected
+          if a7_2216_only:
+              assert not any((r2_fixture_retry,isolated_guest_retry,paginated_artifact_retry,offset_control_retry))
+              expected_source=verify_exact_a7_2216(pin,previous,event,env,git,has_phase4,has_reader_glass)
+          elif casting_normal:
               assert not any((r2_fixture_retry,isolated_guest_retry,paginated_artifact_retry,offset_control_retry))
               expected_source=verify_exact_casting_normal(pin,previous,event,env,git,has_phase4,has_reader_glass)
           elif casting_failed_diagnostic:
@@ -1157,7 +1199,9 @@ jobs:
               if previous!=pin['build_head']:
                   git=lambda *args: subprocess.check_output(['git',*args],text=True).strip()
                   assert git('rev-parse','HEAD^')==previous
-                  if casting_recovery:
+                  if a7_2216_only:
+                      assert a7_only and has_phase4 and has_reader_glass
+                  elif casting_recovery:
                       # Exact workflow-only recovery of precondition failure, unchanged source and pin.
                       assert casting_only and has_phase4 and has_reader_glass
                   elif route_v3_recovery:
@@ -1254,7 +1298,7 @@ jobs:
                       '.github/scripts/verify-dock-popup-transition-device.py':'398ba99c25e001be4e6b8af7505bf88e3d65874b',
                       '.github/scripts/verify-adaptive-feather-device.py':'376db628008d5305b7b06edd3c01c243f9e885d8',
                       '.github/scripts/verify-phase4-device.py':'9beec356d0b8f5b33a59a4a12252b26542ea63a6'}
-                  if monitored_ui_pair_only or route_v3_only or casting_only:
+                  if monitored_ui_pair_only or route_v3_only or casting_only or a7_2216_only:
                       primary_locks['.github/scripts/run-dock-popup-transition-device.sh']='5a420c10cbeda9711ee7b47bbf47760905a89a75'
                   for path,sha in primary_locks.items():
                       assert git('rev-parse',pin['build_head']+':'+path)==sha,path
@@ -1269,10 +1313,10 @@ jobs:
           phys_paths=('.github/scripts/run-predictive-physical-device.sh','.github/scripts/decode-predictive-wm-back.py')
           assert all((subprocess.run(['git','cat-file','-e',pin['build_head']+':'+path],capture_output=True).returncode==0)==has_predictive_system for path in phys_paths), 'Physical Back test and proof scripts must match exact source'
           if has_phase4:
-              assert pin['build_branch']=='compose' and (pin['build_head']==previous or isolated_guest_retry or paginated_artifact_retry or offset_control_retry or a3_startup_retry or startup_pair_only or player_crash_only or route_v3_recovery or casting_recovery)
+              assert pin['build_branch']=='compose' and (pin['build_head']==previous or isolated_guest_retry or paginated_artifact_retry or offset_control_retry or a3_startup_retry or startup_pair_only or player_crash_only or route_v3_recovery or casting_recovery or a7_2216_only)
               assert subprocess.check_output(['git','rev-parse','HEAD^'],text=True).strip()==previous
               expected_changed={'.github/visual-device-pin.json'}
-              if isolated_guest_retry or paginated_artifact_retry or a3_ordinary_only or role_physical_only or dual_only or dock_only or opening_transition_only or trio_only or quad_only or quad_retry_only or startup_pair_only or appearance_single_only or ui_primary_pair_only or player_crash_only or monitored_ui_pair_only or route_v3_only or casting_only: expected_changed.add('.github/workflows/visual-device-smoke.yml')
+              if isolated_guest_retry or paginated_artifact_retry or a3_ordinary_only or role_physical_only or dual_only or dock_only or opening_transition_only or trio_only or quad_only or quad_retry_only or startup_pair_only or appearance_single_only or ui_primary_pair_only or player_crash_only or monitored_ui_pair_only or route_v3_only or casting_only or a7_2216_only: expected_changed.add('.github/workflows/visual-device-smoke.yml')
               if route_v3_recovery:
                   expected_changed.add('.github/scripts/run-route-execution-file-restart-device.sh')
               if player_crash_only:
@@ -1327,7 +1371,7 @@ jobs:
               fp.write(f"a3_startup_retry={'true' if a3_startup_retry else 'false'}\n")
               fp.write(f"a4_route_warm={'true' if a4_route_warm else 'false'}\n")
               fp.write(f"role_physical_only={'true' if role_physical_only else 'false'}\n")
-              fp.write(f"target_only={'true' if (a3_ordinary_only or role_physical_only or dual_only or dock_only or opening_transition_only or trio_only or quad_only or quad_retry_only or startup_pair_only or appearance_single_only or ui_primary_pair_only or player_crash_only or monitored_ui_pair_only or route_v3_only or casting_only) else 'false'}\n")
+              fp.write(f"target_only={'true' if (a3_ordinary_only or role_physical_only or dual_only or dock_only or opening_transition_only or trio_only or quad_only or quad_retry_only or startup_pair_only or appearance_single_only or ui_primary_pair_only or player_crash_only or monitored_ui_pair_only or route_v3_only or casting_only or a7_2216_only) else 'false'}\n")
               fp.write(f"navigation_only={'true' if (a3_ordinary_only or role_physical_only or reader_only) else 'false'}\n")
               fp.write(f"reader_only={'true' if reader_only else 'false'}\n")
               fp.write(f"feather_only={'true' if feather_only else 'false'}\n")
@@ -1339,6 +1383,7 @@ jobs:
               fp.write(f"appearance_single_only={'true' if appearance_single_only else 'false'}\n")
               fp.write(f"route_v3_only={'true' if route_v3_only else 'false'}\n")
               fp.write(f"casting_only={'true' if casting_only else 'false'}\n")
+              fp.write(f"a7_2216_only={'true' if a7_2216_only else 'false'}\n")
               fp.write(f"casting_normal={'true' if casting_normal else 'false'}\n")
               fp.write(f"casting_failed_diagnostic={'true' if casting_failed_diagnostic else 'false'}\n")
               fp.write(f"casting_recovery={'true' if casting_recovery else 'false'}\n")
@@ -1346,7 +1391,7 @@ jobs:
               fp.write(f"a7_only={'true' if a7_only else 'false'}\n")
               fp.write(f"quad_retry_only={'true' if quad_retry_only else 'false'}\n")
               fp.write(f"startup_pair_only={'true' if startup_pair_only else 'false'}\n")
-              fp.write(f"exact_attempt_one={'true' if (role_physical_only or dual_only or dock_only or opening_transition_only or trio_only or quad_only or quad_retry_only or startup_pair_only or appearance_single_only or ui_primary_pair_only or player_crash_only or monitored_ui_pair_only or route_v3_only or casting_only) else 'false'}\n")
+              fp.write(f"exact_attempt_one={'true' if (role_physical_only or dual_only or dock_only or opening_transition_only or trio_only or quad_only or quad_retry_only or startup_pair_only or appearance_single_only or ui_primary_pair_only or player_crash_only or monitored_ui_pair_only or route_v3_only or casting_only or a7_2216_only) else 'false'}\n")
               boundary_path='app/src/androidTest/java/io/legado/app/model/ReadBookBoundaryDiagnosticDeviceTest.kt'
               boundary_exists=subprocess.run(['git','cat-file','-e',pin['build_head']+':'+boundary_path],capture_output=True).returncode==0
               fp.write(f"has_boundary_diagnostic={'true' if boundary_exists else 'false'}\n")
@@ -1443,6 +1488,13 @@ jobs:
                         'workflow_sha256':hashlib.sha256(pathlib.Path('.github/workflows/visual-device-smoke.yml').read_bytes()).hexdigest(),
                         'source_verifiers':expected_source}
               pathlib.Path('visual-device-results/appearance-target-provenance.json').write_text(json.dumps(evidence,indent=2)+'\n')
+          if a7_2216_only:
+              import hashlib
+              evidence={'mode':'A7_2216_SINGLE_LAUNCH_AND_EXISTING_PHYSICAL_ONLY','source_commit':pin['build_head'],'source_tree':git('rev-parse',pin['build_head']+'^{tree}'),
+                        'source_ci_run':pin['build_run'],'source_attempt':1,'workflow_commit':git('rev-parse','HEAD'),'workflow_tree':git('rev-parse','HEAD^{tree}'),
+                        'pin_blob':git('rev-parse','HEAD:.github/visual-device-pin.json'),'source_verifiers':expected_source,'anr_root_cause':'NOT_ASSUMED',
+                        'broader_optical_acceptance':'NOT_EVALUATED'}
+              pathlib.Path('visual-device-results/a7-2216-target-provenance.json').write_text(json.dumps(evidence,indent=2)+'\n')
           if quad_only or quad_retry_only or startup_pair_only:
               import hashlib
               evidence={'mode':scope,'source_commit':pin['build_head'],'source_tree':git('rev-parse',pin['build_head']+'^{tree}'),
@@ -2172,7 +2224,7 @@ jobs:
           python3 .github/scripts/verify-dock-acquisition-device.py "$out/dock-acquisition" "$out/instrumentation-dock-acquisition.txt" "${primary_args[@]}" > "$out/final-gate.json"
           printf '%s\n' 'PASS dock acquisition DIAGNOSTIC COLLECTION only; whole-display visual review REQUIRED; full optical acceptance NOT_EVALUATED' > "$out/summary.txt"
       - name: Prepare exact startup-pair sanitized monitor
-        if: ${{ steps.pin.outputs.startup_pair_only == 'true' || steps.pin.outputs.player_crash_only == 'true' || steps.pin.outputs.player_monitor_popup == 'true' }}
+        if: ${{ steps.pin.outputs.a7_2216_only == 'true' || steps.pin.outputs.startup_pair_only == 'true' || steps.pin.outputs.player_crash_only == 'true' || steps.pin.outputs.player_monitor_popup == 'true' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -2359,6 +2411,60 @@ jobs:
                       frame={"class":owner,"method":method,"line":int(q[2])}
                       if frame not in result["allowlistedAppFrames"]:result["allowlistedAppFrames"].append(frame)
               return result
+          def parse_dropbox_anr(data,anchor,now,offset,eligible):
+              import datetime
+              result={"matched":False,"mainThreadPresent":False,"allowlistedAppFrames":[],"examinedBytes":len(data)}
+              if not (anchor is not None and now is not None and anchor<=now and len(eligible)==1 and re.fullmatch(r"[+-][0-9]{4}",offset or "")):return result
+              try:
+                  tz=datetime.timezone(datetime.timedelta(minutes=(1 if offset[0]=="+" else -1)*(int(offset[1:3])*60+int(offset[3:5]))))
+              except (ValueError,OverflowError):return result
+              lines=data.decode("utf8","replace").splitlines()
+              hdr=re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\s+(\S+)(?:\s+.*)?$")
+              # Anchor exact current guest epoch. Match only process/PID headers
+              # in one data_app_anr entry, then its own trace PID and Cmd line.
+              starts=[(i,hdr.fullmatch(line)) for i,line in enumerate(lines) if hdr.fullmatch(line)]
+              matches=[]
+              for j,(i,m) in enumerate(starts):
+                  if m[2]!="data_app_anr":continue
+                  stop=starts[j+1][0] if j+1<len(starts) else len(lines)
+                  try:ts=int(datetime.datetime.strptime(m[1],"%Y-%m-%d %H:%M:%S").replace(tzinfo=tz).timestamp())
+                  except ValueError:continue
+                  if not anchor<=ts<=now:continue
+                  part=lines[i+1:stop]
+                  proc=[l.removeprefix("Process: ").strip() for l in part if l.startswith("Process: ")]
+                  pids=[int(l[5:]) for l in part if re.fullmatch(r"PID: \d+",l)]
+                  if proc!=[PKG] or len(pids)!=1 or pids[0] not in eligible:continue
+                  matches.append((ts,pids[0],part))
+              if len(matches)!=1:return result
+              ts,pid,part=matches[0]
+              result.update(matched=True,pid=pid,entryEpoch=ts)
+              trace=[i for i,l in enumerate(part) if re.match(r"^----- pid "+str(pid)+r" at ",l)]
+              if len(trace)!=1:return result
+              body=[]
+              for line in part[trace[0]+1:]:
+                  if line.startswith("----- pid ") or line.startswith("----- end "):break
+                  body.append(line)
+              if [l.removeprefix("Cmd line: ").strip() for l in body if l.startswith("Cmd line: ")]!=[PKG]:return result
+              main=[i for i,l in enumerate(body) if re.match(r'^"main"(?:\s|$)',l)]
+              if len(main)!=1:return result
+              result["mainThreadPresent"]=True
+              for line in body[main[0]+1:]:
+                  if re.match(r'^"[^"]+"',line):break
+                  q=STACK.fullmatch(line)
+                  if q and len(result["allowlistedAppFrames"])<16:
+                      owner,method=q[1].rsplit(".",1)
+                      frame={"class":owner,"method":method,"line":int(q[2])}
+                      if frame not in result["allowlistedAppFrames"]:result["allowlistedAppFrames"].append(frame)
+              return result
+          def matched_dropbox_anr(serial,receipt):
+              eligible=receipt.anr_pids-receipt.retired_other
+              result={"attempted":bool(eligible),"matched":False,"mainThreadPresent":False,"allowlistedAppFrames":[],"examinedBytes":0}
+              if len(eligible)!=1:return result
+              now=guest_epoch(serial);offset=shell_value(serial,"date","+%z")
+              raw=bounded_capture(["adb","-s",serial,"shell","dumpsys","dropbox","--print","data_app_anr"],limit=1048576,seconds=8)
+              if raw is None:return result
+              result.update(parse_dropbox_anr(raw,receipt.anchor,now,offset,eligible))
+              return result
           def self_test():
               r=Receipt("reader-opening")
               r.anchor=1800000000
@@ -2538,7 +2644,7 @@ jobs:
                       stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,encoding="utf8",errors="replace",bufsize=1)
                   def consume():
                       try:
-                          if scope==PLAYER_SCOPE:
+                          if scope==PLAYER_SCOPE or (scope=='search-explore-a7' and os.environ.get('A7_2216_PROBE')=='1'):
                               while True:
                                   line=process.stdout.readline(4097)
                                   if not line:break
@@ -2612,6 +2718,8 @@ jobs:
                           observed_guard=state.get("systemAnrDialog") is True and state.get("interaction")=="NONE"
                       except (OSError,ValueError,TypeError):pass
                   data["lastAnr"]=matched_last_anr(serial,receipt,observed_guard) if same_guest else {"attempted":False,"targetPidMatched":False,"examinedBytes":0,"allowlistedAppFrames":[]}
+                  if scope=="search-explore-a7" and os.environ.get("A7_2216_PROBE")=="1":
+                      data["dropboxAnr"]=matched_dropbox_anr(serial,receipt) if same_guest else {"attempted":False,"matched":False,"mainThreadPresent":False,"allowlistedAppFrames":[],"examinedBytes":0}
                   eligible=receipt.seen_pids-receipt.retired_other
                   if scope==PLAYER_SCOPE:
                       eligible|={p for (_,p,t,_),row in snapshots.items() if t is not None and row["cmdlineVerified"] and p not in receipt.retired_other}
@@ -2644,6 +2752,10 @@ jobs:
                   kill -TERM "$STARTUP_DIAG_PID" || diag_rc=1
                   for ((j=0;j<950;j++)); do owns_monitor || break; sleep .1; done
                   if owns_monitor; then kill -KILL "$STARTUP_DIAG_PID"; diag_rc=1; fi
+              elif [[ "${A7_2216_PROBE:-0}" == 1 ]] && kill -0 "$STARTUP_DIAG_PID" 2>/dev/null; then
+                  printf 'original_target_exit=%s\nstartup_monitor_exit=1\n' "$rc" > visual-device-results/startup-monitor-status.txt
+                  if [[ "$rc" != 0 ]]; then exit "$rc"; fi
+                  exit 1
               fi
               wait "$STARTUP_DIAG_PID" || diag_rc=1
               python3 - "$STARTUP_DIAG_OUTPUT" <<'PY_MONITOR_CHECK' || diag_rc=1
@@ -3313,7 +3425,18 @@ jobs:
             d="$(shell dumpsys window policy)" || return 1
             secure="$(printf '%s\n' "$d" | awk '/^[[:space:]]*secure=(true|false)$/ {sub(/^[[:space:]]*secure=/,"");print}')"
             showing="$(printf '%s\n' "$d" | awk '/^[[:space:]]*showing=(true|false)$/ {sub(/^[[:space:]]*showing=/,"");print}')"
-            wake="$(shell dumpsys power | sed -nE 's/^[[:space:]]*mWakefulness=(Awake|Asleep|Dozing|Dreaming)$/\1/p')" || return 1
+            if [[ "${{ steps.pin.outputs.a7_2216_only }}" == true ]]; then
+              wake="$(python3 - "$serial" <<'PY_A7_WAKE'
+          import os,runpy,sys
+          m=runpy.run_path(os.path.join(os.environ['RUNNER_TEMP'],'startup-app-monitor.py'))
+          value=m['shell_value'](sys.argv[1],'dumpsys','power',limit=65536,seconds=5)
+          proof=m['global_wake_proof'](value)
+          print('Awake' if proof['enum']=='Awake' and proof['reason']=='VERIFIED_GLOBAL_FIELD' and proof['changing']=='false' else 'UNKNOWN')
+          PY_A7_WAKE
+              )" || return 1
+            else
+              wake="$(shell dumpsys power | sed -nE 's/^[[:space:]]*mWakefulness=(Awake|Asleep|Dozing|Dreaming)$/\1/p')" || return 1
+            fi
             [[ "$secure" == false && "$showing" == false && "$wake" == Awake ]]
           }
           installed_sha() {
@@ -3392,7 +3515,8 @@ jobs:
           }
           test ! -e "$PREDICTIVE_WARM_MAIN_DIR"
           mkdir "$PREDICTIVE_WARM_MAIN_DIR"
-          if [[ "${{ steps.pin.outputs.startup_pair_only }}" == true ]]; then
+          if [[ "${{ steps.pin.outputs.a7_2216_only }}" == true ]]; then export A7_2216_PROBE=1; fi
+          if [[ "${{ steps.pin.outputs.startup_pair_only }}" == true || "${A7_2216_PROBE:-0}" == 1 ]]; then
             source "$RUNNER_TEMP/startup-pair-monitor.sh"
             startup_diag_start "$serial"
             export A7_FAIL_ON_SYSTEM_ANR=1
@@ -3446,7 +3570,17 @@ jobs:
               assert not scope['shell']('ip','-4','route','show','default').strip()
               assert not scope['shell']('ip','-6','route','show','default').strip()
           offline()
-          scope['start']('io.legado.app.ui.main.MainActivity')
+          if os.environ.get('A7_2216_PROBE')=='1':
+              # Real production launcher once, never relaunch or dismiss ANR.
+              component=scope['shell']('cmd','package','resolve-activity','--brief','-a','android.intent.action.MAIN','-c','android.intent.category.LAUNCHER','-p',scope['PKG'],timeout=10).strip().splitlines()
+              expected={scope['PKG']+'/io.legado.app.ui.welcome.WelcomeActivity',scope['PKG']+'/.ui.welcome.WelcomeActivity'}
+              assert len(component) in (1,2) and component[-1] in expected,'ACTUAL_LAUNCHER_UNPROVED'
+              assert len(component)==1 or re.fullmatch(r'priority=-?\d+ preferredOrder=-?\d+ match=0x[0-9a-fA-F]+ specificIndex=-?\d+ isDefault=(?:true|false)',component[0]),'ACTUAL_LAUNCHER_UNPROVED'
+              names=scope['shell']('ps','-A','-o','NAME',timeout=10).splitlines()
+              assert names and names[0].strip()=='NAME' and not any(n.strip()==scope['PKG'] or n.strip().startswith(scope['PKG']+':') for n in names[1:]),'COLD_PROCESS_UNPROVED'
+              scope['start']('io.legado.app.ui.welcome.WelcomeActivity','-a','android.intent.action.MAIN','-c','android.intent.category.LAUNCHER')
+          else:
+              scope['start']('io.legado.app.ui.main.MainActivity')
           root=scope['handle_local_first_run'](scope['hierarchy']('first-run'))
           root=scope['handle_local_first_help'](root)
           scope['handle_local_first_password'](root)
@@ -3513,7 +3647,7 @@ jobs:
           warm_code=$?
           set -e
           printf '%s\n' "$warm_code" > visual-device-results/a7-warm.exit
-          if [[ "${{ steps.pin.outputs.quad_retry_only }}" == true || "${{ steps.pin.outputs.startup_pair_only }}" == true ]]; then
+          if [[ "${{ steps.pin.outputs.quad_retry_only }}" == true || "${{ steps.pin.outputs.startup_pair_only }}" == true || "${A7_2216_PROBE:-0}" == 1 ]]; then
             retain_a7_scope_log "$RUNNER_TEMP/a7-warm.log" visual-device-results/a7-warm-diagnostic.json "$warm_code" || true
           fi
           test "$warm_code" = 0
@@ -3540,7 +3674,7 @@ jobs:
           code=$?
           set -e
           printf '%s\n' "$code" > visual-device-results/a7-wrapper.exit
-          if [[ "${{ steps.pin.outputs.quad_retry_only }}" == true || "${{ steps.pin.outputs.startup_pair_only }}" == true ]]; then
+          if [[ "${{ steps.pin.outputs.quad_retry_only }}" == true || "${{ steps.pin.outputs.startup_pair_only }}" == true || "${A7_2216_PROBE:-0}" == 1 ]]; then
             retain_a7_scope_log "$RUNNER_TEMP/a7-wrapper.log" visual-device-results/a7-wrapper-diagnostic.json "$code" || true
           fi
           test "$code" = 0
