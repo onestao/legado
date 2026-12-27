@@ -140,6 +140,21 @@ class PlayerRawOpticsDeviceTest {
             roundedDockOnly=true,adaptiveFeatherOnly=true)
     }
 
+    // Diagnostic only: retain all observed invalid/held mask and source states.
+    // It does not replace either the existing strict optical or adaptive-budget gate.
+    @Test fun ttsMiuixLightActualDockAcquisitionDiagnostic() {
+        require(app.packageName=="io.legado.app.tts.test" && app.applicationInfo.uid==android.os.Process.myUid())
+        require(InstrumentationRegistry.getArguments().getString("dock_acquisition_fixture")=="disposable-emulator-only")
+        require(Build.VERSION.SDK_INT==36 && (Build.FINGERPRINT.lowercase().contains("generic") ||
+            Build.MODEL.lowercase().contains("sdk")))
+        check(featherOffline())
+        check(!BaseReadAloudService.isRun && !io.legado.app.service.AudioPlayService.isRun &&
+            io.legado.app.model.ReadBook.book==null)
+        assertEquals(560,app.resources.displayMetrics.densityDpi)
+        exerciseRateModal(UiDesignEngine.MIUIX,false,"player-speed-global",
+            roundedDockOnly=true,adaptiveFeatherOnly=true,acquisitionDiagnosticOnly=true)
+    }
+
     private fun <T> featherBounded(label:String,block:()->T):T {
         val task=java.util.concurrent.FutureTask(java.util.concurrent.Callable{block()})
         Thread(task,"adaptive-feather-"+label).apply{isDaemon=true;start()}
@@ -207,14 +222,15 @@ class PlayerRawOpticsDeviceTest {
     }
 
     private fun exerciseRateModal(engine:UiDesignEngine,dark:Boolean,chip:String,roundedDockOnly:Boolean=false,
-        adaptiveFeatherOnly:Boolean=false) {
+        adaptiveFeatherOnly:Boolean=false, acquisitionDiagnosticOnly:Boolean=false) {
         assertEquals("io.legado.app.tts.test",app.packageName)
         assertTrue(Build.VERSION.SDK_INT>=33)
-        val name=if(adaptiveFeatherOnly)"adaptive-feather" else if(roundedDockOnly)"rounded-dock-MIUIX-light" else "rate-modal-"+engine.name+"-"+chip
-        val out=if(adaptiveFeatherOnly)File(app.filesDir,"visual-device-instrumentation/adaptive-feather").apply{
+        val name=if(acquisitionDiagnosticOnly)"dock-acquisition" else if(adaptiveFeatherOnly)"adaptive-feather" else if(roundedDockOnly)"rounded-dock-MIUIX-light" else "rate-modal-"+engine.name+"-"+chip
+        val out=if(adaptiveFeatherOnly)File(app.filesDir,"visual-device-instrumentation/"+name).apply{
             check(!exists()&&mkdirs())
         }else this.out
-        val featherReceipts=if(adaptiveFeatherOnly)org.json.JSONArray() else null
+        val featherReceipts=if(adaptiveFeatherOnly&&!acquisitionDiagnosticOnly)org.json.JSONArray() else null
+        val acquisitionReceipts=if(acquisitionDiagnosticOnly)org.json.JSONArray() else null
         val prefs=app.defaultSharedPreferences
         val oldTheme=AppConfig.themeMode;val oldThemePref=prefs.getString(PreferKey.themeMode,null)
         val oldInk=AppConfig.isEInkMode;val oldDesign=UiDesignPreferences.read(app)
@@ -459,6 +475,223 @@ class PlayerRawOpticsDeviceTest {
                                     chapterKey="rounded-dock-fixture-$alternate",currentCueIndex=0,paragraphIndex=0,
                                     sceneSegments=segments,voiceBookUrl="fixture://rounded-dock-local"))
                             }
+                        }
+                        if(acquisitionDiagnosticOnly) {
+                            scenario.onActivity{
+                                for(surface in listOf(UiGlassSurface.PLAYER_DOCK,UiGlassSurface.PLAYER_SHEET)){
+                                    val setting=UiGlassSurfaceSettings(UiGlassBlurStrength.LOW,39)
+                                    UiDesignPreferences.writeGlassSurface(app,surface,setting)
+                                    assertEquals(setting,UiDesignPreferences.readGlassSurface(app,surface))
+                                }
+                            }
+                            data class Probe(val owner:String?, val rect:IntRect, val roi:IntRect,
+                                val count:Int,val acquisition:PlayerAcquisitionSnapshot?,val presentation:PlayerDockPresentationSnapshot?,
+                                val raw:Boolean,val mask:Boolean,val regions:List<PlayerBackdropRegionReceipt>,
+                                val density:Float,val animatorsEnabled:Boolean,val eInk:Boolean,
+                                val glyphLayouts:Int,val glyphs:Int,val glyphHits:Int, val overlayOverlap:Boolean?) {
+                                fun innerReady(expected:Int)=regions.size==expected&&regions.all{it.currentStatic&&it.recordedPixels>0}&&
+                                    regions.firstOrNull()?.let{it.featherDrawnPixels>0&&it.featherDrawnPixels==it.featherReservedPixels}==true
+                                fun json(time:Long):org.json.JSONObject {
+                                    val a=acquisition
+                                    val result=org.json.JSONObject().put("timeMs",time).put("present",true)
+                                        .put("owner",owner?:org.json.JSONObject.NULL)
+                                        .put("rect",org.json.JSONArray(listOf(rect.left,rect.top,rect.right,rect.bottom)))
+                                        .put("roi",org.json.JSONArray(listOf(roi.left,roi.top,roi.right,roi.bottom)))
+                                        .put("density",density.toDouble()).put("animatorsEnabled",animatorsEnabled).put("eInk",eInk)
+                                        .put("acquisitionMatches",count)
+                                        .put("acquisition",a?.let{org.json.JSONObject().put("live",it.live)
+                                            .put("generation",it.generation).put("maskAlpha",it.maskAlpha.toDouble())}?:org.json.JSONObject.NULL)
+                                        .put("presentation",presentation?.let{org.json.JSONObject().put("underlapDp",it.underlapDp.toDouble())
+                                            .put("modalContinuity",it.modalContinuity).put("surfaceArgb",it.surfaceArgb)
+                                            .put("continuityArgb",it.continuityArgb)}?:org.json.JSONObject.NULL)
+                                        .put("raw",raw).put("maskTag",mask).put("glyphLayouts",glyphLayouts)
+                                        .put("glyphs",glyphs).put("glyphHits",glyphHits)
+                                        .put("overlayOverlap",overlayOverlap?:org.json.JSONObject.NULL)
+                                    val list=org.json.JSONArray()
+                                    regions.forEach{r->list.put(org.json.JSONObject().put("budget",r.budgetPixels)
+                                        .put("recorded",r.recordedPixels).put("reserved",r.featherReservedPixels)
+                                        .put("drawn",r.featherDrawnPixels).put("captures",r.captureCount).put("static",r.currentStatic)
+                                        .put("regionReceipt",r.toString()))}
+                                    return result.put("regions",list)
+                                }
+                            }
+                            fun intersects(a:IntRect,b:IntRect)=a.left<b.right&&a.right>b.left&&a.top<b.bottom&&a.bottom>b.top
+                            fun observe(includeGlyphs:Boolean,expectedOwners:Int):Probe? {
+                                var found:Probe?=null
+                                scenario.onActivity{activity->
+                                    for(root in roots(activity.window.decorView)){
+                                        // false = unmerged tree: retain actual material and Text nodes,
+                                        // matching the existing hardware dock fixture.
+                                        val nodes=root.semanticsOwner.getAllSemanticsNodes(false)
+                                        val dockNode=nodes.firstOrNull{it.config.getOrNull(SemanticsProperties.TestTag)=="player-control-dock"}?:continue
+                                        val screen=IntArray(2);root.view.getLocationOnScreen(screen)
+                                        fun screenRect(node:SemanticsNode):IntRect{
+                                            val b=node.boundsInRoot
+                                            return IntRect(screen[0]+b.left.roundToInt(),screen[1]+b.top.roundToInt(),
+                                                screen[0]+b.right.roundToInt(),screen[1]+b.bottom.roundToInt())
+                                        }
+                                        fun inside(node:SemanticsNode,parent:SemanticsNode)=
+                                            node.id==parent.id||generateSequence(node.parent){it.parent}.any{it.id==parent.id}
+                                        val rect=screenRect(dockNode)
+                                        val density=activity.resources.displayMetrics.density
+                                        val margin=(32*density).roundToInt()
+                                        val band=if(rect.width>0)minOf((18*density).roundToInt(),rect.height,
+                                            minOf(100_000,(800_000/expectedOwners)/4)/rect.width) else 0
+                                        val roi=IntRect(rect.left+margin,rect.top+4,rect.right-margin,rect.top+band-4)
+                                        val materials=nodes.filter{inside(it,dockNode)&&it.config.getOrNull(SemanticsProperties.TestTag)=="player-dock-underlap-material"}
+                                        val acquisitionNodes=nodes.filter{node->
+                                            inside(node,dockNode)&&node.config.getOrNull(PlayerAcquisitionKey)!=null
+                                        }
+                                        val acquisition=acquisitionNodes.singleOrNull()?.takeIf{candidate->
+                                            materials.singleOrNull()?.let{inside(candidate,it)||inside(it,candidate)}==true
+                                        }?.config?.getOrNull(PlayerAcquisitionKey)?.invoke()
+                                        val presentation=dockNode.config.getOrNull(PlayerDockPresentationKey)
+                                        val owners=nodes.mapNotNull{it.config.getOrNull(PlayerBackdropOwnerKey)}
+                                        val regions=nodes.firstNotNullOfOrNull{it.config.getOrNull(PlayerBackdropRegionsKey)?.invoke()}.orEmpty()
+                                        var layouts=0;var glyphs=0;var glyphHits=0
+                                        var overlap:Boolean?=null
+                                        if(includeGlyphs){
+                                            // Real actual dialogue TextLayoutResult, without logging content.
+                                            // If semantics unavailable, report unknown rather than invent crossing.
+                                            for(node in nodes){
+                                                val text=node.config.getOrNull(SemanticsProperties.Text)?.any{
+                                                    it.text.contains("雨落在旧城的屋檐上")||it.text.contains("暮色将近，湖面上的波纹")
+                                                }==true
+                                                if(!text||inside(node,dockNode))continue
+                                                val action=node.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?:continue
+                                                val values=mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+                                                if(runCatching{action(values)}.getOrDefault(false)){
+                                                    for(layout in values){
+                                                        val measured=runCatching{
+                                                            val origin=node.positionInRoot
+                                                            var count=0;var hits=0
+                                                            for(i in 0 until layout.layoutInput.text.length.coerceAtMost(4096)){
+                                                                if(layout.layoutInput.text[i].isWhitespace())continue
+                                                                val b=layout.getBoundingBox(i);count++
+                                                                val r=IntRect((screen[0]+origin.x+b.left).roundToInt(),
+                                                                    (screen[1]+origin.y+b.top).roundToInt(),(screen[0]+origin.x+b.right).roundToInt(),
+                                                                    (screen[1]+origin.y+b.bottom).roundToInt())
+                                                                if(intersects(r,roi))hits++
+                                                            }
+                                                            count to hits
+                                                        }.getOrNull() ?: continue
+                                                        layouts++;glyphs+=measured.first;glyphHits+=measured.second
+                                                    }
+                                                }
+                                            }
+                                            val overlayTags=buildList{
+                                                if(expectedOwners>=2)add("player-catalog-viewport")
+                                                if(expectedOwners>=3)add("speed-popup-frame")
+                                            }
+                                            val overlays=overlayTags.map{tag->
+                                                nodes.filter{it.config.getOrNull(SemanticsProperties.TestTag)==tag}
+                                            }
+                                            // Exact actual chapter content and rate popup bounds.
+                                            // Missing/ambiguous overlay geometry remains unknown.
+                                            overlap=if(overlays.all{it.size==1})overlays.flatten().any{
+                                                intersects(screenRect(it),roi)
+                                            }else null
+                                        }
+                                        found=Probe(owners.singleOrNull(),rect,roi,acquisitionNodes.size,acquisition,presentation,
+                                            nodes.any{it.config.getOrNull(PlayerLensDiagnosticsKey)?.invoke()?.sampleAvailable==true},
+                                            materials.isNotEmpty(),regions,density,android.animation.ValueAnimator.areAnimatorsEnabled(),
+                                            AppConfig.isEInkMode,layouts,glyphs,glyphHits,overlap)
+                                        break
+                                    }
+                                }
+                                return found
+                            }
+                            data class Captured(val rect:IntRect,val roi:IntRect,val pixels:IntArray,val record:org.json.JSONObject)
+                            fun capture(label:String,owner:String,count:Int):Captured {
+                                val timeline=org.json.JSONArray()
+                                val start=SystemClock.uptimeMillis()
+                                val deadline=start+8_000L
+                                var readySince:Long?=null
+                                var lastKey:List<String>?=null
+                                do {
+                                    val probe=observe(false,count)
+                                    val now=SystemClock.uptimeMillis()
+                                    timeline.put(probe?.json(now)?:org.json.JSONObject().put("timeMs",now).put("present",false))
+                                    val key=probe?.takeIf{it.owner==owner&&it.innerReady(count)}
+                                        ?.regions?.map{"${it.captureCount}:${it.recordedPixels}:${it.featherReservedPixels}:${it.featherDrawnPixels}:${it.budgetPixels}"}
+                                    if(key==null||key!=lastKey)readySince=if(key==null)null else now
+                                    lastKey=key
+                                    if(readySince?.let{now-it>=1500L}==true)break
+                                    SystemClock.sleep(100)
+                                }while(SystemClock.uptimeMillis()<deadline)
+                                val record=org.json.JSONObject().put("label",label).put("expectedOwner",owner).put("expectedCount",count)
+                                    .put("startMs",start).put("timeline",timeline).put("readySinceMs",readySince?:org.json.JSONObject.NULL)
+                                val receipts=checkNotNull(acquisitionReceipts)
+                                receipts.put(record)
+                                File(out,"diagnostic.json").writeText(receipts.toString(2)+"\n")
+                                val before=checkNotNull(observe(true,count)) {"Actual dock unavailable for "+label}
+                                val beforeTime=SystemClock.uptimeMillis()
+                                assertEquals("Actual owner route for "+label,owner,before.owner)
+                                assertTrue(before.rect.width>0&&before.rect.height>0&&before.roi.width>0&&before.roi.height>0)
+                                assertEquals(3.5f,before.density,0.001f)
+                                val bitmap=featherBounded("acquisition-display"){checkNotNull(instrumentation.uiAutomation.takeScreenshot())}
+                                val pixels=try{
+                                    assertEquals(1440,bitmap.width);assertEquals(3168,bitmap.height)
+                                    val r=before.roi
+                                    assertTrue(r.left>=0&&r.top>=0&&r.right<=bitmap.width&&r.bottom<=bitmap.height)
+                                    File(out,"$label.png").outputStream().use{assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG,100,it))}
+                                    IntArray(r.width*r.height).also{bitmap.getPixels(it,0,r.width,r.left,r.top,r.width,r.height)}
+                                }finally{bitmap.recycle()}
+                                val after=checkNotNull(observe(true,count))
+                                val afterTime=SystemClock.uptimeMillis()
+                                val stable=before.rect==after.rect&&before.roi==after.roi&&before.owner==after.owner&&
+                                    before.acquisition==after.acquisition&&before.presentation==after.presentation&&before.regions==after.regions
+                                record.put("before",before.json(beforeTime)).put("after",after.json(afterTime))
+                                    .put("stableAcrossScreenshot",stable)
+                                    .put("samplePixels",pixels.size)
+                                    .put("continuityExactPixels",before.presentation?.let{p->
+                                        pixels.count{(it and 0xffffff)==(p.continuityArgb and 0xffffff)}
+                                    }?:org.json.JSONObject.NULL)
+                                    .put("surfaceExactPixels",before.presentation?.let{p->
+                                        pixels.count{(it and 0xffffff)==(p.surfaceArgb and 0xffffff)}
+                                    }?:org.json.JSONObject.NULL)
+                                File(out,"diagnostic.json").writeText(receipts.toString(2)+"\n")
+                                return Captured(before.rect,before.roi,pixels,record)
+                            }
+                            fun compare(first:Captured,other:Captured):org.json.JSONObject?{
+                                if(first.rect!=other.rect||first.roi!=other.roi||first.pixels.size!=other.pixels.size)return null
+                                var changed=0;var over8=0;var sum=0L
+                                for(i in first.pixels.indices){
+                                    val a=first.pixels[i];val b=other.pixels[i]
+                                    val d=maxOf(abs(AndroidColor.red(a)-AndroidColor.red(b)),
+                                        abs(AndroidColor.green(a)-AndroidColor.green(b)),abs(AndroidColor.blue(a)-AndroidColor.blue(b)))
+                                    if(d>0)changed++;if(d>8)over8++;sum+=d
+                                }
+                                return org.json.JSONObject().put("pixels",first.pixels.size).put("changed",changed)
+                                    .put("over8",over8).put("sumMaxChannelDelta",sum)
+                            }
+                            fun runOwner(prefix:String,owner:String,count:Int){
+                                scene(false)
+                                val a=capture("$prefix-a",owner,count)
+                                val idle=capture("$prefix-idle",owner,count)
+                                scene(true)
+                                val b=capture("$prefix-b",owner,count)
+                                b.record.put("idleDelta",compare(a,idle)?:org.json.JSONObject.NULL)
+                                    .put("sourceDelta",compare(a,b)?:org.json.JSONObject.NULL)
+                                File(out,"diagnostic.json").writeText(checkNotNull(acquisitionReceipts).toString(2)+"\n")
+                            }
+                            runOwner("single","DOCK",1)
+                            click("player-feature-chapter")
+                            runOwner("dual","SHEET",2)
+                            click("player-speed-global")
+                            runOwner("triple","MODAL",3)
+                            click("speed-popup-close")
+                            // Await the real modal dismissal before closing the sheet.
+                            val closeDeadline=SystemClock.uptimeMillis()+15_000L
+                            while(SystemClock.uptimeMillis()<closeDeadline&&observe(false,2)?.owner!="SHEET")SystemClock.sleep(100)
+                            assertEquals("Actual chapter sheet remains after modal close","SHEET",observe(false,2)?.owner)
+                            click("player-feature-chapter")
+                            val restoreDeadline=SystemClock.uptimeMillis()+15_000L
+                            while(SystemClock.uptimeMillis()<restoreDeadline&&observe(false,1)?.owner!="DOCK")SystemClock.sleep(100)
+                            assertEquals("Actual dock route restored","DOCK",observe(false,1)?.owner)
+                            assertEquals(oldRate,AppConfig.ttsSpeechRatePercent)
+                            check(featherOffline())
+                            return@use
                         }
                         if(adaptiveFeatherOnly) {
                             // Actual low strength in all three independent live handles.
@@ -763,7 +996,10 @@ class PlayerRawOpticsDeviceTest {
                 assertEquals(wasRunning,runField.getBoolean(null));assertEquals(wasPaused,pauseField.getBoolean(null))
             }else cover.delete()
         }
-        if(adaptiveFeatherOnly){
+        if(acquisitionDiagnosticOnly){
+            assertEquals(9,checkNotNull(acquisitionReceipts).length())
+            File(out,"cleanup.txt").writeText("DOCK_ACQUISITION_OFFLINE_SCOPED_CLEANUP=PASS\n")
+        }else if(adaptiveFeatherOnly){
             assertEquals(6,checkNotNull(featherReceipts).length())
             File(out,"cleanup.txt").writeText("ADAPTIVE_FEATHER_OFFLINE_SCOPED_CLEANUP=PASS\n")
         }
