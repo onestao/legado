@@ -65,7 +65,9 @@ class KnowledgeCastingUiDeviceTest {
         APPLY_DB, APPLY_CAPTURE, UNDO_OPEN, UNDO_PREVIEW_CAPTURE, UNDO_CONFIRM, UNDO_RESULT,
         UNDO_DB, UNDO_CAPTURE, NO_SYNTHESIS, CLEANUP_ACTIVITY, CLEANUP_DATA, CLEANUP_OFFLINE,
         RESULT_WRITE, V3_POOL_OPEN, V3_POOL_SCOPE, V3_POOL_PREVIEW, V3_POOL_SAVE,
-        V3_AUTO_SELECT, V3_ALL_POOL_PREVIEW, V3_AUTO_PREVIEW, V3_AUTO_APPLY, V3_AUTO_UNDO
+        V3_AUTO_SELECT, V3_EXCLUDE_FIRST_ACTION, V3_EXCLUDE_FIRST_STATE,
+        V3_EXCLUDE_SECOND_ACTION, V3_EXCLUDE_SECOND_STATE,
+        V3_ALL_POOL_PREVIEW, V3_AUTO_PREVIEW, V3_AUTO_APPLY, V3_AUTO_UNDO
     }
     private enum class FailureKind { ASSERTION, PRECONDITION, INTERRUPTED, TIMEOUT, EXCEPTION, ERROR }
     private enum class CleanupState { NOT_STARTED, IN_PROGRESS, PASS, FAILED }
@@ -256,6 +258,74 @@ class KnowledgeCastingUiDeviceTest {
             }
         }
         throw AssertionError("Exact source checkbox not found: "+label)
+    }
+
+    private data class ExactCheckboxObservation(
+        val windowId:Int,val labelBounds:Rect,val checkBounds:Rect,val viewport:Rect,val checked:Boolean
+    )
+
+    /** The exclusion list is nested and virtualized. Reveal the actual row,
+     * then require two fresh stable actionable semantics observations, never
+     * a node kept from the scrolling frame. No repeat click on rejected input. */
+    private fun stablePoolCheckbox(label:String,checked:Boolean,reveal:Boolean=true):AccessibilityNodeInfo {
+        fun observe():Pair<ExactCheckboxObservation,AccessibilityNodeInfo>? {
+            val visible=visibleNodes()
+            val title=visible.singleOrNull{exact(it,label)}
+            val check=visibleGroupCheck(label,visible)
+            if(title==null||check==null||!title.refresh()||!check.refresh()||!exact(title,label)||
+                !title.isVisibleToUser||!check.isVisibleToUser||!check.isEnabled||!check.isCheckable||
+                !check.isClickable||check.isChecked!=checked||title.windowId!=check.windowId||
+                check.actionList.none{it.id==AccessibilityNodeInfo.ACTION_CLICK}){
+                return null
+            }
+            val titleBounds=Rect().also(title::getBoundsInScreen)
+            val checkBounds=Rect().also(check::getBoundsInScreen)
+            fun scrollOwner(node:AccessibilityNodeInfo)=generateSequence(node.parent){it.parent}
+                .firstOrNull{it.isScrollable&&it.isVisibleToUser}
+            val titleOwner=scrollOwner(title);val checkOwner=scrollOwner(check)
+            // When ancestry is exposed, both semantics must belong to the
+            // same real viewport. Only when neither exposes a scroll owner
+            // may the exact active window root serve as the bounded fallback.
+            val viewportNode=when {
+                titleOwner!=null&&checkOwner!=null&&titleOwner==checkOwner -> checkOwner
+                titleOwner==null&&checkOwner==null -> automation.rootInActiveWindow
+                else -> null
+            }
+            val viewport=viewportNode?.takeIf{it.refresh()&&it.isVisibleToUser&&it.windowId==check.windowId}
+                ?.let{Rect().also(it::getBoundsInScreen)}
+            if(viewport==null||titleBounds.isEmpty||checkBounds.isEmpty||!viewport.contains(titleBounds)||
+                !viewport.contains(checkBounds)||checkBounds.right>titleBounds.left+16||
+                checkBounds.centerY() !in (titleBounds.top-24)..(titleBounds.bottom+24)){
+                return null
+            }
+            return ExactCheckboxObservation(check.windowId,titleBounds,checkBounds,viewport,checked) to check
+        }
+        if(reveal){
+            // A visible but clipped lazy row is not actionable evidence.
+            // Reveal using bounded read-only scrolling before settling.
+            reveal@ for(direction in listOf(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD,AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)){
+                for(revealStep in 0 until 8){
+                    if(observe()!=null)break@reveal
+                    val visible=visibleNodes()
+                    val title=visible.singleOrNull{exact(it,label)}
+                    val scroll=title?.let{node->generateSequence(node.parent){it.parent}
+                        .firstOrNull{it.isVisibleToUser&&it.isScrollable&&it.actionList.any{action->action.id==direction}}}
+                        ?:visible.lastOrNull{it.isScrollable&&it.actionList.any{action->action.id==direction}}
+                    scroll?.performAction(direction)
+                    SystemClock.sleep(250)
+                }
+            }
+        }
+        var prior:ExactCheckboxObservation?=null
+        var consecutive=0
+        return waitFor("Stable exact exclusion checkbox: "+label){
+            val observation=observe()
+            if(observation==null){prior=null;consecutive=0;return@waitFor null}
+            val (now,node)=observation
+            consecutive=if(now==prior)consecutive+1 else 1
+            prior=now
+            node.takeIf{consecutive>=2}
+        }
     }
 
     private fun visiblePrioritySwitch():AccessibilityNodeInfo? {
@@ -485,9 +555,12 @@ class KnowledgeCastingUiDeviceTest {
                 assertTrue(groupDao.enabledGroups().isEmpty())
                 assertFalse(prioritySwitch().isChecked)
                 scrollClick("排除不想用的音色")
-                for(label in listOf("不要用音色","未选音色")){
-                    val off=poolCheck(label);assertFalse(off.isChecked)
-                    assertTrue(off.performAction(AccessibilityNodeInfo.ACTION_CLICK));awaitGroupChecked(label,true)
+                for((index,label) in listOf("不要用音色","未选音色").withIndex()){
+                    phase=if(index==0)Phase.V3_EXCLUDE_FIRST_ACTION else Phase.V3_EXCLUDE_SECOND_ACTION
+                    val off=stablePoolCheckbox(label,false)
+                    assertTrue("Actual exact exclusion action accepted",off.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                    phase=if(index==0)Phase.V3_EXCLUDE_FIRST_STATE else Phase.V3_EXCLUDE_SECOND_STATE
+                    stablePoolCheckbox(label,true,reveal=false)
                 }
                 scrollClick("收起排除列表")
                 phase=Phase.V3_ALL_POOL_PREVIEW
@@ -507,7 +580,7 @@ class KnowledgeCastingUiDeviceTest {
                 refreshPoolAndWait()
                 // The explicit exclusions survive refresh of a changed group snapshot.
                 scrollClick("排除不想用的音色")
-                assertTrue(poolCheck("不要用音色").isChecked);assertTrue(poolCheck("未选音色").isChecked)
+                stablePoolCheckbox("不要用音色",true);stablePoolCheckbox("未选音色",true)
                 scrollClick("收起排除列表")
                 // Re-enter explicit priority after catalogue refresh; new group
                 // selection starts unchecked, and exclusions remain in force.
