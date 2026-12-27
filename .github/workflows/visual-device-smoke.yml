@@ -11,13 +11,13 @@ permissions:
 
 jobs:
   visual-device-smoke:
-    name: ${{ matrix.scope == 'reader-opening' && 'Reader menu first/reopen receipt' || matrix.scope == 'acoustic-continuity' && 'Local acoustic continuity diagnostic (NOT acceptance)' || matrix.scope == 'appearance-independent' && 'Protected/basic appearance independent A-B receipt' || matrix.scope == 'search-explore-a7' && 'A7 Search and Explore physical Back receipt' || matrix.scope == 'dock-popup-transition' && 'Player popup transition diagnostic (NOT optical acceptance)' || matrix.scope == 'dock-acquisition' && 'Dock acquisition diagnostic (NOT optical acceptance)' || matrix.scope == 'reader-rule' && 'A6 reader-rule physical proof' || matrix.scope == 'adaptive-feather' && 'Adaptive feather high-DPI proof' || contains(github.event.head_commit.message, '[a4-role-physical-only]') && 'A4 role physical proof (NOT full optical acceptance)' || contains(github.event.head_commit.message, '[a4-app-a3-warm-route-only]') && 'A3 route proof on A4 app (NOT full optical acceptance)' || contains(github.event.head_commit.message, '[a3-ordinary-route-only]') && 'A3 ordinary route proof (NOT full optical acceptance)' || 'visual-device-smoke' }}
+    name: ${{ matrix.scope == 'route-execution-v3' && 'V3 owned FILE Room and real process restart fixture' || matrix.scope == 'reader-opening' && 'Reader menu first/reopen receipt' || matrix.scope == 'acoustic-continuity' && 'Local acoustic continuity diagnostic (NOT acceptance)' || matrix.scope == 'appearance-independent' && 'Protected/basic appearance independent A-B receipt' || matrix.scope == 'search-explore-a7' && 'A7 Search and Explore physical Back receipt' || matrix.scope == 'dock-popup-transition' && 'Player popup transition diagnostic (NOT optical acceptance)' || matrix.scope == 'dock-acquisition' && 'Dock acquisition diagnostic (NOT optical acceptance)' || matrix.scope == 'reader-rule' && 'A6 reader-rule physical proof' || matrix.scope == 'adaptive-feather' && 'Adaptive feather high-DPI proof' || contains(github.event.head_commit.message, '[a4-role-physical-only]') && 'A4 role physical proof (NOT full optical acceptance)' || contains(github.event.head_commit.message, '[a4-app-a3-warm-route-only]') && 'A3 route proof on A4 app (NOT full optical acceptance)' || contains(github.event.head_commit.message, '[a3-ordinary-route-only]') && 'A3 ordinary route proof (NOT full optical acceptance)' || 'visual-device-smoke' }}
     if: ${{ github.repository == 'onestao/legado' && github.event_name == 'push' && github.ref_name == 'compose' && contains(github.event.head_commit.message, '[visual-smoke-only]') }}
     strategy:
       fail-fast: false
       max-parallel: 2
       matrix:
-        scope: ${{ fromJSON(contains(github.event.head_commit.message, '[reader-opening-dock-popup-primary-v1-monitored-only]') && '["reader-opening","dock-popup-transition"]' || contains(github.event.head_commit.message, '[player-primary-crash-diagnostic-only]') && '["dock-popup-transition"]' || contains(github.event.head_commit.message, '[reader-opening-dock-popup-primary-v1-only]') && '["reader-opening","dock-popup-transition"]' || contains(github.event.head_commit.message, '[appearance-independent-only]') && '["appearance-independent"]' || contains(github.event.head_commit.message, '[reader-a7-startup-diagnostic-only]') && '["reader-opening","search-explore-a7"]' || contains(github.event.head_commit.message, '[reader-opening-acoustic-appearance-a7-retry-only]') && '["reader-opening","acoustic-continuity","appearance-independent","search-explore-a7"]' || contains(github.event.head_commit.message, '[reader-opening-acoustic-appearance-a7-only]') && '["reader-opening","acoustic-continuity","appearance-independent","search-explore-a7"]' || contains(github.event.head_commit.message, '[reader-opening-acoustic-appearance-only]') && '["reader-opening","acoustic-continuity","appearance-independent"]' || contains(github.event.head_commit.message, '[a6-reader-rule-adaptive-feather-only]') && '["reader-rule","adaptive-feather"]' || contains(github.event.head_commit.message, '[dock-acquisition-diagnostic-only]') && '["dock-acquisition"]' || contains(github.event.head_commit.message, '[reader-opening-dock-transition-only]') && '["reader-opening","dock-popup-transition"]' || '["legacy"]') }}
+        scope: ${{ fromJSON(contains(github.event.head_commit.message, '[route-execution-v3-fixture-only]') && '["route-execution-v3"]' || contains(github.event.head_commit.message, '[reader-opening-dock-popup-primary-v1-monitored-only]') && '["reader-opening","dock-popup-transition"]' || contains(github.event.head_commit.message, '[player-primary-crash-diagnostic-only]') && '["dock-popup-transition"]' || contains(github.event.head_commit.message, '[reader-opening-dock-popup-primary-v1-only]') && '["reader-opening","dock-popup-transition"]' || contains(github.event.head_commit.message, '[appearance-independent-only]') && '["appearance-independent"]' || contains(github.event.head_commit.message, '[reader-a7-startup-diagnostic-only]') && '["reader-opening","search-explore-a7"]' || contains(github.event.head_commit.message, '[reader-opening-acoustic-appearance-a7-retry-only]') && '["reader-opening","acoustic-continuity","appearance-independent","search-explore-a7"]' || contains(github.event.head_commit.message, '[reader-opening-acoustic-appearance-a7-only]') && '["reader-opening","acoustic-continuity","appearance-independent","search-explore-a7"]' || contains(github.event.head_commit.message, '[reader-opening-acoustic-appearance-only]') && '["reader-opening","acoustic-continuity","appearance-independent"]' || contains(github.event.head_commit.message, '[a6-reader-rule-adaptive-feather-only]') && '["reader-rule","adaptive-feather"]' || contains(github.event.head_commit.message, '[dock-acquisition-diagnostic-only]') && '["dock-acquisition"]' || contains(github.event.head_commit.message, '[reader-opening-dock-transition-only]') && '["reader-opening","dock-popup-transition"]' || '["legacy"]') }}
     runs-on: ubuntu-latest
     # Same bounded old/G0 tests plus four independently bounded Phase4 methods.
     # Cold SDK/boot caps are unchanged (10+4+4 min); up to 6 x 180 s test
@@ -77,8 +77,10 @@ jobs:
           ui_primary_pair_only='[reader-opening-dock-popup-primary-v1-only]' in event['head_commit']['message']
           player_crash_only='[player-primary-crash-diagnostic-only]' in event['head_commit']['message']
           monitored_ui_pair_only='[reader-opening-dock-popup-primary-v1-monitored-only]' in event['head_commit']['message']
+          route_v3_only='[route-execution-v3-fixture-only]' in event['head_commit']['message']
           scope=env['EXACT_TARGET_SCOPE']
-          assert (monitored_ui_pair_only and scope in ('reader-opening','dock-popup-transition')) or (player_crash_only and scope=='dock-popup-transition') or (ui_primary_pair_only and scope in ('reader-opening','dock-popup-transition')) or (appearance_single_only and scope=='appearance-independent') or (startup_pair_only and scope in ('reader-opening','search-explore-a7')) or (quad_retry_only and scope in ('reader-opening','acoustic-continuity','appearance-independent','search-explore-a7')) or (quad_only and scope in ('reader-opening','acoustic-continuity','appearance-independent','search-explore-a7')) or (trio_only and scope in ('reader-opening','acoustic-continuity','appearance-independent')) or (dual_only and scope in ('reader-rule','adaptive-feather')) or (dock_only and scope=='dock-acquisition') or (opening_transition_only and scope in ('reader-opening','dock-popup-transition')) or (not monitored_ui_pair_only and not player_crash_only and not ui_primary_pair_only and not appearance_single_only and not startup_pair_only and not quad_retry_only and not quad_only and not trio_only and not dual_only and not dock_only and not opening_transition_only and scope=='legacy')
+          assert (route_v3_only and scope=='route-execution-v3') or (monitored_ui_pair_only and scope in ('reader-opening','dock-popup-transition')) or (player_crash_only and scope=='dock-popup-transition') or (ui_primary_pair_only and scope in ('reader-opening','dock-popup-transition')) or (appearance_single_only and scope=='appearance-independent') or (startup_pair_only and scope in ('reader-opening','search-explore-a7')) or (quad_retry_only and scope in ('reader-opening','acoustic-continuity','appearance-independent','search-explore-a7')) or (quad_only and scope in ('reader-opening','acoustic-continuity','appearance-independent','search-explore-a7')) or (trio_only and scope in ('reader-opening','acoustic-continuity','appearance-independent')) or (dual_only and scope in ('reader-rule','adaptive-feather')) or (dock_only and scope=='dock-acquisition') or (opening_transition_only and scope in ('reader-opening','dock-popup-transition')) or (not route_v3_only and not monitored_ui_pair_only and not player_crash_only and not ui_primary_pair_only and not appearance_single_only and not startup_pair_only and not quad_retry_only and not quad_only and not trio_only and not dual_only and not dock_only and not opening_transition_only and scope=='legacy')
+          assert not route_v3_only or not any((monitored_ui_pair_only,player_crash_only,ui_primary_pair_only,appearance_single_only,startup_pair_only,quad_retry_only,quad_only,trio_only,role_physical_only,a3_ordinary_only,a3_startup_retry,a4_route_warm,dual_only,dock_only,opening_transition_only))
           assert not monitored_ui_pair_only or not any((player_crash_only,ui_primary_pair_only,appearance_single_only,startup_pair_only,quad_retry_only,quad_only,trio_only,role_physical_only,a3_ordinary_only,a3_startup_retry,a4_route_warm,dual_only,dock_only,opening_transition_only))
           assert not player_crash_only or not any((ui_primary_pair_only,appearance_single_only,startup_pair_only,quad_retry_only,quad_only,trio_only,role_physical_only,a3_ordinary_only,a3_startup_retry,a4_route_warm,dual_only,dock_only,opening_transition_only))
           assert not ui_primary_pair_only or not any((appearance_single_only,startup_pair_only,quad_retry_only,quad_only,trio_only,role_physical_only,a3_ordinary_only,a3_startup_retry,a4_route_warm,dual_only,dock_only,opening_transition_only))
@@ -920,7 +922,57 @@ jobs:
               for path,sha in expected_source.items():
                   assert git('rev-parse',source+':'+path)==git('rev-parse','HEAD:'+path)==git('hash-object',path)==sha,path
               return expected_source
-          if monitored_ui_pair_only:
+          def verify_exact_route_v3_fixture(pin,previous,event,env,git,has_phase4,has_reader_glass):
+              source=pin['build_head']
+              assert '[visual-smoke-only]' in event['head_commit']['message'] and '[route-execution-v3-fixture-only]' in event['head_commit']['message']
+              assert env['EXACT_TARGET_SCOPE']=='route-execution-v3' and env['GITHUB_RUN_ATTEMPT']=='1'
+              assert pin['build_branch']=='compose' and pin['build_run']==52098888778
+              assert source==previous=='ab6ab51d81f5ac2f44c5e5db9c760786e406dbef'
+              assert git('rev-parse','HEAD^')==source
+              assert git('rev-parse',source+'^')=='331c7f80ffa2d42785ac9256216447b81da02979'
+              assert git('rev-parse',source+'^{tree}')=='136cc09b04d385f7f1a76ef2fbd288f6bb8ad0b6'
+              assert git('rev-parse',source+'~1^{tree}')=='11560aca57442ca483903aa8c523b9ab380badd6'
+              assert event['after']==env['GITHUB_SHA']==git('rev-parse','HEAD')
+              pin_path='.github/visual-device-pin.json'
+              workflow_path='.github/workflows/visual-device-smoke.yml'
+              assert set(git('diff','--name-only',source,'HEAD').splitlines())=={pin_path,workflow_path}
+              assert git('rev-parse',source+':'+workflow_path)=='83b80431eccee060723c99db7ff17381602b4642'
+              assert git('rev-parse',source+':'+pin_path)=='34670f425d8a100d39094e30b7c6293defb93e64'
+              assert git('rev-parse','HEAD:'+pin_path)==git('hash-object',pin_path)=='4027803c51a7275fff4ca30514b28c3a408d0bc8'
+              assert git('rev-parse','HEAD:'+workflow_path)==git('hash-object',workflow_path)
+              assert has_phase4 and has_reader_glass and pin.get('instrumentation')
+              batch={
+                  '.github/scripts/run-route-execution-file-restart-device.sh':'1ba8e38eac8262c2cc55f1fe1362da39237fe5b9',
+                  '.github/scripts/verify-route-execution-file-restart-device.py':'248e9ff964bec3d8cc40eb3d8bcfafd3c5a8e9f7',
+                  'app/src/androidTest/java/io/legado/app/help/readaloud/speech/RouteExecutionFileAndRestartDeviceTest.kt':'11ba23b35a59ccb1631596777a3ee7fedad6e34a',
+                  'app/src/androidTest/java/io/legado/app/help/readaloud/speech/RouteExecutionRepositoryDeviceTest.kt':'ea955d990db37cc917cc9174b75e895e55773140',
+                  'app/src/androidTest/java/io/legado/app/help/readaloud/speech/RouteFixtureHttpFileProducer.kt':'54e1929caf55d32d9c763c92280e25d3d65549ff',
+                  'app/src/main/java/io/legado/app/data/routeexecution/RouteExecutionDao.kt':'4b1110e205752c0b3197de74a8601f24acf147d7',
+                  'app/src/main/java/io/legado/app/data/routeexecution/RouteExecutionDatabase.kt':'beb8a200bbb90c14548f62fdb4cc265905fd6714',
+                  'app/src/main/java/io/legado/app/data/routeexecution/RouteExecutionEntities.kt':'96ff5f8d28c1785b2a8be091c770fb5d818b5e6c',
+                  'app/src/main/java/io/legado/app/help/readaloud/speech/AtomicSpeakCache.kt':'232f8b8b0d68288e1e4f7a8acc85186fcff93926',
+                  'app/src/main/java/io/legado/app/help/readaloud/speech/HttpTtsSingleRequestExecutor.kt':'cae2d2ac67c820247f941304127d17f5771dd440',
+                  'app/src/main/java/io/legado/app/help/readaloud/speech/RouteExecutionContract.kt':'2ddc25cdaf9aa827d514db5fc562e37b8e684122',
+                  'app/src/main/java/io/legado/app/help/readaloud/speech/RouteExecutionRepository.kt':'15a1bdb28c81b11fad0666dad8a6bb9507f2f755',
+                  'app/src/main/java/io/legado/app/service/HttpReadAloudService.kt':'fe6b2d1b8e1e59eb384e4d119ff424778bd83c16',
+                  'app/src/main/res/xml/backup_rules.xml':'abe84b32cfb79ee88f6a17bd637d7e57ad9d5313',
+                  'app/src/main/res/xml/data_extraction_rules.xml':'65e0418f2d5a6766a7fea6b404057ef37f00c076',
+                  'app/src/test/java/io/legado/app/help/readaloud/speech/AtomicSpeakCacheTest.kt':'398b9ed0947b0d41d5f51fae9ac7e69052fe3b94',
+              }
+              assert len(batch)==16 and set(git('diff','--name-only',source+'^',source).splitlines())==set(batch)
+              helpers={
+                  '.github/scripts/prepare-offline-guest.sh':'957337bbfe4dd952c1746b413d202f7556197755',
+                  'app/src/main/AndroidManifest.xml':'eb74363c476b3c5cc490a7ef89bf87b55ff89aab',
+              }
+              assert not (set(batch)&set(helpers))
+              expected_source=batch|helpers
+              for path,sha in expected_source.items():
+                  assert git('rev-parse',source+':'+path)==git('rev-parse','HEAD:'+path)==git('hash-object',path)==sha,path
+              return expected_source
+          if route_v3_only:
+              assert not any((r2_fixture_retry,isolated_guest_retry,paginated_artifact_retry,offset_control_retry))
+              expected_source=verify_exact_route_v3_fixture(pin,previous,event,env,git,has_phase4,has_reader_glass)
+          elif monitored_ui_pair_only:
               assert not any((r2_fixture_retry,isolated_guest_retry,paginated_artifact_retry,offset_control_retry))
               expected_source=verify_exact_reader3_monitored_pair(pin,previous,event,env,git,has_phase4,has_reader_glass)
           elif player_crash_only:
@@ -1053,7 +1105,7 @@ jobs:
                       '.github/scripts/verify-dock-popup-transition-device.py':'398ba99c25e001be4e6b8af7505bf88e3d65874b',
                       '.github/scripts/verify-adaptive-feather-device.py':'376db628008d5305b7b06edd3c01c243f9e885d8',
                       '.github/scripts/verify-phase4-device.py':'9beec356d0b8f5b33a59a4a12252b26542ea63a6'}
-                  if monitored_ui_pair_only:
+                  if monitored_ui_pair_only or route_v3_only:
                       primary_locks['.github/scripts/run-dock-popup-transition-device.sh']='5a420c10cbeda9711ee7b47bbf47760905a89a75'
                   for path,sha in primary_locks.items():
                       assert git('rev-parse',pin['build_head']+':'+path)==sha,path
@@ -1071,7 +1123,7 @@ jobs:
               assert pin['build_branch']=='compose' and (pin['build_head']==previous or isolated_guest_retry or paginated_artifact_retry or offset_control_retry or a3_startup_retry or startup_pair_only or player_crash_only)
               assert subprocess.check_output(['git','rev-parse','HEAD^'],text=True).strip()==previous
               expected_changed={'.github/visual-device-pin.json'}
-              if isolated_guest_retry or paginated_artifact_retry or a3_ordinary_only or role_physical_only or dual_only or dock_only or opening_transition_only or trio_only or quad_only or quad_retry_only or startup_pair_only or appearance_single_only or ui_primary_pair_only or player_crash_only or monitored_ui_pair_only: expected_changed.add('.github/workflows/visual-device-smoke.yml')
+              if isolated_guest_retry or paginated_artifact_retry or a3_ordinary_only or role_physical_only or dual_only or dock_only or opening_transition_only or trio_only or quad_only or quad_retry_only or startup_pair_only or appearance_single_only or ui_primary_pair_only or player_crash_only or monitored_ui_pair_only or route_v3_only: expected_changed.add('.github/workflows/visual-device-smoke.yml')
               if player_crash_only:
                   expected_changed.add('.github/scripts/run-dock-popup-transition-device.sh')
               if offset_control_retry:
@@ -1124,7 +1176,7 @@ jobs:
               fp.write(f"a3_startup_retry={'true' if a3_startup_retry else 'false'}\n")
               fp.write(f"a4_route_warm={'true' if a4_route_warm else 'false'}\n")
               fp.write(f"role_physical_only={'true' if role_physical_only else 'false'}\n")
-              fp.write(f"target_only={'true' if (a3_ordinary_only or role_physical_only or dual_only or dock_only or opening_transition_only or trio_only or quad_only or quad_retry_only or startup_pair_only or appearance_single_only or ui_primary_pair_only or player_crash_only or monitored_ui_pair_only) else 'false'}\n")
+              fp.write(f"target_only={'true' if (a3_ordinary_only or role_physical_only or dual_only or dock_only or opening_transition_only or trio_only or quad_only or quad_retry_only or startup_pair_only or appearance_single_only or ui_primary_pair_only or player_crash_only or monitored_ui_pair_only or route_v3_only) else 'false'}\n")
               fp.write(f"navigation_only={'true' if (a3_ordinary_only or role_physical_only or reader_only) else 'false'}\n")
               fp.write(f"reader_only={'true' if reader_only else 'false'}\n")
               fp.write(f"feather_only={'true' if feather_only else 'false'}\n")
@@ -1134,10 +1186,11 @@ jobs:
               fp.write(f"audio_only={'true' if audio_only else 'false'}\n")
               fp.write(f"appearance_only={'true' if appearance_only else 'false'}\n")
               fp.write(f"appearance_single_only={'true' if appearance_single_only else 'false'}\n")
+              fp.write(f"route_v3_only={'true' if route_v3_only else 'false'}\n")
               fp.write(f"a7_only={'true' if a7_only else 'false'}\n")
               fp.write(f"quad_retry_only={'true' if quad_retry_only else 'false'}\n")
               fp.write(f"startup_pair_only={'true' if startup_pair_only else 'false'}\n")
-              fp.write(f"exact_attempt_one={'true' if (role_physical_only or dual_only or dock_only or opening_transition_only or trio_only or quad_only or quad_retry_only or startup_pair_only or appearance_single_only or ui_primary_pair_only or player_crash_only or monitored_ui_pair_only) else 'false'}\n")
+              fp.write(f"exact_attempt_one={'true' if (role_physical_only or dual_only or dock_only or opening_transition_only or trio_only or quad_only or quad_retry_only or startup_pair_only or appearance_single_only or ui_primary_pair_only or player_crash_only or monitored_ui_pair_only or route_v3_only) else 'false'}\n")
               boundary_path='app/src/androidTest/java/io/legado/app/model/ReadBookBoundaryDiagnosticDeviceTest.kt'
               boundary_exists=subprocess.run(['git','cat-file','-e',pin['build_head']+':'+boundary_path],capture_output=True).returncode==0
               fp.write(f"has_boundary_diagnostic={'true' if boundary_exists else 'false'}\n")
@@ -1203,6 +1256,16 @@ jobs:
                         'source_workflow_blob':git('rev-parse',pin['build_head']+':.github/workflows/visual-device-smoke.yml'),
                         'source_verifiers':expected_source,'primary_block_schema':'V1','full_optical_acceptance':'NOT_EVALUATED'}
               pathlib.Path('visual-device-results/ui-primary-target-provenance.json').write_text(json.dumps(evidence,indent=2)+'\n')
+          if route_v3_only:
+              import hashlib
+              evidence={'mode':'OWNED_SYNTHETIC_FILE_ROOM_AND_REAL_PROCESS_RESTART_ONLY',
+                        'source_commit':pin['build_head'],'source_tree':git('rev-parse',pin['build_head']+'^{tree}'),
+                        'source_ci_run':pin['build_run'],'source_attempt':1,'workflow_commit':git('rev-parse','HEAD'),
+                        'workflow_tree':git('rev-parse','HEAD^{tree}'),'pin_blob':git('rev-parse','HEAD:.github/visual-device-pin.json'),
+                        'workflow_sha256':hashlib.sha256(pathlib.Path('.github/workflows/visual-device-smoke.yml').read_bytes()).hexdigest(),
+                        'source_verifiers':expected_source,'real_provider_charge':'NOT_EVALUATED',
+                        'normal_playback':'NOT_EVALUATED','production_route_execution':'NOT_EVALUATED'}
+              pathlib.Path('visual-device-results/route-execution-v3-target-provenance.json').write_text(json.dumps(evidence,indent=2)+'\n')
           if appearance_single_only:
               import hashlib
               evidence={'mode':'APPEARANCE_INDEPENDENT_ONLY_NOT_ALL_ASSETS_OR_CLOUD_ACCEPTANCE',
@@ -1462,7 +1525,7 @@ jobs:
           fi
           nohup "$SDK_ROOT/emulator/emulator" -avd "$AVD_NAME" -no-window "${audio_args[@]}" -no-snapshot -no-boot-anim -gpu swangle -memory 3072 -cores 2 > "$RUNNER_TEMP/visual-emulator.log" 2>&1 &
           EMULATOR_PID=$!
-          if [[ "$EXACT_TARGET_SCOPE" == acoustic-continuity || "$EXACT_TARGET_SCOPE" == appearance-independent || "$EXACT_TARGET_SCOPE" == search-explore-a7 ]]; then
+          if [[ "$EXACT_TARGET_SCOPE" == acoustic-continuity || "$EXACT_TARGET_SCOPE" == appearance-independent || "$EXACT_TARGET_SCOPE" == search-explore-a7 || "$EXACT_TARGET_SCOPE" == route-execution-v3 ]]; then
             start_ticks="$(sed 's/.*) //' "/proc/$EMULATOR_PID/stat" | awk '{print $20}')"
             [[ "$start_ticks" =~ ^[0-9]+$ ]]
             printf 'VISUAL_EMULATOR_START_TICKS=%s\n' "$start_ticks" >> "$GITHUB_ENV"
@@ -1481,7 +1544,7 @@ jobs:
             printf '%s=' "$prop"
             adb shell getprop "$prop" | tr -d '\r'
           done | tee visual-device-results/guest-abi.txt
-          if [[ "$EXACT_TARGET_SCOPE" != acoustic-continuity && "$EXACT_TARGET_SCOPE" != appearance-independent && "$EXACT_TARGET_SCOPE" != search-explore-a7 ]]; then
+          if [[ "$EXACT_TARGET_SCOPE" != acoustic-continuity && "$EXACT_TARGET_SCOPE" != appearance-independent && "$EXACT_TARGET_SCOPE" != search-explore-a7 && "$EXACT_TARGET_SCOPE" != route-execution-v3 ]]; then
             adb shell dumpsys SurfaceFlinger > visual-device-results/surfaceflinger.txt
           fi
           adb shell settings get global animator_duration_scale | tee visual-device-results/animation-scale.txt
@@ -2572,6 +2635,118 @@ jobs:
           assert a['allAppearanceAssetsAcceptance']==a['S3CloudAcceptance']=='NOT_EVALUATED'
           PY_APPEARANCE
           printf '%s\n' 'Exact shared font/layout continuation only; unsupported non-shared resources remain pending; no full appearance or S3 acceptance.' > visual-device-results/appearance-scope.txt
+      - name: V3 owned synthetic FILE Room and real process restart fixture only
+        if: ${{ steps.pin.outputs.route_v3_only == 'true' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_ACTIONS" = true && test "$PKG" = io.legado.app.tts.test
+          mapfile -t rows < <(timeout 15 adb devices | awk 'NR>1 && NF {print $1" "$2}')
+          test "${#rows[@]}" -eq 1
+          [[ "${rows[0]}" =~ ^emulator-[0-9]+\ device$ ]]
+          serial="${rows[0]% device}"
+          shell() { timeout 15 adb -s "$serial" shell "$@" | tr -d '\r'; }
+          single_offline_guest() {
+            local listing r4 r6
+            listing="$(timeout 15 adb devices)" || return 1
+            [[ "$(printf '%s\n' "$listing" | awk 'NR>1 && NF {print $1" "$2}')" == "$serial device" ]] || return 1
+            [[ "$(shell getprop ro.kernel.qemu)" == 1 && "$(shell getprop ro.build.version.sdk)" == 36 &&
+               "$(shell am get-current-user)" == 0 && "$(shell am get-started-user-state 0)" == RUNNING_UNLOCKED &&
+               "$(shell settings get global airplane_mode_on)" == 1 ]] || return 1
+            r4="$(shell ip -4 route show default)" || return 1
+            r6="$(shell ip -6 route show default)" || return 1
+            [[ -z "$r4" && -z "$r6" ]]
+          }
+          installed_sha() {
+            local package="$1" path
+            path="$(shell pm path "$package")" || return 1
+            [[ "$path" =~ ^package:/data/app/[A-Za-z0-9_./=+~-]+/base\.apk$ ]] || return 1
+            shell sha256sum "${path#package:}" | cut -d' ' -f1
+          }
+          single_offline_guest || exit 1
+          fingerprint="$(shell getprop ro.build.fingerprint)"
+          boot_id="$(shell cat /proc/sys/kernel/random/boot_id)"
+          [[ "$fingerprint" =~ ^[A-Za-z0-9_./:=+-]+$ && "$boot_id" =~ ^[a-f0-9-]{36}$ ]]
+          [[ "$(installed_sha "$PKG")" == "$EXPECTED_APK_SHA256" ]]
+          [[ "$(sha256sum "$VISUAL_TEST_APK" | cut -d' ' -f1)" == "$DEVICE_TEST_APK_SHA256" ]]
+          python3 - "$VISUAL_TEST_APK" <<'PY_V3_SCHEMA'
+          import hashlib,json,sys,zipfile
+          from pathlib import Path
+          asset="assets/io.legado.app.data.routeexecution.RouteExecutionDatabase/1.json"
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              rows=[i for i in z.infolist() if i.filename==asset]
+              assert len(rows)==1 and not rows[0].is_dir() and rows[0].file_size==12716
+              data=z.read(rows[0])
+          sha=hashlib.sha256(data).hexdigest()
+          assert len(data)==12716 and sha=="b67559f7c61b846697112ad0f57241b759bfcd04c5430e5fb273abedece07f4c"
+          schema=json.loads(data)["database"]
+          assert schema["version"]==1 and schema["identityHash"]=="bca61f09c2429c6dc3cf6ef866d79366"
+          tables=[e["tableName"] for e in schema["entities"]]
+          assert len(tables)==6 and set(tables)=={"route_execution_authority","route_execution_buckets","route_execution_routes","route_execution_families","route_execution_attempts","route_execution_receipts"}
+          receipt={"status":"PASS","scope":"EXACT_KSP_EXPORTED_SCHEMA_ASSET_ONLY","asset":asset,"bytes":len(data),
+                   "sha256":sha,"version":schema["version"],"identityHash":schema["identityHash"],"tables":sorted(tables)}
+          Path("visual-device-results/route-v3-ksp-schema-receipt.json").write_text(json.dumps(receipt,indent=2)+"\n")
+          PY_V3_SCHEMA
+          adb -s "$serial" install -r "$VISUAL_TEST_APK" | tee visual-device-results/instrumentation-install.txt
+          grep -Fx Success visual-device-results/instrumentation-install.txt
+          exact_pair() {
+            single_offline_guest &&
+              [[ "$(shell getprop ro.build.fingerprint)" == "$fingerprint" &&
+                 "$(shell cat /proc/sys/kernel/random/boot_id)" == "$boot_id" &&
+                 "$(installed_sha "$PKG")" == "$EXPECTED_APK_SHA256" &&
+                 "$(installed_sha "$PKG.test")" == "$DEVICE_TEST_APK_SHA256" ]]
+          }
+          exact_pair || exit 1
+          export PREDICTIVE_SOURCE_COMMIT="$BUILD_HEAD" PREDICTIVE_SOURCE_TREE="$(git rev-parse "$BUILD_HEAD^{tree}")"
+          export PREDICTIVE_SOURCE_CI_RUN_ID="$BUILD_RUN" PREDICTIVE_APP_ARTIFACT_ID="$BUILD_ARTIFACT_ID" PREDICTIVE_TEST_ARTIFACT_ID="$DEVICE_TEST_ARTIFACT_ID"
+          export PREDICTIVE_APP_SHA256="$EXPECTED_APK_SHA256" PREDICTIVE_TEST_SHA256="$DEVICE_TEST_APK_SHA256"
+          out=visual-device-results/route-execution-v3-fixture
+          test ! -e "$out" && test ! -L "$out"
+          # The exact runner owns its synthetic app-data marker, Room/cache,
+          # all six methods, process restart and cleanup. No launch of Main,
+          # normal reader/player, real provider or production route.
+          set +e
+          bash .github/scripts/run-route-execution-file-restart-device.sh "$serial" "$out" > "$RUNNER_TEMP/route-v3-wrapper.log" 2>&1
+          code=$?
+          set -e
+          printf '%s\n' "$code" > visual-device-results/route-v3-wrapper.exit
+          if [[ "$code" != 0 ]]; then exit "$code"; fi
+          exact_pair || exit 1
+          test -s "$out/final-gate.json"
+          printf '%s\n' exact_fixture_stopped=1 exact_fixture_files_removed=1 owner_marker_removed=1 offline_identity_verified=1 | cmp - "$out/cleanup.txt"
+          test "$(wc -l < "$out/evidence-sha256.txt")" -eq 5
+          (cd "$out" && sha256sum -c evidence-sha256.txt)
+          for label in repository files prepare recover; do
+            printf '%s\n' 0 0 0 | cmp - "$out/$label.instrumentation.txt.exit"
+          done
+          cmp "$out/guest-receipts.txt" "$out/expected-guest-receipts.txt"
+          python3 .github/scripts/verify-route-execution-file-restart-device.py "$out" > visual-device-results/route-v3-final-gate.json
+          cmp "$out/final-gate.json" visual-device-results/route-v3-final-gate.json
+          python3 - "$out" "$serial" "$fingerprint" "$boot_id" <<'PY_V3_GATE'
+          import json,os,re,sys
+          from pathlib import Path
+          p=Path(sys.argv[1])
+          rows=(p/'run-identity.txt').read_text().splitlines()
+          pairs=[row.split('=',1) for row in rows]
+          assert all(len(r)==2 for r in pairs)
+          actual=dict(pairs)
+          expected={"source_commit":os.environ["PREDICTIVE_SOURCE_COMMIT"],"source_tree":os.environ["PREDICTIVE_SOURCE_TREE"],
+                    "source_ci_run":os.environ["PREDICTIVE_SOURCE_CI_RUN_ID"],"app_artifact_id":os.environ["PREDICTIVE_APP_ARTIFACT_ID"],
+                    "test_artifact_id":os.environ["PREDICTIVE_TEST_ARTIFACT_ID"],"app_apk_sha256":os.environ["PREDICTIVE_APP_SHA256"],
+                    "test_apk_sha256":os.environ["PREDICTIVE_TEST_SHA256"],"installed_app_sha256":os.environ["PREDICTIVE_APP_SHA256"],
+                    "installed_test_sha256":os.environ["PREDICTIVE_TEST_SHA256"],"visual_run_id":os.environ["GITHUB_RUN_ID"],
+                    "visual_run_attempt":"1","serial":sys.argv[2],"build_fingerprint":sys.argv[3],"boot_id":sys.argv[4]}
+          assert len(rows)==len(actual)==15 and set(actual)==set(expected)|{"owner_digest"}
+          assert all(actual[k]==v for k,v in expected.items()) and re.fullmatch(r'[a-f0-9]{64}',actual["owner_digest"])
+          gate=json.loads((p/'final-gate.json').read_text())
+          assert gate=={"status":"PASS","scope":"OWNED_SYNTHETIC_FILE_ROOM_AND_REAL_PROCESS_RESTART_ONLY",
+                        "exactMethods":6,"actualLoopbackGets":4,"fileCacheHitNoSend":True,
+                        "uncertainCases":["MALFORMED","TRUNCATED","REDIRECT"],"distinctPrepareRecoverPid":True,
+                        "holdRetainedAndIdempotent":True,"fixtureCleanup":"PASS",
+                        "restartSeam":"DURABLE_MAY_HAVE_SENT_BEFORE_POSSIBLE_WIRE_NOT_ABRUPT_KILL",
+                        "realProviderCharge":"NOT_EVALUATED","normalPlayback":"NOT_EVALUATED","productionRouteExecution":"NOT_EVALUATED"}
+          PY_V3_GATE
+          printf '%s\n' 'Owned synthetic V3 FILE/Room/restart fixture only; real provider charges, normal playback and production route execution NOT_EVALUATED.' > visual-device-results/route-v3-scope.txt
       - name: A7 same-current-run warm Main and physical Search/Explore Back only
         if: ${{ steps.pin.outputs.a7_only == 'true' }}
         shell: bash
@@ -3418,7 +3593,7 @@ jobs:
           export PREDICTIVE_APP_SHA256="$EXPECTED_APK_SHA256" PREDICTIVE_TEST_SHA256="$DEVICE_TEST_APK_SHA256"
           bash .github/scripts/run-feedback-hardware-diagnostics.sh "${serials[0]}" visual-device-results/user-feedback
       - name: Capture bounded device and renderer diagnostics
-        if: ${{ always() && !contains(github.event.head_commit.message, '[reader-opening-dock-popup-primary-v1-monitored-only]') && !contains(github.event.head_commit.message, '[player-primary-crash-diagnostic-only]') && !contains(github.event.head_commit.message, '[reader-a7-startup-diagnostic-only]') && matrix.scope != 'acoustic-continuity' && matrix.scope != 'appearance-independent' && matrix.scope != 'search-explore-a7' }}
+        if: ${{ always() && !contains(github.event.head_commit.message, '[reader-opening-dock-popup-primary-v1-monitored-only]') && !contains(github.event.head_commit.message, '[player-primary-crash-diagnostic-only]') && !contains(github.event.head_commit.message, '[reader-a7-startup-diagnostic-only]') && matrix.scope != 'acoustic-continuity' && matrix.scope != 'appearance-independent' && matrix.scope != 'search-explore-a7' && matrix.scope != 'route-execution-v3' }}
         shell: bash
         run: |
           mkdir -p visual-device-results
@@ -3438,7 +3613,7 @@ jobs:
             timeout 10 "$ADB" emu kill || true
           fi
       - name: Stop isolated nonvisual fixture guest without app-wide captures
-        if: ${{ always() && (contains(github.event.head_commit.message, '[reader-opening-dock-popup-primary-v1-monitored-only]') || contains(github.event.head_commit.message, '[player-primary-crash-diagnostic-only]') || contains(github.event.head_commit.message, '[reader-a7-startup-diagnostic-only]') || matrix.scope == 'acoustic-continuity' || matrix.scope == 'appearance-independent' || matrix.scope == 'search-explore-a7') }}
+        if: ${{ always() && (contains(github.event.head_commit.message, '[reader-opening-dock-popup-primary-v1-monitored-only]') || contains(github.event.head_commit.message, '[player-primary-crash-diagnostic-only]') || contains(github.event.head_commit.message, '[reader-a7-startup-diagnostic-only]') || matrix.scope == 'acoustic-continuity' || matrix.scope == 'appearance-independent' || matrix.scope == 'search-explore-a7' || matrix.scope == 'route-execution-v3') }}
         shell: bash
         run: |
           set -euo pipefail
@@ -3458,7 +3633,7 @@ jobs:
         uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ${{ contains(github.event.head_commit.message, '[reader-opening-dock-popup-primary-v1-monitored-only]') && matrix.scope == 'dock-popup-transition' && 'dock-popup-primary-v1-monitored-results-api36' || contains(github.event.head_commit.message, '[player-primary-crash-diagnostic-only]') && 'dock-popup-primary-crash-diagnostic-results-api36' || matrix.scope == 'reader-opening' && 'reader-menu-opening-results-api36' || matrix.scope == 'acoustic-continuity' && 'readaloud-acoustic-continuity-results-api36' || matrix.scope == 'appearance-independent' && 'appearance-independent-protected-basic-results-api36' || matrix.scope == 'search-explore-a7' && 'search-explore-a7-physical-results-api36' || steps.pin.outputs.opening_only == 'true' && 'reader-menu-opening-results-api36' || steps.pin.outputs.popup_transition_only == 'true' && 'dock-popup-transition-diagnostic-results-api36' || steps.pin.outputs.dock_only == 'true' && 'dock-acquisition-diagnostic-results-api36' || steps.pin.outputs.reader_only == 'true' && 'a6-reader-rule-physical-results-api36' || steps.pin.outputs.feather_only == 'true' && 'adaptive-feather-high-dpi-results-api36' || steps.pin.outputs.role_physical_only == 'true' && 'role-a4-physical-results-api36' || steps.pin.outputs.a4_route_warm == 'true' && 'ordinary-a3-route-on-a4-warm-results-api36' || steps.pin.outputs.a3_ordinary_only == 'true' && 'ordinary-a3-route-results-api36' || 'visual-device-results-api36' }}
+          name: ${{ matrix.scope == 'route-execution-v3' && 'route-execution-v3-owned-fixture-results-api36' || contains(github.event.head_commit.message, '[reader-opening-dock-popup-primary-v1-monitored-only]') && matrix.scope == 'dock-popup-transition' && 'dock-popup-primary-v1-monitored-results-api36' || contains(github.event.head_commit.message, '[player-primary-crash-diagnostic-only]') && 'dock-popup-primary-crash-diagnostic-results-api36' || matrix.scope == 'reader-opening' && 'reader-menu-opening-results-api36' || matrix.scope == 'acoustic-continuity' && 'readaloud-acoustic-continuity-results-api36' || matrix.scope == 'appearance-independent' && 'appearance-independent-protected-basic-results-api36' || matrix.scope == 'search-explore-a7' && 'search-explore-a7-physical-results-api36' || steps.pin.outputs.opening_only == 'true' && 'reader-menu-opening-results-api36' || steps.pin.outputs.popup_transition_only == 'true' && 'dock-popup-transition-diagnostic-results-api36' || steps.pin.outputs.dock_only == 'true' && 'dock-acquisition-diagnostic-results-api36' || steps.pin.outputs.reader_only == 'true' && 'a6-reader-rule-physical-results-api36' || steps.pin.outputs.feather_only == 'true' && 'adaptive-feather-high-dpi-results-api36' || steps.pin.outputs.role_physical_only == 'true' && 'role-a4-physical-results-api36' || steps.pin.outputs.a4_route_warm == 'true' && 'ordinary-a3-route-on-a4-warm-results-api36' || steps.pin.outputs.a3_ordinary_only == 'true' && 'ordinary-a3-route-results-api36' || 'visual-device-results-api36' }}
           path: visual-device-results/
           if-no-files-found: warn
           retention-days: 3
