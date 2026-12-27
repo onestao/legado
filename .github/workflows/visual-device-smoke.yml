@@ -11,13 +11,13 @@ permissions:
 
 jobs:
   visual-device-smoke:
-    name: ${{ matrix.scope == 'casting-ui' && 'Owned CASTING role-library diagnostic (source full CI failed)' || matrix.scope == 'route-execution-v3' && 'V3 owned FILE Room and real process restart fixture' || matrix.scope == 'reader-opening' && 'Reader menu first/reopen receipt' || matrix.scope == 'acoustic-continuity' && 'Local acoustic continuity diagnostic (NOT acceptance)' || matrix.scope == 'appearance-independent' && 'Protected/basic appearance independent A-B receipt' || matrix.scope == 'search-explore-a7' && 'A7 Search and Explore physical Back receipt' || matrix.scope == 'dock-popup-transition' && 'Player popup transition diagnostic (NOT optical acceptance)' || matrix.scope == 'dock-acquisition' && 'Dock acquisition diagnostic (NOT optical acceptance)' || matrix.scope == 'reader-rule' && 'A6 reader-rule physical proof' || matrix.scope == 'adaptive-feather' && 'Adaptive feather high-DPI proof' || contains(github.event.head_commit.message, '[a4-role-physical-only]') && 'A4 role physical proof (NOT full optical acceptance)' || contains(github.event.head_commit.message, '[a4-app-a3-warm-route-only]') && 'A3 route proof on A4 app (NOT full optical acceptance)' || contains(github.event.head_commit.message, '[a3-ordinary-route-only]') && 'A3 ordinary route proof (NOT full optical acceptance)' || 'visual-device-smoke' }}
+    name: ${{ matrix.scope == 'casting-ui' && (contains(github.event.head_commit.message, '[casting-ui-owned-fixture-only]') && 'Owned CASTING role-library fixture' || 'Owned CASTING role-library diagnostic (source full CI failed)') || matrix.scope == 'route-execution-v3' && 'V3 owned FILE Room and real process restart fixture' || matrix.scope == 'reader-opening' && 'Reader menu first/reopen receipt' || matrix.scope == 'acoustic-continuity' && 'Local acoustic continuity diagnostic (NOT acceptance)' || matrix.scope == 'appearance-independent' && 'Protected/basic appearance independent A-B receipt' || matrix.scope == 'search-explore-a7' && 'A7 Search and Explore physical Back receipt' || matrix.scope == 'dock-popup-transition' && 'Player popup transition diagnostic (NOT optical acceptance)' || matrix.scope == 'dock-acquisition' && 'Dock acquisition diagnostic (NOT optical acceptance)' || matrix.scope == 'reader-rule' && 'A6 reader-rule physical proof' || matrix.scope == 'adaptive-feather' && 'Adaptive feather high-DPI proof' || contains(github.event.head_commit.message, '[a4-role-physical-only]') && 'A4 role physical proof (NOT full optical acceptance)' || contains(github.event.head_commit.message, '[a4-app-a3-warm-route-only]') && 'A3 route proof on A4 app (NOT full optical acceptance)' || contains(github.event.head_commit.message, '[a3-ordinary-route-only]') && 'A3 ordinary route proof (NOT full optical acceptance)' || 'visual-device-smoke' }}
     if: ${{ github.repository == 'onestao/legado' && github.event_name == 'push' && github.ref_name == 'compose' && contains(github.event.head_commit.message, '[visual-smoke-only]') }}
     strategy:
       fail-fast: false
       max-parallel: 2
       matrix:
-        scope: ${{ fromJSON((contains(github.event.head_commit.message, '[casting-ui-owned-fixture-diagnostic-only]') || contains(github.event.head_commit.message, '[casting-ui-owned-fixture-diagnostic-recovery-only]')) && '["casting-ui"]' || (contains(github.event.head_commit.message, '[route-execution-v3-fixture-only]') || contains(github.event.head_commit.message, '[route-execution-v3-fixture-recovery-only]')) && '["route-execution-v3"]' || contains(github.event.head_commit.message, '[reader-opening-dock-popup-primary-v1-monitored-only]') && '["reader-opening","dock-popup-transition"]' || contains(github.event.head_commit.message, '[player-primary-crash-diagnostic-only]') && '["dock-popup-transition"]' || contains(github.event.head_commit.message, '[reader-opening-dock-popup-primary-v1-only]') && '["reader-opening","dock-popup-transition"]' || contains(github.event.head_commit.message, '[appearance-independent-only]') && '["appearance-independent"]' || contains(github.event.head_commit.message, '[reader-a7-startup-diagnostic-only]') && '["reader-opening","search-explore-a7"]' || contains(github.event.head_commit.message, '[reader-opening-acoustic-appearance-a7-retry-only]') && '["reader-opening","acoustic-continuity","appearance-independent","search-explore-a7"]' || contains(github.event.head_commit.message, '[reader-opening-acoustic-appearance-a7-only]') && '["reader-opening","acoustic-continuity","appearance-independent","search-explore-a7"]' || contains(github.event.head_commit.message, '[reader-opening-acoustic-appearance-only]') && '["reader-opening","acoustic-continuity","appearance-independent"]' || contains(github.event.head_commit.message, '[a6-reader-rule-adaptive-feather-only]') && '["reader-rule","adaptive-feather"]' || contains(github.event.head_commit.message, '[dock-acquisition-diagnostic-only]') && '["dock-acquisition"]' || contains(github.event.head_commit.message, '[reader-opening-dock-transition-only]') && '["reader-opening","dock-popup-transition"]' || '["legacy"]') }}
+        scope: ${{ fromJSON((contains(github.event.head_commit.message, '[casting-ui-owned-fixture-only]') || contains(github.event.head_commit.message, '[casting-ui-owned-fixture-diagnostic-only]') || contains(github.event.head_commit.message, '[casting-ui-owned-fixture-diagnostic-recovery-only]')) && '["casting-ui"]' || (contains(github.event.head_commit.message, '[route-execution-v3-fixture-only]') || contains(github.event.head_commit.message, '[route-execution-v3-fixture-recovery-only]')) && '["route-execution-v3"]' || contains(github.event.head_commit.message, '[reader-opening-dock-popup-primary-v1-monitored-only]') && '["reader-opening","dock-popup-transition"]' || contains(github.event.head_commit.message, '[player-primary-crash-diagnostic-only]') && '["dock-popup-transition"]' || contains(github.event.head_commit.message, '[reader-opening-dock-popup-primary-v1-only]') && '["reader-opening","dock-popup-transition"]' || contains(github.event.head_commit.message, '[appearance-independent-only]') && '["appearance-independent"]' || contains(github.event.head_commit.message, '[reader-a7-startup-diagnostic-only]') && '["reader-opening","search-explore-a7"]' || contains(github.event.head_commit.message, '[reader-opening-acoustic-appearance-a7-retry-only]') && '["reader-opening","acoustic-continuity","appearance-independent","search-explore-a7"]' || contains(github.event.head_commit.message, '[reader-opening-acoustic-appearance-a7-only]') && '["reader-opening","acoustic-continuity","appearance-independent","search-explore-a7"]' || contains(github.event.head_commit.message, '[reader-opening-acoustic-appearance-only]') && '["reader-opening","acoustic-continuity","appearance-independent"]' || contains(github.event.head_commit.message, '[a6-reader-rule-adaptive-feather-only]') && '["reader-rule","adaptive-feather"]' || contains(github.event.head_commit.message, '[dock-acquisition-diagnostic-only]') && '["dock-acquisition"]' || contains(github.event.head_commit.message, '[reader-opening-dock-transition-only]') && '["reader-opening","dock-popup-transition"]' || '["legacy"]') }}
     runs-on: ubuntu-latest
     # Same bounded old/G0 tests plus four independently bounded Phase4 methods.
     # Cold SDK/boot caps are unchanged (10+4+4 min); up to 6 x 180 s test
@@ -83,8 +83,10 @@ jobs:
           route_v3_only=route_v3_original or route_v3_recovery
           casting_recovery='[casting-ui-owned-fixture-diagnostic-recovery-only]' in event['head_commit']['message']
           casting_original='[casting-ui-owned-fixture-diagnostic-only]' in event['head_commit']['message']
-          assert not (casting_recovery and casting_original)
-          casting_only=casting_original or casting_recovery
+          casting_normal='[casting-ui-owned-fixture-only]' in event['head_commit']['message']
+          assert sum((casting_normal,casting_recovery,casting_original))<=1
+          casting_failed_diagnostic=casting_original or casting_recovery
+          casting_only=casting_normal or casting_failed_diagnostic
           scope=env['EXACT_TARGET_SCOPE']
           assert (casting_only and scope=='casting-ui') or (route_v3_only and scope=='route-execution-v3') or (monitored_ui_pair_only and scope in ('reader-opening','dock-popup-transition')) or (player_crash_only and scope=='dock-popup-transition') or (ui_primary_pair_only and scope in ('reader-opening','dock-popup-transition')) or (appearance_single_only and scope=='appearance-independent') or (startup_pair_only and scope in ('reader-opening','search-explore-a7')) or (quad_retry_only and scope in ('reader-opening','acoustic-continuity','appearance-independent','search-explore-a7')) or (quad_only and scope in ('reader-opening','acoustic-continuity','appearance-independent','search-explore-a7')) or (trio_only and scope in ('reader-opening','acoustic-continuity','appearance-independent')) or (dual_only and scope in ('reader-rule','adaptive-feather')) or (dock_only and scope=='dock-acquisition') or (opening_transition_only and scope in ('reader-opening','dock-popup-transition')) or (not casting_only and not route_v3_only and not monitored_ui_pair_only and not player_crash_only and not ui_primary_pair_only and not appearance_single_only and not startup_pair_only and not quad_retry_only and not quad_only and not trio_only and not dual_only and not dock_only and not opening_transition_only and scope=='legacy')
           assert not casting_only or not any((route_v3_only,monitored_ui_pair_only,player_crash_only,ui_primary_pair_only,appearance_single_only,startup_pair_only,quad_retry_only,quad_only,trio_only,role_physical_only,a3_ordinary_only,a3_startup_retry,a4_route_warm,dual_only,dock_only,opening_transition_only))
@@ -1034,7 +1036,56 @@ jobs:
               for path,sha in expected_source.items():
                   assert git('rev-parse',source+':'+path)==git('rev-parse','HEAD:'+path)==git('hash-object',path)==sha,path
               return expected_source
-          if casting_only:
+          def verify_exact_casting_normal(pin,previous,event,env,git,has_phase4,has_reader_glass):
+              source=pin['build_head']
+              assert '[visual-smoke-only]' in event['head_commit']['message'] and '[casting-ui-owned-fixture-only]' in event['head_commit']['message']
+              assert env['EXACT_TARGET_SCOPE']=='casting-ui' and env['GITHUB_RUN_ATTEMPT']=='1'
+              assert pin['build_branch']=='compose' and pin['build_run']==52112501055
+              assert source==previous=='1f52d89135b064b7a7c836ed8bdcf2d340414092'
+              assert git('rev-parse','HEAD^')==source
+              assert git('rev-parse',source+'^')=='86f25d89e75a9919f6e07dba5f4f175baec5d10f'
+              assert git('rev-parse',source+'^{tree}')=='da365787ed8847feddafe345fc5426b618237757'
+              assert git('rev-parse',source+'~1^{tree}')=='173f31fea0d25f97900d3deb644f35c241306bf7'
+              assert event['after']==env['GITHUB_SHA']==git('rev-parse','HEAD')
+              pin_path='.github/visual-device-pin.json'
+              workflow_path='.github/workflows/visual-device-smoke.yml'
+              test_path='app/src/androidTest/java/io/legado/app/ui/book/character/KnowledgeCastingUiDeviceTest.kt'
+              assert set(git('diff','--name-only',source,'HEAD').splitlines())=={pin_path,workflow_path}
+              assert git('rev-parse',source+':'+workflow_path)=='94a74b4931a1e549a2fbc8ab69d97b400640d74f'
+              assert git('rev-parse',source+':'+pin_path)=='c3b4d8b3989c9f296ec1126b0bababa3d9b160e0'
+              assert git('rev-parse','HEAD:'+pin_path)==git('hash-object',pin_path)=='abe02d33dcea6a96eb90424aaca6e3bfcc2409cf'
+              assert git('rev-parse','HEAD:'+workflow_path)==git('hash-object',workflow_path)
+              assert has_phase4 and has_reader_glass and pin.get('instrumentation')
+              batch={
+                  '.github/workflows/cloud-ci.yml':'ad012db7de3b0d56270614fe49f5fd3b4825380c',
+                  test_path:'86b5542e633b890a7957942483ca6bab07240530',
+                  'app/src/main/java/io/legado/app/ui/main/ai/AiChatSpeechPlayer.kt':'f7a3a16947eda825c84776550f44c19067e8e9b8',
+                  'app/src/main/java/io/legado/app/help/readaloud/speech/SpeechPlaybackAttemptBudget.kt':'643cfdcbc391bbdda2b56df1cfe3f2aacd796629',
+                  'app/src/main/java/io/legado/app/help/readaloud/speech/SpeechRuntimeFailure.kt':'dcd0f7d7b6e865f466ab6354dd2b8be7509b94e3',
+                  'app/src/test/java/io/legado/app/help/readaloud/speech/SpeechPlaybackAttemptBudgetTest.kt':'281ae3dc1b710de38159565f5b848cc7cd64349b',
+                  'app/src/test/java/io/legado/app/help/readaloud/speech/SpeechRuntimeFailureTest.kt':'23debd2c2d6b54cdc45e299c62f5fa5ba22d7cb4'}
+              assert len(batch)==7 and set(git('diff','--name-only',source+'^',source).splitlines())==set(batch)
+              prior_casting={
+                  'app/src/main/java/io/legado/app/help/knowledge/KnowledgeVoiceWorkflow.kt':'1b13dbbbc53447590927826e32a1360bf84d16d1',
+                  'app/src/main/java/io/legado/app/ui/book/character/KnowledgeImportActivity.kt':'893e6f1133c8ec517eaf9e4f7f176811433ed541',
+                  'app/src/test/java/io/legado/app/help/knowledge/KnowledgeStoreTest.kt':'7088eafbead4af19321884ef3dae75e2b558a6f8',
+                  'app/src/test/java/io/legado/app/help/knowledge/KnowledgeVoiceMatcherTest.kt':'1a9cdf23e7f991b90ec65df7a7984eb746f59197',
+                  test_path:'226e885ef6bbb065ea0a3b4f00dd7c41e437fbd6'}
+              for path,sha in prior_casting.items():
+                  assert git('rev-parse',source+'^:'+path)==sha,path
+              helpers={'.github/scripts/prepare-offline-guest.sh':'957337bbfe4dd952c1746b413d202f7556197755',
+                       '.github/scripts/compose-qa-verify.py':'7444d52590008424e21c22dc421b57885e396f38',
+                       'app/src/main/AndroidManifest.xml':'eb74363c476b3c5cc490a7ef89bf87b55ff89aab',
+                       '.github/scripts/verify-route-execution-file-restart-device.py':'248e9ff964bec3d8cc40eb3d8bcfafd3c5a8e9f7'}
+              expected_source=prior_casting|batch|helpers
+              assert len(expected_source)==15
+              for path,sha in expected_source.items():
+                  assert git('rev-parse',source+':'+path)==git('rev-parse','HEAD:'+path)==git('hash-object',path)==sha,path
+              return expected_source
+          if casting_normal:
+              assert not any((r2_fixture_retry,isolated_guest_retry,paginated_artifact_retry,offset_control_retry))
+              expected_source=verify_exact_casting_normal(pin,previous,event,env,git,has_phase4,has_reader_glass)
+          elif casting_failed_diagnostic:
               assert not any((r2_fixture_retry,isolated_guest_retry,paginated_artifact_retry,offset_control_retry))
               expected_source=verify_exact_casting_fixture(pin,previous,event,env,git,has_phase4,has_reader_glass,casting_recovery)
           elif route_v3_only:
@@ -1266,6 +1317,8 @@ jobs:
               fp.write(f"appearance_single_only={'true' if appearance_single_only else 'false'}\n")
               fp.write(f"route_v3_only={'true' if route_v3_only else 'false'}\n")
               fp.write(f"casting_only={'true' if casting_only else 'false'}\n")
+              fp.write(f"casting_normal={'true' if casting_normal else 'false'}\n")
+              fp.write(f"casting_failed_diagnostic={'true' if casting_failed_diagnostic else 'false'}\n")
               fp.write(f"casting_recovery={'true' if casting_recovery else 'false'}\n")
               fp.write(f"route_v3_recovery={'true' if route_v3_recovery else 'false'}\n")
               fp.write(f"a7_only={'true' if a7_only else 'false'}\n")
@@ -1342,7 +1395,7 @@ jobs:
               evidence={'mode':'OWNED_SYNTHETIC_CASTING_UI_ONLY','source_commit':pin['build_head'],'source_tree':git('rev-parse',pin['build_head']+'^{tree}'),
                         'source_ci_run':pin['build_run'],'source_attempt':1,'workflow_commit':git('rev-parse','HEAD'),
                         'workflow_tree':git('rev-parse','HEAD^{tree}'),'pin_blob':git('rev-parse','HEAD:.github/visual-device-pin.json'),
-                        'source_verifiers':expected_source,'source_full_acceptance':'FAILED_DAV_PRE_FENCE_ADB_TRANSPORT_CLOSED',
+                        'source_verifiers':expected_source,'source_full_acceptance':'REQUIRED_SUCCESS_ATTEMPT1' if casting_normal else 'FAILED_DAV_PRE_FENCE_ADB_TRANSPORT_CLOSED',
                         'workflow_only_precondition_recovery':casting_recovery,
                         'prior_precondition_failure':{'run':52110623633,'attempt':1,'job':161132536566,'artifact':17977160377,'sha256':'83d71ad1477f1943c266f28f587d974903a9f1547c1f2e5b4e919a281f4fb00f','stage':'GUEST_AWK_QUOTE','instrumentation':'NOT_RUN'} if casting_recovery else None,
                         'real_ai_tts_or_provider_charge':'NOT_EVALUATED','production_release':'NOT_APPROVED'}
@@ -1442,7 +1495,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           ROLE_EXACT_BUILD: ${{ steps.pin.outputs.exact_attempt_one }}
-          CASTING_FAILED_SOURCE_DIAGNOSTIC: ${{ steps.pin.outputs.casting_only }}
+          CASTING_FAILED_SOURCE_DIAGNOSTIC: ${{ steps.pin.outputs.casting_failed_diagnostic }}
         shell: bash
         run: |
           set -euo pipefail
@@ -1511,7 +1564,7 @@ jobs:
           print(json.dumps(record, indent=2))
           PY
       - name: Download retained failed-source Stage5 receipt privately
-        if: ${{ steps.pin.outputs.casting_only == 'true' }}
+        if: ${{ steps.pin.outputs.casting_failed_diagnostic == 'true' }}
         uses: actions/download-artifact@v4
         with:
           name: legado-compose-stage5-device
@@ -1520,7 +1573,7 @@ jobs:
           run-id: 52106257141
           github-token: ${{ github.token }}
       - name: Confirm exact prior failure was after observed Stage5 methods, never full PASS
-        if: ${{ steps.pin.outputs.casting_only == 'true' }}
+        if: ${{ steps.pin.outputs.casting_failed_diagnostic == 'true' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -2924,7 +2977,7 @@ jobs:
                   for f in $guest/* $guest/.[!.]* $guest/..?*; do
                     if test ! -e \"\$f\" && test ! -L \"\$f\"; then continue; fi
                     test -f \"\$f\"; test ! -L \"\$f\"
-                    case \"\$(basename \"\$f\")\" in 01-preview.png|02-applied.png|03-undo-preview.png|04-restored.png|result.json) ;; *) exit 1;; esac
+                    case \"\$(basename \"\$f\")\" in 01-preview.png|02-applied.png|03-undo-preview.png|04-restored.png|result.json|failure-stage.json) ;; *) exit 1;; esac
                   done
                   for f in $guest/*; do if test -e \"\$f\"; then rm \"\$f\"; fi; done
                   rmdir $guest
@@ -2967,25 +3020,92 @@ jobs:
           codes=("${PIPESTATUS[@]}")
           set -e
           printf '%s\n' "${codes[@]}" > "$out/instrumentation.exit"
-          [[ "${codes[0]}" == 0 && "${codes[1]}" == 0 && "${codes[2]}" == 0 ]]
+          primary_rc=0
+          for rc in "${codes[@]}"; do if [[ "$rc" != 0 && "$primary_rc" == 0 ]]; then primary_rc="$rc"; fi; done
           phase=STRICT_RUNNER_PROOF
+          set +e
           python3 - "$RUNNER_TEMP/casting-instrumentation.txt" "$out/instrumentation-receipt.json" <<'PY_CAST_RUNNER'
-          import json,runpy,sys
+          import json,re,runpy,sys
           from pathlib import Path
-          p=Path(sys.argv[1]); proof=runpy.run_path('.github/scripts/verify-route-execution-file-restart-device.py')
+          p=Path(sys.argv[1]); result=Path(sys.argv[2]); proof=runpy.run_path('.github/scripts/verify-route-execution-file-restart-device.py')
           cls='io.legado.app.ui.book.character.KnowledgeCastingUiDeviceTest'
           method='actualRoleLibraryCastingPreviewApplyUndoPreservesOwnedBindings'
           proof['verify_runner'].__globals__['METHODS']={'casting':(cls,{method})}
-          assert proof['verify_runner']('casting',p)==1
-          lines=p.read_text().splitlines()
-          minimal=[line for line in lines if line.startswith(('INSTRUMENTATION_STATUS: class=','INSTRUMENTATION_STATUS: current=',
-                    'INSTRUMENTATION_STATUS: id=','INSTRUMENTATION_STATUS: numtests=','INSTRUMENTATION_STATUS: test=',
-                    'INSTRUMENTATION_STATUS_CODE: ','INSTRUMENTATION_CODE: ')) or line=='OK (1 test)']
-          evidence=Path(sys.argv[2]).with_name('instrumentation-proof.txt')
-          evidence.write_text('\n'.join(minimal)+'\n')
-          assert proof['verify_runner']('casting',evidence)==1
-          Path(sys.argv[2]).write_text(json.dumps({'status':'PASS','class':cls,'method':method,'actualMethods':1,'orderedStartEnd':True},indent=2)+'\n')
+          try:
+              assert proof['verify_runner']('casting',p)==1
+              lines=p.read_text().splitlines()
+              minimal=[line for line in lines if line.startswith(('INSTRUMENTATION_STATUS: class=','INSTRUMENTATION_STATUS: current=',
+                        'INSTRUMENTATION_STATUS: id=','INSTRUMENTATION_STATUS: numtests=','INSTRUMENTATION_STATUS: test=',
+                        'INSTRUMENTATION_STATUS_CODE: ','INSTRUMENTATION_CODE: ')) or line=='OK (1 test)']
+              evidence=result.with_name('instrumentation-proof.txt')
+              evidence.write_text('\n'.join(minimal)+'\n')
+              assert proof['verify_runner']('casting',evidence)==1
+              result.write_text(json.dumps({'status':'PASS','class':cls,'method':method,'actualMethods':1,'orderedStartEnd':True},indent=2)+'\n')
+          except (AssertionError,OSError,ValueError,KeyError,TypeError,UnicodeError):
+              evidence=result.with_name('instrumentation-proof.txt')
+              if evidence.is_file():evidence.unlink()
+              diag={'status':'REJECTED','scope':'ONLY_FIXED_RUNNER_CODES_AND_FIXTURE_FRAMES','statusCodes':[],'terminalCodes':[],
+                    'expectedClassSeen':False,'expectedMethodSeen':False,'fixtureFrames':[]}
+              if p.is_file() and not p.is_symlink() and 0<p.stat().st_size<=131072:
+                  lines=p.read_bytes().decode('utf8','replace').splitlines()
+                  allowed={'-4','-3','-2','-1','0','1','2'}
+                  for line in lines:
+                      if line=='INSTRUMENTATION_STATUS: class='+cls:diag['expectedClassSeen']=True
+                      if line=='INSTRUMENTATION_STATUS: test='+method:diag['expectedMethodSeen']=True
+                      for prefix,key in (('INSTRUMENTATION_STATUS_CODE: ','statusCodes'),('INSTRUMENTATION_CODE: ','terminalCodes')):
+                          if line.startswith(prefix) and len(diag[key])<12:
+                              code=line[len(prefix):];diag[key].append(int(code) if code in allowed else 'OTHER')
+                      # Never emit stack text, arbitrary method names, assertion message or fixture token.
+                      m=re.fullmatch(r'\s*at '+re.escape(cls)+r'\.([A-Za-z0-9_]+)\(KnowledgeCastingUiDeviceTest\.kt:(\d{1,4})\)',line)
+                      allowed_methods={method,'requireOwner','offline','waitFor','text','click','groupCheck','explicitGroup','capture','assertCastingOwner','finishOwnedCasting','writeOwnedFailureReceipt','rememberFailure'}
+                      if m and m.group(1) in allowed_methods and 1<=int(m.group(2))<=500 and len(diag['fixtureFrames'])<8:
+                          diag['fixtureFrames'].append({'method':m.group(1),'line':int(m.group(2))})
+              result.with_name('instrumentation-failure-classified.json').write_text(json.dumps(diag,indent=2)+'\n')
+              sys.exit(1)
           PY_CAST_RUNNER
+          proof_rc=$?
+          set -e
+          if [[ "$primary_rc" != 0 || "$proof_rc" != 0 ]]; then
+            set +e
+            # A failing owned test can leave only the typed failure receipt.
+            # Do not transfer raw stack, arbitrary text, token, or screenshots.
+            if owned && owned_shell "run-as $PKG sh -c 'test ! -L files && test ! -L $guest && test -f $guest/failure-stage.json && test ! -L $guest/failure-stage.json && test \"\$(wc -c < $guest/failure-stage.json)\" -le 1024'"; then
+              if owned && timeout 15 adb -s "$serial" exec-out run-as "$PKG" cat "$guest/failure-stage.json" | head -c 1025 > "$RUNNER_TEMP/casting-typed-failure.json"; then
+                row="$(owned_shell run-as "$PKG" sha256sum "$guest/failure-stage.json")" || row=
+                local_sha="$(sha256sum "$RUNNER_TEMP/casting-typed-failure.json" | cut -d' ' -f1)"
+                if [[ "$row" == "$local_sha  $guest/failure-stage.json" || "$row" == "$local_sha $guest/failure-stage.json" ]]; then
+                  python3 - "$RUNNER_TEMP/casting-typed-failure.json" "$out/failure-stage-classified.json" <<'PY_CAST_TYPED' || true
+          import json,sys
+          from pathlib import Path
+          def unique(rows):
+              out={}
+              for k,v in rows:
+                  assert k not in out
+                  out[k]=v
+              return out
+          try:
+              p=Path(sys.argv[1]); assert p.is_file() and not p.is_symlink() and 0<p.stat().st_size<=1024
+              value=json.loads(p.read_bytes(),object_pairs_hook=unique)
+              phases={'OFFLINE_PREFLIGHT','OUTPUT_CREATE','FRESH_DATA','LOOPBACK_SETUP','BOOK_SEED','CATALOG_SEED','ROLE_SEED',
+                      'LIBRARY_LAUNCH','LIBRARY_READY','CAST_ENTRY','CAST_OWNER','GROUP_INITIAL','GROUP_DESELECT','GROUP_RESELECT',
+                      'PREVIEW_REQUEST','PREVIEW_READY','PREVIEW_SELECTION','PREVIEW_DB','PREVIEW_CAPTURE','APPLY_OPEN','APPLY_CONFIRM',
+                      'APPLY_RESULT','APPLY_DB','APPLY_CAPTURE','UNDO_OPEN','UNDO_PREVIEW_CAPTURE','UNDO_CONFIRM','UNDO_RESULT','UNDO_DB',
+                      'UNDO_CAPTURE','NO_SYNTHESIS','CLEANUP_ACTIVITY','CLEANUP_DATA','CLEANUP_OFFLINE','RESULT_WRITE'}
+              assert set(value)=={'phase','failureKind','cleanupState'}
+              assert value['phase'] in phases and value['failureKind'] in {'ASSERTION','PRECONDITION','INTERRUPTED','TIMEOUT','EXCEPTION','ERROR'}
+              assert value['cleanupState'] in {'NOT_STARTED','IN_PROGRESS','PASS','FAILED'}
+              Path(sys.argv[2]).write_text(json.dumps({'status':'OWNED_TYPED_FAILURE',**value},indent=2)+'\n')
+          except (AssertionError,OSError,ValueError,KeyError,TypeError):
+              sys.exit(1)
+          PY_CAST_TYPED
+                fi
+              fi
+            fi
+            if [[ ! -e "$out/failure-stage-classified.json" ]]; then printf '%s\n' '{"status":"UNAVAILABLE_OR_UNPROVED"}' > "$out/failure-stage-classified.json"; fi
+            set -e
+            if [[ "$primary_rc" != 0 ]]; then exit "$primary_rc"; fi
+            exit "$proof_rc"
+          fi
           owned || exit 1
           phase=EXACT_RECEIPT_TRANSFER
           listing="$(owned_shell "run-as $PKG sh -c 'test -d $guest && test ! -L files && test ! -L $guest && ls -1a $guest'")"
@@ -4027,7 +4147,7 @@ jobs:
         uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ${{ matrix.scope == 'casting-ui' && 'casting-ui-owned-fixture-diagnostic-results-api36' || matrix.scope == 'route-execution-v3' && 'route-execution-v3-owned-fixture-results-api36' || contains(github.event.head_commit.message, '[reader-opening-dock-popup-primary-v1-monitored-only]') && matrix.scope == 'dock-popup-transition' && 'dock-popup-primary-v1-monitored-results-api36' || contains(github.event.head_commit.message, '[player-primary-crash-diagnostic-only]') && 'dock-popup-primary-crash-diagnostic-results-api36' || matrix.scope == 'reader-opening' && 'reader-menu-opening-results-api36' || matrix.scope == 'acoustic-continuity' && 'readaloud-acoustic-continuity-results-api36' || matrix.scope == 'appearance-independent' && 'appearance-independent-protected-basic-results-api36' || matrix.scope == 'search-explore-a7' && 'search-explore-a7-physical-results-api36' || steps.pin.outputs.opening_only == 'true' && 'reader-menu-opening-results-api36' || steps.pin.outputs.popup_transition_only == 'true' && 'dock-popup-transition-diagnostic-results-api36' || steps.pin.outputs.dock_only == 'true' && 'dock-acquisition-diagnostic-results-api36' || steps.pin.outputs.reader_only == 'true' && 'a6-reader-rule-physical-results-api36' || steps.pin.outputs.feather_only == 'true' && 'adaptive-feather-high-dpi-results-api36' || steps.pin.outputs.role_physical_only == 'true' && 'role-a4-physical-results-api36' || steps.pin.outputs.a4_route_warm == 'true' && 'ordinary-a3-route-on-a4-warm-results-api36' || steps.pin.outputs.a3_ordinary_only == 'true' && 'ordinary-a3-route-results-api36' || 'visual-device-results-api36' }}
+          name: ${{ matrix.scope == 'casting-ui' && (contains(github.event.head_commit.message, '[casting-ui-owned-fixture-only]') && 'casting-ui-owned-fixture-results-api36' || 'casting-ui-owned-fixture-diagnostic-results-api36') || matrix.scope == 'route-execution-v3' && 'route-execution-v3-owned-fixture-results-api36' || contains(github.event.head_commit.message, '[reader-opening-dock-popup-primary-v1-monitored-only]') && matrix.scope == 'dock-popup-transition' && 'dock-popup-primary-v1-monitored-results-api36' || contains(github.event.head_commit.message, '[player-primary-crash-diagnostic-only]') && 'dock-popup-primary-crash-diagnostic-results-api36' || matrix.scope == 'reader-opening' && 'reader-menu-opening-results-api36' || matrix.scope == 'acoustic-continuity' && 'readaloud-acoustic-continuity-results-api36' || matrix.scope == 'appearance-independent' && 'appearance-independent-protected-basic-results-api36' || matrix.scope == 'search-explore-a7' && 'search-explore-a7-physical-results-api36' || steps.pin.outputs.opening_only == 'true' && 'reader-menu-opening-results-api36' || steps.pin.outputs.popup_transition_only == 'true' && 'dock-popup-transition-diagnostic-results-api36' || steps.pin.outputs.dock_only == 'true' && 'dock-acquisition-diagnostic-results-api36' || steps.pin.outputs.reader_only == 'true' && 'a6-reader-rule-physical-results-api36' || steps.pin.outputs.feather_only == 'true' && 'adaptive-feather-high-dpi-results-api36' || steps.pin.outputs.role_physical_only == 'true' && 'role-a4-physical-results-api36' || steps.pin.outputs.a4_route_warm == 'true' && 'ordinary-a3-route-on-a4-warm-results-api36' || steps.pin.outputs.a3_ordinary_only == 'true' && 'ordinary-a3-route-results-api36' || 'visual-device-results-api36' }}
           path: visual-device-results/
           if-no-files-found: warn
           retention-days: 3
