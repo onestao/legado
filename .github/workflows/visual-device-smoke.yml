@@ -17,7 +17,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        scope: ${{ fromJSON(contains(github.event.head_commit.message, '[player-primary-crash-diagnostic-only]') && '["dock-popup-transition"]' || contains(github.event.head_commit.message, '[reader-opening-dock-popup-primary-v1-only]') && '["reader-opening","dock-popup-transition"]' || contains(github.event.head_commit.message, '[appearance-independent-only]') && '["appearance-independent"]' || contains(github.event.head_commit.message, '[reader-a7-startup-diagnostic-only]') && '["reader-opening","search-explore-a7"]' || contains(github.event.head_commit.message, '[reader-opening-acoustic-appearance-a7-retry-only]') && '["reader-opening","acoustic-continuity","appearance-independent","search-explore-a7"]' || contains(github.event.head_commit.message, '[reader-opening-acoustic-appearance-a7-only]') && '["reader-opening","acoustic-continuity","appearance-independent","search-explore-a7"]' || contains(github.event.head_commit.message, '[reader-opening-acoustic-appearance-only]') && '["reader-opening","acoustic-continuity","appearance-independent"]' || contains(github.event.head_commit.message, '[a6-reader-rule-adaptive-feather-only]') && '["reader-rule","adaptive-feather"]' || contains(github.event.head_commit.message, '[dock-acquisition-diagnostic-only]') && '["dock-acquisition"]' || contains(github.event.head_commit.message, '[reader-opening-dock-transition-only]') && '["reader-opening","dock-popup-transition"]' || '["legacy"]') }}
+        scope: ${{ fromJSON(contains(github.event.head_commit.message, '[reader-opening-dock-popup-primary-v1-monitored-only]') && '["reader-opening","dock-popup-transition"]' || contains(github.event.head_commit.message, '[player-primary-crash-diagnostic-only]') && '["dock-popup-transition"]' || contains(github.event.head_commit.message, '[reader-opening-dock-popup-primary-v1-only]') && '["reader-opening","dock-popup-transition"]' || contains(github.event.head_commit.message, '[appearance-independent-only]') && '["appearance-independent"]' || contains(github.event.head_commit.message, '[reader-a7-startup-diagnostic-only]') && '["reader-opening","search-explore-a7"]' || contains(github.event.head_commit.message, '[reader-opening-acoustic-appearance-a7-retry-only]') && '["reader-opening","acoustic-continuity","appearance-independent","search-explore-a7"]' || contains(github.event.head_commit.message, '[reader-opening-acoustic-appearance-a7-only]') && '["reader-opening","acoustic-continuity","appearance-independent","search-explore-a7"]' || contains(github.event.head_commit.message, '[reader-opening-acoustic-appearance-only]') && '["reader-opening","acoustic-continuity","appearance-independent"]' || contains(github.event.head_commit.message, '[a6-reader-rule-adaptive-feather-only]') && '["reader-rule","adaptive-feather"]' || contains(github.event.head_commit.message, '[dock-acquisition-diagnostic-only]') && '["dock-acquisition"]' || contains(github.event.head_commit.message, '[reader-opening-dock-transition-only]') && '["reader-opening","dock-popup-transition"]' || '["legacy"]') }}
     runs-on: ubuntu-latest
     # Same bounded old/G0 tests plus four independently bounded Phase4 methods.
     # Cold SDK/boot caps are unchanged (10+4+4 min); up to 6 x 180 s test
@@ -76,8 +76,10 @@ jobs:
           appearance_single_only='[appearance-independent-only]' in event['head_commit']['message']
           ui_primary_pair_only='[reader-opening-dock-popup-primary-v1-only]' in event['head_commit']['message']
           player_crash_only='[player-primary-crash-diagnostic-only]' in event['head_commit']['message']
+          monitored_ui_pair_only='[reader-opening-dock-popup-primary-v1-monitored-only]' in event['head_commit']['message']
           scope=env['EXACT_TARGET_SCOPE']
-          assert (player_crash_only and scope=='dock-popup-transition') or (ui_primary_pair_only and scope in ('reader-opening','dock-popup-transition')) or (appearance_single_only and scope=='appearance-independent') or (startup_pair_only and scope in ('reader-opening','search-explore-a7')) or (quad_retry_only and scope in ('reader-opening','acoustic-continuity','appearance-independent','search-explore-a7')) or (quad_only and scope in ('reader-opening','acoustic-continuity','appearance-independent','search-explore-a7')) or (trio_only and scope in ('reader-opening','acoustic-continuity','appearance-independent')) or (dual_only and scope in ('reader-rule','adaptive-feather')) or (dock_only and scope=='dock-acquisition') or (opening_transition_only and scope in ('reader-opening','dock-popup-transition')) or (not player_crash_only and not ui_primary_pair_only and not appearance_single_only and not startup_pair_only and not quad_retry_only and not quad_only and not trio_only and not dual_only and not dock_only and not opening_transition_only and scope=='legacy')
+          assert (monitored_ui_pair_only and scope in ('reader-opening','dock-popup-transition')) or (player_crash_only and scope=='dock-popup-transition') or (ui_primary_pair_only and scope in ('reader-opening','dock-popup-transition')) or (appearance_single_only and scope=='appearance-independent') or (startup_pair_only and scope in ('reader-opening','search-explore-a7')) or (quad_retry_only and scope in ('reader-opening','acoustic-continuity','appearance-independent','search-explore-a7')) or (quad_only and scope in ('reader-opening','acoustic-continuity','appearance-independent','search-explore-a7')) or (trio_only and scope in ('reader-opening','acoustic-continuity','appearance-independent')) or (dual_only and scope in ('reader-rule','adaptive-feather')) or (dock_only and scope=='dock-acquisition') or (opening_transition_only and scope in ('reader-opening','dock-popup-transition')) or (not monitored_ui_pair_only and not player_crash_only and not ui_primary_pair_only and not appearance_single_only and not startup_pair_only and not quad_retry_only and not quad_only and not trio_only and not dual_only and not dock_only and not opening_transition_only and scope=='legacy')
+          assert not monitored_ui_pair_only or not any((player_crash_only,ui_primary_pair_only,appearance_single_only,startup_pair_only,quad_retry_only,quad_only,trio_only,role_physical_only,a3_ordinary_only,a3_startup_retry,a4_route_warm,dual_only,dock_only,opening_transition_only))
           assert not player_crash_only or not any((ui_primary_pair_only,appearance_single_only,startup_pair_only,quad_retry_only,quad_only,trio_only,role_physical_only,a3_ordinary_only,a3_startup_retry,a4_route_warm,dual_only,dock_only,opening_transition_only))
           assert not ui_primary_pair_only or not any((appearance_single_only,startup_pair_only,quad_retry_only,quad_only,trio_only,role_physical_only,a3_ordinary_only,a3_startup_retry,a4_route_warm,dual_only,dock_only,opening_transition_only))
           assert not appearance_single_only or not any((startup_pair_only,quad_retry_only,quad_only,trio_only,role_physical_only,a3_ordinary_only,a3_startup_retry,a4_route_warm,dual_only,dock_only,opening_transition_only))
@@ -88,11 +90,12 @@ jobs:
           assert not dual_only or not any((role_physical_only,a3_ordinary_only,a3_startup_retry,a4_route_warm,dock_only,opening_transition_only))
           assert not dock_only or not any((role_physical_only,a3_ordinary_only,a3_startup_retry,a4_route_warm,dual_only,opening_transition_only))
           assert not opening_transition_only or not any((role_physical_only,a3_ordinary_only,a3_startup_retry,a4_route_warm,dual_only,dock_only))
-          opening_only=(ui_primary_pair_only or opening_transition_only or trio_only or quad_only or quad_retry_only or startup_pair_only) and scope=='reader-opening'
+          opening_only=(monitored_ui_pair_only or ui_primary_pair_only or opening_transition_only or trio_only or quad_only or quad_retry_only or startup_pair_only) and scope=='reader-opening'
           audio_only=(trio_only or quad_only or quad_retry_only) and scope=='acoustic-continuity'
           appearance_only=(trio_only or quad_only or quad_retry_only or appearance_single_only) and scope=='appearance-independent'
           a7_only=(quad_only or quad_retry_only or startup_pair_only) and scope=='search-explore-a7'
-          popup_transition_only=(player_crash_only or ui_primary_pair_only or opening_transition_only) and scope=='dock-popup-transition'
+          popup_transition_only=(monitored_ui_pair_only or player_crash_only or ui_primary_pair_only or opening_transition_only) and scope=='dock-popup-transition'
+          player_monitor_popup=monitored_ui_pair_only and scope=='dock-popup-transition'
           reader_only=dual_only and scope=='reader-rule'
           feather_only=dual_only and scope=='adaptive-feather'
           assert not role_physical_only or not (a3_ordinary_only or a3_startup_retry or a4_route_warm), 'Role physical mode is distinct from A3 modes'
@@ -656,6 +659,101 @@ jobs:
               for path,sha in expected_source.items():
                   assert git('rev-parse',source+':'+path)==git('rev-parse','HEAD:'+path)==git('hash-object',path)==sha,path
               return expected_source
+          def verify_exact_reader3_monitored_pair(pin,previous,event,env,git,has_phase4,has_reader_glass):
+              source=pin['build_head']
+              message=event['head_commit']['message']
+              assert sorted(re.findall(r'\[[^\]\r\n]+\]',message))==sorted(('[visual-smoke-only]','[reader-opening-dock-popup-primary-v1-monitored-only]')), 'Mixed/unknown reader3 monitored marker'
+              assert env['EXACT_TARGET_SCOPE'] in ('reader-opening','dock-popup-transition') and env['GITHUB_RUN_ATTEMPT']=='1'
+              assert pin['build_branch']=='compose' and pin['build_run']==52094650103
+              assert source==previous=='c27f9c0cf6c44979ddd902915cca302a588f3621'
+              assert git('rev-parse','HEAD^')==source
+              assert git('rev-parse',source+'^')=='4f38895b53264b8a1f0f9bc09b1e9bb6f87312da'
+              assert git('rev-parse',source+'~2')=='d67601c3013bc4e6db47c5476c99ce523b24edb2'
+              assert git('rev-parse',source+'~3')=='2435b4b1b0ebfc7b56a07abe8ffb6d78de6237e0'
+              assert git('rev-parse',source+'^{tree}')=='89d9bc29ed36d179a6793898d21806191be45457'
+              assert git('rev-parse',source+'~1^{tree}')=='251fd737818371ff3175efd6e91546666f4b8c06'
+              assert git('rev-parse',source+'~2^{tree}')=='b75d2ea238b84fc933c8b658a05a37acdf2af49e'
+              assert git('rev-parse',source+'~3^{tree}')=='9ffe31ff61f05b4147fd5878b16d1d5c02daf86c'
+              assert event['after']==env['GITHUB_SHA']==git('rev-parse','HEAD')
+              pin_path='.github/visual-device-pin.json'
+              workflow_path='.github/workflows/visual-device-smoke.yml'
+              wrapper_path='.github/scripts/run-dock-popup-transition-device.sh'
+              assert set(git('diff','--name-only',source,'HEAD').splitlines())=={pin_path,workflow_path}
+              assert set(git('diff','--name-only',source+'~2',source+'^').splitlines())=={wrapper_path,workflow_path}
+              assert set(git('diff','--name-only',source+'~3',source+'~2').splitlines())=={pin_path,workflow_path}
+              assert git('rev-parse',source+':'+workflow_path)=='3cbafdc3da0f8bc5ab0884d1adc02d33ccd6058a'
+              assert git('rev-parse',source+'^:'+workflow_path)=='038d25c899b110c79be6365248cf73d8e87eca2a'
+              assert git('rev-parse',source+'~2:'+workflow_path)=='2b775984f28cfb2c1f2d01c4c46ff97768682ca2'
+              assert git('rev-parse',source+'~3:'+workflow_path)=='73f0f3a3f3551e4e4c68b36ad6a1ce36c86e8109'
+              assert git('rev-parse',source+':'+pin_path)==git('rev-parse',source+'^:'+pin_path)==git('rev-parse',source+'~2:'+pin_path)=='6a7a4bc4f084db997aa5678611181f71eff10591'
+              assert git('rev-parse',source+'~3:'+pin_path)=='a73f83a5476797286f97ac9ae004d68776b96de8'
+              assert git('rev-parse',source+'~3:'+wrapper_path)==git('rev-parse',source+'~2:'+wrapper_path)=='3d82bce16f26de02a86a070cebdfd1deb3b429c8'
+              assert git('rev-parse',source+'^:'+wrapper_path)=='5a420c10cbeda9711ee7b47bbf47760905a89a75'
+              assert git('rev-parse','HEAD:'+pin_path)==git('hash-object',pin_path)=='34670f425d8a100d39094e30b7c6293defb93e64'
+              assert git('rev-parse','HEAD:'+workflow_path)==git('hash-object',workflow_path)
+              assert has_phase4 and has_reader_glass and pin.get('instrumentation')
+              batch={
+                  '.github/scripts/verify-reader-menu-opening-device.py':'0a706d74331d0a2b4c6caffffe1d88bdff7942eb',
+                  '.github/workflows/visual-device-smoke.yml':'3cbafdc3da0f8bc5ab0884d1adc02d33ccd6058a',
+                  'app/src/androidTest/java/io/legado/app/ui/book/read/ReaderMenuOpeningDeviceTest.kt':'1322adce1c8338a4cd37dd5e9d58f0527c4a14cf',
+                  'app/src/main/java/io/legado/app/ui/book/read/ReadMenu.kt':'32a20560157d79c7a91c41484c1bf99b0c5168ea',
+              }
+              prior={
+                  '.github/scripts/verify-reader-menu-opening-device.py':'afb0a19415e45a898b736a7044fc7b3301043a1a',
+                  '.github/workflows/visual-device-smoke.yml':'038d25c899b110c79be6365248cf73d8e87eca2a',
+                  'app/src/androidTest/java/io/legado/app/ui/book/read/ReaderMenuOpeningDeviceTest.kt':'df4078a2a6399b1af10c8ef8d36be7957c70a0e5',
+                  'app/src/main/java/io/legado/app/ui/book/read/ReadMenu.kt':'1d7107e46437b8f8c2030eaa9d070857d126bc8d',
+              }
+              assert len(batch)==4 and set(batch)==set(prior)
+              assert set(git('diff','--name-only',source+'^',source).splitlines())==set(batch)
+              for path,sha in batch.items():
+                  assert git('rev-parse',source+'^:'+path)==prior[path],path
+                  assert git('rev-parse',source+':'+path)==sha,path
+              expected_source={
+                  'app/src/main/java/io/legado/app/ui/book/read/ReaderMenuGlass.kt':'d6eeaf75eb7d38641ffd393ae43a8bf9683acf12',
+                  'app/src/test/java/io/legado/app/ui/book/read/ReaderMenuGlassPlanTest.kt':'530078cc28206b1b65062d86abb5064e0127801a',
+                  'app/src/main/java/io/legado/app/ui/book/read/PlayerControlTones.kt':'c087457b884b1321bc4b0f5f2d2729a8e04a62d0',
+                  'app/src/test/java/io/legado/app/ui/book/read/PlayerControlTonesTest.kt':'77d53b9f764e8152c217e4d1b1fde07dc9ccd8d2',
+                  'app/src/main/java/io/legado/app/ui/book/read/ReadAloudPlayerPanel.kt':'1bd023f27970b27198f01d80ac35bc20da5151da',
+                  'app/src/androidTest/java/io/legado/app/ui/book/read/PlayerRawOpticsDeviceTest.kt':'01f36cf7426a8e990687d1ad490e9939d15ac46a',
+                  '.github/scripts/verify-dock-acquisition-device.py':'a7c3456260391bcf88c5f46f9fad3e42bb765ebf',
+                  '.github/scripts/verify-dock-popup-transition-device.py':'398ba99c25e001be4e6b8af7505bf88e3d65874b',
+                  '.github/scripts/verify-adaptive-feather-device.py':'376db628008d5305b7b06edd3c01c243f9e885d8',
+                  '.github/scripts/verify-phase4-device.py':'9beec356d0b8f5b33a59a4a12252b26542ea63a6',
+                  '.github/scripts/run-adaptive-feather-device.sh':'5b33affc9c879fd1cbffdc41bdc68640db84e34f',
+                  '.github/scripts/run-dock-acquisition-device.sh':'3a2f572145cace83d7a1d9bb9b9b757493c56d97',
+                  '.github/scripts/run-dock-popup-transition-device.sh':'5a420c10cbeda9711ee7b47bbf47760905a89a75',
+                  'app/src/main/java/io/legado/app/ui/book/read/ReadMenu.kt':'32a20560157d79c7a91c41484c1bf99b0c5168ea',
+                  'app/src/main/java/io/legado/app/ui/book/read/ReaderFloatingMenuChrome.kt':'28e7d250c5ae3077400ec776b314237400af250a',
+                  'app/src/androidTest/java/io/legado/app/ui/book/read/ReaderMenuOpeningDeviceTest.kt':'1322adce1c8338a4cd37dd5e9d58f0527c4a14cf',
+                  '.github/scripts/verify-reader-menu-opening-device.py':'0a706d74331d0a2b4c6caffffe1d88bdff7942eb',
+                  '.github/scripts/run-reader-menu-opening-device.sh':'8009fce66df820115a128b13637f376d0a96d3e7',
+                  '.github/scripts/prepare-offline-guest.sh':'957337bbfe4dd952c1746b413d202f7556197755',
+                  '.github/scripts/compose-qa-verify.py':'7444d52590008424e21c22dc421b57885e396f38',
+                  '.github/scripts/visual-device-smoke.py':'02e817372a29c847b318f3a319ba14f845e63f05',
+                  'app/src/main/java/io/legado/app/ui/book/read/PlayerBackdropAcquisition.kt':'1c31e533e09e05a7b7885077b5238273d54c3278',
+                  'app/src/main/java/io/legado/app/ui/book/read/PlayerDockUnderlap.kt':'f87b95c1bde2f32f74671d7e261830e658c8120e',
+                  'app/src/main/java/io/legado/app/ui/book/read/PlayerVisualShell.kt':'5cf69f3e480ca049621d4f54b8cc0dce015f8956',
+                  'app/src/main/java/io/legado/app/ui/book/read/config/SpeechRatePopup.kt':'7590d90f6b4d88d641a0534a747ca9794845a9ae',
+                  'app/src/main/java/io/legado/app/ui/book/read/config/SpeechVoiceRoutePicker.kt':'bae8b20c8c7c9b412dc4ae144141a1aa1d6eacce',
+                  'app/src/main/java/io/legado/app/ui/widget/StableLiquidGlassView.kt':'bd14bfc3f559b330515a3b9dafe36cd82867a9d0',
+                  'app/src/main/java/io/legado/app/ui/widget/ReaderMenuRenderNodeRenderer.kt':'afe092c2257778ec02b0f3f6dc1a590bb67816a2',
+                  'app/src/main/java/io/legado/app/ui/widget/compose/LegadoBackdrop.kt':'86c9570220efd2a2655749581cef919e4cde8037',
+                  'app/src/main/java/io/legado/app/ui/widget/compose/RawInteractiveGlass.kt':'962c72ac4eadef4436237970a3665a7f10756911',
+                  'app/src/main/java/io/legado/app/ui/book/read/ReadMenuComposeComponents.kt':'f876c1c7c3f652591340f2027c84da06c17d87e6',
+                  'app/src/main/java/io/legado/app/ui/book/read/config/ReaderSheetStyle.kt':'97b659809f61e719f841b13dbe7aaa208fb8dce1',
+                  'app/src/main/java/io/legado/app/ui/widget/compose/LegadoMiuixComponents.kt':'eeba01e5bd2b66447fc04b37e3650bd3c3eb53e7',
+                  'app/src/main/java/io/legado/app/lib/theme/ReaderGlassOpacityPolicy.kt':'706560330e443de540c97c44839893f5b0cf9555',
+                  'app/src/test/java/io/legado/app/ui/book/read/NativeReaderFloatingChromeTest.kt':'61e7399877ad56477c1b8492d0f8965a3fcf51a9',
+                  'app/src/test/java/io/legado/app/ui/book/read/ReaderMenuGlassControllerTest.kt':'01ee82f8c57a7a110354b31c96d8333d892655e4',
+                  'app/src/test/java/io/legado/app/ui/book/read/PlayerBackdropAcquisitionTest.kt':'e30e3d1cb261a8cb1dcb4cb98c5959cacc3cf465',
+                  'app/src/test/java/io/legado/app/ui/widget/compose/LegadoBackdropPolicyTest.kt':'c2809621a33805d3315bf4406608ba411ddb4697',
+              }
+              assert len(expected_source)==38
+              assert all(expected_source[path]==sha for path,sha in batch.items() if path!=workflow_path)
+              for path,sha in expected_source.items():
+                  assert git('rev-parse',source+':'+path)==git('rev-parse','HEAD:'+path)==git('hash-object',path)==sha,path
+              return expected_source
           def verify_exact_ui_primary_crash(pin,previous,event,env,git,has_phase4,has_reader_glass):
               source=pin['build_head']
               message=event['head_commit']['message']
@@ -822,7 +920,10 @@ jobs:
               for path,sha in expected_source.items():
                   assert git('rev-parse',source+':'+path)==git('rev-parse','HEAD:'+path)==git('hash-object',path)==sha,path
               return expected_source
-          if player_crash_only:
+          if monitored_ui_pair_only:
+              assert not any((r2_fixture_retry,isolated_guest_retry,paginated_artifact_retry,offset_control_retry))
+              expected_source=verify_exact_reader3_monitored_pair(pin,previous,event,env,git,has_phase4,has_reader_glass)
+          elif player_crash_only:
               assert not any((r2_fixture_retry,isolated_guest_retry,paginated_artifact_retry,offset_control_retry))
               expected_source=verify_exact_ui_primary_crash(pin,previous,event,env,git,has_phase4,has_reader_glass)
           elif ui_primary_pair_only:
@@ -952,11 +1053,13 @@ jobs:
                       '.github/scripts/verify-dock-popup-transition-device.py':'398ba99c25e001be4e6b8af7505bf88e3d65874b',
                       '.github/scripts/verify-adaptive-feather-device.py':'376db628008d5305b7b06edd3c01c243f9e885d8',
                       '.github/scripts/verify-phase4-device.py':'9beec356d0b8f5b33a59a4a12252b26542ea63a6'}
+                  if monitored_ui_pair_only:
+                      primary_locks['.github/scripts/run-dock-popup-transition-device.sh']='5a420c10cbeda9711ee7b47bbf47760905a89a75'
                   for path,sha in primary_locks.items():
                       assert git('rev-parse',pin['build_head']+':'+path)==sha,path
                       expected_host='5a420c10cbeda9711ee7b47bbf47760905a89a75' if player_crash_only and path=='.github/scripts/run-dock-popup-transition-device.sh' else sha
                       assert git('rev-parse','HEAD:'+path)==expected_host,path
-          assert not (player_crash_only or ui_primary_pair_only) or primary_block_v1, 'UI primary target requires exact V1 source'
+          assert not (monitored_ui_pair_only or player_crash_only or ui_primary_pair_only) or primary_block_v1, 'UI primary target requires exact V1 source'
           reader_suite=subprocess.run(['git','cat-file','-e',pin['build_head']+':.github/scripts/verify-reader-glass-device.py'],capture_output=True).returncode==0
           assert reader_suite==has_reader_glass, 'Exact source requires its reader-glass diagnostic suite'
           # Physical OS Back case is source-selected, never a marker's optional omission.
@@ -968,7 +1071,7 @@ jobs:
               assert pin['build_branch']=='compose' and (pin['build_head']==previous or isolated_guest_retry or paginated_artifact_retry or offset_control_retry or a3_startup_retry or startup_pair_only or player_crash_only)
               assert subprocess.check_output(['git','rev-parse','HEAD^'],text=True).strip()==previous
               expected_changed={'.github/visual-device-pin.json'}
-              if isolated_guest_retry or paginated_artifact_retry or a3_ordinary_only or role_physical_only or dual_only or dock_only or opening_transition_only or trio_only or quad_only or quad_retry_only or startup_pair_only or appearance_single_only or ui_primary_pair_only or player_crash_only: expected_changed.add('.github/workflows/visual-device-smoke.yml')
+              if isolated_guest_retry or paginated_artifact_retry or a3_ordinary_only or role_physical_only or dual_only or dock_only or opening_transition_only or trio_only or quad_only or quad_retry_only or startup_pair_only or appearance_single_only or ui_primary_pair_only or player_crash_only or monitored_ui_pair_only: expected_changed.add('.github/workflows/visual-device-smoke.yml')
               if player_crash_only:
                   expected_changed.add('.github/scripts/run-dock-popup-transition-device.sh')
               if offset_control_retry:
@@ -1013,6 +1116,7 @@ jobs:
               fp.write(f"has_phase4={'true' if has_phase4 else 'false'}\n")
               fp.write(f"primary_block_v1={'true' if primary_block_v1 else 'false'}\n")
               fp.write(f"player_crash_only={'true' if player_crash_only else 'false'}\n")
+              fp.write(f"player_monitor_popup={'true' if player_monitor_popup else 'false'}\n")
               fp.write(f"has_reader_glass={'true' if has_reader_glass else 'false'}\n")
               fp.write(f"has_predictive_system={'true' if has_predictive_system else 'false'}\n")
               fp.write(f"offset_control_retry={'true' if offset_control_retry else 'false'}\n")
@@ -1020,7 +1124,7 @@ jobs:
               fp.write(f"a3_startup_retry={'true' if a3_startup_retry else 'false'}\n")
               fp.write(f"a4_route_warm={'true' if a4_route_warm else 'false'}\n")
               fp.write(f"role_physical_only={'true' if role_physical_only else 'false'}\n")
-              fp.write(f"target_only={'true' if (a3_ordinary_only or role_physical_only or dual_only or dock_only or opening_transition_only or trio_only or quad_only or quad_retry_only or startup_pair_only or appearance_single_only or ui_primary_pair_only or player_crash_only) else 'false'}\n")
+              fp.write(f"target_only={'true' if (a3_ordinary_only or role_physical_only or dual_only or dock_only or opening_transition_only or trio_only or quad_only or quad_retry_only or startup_pair_only or appearance_single_only or ui_primary_pair_only or player_crash_only or monitored_ui_pair_only) else 'false'}\n")
               fp.write(f"navigation_only={'true' if (a3_ordinary_only or role_physical_only or reader_only) else 'false'}\n")
               fp.write(f"reader_only={'true' if reader_only else 'false'}\n")
               fp.write(f"feather_only={'true' if feather_only else 'false'}\n")
@@ -1033,7 +1137,7 @@ jobs:
               fp.write(f"a7_only={'true' if a7_only else 'false'}\n")
               fp.write(f"quad_retry_only={'true' if quad_retry_only else 'false'}\n")
               fp.write(f"startup_pair_only={'true' if startup_pair_only else 'false'}\n")
-              fp.write(f"exact_attempt_one={'true' if (role_physical_only or dual_only or dock_only or opening_transition_only or trio_only or quad_only or quad_retry_only or startup_pair_only or appearance_single_only or ui_primary_pair_only or player_crash_only) else 'false'}\n")
+              fp.write(f"exact_attempt_one={'true' if (role_physical_only or dual_only or dock_only or opening_transition_only or trio_only or quad_only or quad_retry_only or startup_pair_only or appearance_single_only or ui_primary_pair_only or player_crash_only or monitored_ui_pair_only) else 'false'}\n")
               boundary_path='app/src/androidTest/java/io/legado/app/model/ReadBookBoundaryDiagnosticDeviceTest.kt'
               boundary_exists=subprocess.run(['git','cat-file','-e',pin['build_head']+':'+boundary_path],capture_output=True).returncode==0
               fp.write(f"has_boundary_diagnostic={'true' if boundary_exists else 'false'}\n")
@@ -1072,6 +1176,15 @@ jobs:
                         'workflow_sha256':hashlib.sha256(pathlib.Path('.github/workflows/visual-device-smoke.yml').read_bytes()).hexdigest(),
                         'source_verifiers':expected_source}
               pathlib.Path('visual-device-results/dual-target-provenance.json').write_text(json.dumps(evidence,indent=2)+'\n')
+          if monitored_ui_pair_only:
+              import hashlib
+              evidence={'mode':scope,'source_commit':pin['build_head'],'source_tree':git('rev-parse',pin['build_head']+'^{tree}'),
+                        'source_ci_run':pin['build_run'],'source_attempt':1,'workflow_commit':git('rev-parse','HEAD'),
+                        'workflow_tree':git('rev-parse','HEAD^{tree}'),'pin_blob':git('rev-parse','HEAD:.github/visual-device-pin.json'),
+                        'workflow_sha256':hashlib.sha256(pathlib.Path('.github/workflows/visual-device-smoke.yml').read_bytes()).hexdigest(),
+                        'source_workflow_blob':git('rev-parse',pin['build_head']+':.github/workflows/visual-device-smoke.yml'),
+                        'source_verifiers':expected_source,'primary_block_schema':'V1','player_monitor':player_monitor_popup,'full_optical_acceptance':'NOT_EVALUATED'}
+              pathlib.Path('visual-device-results/reader3-monitored-target-provenance.json').write_text(json.dumps(evidence,indent=2)+'\n')
           if player_crash_only:
               import hashlib
               evidence={'mode':'PLAYER_PRIMARY_CRASH_DIAGNOSTIC_ONLY','source_commit':pin['build_head'],'source_tree':git('rev-parse',pin['build_head']+'^{tree}'),
@@ -1736,7 +1849,7 @@ jobs:
           python3 .github/scripts/verify-dock-acquisition-device.py "$out/dock-acquisition" "$out/instrumentation-dock-acquisition.txt" "${primary_args[@]}" > "$out/final-gate.json"
           printf '%s\n' 'PASS dock acquisition DIAGNOSTIC COLLECTION only; whole-display visual review REQUIRED; full optical acceptance NOT_EVALUATED' > "$out/summary.txt"
       - name: Prepare exact startup-pair sanitized monitor
-        if: ${{ steps.pin.outputs.startup_pair_only == 'true' || steps.pin.outputs.player_crash_only == 'true' }}
+        if: ${{ steps.pin.outputs.startup_pair_only == 'true' || steps.pin.outputs.player_crash_only == 'true' || steps.pin.outputs.player_monitor_popup == 'true' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -2777,7 +2890,7 @@ jobs:
           primary_args=()
           if [ "${{ steps.pin.outputs.primary_block_v1 }}" = true ]; then primary_args=(--primary-block-v1); fi
           wrapper_args=("${primary_args[@]}")
-          if [ "${{ steps.pin.outputs.player_crash_only }}" = true ]; then wrapper_args+=(--player-crash-diagnostic); fi
+          if [ "${{ steps.pin.outputs.player_crash_only }}" = true ] || [ "${{ steps.pin.outputs.player_monitor_popup }}" = true ]; then wrapper_args+=(--player-crash-diagnostic); fi
           bash .github/scripts/run-dock-popup-transition-device.sh "$serial" "$out" "${wrapper_args[@]}" > "$out/wrapper.log" 2>&1
           code=$?
           set -e
@@ -3305,7 +3418,7 @@ jobs:
           export PREDICTIVE_APP_SHA256="$EXPECTED_APK_SHA256" PREDICTIVE_TEST_SHA256="$DEVICE_TEST_APK_SHA256"
           bash .github/scripts/run-feedback-hardware-diagnostics.sh "${serials[0]}" visual-device-results/user-feedback
       - name: Capture bounded device and renderer diagnostics
-        if: ${{ always() && !contains(github.event.head_commit.message, '[player-primary-crash-diagnostic-only]') && !contains(github.event.head_commit.message, '[reader-a7-startup-diagnostic-only]') && matrix.scope != 'acoustic-continuity' && matrix.scope != 'appearance-independent' && matrix.scope != 'search-explore-a7' }}
+        if: ${{ always() && !contains(github.event.head_commit.message, '[reader-opening-dock-popup-primary-v1-monitored-only]') && !contains(github.event.head_commit.message, '[player-primary-crash-diagnostic-only]') && !contains(github.event.head_commit.message, '[reader-a7-startup-diagnostic-only]') && matrix.scope != 'acoustic-continuity' && matrix.scope != 'appearance-independent' && matrix.scope != 'search-explore-a7' }}
         shell: bash
         run: |
           mkdir -p visual-device-results
@@ -3325,7 +3438,7 @@ jobs:
             timeout 10 "$ADB" emu kill || true
           fi
       - name: Stop isolated nonvisual fixture guest without app-wide captures
-        if: ${{ always() && (contains(github.event.head_commit.message, '[player-primary-crash-diagnostic-only]') || contains(github.event.head_commit.message, '[reader-a7-startup-diagnostic-only]') || matrix.scope == 'acoustic-continuity' || matrix.scope == 'appearance-independent' || matrix.scope == 'search-explore-a7') }}
+        if: ${{ always() && (contains(github.event.head_commit.message, '[reader-opening-dock-popup-primary-v1-monitored-only]') || contains(github.event.head_commit.message, '[player-primary-crash-diagnostic-only]') || contains(github.event.head_commit.message, '[reader-a7-startup-diagnostic-only]') || matrix.scope == 'acoustic-continuity' || matrix.scope == 'appearance-independent' || matrix.scope == 'search-explore-a7') }}
         shell: bash
         run: |
           set -euo pipefail
@@ -3345,7 +3458,7 @@ jobs:
         uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ${{ contains(github.event.head_commit.message, '[player-primary-crash-diagnostic-only]') && 'dock-popup-primary-crash-diagnostic-results-api36' || matrix.scope == 'reader-opening' && 'reader-menu-opening-results-api36' || matrix.scope == 'acoustic-continuity' && 'readaloud-acoustic-continuity-results-api36' || matrix.scope == 'appearance-independent' && 'appearance-independent-protected-basic-results-api36' || matrix.scope == 'search-explore-a7' && 'search-explore-a7-physical-results-api36' || steps.pin.outputs.opening_only == 'true' && 'reader-menu-opening-results-api36' || steps.pin.outputs.popup_transition_only == 'true' && 'dock-popup-transition-diagnostic-results-api36' || steps.pin.outputs.dock_only == 'true' && 'dock-acquisition-diagnostic-results-api36' || steps.pin.outputs.reader_only == 'true' && 'a6-reader-rule-physical-results-api36' || steps.pin.outputs.feather_only == 'true' && 'adaptive-feather-high-dpi-results-api36' || steps.pin.outputs.role_physical_only == 'true' && 'role-a4-physical-results-api36' || steps.pin.outputs.a4_route_warm == 'true' && 'ordinary-a3-route-on-a4-warm-results-api36' || steps.pin.outputs.a3_ordinary_only == 'true' && 'ordinary-a3-route-results-api36' || 'visual-device-results-api36' }}
+          name: ${{ contains(github.event.head_commit.message, '[reader-opening-dock-popup-primary-v1-monitored-only]') && matrix.scope == 'dock-popup-transition' && 'dock-popup-primary-v1-monitored-results-api36' || contains(github.event.head_commit.message, '[player-primary-crash-diagnostic-only]') && 'dock-popup-primary-crash-diagnostic-results-api36' || matrix.scope == 'reader-opening' && 'reader-menu-opening-results-api36' || matrix.scope == 'acoustic-continuity' && 'readaloud-acoustic-continuity-results-api36' || matrix.scope == 'appearance-independent' && 'appearance-independent-protected-basic-results-api36' || matrix.scope == 'search-explore-a7' && 'search-explore-a7-physical-results-api36' || steps.pin.outputs.opening_only == 'true' && 'reader-menu-opening-results-api36' || steps.pin.outputs.popup_transition_only == 'true' && 'dock-popup-transition-diagnostic-results-api36' || steps.pin.outputs.dock_only == 'true' && 'dock-acquisition-diagnostic-results-api36' || steps.pin.outputs.reader_only == 'true' && 'a6-reader-rule-physical-results-api36' || steps.pin.outputs.feather_only == 'true' && 'adaptive-feather-high-dpi-results-api36' || steps.pin.outputs.role_physical_only == 'true' && 'role-a4-physical-results-api36' || steps.pin.outputs.a4_route_warm == 'true' && 'ordinary-a3-route-on-a4-warm-results-api36' || steps.pin.outputs.a3_ordinary_only == 'true' && 'ordinary-a3-route-results-api36' || 'visual-device-results-api36' }}
           path: visual-device-results/
           if-no-files-found: warn
           retention-days: 3
