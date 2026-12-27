@@ -80,12 +80,15 @@ class NativePlayerDockUnderlapTest {
         assertFalse(playerDockMaskFits(1000,900,800_000))
         assertFalse(playerDockMaskFits(Int.MAX_VALUE,Int.MAX_VALUE,900_000))
         // At mdpi 1080x48 and high-density 1440x63 the full band charge
-        // fits even two LOW consumers; pathological or low-RAM oversize
-        // falls back to the unmodified live blur, not an unbounded layer.
+        // fits even two LOW consumers. A smaller budget admits only the
+        // maximal whole-row band within the original cap; an impossible
+        // single row falls back to live blur without the optional feather.
         val policy = io.legado.app.ui.widget.compose.LegadoBackdropPolicy
         assertEquals(51_840,policy.leadingFeatherPixels(1080,595,48,400_000))
         assertEquals(90_720,policy.leadingFeatherPixels(1440,750,63,400_000))
-        assertEquals(0,policy.leadingFeatherPixels(1440,750,63,300_000))
+        // 75,000 pixel ceiling: exactly 52 rows fit (53 would exceed it).
+        assertEquals(74_880,policy.leadingFeatherPixels(1440,750,63,300_000))
+        assertEquals(0,policy.leadingFeatherPixels(1440,750,63,5_759))
         assertEquals(0,policy.leadingFeatherPixels(Int.MAX_VALUE,Int.MAX_VALUE,Int.MAX_VALUE,1_600_000))
         assertEquals(0,policy.leadingFeatherPixels(1080,595,0,400_000))
     }
