@@ -34,7 +34,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: ${{ (contains(github.event.head_commit.message, '[casting-ui-owned-fixture-only]') || contains(github.event.head_commit.message, '[casting-ui-v3-auto-owned-fixture-only]')) && 7 || 5 }}
+          fetch-depth: ${{ contains(github.event.head_commit.message, '[casting-ui-v3-auto-owned-fixture-only]') && 9 || contains(github.event.head_commit.message, '[casting-ui-owned-fixture-only]') && 7 || 5 }}
       - name: Read and validate explicit device artifact pin
         id: pin
         shell: bash
@@ -1148,20 +1148,27 @@ jobs:
               source=pin['build_head']
               assert '[visual-smoke-only]' in event['head_commit']['message'] and '[casting-ui-v3-auto-owned-fixture-only]' in event['head_commit']['message']
               assert env['EXACT_TARGET_SCOPE']=='casting-ui' and env['GITHUB_RUN_ATTEMPT']=='1'
-              assert pin['build_branch']=='compose' and pin['build_run']==52137585350
-              assert source==previous=='61532328c3fb218b5c4ba74d7007d6622d35be31'
+              assert pin['build_branch']=='compose' and pin['build_run']==52142723017
+              # Prior physical-fixture predecessor: run 52141295707 artifact 17989151112
+              # SHA256 1208a3ff7d587ad82c8bf6f5826c0a7f73f2a67038b855114b387957ce1a413a.
+              # V3_POOL_PREVIEW, ASSERTION at clickNode:197/scrollClick:175/runOwnedCasting:527; no preview/PNG pass.
+              assert source==previous=='fd43309b210f5de5baa8a97ef5f344166ae4157d'
+              assert git('rev-parse',source+'^{tree}')=='5ffc3c058a3b035a9f8ec136c551bb562710a00f'
+              assert git('rev-parse',source+'^')=='234ccd774765036ed3560e27c959697007570c1f'
+              assert git('rev-parse',source+'~1^{tree}')=='2c59433c1d8b8f05ae0f5f3f34f2e4d956c73df8'
+              assert git('rev-parse',source+'~2')=='61532328c3fb218b5c4ba74d7007d6622d35be31'
               assert git('rev-parse','HEAD^')==source
-              assert git('rev-parse',source+'^')=='be226379764f9b46139324e4bc3d09899be90cbb'
-              assert git('rev-parse',source+'^{tree}')=='157ebca38329e6b1cdedc6b483add0fc607d525d'
-              assert git('rev-parse',source+'~1^{tree}')=='1c194c9316278328412465e1a201a74e8a58f1a7'
-              assert git('rev-parse',source+'~2')=='2b1568d055dbd3032892d3a062639a4c3483ef45'
-              assert git('rev-parse',source+'~2^{tree}')=='f1772c5b9351981e5089c25952ea3426f912cc65'
-              assert git('rev-parse',source+'~3')=='96bbe7e39201ba9b5a08feb47c99a82eb0721794'
-              assert git('rev-parse',source+'~3^{tree}')=='7097a4dd3a1bdd892ce00ff8d62ad64e73ba60f7'
-              assert git('rev-parse',source+'~4')=='51bf7b8335e9635d83184d3b010833d8286940c6'
-              assert git('rev-parse',source+'~4^{tree}')=='2976ba3c57400ee6dd130c54fdf9d94b3e14edf8'
-              assert git('rev-parse',source+'~5')=='02ad817151dc0ac6fb4623a4c2bef4cf647a062a'
-              assert git('rev-parse',source+'~5^{tree}')=='e328022f8ae7ddd37517836aa5b5771ce4878a7c'
+              assert git('rev-parse',source+'~3')=='be226379764f9b46139324e4bc3d09899be90cbb'
+              assert git('rev-parse',source+'~2^{tree}')=='157ebca38329e6b1cdedc6b483add0fc607d525d'
+              assert git('rev-parse',source+'~3^{tree}')=='1c194c9316278328412465e1a201a74e8a58f1a7'
+              assert git('rev-parse',source+'~4')=='2b1568d055dbd3032892d3a062639a4c3483ef45'
+              assert git('rev-parse',source+'~4^{tree}')=='f1772c5b9351981e5089c25952ea3426f912cc65'
+              assert git('rev-parse',source+'~5')=='96bbe7e39201ba9b5a08feb47c99a82eb0721794'
+              assert git('rev-parse',source+'~5^{tree}')=='7097a4dd3a1bdd892ce00ff8d62ad64e73ba60f7'
+              assert git('rev-parse',source+'~6')=='51bf7b8335e9635d83184d3b010833d8286940c6'
+              assert git('rev-parse',source+'~6^{tree}')=='2976ba3c57400ee6dd130c54fdf9d94b3e14edf8'
+              assert git('rev-parse',source+'~7')=='02ad817151dc0ac6fb4623a4c2bef4cf647a062a'
+              assert git('rev-parse',source+'~7^{tree}')=='e328022f8ae7ddd37517836aa5b5771ce4878a7c'
               assert event['after']==env['GITHUB_SHA']==git('rev-parse','HEAD')
               pin_path='.github/visual-device-pin.json'
               workflow_path='.github/workflows/visual-device-smoke.yml'
@@ -1169,17 +1176,22 @@ jobs:
               assert set(git('diff','--name-only',source,'HEAD').splitlines())=={pin_path,workflow_path}
               assert git('diff','--name-only',source+'^',source)==test_path
               assert set(git('diff','--name-only',source+'~2',source+'^').splitlines())=={pin_path,workflow_path}
-              assert git('diff','--name-only',source+'~4',source+'~3')==workflow_path
-              assert set(git('diff','--name-only',source+'~5',source+'~4').splitlines())=={pin_path,workflow_path}
-              assert git('rev-parse',source+':'+workflow_path)==git('rev-parse',source+'^:'+workflow_path)=='5fa51ddd80588115fa79c3cab5e3ca7c3b912343'
-              assert git('rev-parse',source+':'+pin_path)==git('rev-parse',source+'^:'+pin_path)=='bedf7289317bf92199a39beecf266d23eee29614'
-              assert git('rev-parse',source+'~2:'+workflow_path)==git('rev-parse',source+'~3:'+workflow_path)=='517b4e82356080b76c4b59cc8a0cf8f2011e88c3'
-              assert git('rev-parse',source+'~2:'+pin_path)==git('rev-parse',source+'~3:'+pin_path)==git('rev-parse',source+'~4:'+pin_path)=='88b827ec745aa0a5f7cec79c87c0c3ed50866fc5'
-              assert git('rev-parse',source+'~4:'+workflow_path)=='a0ed5637a1c7681b131e78749f60b55d88c0068f'
-              assert git('rev-parse',source+'~5:'+workflow_path)=='1fba65469d6a20ad1d93132cd130d003cb61b53d'
-              assert git('rev-parse',source+'~5:'+pin_path)=='a1491696cf55abef49d20703cd4e0b7ff2b03672'
-              assert git('rev-parse',source+'~3:'+test_path)=='7be660b436f56f86bfc9cfa17d809cfdadcdd75a'
-              assert git('rev-parse','HEAD:'+pin_path)==git('hash-object',pin_path)=='d3d411459b1aa847724751f3a97167e873c8166a'
+              assert git('diff','--name-only',source+'~3',source+'~2')==test_path
+              assert set(git('diff','--name-only',source+'~4',source+'~3').splitlines())=={pin_path,workflow_path}
+              assert git('diff','--name-only',source+'~6',source+'~5')==workflow_path
+              assert set(git('diff','--name-only',source+'~7',source+'~6').splitlines())=={pin_path,workflow_path}
+              assert git('rev-parse',source+'~2:'+workflow_path)==git('rev-parse',source+'~3:'+workflow_path)=='5fa51ddd80588115fa79c3cab5e3ca7c3b912343'
+              assert git('rev-parse',source+'~2:'+pin_path)==git('rev-parse',source+'~3:'+pin_path)=='bedf7289317bf92199a39beecf266d23eee29614'
+              assert git('rev-parse',source+'~4:'+workflow_path)==git('rev-parse',source+'~5:'+workflow_path)=='517b4e82356080b76c4b59cc8a0cf8f2011e88c3'
+              assert git('rev-parse',source+'~4:'+pin_path)==git('rev-parse',source+'~5:'+pin_path)==git('rev-parse',source+'~6:'+pin_path)=='88b827ec745aa0a5f7cec79c87c0c3ed50866fc5'
+              assert git('rev-parse',source+'~6:'+workflow_path)=='a0ed5637a1c7681b131e78749f60b55d88c0068f'
+              assert git('rev-parse',source+'~7:'+workflow_path)=='1fba65469d6a20ad1d93132cd130d003cb61b53d'
+              assert git('rev-parse',source+'~7:'+pin_path)=='a1491696cf55abef49d20703cd4e0b7ff2b03672'
+              assert git('rev-parse',source+'~5:'+test_path)=='7be660b436f56f86bfc9cfa17d809cfdadcdd75a'
+              assert git('rev-parse',source+':'+workflow_path)==git('rev-parse',source+'^:'+workflow_path)=='f3d50cfff5db36edd2122ae304e0de68604bab3d'
+              assert git('rev-parse',source+':'+pin_path)==git('rev-parse',source+'^:'+pin_path)=='d3d411459b1aa847724751f3a97167e873c8166a'
+              assert git('rev-parse',source+'~2:'+test_path)==git('rev-parse',source+'^:'+test_path)=='b17401b0131f8a210ed1c22248ea81126e9c5f33'
+              assert git('rev-parse','HEAD:'+pin_path)==git('hash-object',pin_path)=='523ee0d6847045e80371dfb687bffcb72fc48a12'
               assert git('rev-parse','HEAD:'+workflow_path)==git('hash-object',workflow_path)
               assert has_phase4 and has_reader_glass and pin.get('instrumentation')
               batch={
@@ -1204,10 +1216,10 @@ jobs:
                   'app/src/test/java/io/legado/app/help/knowledge/KnowledgeVoicePoolRulesTest.kt':'411569275bd937d878095c6a346f0862b57acb13',
                   'app/src/test/java/io/legado/app/help/readaloud/speech/ReadAloudOriginRegistryTest.kt':'ecd14f33516bad86b68912cb642c811aaeb76bb6',
               }
-              assert len(batch)==20 and set(git('diff','--name-only',source+'~3',source+'~2').splitlines())==set(batch)
+              assert len(batch)==20 and set(git('diff','--name-only',source+'~5',source+'~4').splitlines())==set(batch)
               for path,sha in batch.items():
-                  assert git('rev-parse',source+'~2:'+path)==git('rev-parse',source+'^:'+path)==sha,path
-              batch[test_path]='b17401b0131f8a210ed1c22248ea81126e9c5f33'
+                  assert git('rev-parse',source+'~4:'+path)==git('rev-parse',source+'~3:'+path)==sha,path
+              batch[test_path]='06f143994bdb9438a3a141104c00771d714bb10e'
               helpers={'.github/scripts/prepare-offline-guest.sh':'957337bbfe4dd952c1746b413d202f7556197755',
                        '.github/scripts/compose-qa-verify.py':'7444d52590008424e21c22dc421b57885e396f38',
                        'app/src/main/AndroidManifest.xml':'eb74363c476b3c5cc490a7ef89bf87b55ff89aab',
@@ -3279,7 +3291,8 @@ jobs:
                       # Never emit stack text, arbitrary method names, assertion message or fixture token.
                       m=re.fullmatch(r'\s*at '+re.escape(cls)+r'\.([A-Za-z0-9_]+)\(KnowledgeCastingUiDeviceTest\.kt:(\d{1,4})\)',line)
                       allowed_methods={method,'requireOwner','offline','waitFor','text','click','groupCheck','explicitGroup','capture','assertCastingOwner','finishOwnedCasting','writeOwnedFailureReceipt','rememberFailure','runOwnedCasting','awaitGroupChecked','clickDialog','scrollFind','scrollClick','clickNode','poolCheck','visibleGroupCheck','visiblePrioritySwitch','prioritySwitch','enablePriority','refreshPoolAndWait','stablePoolCheckbox'}
-                      if m and m.group(1) in allowed_methods and 1<=int(m.group(2))<=(730 if os.environ['CASTING_CASE']=='V3_AUTO' else 500) and len(diag['fixtureFrames'])<8:
+                      if os.environ['CASTING_CASE']=='V3_AUTO': allowed_methods|={'labelTouchObservation','exactViewport','revealTouch','stableTouchReceipt','physicalTap','checkboxTouchObservation','priorityTouchObservation','stablePrioritySwitch'}
+                      if m and m.group(1) in allowed_methods and 1<=int(m.group(2))<=(747 if os.environ['CASTING_CASE']=='V3_AUTO' else 500) and len(diag['fixtureFrames'])<8:
                           diag['fixtureFrames'].append({'method':m.group(1),'line':int(m.group(2))})
               result.with_name('instrumentation-failure-classified.json').write_text(json.dumps(diag,indent=2)+'\n')
               sys.exit(1)
@@ -3364,7 +3377,8 @@ jobs:
                         'allPoolWithoutEnabledGroups':True,'excludedVoicesRespected':True,'priorityFallbackUngrouped':True,
                         'fixturePriorityGroupEnabled':True,'autoPreviewNoWrites':True,
                         'appliedAuto':1,'restoredAuto':1,'protectedRolesPreserved':True,'otherBookUnchanged':True,
-                        'existingSeatReserved':True,'autoSource':True,'loopbackConnections':0,'cleanup':True}
+                        'existingSeatReserved':True,'autoSource':True,'loopbackConnections':0,'cleanup':True,
+                        'interactionPath':'PHYSICAL_TOUCH','accessibilityAction':'NOT_EVALUATED'}
               files=['01-pool-preview.png','02-pool-created.png','03-auto-preview.png','04-auto-applied.png','05-auto-restored.png','result.json']
           else:
               expected={'entry':'ROLE_LIBRARY_BATCH_CASTING','selectedGroupExplicitly':True,'previewNoWrites':True,
@@ -3379,6 +3393,7 @@ jobs:
           gate={'status':'PASS','scope':'OWNED_SYNTHETIC_CASTING_V3_AUTO_UI_ONLY' if mode=='V3_AUTO' else 'OWNED_SYNTHETIC_CASTING_UI_ONLY',
                 'actualMethod':True,'strictResult':True,'manualVisualReview':'PENDING','realProviderCharge':'NOT_EVALUATED'}
           gate['fivePngsStructural' if mode=='V3_AUTO' else 'fourPngsStructural']=True
+          if mode=='V3_AUTO': gate.update(interactionPath='PHYSICAL_TOUCH',accessibilityAction='NOT_EVALUATED')
           (root/'actual-ui-gate.json').write_text(json.dumps(gate,indent=2)+'\n')
           PY_CAST_RESULT
           phase=FINAL_OWNER_CHECK
