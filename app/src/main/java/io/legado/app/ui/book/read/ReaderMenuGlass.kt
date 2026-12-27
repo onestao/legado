@@ -82,6 +82,15 @@ internal fun readerMenuOpeningDecision(
     else -> phase // Visible mode is never reset by a late initial recording.
 }
 
+/** A requested, still-withheld slot may measure an inert host before both
+ * dimensions are known. Allocation remains zero, so controller.bind(null)
+ * creates no renderer or source observation. Never mount an unadmitted slot
+ * after opening/timeout/unsupported geometry. */
+internal fun readerMenuMountSlot(phase: ReaderMenuOpeningPhase, allocation: ReaderMenuGlassPlan,
+    slot: ReaderMenuGlassSlot, requested: Boolean): Boolean =
+    requested && (allocation.pixels(slot) > 0 ||
+        phase == ReaderMenuOpeningPhase.WAITING && allocation.reason == ReaderMenuGlassReason.NOT_MEASURED)
+
 /** One allocation for the actual measured pixel areas, not dp guesses.
  * If both cannot fit, prefer the bottom interaction card; the other stays
  * opaque. No allocation before both measured regions are available. */

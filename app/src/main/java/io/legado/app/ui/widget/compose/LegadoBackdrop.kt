@@ -17,6 +17,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -132,6 +133,22 @@ internal object LegadoBackdropPolicy {
 
     data class CapturePlan(val rect: IntRect, val recorded: IntSize)
 
+    fun stripChargeExceeds(size: IntSize, feather: Int, budget: Int): Boolean =
+        size.width < 0 || size.height < 0 || feather < 0 || budget < 0 ||
+            size.width.toLong() * size.height + feather > budget
+
+    fun usableSharedPlan(recorded: CapturePlan, requested: CapturePlan?, feather: Int, budget: Int,
+        allocationPending: Boolean, allowGrowth: Boolean, currentRevision: Boolean): Boolean {
+        if (requested == null || feather < 0 || budget <= 0 ||
+            recorded.recorded.width <= 0 || recorded.recorded.height <= 0 ||
+            stripChargeExceeds(recorded.recorded,feather,budget)) return false
+        if (recorded == requested) return !allocationPending || currentRevision
+        // Only a budget growth may retain the exact same currently recorded
+        // source rectangle at its prior resolution until the in-place upgrade.
+        return allocationPending && allowGrowth && currentRevision && recorded.rect == requested.rect &&
+            recorded.recorded.width <= requested.recorded.width && recorded.recorded.height <= requested.recorded.height
+    }
+
     // Use the actual consumer bounds, not a guessed full-width strip. Include a blur margin;
     // for high-density/large modals capture a lower-resolution *real* region instead of silently
     // falling back opaque. The renderer scales it back to original coordinates before blur.
@@ -179,10 +196,60 @@ internal class LegadoBackdrop(
     private val lowRam: Boolean,
     private val host: View,
     budgetDivisor: Int = 1,
-    private val leadingFeatherBandPx: Int = 0
+    private val leadingFeatherBandPx: Int = 0,
+    private val stableSharedBudget: Boolean = false
 ) : Backdrop {
     // All consumers of one real base share one conservative aggregate bound.
-    val capturePixelBudget = LegadoBackdropPolicy.captureBudget(strength, lowRam) / budgetDivisor.coerceAtLeast(1)
+    private var allocationDivisor = budgetDivisor.coerceAtLeast(1)
+    var capturePixelBudget = LegadoBackdropPolicy.captureBudget(strength, lowRam) / allocationDivisor
+        private set
+    // Main-thread composition applies quotas before source or consumer draws.
+    private var allocationPending = false
+    private var allowCurrentGrowthPlan = false
+    private var allocationRevision by mutableIntStateOf(0)
+    private var discardAttempted = false
+
+    internal fun updateSharedBudget(divisor: Int) {
+        val nextDivisor = divisor.coerceAtLeast(1)
+        if (allocationDivisor == nextDivisor) return
+        val oldBudget = capturePixelBudget
+        allocationDivisor = nextDivisor
+        capturePixelBudget = LegadoBackdropPolicy.captureBudget(strength, lowRam) / nextDivisor
+        allocationPending = true
+        discardAttempted = false
+        allocationRevision++ // source draw invalidation even when the crop plan is unchanged
+        allowCurrentGrowthPlan = capturePixelBudget > oldBudget
+        updateCapturePlan()
+        // Never expose an old over-budget recording on shrink.
+        if (recordedPlan?.let { !usableStripPlan(it) } == true) recordedPlan = null
+        consumerRevision++
+    }
+
+    private fun usableStripPlan(plan: LegadoBackdropPolicy.CapturePlan): Boolean =
+        strip.size == plan.recorded && LegadoBackdropPolicy.usableSharedPlan(plan, capturePlan, leadingFeatherReservedPixels,
+            capturePixelBudget, allocationPending, allowCurrentGrowthPlan,
+            !allocationPending || (!sourceDynamic && capturedRevision == sourceRevision))
+
+    // An unsuccessful in-place shrink can leave an old native layer's logical
+    // size allocated. Do not allocate newly admitted siblings on top of it.
+    internal fun hasOverchargedStrip(): Boolean = stableSharedBudget &&
+        LegadoBackdropPolicy.stripChargeExceeds(strip.size,leadingFeatherReservedPixels,capturePixelBudget)
+
+    internal fun discardInvalidOverchargedStrip(source: ContentDrawScope) = with(source) {
+        if (!drawContext.canvas.nativeCanvas.isHardwareAccelerated || !hasOverchargedStrip() ||
+            discardAttempted || recordedPlan?.let(::usableStripPlan) == true) return@with
+        discardAttempted = true
+        recordedPlan = null
+        consumerRevision++
+        // One bounded in-place retirement attempt only. Never advertise this
+        // empty record as optical content; ordinary fallback remains active.
+        if (!runCatching { strip.record(size = IntSize(1,1)) {} }.isSuccess)
+            status("old overcharged strip retirement failed")
+    }
+
+    internal fun hasFreshRecordedSource(): Boolean = hasRecordedSource() &&
+        (directMode || (capturedRevision == sourceRevision &&
+            (!sourceDynamic || SystemClock.uptimeMillis() - lastCaptureMs <= intervalMs)))
     internal var leadingFeatherReservedPixels = 0
         private set
     internal var leadingFeatherDrawnPixels = 0
@@ -260,7 +327,7 @@ internal class LegadoBackdrop(
         return if (directMode) sourceCoordinates?.isAttached == true &&
             direct.graphicsLayer.size == sourceSize && sourceSize != IntSize.Zero
         else stripMode && sourceCoordinates?.isAttached == true &&
-            recordedPlan != null && recordedPlan == capturePlan
+            recordedPlan?.let(::usableStripPlan) == true
     }
     private var lastStatus: String? = null
     // Report a real capability or geometry fallback once per status transition, never per frame.
@@ -308,6 +375,7 @@ internal class LegadoBackdrop(
             status("active direct ${sourceSize.width}x${sourceSize.height}")
         } else if (stripMode && recordedPlan != null) {
             val plan = recordedPlan ?: return
+            if (stableSharedBudget && !usableStripPlan(plan)) return
             val rect = plan.rect
             if (!LegadoBackdropPolicy.covers(offset.x - rect.left, offset.y, dst.width, dst.height,
                     rect.width, rect.top, rect.height)) {
@@ -347,7 +415,7 @@ internal class LegadoBackdrop(
                     return true
                 }
                 val plan = recordedPlan ?: return false
-                if (!stripMode || plan != capturePlan) return false
+                if (!stripMode || !usableStripPlan(plan)) return false
                 val rect = plan.rect
                 if (!LegadoBackdropPolicy.covers(offset.x - rect.left, offset.y, dst.width, dst.height,
                         rect.width, rect.top, rect.height)) return false
@@ -379,7 +447,7 @@ internal class LegadoBackdrop(
             !drawContext.canvas.nativeCanvas.isHardwareAccelerated || !stripMode) return@with
         val consumer = consumerCoordinates?.takeIf { it.isAttached } ?: return@with
         val source = sourceCoordinates?.takeIf { it.isAttached } ?: return@with
-        val plan = recordedPlan?.takeIf { it == capturePlan } ?: return@with
+        val plan = recordedPlan?.takeIf(::usableStripPlan) ?: return@with
         if (!distinctSource(source, consumer) || RawBackdropReader.root(source) !== RawBackdropReader.root(consumer) ||
             RawBackdropReader.unitWindowOrigin(source) == null || RawBackdropReader.unitWindowOrigin(consumer) == null)
             return@with
@@ -442,6 +510,9 @@ internal class LegadoBackdrop(
         lastStatus = null
         leadingFeatherReservedPixels = 0
         leadingFeatherDrawnPixels = 0
+        allocationPending = false
+        allowCurrentGrowthPlan = false
+        discardAttempted = false
     }
 
     internal fun updateCapturePlan() {
@@ -463,6 +534,7 @@ internal class LegadoBackdrop(
             // Genuine changed layout/target can recover one transient record failure.
             // Identical failed geometry does not retry every frame.
             stripFailed = false
+            discardAttempted = false
             if (next == null) {
                 if (recordedPlan != null) consumerRevision++
                 recordedPlan = null
@@ -472,12 +544,25 @@ internal class LegadoBackdrop(
 
     internal fun directSource(): Modifier = Modifier.layerBackdrop(direct)
     internal fun stripSource(): Modifier = Modifier.drawWithContent {
-        val requestedRevision = sourceRevision
+        val requestedRevision = requestedStripRevision()
         drawContent()
+        refreshPendingSharedPlan()
         recordStrip(this, requestedRevision)
     }
 
-    internal fun requestedStripRevision(): Int = sourceRevision
+    internal fun requestedStripRevision(): Int {
+        // Both revisions are observed by the producer draw, not by composition.
+        // Allocation changes do not falsely claim source content has changed.
+        allocationRevision
+        return sourceRevision
+    }
+
+    // Refresh all live plans before the group classifies actual layer charges.
+    // No drawing or record; source-thread geometry and newly admitted feather
+    // rows are reflected before the first sibling allocation.
+    internal fun refreshPendingSharedPlan() {
+        if (allocationPending) updateCapturePlan()
+    }
 
     // One actual base can feed multiple independently bounded consumers; the
     // caller draws the base once, then invokes this for each disjoint region.
@@ -492,10 +577,14 @@ internal class LegadoBackdrop(
         }
         val geometryChanged = recordedPlan != plan
         val contentChanged = capturedRevision != requestedRevision
-        if (!geometryChanged && !contentChanged && !sourceDynamic) return@with
+        if (!geometryChanged && !contentChanged && !sourceDynamic) {
+            allocationPending = false
+            allowCurrentGrowthPlan = false
+            return@with
+        }
         val now = SystemClock.uptimeMillis()
         val remaining = intervalMs - (now - lastCaptureMs)
-        if (!geometryChanged && remaining > 0) {
+        if (!geometryChanged && remaining > 0 && !allocationPending) {
             // Dynamic content naturally supplies another actual draw. A discrete
             // cover/cue/page change is guaranteed ONE deferred capture if idle.
             if (contentChanged) deferCapture(remaining)
@@ -519,6 +608,8 @@ internal class LegadoBackdrop(
         if (recorded) {
             recordedPlan = plan
             capturedRevision = requestedRevision
+            allocationPending = false
+            allowCurrentGrowthPlan = false
             lastCaptureMs = now
             captureCount++
             if (BuildConfig.DEBUG) debugLastCaptureReason =
@@ -541,7 +632,8 @@ internal fun rememberLegadoBackdrop(allowBoundedStripCapture: Boolean = false): 
 @Composable
 internal fun rememberLegadoBackdrop(allowBoundedStripCapture: Boolean = false,
     captureRegion: LegadoBackdropRegion, strengthOverride: UiGlassBlurStrength? = null,
-    budgetDivisor: Int = 1, leadingFeatherDp: Float = 0f): LegadoBackdrop? {
+    budgetDivisor: Int = 1, leadingFeatherDp: Float = 0f,
+    stableSharedBudget: Boolean = false): LegadoBackdrop? {
     val view = LocalView.current
     val leadingFeatherBandPx = with(LocalDensity.current) { leadingFeatherDp.dp.roundToPx() }.coerceAtLeast(0)
     val owner = LocalLifecycleOwner.current
@@ -585,10 +677,11 @@ internal fun rememberLegadoBackdrop(allowBoundedStripCapture: Boolean = false,
     val layer = rememberLayerBackdrop()
     val strip = rememberGraphicsLayer()
     val result = remember(layer, strip, allowBoundedStripCapture, captureRegion, strength, lowRam, view,
-        budgetDivisor, leadingFeatherBandPx) {
+        if (stableSharedBudget) 0 else budgetDivisor, leadingFeatherBandPx, stableSharedBudget) {
         LegadoBackdrop(layer, strip, allowBoundedStripCapture, captureRegion, strength, lowRam, view,
-            budgetDivisor, leadingFeatherBandPx)
+            budgetDivisor, leadingFeatherBandPx, stableSharedBudget)
     }
+    if (stableSharedBudget) SideEffect { result.updateSharedBudget(budgetDivisor) }
     DisposableEffect(result) { onDispose { result.clearSource() } }
     return result
 }
@@ -643,8 +736,11 @@ internal fun Modifier.legadoBackdropSources(backdrops: List<LegadoBackdrop>,
             backdrops.map { (it.strength.blurDp + it.strength.lensDp + 4f).dp.roundToPx() }
         }
         SideEffect { backdrops.forEach { it.configureSource(sourceVersion, animated, false) } }
-        // Each handle also has its own lifecycle disposal in rememberLegadoBackdrop.
-        DisposableEffect(backdrops) { onDispose { backdrops.forEach { it.clearSource() } } }
+        // Source-membership disposal is per handle: adding/removing a sibling
+        // must not clear the still-attached dock's canonical source.
+        backdrops.forEach { backdrop -> key(backdrop) {
+            DisposableEffect(backdrop) { onDispose { backdrop.clearSource() } }
+        } }
         this.onGloballyPositioned { coordinates ->
             backdrops.forEachIndexed { index, backdrop ->
                 if (backdrop.sourceSize != coordinates.size) {
@@ -661,7 +757,26 @@ internal fun Modifier.legadoBackdropSources(backdrops: List<LegadoBackdrop>,
         }.drawWithContent {
             val revisions = backdrops.map { it.requestedStripRevision() }
             drawContent()
-            backdrops.forEachIndexed { index, backdrop -> backdrop.recordStrip(this, revisions[index]) }
+            // First refresh EVERY pending plan from actual geometry. Feather
+            // admission changes the charge even if the old strip size did not.
+            backdrops.forEach { it.refreshPendingSharedPlan() }
+            // Retire/shrink charged surviving layers before new allocations.
+            // Each handle records at most once in this source pass.
+            val shrink = backdrops.indices.filter { backdrops[it].hasOverchargedStrip() }
+            shrink.forEach {
+                backdrops[it].recordStrip(this, revisions[it])
+                backdrops[it].discardInvalidOverchargedStrip(this)
+            }
+            // Re-read actual layer size + current reserve before EACH further
+            // admission, not just once: a failed in-place record may leave its
+            // old allocation. Never allocate a sibling on top of that charge.
+            for (index in backdrops.indices) {
+                if (index in shrink) continue
+                if (backdrops.any { it.hasOverchargedStrip() }) break
+                val backdrop = backdrops[index]
+                backdrop.recordStrip(this, revisions[index])
+                backdrop.discardInvalidOverchargedStrip(this)
+            }
         }
     }
 
@@ -757,13 +872,15 @@ internal fun Modifier.legadoBackdropMaterial(backdrop: LegadoBackdrop?, shape: S
     tintAlpha: Float = .44f, controlForegrounds: List<Color>, sourceBackgrounds: List<Color>,
     readerOpacityPercent: Int? = null, highlightEnabled: Boolean = true): Modifier {
     val opaque = containerColor.copy(alpha = 1f)
-    if (backdrop == null || (!backdrop.directMode && !backdrop.stripMode))
+    if (backdrop == null || (!backdrop.directMode && !backdrop.stripMode)) {
+        SideEffect { backdrop?.renderedThisPass = false }
         return background(opaque, shape)
+    }
     // Per-surface controls are independent from bottom navigation preferences.
     // All real foregrounds rendered directly on this surface must remain AA.
     val tint = safeBackdropTint(opaque, foregrounds, tintAlpha, controlForegrounds, sourceBackgrounds, readerOpacityPercent)
     if (tint == null) {
-        SideEffect { backdrop.status("foreground contrast requires solid material") }
+        SideEffect { backdrop.renderedThisPass = false; backdrop.status("foreground contrast requires solid material") }
         return background(opaque, shape)
     }
     val pass = remember(backdrop) { BackdropDrawPass() }

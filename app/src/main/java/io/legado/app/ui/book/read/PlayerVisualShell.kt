@@ -158,7 +158,7 @@ internal fun rememberPlayerBackdrop(owner: PlayerBackdropOwner, readerOpacityPer
         rememberLegadoBackdrop(allowBoundedStripCapture = true,
             captureRegion = if (owner == PlayerBackdropOwner.DOCK) LegadoBackdropRegion.BOTTOM
             else LegadoBackdropRegion.CENTER, strengthOverride = strengthOverride, budgetDivisor = budgetDivisor,
-            leadingFeatherDp = leadingFeatherDp)
+            leadingFeatherDp = leadingFeatherDp, stableSharedBudget = true)
     }
 
 /** Debug-only, fixed-geometry chromatic A/B. No app preference or release

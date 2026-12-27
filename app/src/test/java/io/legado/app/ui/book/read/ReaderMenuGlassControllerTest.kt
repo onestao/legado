@@ -82,6 +82,19 @@ class ReaderMenuGlassControllerTest {
             root.dispatchWindowVisibilityChanged(View.VISIBLE)
             controller.register(ReaderMenuGlassSlot.TOP, top)
             controller.register(ReaderMenuGlassSlot.BOTTOM, bottom)
+            // Already laid-out passive hosts while the real opening still
+            // awaits both measured regions must not create any renderer.
+            controller.configure(source,UiGlassBlurStrength.MEDIUM,
+                ReaderMenuGlassPlan.allocateAdaptive(IntSize.Zero,IntSize(1000,750),
+                    UiGlassBlurStrength.MEDIUM,UiGlassBlurStrength.MEDIUM))
+            settle()
+            assertTrue(top.width>0&&top.height>0&&bottom.width>0&&bottom.height>0)
+            assertEquals(0,top.childCount)
+            assertEquals(0,bottom.childCount)
+            assertFalse(top.glassReady)
+            assertFalse(bottom.glassReady)
+            assertTrue(admitted.isEmpty())
+            assertTrue(configured.isEmpty())
             fun configure(strength: UiGlassBlurStrength, bottomHeight: Int) {
                 budget = strength.capturePixels
                 controller.configure(source, strength, ReaderMenuGlassPlan.allocate(true,

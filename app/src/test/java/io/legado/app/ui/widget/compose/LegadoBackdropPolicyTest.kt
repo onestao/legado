@@ -109,6 +109,52 @@ class LegadoBackdropPolicyTest {
         assertEquals(0, LegadoBackdropPolicy.leadingFeatherPixels(100, 100, 20, 399))
         assertEquals(0, LegadoBackdropPolicy.leadingFeatherPixels(Int.MAX_VALUE, Int.MAX_VALUE, Int.MAX_VALUE, Int.MAX_VALUE))
         assertEquals(100_000, LegadoBackdropPolicy.leadingFeatherPixels(1, Int.MAX_VALUE, Int.MAX_VALUE, Int.MAX_VALUE))
+        // Shared live transitions retain full single-owner quality, but only
+        // current exact coverage under the new quota is admissible.
+        val bounds = IntSize(1356,820)
+        val place = Offset(42f,2200f)
+        val budget = 900_000
+        val plans = (1..3).map { divisor ->
+            val cap = budget / divisor
+            val reserve = LegadoBackdropPolicy.leadingFeatherPixels(bounds.width,bounds.height,63,cap)
+            checkNotNull(LegadoBackdropPolicy.plan(source,place,bounds,84,cap-reserve)) to reserve
+        }
+        val (full,fr)=plans[0]
+        val (dual,dr)=plans[1]
+        val (triple,tr)=plans[2]
+        assertTrue(full.recorded.width>triple.recorded.width)
+        // Even if capture metadata is invalidated, the actual old allocation
+        // must fit; a failed shrink may retire to a tiny non-optical record.
+        assertTrue(LegadoBackdropPolicy.stripChargeExceeds(full.recorded,dr,budget/2))
+        assertTrue(LegadoBackdropPolicy.stripChargeExceeds(dual.recorded,tr,budget/3))
+        assertFalse(LegadoBackdropPolicy.stripChargeExceeds(dual.recorded,dr,budget/2))
+        assertFalse(LegadoBackdropPolicy.stripChargeExceeds(IntSize(1,1),dr,budget/2))
+        // A late real geometry change can grow the feather charge without
+        // changing the old native layer size. Classify only after refreshing
+        // its plan; a failed shrink's unchanged charge blocks later siblings.
+        val oldLayer=IntSize(500,500)
+        assertFalse(LegadoBackdropPolicy.stripChargeExceeds(oldLayer,49_000,300_000))
+        assertTrue(LegadoBackdropPolicy.stripChargeExceeds(oldLayer,74_000,300_000))
+        var measuredLayer=oldLayer // failed resize, actual backing size unchanged
+        fun laterSiblingAllowed() = !LegadoBackdropPolicy.stripChargeExceeds(measuredLayer,74_000,300_000)
+        assertFalse(laterSiblingAllowed())
+        measuredLayer=IntSize(1,1) // observed retirement, not merely an attempt
+        assertTrue(laterSiblingAllowed())
+
+        assertFalse(LegadoBackdropPolicy.usableSharedPlan(full,dual,dr,budget/2,true,false,true))
+        assertFalse(LegadoBackdropPolicy.usableSharedPlan(dual,triple,tr,budget/3,true,false,true))
+        assertTrue(LegadoBackdropPolicy.usableSharedPlan(triple,dual,dr,budget/2,true,true,true))
+        assertTrue(LegadoBackdropPolicy.usableSharedPlan(dual,full,fr,budget,true,true,true))
+        assertFalse(LegadoBackdropPolicy.usableSharedPlan(triple,dual,dr,budget/2,true,true,false))
+        assertFalse(LegadoBackdropPolicy.usableSharedPlan(triple,dual,dr,budget/2,false,true,true))
+        assertFalse(LegadoBackdropPolicy.usableSharedPlan(triple,dual,dr,budget/2,true,false,true))
+        assertFalse(LegadoBackdropPolicy.usableSharedPlan(triple,dual.copy(rect=androidx.compose.ui.unit.IntRect(dual.rect.left+1,dual.rect.top,dual.rect.right,dual.rect.bottom)),dr,budget/2,true,true,true))
+        assertFalse(LegadoBackdropPolicy.usableSharedPlan(dual,dual,dr,budget/2,true,false,false))
+        assertTrue(LegadoBackdropPolicy.usableSharedPlan(dual,dual,dr,budget/2,true,false,true))
+        assertTrue(LegadoBackdropPolicy.usableSharedPlan(dual,dual,dr,budget/2,false,false,false))
+        assertFalse(LegadoBackdropPolicy.usableSharedPlan(dual,null,dr,budget/2,true,true,true))
+        assertFalse(LegadoBackdropPolicy.usableSharedPlan(dual,dual,Int.MAX_VALUE,budget/2,true,true,true))
+        assertFalse(LegadoBackdropPolicy.usableSharedPlan(dual,dual,-1,budget/2,true,true,true))
     }
 
     @Test fun effectMustBeInsideRecordedRealSource() {

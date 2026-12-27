@@ -89,6 +89,21 @@ class ReaderMenuGlassPlanTest {
             UiGlassBlurStrength.OFF,UiGlassBlurStrength.HIGH)
         val top = ReaderMenuGlassPlan.allocateAdaptive(t,b,
             UiGlassBlurStrength.HIGH,UiGlassBlurStrength.OFF)
+        // The first withheld layout may include requested passive hosts, but
+        // measurement never grants any pixels or bypasses real readiness.
+        assertEquals(0,unmeasured.totalPixels)
+        for (slot in ReaderMenuGlassSlot.entries) {
+            assertTrue(readerMenuMountSlot(pending,unmeasured,slot,true))
+            assertFalse(readerMenuMountSlot(pending,unmeasured,slot,false))
+            for (phase in listOf(ReaderMenuOpeningPhase.LEGACY_SOLID,ReaderMenuOpeningPhase.GLASS,
+                ReaderMenuOpeningPhase.COMMIT_SOLID,ReaderMenuOpeningPhase.SOLID))
+                assertFalse(readerMenuMountSlot(phase,unmeasured,slot,true))
+            assertTrue(readerMenuMountSlot(pending,both,slot,true))
+        }
+        assertFalse(readerMenuMountSlot(pending,bottom,ReaderMenuGlassSlot.TOP,false))
+        assertTrue(readerMenuMountSlot(pending,bottom,ReaderMenuGlassSlot.BOTTOM,true))
+        assertFalse(readerMenuMountSlot(pending,top,ReaderMenuGlassSlot.BOTTOM,false))
+        assertTrue(readerMenuMountSlot(pending,top,ReaderMenuGlassSlot.TOP,true))
         assertEquals(pending,decision(pending,unmeasured,true,true))
         assertEquals(pending,decision(pending,both,false,false))
         assertEquals(pending,decision(pending,both,true,false))

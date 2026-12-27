@@ -720,19 +720,25 @@ class PlayerRawOpticsDeviceTest {
                                     val p=point(tag)
                                     snapshot(label+"-before")
                                     val frames=mutableListOf<org.json.JSONObject>()
-                                    var active=true
+                                    val active=java.util.concurrent.atomic.AtomicBoolean(true)
+                                    val latest=java.util.concurrent.atomic.AtomicReference<org.json.JSONObject?>()
                                     val listener=android.view.ViewTreeObserver.OnPreDrawListener{
-                                        if(active&&frames.size<180){
+                                        if(active.get()&&frames.size<180){
                                             val t=SystemClock.uptimeMillis()
-                                            val pre=probeJson(observe(false,3,activity),t)
+                                            // Avoid traversing all semantics before a real draw.
+                                            // The baseline is already sampled; preMs is actual
+                                            // callback timing, not a fake pre-draw optic sample.
+                                            val pre=probeJson(null,t)
                                             rootView.viewTreeObserver.registerFrameCommitCallback{
                                                 val commit=SystemClock.uptimeMillis()
                                                 val deliver={
-                                                    if(active&&frames.size<180){
+                                                    if(active.get()&&frames.size<180){
+                                                        val observed=observe(false,3,activity)
                                                         val now=SystemClock.uptimeMillis()
+                                                        val post=probeJson(observed,now)
                                                         frames+=org.json.JSONObject().put("preMs",t).put("commitMs",commit)
-                                                            .put("observedMs",now).put("pre",pre)
-                                                            .put("post",probeJson(observe(false,3,activity),now))
+                                                            .put("observedMs",now).put("pre",pre).put("post",post)
+                                                        latest.set(post)
                                                     }
                                                     Unit
                                                 }
@@ -746,47 +752,64 @@ class PlayerRawOpticsDeviceTest {
                                         .put("touch",org.json.JSONArray(listOf(p.first,p.second)))
                                         .put("before",before.json(beforeTime))
                                     receipts.put(record)
+                                    fun persist(){File(out,"transition.json").writeText(receipts.toString()+"\n")}
+                                    persist()
                                     onMain{rootView.viewTreeObserver.addOnPreDrawListener(listener)}
                                     try{
                                         val down=SystemClock.uptimeMillis()
+                                        record.put("downMs",down)
                                         touch(down,MotionEvent.ACTION_DOWN,p.first,p.second)
                                         val downEnd=SystemClock.uptimeMillis()
+                                        record.put("downEndMs",downEnd)
+                                        // No file I/O between the actual DOWN and UP;
+                                        // preserve the original short press duration.
                                         SystemClock.sleep(35)
                                         val up=SystemClock.uptimeMillis()
+                                        record.put("upMs",up)
                                         touch(down,MotionEvent.ACTION_UP,p.first,p.second)
                                         val upEnd=SystemClock.uptimeMillis()
-                                        val earlyBefore=sample()
+                                        // Retain the actual click even if a following sample,
+                                        // screen capture, or owner transition fails.
+                                        record.put("upEndMs",upEnd);persist()
+                                        val earlyBefore=latest.get()
                                         val earlyStart=SystemClock.uptimeMillis()
+                                        record.put("earlyStartMs",earlyStart)
+                                            .put("earlyBefore",earlyBefore?:org.json.JSONObject.NULL)
                                         snapshot(label+"-early")
+                                        val earlyAfter=latest.get()
                                         val earlyEnd=SystemClock.uptimeMillis()
-                                        val earlyAfter=sample()
-                                        val earlyAfterTime=SystemClock.uptimeMillis()
-                                        val remaining=up+300L-earlyAfterTime
+                                        record.put("earlyEndMs",earlyEnd)
+                                            .put("earlyAfter",earlyAfter?:org.json.JSONObject.NULL)
+                                        val remaining=up+300L-earlyEnd
                                         if(remaining>0)SystemClock.sleep(remaining)
-                                        // Freeze the early frame trace before the
-                                        // independent settled observation.
-                                        onMain{active=false;rootView.viewTreeObserver.removeOnPreDrawListener(listener)}
-                                        record.put("downMs",down).put("downEndMs",downEnd).put("upMs",up).put("upEndMs",upEnd)
-                                            .put("earlyStartMs",earlyStart).put("earlyEndMs",earlyEnd)
-                                            .put("earlyBefore",probeJson(earlyBefore,earlyStart))
-                                            .put("earlyAfter",probeJson(earlyAfter,earlyAfterTime))
+                                        // Stop additional expensive probes immediately,
+                                        // then remove the listener on main. Keep actual
+                                        // post-commit timestamps; a missing early sample
+                                        // is explicitly null, never fabricated.
+                                        active.set(false)
+                                        onMain{rootView.viewTreeObserver.removeOnPreDrawListener(listener)}
+                                        record.put("frames",org.json.JSONArray(frames));persist()
                                         val settled=owner(label+" after",to,toCount)
                                         val settledTime=SystemClock.uptimeMillis()
                                         snapshot(label+"-settled")
                                         record.put("settled",settled.json(settledTime))
                                         assertEquals(from,before.owner);assertEquals(to,settled.owner)
                                     }finally{
-                                        onMain{active=false;rootView.viewTreeObserver.removeOnPreDrawListener(listener)}
+                                        active.set(false)
+                                        onMain{rootView.viewTreeObserver.removeOnPreDrawListener(listener)}
                                         record.put("frames",org.json.JSONArray(frames))
-                                        File(out,"transition.json").writeText(receipts.toString(2)+"\n")
+                                        persist()
                                     }
                                     assertTrue("Bounded actual committed-frame timeline",frames.size in 1..179)
                                 }
                                 scene(false)
                                 event("sheet-open","player-feature-chapter","DOCK",1,"SHEET",2)
-                                event("modal-open","player-speed-global","SHEET",2,"MODAL",3)
-                                event("modal-close","speed-popup-close","MODAL",3,"SHEET",2)
+                                // The actual outside-sheet pointer layer consumes a
+                                // dock-position tap to dismiss the sheet. Never use
+                                // a semantics-only click to open an obscured pill.
                                 event("sheet-close","player-feature-chapter","SHEET",2,"DOCK",1)
+                                event("modal-open","player-speed-global","DOCK",1,"MODAL",2)
+                                event("modal-close","speed-popup-close","MODAL",2,"DOCK",1)
                                 assertEquals(oldRate,AppConfig.ttsSpeechRatePercent)
                                 check(featherOffline())
                                 return@use

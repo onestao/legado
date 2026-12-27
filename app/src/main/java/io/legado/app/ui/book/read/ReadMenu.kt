@@ -211,10 +211,13 @@ class ReadMenu @JvmOverloads constructor(
         if (!presentationStarted) beginMenuPresentation()
         callBack.onMenuShow()
         this.visibility = VISIBLE
-        menuComposition.mount()
-        callBack.upSystemUiVisibility()
+        // ComposeView may compose immediately on attach. Supply the final
+        // opening targets before a fresh mount rather than compose an empty
+        // menu and then populate it in a second cold pass.
         topMenuVisibility.targetState = true
         bottomMenuVisibility.targetState = true
+        menuComposition.mount()
+        callBack.upSystemUiVisibility()
         if (!LocalConfig.readMenuHelpVersionIsLast) callBack.showHelp()
     }
 
@@ -568,9 +571,16 @@ class ReadMenu @JvmOverloads constructor(
             else -> null
         }
         val topAppearance = if (unavailable == null && topSetting.strength != UiGlassBlurStrength.OFF)
-            remember(style,topSetting) { readerAdaptiveAppearance(style,topSetting.opacityPercent) } else null
-        val bottomAppearance = if (unavailable == null && bottomSetting.strength != UiGlassBlurStrength.OFF)
-            remember(style,bottomSetting) { readerAdaptiveAppearance(style,bottomSetting.opacityPercent) } else null
+            remember(style,topSetting.opacityPercent) { readerAdaptiveAppearance(style,topSetting.opacityPercent) } else null
+        val bottomAppearance = if (unavailable == null && bottomSetting.strength != UiGlassBlurStrength.OFF) {
+            // Same exact appearance input is common for linked surfaces;
+            // contrast/ink depends on opacity, not the blur strength.
+            if (topSetting.strength != UiGlassBlurStrength.OFF &&
+                topSetting.opacityPercent == bottomSetting.opacityPercent) topAppearance
+            else remember(style,bottomSetting.opacityPercent) {
+                readerAdaptiveAppearance(style,bottomSetting.opacityPercent)
+            }
+        } else null
         val topStrength = if(topAppearance != null) topSetting.strength else UiGlassBlurStrength.OFF
         val bottomStrength = if(bottomAppearance != null) bottomSetting.strength else UiGlassBlurStrength.OFF
         val strength = if(topStrength.capturePixels >= bottomStrength.capturePixels) topStrength else bottomStrength
@@ -578,6 +588,12 @@ class ReadMenu @JvmOverloads constructor(
             topStrength,bottomStrength,unavailable)
         val topGlass = allocation.topPixels > 0
         val bottomGlass = allocation.bottomPixels > 0
+        // While the entire opening is still withheld, measure each requested
+        // passive host in the first card layout. Its zero allocation means no
+        // source binding or renderer. Admit the actual measured plan later
+        // without inserting a fresh AndroidView/Box into the ready card.
+        val mountTopHost = readerMenuMountSlot(phase,allocation,ReaderMenuGlassSlot.TOP,topAppearance != null)
+        val mountBottomHost = readerMenuMountSlot(phase,allocation,ReaderMenuGlassSlot.BOTTOM,bottomAppearance != null)
         val topStyle = if (topGlass) topAppearance?.style ?: style else style
         val bottomStyle = if (bottomGlass) bottomAppearance?.style ?: style else style
         LaunchedEffect(allocation,topSetting,bottomSetting,topAppearance,bottomAppearance) {
@@ -730,7 +746,7 @@ class ReadMenu @JvmOverloads constructor(
                             .padding(horizontal = sideInset, vertical = if (topRadius > 0.dp) 4.dp else 0.dp)
                             .clip(RoundedCornerShape(topRadius))
                             .onSizeChanged { if (measuredTop != it) measuredTop = it }) {
-                            if (topGlass && topAppearance != null) {
+                            if (mountTopHost && topAppearance != null) {
                                 ReaderMenuGlassLayer(controller, ReaderMenuGlassSlot.TOP, topStrength,
                                     style.surface, topAppearance.tint, topRadius,topNativeReady) { topNativeReady = it }
                             }
@@ -828,7 +844,7 @@ class ReadMenu @JvmOverloads constructor(
                 exit = if (staged) fadeOut(effects) else slideOutVertically(animationSpec = spatial) { it } + fadeOut(effects)
             ) {
                 val layer: (@Composable BoxScope.() -> Unit)? =
-                    if (bottomGlass && bottomAppearance != null) {
+                    if (mountBottomHost && bottomAppearance != null) {
                         {
                             val radius = style.panelRadius.coerceIn(24.dp, 32.dp)
                             ReaderMenuGlassLayer(controller, ReaderMenuGlassSlot.BOTTOM, bottomStrength,
