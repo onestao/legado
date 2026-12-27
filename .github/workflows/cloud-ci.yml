@@ -759,7 +759,7 @@ jobs:
             GRADLE_TASKS+=(":app:assembleAppDebugAndroidTest")
           fi
 
-          ./gradlew "${GRADLE_TASKS[@]}" \
+          GRADLE_ARGS=("${GRADLE_TASKS[@]}" \
             "${EXTRA_ARGS[@]}" \
             -PVERSION_NAME="$VERSION_NAME" \
             -PVERSION_CODE="$VERSION_CODE" \
@@ -771,7 +771,37 @@ jobs:
             "${CACHE_ARGS[@]}" \
             --no-daemon \
             --max-workers=2 \
-            --stacktrace
+            --stacktrace)
+          if [ "$R2_TEST_PUSH" = "true" ] && [ "$GITHUB_REF_NAME" = compose ]; then
+            # Retry only the verified transient AndroidTest Maven HEAD throttle.
+            # The same runner, exact tasks, version, ABI, signing and cache flags
+            # are retained. Do not retry compilation, tests or other failures.
+            first_log="$(mktemp "${RUNNER_TEMP:-/tmp}/compose-apk-maven429.XXXXXX")"
+            trap 'rm -f "$first_log"' EXIT
+            set +e
+            ./gradlew "${GRADLE_ARGS[@]}" 2>&1 | tee "$first_log"
+            first_status=("${PIPESTATUS[@]}")
+            set -e
+            if [ "${first_status[1]}" != 0 ]; then
+              exit "${first_status[1]}"
+            fi
+            if [ "${first_status[0]}" != 0 ]; then
+              if [ "$(grep -cE '^> Task .* FAILED$' "$first_log" || true)" != 1 ] ||
+                 ! grep -Fxq '> Task :app:dataBindingMergeDependencyArtifactsAppDebugAndroidTest FAILED' "$first_log" ||
+                 ! grep -Fq "Could not resolve all files for configuration ':app:appDebugAndroidTestCompileClasspath'." "$first_log" ||
+                 ! grep -Fq "Could not HEAD 'https://repo.maven.apache.org/maven2/com/google/errorprone/error_prone_annotations/2.18.0/error_prone_annotations-2.18.0.pom'. Received status code 429 from server: Too Many Requests" "$first_log" ||
+                 grep -Eq '^e: |^.*\.java:[0-9]+: error:|Compilation error|Compilation failed' "$first_log"; then
+                exit "${first_status[0]}"
+              fi
+              echo 'Retrying exact Compose APK pair assembly once after observed Maven Central HTTP 429 (90 second backoff).'
+              sleep 90
+              ./gradlew "${GRADLE_ARGS[@]}"
+            fi
+            rm -f "$first_log"
+            trap - EXIT
+          else
+            ./gradlew "${GRADLE_ARGS[@]}"
+          fi
 
           cp "$APK_OUT_DIR"/*.apk dist/
           ls -lh dist/*.apk
