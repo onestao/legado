@@ -34,7 +34,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: ${{ contains(github.event.head_commit.message, '[a7-0109-typed-preflight-physical-only]') && 11 || contains(github.event.head_commit.message, '[reader-opening-0109-geometry-only]') && 10 || contains(github.event.head_commit.message, '[casting-ui-v3-auto-owned-fixture-only]') && 9 || contains(github.event.head_commit.message, '[casting-ui-owned-fixture-only]') && 7 || 5 }}
+          fetch-depth: ${{ contains(github.event.head_commit.message, '[a7-0109-typed-preflight-physical-only]') && 12 || contains(github.event.head_commit.message, '[reader-opening-0109-geometry-only]') && 10 || contains(github.event.head_commit.message, '[casting-ui-v3-auto-owned-fixture-only]') && 9 || contains(github.event.head_commit.message, '[casting-ui-owned-fixture-only]') && 7 || 5 }}
       - name: Read and validate explicit device artifact pin
         id: pin
         shell: bash
@@ -1330,11 +1330,13 @@ jobs:
               assert env['EXACT_TARGET_SCOPE']=='search-explore-a7' and env['GITHUB_RUN_ATTEMPT']=='1'
               assert pin['build_branch']=='compose' and pin['build_run']==52142723017
               assert source=='fd43309b210f5de5baa8a97ef5f344166ae4157d'
-              assert previous=='b881e838d44b0d2df5f1556a993d3574004794e3'
-              assert git('rev-parse',previous+'^{tree}')=='c652cf49c0c58e883bd5e2cbc88ca702ffaa5a7d'
-              assert git('rev-parse',previous+'^')=='97f751cf4c5ef5b2c0354e8d333fb3bda4bc7778'
-              assert git('rev-parse',previous+'~1^{tree}')=='14c2b2fe769be624046e33e3ae3aa78291904fb9'
-              assert git('rev-parse',previous+'~2')==source
+              assert previous=='41a14e3b9ac3193f35c4376d74f7b57be7597b36'
+              assert git('rev-parse',previous+'^{tree}')=='4f4260f540c388ebe37ad906ad0c2f80b73bae6a'
+              assert git('rev-parse',previous+'^')=='b881e838d44b0d2df5f1556a993d3574004794e3'
+              assert git('rev-parse',previous+'~1^{tree}')=='c652cf49c0c58e883bd5e2cbc88ca702ffaa5a7d'
+              assert git('rev-parse',previous+'~2')=='97f751cf4c5ef5b2c0354e8d333fb3bda4bc7778'
+              assert git('rev-parse',previous+'~2^{tree}')=='14c2b2fe769be624046e33e3ae3aa78291904fb9'
+              assert git('rev-parse',previous+'~3')==source
               assert git('rev-parse','HEAD^')==previous
               assert git('rev-parse',source+'^{tree}')=='5ffc3c058a3b035a9f8ec136c551bb562710a00f'
               assert git('rev-parse',source+'^')=='234ccd774765036ed3560e27c959697007570c1f'
@@ -1355,16 +1357,18 @@ jobs:
               pin_path='.github/visual-device-pin.json'
               workflow_path='.github/workflows/visual-device-smoke.yml'
               test_path='app/src/androidTest/java/io/legado/app/ui/book/character/KnowledgeCastingUiDeviceTest.kt'
-              assert set(git('diff','--name-only',source,previous).splitlines())=={pin_path,workflow_path}
+              assert set(git('diff','--name-only',source,previous+'^').splitlines())=={pin_path,workflow_path}
               helper_path='.github/scripts/a7-api36-preflight.py'
               runner_path='.github/scripts/run-search-explore-predictive-device.sh'
-              assert git('diff','--name-only',previous+'^',previous)==workflow_path
-              assert set(git('diff','--name-only',previous,'HEAD').splitlines())=={workflow_path,helper_path,runner_path}
-              assert git('rev-parse',previous+'^:'+workflow_path)=='4a905968ec4eb4214b2d9727bd778f03bb93aa28'
-              assert git('rev-parse',source+':'+runner_path)==git('rev-parse',previous+':'+runner_path)=='d10a9ac28b1ee6875cc6f6813815c8173a28ec39'
-              assert git('rev-parse','HEAD:'+runner_path)==git('hash-object',runner_path)=='7da1d6f0f221154020ad8b1a303a8a7d62a688fd'
-              assert git('rev-parse','HEAD:'+helper_path)==git('hash-object',helper_path)=='33ffaba04b498d284303348a96c9f96498ad8c94'
-              assert git('rev-parse',previous+':'+workflow_path)=='bb3a8cebe404ff7ce66ef146e2d8858294f749c9'
+              assert git('diff','--name-only',previous+'~2',previous+'^')==workflow_path
+              assert set(git('diff','--name-only',previous+'^',previous).splitlines())=={workflow_path,helper_path,runner_path}
+              assert git('diff','--name-only',previous,'HEAD')==workflow_path
+              assert git('rev-parse',previous+'~2:'+workflow_path)=='4a905968ec4eb4214b2d9727bd778f03bb93aa28'
+              assert git('rev-parse',source+':'+runner_path)==git('rev-parse',previous+'^:'+runner_path)=='d10a9ac28b1ee6875cc6f6813815c8173a28ec39'
+              assert git('rev-parse',previous+':'+runner_path)==git('rev-parse','HEAD:'+runner_path)==git('hash-object',runner_path)=='7da1d6f0f221154020ad8b1a303a8a7d62a688fd'
+              assert git('rev-parse',previous+':'+helper_path)==git('rev-parse','HEAD:'+helper_path)==git('hash-object',helper_path)=='33ffaba04b498d284303348a96c9f96498ad8c94'
+              assert git('rev-parse',previous+':'+workflow_path)=='39849af1ab8d88cf46d89dfb5a7e2ad1208b1376'
+              assert git('rev-parse',previous+'^:'+workflow_path)=='bb3a8cebe404ff7ce66ef146e2d8858294f749c9'
               assert git('rev-parse',previous+':'+pin_path)=='523ee0d6847045e80371dfb687bffcb72fc48a12'
               assert git('diff','--name-only',source+'^',source)==test_path
               assert set(git('diff','--name-only',source+'~2',source+'^').splitlines())=={pin_path,workflow_path}
@@ -3733,10 +3737,15 @@ jobs:
       - name: A7 same-current-run warm Main and physical Search/Explore Back only
         if: ${{ steps.pin.outputs.a7_only == 'true' }}
         shell: bash
+        env:
+          A7_PIN_0109: ${{ steps.pin.outputs.a7_0109_only }}
+          A7_PIN_PROBE: ${{ steps.pin.outputs.a7_2216_only }}
+          A7_PIN_STARTUP_PAIR: ${{ steps.pin.outputs.startup_pair_only }}
+          A7_PIN_QUAD_RETRY: ${{ steps.pin.outputs.quad_retry_only }}
         run: |
           set -euo pipefail
           test "$GITHUB_ACTIONS" = true && test "$PKG" = io.legado.app.tts.test
-          if [[ "${{ steps.pin.outputs.a7_0109_only }}" == true ]]; then
+          if [[ "${A7_PIN_0109}" == true ]]; then
             export A7_TYPED_PREFLIGHT=1
             preflight_dir=visual-device-results/a7-typed-preflight
             test ! -e "$preflight_dir" && mkdir "$preflight_dir"
@@ -3774,7 +3783,7 @@ jobs:
             d="$(shell dumpsys window policy)" || return 1
             secure="$(printf '%s\n' "$d" | awk '/^[[:space:]]*secure=(true|false)$/ {sub(/^[[:space:]]*secure=/,"");print}')"
             showing="$(printf '%s\n' "$d" | awk '/^[[:space:]]*showing=(true|false)$/ {sub(/^[[:space:]]*showing=/,"");print}')"
-            if [[ "${{ steps.pin.outputs.a7_2216_only }}" == true ]]; then
+            if [[ "${A7_PIN_PROBE}" == true ]]; then
               wake="$(python3 - "$serial" <<'PY_A7_WAKE'
           import os,runpy,sys
           m=runpy.run_path(os.path.join(os.environ['RUNNER_TEMP'],'startup-app-monitor.py'))
@@ -3876,8 +3885,8 @@ jobs:
           }
           test ! -e "$PREDICTIVE_WARM_MAIN_DIR"
           mkdir "$PREDICTIVE_WARM_MAIN_DIR"
-          if [[ "${{ steps.pin.outputs.a7_2216_only }}" == true ]]; then export A7_2216_PROBE=1; fi
-          if [[ "${{ steps.pin.outputs.startup_pair_only }}" == true || "${A7_2216_PROBE:-0}" == 1 ]]; then
+          if [[ "${A7_PIN_PROBE}" == true ]]; then export A7_2216_PROBE=1; fi
+          if [[ "${A7_PIN_STARTUP_PAIR}" == true || "${A7_2216_PROBE:-0}" == 1 ]]; then
             source "$RUNNER_TEMP/startup-pair-monitor.sh"
             startup_diag_start "$serial"
             export A7_FAIL_ON_SYSTEM_ANR=1
@@ -4009,7 +4018,7 @@ jobs:
           warm_code=$?
           set -e
           printf '%s\n' "$warm_code" > visual-device-results/a7-warm.exit
-          if [[ "${{ steps.pin.outputs.quad_retry_only }}" == true || "${{ steps.pin.outputs.startup_pair_only }}" == true || "${A7_2216_PROBE:-0}" == 1 ]]; then
+          if [[ "${A7_PIN_QUAD_RETRY}" == true || "${A7_PIN_STARTUP_PAIR}" == true || "${A7_2216_PROBE:-0}" == 1 ]]; then
             retain_a7_scope_log "$RUNNER_TEMP/a7-warm.log" visual-device-results/a7-warm-diagnostic.json "$warm_code" || true
           fi
           test "$warm_code" = 0
@@ -4036,7 +4045,7 @@ jobs:
           code=$?
           set -e
           printf '%s\n' "$code" > visual-device-results/a7-wrapper.exit
-          if [[ "${{ steps.pin.outputs.quad_retry_only }}" == true || "${{ steps.pin.outputs.startup_pair_only }}" == true || "${A7_2216_PROBE:-0}" == 1 ]]; then
+          if [[ "${A7_PIN_QUAD_RETRY}" == true || "${A7_PIN_STARTUP_PAIR}" == true || "${A7_2216_PROBE:-0}" == 1 ]]; then
             retain_a7_scope_log "$RUNNER_TEMP/a7-wrapper.log" visual-device-results/a7-wrapper-diagnostic.json "$code" || true
           fi
           test "$code" = 0
