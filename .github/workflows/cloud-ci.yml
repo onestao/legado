@@ -484,6 +484,19 @@ jobs:
                 --tests 'io.legado.app.ui.main.MainChromeGesturePolicyTest.requireHorizontalSlopAndSingleChangedDestination'
                 --tests 'io.legado.app.ui.main.MainChromeGesturePolicyTest.missingOrAmbiguousGeometryFailsClosed'
                 --tests 'io.legado.app.ui.main.explore.DiscoverGroupingPolicyTest.globalSelectorsRemainIndependentOfOrdinaryGroups'
+                --tests 'io.legado.app.help.knowledge.KnowledgeVoiceAssignmentTest.autoFillPolicyLocksEveryExistingOrUnknownBindingAndRetainsOccupancy'
+                --tests 'io.legado.app.help.knowledge.KnowledgeStoreTest.autoFillFullBookLeaseRejectsUnselectedOccupancyChangeAndUndoRestoresBlank'
+                --tests 'io.legado.app.help.readaloud.speech.SpeechPlaybackAttemptBudgetTest.aThenBThenAStopsWithoutSecondAdmission'
+                --tests 'io.legado.app.help.readaloud.speech.SpeechPlaybackAttemptBudgetTest.thirdDistinctRouteIsNotAnImplicitRetry'
+                --tests 'io.legado.app.help.readaloud.speech.SpeechPlaybackAttemptBudgetTest.exactRouteIdentityRejectsAliasesButRetainsDistinctVoice'
+                --tests 'io.legado.app.help.readaloud.speech.SpeechPlaybackAttemptBudgetTest.cancellationAfterAttemptCannotPublishSuccessOrAdmitFallback'
+                --tests 'io.legado.app.help.readaloud.speech.SpeechPlaybackAttemptBudgetTest.newExplicitPlaybackHasIndependentBudgetAndSuccessIsTerminal'
+                --tests 'io.legado.app.help.readaloud.speech.SpeechRuntimeFailureTest.testUnattempted'
+                --tests 'io.legado.app.help.readaloud.speech.SpeechRuntimeFailureTest.testCancel'
+                --tests 'io.legado.app.help.readaloud.speech.SpeechRuntimeFailureTest.testTimeoutNetwork'
+                --tests 'io.legado.app.help.readaloud.speech.SpeechRuntimeFailureTest.testStatuses'
+                --tests 'io.legado.app.help.readaloud.speech.SpeechRuntimeFailureTest.testLocalAndUnknown'
+                --tests 'io.legado.app.help.readaloud.speech.SpeechRuntimeFailureTest.testNoDurableAuthority'
               )
             fi
           else
@@ -517,6 +530,71 @@ jobs:
             --no-daemon \
             --max-workers=2 \
             --stacktrace
+
+      - name: Verify exact casting and AI chat route-budget JVM methods (no skipped tests)
+        id: casting_ai_chat_core_verify
+        if: ${{ github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir compose-casting-ai-chat-core-results
+          python3 - <<'PY' | tee compose-casting-ai-chat-core-results/verification.txt
+          import pathlib, shutil, xml.etree.ElementTree as ET
+          expected = {
+              'io.legado.app.help.knowledge.KnowledgeVoiceAssignmentTest': {
+                  'autoFillPolicyLocksEveryExistingOrUnknownBindingAndRetainsOccupancy',
+              },
+              'io.legado.app.help.knowledge.KnowledgeStoreTest': {
+                  'autoFillFullBookLeaseRejectsUnselectedOccupancyChangeAndUndoRestoresBlank',
+              },
+              'io.legado.app.help.readaloud.speech.SpeechPlaybackAttemptBudgetTest': {
+                  'aThenBThenAStopsWithoutSecondAdmission',
+                  'thirdDistinctRouteIsNotAnImplicitRetry',
+                  'exactRouteIdentityRejectsAliasesButRetainsDistinctVoice',
+                  'cancellationAfterAttemptCannotPublishSuccessOrAdmitFallback',
+                  'newExplicitPlaybackHasIndependentBudgetAndSuccessIsTerminal',
+              },
+              'io.legado.app.help.readaloud.speech.SpeechRuntimeFailureTest': {
+                  'testUnattempted',
+                  'testCancel',
+                  'testTimeoutNetwork',
+                  'testStatuses',
+                  'testLocalAndUnknown',
+                  'testNoDurableAuthority',
+              },
+          }
+          assert len(expected) == 4 and sum(map(len, expected.values())) == 13
+          xml_dir = pathlib.Path('app/build/test-results/testAppDebugUnitTest')
+          output = pathlib.Path('compose-casting-ai-chat-core-results')
+          executed = 0
+          for cls, methods in expected.items():
+              report = xml_dir / f'TEST-{cls}.xml'
+              assert report.is_file() and not report.is_symlink(), cls
+              shutil.copy2(report, output)
+              root = ET.parse(report).getroot()
+              assert root.tag == 'testsuite' and root.get('name') == cls, cls
+              assert int(root.attrib['tests']) == len(methods), cls
+              assert all(int(root.attrib[key]) == 0 for key in ('failures', 'errors', 'skipped')), cls
+              cases = list(root.iter('testcase'))
+              assert len(cases) == len(methods) and {case.get('name') for case in cases} == methods, cls
+              assert all(case.get('classname') == cls for case in cases), cls
+              for case in cases:
+                  assert not any(case.find(tag) is not None for tag in ('failure', 'error', 'skipped')), cls
+                  print('PASS exact executed casting/AI chat method', cls, case.get('name'))
+              executed += len(cases)
+          assert executed == 13
+          print('PASS exact 13 casting/AI chat JVM methods, zero skipped')
+          PY
+          python3 .github/scripts/compose-parallel-gate.py identity compose-casting-ai-chat-core-results/run-identity.json
+
+      - name: Retain casting and AI chat JVM reports before native workers
+        if: ${{ always() && github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: legado-compose-casting-ai-chat-core
+          path: compose-casting-ai-chat-core-results/
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Verify exact new Compose AI core methods (no skipped tests)
         if: ${{ github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' }}

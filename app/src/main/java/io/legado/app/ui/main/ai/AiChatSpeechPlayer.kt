@@ -11,6 +11,10 @@ import io.legado.app.data.entities.HttpTTS
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.readaloud.plugin.TtsPluginManager
 import io.legado.app.help.readaloud.speech.SpeechRoute
+import io.legado.app.help.readaloud.speech.SpeechPlaybackAttemptBudget
+import io.legado.app.help.readaloud.speech.SpeechRouteAttemptOutcome
+import io.legado.app.help.readaloud.speech.boundedSpeechRoutePlayback
+import io.legado.app.help.readaloud.speech.classifySpeechRuntimeFailure
 import io.legado.app.help.readaloud.speech.SpeechRouteAvailability
 import io.legado.app.help.readaloud.speech.SpeechVoiceCatalogRepository
 import io.legado.app.help.readaloud.speech.SpeechVoiceGroupRepository
@@ -170,36 +174,57 @@ object AiChatSpeechPlayer : TextToSpeech.OnInitListener {
         return MD5Utils.md5Encode(sanitize(text))
     }
 
+    private sealed interface ChatPlaybackTarget {
+        data class AudioFile(val file: File) : ChatPlaybackTarget
+        data class SystemVoice(val route: SpeechRoute) : ChatPlaybackTarget
+    }
+
     private fun speakHttp(text: String, route: SpeechRoute, playbackKey: String) {
+        // A pending older system-engine initialization must not revive playback
+        // over the new logical chat request.
+        pendingText = ""
+        pendingRouteJson = ""
+        pendingPlaybackKey = ""
         stopHttpPlayback()
         tts?.stop()
         _playbackState.value = PlaybackState(key = playbackKey, loading = true)
         speakJob = scope.launch {
-            val result = withContext(Dispatchers.IO) {
-                synthesizeHttp(text, route)
-            }
-            val file = result.file
-            if (file != null) {
-                playFile(file, playbackKey)
-            } else {
-                val fallback = result.fallbackRoute
-                if (fallback != null) {
-                    speak(text, fallback.toJson(), playbackKey)
+            val target = boundedSpeechRoutePlayback<ChatPlaybackTarget>(route) { chosen, budget ->
+                if (chosen.engineType != SpeechRoute.ENGINE_HTTP && chosen.engineType != SpeechRoute.ENGINE_PLUGIN) {
+                    SpeechRouteAttemptOutcome(value = ChatPlaybackTarget.SystemVoice(chosen))
                 } else {
+                    val result = withContext(Dispatchers.IO) {
+                        synthesizeHttp(text, chosen, budget)
+                    }
+                    SpeechRouteAttemptOutcome(
+                        value = result.file?.let { ChatPlaybackTarget.AudioFile(it) },
+                        fallback = result.fallbackRoute
+                    )
+                }
+            }
+            currentCoroutineContext().ensureActive()
+            when (target) {
+                is ChatPlaybackTarget.AudioFile -> playFile(target.file, playbackKey)
+                // Terminal local system handoff, not another HTTP/plugin fallback job.
+                is ChatPlaybackTarget.SystemVoice -> speak(text, target.route.toJson(), playbackKey)
+                null -> {
                     clearPlaybackState(playbackKey)
+                    AppLog.put("AI 聊天朗读失败：已停止自动尝试，请检查音源后重试。", toast = true)
                 }
             }
         }
     }
 
-    private suspend fun synthesizeHttp(text: String, route: SpeechRoute): HttpSynthesisResult {
+    private suspend fun synthesizeHttp(text: String, route: SpeechRoute,
+                                      budget: SpeechPlaybackAttemptBudget): HttpSynthesisResult {
+        currentCoroutineContext().ensureActive()
         val file = File(speechCacheDir(), speechCacheName(text, route))
         if (file.exists() && file.length() > 0L) {
             return HttpSynthesisResult(file = file)
         }
         if (route.engineType == SpeechRoute.ENGINE_PLUGIN) {
             if (!SpeechRouteAvailability.isPlayable(route)) {
-                return HttpSynthesisResult(fallbackRoute = fallbackRoute(route))
+                return HttpSynthesisResult(fallbackRoute = fallbackRoute(route, budget))
             }
             return runCatching {
                 val ok = TtsPluginManager.synthesizeToFileSuspend(
@@ -213,20 +238,20 @@ object AiChatSpeechPlayer : TextToSpeech.OnInitListener {
                     HttpSynthesisResult(file = file)
                 } else {
                     file.delete()
-                    HttpSynthesisResult(fallbackRoute = fallbackRoute(route))
+                    HttpSynthesisResult(fallbackRoute = fallbackRoute(route, budget))
                 }
             }.getOrElse { throwable ->
                 if (throwable is CancellationException) throw throwable
                 file.delete()
                 AppLog.put("AI 聊天插件 TTS 合成失败\n${throwable.localizedMessage}", throwable)
-                HttpSynthesisResult(fallbackRoute = fallbackRoute(route), error = throwable)
+                HttpSynthesisResult(fallbackRoute = fallbackRoute(route, budget), error = throwable)
             }
         }
         val availability = SpeechRouteAvailability.evaluate(route)
         if (!availability.playable) {
-            return HttpSynthesisResult(fallbackRoute = fallbackRoute(route))
+            return HttpSynthesisResult(fallbackRoute = fallbackRoute(route, budget))
         }
-        val httpTts = httpTtsForRoute(route) ?: return HttpSynthesisResult(fallbackRoute = fallbackRoute(route))
+        val httpTts = httpTtsForRoute(route) ?: return HttpSynthesisResult(fallbackRoute = fallbackRoute(route, budget))
         return runCatching {
             val stream = getSpeakStream(httpTts, text, route)
             if (stream != null) {
@@ -235,15 +260,14 @@ object AiChatSpeechPlayer : TextToSpeech.OnInitListener {
                 }
                 HttpSynthesisResult(file = file)
             } else {
-                HttpSynthesisResult(fallbackRoute = fallbackRoute(route))
+                HttpSynthesisResult(fallbackRoute = fallbackRoute(route, budget))
             }
         }.getOrElse { throwable ->
             if (throwable is CancellationException) throw throwable
-            if (!SpeechRouteAvailability.evaluate(route).isUserSuppressed) {
-                SpeechVoiceGroupRepository.markInvalidRoute(route, reason = "AI 聊天合成失败")
-            }
-            AppLog.put("AI 聊天 TTS 合成失败\n${throwable.localizedMessage}", throwable)
-            HttpSynthesisResult(fallbackRoute = fallbackRoute(route), error = throwable)
+            // AnalyzeUrl/copyTo failures do not establish a permanent provider/voice verdict.
+            val failure = classifySpeechRuntimeFailure(prefetch = false, attempted = true, error = throwable)
+            AppLog.put("AI 聊天 TTS 合成失败（$failure）\n${throwable.localizedMessage}", throwable)
+            HttpSynthesisResult(fallbackRoute = fallbackRoute(route, budget), error = throwable)
         }
     }
 
@@ -380,11 +404,12 @@ object AiChatSpeechPlayer : TextToSpeech.OnInitListener {
         return appDb.httpTTSDao.get(id)
     }
 
-    private fun fallbackRoute(route: SpeechRoute): SpeechRoute? {
+    private fun fallbackRoute(route: SpeechRoute, budget: SpeechPlaybackAttemptBudget): SpeechRoute? {
+        if (!budget.hasRemaining) return null
         val originalKey = SpeechVoiceGroupRepository.routeKey(route)
         return SpeechVoiceGroupRepository.assignableRoutes()
             .ifEmpty { SpeechVoiceCatalogRepository.assignableRoutes(appDb.httpTTSDao.all) }
-            .firstOrNull { SpeechVoiceGroupRepository.routeKey(it) != originalKey }
+            .firstOrNull { SpeechVoiceGroupRepository.routeKey(it) != originalKey && budget.canAdmit(it) }
     }
 
     private fun systemEnginePackage(routeJson: String): String? {

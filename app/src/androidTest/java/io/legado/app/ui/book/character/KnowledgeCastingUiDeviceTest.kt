@@ -55,6 +55,51 @@ class KnowledgeCastingUiDeviceTest {
     private val filesRoot=context.filesDir.canonicalFile
     private val marker=File(ownerRoot,"knowledge-casting-ui-fixture-owner")
     private val output=File(filesRoot,"knowledge-casting-ui-target")
+    // Fixed-enum diagnostic only: no raw exception messages, stacks, role
+    // data, credentials, paths, or UI dumps may be written on failure.
+    private enum class Phase {
+        OFFLINE_PREFLIGHT, OUTPUT_CREATE, FRESH_DATA, LOOPBACK_SETUP, BOOK_SEED, CATALOG_SEED,
+        ROLE_SEED, LIBRARY_LAUNCH, LIBRARY_READY, CAST_ENTRY, CAST_OWNER,
+        GROUP_INITIAL, GROUP_DESELECT, GROUP_RESELECT, PREVIEW_REQUEST, PREVIEW_READY,
+        PREVIEW_SELECTION, PREVIEW_DB, PREVIEW_CAPTURE, APPLY_OPEN, APPLY_CONFIRM, APPLY_RESULT,
+        APPLY_DB, APPLY_CAPTURE, UNDO_OPEN, UNDO_PREVIEW_CAPTURE, UNDO_CONFIRM, UNDO_RESULT,
+        UNDO_DB, UNDO_CAPTURE, NO_SYNTHESIS, CLEANUP_ACTIVITY, CLEANUP_DATA, CLEANUP_OFFLINE,
+        RESULT_WRITE
+    }
+    private enum class FailureKind { ASSERTION, PRECONDITION, INTERRUPTED, TIMEOUT, EXCEPTION, ERROR }
+    private enum class CleanupState { NOT_STARTED, IN_PROGRESS, PASS, FAILED }
+    private var phase=Phase.OFFLINE_PREFLIGHT
+    private var failure:Pair<Phase,FailureKind>?=null
+    private var cleanupState=CleanupState.NOT_STARTED
+    private var outputOwned=false
+
+    private fun rememberFailure(t:Throwable) {
+        if(failure!=null)return
+        val kind=when(t){
+            is InterruptedException -> FailureKind.INTERRUPTED
+            is TimeoutException -> FailureKind.TIMEOUT
+            is AssertionError -> FailureKind.ASSERTION
+            is IllegalArgumentException,is IllegalStateException -> FailureKind.PRECONDITION
+            is Exception -> FailureKind.EXCEPTION
+            else -> FailureKind.ERROR
+        }
+        failure=phase to kind
+    }
+
+    private fun writeOwnedFailureReceipt(){
+        requireOwner()
+        if(!outputOwned){
+            // Never open or replace a pre-existing output directory.
+            check(!output.exists()&&output.mkdirs());outputOwned=true
+        }
+        check(output.isDirectory&&output.canonicalFile==output.absoluteFile)
+        val target=File(output,"failure-stage.json")
+        check(target.canonicalFile==target.absoluteFile&&target.createNewFile())
+        val (failedPhase,kind)=checkNotNull(failure)
+        target.writeText(JSONObject().put("phase",failedPhase.name)
+            .put("failureKind",kind.name).put("cleanupState",cleanupState.name).toString(2))
+        requireOwner()
+    }
 
     private fun requireOwner() {
         check(BuildConfig.DEBUG&&context.packageName=="io.legado.app.tts.test"&&
@@ -144,10 +189,13 @@ class KnowledgeCastingUiDeviceTest {
         throw AssertionError("Exact group checkbox not found: "+label)
     }
     private fun explicitGroup(label:String){
+        phase=Phase.GROUP_INITIAL
         val initial=groupCheck(label)
         assertTrue("Known group is selected initially",initial.isChecked)
+        phase=Phase.GROUP_DESELECT
         assertTrue(initial.performAction(AccessibilityNodeInfo.ACTION_CLICK))
         assertFalse("User explicitly deselects group",groupCheck(label).isChecked)
+        phase=Phase.GROUP_RESELECT
         assertTrue(groupCheck(label).performAction(AccessibilityNodeInfo.ACTION_CLICK))
         assertTrue("User explicitly selects only known group",groupCheck(label).isChecked)
     }
@@ -178,8 +226,22 @@ class KnowledgeCastingUiDeviceTest {
     }
 
     @Test fun actualRoleLibraryCastingPreviewApplyUndoPreservesOwnedBindings(){
+        try { runOwnedCasting() }
+        catch(t:Throwable){
+            rememberFailure(t)
+            // Failure evidence is best effort only under an exact valid owner.
+            // The original throwable is always rethrown; no assertion is relaxed.
+            runCatching { writeOwnedFailureReceipt() }
+            throw t
+        }
+    }
+
+    private fun runOwnedCasting(){
+        phase=Phase.OFFLINE_PREFLIGHT
         offline()
-        check(!output.exists()&&output.mkdirs())
+        phase=Phase.OUTPUT_CREATE
+        check(!output.exists()&&output.mkdirs());outputOwned=true
+        phase=Phase.FRESH_DATA
         val tag=UUID.randomUUID().toString()
         val book=Book(bookUrl="casting-ui:$tag",name="合成角色书-"+tag.take(8),author="虚构作者-"+tag)
         val other=Book(bookUrl="casting-ui-canary:$tag",name="不同角色书-"+tag.take(8),author="另一作者-"+tag)
@@ -191,6 +253,7 @@ class KnowledgeCastingUiDeviceTest {
         check(groupDao.enabledGroups().isEmpty())
         check(appDb.httpTTSDao.all.none{it.id>0L}) // no configured user HTTP provider
         check(appDb.bookDao.getBook(book.bookUrl)==null&&appDb.bookDao.getBook(other.bookUrl)==null)
+        phase=Phase.LOOPBACK_SETUP
         val endpoint=ServerSocket(0,8,InetAddress.getByName("127.0.0.1"))
         val engine=HttpTTS(id=HttpTTS.nextId{appDb.httpTTSDao.get(it)!=null},name=engineName,
             url="http://127.0.0.1:${endpoint.localPort}/casting-fixture-no-synthesis",contentType="audio/wav",
@@ -208,11 +271,13 @@ class KnowledgeCastingUiDeviceTest {
             return checkNotNull(appDb.bookCharacterDao.getCharacter(id))
         }
         try{
+            phase=Phase.BOOK_SEED
             requireOwner()
             appDb.bookDao.insert(book);appDb.bookDao.insert(other)
             bookKey=BookCharacterIdentityMigrator.migrate(book);otherKey=BookCharacterIdentityMigrator.migrate(other)
             check(bookKey.isNotBlank()&&otherKey.isNotBlank()&&bookKey!=otherKey&&roles(bookKey).isEmpty()&&roles(otherKey).isEmpty())
             check(appDb.knowledgeDao.all().none{it.scope==bookKey||it.scope==otherKey})
+            phase=Phase.CATALOG_SEED
             appDb.httpTTSDao.insertRestoredSource(engine)
             groupId=groupDao.insertRestoredGroup(ReadAloudSpeakerGroup(name=groupName,enabled=true,castingGender="auto"))
             check(groupId>0L)
@@ -226,6 +291,7 @@ class KnowledgeCastingUiDeviceTest {
             val held=group.routes.single{it.toneID=="held"}.copy(source=SpeechRoute.SOURCE_MANUAL)
             val free=group.routes.single{it.toneID=="free"}.copy(source=SpeechRoute.SOURCE_AUTO)
             assertTrue(SpeechRouteAvailability.isPlayable(held)&&SpeechRouteAvailability.isPlayable(free))
+            phase=Phase.ROLE_SEED
             val blank=insert(bookKey,"空白角色")
             insert(bookKey,"已配置角色",held.toJson())
             insert(bookKey,"手动默认角色",policy=BookCharacter.VOICE_BINDING_MANUAL_DEFAULT)
@@ -233,20 +299,36 @@ class KnowledgeCastingUiDeviceTest {
             insert(otherKey,"空白角色")
             val before=roles(bookKey);val otherBefore=roles(otherKey)
             assertEquals(4,before.size);assertEquals(1,otherBefore.size)
+            phase=Phase.LIBRARY_LAUNCH
             val entry=Intent(context,BookCharacterManageActivity::class.java)
                 .putExtra(BookCharacterManageActivity.EXTRA_BOOK_URL,book.bookUrl)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             scenario=ActivityScenario.launch<BookCharacterManageActivity>(entry)
-            text("空白角色");click("批量配音")
-            text("适配角色配音");text(book.name)
+            phase=Phase.LIBRARY_READY
+            text("空白角色")
+            phase=Phase.CAST_ENTRY
+            click("批量配音");text("适配角色配音");text(book.name)
+            phase=Phase.CAST_OWNER
             assertCastingOwner(book.bookUrl,bookKey)
             explicitGroup(groupName)
-            click("预览配音方案");text("核对与确认");text("共选择 1 项")
+            phase=Phase.PREVIEW_REQUEST
+            click("预览配音方案")
+            phase=Phase.PREVIEW_READY
+            text("核对与确认")
+            phase=Phase.PREVIEW_SELECTION
+            text("共选择 1 项")
+            phase=Phase.PREVIEW_DB
             assertEquals(before,roles(bookKey));assertEquals(otherBefore,roles(otherKey))
             assertTrue(KnowledgeStore.instance.history(bookKey).isEmpty())
+            phase=Phase.PREVIEW_CAPTURE
             capture("01-preview")
-            click("确认应用");text("应用所选变更？");click("确认应用")
+            phase=Phase.APPLY_OPEN
+            click("确认应用");text("应用所选变更？")
+            phase=Phase.APPLY_CONFIRM
+            click("确认应用")
+            phase=Phase.APPLY_RESULT
             text("操作结果");text("已保存 1 项修改。")
+            phase=Phase.APPLY_DB
             val after=roles(bookKey);val applied=after.single{it.id==blank.id}
             assertEquals(free,SpeechRoute.fromJson(applied.speechRouteJson))
             assertEquals(blank,applied.copy(speechRouteJson=blank.speechRouteJson,updatedAt=blank.updatedAt))
@@ -256,15 +338,23 @@ class KnowledgeCastingUiDeviceTest {
             assertEquals(0L,batch.undoneAt);assertEquals(1,batch.changes.size)
             assertEquals(bookKey,batch.changes.single().target.scope)
             assertEquals(blank.entityUuid,batch.changes.single().target.entityUuid)
+            phase=Phase.APPLY_CAPTURE
             capture("02-applied")
+            phase=Phase.UNDO_OPEN
             click("撤销本次操作");text("撤销预览")
+            phase=Phase.UNDO_PREVIEW_CAPTURE
             capture("03-undo-preview")
+            phase=Phase.UNDO_CONFIRM
             click("确认撤销整批");text("撤销整批变更？");click("确认撤销")
+            phase=Phase.UNDO_RESULT
             text("操作结果");text("已撤销 1 项。后续修改未被覆盖。")
+            phase=Phase.UNDO_DB
             assertEquals(before,roles(bookKey));assertEquals(otherBefore,roles(otherKey))
             val undone=KnowledgeStore.instance.history(bookKey).single()
             assertEquals(batch.id,undone.id);assertTrue(undone.undoneAt>0L)
+            phase=Phase.UNDO_CAPTURE
             capture("04-restored")
+            phase=Phase.NO_SYNTHESIS
             offline()
             endpoint.soTimeout=200
             try{endpoint.accept().use{fail("Unexpected synthesis request to synthetic loopback endpoint")}}
@@ -273,8 +363,15 @@ class KnowledgeCastingUiDeviceTest {
                 .put("previewNoWrites",true).put("roles",4).put("applied",1).put("restored",1)
                 .put("otherBookUnchanged",true).put("boundAndManualAndUnknownPreserved",true)
                 .put("existingSeatReserved",true).put("autoSource",true).put("loopbackConnections",0)
+        } catch(t:Throwable){
+            rememberFailure(t)
+            throw t
         } finally {
+            cleanupState=CleanupState.IN_PROGRESS
+            try {
+            phase=Phase.CLEANUP_ACTIVITY
             finishOwnedCasting(book.bookUrl);scenario?.close();endpoint.close()
+            phase=Phase.CLEANUP_DATA
             requireOwner()
             // Only the exact fixture-owned rows, never global deletes.
             for(key in listOf(bookKey,otherKey).filter{it.isNotBlank()}){
@@ -298,8 +395,16 @@ class KnowledgeCastingUiDeviceTest {
             check(appDb.knowledgeDao.all().none{it.scope==bookKey||it.scope==otherKey})
             check(groupId==0L||groupDao.groups().none{it.id==groupId})
             check(appDb.httpTTSDao.get(engine.id)==null&&appDb.bookDao.getBook(book.bookUrl)==null&&appDb.bookDao.getBook(other.bookUrl)==null)
+            phase=Phase.CLEANUP_OFFLINE
             offline()
+            cleanupState=CleanupState.PASS
+            }catch(t:Throwable){
+                cleanupState=CleanupState.FAILED
+                rememberFailure(t)
+                throw t
+            }
         }
+        phase=Phase.RESULT_WRITE
         requireOwner()
         File(output,"result.json").writeText(checkNotNull(receipt).put("cleanup",true).toString(2))
     }
