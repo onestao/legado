@@ -1,5 +1,7 @@
 package io.legado.app.ui.book.explore
 
+import android.animation.ValueAnimator
+import android.os.Build
 import android.os.Bundle
 import android.view.MenuItem
 import androidx.activity.viewModels
@@ -14,12 +16,15 @@ import io.legado.app.data.entities.SearchBook
 import io.legado.app.databinding.ActivityExploreShowBinding
 import io.legado.app.help.webView.WebViewPool
 import io.legado.app.ui.book.SearchBookOpenHelper
+import io.legado.app.ui.book.search.SearchResultBackOwner
+import io.legado.app.help.config.AppConfig
 import io.legado.app.ui.widget.compose.LegadoComposeTheme
 import io.legado.app.ui.widget.number.NumberPickerDialog
 import io.legado.app.utils.stableSearchBookKey
 import io.legado.app.utils.viewbindingdelegate.viewBinding
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.withContext
 
 class ExploreShowActivity : VMBaseActivity<ActivityExploreShowBinding, ExploreShowViewModel>() {
@@ -40,37 +45,56 @@ class ExploreShowActivity : VMBaseActivity<ActivityExploreShowBinding, ExploreSh
     private val bookshelfTick = mutableIntStateOf(0)
     private var oldPage = -1
     private var isClearAll = false
+    private val nativeBackEligible by lazy(LazyThreadSafetyMode.NONE) {
+        Build.VERSION.SDK_INT >= 34 && !AppConfig.isEInkMode && ValueAnimator.areAnimatorsEnabled()
+    }
+    override val usePlatformRootBack: Boolean get() = nativeBackEligible
+    private lateinit var resultBack: SearchResultBackOwner
+    private fun refreshResultBack() { if (::resultBack.isInitialized) resultBack.refresh() }
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (::resultBack.isInitialized) resultBack.windowFocusChanged(hasFocus)
+    }
 
     private val menuPage by lazy {
         binding.titleBar.menu.add(getString(R.string.menu_page, 1)).apply {
             setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
             setOnMenuItemClickListener {
                 val page = viewModel.pageLiveData.value ?: 1
-                NumberPickerDialog(this@ExploreShowActivity)
-                    .setTitle(getString(R.string.change_page))
-                    .setMaxValue(999)
-                    .setMinValue(1)
-                    .setValue(page)
-                    .show { targetPage ->
-                        if (page != targetPage) {
-                            oldPage = targetPage
-                            viewModel.skipPage(targetPage)
-                            isClearAll = true
-                            composeBooks.clear()
-                            composeHasMore.value = true
-                            composeHasPrevious.value = targetPage > 1
-                            composeBottomError.value = null
-                            composeTopError.value = null
-                            composeTopLoading.value = false
-                            scrollToBottom(forceLoad = true)
+                val token=resultBack.prepare()
+                try {
+                    NumberPickerDialog(this@ExploreShowActivity)
+                        .setTitle(getString(R.string.change_page))
+                        .setMaxValue(999)
+                        .setMinValue(1)
+                        .setValue(page)
+                        .showWithDismiss({ resultBack.prepared(token) }) { targetPage ->
+                            if (page != targetPage) {
+                                oldPage = targetPage
+                                viewModel.skipPage(targetPage)
+                                isClearAll = true
+                                composeBooks.clear()
+                                composeHasMore.value = true
+                                composeHasPrevious.value = targetPage > 1
+                                composeBottomError.value = null
+                                composeTopError.value = null
+                                composeTopLoading.value = false
+                                scrollToBottom(forceLoad = true)
+                            }
                         }
-                    }
+                } catch (t: Throwable) {
+                    resultBack.prepared(token)
+                    throw t
+                }
                 true
             }
         }
     }
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
+        resultBack = SearchResultBackOwner(this,usePlatformRootBack) {
+            !composeBottomLoading.value && !composeTopLoading.value && !viewModel.hasResultBackWork
+        }
         binding.titleBar.title = intent.getStringExtra("exploreName")
         initComposeList()
         viewModel.booksData.observe(this) { upData(it) }
@@ -78,11 +102,13 @@ class ExploreShowActivity : VMBaseActivity<ActivityExploreShowBinding, ExploreSh
         viewModel.errorLiveData.observe(this) {
             composeBottomLoading.value = false
             composeBottomError.value = it
+            refreshResultBack()
         }
         viewModel.errorTopLiveData.observe(this) {
             composeTopLoading.value = false
             composeTopError.value = it
             composeHasPrevious.value = oldPage > 1
+            refreshResultBack()
         }
         viewModel.upAdapterLiveData.observe(this) {
             bookshelfTick.intValue++
@@ -90,7 +116,9 @@ class ExploreShowActivity : VMBaseActivity<ActivityExploreShowBinding, ExploreSh
         viewModel.pageLiveData.observe(this) {
             menuPage.title = getString(R.string.menu_page, it)
         }
+        lifecycleScope.launch { viewModel.resultBackWorkChanges.collect { resultBack.refresh() } }
         viewModel.initData(intent)
+        resultBack.rootReady(true)
     }
 
     private fun initComposeList() {
@@ -129,6 +157,7 @@ class ExploreShowActivity : VMBaseActivity<ActivityExploreShowBinding, ExploreSh
         composeBottomLoading.value = true
         composeBottomError.value = null
         viewModel.explore()
+        refreshResultBack()
     }
 
     private fun scrollToTop(forceLoad: Boolean = false) {
@@ -140,6 +169,7 @@ class ExploreShowActivity : VMBaseActivity<ActivityExploreShowBinding, ExploreSh
         composeTopError.value = null
         composeHasPrevious.value = targetPage > 1
         viewModel.explore(targetPage)
+        refreshResultBack()
     }
 
     private fun upData(books: List<SearchBook>) {
@@ -150,6 +180,7 @@ class ExploreShowActivity : VMBaseActivity<ActivityExploreShowBinding, ExploreSh
             composeHasMore.value = false
             replaceComposeBooks(emptyList())
             isClearAll = false
+            refreshResultBack()
             return
         }
         composeHasMore.value = isClearAll || books.size > oldSize
@@ -158,6 +189,7 @@ class ExploreShowActivity : VMBaseActivity<ActivityExploreShowBinding, ExploreSh
             composeScrollToTopSignal.intValue++
             isClearAll = false
         }
+        refreshResultBack()
     }
 
     private fun upDataTop(books: List<SearchBook>) {
@@ -176,6 +208,7 @@ class ExploreShowActivity : VMBaseActivity<ActivityExploreShowBinding, ExploreSh
             composePrependedItemCount.intValue = 0
         }
         composeHasPrevious.value = oldPage > 1
+        refreshResultBack()
     }
 
     private fun replaceComposeBooks(books: List<SearchBook>, resetPrepend: Boolean = true) {
@@ -191,11 +224,14 @@ class ExploreShowActivity : VMBaseActivity<ActivityExploreShowBinding, ExploreSh
     }
 
     private fun showBookInfo(book: SearchBook) {
+        val token=resultBack.prepare()
         lifecycleScope.launch {
-            val isVideo = withContext(IO) {
-                SearchBookOpenHelper.isVideoResult(book, viewModel.sourceTypeHint())
-            }
-            SearchBookOpenHelper.open(this@ExploreShowActivity, book, isVideo)
+            try {
+                val isVideo = withContext(IO) {
+                    SearchBookOpenHelper.isVideoResult(book, viewModel.sourceTypeHint())
+                }
+                resultBack.handoff { SearchBookOpenHelper.open(this@ExploreShowActivity, book, isVideo) }
+            } finally { resultBack.prepared(token) }
         }
     }
 

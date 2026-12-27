@@ -148,7 +148,7 @@ class Dedup(unittest.TestCase):
             result=G["verify_stage2_modern"](self.root,I)
         self.assertEqual(len(result),18);self.assertIn(M,result);self.assertEqual(called,[True])
         self.assertEqual(sum(map(len,G["GROUPS"].values())),66)
-        self.assertEqual(sum(len(v["methods"]) for g in S["MANIFEST"].values() for v in g.values()),254)
+        self.assertEqual(sum(len(v["methods"]) for g in S["MANIFEST"].values() for v in g.values()),259)
         self.assertFalse((self.old/M).exists())
 
 if __name__=="__main__":unittest.main(verbosity=2)

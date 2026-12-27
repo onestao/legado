@@ -16,6 +16,8 @@ import io.legado.app.ui.video.VideoBookPreloader
 import io.legado.app.utils.ConflateLiveData
 import io.legado.app.utils.toastOnUi
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.mapLatest
 import java.util.concurrent.ConcurrentHashMap
@@ -25,9 +27,11 @@ class SearchViewModel(application: Application) : BaseViewModel(application) {
     val handler = Handler(Looper.getMainLooper())
     val bookshelf: MutableSet<String> = ConcurrentHashMap.newKeySet()
     val upAdapterLiveData = MutableLiveData<String>()
-    var searchBookLiveData = ConflateLiveData<List<SearchBook>>(1000)
+    private val resultDelivery = SearchResultBackDelivery<List<SearchBook>>()
+    private val finishDelivery = SearchResultBackDelivery<Boolean>()
+    internal val searchBookLiveData = ConflateLiveData<SearchResultBackPublication<List<SearchBook>>>(1000)
     val searchScope: SearchScope = SearchScope(AppConfig.searchScope)
-    var searchFinishLiveData = MutableLiveData<Boolean>()
+    internal val searchFinishLiveData = MutableLiveData<SearchResultBackPublication<Boolean>>()
     var isSearchLiveData = MutableLiveData<Boolean>()
     var searchKey: String = ""
     var hasMore = true
@@ -44,13 +48,13 @@ class SearchViewModel(application: Application) : BaseViewModel(application) {
 
         override fun onSearchSuccess(searchBooks: List<SearchBook>) {
             VideoBookPreloader.preloadSearchBooks(viewModelScope, searchBooks)
-            searchBookLiveData.postValue(searchBooks)
+            resultDelivery.publish(searchBooks, searchBookLiveData::postValue)
         }
 
         override fun onSearchFinish(isEmpty: Boolean, hasMore: Boolean) {
             this@SearchViewModel.hasMore = hasMore
             isSearchLiveData.postValue(false)
-            searchFinishLiveData.postValue(isEmpty)
+            finishDelivery.publish(isEmpty, searchFinishLiveData::postValue)
         }
 
         override fun onSearchCancel(exception: Throwable?) {
@@ -61,6 +65,24 @@ class SearchViewModel(application: Application) : BaseViewModel(application) {
         }
 
     })
+
+    private val resultBackWork = SearchResultBackWork()
+    internal val resultBackWorkChanges = merge<Number>(resultBackWork.changes, searchModel.resultBackWorkChanges,
+        resultDelivery.changes, finishDelivery.changes)
+    internal val hasResultBackWork get() = resultBackWork.busy || searchModel.hasResultBackWork ||
+        resultDelivery.busy || finishDelivery.busy
+
+    internal fun resultsDelivered(publication: SearchResultBackPublication<List<SearchBook>>) =
+        resultDelivery.delivered(publication)
+
+    internal fun finishDelivered(publication: SearchResultBackPublication<Boolean>) =
+        finishDelivery.delivered(publication)
+
+    private fun <T> trackedResultWork(block: suspend CoroutineScope.() -> T): io.legado.app.help.coroutine.Coroutine<T> {
+        val done = resultBackWork.admit()
+        return try { execute(block = block).also { it.invokeOnCompletion { done() } } }
+        catch (t:Throwable) { done(); throw t }
+    }
 
     init {
         execute {
@@ -97,16 +119,16 @@ class SearchViewModel(application: Application) : BaseViewModel(application) {
      * 开始搜索
      */
     fun search(key: String) {
-        execute {
+        trackedResultWork {
             if (key.isNotEmpty()) {
                 searchModel.cancelSearch()
                 searchID = System.currentTimeMillis()
-                searchBookLiveData.postValue(emptyList())
+                resultDelivery.publish(emptyList(), searchBookLiveData::postValue)
                 searchKey = key
                 hasMore = true
             }
             if (searchKey.isEmpty()) {
-                return@execute
+                return@trackedResultWork
             }
             searchModel.search(searchID, searchKey)
         }
@@ -131,7 +153,7 @@ class SearchViewModel(application: Application) : BaseViewModel(application) {
      * 保存搜索关键字
      */
     fun saveSearchKey(key: String) {
-        execute {
+        trackedResultWork {
             appDb.searchKeywordDao.get(key)?.let {
                 it.usage += 1
                 it.lastUseTime = System.currentTimeMillis()
@@ -144,13 +166,13 @@ class SearchViewModel(application: Application) : BaseViewModel(application) {
      * 清楚搜索关键字
      */
     fun clearHistory() {
-        execute {
+        trackedResultWork {
             appDb.searchKeywordDao.deleteAll()
         }
     }
 
     fun deleteHistory(searchKeyword: SearchKeyword) {
-        execute {
+        trackedResultWork {
             appDb.searchKeywordDao.delete(searchKeyword)
         }
     }

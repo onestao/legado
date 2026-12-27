@@ -92,6 +92,11 @@ object ModernActionPopup {
         val isShowing: Boolean
             get() = !dismissed && overlay.parent != null
 
+        /** A scoped navigation owner can distinguish a dismissed popup
+         * from its still-attached exit animation, without changing dismissal. */
+        val hasAttachedOverlay: Boolean
+            get() = overlay.parent === host
+
         fun dismiss() {
             if (dismissed) return
             dismissed = true

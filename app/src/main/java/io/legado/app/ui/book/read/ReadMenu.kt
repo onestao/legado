@@ -402,6 +402,54 @@ class ReadMenu @JvmOverloads constructor(
     private var visibleDraws = 0
     private var firstVisibleFrame: ReaderMenuVisibleFrame? = null
     private var committedFrame: ReaderMenuVisibleFrame? = null
+
+    /** Debug-only per-opening timing, independent of Compose state and no content. */
+    internal data class OpeningStageSize(val atMs: Long, val width: Int, val height: Int)
+    internal data class OpeningStageTrace(
+        val topMeasure: OpeningStageSize? = null, val bottomMeasure: OpeningStageSize? = null,
+        val positivePlanMs: Long? = null, val topPixels: Int? = null, val bottomPixels: Int? = null,
+        val topReadyCallbackMs: Long? = null, val bottomReadyCallbackMs: Long? = null,
+        val topAdmittedReadyMs: Long? = null, val bottomAdmittedReadyMs: Long? = null
+    )
+    private var openingStageTrace: OpeningStageTrace? = null
+    internal val openingStagesForTest: OpeningStageTrace?
+        get() = if (io.legado.app.BuildConfig.DEBUG) openingStageTrace else null
+
+    private fun noteOpeningMeasure(slot: ReaderMenuGlassSlot, size: IntSize) {
+        val old = openingStageTrace ?: return
+        if (!presentationStarted || size.width <= 0 || size.height <= 0) return
+        when (slot) {
+            ReaderMenuGlassSlot.TOP -> if (old.topMeasure == null)
+                openingStageTrace = old.copy(topMeasure = OpeningStageSize(SystemClock.uptimeMillis(),size.width,size.height))
+            ReaderMenuGlassSlot.BOTTOM -> if (old.bottomMeasure == null)
+                openingStageTrace = old.copy(bottomMeasure = OpeningStageSize(SystemClock.uptimeMillis(),size.width,size.height))
+        }
+    }
+    private fun noteOpeningNativeReady(slot: ReaderMenuGlassSlot) {
+        val old = openingStageTrace ?: return
+        if (!presentationStarted) return
+        when (slot) {
+            ReaderMenuGlassSlot.TOP -> if (old.topReadyCallbackMs == null)
+                openingStageTrace = old.copy(topReadyCallbackMs = SystemClock.uptimeMillis())
+            ReaderMenuGlassSlot.BOTTOM -> if (old.bottomReadyCallbackMs == null)
+                openingStageTrace = old.copy(bottomReadyCallbackMs = SystemClock.uptimeMillis())
+        }
+    }
+    private fun noteOpeningAllocation(plan: ReaderMenuGlassPlan, topReady: Boolean, bottomReady: Boolean) {
+        if (!presentationStarted) return
+        val old = openingStageTrace ?: return
+        val markPlan = old.positivePlanMs == null && plan.totalPixels > 0
+        val markTop = old.topAdmittedReadyMs == null && topReady
+        val markBottom = old.bottomAdmittedReadyMs == null && bottomReady
+        if (!markPlan && !markTop && !markBottom) return
+        val now = SystemClock.uptimeMillis()
+        openingStageTrace = old.copy(
+            positivePlanMs = if (markPlan) now else old.positivePlanMs,
+            topPixels = if (markPlan) plan.topPixels else old.topPixels,
+            bottomPixels = if (markPlan) plan.bottomPixels else old.bottomPixels,
+            topAdmittedReadyMs = if (markTop) now else old.topAdmittedReadyMs,
+            bottomAdmittedReadyMs = if (markBottom) now else old.bottomAdmittedReadyMs)
+    }
     internal val openingPresentationForTest: ReaderMenuOpeningReceipt?
         get() = if (io.legado.app.BuildConfig.DEBUG)
             ReaderMenuOpeningReceipt(presentationEpoch,openingPhase,menuDrawWithheld,
@@ -433,6 +481,7 @@ class ReadMenu @JvmOverloads constructor(
         presentationStarted = true
         presentationEpoch++
         presentationStartedMs = SystemClock.uptimeMillis()
+        if (io.legado.app.BuildConfig.DEBUG) openingStageTrace = OpeningStageTrace()
         firstVisibleMs = null
         firstVisibleTopRevision = null
         firstVisibleBottomRevision = null
@@ -630,6 +679,7 @@ class ReadMenu @JvmOverloads constructor(
             controller.configure(sampleSource, topStrength, allocation, bottomStrength)
             val currentTopReady = topGlass && topNativeReady && controller.isReady(ReaderMenuGlassSlot.TOP)
             val currentBottomReady = bottomGlass && bottomNativeReady && controller.isReady(ReaderMenuGlassSlot.BOTTOM)
+            if (io.legado.app.BuildConfig.DEBUG) noteOpeningAllocation(allocation,currentTopReady,currentBottomReady)
             val opening = closeEpoch == null && topMenuVisibility.targetState && bottomMenuVisibility.targetState
             val decision = if (opening) readerMenuOpeningDecision(phase,unavailable,allocation,
                 currentTopReady,currentBottomReady) else phase
@@ -745,10 +795,16 @@ class ReadMenu @JvmOverloads constructor(
                         Box(Modifier.fillMaxWidth()
                             .padding(horizontal = sideInset, vertical = if (topRadius > 0.dp) 4.dp else 0.dp)
                             .clip(RoundedCornerShape(topRadius))
-                            .onSizeChanged { if (measuredTop != it) measuredTop = it }) {
+                            .onSizeChanged {
+                                if (io.legado.app.BuildConfig.DEBUG) noteOpeningMeasure(ReaderMenuGlassSlot.TOP,it)
+                                if (measuredTop != it) measuredTop = it
+                            }) {
                             if (mountTopHost && topAppearance != null) {
                                 ReaderMenuGlassLayer(controller, ReaderMenuGlassSlot.TOP, topStrength,
-                                    style.surface, topAppearance.tint, topRadius,topNativeReady) { topNativeReady = it }
+                                    style.surface, topAppearance.tint, topRadius,topNativeReady) {
+                                    if (io.legado.app.BuildConfig.DEBUG && it) noteOpeningNativeReady(ReaderMenuGlassSlot.TOP)
+                                    topNativeReady = it
+                                }
                             }
                             val surfaceColor = if (topGlass) Color.Transparent else style.surface
                             Column(Modifier.fillMaxWidth().background(surfaceColor)) {
@@ -848,10 +904,14 @@ class ReadMenu @JvmOverloads constructor(
                         {
                             val radius = style.panelRadius.coerceIn(24.dp, 32.dp)
                             ReaderMenuGlassLayer(controller, ReaderMenuGlassSlot.BOTTOM, bottomStrength,
-                                style.surface, bottomAppearance.tint, radius,bottomNativeReady) { bottomNativeReady = it }
+                                style.surface, bottomAppearance.tint, radius,bottomNativeReady) {
+                                if (io.legado.app.BuildConfig.DEBUG && it) noteOpeningNativeReady(ReaderMenuGlassSlot.BOTTOM)
+                                bottomNativeReady = it
+                            }
                         }
                     } else null
                 ReadMenuBottomPanel(style = bottomStyle, backdrop = layer, onSize = {
+                    if (io.legado.app.BuildConfig.DEBUG) noteOpeningMeasure(ReaderMenuGlassSlot.BOTTOM,it)
                     if (measuredBottom != it) measuredBottom = it
                 })
             }

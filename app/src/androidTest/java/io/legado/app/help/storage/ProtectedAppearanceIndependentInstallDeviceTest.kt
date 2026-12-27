@@ -1,0 +1,342 @@
+package io.legado.app.help.storage
+
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.Typeface
+import android.net.Uri
+import android.os.Bundle
+import android.provider.Settings
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import io.legado.app.constant.PreferKey
+import io.legado.app.help.config.LocalConfig
+import io.legado.app.help.config.ReadBookConfig
+import io.legado.app.help.crypto.CompatibleProtectedBackupZip
+import io.legado.app.help.reader.ReaderAssetFormat
+import io.legado.app.utils.NetworkUtils
+import io.legado.app.utils.defaultSharedPreferences
+import io.legado.app.utils.externalFiles
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+import java.security.MessageDigest
+import java.util.zip.ZipFile
+
+/**
+ * Isolated disposable Android emulator fixture using two separately cleared app installations.
+ * Actual local writer -> authenticated protected archive -> independent target -> explicit
+ * shared-font and shared-typography continuation. No remote request or protected-user assets.
+ * Non-shared background mapping deliberately remains pending; this is NOT all appearance assets
+ * restore acceptance. The runner must guard exact installed APK pair, offline and emulator-only
+ * before clearing this test package; never run this class on a personal installation.
+ */
+@RunWith(AndroidJUnit4::class)
+class ProtectedAppearanceIndependentInstallDeviceTest {
+    private val ins get()=InstrumentationRegistry.getInstrumentation()
+    private val context get()=ins.targetContext
+    private val args get()=InstrumentationRegistry.getArguments()
+    private val prefs get()=context.defaultSharedPreferences
+    private val root get()=File(context.filesDir,"appearance-independent-fixture")
+    private val managed get()=context.externalFiles.canonicalFile
+    private val fontRoot get()=File(managed,"font")
+    private val bgRoot get()=File(managed,"bg")
+    private val run get()=checkNotNull(args.getString("appearance_run"))
+    private val native=ReadBookConfig.shareConfigFileName
+    private val epub=ReadBookConfig.epubShareConfigFileName
+    private val nativeArray=ReadBookConfig.configFileName
+    private fun password()="synthetic protected appearance archive key".toCharArray()
+    private fun hash(bytes:ByteArray)=MessageDigest.getInstance("SHA-256").digest(bytes)
+        .joinToString(""){"%02x".format(it)}
+    private fun hash(file:File)=hash(file.readBytes())
+    private fun hashText(value:String)=hash(value.toByteArray(Charsets.UTF_8))
+    private fun status(key:String,value:String)=ins.sendStatus(2,Bundle().apply{putString(key,value)})
+
+    private fun offline() {
+        require(!NetworkUtils.isAvailable())
+        require(Settings.Global.getInt(context.contentResolver,Settings.Global.AIRPLANE_MODE_ON,0)==1)
+    }
+    private fun initialize(owner:String) {
+        require(context.packageName=="io.legado.app.tts.test"&&context.applicationInfo.uid==android.os.Process.myUid())
+        require(args.getString("appearance_fixture")=="disposable-emulator-only")
+        require(args.getString("appearance_owner")==owner&&run.matches(Regex("[0-9a-f]{32}")))
+        require(android.os.Build.FINGERPRINT.lowercase().contains("generic")||
+            android.os.Build.MODEL.lowercase().contains("sdk"))
+        require(android.os.Build.VERSION.SDK_INT>=26)
+        offline()
+        val marker=File(context.noBackupFilesDir,"appearance-independent-owner")
+        check(marker.createNewFile()){"Independent fresh application data required"}
+        marker.writeText("$run:$owner")
+        assertTrue(RestorePendingArchives.list(context).isEmpty())
+        assertFalse(BackupConfig.ignoreReadConfig)
+        LocalConfig.password="synthetic local appearance receipt key $owner"
+        assertTrue(prefs.edit().putBoolean(PreferKey.onlyLatestBackup,true)
+            .putBoolean(PreferKey.syncBookProgress,false).putBoolean(PreferKey.syncBookProgressPlus,false)
+            .putBoolean(PreferKey.autoCheckNewBackup,false).putString(PreferKey.webDavPassword,"synthetic-local-only-$owner").commit())
+    }
+    private fun newFile(dir:File,name:String):File {
+        check(dir.isDirectory||dir.mkdirs())
+        check(dir.canonicalFile==dir.absoluteFile)
+        return File(dir,name).apply{check(createNewFile())}
+    }
+    // Real Android-provided font, not fabricated invalid SFNT. Only these system font names
+    // may be copied into the exact fixture-owned managed font path.
+    private fun actualSystemFont():File =
+        listOf("/system/fonts/Roboto-Regular.ttf","/system/fonts/RobotoFlex-Regular.ttf",
+            "/system/fonts/NotoSans-Regular.ttf").map(::File).firstOrNull{
+            it.isFile&&it.length() in 12..8L*1024*1024&&runCatching{
+                ReaderAssetFormat.inspect(it.readBytes()).let{kind->kind.kind=="font"&&kind.extension=="ttf"}&&
+                    Typeface.createFromFile(it)!=null
+            }.getOrDefault(false)
+        }?:error("No supported actual fixture system font")
+    private fun image(name:String,color:Int):File {
+        val target=newFile(bgRoot,name)
+        val bmp=Bitmap.createBitmap(32,24,Bitmap.Config.ARGB_8888)
+        try{
+            bmp.eraseColor(color)
+            target.outputStream().use{check(bmp.compress(Bitmap.CompressFormat.PNG,100,it))}
+        }finally{bmp.recycle()}
+        assertEquals("image",ReaderAssetFormat.inspect(target.readBytes()).kind)
+        return target
+    }
+    private fun localLayoutFiles():Map<String,String> = ReadBookConfig.backupLayoutFiles()
+    private fun shared(owner:String)=JSONObject(localLayoutFiles().getValue(owner))
+    private fun privateTextSlot()=org.json.JSONArray(localLayoutFiles().getValue(nativeArray)).getJSONObject(0)
+    private fun assertDiskLive() {
+        for((name,raw) in localLayoutFiles()) {
+            assertEquals("Typed reader owner must persist its actual live value",raw,File(context.filesDir,name).readText())
+        }
+    }
+    private suspend fun setSourceStyle(font:File,bg:File)=withContext(Dispatchers.Main.immediate) {
+        val old=ReadBookConfig.usingEpubLayout
+        try{
+            ReadBookConfig.selectLayout(false)
+            ReadBookConfig.shareConfig=ReadBookConfig.shareConfig.copy(textFont=font.absolutePath,textSize=34,paddingTop=25)
+            ReadBookConfig.configList[0]=ReadBookConfig.configList[0].copy(bgType=2,bgStr=bg.absolutePath)
+            ReadBookConfig.saveLayoutFiles()
+            assertDiskLive()
+        }finally{ReadBookConfig.selectLayout(old)}
+    }
+    private suspend fun setTargetStyle(bg:File)=withContext(Dispatchers.Main.immediate) {
+        val old=ReadBookConfig.usingEpubLayout
+        try{
+            ReadBookConfig.selectLayout(false)
+            ReadBookConfig.shareConfig=ReadBookConfig.shareConfig.copy(textFont="",textSize=27,paddingTop=6)
+            ReadBookConfig.configList[0]=ReadBookConfig.configList[0].copy(bgType=2,bgStr=bg.absolutePath)
+            ReadBookConfig.selectLayout(true)
+            ReadBookConfig.shareConfig=ReadBookConfig.shareConfig.copy(textSize=31)
+            ReadBookConfig.saveLayoutFiles()
+            assertDiskLive()
+        }finally{ReadBookConfig.selectLayout(old)}
+    }
+    private suspend fun write(dir:File,protection:BackupProtection):File {
+        check(dir.mkdir())
+        val result=Backup.backupLocked(context,dir.absolutePath,protection,uploadCloud=false)
+        val file=File(dir,result.fileName)
+        check(file.isFile&&dir.listFiles()?.count{it.extension=="zip"}==1)
+        return file
+    }
+    private fun entryBytes(zip:ZipFile,path:String):ByteArray {
+        val entry=checkNotNull(zip.getEntry(path))
+        check(entry.size in 1..64L*1024*1024)
+        return zip.getInputStream(entry).use{it.readBytes()}
+    }
+
+    @Test fun sourceActualProtectedAndBasicAppearance()=runBlocking(Dispatchers.IO) {
+        initialize("A")
+        check(root.mkdir())
+        val srcFont=newFile(fontRoot,"fixture-source-$run.ttf")
+        actualSystemFont().inputStream().use{input->srcFont.outputStream().use{input.copyTo(it)}}
+        check(Typeface.createFromFile(srcFont)!=null)
+        val srcBg=image("fixture-source-$run.png",Color.rgb(13,107,191))
+        val fontSha=hash(srcFont);val bgSha=hash(srcBg)
+        setSourceStyle(srcFont,srcBg)
+        val layouts=localLayoutFiles()
+        val key=password()
+        val full=try{write(File(root,"full-output"),BackupProtection.Full.authorized(key))}
+                finally{key.fill('\u0000')}
+        assertEquals(CompatibleProtectedBackupZip.Format.Protected,CompatibleProtectedBackupZip.detect(full))
+        val fullSha=hash(full)
+        val fullClock=LocalConfig.lastBackup
+        // The same real writer explicitly chosen for Basic must not export any asset payload.
+        val basic=write(File(root,"basic-output"),BackupProtection.BasicExplicit)
+        assertEquals(CompatibleProtectedBackupZip.Format.BasicOnly,CompatibleProtectedBackupZip.detect(basic))
+        assertEquals(fullSha,hash(full))
+        assertEquals(fullClock,LocalConfig.lastBackup)
+        val proj=CompatibleProtectedBackupZip.openBasic(basic)
+        assertFalse(proj.containsKey(PreferKey.webDavPassword))
+        assertFalse(proj.values.any{it.toString().contains(srcFont.name)||it.toString().contains(srcBg.name)})
+        ZipFile(basic).use { assertEquals(2,it.size());assertNull(it.getEntry(native));assertNull(it.getEntry(nativeArray)) }
+        ZipFile(full).use{assertNull(it.getEntry(native));assertNull(it.getEntry(nativeArray));
+            assertFalse(it.entries().asSequence().any{e->e.name.startsWith(ProtectedAppearanceAssets.DIRECTORY+"/")})}
+        val innerDir=File(root,"verified-inner").apply{check(mkdir())}
+        val inspectKey=password()
+        try{
+            CompatibleProtectedBackupZip.openVerified(full,innerDir,inspectKey).use { verified ->
+                ZipFile(verified.file).use{zip->
+                    val prefix=ProtectedAppearanceAssets.DIRECTORY
+                    val manifest=JSONObject(entryBytes(zip,"$prefix/manifest.json").toString(Charsets.UTF_8))
+                    assertEquals(1,manifest.getInt("version"))
+                    assertEquals(0,manifest.getJSONArray("pending").length())
+                    val refs=manifest.getJSONArray("references")
+                    fun proof(owner:String,index:Int,field:String,sha:String,source:File) {
+                        val matching=(0 until refs.length()).map(refs::getJSONObject).filter {
+                            val ref=it.getJSONObject("reference")
+                            ref.getString("owner")==owner&&ref.getInt("index")==index&&ref.getString("field")==field
+                        }
+                        val row=matching.single();val ref=row.getJSONObject("reference")
+                        assertEquals(sha,row.getString("sha256"))
+                        assertEquals(source.length(),row.getLong("bytes"))
+                        assertEquals(hashText(layouts.getValue(owner)),ref.getString("snapshotSha256"))
+                        assertEquals(hashText(source.absolutePath),ref.getString("valueSha256"))
+                        assertArrayEquals(source.readBytes(),entryBytes(zip,"$prefix/blobs/$sha"))
+                    }
+                    proof(native,0,"textFont",fontSha,srcFont)
+                    proof(nativeArray,0,"bgStr",bgSha,srcBg)
+                    assertEquals(layouts.getValue(native),entryBytes(zip,native).toString(Charsets.UTF_8))
+                    assertEquals(layouts.getValue(nativeArray),entryBytes(zip,nativeArray).toString(Charsets.UTF_8))
+                }
+            }
+        }finally{inspectKey.fill('\u0000')}
+        val transferFull=newFile(root,"full.zip")
+        val transferBasic=newFile(root,"basic.zip")
+        full.inputStream().use{input->transferFull.outputStream().use{input.copyTo(it)}}
+        basic.inputStream().use{input->transferBasic.outputStream().use{input.copyTo(it)}}
+        assertEquals(fullSha,hash(transferFull));assertEquals(hash(basic),hash(transferBasic))
+        val proof=JSONObject().put("run",run).put("fullSha",fullSha).put("basicSha",hash(basic))
+            .put("fontSha",fontSha).put("bgSha",bgSha).put("sourceTextSize",34).put("sourcePaddingTop",25)
+        newFile(root,"source.json").writeText(proof.toString()+"\n")
+        offline()
+        status("appearance_source","1")
+        Unit
+    }
+
+    @Test fun targetActualSelectedAppearanceContinuation()=runBlocking(Dispatchers.IO){
+        initialize("B")
+        // Only the runner may transfer the three exact fixture-private files into a newly cleared B.
+        val inbox=File(root,"inbox")
+        check(inbox.listFiles()?.map{it.name}?.toSet()==setOf("full.zip","basic.zip","source.json"))
+        check(!File(fontRoot,"fixture-source-$run.ttf").exists())
+        check(!File(bgRoot,"fixture-source-$run.png").exists())
+        val proof=JSONObject(File(inbox,"source.json").readText())
+        assertEquals(run,proof.getString("run"))
+        assertEquals(34,proof.getInt("sourceTextSize"));assertEquals(25,proof.getInt("sourcePaddingTop"))
+        val full=File(inbox,"full.zip");val basic=File(inbox,"basic.zip")
+        val fullSha=hash(full);assertEquals(proof.getString("fullSha"),fullSha)
+        assertEquals(proof.getString("basicSha"),hash(basic))
+        val targetBg=image("fixture-target-$run.png",Color.rgb(217,61,29))
+        setTargetStyle(targetBg)
+        val original=localLayoutFiles()
+        val originalBg=hash(targetBg)
+        assertNotEquals(proof.getString("bgSha"),originalBg)
+        val localClock=LocalConfig.lastBackup
+        val localKey=LocalConfig.password
+        val localSecret=prefs.getString(PreferKey.webDavPassword,null)
+        val basicPreview=Restore.prepareFetched(Restore.fetchLocal(context,Uri.fromFile(basic)),null)
+        try{
+            assertEquals(CompatibleProtectedBackupZip.Format.BasicOnly,basicPreview.format)
+            assertTrue(basicPreview.pendingSections.isEmpty())
+            assertTrue(Restore.commitPrepared(basicPreview,emptySet()))
+        }finally{Restore.discardPrepared(basicPreview)}
+        assertEquals(original,localLayoutFiles())
+        assertEquals(localClock,LocalConfig.lastBackup);assertTrue("Local archive credential unchanged", localKey==LocalConfig.password)
+        assertTrue("Local cloud credential unchanged", localSecret==prefs.getString(PreferKey.webDavPassword,null))
+        assertTrue(RestorePendingArchives.list(context).isEmpty())
+        val fetched=Restore.fetchLocal(context,Uri.fromFile(full))
+        assertEquals(fullSha,fetched.digest)
+        val wrong="synthetic wrong appearance archive key".toCharArray()
+        try{Restore.prepareFetched(fetched,wrong);fail("Wrong password accepted")}
+        catch(_:Restore.ArchivePasswordRejected){}
+        assertTrue(wrong.all{it=='\u0000'})
+        assertEquals(original,localLayoutFiles())
+        val first=Restore.prepareFetched(fetched,password())
+        try {
+            assertFalse(first.allowRemoteAssets)
+            assertFalse(first.isContinuation)
+            assertTrue(first.pendingSections.none{it.kind==Restore.PendingSectionKind.APPEARANCE_SHARED_TEXT||
+                it.kind==Restore.PendingSectionKind.TYPOGRAPHY_SHARED_TEXT})
+            assertFalse(Restore.commitPrepared(first,emptySet()))
+        }finally{Restore.discardPrepared(first)}
+        assertEquals(original,localLayoutFiles())
+        assertTrue("Local archive credential unchanged", localKey==LocalConfig.password)
+        assertTrue("Local cloud credential unchanged", localSecret==prefs.getString(PreferKey.webDavPassword,null))
+        assertEquals(RestorePendingArchives.State.READY,RestorePendingArchives.list(context).single{it.id==fullSha}.state)
+        val font=Restore.prepareFetched(Restore.fetchPending(context,fullSha),password())
+        try {
+            assertTrue(font.pendingReview.any{it.contains("其他阅读背景、外观或独立样式资源仍待明确映射")})
+            val selected=font.pendingSections.single{it.kind==Restore.PendingSectionKind.APPEARANCE_SHARED_TEXT}
+            assertTrue(selected.available)
+            val pendingType=font.pendingSections.single{it.kind==Restore.PendingSectionKind.TYPOGRAPHY_SHARED_TEXT&&it.fieldName=="textSize"}
+            assertTrue(pendingType.available&&pendingType.requiresOverwrite)
+            assertTrue(runCatching{Restore.commitPendingSections(font,setOf(selected.token,pendingType.token))}.isFailure)
+            assertEquals(original,localLayoutFiles())
+            val outcome=Restore.commitPendingSections(font,setOf(selected.token))
+            assertEquals(1,outcome.appearanceFieldsApplied)
+            assertTrue(Restore.PendingSectionKind.APPEARANCE_SHARED_TEXT in outcome.applied)
+        }finally{Restore.discardPrepared(font)}
+        val restoredPath=File(shared(native).getString("textFont"))
+        assertEquals(fontRoot.canonicalFile,restoredPath.canonicalFile.parentFile)
+        assertEquals(restoredPath.absoluteFile,restoredPath.canonicalFile)
+        assertNotEquals("fixture-source-$run.ttf",restoredPath.name)
+        assertEquals(proof.getString("fontSha"),hash(restoredPath))
+        assertTrue(Typeface.createFromFile(restoredPath)!=null)
+        assertEquals(27,shared(native).getInt("textSize"))
+        assertEquals(6,shared(native).getInt("paddingTop"))
+        assertEquals(original.getValue(epub),localLayoutFiles().getValue(epub))
+        assertEquals(original.getValue(nativeArray),localLayoutFiles().getValue(nativeArray))
+        assertEquals(originalBg,hash(targetBg))
+        val typography=Restore.prepareFetched(Restore.fetchPending(context,fullSha),password())
+        try {
+            assertTrue(typography.pendingSections.none{it.kind==Restore.PendingSectionKind.APPEARANCE_SHARED_TEXT})
+            val fields=typography.pendingSections.filter{it.kind==Restore.PendingSectionKind.TYPOGRAPHY_SHARED_TEXT&&
+                it.fieldName in setOf("textSize","paddingTop")}
+            assertEquals(setOf("textSize","paddingTop"),fields.map{it.fieldName}.toSet())
+            assertTrue(fields.all{it.available})
+            assertTrue(fields.single{it.fieldName=="textSize"}.requiresOverwrite)
+            val result=Restore.commitPendingSections(typography,fields.map{it.token}.toSet())
+            assertEquals(2,result.appearanceFieldsApplied)
+            assertTrue(Restore.PendingSectionKind.TYPOGRAPHY_SHARED_TEXT in result.applied)
+        }finally{Restore.discardPrepared(typography)}
+        assertEquals(34,shared(native).getInt("textSize"))
+        assertEquals(25,shared(native).getInt("paddingTop"))
+        assertEquals(restoredPath.absolutePath,shared(native).getString("textFont"))
+        assertEquals(proof.getString("fontSha"),hash(restoredPath))
+        assertEquals(original.getValue(epub),localLayoutFiles().getValue(epub))
+        assertEquals(original.getValue(nativeArray),localLayoutFiles().getValue(nativeArray))
+        assertEquals(targetBg.absolutePath,privateTextSlot().getString("bgStr"))
+        assertFalse(File(bgRoot,"fixture-source-$run.png").exists())
+        assertEquals(originalBg,hash(targetBg))
+        withContext(Dispatchers.Main.immediate){
+            assertDiskLive()
+            val selected=ReadBookConfig.usingEpubLayout
+            ReadBookConfig.selectLayout(false)
+            val oldShare=ReadBookConfig.shareLayout
+            try{
+                ReadBookConfig.shareLayout=true
+                assertEquals(34,ReadBookConfig.textSize);assertEquals(25,ReadBookConfig.paddingTop)
+                assertEquals(restoredPath.absolutePath,ReadBookConfig.getExportConfig().textFont)
+            }finally{ReadBookConfig.shareLayout=oldShare;ReadBookConfig.selectLayout(selected)}
+        }
+        val again=Restore.prepareFetched(Restore.fetchPending(context,fullSha),password())
+        try {
+            assertTrue(again.pendingSections.none{it.kind==Restore.PendingSectionKind.APPEARANCE_SHARED_TEXT||
+                (it.kind==Restore.PendingSectionKind.TYPOGRAPHY_SHARED_TEXT&&it.fieldName in setOf("textSize","paddingTop"))})
+            assertTrue(again.pendingReview.any{it.contains("其他阅读背景、外观或独立样式资源仍待明确映射")})
+        }finally{Restore.discardPrepared(again)}
+        assertTrue("Local archive credential unchanged", localKey==LocalConfig.password)
+        assertTrue("Local cloud credential unchanged", localSecret==prefs.getString(PreferKey.webDavPassword,null))
+        offline()
+        newFile(root,"target.json").writeText(JSONObject().put("run",run).put("fullSha",fullSha)
+            .put("basicSha",hash(basic)).put("restoredFontSha",hash(restoredPath))
+            .put("preservedTargetBgSha",originalBg).put("textSize",34).put("paddingTop",25)
+            .put("basicNoLayouts",true).put("wrongPassDenied",true).put("fullPreviewNoLayoutMutation",true)
+            .put("separateApprovedFontAndTypography",true).put("nonSharedPending",true)
+            .put("localCredentialsUnchanged",true).put("offline",true).toString()+"\n")
+        status("appearance_target","1")
+        Unit
+    }
+}

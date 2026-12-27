@@ -1,6 +1,10 @@
 package io.legado.app.ui.book.character
 
 import io.legado.app.help.readaloud.speech.SpeechSelection
+import io.legado.app.help.readaloud.speech.SpeechRoute
+import io.legado.app.help.character.CharacterVoicePresentation
+import io.legado.app.help.character.localCharacterVoicePresentations
+import io.legado.app.help.config.AppConfig
 import kotlinx.coroutines.CancellationException
 
 import io.legado.app.ui.widget.compose.LegadoComposeTheme
@@ -47,6 +51,8 @@ class BookCharacterCardActivity : BaseActivity<ViewBinding>(
     private val visiblePickerLeases = mutableMapOf<Any, CharacterRoleBackState.Lease>()
     private var voicePickerRequested by mutableStateOf(false)
     private var character by mutableStateOf<BookCharacter?>(null)
+    private var voiceInfo by mutableStateOf<CharacterVoicePresentation?>(null)
+    private var loadGeneration = 0L
     private var speechEngines by mutableStateOf<List<CharacterSpeechEngineUi>>(emptyList())
     private var allCatalogSpeechEngines by mutableStateOf<List<CharacterSpeechEngineUi>>(emptyList())
 
@@ -79,7 +85,8 @@ class BookCharacterCardActivity : BaseActivity<ViewBinding>(
                         roleBack.end(pendingPickerLease)
                         pendingPickerLease = null
                     },
-                    onVoicePickerVisibilityChanged = ::onVoicePickerVisibilityChanged
+                    onVoicePickerVisibilityChanged = ::onVoicePickerVisibilityChanged,
+                    voiceInfo = voiceInfo
                 )
             }
         }
@@ -92,6 +99,7 @@ class BookCharacterCardActivity : BaseActivity<ViewBinding>(
     }
 
     private fun load() {
+        val generation = ++loadGeneration
         if (characterId <= 0L) {
             toastOnUi("角色不存在")
             finish()
@@ -106,9 +114,14 @@ class BookCharacterCardActivity : BaseActivity<ViewBinding>(
                 val catalogAll = SpeechVoiceCatalogRepository
                     .allGroups(applicationContext, httpAll, includeArchived = true, includeDisabledPlugins = true)
                     .map { CharacterSpeechEngineUi(it) }
-                Triple(appDb.bookCharacterDao.getCharacter(characterId), selectable, catalogAll)
+                val item = appDb.bookCharacterDao.getCharacter(characterId)
+                val defaultRoute = SpeechRoute.fromTtsEngineValue(
+                    appDb.bookDao.getBook(bookUrl)?.getTtsEngine() ?: AppConfig.ttsEngine)
+                val voice = item?.let { localCharacterVoicePresentations(listOf(it), defaultRoute)[it.id] }
+                CardPresentation(item, selectable, catalogAll, voice)
             }
-            val item = data.first
+            if (generation != loadGeneration || isFinishing || isDestroyed) return@launch
+            val item = data.character
             if (item == null || (characterUuid.isNotBlank() &&
                 (item.entityUuid != characterUuid || item.bookUrl != characterBookKey))) {
                 toastOnUi("角色不存在")
@@ -116,14 +129,22 @@ class BookCharacterCardActivity : BaseActivity<ViewBinding>(
                 return@launch
             }
             character = item
-            speechEngines = data.second
-            allCatalogSpeechEngines = data.third
+            speechEngines = data.selectable
+            allCatalogSpeechEngines = data.catalog
+            voiceInfo = data.voice
             if (pendingVoicePicker) {
                 pendingVoicePicker = false
                 voicePickerRequested = true
             }
         }
     }
+
+    private data class CardPresentation(
+        val character: BookCharacter?,
+        val selectable: List<CharacterSpeechEngineUi>,
+        val catalog: List<CharacterSpeechEngineUi>,
+        val voice: CharacterVoicePresentation?
+    )
 
     private fun onVoicePickerVisibilityChanged(owner: Any, visible: Boolean) {
         if (visible) {
@@ -138,6 +159,7 @@ class BookCharacterCardActivity : BaseActivity<ViewBinding>(
 
     private fun updateSpeechRoute(routeJson: String) {
         val item = character ?: return
+        ++loadGeneration // an older load must not restore a preselection voice label
         roleBack.launch(lifecycleScope, CharacterRoleBackReason.SPEECH_WRITE) {
             val updated = item.withManualVoiceRoute(routeJson).copy(
                 updatedAt = System.currentTimeMillis()
@@ -156,6 +178,8 @@ class BookCharacterCardActivity : BaseActivity<ViewBinding>(
             }
             ReadAloudConfigChangeNotifier.notifySpeech()
             character = updated
+            voiceInfo = null // do not show the previous binding while re-resolving
+            load()
             toastOnUi("已更新角色配音")
         }
     }

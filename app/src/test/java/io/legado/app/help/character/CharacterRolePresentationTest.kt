@@ -3,6 +3,9 @@ package io.legado.app.help.character
 import android.app.Application
 import io.legado.app.data.entities.BookCharacter
 import io.legado.app.help.readaloud.speech.SpeechRoute
+import io.legado.app.help.readaloud.speech.SpeechVoiceEngineGroup
+import io.legado.app.help.readaloud.speech.SpeechVoiceOption
+import io.legado.app.ui.book.read.config.visibleSpeechEngineGroups
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -75,5 +78,23 @@ class CharacterRolePresentationTest {
         assertEquals(listOf(2L), ids(CharacterListFilter.IMPORTANT, "海风"))
         assertEquals(listOf(3L), ids(CharacterListFilter.NORMAL))
         assertTrue(ids(CharacterListFilter.CHAPTER, "海风").isEmpty())
+        // Engine search keeps exact route identity and local supplied order;
+        // same-named voices in two sources remain separate rows.
+        fun group(key: String,title: String,subtitle: String,voice: String,tag: String) =
+            SpeechVoiceEngineGroup(key,title,subtitle,SpeechRoute.ENGINE_HTTP,key,
+                listOf(SpeechVoiceOption("voice:$key",SpeechRoute.ENGINE_HTTP,key,title,voice,
+                    toneID="id-$key",tags=listOf(tag))))
+        val engines=listOf(group("1","甲","本地","海风","标签甲"),
+            group("2","乙","在线","海风","标签乙"),group("3","丙","备用","晨光","标签丙"))
+        val current=SpeechRoute(engineType=SpeechRoute.ENGINE_HTTP,engineValue="2",toneID="id-2")
+        fun engineKeys(query:String)=visibleSpeechEngineGroups(engines,current,query).map{it.key}
+        assertEquals(listOf("2","1","3"),engineKeys(""))
+        assertEquals(listOf("2","1"),engineKeys(" 海风 "))
+        assertEquals(listOf("1"),engineKeys("本地"))
+        assertEquals(listOf("3"),engineKeys("ID-3"))
+        assertEquals(listOf("2"),engineKeys("标签乙"))
+        assertTrue(engineKeys("不存在").isEmpty())
+        assertEquals(listOf("1","2","3"),visibleSpeechEngineGroups(engines,SpeechRoute(),"").map{it.key})
+        assertEquals(listOf("1","2","3"),engines.map{it.key})
     }
 }

@@ -435,6 +435,7 @@
         <!-- 搜索界面 -->
         <activity
             android:name=".ui.book.search.SearchActivity"
+            android:enableOnBackInvokedCallback="true"
             android:launchMode="standard"
             android:windowSoftInputMode="adjustResize|stateHidden" />
         <!-- 关于界面 -->
@@ -513,6 +514,7 @@
         <!-- 发现界面 -->
         <activity
             android:name=".ui.book.explore.ExploreShowActivity"
+            android:enableOnBackInvokedCallback="true"
             android:launchMode="singleTop" />
         <!-- 订阅源调试 -->
         <activity

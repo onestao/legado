@@ -9,6 +9,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.Lifecycle
 import androidx.viewbinding.ViewBinding
 import io.legado.app.base.BaseActivity
 import io.legado.app.data.appDb
@@ -77,7 +78,8 @@ class BookCharacterManageActivity : BaseActivity<ViewBinding>(
                     onBatchCasting = { openKnowledge("CASTING") },
                     onImportKnowledge = { openKnowledge("ROLES") },
                     voiceInfo = voiceInfo,
-                    chapterCounts = chapterCounts
+                    chapterCounts = chapterCounts,
+                    onOpenVoice = ::openVoicePicker
                 )
             }
         }
@@ -148,6 +150,49 @@ class BookCharacterManageActivity : BaseActivity<ViewBinding>(
             putExtra(EXTRA_CHARACTER_ID, id)
             characters.firstOrNull { it.id == id }?.entityUuid?.takeIf { BookCharacter.validEntityUuid(it) }
                 ?.let { putExtra(EXTRA_CHARACTER_UUID, it) }
+        }
+    }
+
+    private var quickPickerOpening = false
+
+    /** The visible row is not an identity authority. Resolve its exact
+     * canonical owner again before opening the existing one-shot picker. */
+    private fun openVoicePicker(row: BookCharacter) {
+        val expectedBook = bookUrl
+        val expectedKey = characterBookKey
+        val generation = loadGeneration
+        val expectedId = row.id
+        val expectedUuid = row.entityUuid
+        if (quickPickerOpening) return
+        if (expectedBook.isBlank() || expectedKey.isBlank() || expectedId <= 0L ||
+            row.bookUrl != expectedKey || !BookCharacter.validEntityUuid(expectedUuid)) {
+            toastOnUi("角色资料已变化，请刷新后重试")
+            return
+        }
+        quickPickerOpening = true
+        roleBack.launch(lifecycleScope, CharacterRoleBackReason.QUICK_PICKER_PENDING) {
+            try {
+                val fresh = withContext(IO) { appDb.bookCharacterDao.getCharacter(expectedId) }
+                if (isFinishing || isDestroyed || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return@launch
+                if (generation != loadGeneration || bookUrl != expectedBook || characterBookKey != expectedKey ||
+                    fresh == null || fresh.bookUrl != expectedKey || fresh.entityUuid != expectedUuid) {
+                    toastOnUi("角色资料已变化，请刷新后重试")
+                    return@launch
+                }
+                startActivity<BookCharacterCardActivity> {
+                    putExtra(EXTRA_BOOK_URL, expectedBook)
+                    putExtra(EXTRA_CHARACTER_BOOK_KEY, expectedKey)
+                    putExtra(EXTRA_CHARACTER_ID, expectedId)
+                    putExtra(EXTRA_CHARACTER_UUID, expectedUuid)
+                    putExtra(BookCharacterCardActivity.EXTRA_OPEN_VOICE_PICKER, true)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                toastOnUi("无法打开角色配音，请重试")
+            } finally {
+                quickPickerOpening = false
+            }
         }
     }
 

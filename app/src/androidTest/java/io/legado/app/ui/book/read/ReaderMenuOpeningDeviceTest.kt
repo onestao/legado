@@ -130,6 +130,21 @@ class ReaderMenuOpeningDeviceTest {
             .put("firstVisible",frame(it.firstVisible)).put("committed",frame(it.committed))
             .put("fallbackReason",it.fallbackReason?.name ?: JSONObject.NULL)
     } ?: JSONObject.NULL
+    // Store immutable receipts in the UI callbacks; no nested JSON allocation on the UI thread.
+    private data class OpeningTraceRow(val preMs:Long,val commitMs:Long,val observedMs:Long,val shown:Boolean,
+        val pre:ReaderMenuOpeningReceipt?,val post:ReaderMenuOpeningReceipt?)
+    private fun traceRow(row:OpeningTraceRow)=JSONObject().put("preMs",row.preMs).put("commitMs",row.commitMs)
+        .put("observedMs",row.observedMs).put("shown",row.shown).put("pre",receipt(row.pre)).put("post",receipt(row.post))
+    private fun stageSize(s:ReadMenu.OpeningStageSize?):Any=s?.let{JSONObject().put("atMs",it.atMs)
+        .put("width",it.width).put("height",it.height)} ?: JSONObject.NULL
+    private fun stages(s:ReadMenu.OpeningStageTrace?):Any=s?.let{JSONObject()
+        .put("topMeasure",stageSize(it.topMeasure)).put("bottomMeasure",stageSize(it.bottomMeasure))
+        .put("positivePlanMs",it.positivePlanMs ?: JSONObject.NULL)
+        .put("topPixels",it.topPixels ?: JSONObject.NULL).put("bottomPixels",it.bottomPixels ?: JSONObject.NULL)
+        .put("topReadyCallbackMs",it.topReadyCallbackMs ?: JSONObject.NULL)
+        .put("bottomReadyCallbackMs",it.bottomReadyCallbackMs ?: JSONObject.NULL)
+        .put("topAdmittedReadyMs",it.topAdmittedReadyMs ?: JSONObject.NULL)
+        .put("bottomAdmittedReadyMs",it.bottomAdmittedReadyMs ?: JSONObject.NULL)} ?: JSONObject.NULL
     private fun requireGlass(r:ReaderMenuOpeningReceipt){
         assertEquals("No solid fallback after a healthy opening",ReaderMenuOpeningPhase.GLASS,r.phase)
         assertFalse(r.withheld)
@@ -199,9 +214,10 @@ class ReaderMenuOpeningDeviceTest {
         check(!out.exists()&&out.mkdirs())
         val trace=JSONArray()
         val records=JSONArray()
+        val diagnostics=JSONArray()
         var cancelled:Any=JSONObject.NULL
         fun persist(){File(out,"opening.json").writeText(JSONObject().put("frames",trace).put("opens",records)
-            .put("pendingCancellation",cancelled).toString(2))}
+            .put("pendingCancellation",cancelled).put("diagnostics",diagnostics).toString(2))}
         val pref=ctx.defaultSharedPreferences
         val keys=listOf(PreferKey.syncBookProgress,PreferKey.syncBookProgressPlus,PreferKey.showReadTitleAddition,
             PreferKey.showBrightnessView,PreferKey.themeMode)+UiDesignPreferences.glassSurfaceKeys
@@ -258,19 +274,19 @@ class ReaderMenuOpeningDeviceTest {
                     val prefix="open"+index
                     stillReader()
                     val before=screenshot(out,prefix+"-closed")
-                    val frames=mutableListOf<JSONObject>()
+                    val frames=mutableListOf<OpeningTraceRow>()
                     var active=true
                     val listener=ViewTreeObserver.OnPreDrawListener{
                         if(active&&frames.size<180){
                             val time=SystemClock.uptimeMillis()
-                            val pre=receipt(menu.openingPresentationForTest)
+                            val pre=menu.openingPresentationForTest
                             val shown=menu.isShown
                             root.viewTreeObserver.registerFrameCommitCallback{
                                 val commit=SystemClock.uptimeMillis()
                                 val deliver={
                                     if(active&&frames.size<180){
-                                        frames+=JSONObject().put("preMs",time).put("commitMs",commit).put("observedMs",SystemClock.uptimeMillis())
-                                            .put("shown",shown).put("pre",pre).put("post",receipt(menu.openingPresentationForTest))
+
+                                        frames+=OpeningTraceRow(time,commit,SystemClock.uptimeMillis(),shown,pre,menu.openingPresentationForTest)
                                     }
                                     Unit
                                 }
@@ -281,16 +297,32 @@ class ReaderMenuOpeningDeviceTest {
                     }
                     main("trace pre-registration"){root.viewTreeObserver.addOnPreDrawListener(listener)}
                     val opened=SystemClock.uptimeMillis()
+                    val diagnostic=JSONObject().put("open",index).put("tapMs",opened)
+                        .put("firstCaptureStartMs",JSONObject.NULL).put("firstCaptureEndMs",JSONObject.NULL)
+                        .put("first",JSONObject.NULL).put("stagesAtFirst",JSONObject.NULL).put("lastStages",JSONObject.NULL)
+                    diagnostics.put(diagnostic)
                     try{
                         val point=main("touch center"){rect(native).let{it.centerX() to it.centerY()}}
                         tap(point.first,point.second)
                         await("first actual drawn card"){main("first drawn"){
                             menu.isShown&&menu.openingPresentationForTest?.let{it.epoch!=priorEpoch&&it.visibleDraws>0&&it.firstVisible!=null}==true
                         }}
-                        val first=main("first visible receipt"){checkNotNull(menu.openingPresentationForTest)}
+                        val firstObservation=main("first visible receipt"){
+                            checkNotNull(menu.openingPresentationForTest) to menu.openingStagesForTest
+                        }
+                        val first=firstObservation.first
                         val captureStart=SystemClock.uptimeMillis()
-                        screenshot(out,prefix+"-first").recycle()
-                        val captureEnd=SystemClock.uptimeMillis()
+                        var completedCaptureMs:Long?=null
+                        try{
+                            screenshot(out,prefix+"-first").recycle()
+                            completedCaptureMs=SystemClock.uptimeMillis()
+                        }finally{
+                            diagnostic.put("firstCaptureStartMs",captureStart)
+                                .put("firstCaptureEndMs",completedCaptureMs ?: JSONObject.NULL)
+                                .put("first",receipt(first)).put("stagesAtFirst",stages(firstObservation.second))
+                            persist()
+                        }
+                        val captureEnd=checkNotNull(completedCaptureMs)
                         // Retain the earliest actual display even if the gate fails.
                         requireGlass(first)
                         // This pause captures the actual settled presentation, not
@@ -316,7 +348,7 @@ class ReaderMenuOpeningDeviceTest {
                         assertEquals(setOf("top","bottom"),glyphs.keys().asSequence().toSet())
                         val committedFrames=main("stop early trace"){
                             active=false;root.viewTreeObserver.removeOnPreDrawListener(listener);frames.toList()
-                        }
+                        }.map(::traceRow)
                         assertTrue("Actual committed-frame trace must not be saturated",committedFrames.size in 1..179)
                         val visible=committedFrames.filter{row->
                             row.getLong("preMs")>=opened&&row.getLong("commitMs")>=checkNotNull(first.firstVisibleMs)&&row.getBoolean("shown")&&
@@ -359,14 +391,16 @@ class ReaderMenuOpeningDeviceTest {
                         records.getJSONObject(records.length()-1).put("closedAndUnmounted",true).put("sameReaderPage",true)
                         persist()
                     }finally{
-                        val partial=main("remove trace listener"){
-                            active=false;root.viewTreeObserver.removeOnPreDrawListener(listener);frames.toList()
+                        val partialObservation=main("remove trace listener"){
+                            active=false;root.viewTreeObserver.removeOnPreDrawListener(listener)
+                            frames.toList() to menu.openingStagesForTest
                         }
+                        diagnostic.put("lastStages",stages(partialObservation.second))
                         // Incomplete evidence on failure is retained, never promoted.
                         if(trace.length()<index){
-                            trace.put(JSONObject().put("open",index).put("rows",JSONArray(partial)))
-                            persist()
+                            trace.put(JSONObject().put("open",index).put("rows",JSONArray(partialObservation.first.map(::traceRow))))
                         }
+                        persist()
                         before.recycle()
                     }
                 }

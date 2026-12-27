@@ -142,6 +142,35 @@ class CharacterRoleBackDeviceTest {
             assertTrue(checkNotNull(n.config.getOrNull(SemanticsActions.OnClick)?.action).invoke())
         }
     }
+    private fun touchVisibleTag(activity:Activity, tag:String) {
+        await("actual touch tag $tag"){tagPresent(activity,tag)}
+        val point=main("actual independent touch bounds $tag") {
+            val node=nodes(activity).single{it.config.getOrNull(SemanticsProperties.TestTag)==tag}
+            assertNotNull(node.config.getOrNull(SemanticsActions.OnClick))
+            val rect=node.boundsInWindow
+            val minimum=48f*activity.resources.displayMetrics.density-1f
+            assertTrue("Independent 48dp target width",rect.width>=minimum)
+            assertTrue("Independent 48dp target height",rect.height>=minimum)
+            val screen=IntArray(2);val window=IntArray(2)
+            activity.window.decorView.getLocationOnScreen(screen)
+            activity.window.decorView.getLocationInWindow(window)
+            (rect.center.x+screen[0]-window[0]) to (rect.center.y+screen[1]-window[1])
+        }
+        val down=SystemClock.uptimeMillis()
+        fun send(action:Int):Boolean {
+            val event=MotionEvent.obtain(down,SystemClock.uptimeMillis(),action,point.first,point.second,0)
+            event.source=InputDevice.SOURCE_TOUCHSCREEN
+            return try { inst.uiAutomation.injectInputEvent(event,true) } finally { event.recycle() }
+        }
+        assertTrue("Actual role action DOWN rejected",send(MotionEvent.ACTION_DOWN))
+        var released=false
+        try {
+            SystemClock.sleep(40)
+            assertTrue("Actual role action UP rejected",send(MotionEvent.ACTION_UP))
+            released=true
+        } finally { if(!released) send(MotionEvent.ACTION_CANCEL) }
+    }
+
     private fun hasText(activity:Activity,value:String)=main("actual text") {
         nodes(activity).any{n -> n.config.getOrNull(SemanticsProperties.Text).orEmpty().any{it.text==value}}
     }
@@ -229,7 +258,8 @@ class CharacterRoleBackDeviceTest {
             appDb.bookDao.insert(book);bookInserted=true
             fun seed(name:String):Long {
                 val uuid=BookCharacter.newEntityUuid()
-                val id=dao.insertCharacter(BookCharacter(bookUrl=key,name=name,entityUuid=uuid))
+                val id=dao.insertCharacter(BookCharacter(bookUrl=key,name=name,entityUuid=uuid,
+                    identity="合成角色身份",biography="合成角色生平",roleLevelSource=BookCharacter.ROLE_LEVEL_SOURCE_MANUAL))
                 check(id>0);created[id]=uuid
                 return id
             }
@@ -249,32 +279,47 @@ class CharacterRoleBackDeviceTest {
                     await("library migration and quiet dispatcher"){tagPresent(library,"role-library-row:$idA")&&!guarded(library)}
                     clickTag(library,"role-library-row:$idA")
                     val card=page(BookCharacterCardActivity::class.java)
-                    await("actual loaded card quiet"){tagPresent(card,"role-profile-expand")&&!guarded(card)}
+                    await("actual loaded card quiet"){tagPresent(card,"role-profile-expand")&&
+                        tagPresent(card,"role-profile-voice")&&!guarded(card)}
+                    assertTrue(hasText(card,"普通角色 · 手动"))
+                    assertFalse(tagPresent(card,"role-profile-details"))
+                    clickTag(card,"role-profile-expand")
+                    await("actual progressive profile"){
+                        tagPresent(card,"role-profile-details")&&hasText(card,"合成角色生平")}
+                    assertFalse(hasText(card,"未填写"))
+                    clickTag(card,"role-profile-expand")
+                    await("actual profile collapsed"){!tagPresent(card,"role-profile-details")}
                     back()
                     assertSame(library,page(BookCharacterManageActivity::class.java))
                     await("library quiet reload"){!guarded(library)}
 
-                    // Explicit quick-picker route used by the reader player.
-                    // No voice selection or audition is requested. The actual
-                    // dialog must receive Back, not the underlying Activity.
-                    main("start exact synthetic quick-picker card") {
-                        library.startActivity(Intent(library,BookCharacterCardActivity::class.java)
-                            .putExtra(BookCharacterManageActivity.EXTRA_BOOK_URL,book.bookUrl)
-                            .putExtra(BookCharacterManageActivity.EXTRA_CHARACTER_BOOK_KEY,key)
-                            .putExtra(BookCharacterManageActivity.EXTRA_CHARACTER_ID,idA)
-                            .putExtra(BookCharacterManageActivity.EXTRA_CHARACTER_UUID,created.getValue(idA))
-                            .putExtra(BookCharacterCardActivity.EXTRA_OPEN_VOICE_PICKER,true))
+                    // Set the real local search and tap the independent
+                    // 48dp voice action; no synthetic Intent or audition.
+                    main("actual role library query") {
+                        val field=nodes(library).single { it.config.getOrNull(SemanticsActions.SetText)?.action!=null }
+                        assertTrue(checkNotNull(field.config.getOrNull(SemanticsActions.SetText)?.action)
+                            .invoke(AnnotatedString("测试角色甲")))
                     }
+                    await("actual query filtered roles"){tagPresent(library,"role-library-row:$idA")&&
+                        !tagPresent(library,"role-library-row:$idB")}
+                    touchVisibleTag(library,"role-library-voice:$idA")
                     val quick=page(BookCharacterCardActivity::class.java,false)
                     await("actual quick-picker separate dialog and retained owner") {
                         guarded(quick)&&main("dialog focus"){!quick.hasWindowFocus()}&&windowText("角色配音")
                     }
+                    assertEquals(book.bookUrl,quick.intent.getStringExtra(BookCharacterManageActivity.EXTRA_BOOK_URL))
+                    assertEquals(key,quick.intent.getStringExtra(BookCharacterManageActivity.EXTRA_CHARACTER_BOOK_KEY))
+                    assertEquals(idA,quick.intent.getLongExtra(BookCharacterManageActivity.EXTRA_CHARACTER_ID,0L))
+                    assertEquals(created.getValue(idA),quick.intent.getStringExtra(BookCharacterManageActivity.EXTRA_CHARACTER_UUID))
                     back()
                     assertSame(quick,page(BookCharacterCardActivity::class.java))
                     await("quick picker released actual card to platform"){!guarded(quick)}
                     back()
                     assertSame(library,page(BookCharacterManageActivity::class.java))
-                    await("library quiet after quick card"){!guarded(library)}
+                    await("library quiet after quick card"){!guarded(library)&&
+                        tagPresent(library,"role-library-row:$idA")&&!tagPresent(library,"role-library-row:$idB")}
+                    assertTrue(main("role query retained"){nodes(library).any{
+                        it.config.getOrNull(SemanticsProperties.EditableText)?.text=="测试角色甲"}})
 
                     clickTag(library,"role-library-relations")
                     val relations=page(BookCharacterRelationActivity::class.java)

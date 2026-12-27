@@ -12,6 +12,8 @@ import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.SearchBook
 import io.legado.app.help.webView.WebViewPool
 import io.legado.app.model.webBook.WebBook
+import io.legado.app.ui.book.search.SearchResultBackWork
+import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.utils.SearchBookMergeUtils
 import io.legado.app.utils.printOnDebug
 import io.legado.app.utils.stackTraceStr
@@ -35,6 +37,15 @@ class ExploreShowViewModel(application: Application) : BaseViewModel(application
     private var exploreUrl: String? = null
     private var page = 1
     private var books = emptyList<SearchBook>()
+    private val resultBackWork = SearchResultBackWork()
+    internal val resultBackWorkChanges get() = resultBackWork.changes
+    internal val hasResultBackWork get() = resultBackWork.busy
+
+    private fun <T> trackedResultWork(start: () -> Coroutine<T>): Coroutine<T> {
+        val done=resultBackWork.admit()
+        return try { start().also { it.invokeOnCompletion { done() } } }
+        catch (t:Throwable) { done();throw t }
+    }
 
     init {
         execute {
@@ -60,14 +71,14 @@ class ExploreShowViewModel(application: Application) : BaseViewModel(application
     }
 
     fun initData(intent: Intent) {
-        execute {
+        trackedResultWork { execute {
             val sourceUrl = intent.getStringExtra("sourceUrl")
             exploreUrl = intent.getStringExtra("exploreUrl")
             if (bookSource == null && sourceUrl != null) {
                 bookSource = appDb.bookSourceDao.getBookSource(sourceUrl)
             }
             explore()
-        }
+        } }
     }
 
     /**
@@ -77,7 +88,7 @@ class ExploreShowViewModel(application: Application) : BaseViewModel(application
         val source = bookSource
         val url = exploreUrl
         if (source == null || url == null) return
-        WebBook.exploreBook(
+        trackedResultWork { WebBook.exploreBook(
             viewModelScope,
             source,
             url,
@@ -93,7 +104,7 @@ class ExploreShowViewModel(application: Application) : BaseViewModel(application
             }.onError {
                 it.printOnDebug()
                 errorTopLiveData.postValue(it.stackTraceStr)
-            }
+            } }
     }
     fun skipPage(page: Int) {
         if (page > 0) {
@@ -106,7 +117,7 @@ class ExploreShowViewModel(application: Application) : BaseViewModel(application
         val source = bookSource
         val url = exploreUrl
         if (source == null || url == null) return
-        WebBook.exploreBook(
+        trackedResultWork { WebBook.exploreBook(
             viewModelScope,
             source,
             url,
@@ -123,7 +134,7 @@ class ExploreShowViewModel(application: Application) : BaseViewModel(application
             }.onError {
                 it.printOnDebug()
                 errorLiveData.postValue(it.stackTraceStr)
-            }
+            } }
     }
 
     fun isInBookShelf(book: SearchBook): Boolean {

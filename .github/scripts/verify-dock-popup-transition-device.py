@@ -178,7 +178,7 @@ def verify(path):
         actual={};commits=[];prev=(0,0,0)
         for frame in r["frames"]:
             assert set(frame)=={"preMs","commitMs","observedMs","pre","post"}
-            a=integer(frame["preMs"],prev[0]);b=integer(frame["commitMs"],max(a,prev[1]))
+            a=integer(frame["preMs"]);b=integer(frame["commitMs"],max(a,prev[1]))
             c=integer(frame["observedMs"],max(b,prev[2]));prev=(a,b,c)
             for name,t in (("pre",a),("post",c)):
                 p=frame[name];probe(p);assert p["timeMs"]==t

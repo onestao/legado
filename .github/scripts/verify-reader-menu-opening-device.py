@@ -92,8 +92,8 @@ def verify(path):
     assert (root/"cleanup.txt").read_text()=="READER_OPENING_OFFLINE_SCOPED_CLEANUP=PASS\n"
     for s in stages:validate_png(root/s,True,(1440,3168))
     all_receipts=json.loads((root/"opening.json").read_text(),object_pairs_hook=unique_dict)
-    assert set(all_receipts)=={"opens","frames","pendingCancellation"}
-    assert len(all_receipts["opens"])==len(all_receipts["frames"])==2
+    assert set(all_receipts)=={"opens","frames","pendingCancellation","diagnostics"}
+    assert len(all_receipts["opens"])==len(all_receipts["frames"])==len(all_receipts["diagnostics"])==2
     result=[];epochs=[]
     for i,(o,t) in enumerate(zip(all_receipts["opens"],all_receipts["frames"]),1):
         assert set(o)=={"open","tapMs","firstCaptureStartMs","firstCaptureEndMs","firstCommitMs","first","settled",
@@ -110,6 +110,24 @@ def verify(path):
         assert first["firstVisibleMs"]<=o["firstCommitMs"]<=o["firstCaptureEndMs"]
         assert o["firstCaptureStartMs"]<=first["firstVisibleMs"]+500,"first captured display too late"
         assert o["firstCaptureEndMs"]-o["firstCaptureStartMs"]<=10000
+        # Extra diagnostic evidence, not a substitute for any original gate.
+        d=all_receipts["diagnostics"][i-1]
+        assert set(d)=={"open","tapMs","firstCaptureStartMs","firstCaptureEndMs","first","stagesAtFirst","lastStages"}
+        for k in ("open","tapMs","firstCaptureStartMs","firstCaptureEndMs","first"):assert d[k]==o[k]
+        stage_keys={"topMeasure","bottomMeasure","positivePlanMs","topPixels","bottomPixels",
+                    "topReadyCallbackMs","bottomReadyCallbackMs","topAdmittedReadyMs","bottomAdmittedReadyMs"}
+        for s in (d["stagesAtFirst"],d["lastStages"]):
+            assert isinstance(s,dict) and set(s)==stage_keys
+            for k in ("topMeasure","bottomMeasure"):
+                measured=s[k];assert isinstance(measured,dict) and set(measured)=={"atMs","width","height"}
+                integer(measured["atMs"],first["startedMs"],first["firstVisibleMs"])
+                integer(measured["width"],1);integer(measured["height"],1)
+            integer(s["positivePlanMs"],max(s["topMeasure"]["atMs"],s["bottomMeasure"]["atMs"]),first["firstVisibleMs"])
+            integer(s["topPixels"],1);integer(s["bottomPixels"],1);assert s["topPixels"]+s["bottomPixels"]<=1_000_000
+            for region in ("top","bottom"):
+                integer(s[region+"ReadyCallbackMs"],first["startedMs"],first["firstVisibleMs"])
+                integer(s[region+"AdmittedReadyMs"],max(s[region+"ReadyCallbackMs"],s["positivePlanMs"]),first["firstVisibleMs"])
+        assert d["stagesAtFirst"]==d["lastStages"],"first admission diagnostic mutated"
         assert isinstance(o["lenses"],list) and len(o["lenses"])==2 and {v["region"] for v in o["lenses"]}=={"top","bottom"}
         assert set(o["glyphs"])=={"top","bottom"}
         charges=0

@@ -266,6 +266,16 @@
         "overlappingPreparationsAndCleanupAreIdentityScoped"
       ],
       "path": "app/src/test/java/io/legado/app/ui/book/read/config/ReaderRuleBackStateTest.kt"
+    },
+    "io.legado.app.ui.book.search.SearchResultBackStateTest": {
+      "methods": [
+        "onlyRealQuietResultsRootReleasesNativeBack",
+        "conflatedResultsAndEmptyResetNeedLatestActualDelivery",
+        "pendingDialogAndRoutePreparationsUseExactTokenIdentity",
+        "externalHandoffNeedsActualWindowLossAndReturn",
+        "overlappingSearchAndPaginationJobsCannotReleaseEachOther"
+      ],
+      "path": "app/src/test/java/io/legado/app/ui/book/search/SearchResultBackStateTest.kt"
     }
   },
   "three": {

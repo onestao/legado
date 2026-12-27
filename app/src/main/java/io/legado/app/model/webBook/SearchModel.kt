@@ -9,6 +9,7 @@ import io.legado.app.data.entities.SearchBook
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.config.AppConfig
 import io.legado.app.ui.book.search.SearchScope
+import io.legado.app.ui.book.search.SearchResultBackWork
 import io.legado.app.utils.getPrefBoolean
 import io.legado.app.utils.mapParallelSafe
 import kotlinx.coroutines.CoroutineScope
@@ -40,6 +41,9 @@ class SearchModel(private val scope: CoroutineScope, private val callBack: CallB
     private var bookSourceParts = emptyList<BookSourcePart>()
     private var searchBooks = arrayListOf<SearchBook>()
     private var searchJob: Job? = null
+    private val resultBackWork = SearchResultBackWork()
+    internal val resultBackWorkChanges get() = resultBackWork.changes
+    internal val hasResultBackWork get() = resultBackWork.busy
     private var workingState = MutableStateFlow(true)
 
 
@@ -76,7 +80,8 @@ class SearchModel(private val scope: CoroutineScope, private val callBack: CallB
     private fun startSearch() {
         val precision = appCtx.getPrefBoolean(PreferKey.precisionSearch)
         var hasMore = false
-        searchJob = scope.launch(searchPool!!) {
+        val completed = resultBackWork.admit()
+        val launched = try { scope.launch(searchPool!!) {
             flow {
                 for (bs in bookSourceParts) {
                     bs.getBookSource()?.let {
@@ -111,7 +116,9 @@ class SearchModel(private val scope: CoroutineScope, private val callBack: CallB
                 AppLog.put("书源搜索出错\n${it.localizedMessage}", it)
                 callBack.onSearchCancel(it)
             }.collect()
-        }
+        } } catch (t: Throwable) { completed(); throw t }
+        searchJob = launched
+        launched.invokeOnCompletion { completed() }
     }
 
     private suspend fun mergeItems(newDataS: List<SearchBook>, precision: Boolean) {

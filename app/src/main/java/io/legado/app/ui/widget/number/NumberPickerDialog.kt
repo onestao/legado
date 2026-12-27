@@ -94,7 +94,11 @@ class NumberPickerDialog(private val context: Context, private val isDecimalMode
         return this
     }
 
-    fun show(callBack: ((value: Int) -> Unit)?) {
+    fun show(callBack: ((value: Int) -> Unit)?) = showWithDismiss(null,callBack)
+
+    /** Scoped root Back owners observe genuine native dialog dismissal;
+     * existing callers keep exactly the original show callback. */
+    fun showWithDismiss(onDismiss: (() -> Unit)?, callBack: ((value: Int) -> Unit)?) {
         val dialog = ComponentDialog(context).apply {
             requestWindowFeature(Window.FEATURE_NO_TITLE)
             window?.setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))
@@ -132,6 +136,7 @@ class NumberPickerDialog(private val context: Context, private val isDecimalMode
             dialog.window?.setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT)
             dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         }
+        if (onDismiss != null) dialog.setOnDismissListener { onDismiss() }
         dialog.show()
     }
 }

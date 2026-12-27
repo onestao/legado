@@ -1,5 +1,7 @@
 package io.legado.app.ui.book.search
 
+import android.animation.ValueAnimator
+import android.os.Build
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
@@ -76,6 +78,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.withContext
 import splitties.init.appCtx
 
@@ -105,21 +108,52 @@ class SearchActivity : VMBaseActivity<ActivityBookSearchBinding, SearchViewModel
     private var currentBottomInset = 0
     private var currentImeInset = 0
     private var rootBaseTopPadding = 0
+    private val nativeBackEligible by lazy(LazyThreadSafetyMode.NONE) {
+        Build.VERSION.SDK_INT >= 34 && !AppConfig.isEInkMode && ValueAnimator.areAnimatorsEnabled()
+    }
+    override val usePlatformRootBack: Boolean get() = nativeBackEligible
+    private lateinit var resultBack: SearchResultBackOwner
+    private val observedPopups = mutableListOf<ModernActionPopup.Handle>()
+    private fun hasAttachedPopup(): Boolean {
+        observedPopups.removeAll { !it.hasAttachedOverlay }
+        return observedPopups.isNotEmpty()
+    }
+    private fun refreshResultBack() {
+        if (::resultBack.isInitialized) resultBack.refresh()
+    }
+    private fun submitResultSearch(key: String) {
+        try { viewModel.search(key) } finally { refreshResultBack() }
+    }
+    private fun stopResultSearch() {
+        try { viewModel.stop() } finally { refreshResultBack() }
+    }
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (::resultBack.isInitialized) resultBack.windowFocusChanged(hasFocus)
+    }
     private val searchEditText: TextView?
         get() = searchView.findViewById(androidx.appcompat.R.id.search_src_text)
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
+        resultBack = SearchResultBackOwner(this,usePlatformRootBack) {
+            !searchView.hasFocus() && searchEditText?.hasFocus()!=true && currentImeInset==0 &&
+                !searchLoading.value && !viewModel.hasResultBackWork && !hasAttachedPopup()
+        }
         initTopBar()
         initRecyclerView()
         initSearchView()
         initOtherView()
         initData()
+        lifecycleScope.launch { viewModel.resultBackWorkChanges.collect { resultBack.refresh() } }
         receiptIntent(intent)
+        resultBack.rootReady(true)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        resultBack.rootReady(false)
         receiptIntent(intent)
+        resultBack.rootReady(true)
     }
 
     override fun onCompatOptionsItemSelected(item: MenuItem): Boolean {
@@ -135,8 +169,8 @@ class SearchActivity : VMBaseActivity<ActivityBookSearchBinding, SearchViewModel
             }
 
             R.id.menu_search_scope -> alertSearchScope()
-            R.id.menu_source_manage -> startActivity<BookSourceActivity>()
-            R.id.menu_log -> showDialogFragment(AppLogDialog())
+            R.id.menu_source_manage -> resultBack.handoff { startActivity<BookSourceActivity>() }
+            R.id.menu_log -> resultBack.showDialog(AppLogDialog())
             R.id.menu_1 -> viewModel.searchScope.update("")
             else -> {
                 if (item.groupId == R.id.menu_group_1) {
@@ -160,16 +194,18 @@ class SearchActivity : VMBaseActivity<ActivityBookSearchBinding, SearchViewModel
     }
 
     private fun showSearchMenu(anchor: View) {
-        modernMenuPopup = ModernActionPopup.showFromMenu(
-            anchor = anchor,
-            menuRes = R.menu.book_search,
-            previousPopup = modernMenuPopup,
-            prepare = {
-                prepareSearchMenu(this)
+        val token=resultBack.prepare()
+        try {
+            modernMenuPopup = ModernActionPopup.showFromMenu(
+                anchor = anchor,
+                menuRes = R.menu.book_search,
+                previousPopup = modernMenuPopup,
+                prepare = { prepareSearchMenu(this) }
+            ) {
+                onCompatOptionsItemSelected(it)
             }
-        ) {
-            onCompatOptionsItemSelected(it)
-        }
+            modernMenuPopup?.let { if (it.hasAttachedOverlay) observedPopups.add(it) }
+        } finally { resultBack.prepared(token) }
     }
 
     private fun prepareSearchMenu(menu: Menu) {
@@ -218,6 +254,7 @@ class SearchActivity : VMBaseActivity<ActivityBookSearchBinding, SearchViewModel
             setHintTextColor(secondaryTextColor)
             setOnFocusChangeListener { _, _ ->
                 updateKeyboardGroupBarVisible()
+                refreshResultBack()
             }
         }
         searchView.findViewById<android.view.View>(androidx.appcompat.R.id.search_plate)
@@ -235,14 +272,14 @@ class SearchActivity : VMBaseActivity<ActivityBookSearchBinding, SearchViewModel
                     isManualStopSearch = false
                     viewModel.saveSearchKey(searchKey)
                     viewModel.searchKey = ""
-                    viewModel.search(searchKey)
+                    submitResultSearch(searchKey)
                 }
                 visibleInputHelp(false)
                 return true
             }
 
             override fun onQueryTextChange(newText: String): Boolean {
-                viewModel.stop()
+                stopResultSearch()
                 binding.fbStartStop.invisible()
                 searchEditText?.apply {
                     setTextColor(primaryTextColor)
@@ -259,6 +296,7 @@ class SearchActivity : VMBaseActivity<ActivityBookSearchBinding, SearchViewModel
             } else {
                 visibleInputHelp(true)
             }
+            refreshResultBack()
         }
         visibleInputHelp(true)
     }
@@ -312,10 +350,10 @@ class SearchActivity : VMBaseActivity<ActivityBookSearchBinding, SearchViewModel
         binding.fbStartStop.setOnClickListener {
             if (viewModel.isSearchLiveData.value == true) {
                 isManualStopSearch = true
-                viewModel.stop()
+                stopResultSearch()
                 binding.refreshProgressBar.isAutoLoading = false
             } else {
-                viewModel.search("")
+                submitResultSearch("")
             }
         }
         binding.fbStartStop.applyNavigationBarMargin(true)
@@ -343,6 +381,7 @@ class SearchActivity : VMBaseActivity<ActivityBookSearchBinding, SearchViewModel
             }
             updateKeyboardGroupBarVisible()
             updateInputHelpBottomMargin()
+            refreshResultBack()
             windowInsets
         }
     }
@@ -360,8 +399,10 @@ class SearchActivity : VMBaseActivity<ActivityBookSearchBinding, SearchViewModel
             } else {
                 searchFinally()
             }
+            refreshResultBack()
         }
-        viewModel.searchBookLiveData.observe(this) {
+        viewModel.searchBookLiveData.observe(this) { publication ->
+            val it = publication.value
             searchHasMore.value = viewModel.hasMore && !isManualStopSearch
             // 新搜索会以更短的列表重置(流式追加则只增长)，据此判断是否需要回到顶部。
             val isFreshSearch = it.size < searchResults.size ||
@@ -371,6 +412,8 @@ class SearchActivity : VMBaseActivity<ActivityBookSearchBinding, SearchViewModel
             if (isFreshSearch) {
                 resultScrollToTopSignal.intValue++
             }
+            viewModel.resultsDelivered(publication)
+            refreshResultBack()
         }
         lifecycleScope.launch {
             appDb.bookSourceDao.flowEnabledGroups().collect {
@@ -418,7 +461,7 @@ class SearchActivity : VMBaseActivity<ActivityBookSearchBinding, SearchViewModel
             && viewModel.searchKey.isNotEmpty()
             && viewModel.hasMore
         ) {
-            viewModel.search("")
+            submitResultSearch("")
         }
     }
 
@@ -590,26 +633,39 @@ class SearchActivity : VMBaseActivity<ActivityBookSearchBinding, SearchViewModel
             // 书架状态等变化：触发结果项重算 isInBookshelf。
             bookshelfTick.intValue++
         }
-        viewModel.searchFinishLiveData.observe(this) { isEmpty ->
-            if (!isEmpty || viewModel.searchScope.isAll()) return@observe
-            alert("搜索结果为空") {
-                val precisionSearch = appCtx.getPrefBoolean(PreferKey.precisionSearch)
-                val displayScope = viewModel.searchScope.display
-                if (precisionSearch) {
-                    setMessage("${displayScope}分组搜索结果为空，是否关闭精准搜索？")
-                    yesButton {
-                        appCtx.putPrefBoolean(PreferKey.precisionSearch, false)
-                        viewModel.searchKey = ""
-                        viewModel.search(searchView.query.toString())
-                    }
-                } else {
-                    setMessage("${displayScope}分组搜索结果为空，是否切换到全部分组？")
-                    yesButton {
-                        viewModel.searchScope.update("")
-                    }
-                }
-                noButton()
+        viewModel.searchFinishLiveData.observe(this) { publication ->
+            if (!publication.value || viewModel.searchScope.isAll()) {
+                viewModel.finishDelivered(publication)
+                refreshResultBack()
+                return@observe
             }
+            val token=resultBack.prepare()
+            try {
+                alert("搜索结果为空") {
+                    onDismiss { resultBack.prepared(token) }
+                    val precisionSearch = appCtx.getPrefBoolean(PreferKey.precisionSearch)
+                    val displayScope = viewModel.searchScope.display
+                    if (precisionSearch) {
+                        setMessage("${displayScope}分组搜索结果为空，是否关闭精准搜索？")
+                        yesButton {
+                            appCtx.putPrefBoolean(PreferKey.precisionSearch, false)
+                            viewModel.searchKey = ""
+                            submitResultSearch(searchView.query.toString())
+                        }
+                    } else {
+                        setMessage("${displayScope}分组搜索结果为空，是否切换到全部分组？")
+                        yesButton {
+                            viewModel.searchScope.update("")
+                        }
+                    }
+                    noButton()
+                }
+            } catch (t: Throwable) {
+                resultBack.prepared(token)
+                throw t
+            }
+            viewModel.finishDelivered(publication)
+            refreshResultBack()
         }
     }
 
@@ -617,18 +673,17 @@ class SearchActivity : VMBaseActivity<ActivityBookSearchBinding, SearchViewModel
      * 显示书籍详情
      */
     private fun showBookInfo(book: SearchBook) {
+        val token=resultBack.prepare()
         lifecycleScope.launch {
-            val isVideo = withContext(IO) {
-                SearchBookOpenHelper.isVideoResult(
-                    book,
-                    viewModel.searchScope.getSingleBookSourcePart()?.bookSourceType
-                )
-            }
-            if (isVideo) {
-                SearchBookOpenHelper.open(this@SearchActivity, book, true)
-            } else {
-                SearchBookOpenHelper.open(this@SearchActivity, book, false)
-            }
+            try {
+                val isVideo = withContext(IO) {
+                    SearchBookOpenHelper.isVideoResult(
+                        book,
+                        viewModel.searchScope.getSingleBookSourcePart()?.bookSourceType
+                    )
+                }
+                resultBack.handoff { SearchBookOpenHelper.open(this@SearchActivity, book, isVideo) }
+            } finally { resultBack.prepared(token) }
         }
     }
 
@@ -643,19 +698,19 @@ class SearchActivity : VMBaseActivity<ActivityBookSearchBinding, SearchViewModel
      * 显示书籍详情
      */
     private fun showBookInfo(book: Book) {
-        if (book.isVideo) {
-            startActivityForBook(book)
-            return
+        resultBack.handoff {
+            if (book.isVideo) startActivityForBook(book)
+            else BookInfoNavigator.open(this, book)
         }
-        BookInfoNavigator.open(this, book)
     }
 
     /**
      * 点击历史关键字
      */
     private fun searchHistory(key: String) {
+        val token=resultBack.prepare()
         lifecycleScope.launch {
-            when {
+            try { when {
                 searchView.query.toString() == key -> {
                     searchView.setQuery(key, true)
                 }
@@ -667,7 +722,7 @@ class SearchActivity : VMBaseActivity<ActivityBookSearchBinding, SearchViewModel
                 else -> {
                     searchView.setQuery(key, false)
                 }
-            }
+            } } finally { resultBack.prepared(token) }
         }
     }
 
@@ -676,6 +731,7 @@ class SearchActivity : VMBaseActivity<ActivityBookSearchBinding, SearchViewModel
      */
     private fun deleteHistory(searchKeyword: SearchKeyword) {
         viewModel.deleteHistory(searchKeyword)
+        refreshResultBack()
     }
 
 
@@ -684,16 +740,24 @@ class SearchActivity : VMBaseActivity<ActivityBookSearchBinding, SearchViewModel
     }
 
     private fun alertSearchScope() {
-        showDialogFragment<SearchScopeDialog>()
+        resultBack.showDialog(SearchScopeDialog().apply { arguments=Bundle() })
     }
 
     private fun alertClearHistory() {
-        alert(R.string.draw) {
-            setMessage(R.string.sure_clear_search_history)
-            yesButton {
-                viewModel.clearHistory()
+        val token=resultBack.prepare()
+        try {
+            alert(R.string.draw) {
+                onDismiss { resultBack.prepared(token) }
+                setMessage(R.string.sure_clear_search_history)
+                yesButton {
+                    viewModel.clearHistory()
+                    refreshResultBack()
+                }
+                noButton()
             }
-            noButton()
+        } catch (t: Throwable) {
+            resultBack.prepared(token)
+            throw t
         }
     }
 

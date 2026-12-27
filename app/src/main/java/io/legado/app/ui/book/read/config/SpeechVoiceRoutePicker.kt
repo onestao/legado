@@ -32,6 +32,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -42,6 +44,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -56,6 +59,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -97,6 +101,11 @@ fun SpeechVoiceRoutePickerDialog(
     val colors = rememberSpeechVoicePickerColors()
     val initialKey = initialGroupKey?.takeIf { key -> groups.any { it.key == key } }
     var selectedGroupKey by remember(initialKey) { mutableStateOf(initialKey) }
+    // Keep the local engine query and position at the dialog owner, so Back
+    // from a speaker list returns to the same filtered engine list.
+    var engineQuery by remember { mutableStateOf("") }
+    val engineListState = rememberLazyListState()
+    var appliedEngineQuery by remember { mutableStateOf("") }
     val selectedGroup = selectedGroupKey?.let { key -> groups.firstOrNull { it.key == key } }
         ?: initialKey?.let { key -> groups.firstOrNull { it.key == key } }
     var selectedEmotion by remember(selectedGroupKey, currentRoute.emotionTag) {
@@ -130,6 +139,11 @@ fun SpeechVoiceRoutePickerDialog(
                         groups = groups,
                         currentRoute = currentRoute,
                         colors = colors,
+                        query = engineQuery,
+                        onQueryChange = { engineQuery = it },
+                        appliedQuery = appliedEngineQuery,
+                        onQueryApplied = { appliedEngineQuery = it },
+                        listState = engineListState,
                         onGroupClick = { selectedGroupKey = it.key }
                     )
                 } else {
@@ -217,11 +231,29 @@ private fun routeMatchesOption(route: SpeechRoute, option: SpeechVoiceOption): B
             (route.toneID.isNotBlank() || route.speakerName == option.speakerName)
 }
 
+/** Search only the already supplied local groups/options. No provider call,
+ * login, audition or selection side effect. Current exact group stays first
+ * among matching rows; original order is stable for all other rows. */
+internal fun visibleSpeechEngineGroups(groups: List<SpeechVoiceEngineGroup>, currentRoute: SpeechRoute,
+    query: String): List<SpeechVoiceEngineGroup> {
+    val keyword = query.trim()
+    return groups.filter { group ->
+        keyword.isBlank() || group.title.contains(keyword, ignoreCase = true) ||
+            group.subtitle.contains(keyword, ignoreCase = true) ||
+            group.options.any { it.matchesKeyword(keyword) }
+    }.sortedByDescending { routeMatchesGroup(currentRoute,it) }
+}
+
 @Composable
 private fun EnginePickerList(
     groups: List<SpeechVoiceEngineGroup>,
     currentRoute: SpeechRoute,
     colors: SpeechVoicePickerColors,
+    query: String,
+    onQueryChange: (String) -> Unit,
+    appliedQuery: String,
+    onQueryApplied: (String) -> Unit,
+    listState: LazyListState,
     onGroupClick: (SpeechVoiceEngineGroup) -> Unit
 ) {
     if (groups.isEmpty()) {
@@ -235,23 +267,41 @@ private fun EnginePickerList(
         }
         return
     }
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxWidth()
-            .fillMaxSize()
-            .padding(top = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        items(groups, key = { it.key }) { group ->
-            val selected = routeMatchesGroup(currentRoute, group)
-            PickerRow(
-                title = group.title,
-                subtitle = group.subtitle,
-                selected = selected,
-                colors = colors,
-                trailing = "发言人",
-                onClick = { onGroupClick(group) }
-            )
+    val visible = remember(groups, currentRoute, query) {
+        visibleSpeechEngineGroups(groups,currentRoute,query)
+    }
+    LaunchedEffect(query) {
+        if (query != appliedQuery) {
+            listState.scrollToItem(0)
+            onQueryApplied(query)
+        }
+    }
+    Column(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxWidth().testTag("voice-engine-search")) {
+            AppChromeSearch(query, "搜索引擎或音色", rememberAppManagementPalette(), onQueryChange)
+        }
+        Text("可用引擎 ${visible.size} / ${groups.size}", color = colors.subText, fontSize=12.sp,
+            modifier=Modifier.padding(vertical=6.dp))
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxWidth().weight(1f).testTag("voice-engine-list"),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            if (visible.isEmpty()) item {
+                Box(Modifier.fillMaxWidth().heightIn(min=120.dp), contentAlignment=Alignment.Center) {
+                    Text("没有匹配的引擎或音色", color=colors.subText, fontSize=14.sp)
+                }
+            } else items(visible, key = { it.key }) { group ->
+                val selected = routeMatchesGroup(currentRoute, group)
+                PickerRow(
+                    title = group.title,
+                    subtitle = group.subtitle,
+                    selected = selected,
+                    colors = colors,
+                    trailing = "发言人",
+                    onClick = { onGroupClick(group) }
+                )
+            }
         }
     }
 }
