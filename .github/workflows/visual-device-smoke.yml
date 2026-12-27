@@ -1040,20 +1040,28 @@ jobs:
               source=pin['build_head']
               assert '[visual-smoke-only]' in event['head_commit']['message'] and '[casting-ui-owned-fixture-only]' in event['head_commit']['message']
               assert env['EXACT_TARGET_SCOPE']=='casting-ui' and env['GITHUB_RUN_ATTEMPT']=='1'
-              assert pin['build_branch']=='compose' and pin['build_run']==52112501055
-              assert source==previous=='1f52d89135b064b7a7c836ed8bdcf2d340414092'
+              assert pin['build_branch']=='compose' and pin['build_run']==52116436464
+              assert source==previous=='fd7da758ebe6214413f8d82b04c9057bd06bfd70'
               assert git('rev-parse','HEAD^')==source
-              assert git('rev-parse',source+'^')=='86f25d89e75a9919f6e07dba5f4f175baec5d10f'
-              assert git('rev-parse',source+'^{tree}')=='da365787ed8847feddafe345fc5426b618237757'
-              assert git('rev-parse',source+'~1^{tree}')=='173f31fea0d25f97900d3deb644f35c241306bf7'
+              assert git('rev-parse',source+'^')=='1808c9b71b38d1e3695f36225fd8331f78e85e11'
+              assert git('rev-parse',source+'^{tree}')=='1625a34d7e7c9ad92b9c87d24fce3abffc896d46'
+              assert git('rev-parse',source+'~1^{tree}')=='08f579e78f3a1de27c23f3cab9312678e91570fc'
+              assert git('rev-parse',source+'~2')=='1f52d89135b064b7a7c836ed8bdcf2d340414092'
+              assert git('rev-parse',source+'~2^{tree}')=='da365787ed8847feddafe345fc5426b618237757'
+              assert git('rev-parse',source+'~3')=='86f25d89e75a9919f6e07dba5f4f175baec5d10f'
+              assert git('rev-parse',source+'~3^{tree}')=='173f31fea0d25f97900d3deb644f35c241306bf7'
               assert event['after']==env['GITHUB_SHA']==git('rev-parse','HEAD')
               pin_path='.github/visual-device-pin.json'
               workflow_path='.github/workflows/visual-device-smoke.yml'
               test_path='app/src/androidTest/java/io/legado/app/ui/book/character/KnowledgeCastingUiDeviceTest.kt'
               assert set(git('diff','--name-only',source,'HEAD').splitlines())=={pin_path,workflow_path}
-              assert git('rev-parse',source+':'+workflow_path)=='94a74b4931a1e549a2fbc8ab69d97b400640d74f'
-              assert git('rev-parse',source+':'+pin_path)=='c3b4d8b3989c9f296ec1126b0bababa3d9b160e0'
-              assert git('rev-parse','HEAD:'+pin_path)==git('hash-object',pin_path)=='abe02d33dcea6a96eb90424aaca6e3bfcc2409cf'
+              assert set(git('diff','--name-only',source+'~2',source+'^').splitlines())=={pin_path,workflow_path}
+              assert git('diff','--name-only',source+'^',source)==test_path
+              assert git('rev-parse',source+':'+workflow_path)==git('rev-parse',source+'^:'+workflow_path)=='8cbda689c5769897d826a66cace225895d2e0798'
+              assert git('rev-parse',source+':'+pin_path)==git('rev-parse',source+'^:'+pin_path)=='abe02d33dcea6a96eb90424aaca6e3bfcc2409cf'
+              assert git('rev-parse',source+'~2:'+workflow_path)=='94a74b4931a1e549a2fbc8ab69d97b400640d74f'
+              assert git('rev-parse',source+'~2:'+pin_path)=='c3b4d8b3989c9f296ec1126b0bababa3d9b160e0'
+              assert git('rev-parse','HEAD:'+pin_path)==git('hash-object',pin_path)=='a1491696cf55abef49d20703cd4e0b7ff2b03672'
               assert git('rev-parse','HEAD:'+workflow_path)==git('hash-object',workflow_path)
               assert has_phase4 and has_reader_glass and pin.get('instrumentation')
               batch={
@@ -1064,7 +1072,10 @@ jobs:
                   'app/src/main/java/io/legado/app/help/readaloud/speech/SpeechRuntimeFailure.kt':'dcd0f7d7b6e865f466ab6354dd2b8be7509b94e3',
                   'app/src/test/java/io/legado/app/help/readaloud/speech/SpeechPlaybackAttemptBudgetTest.kt':'281ae3dc1b710de38159565f5b848cc7cd64349b',
                   'app/src/test/java/io/legado/app/help/readaloud/speech/SpeechRuntimeFailureTest.kt':'23debd2c2d6b54cdc45e299c62f5fa5ba22d7cb4'}
-              assert len(batch)==7 and set(git('diff','--name-only',source+'^',source).splitlines())==set(batch)
+              assert len(batch)==7 and set(git('diff','--name-only',source+'~3',source+'~2').splitlines())==set(batch)
+              for path,sha in batch.items():
+                  assert git('rev-parse',source+'~2:'+path)==git('rev-parse',source+'^:'+path)==sha,path
+              batch[test_path]='7b2608916165479fb1aaa440092af44b6843a7e3'
               prior_casting={
                   'app/src/main/java/io/legado/app/help/knowledge/KnowledgeVoiceWorkflow.kt':'1b13dbbbc53447590927826e32a1360bf84d16d1',
                   'app/src/main/java/io/legado/app/ui/book/character/KnowledgeImportActivity.kt':'893e6f1133c8ec517eaf9e4f7f176811433ed541',
@@ -1072,7 +1083,7 @@ jobs:
                   'app/src/test/java/io/legado/app/help/knowledge/KnowledgeVoiceMatcherTest.kt':'1a9cdf23e7f991b90ec65df7a7984eb746f59197',
                   test_path:'226e885ef6bbb065ea0a3b4f00dd7c41e437fbd6'}
               for path,sha in prior_casting.items():
-                  assert git('rev-parse',source+'^:'+path)==sha,path
+                  assert git('rev-parse',source+'~3:'+path)==sha,path
               helpers={'.github/scripts/prepare-offline-guest.sh':'957337bbfe4dd952c1746b413d202f7556197755',
                        '.github/scripts/compose-qa-verify.py':'7444d52590008424e21c22dc421b57885e396f38',
                        'app/src/main/AndroidManifest.xml':'eb74363c476b3c5cc490a7ef89bf87b55ff89aab',
