@@ -63,9 +63,12 @@ import io.legado.app.help.readaloud.awaitNextRoleWithinDeadline
 import io.legado.app.help.readaloud.hasRealReadAloudContent
 import io.legado.app.help.readaloud.bgm.ReadAloudBgmPlayer
 import io.legado.app.help.readaloud.speech.SpeechRoute
+import io.legado.app.help.readaloud.speech.ActiveReadAloudOrigin
+import io.legado.app.help.readaloud.speech.ReadAloudStartPosition
 import io.legado.app.lib.permission.Permissions
 import io.legado.app.lib.permission.PermissionsCompat
 import io.legado.app.model.ReadAloud
+import io.legado.app.model.ReadAloudExplicitOrigin
 import io.legado.app.model.ReadBook
 import io.legado.app.receiver.MediaButtonReceiver
 import io.legado.app.ui.book.read.ReadBookActivity
@@ -103,6 +106,7 @@ import splitties.systemservices.powerManager
 import splitties.systemservices.telephonyManager
 import splitties.systemservices.wifiManager
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 朗读服务
@@ -287,7 +291,7 @@ abstract class BaseReadAloudService : BaseService(),
                 // queued stop intent which might target a replacement engine.
                 // A concurrent book-switch stop must keep its upload policy.
                 if (activeInstance === this && isRun && !skipDestroyProgressUpload) {
-                    stopSelf()
+                    stopWithOriginRevoked()
                     floatingWindow?.remove()
                 }
             }
@@ -438,7 +442,25 @@ abstract class BaseReadAloudService : BaseService(),
     var readAloudByPage = false
         private set
 
+    private val explicitStartOrigin = ActiveReadAloudOrigin()
+
+    private fun ownsOriginService(bookUrl: String?): Boolean =
+        activeInstance === this && isRun && !bookUrl.isNullOrBlank() &&
+            playbackBookUrl == bookUrl && ReadBook.book?.bookUrl == bookUrl
+
+    private fun stopWithOriginRevoked() {
+        explicitStartOrigin.revoke()
+        stopSelf()
+    }
+
+    /** Attribution only. A current origin is NOT payment, quota or dispatch permission. */
+    internal fun explicitStartOriginId(): String? {
+        val bookUrl = ReadBook.book?.bookUrl
+        return explicitStartOrigin.ownerIdForBook(bookUrl) { ownsOriginService(bookUrl) }
+    }
+
     private fun beginReadAloudSession(bookUrl: String?, chapter: TextChapter?): Long {
+        explicitStartOrigin.retainForBook(bookUrl)
         playbackStateMutationVersion.incrementAndGet()
         previewPauseToken = null
         val sessionId = sessionSeed.incrementAndGet()
@@ -526,6 +548,7 @@ abstract class BaseReadAloudService : BaseService(),
         super.onCreate()
         // Transfer only lock ownership; the existing playback handoff remains unchanged.
         val previousLockOwner = activeInstance
+        previousLockOwner?.takeIf { it !== this }?.explicitStartOrigin?.revoke()
         activeInstance = this
         previousLockOwner?.takeIf { it !== this }?.reconcileReadAloudWakeLocks(requestPlayback = false)
         playbackBookUrl = ReadBook.book?.bookUrl.orEmpty()
@@ -672,7 +695,7 @@ abstract class BaseReadAloudService : BaseService(),
         ReadAloud.refreshReadAloudClass()
         ReadAloud.play(appCtx, play = shouldPlay, pageIndex = targetPageIndex, startPos = targetStartPos)
         suppressNextStopEvent = true
-        stopSelf()
+        stopWithOriginRevoked()
     }
 
     protected fun rebuildCurrentReadAloud() {
@@ -691,6 +714,7 @@ abstract class BaseReadAloudService : BaseService(),
     }
 
     override fun onDestroy() {
+        explicitStartOrigin.revoke()
         sleepTimer.cancel()
         if (activeInstance === this) {
             activeInstance = null
@@ -731,7 +755,15 @@ abstract class BaseReadAloudService : BaseService(),
             LogUtils.d("BaseReadAloudService", "keep read aloud service after task removed")
             return false
         }
+        // This predicate is evaluated by BaseService immediately before its
+        // task-removal stopSelf(). Keep ongoing playback attribution intact.
+        explicitStartOrigin.revoke()
         return true
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        explicitStartOrigin.revoke()
+        super.onTimeout(startId, fgsType)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -762,7 +794,8 @@ abstract class BaseReadAloudService : BaseService(),
                 bookUrl = intent.getStringExtra("bookUrl").orEmpty(),
                 chapterIndex = intent.getIntExtra("chapterIndex", -1),
                 chapterUrl = intent.getStringExtra("chapterUrl").orEmpty(),
-                chapterPosition = intent.getIntExtra("chapterPosition", -1)
+                chapterPosition = intent.getIntExtra("chapterPosition", -1),
+                originTicket = intent.getStringExtra(ReadAloudExplicitOrigin.EXTRA_TICKET)
             )
             IntentAction.prev -> prevChapter(
                 continuePlayback = intent.getBooleanExtra("continuePlayback", true)
@@ -777,11 +810,12 @@ abstract class BaseReadAloudService : BaseService(),
             IntentAction.addTimer -> addTimer()
             IntentAction.setTimer -> setTimer(intent.getIntExtra("minute", 0))
             IntentAction.stop -> {
+                explicitStartOrigin.revoke()
                 reconcileReadAloudWakeLocks(requestPlayback = false)
                 sleepTimer.cancel()
                 skipDestroyProgressUpload =
                     intent.getStringExtra(IntentAction.stopReason) == IntentAction.stopReasonBookSwitch
-                stopSelf()
+                stopWithOriginRevoked()
             }
         }
         if (stopping) {
@@ -789,7 +823,13 @@ abstract class BaseReadAloudService : BaseService(),
         } else {
             syncReadAloudFloatingWindow(requestPermission = true)
         }
-        return super.onStartCommand(intent, flags, startId)
+        // BaseService logs intent.toUri(0), which serializes extras. Strip
+        // only the process-local ticket from a copy; legacy extras and the
+        // caller's Intent remain untouched.
+        val legacyIntent = if (intent?.hasExtra(ReadAloudExplicitOrigin.EXTRA_TICKET) == true) {
+            Intent(intent).apply { removeExtra(ReadAloudExplicitOrigin.EXTRA_TICKET) }
+        } else intent
+        return super.onStartCommand(legacyIntent, flags, startId)
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -1472,25 +1512,46 @@ abstract class BaseReadAloudService : BaseService(),
         bookUrl: String,
         chapterIndex: Int,
         chapterUrl: String,
-        chapterPosition: Int
+        chapterPosition: Int,
+        originTicket: String?
     ) {
-        val book = ReadBook.book ?: return
+        val requestedOriginPosition = ReadAloudStartPosition(bookUrl, chapterIndex, chapterUrl, chapterPosition)
+        // Do not let a replaced/stopping service consume a newer owner's ticket.
+        val admission = explicitStartOrigin.begin(requestedOriginPosition) {
+            activeInstance === this && isRun
+        }
+        // Consume only in the exact still-owning service, even when the
+        // explicit token itself mismatches the validated position.
+        val origin = explicitStartOrigin.consumeForAdmission(admission,
+            { activeInstance === this && isRun }
+        ) { ReadAloudExplicitOrigin.registry.consume(originTicket, requestedOriginPosition) }
+        val book = ReadBook.book ?: run {
+            explicitStartOrigin.cancel(admission)
+            return
+        }
         if (book.bookUrl != bookUrl ||
             chapterIndex !in 0 until ReadBook.chapterSize ||
             chapterPosition < 0
         ) {
-            if (contentList.isEmpty()) stopSelf()
+            explicitStartOrigin.cancel(admission)
+            if (contentList.isEmpty()) stopWithOriginRevoked()
             return
         }
 
+        // A new position request without an exact explicit start cannot inherit
+        // old attribution. Actual playback behavior is unchanged.
+        // Admission already cleared earlier attribution for this request.
         // Invalidate any asynchronous preparation from the old playback session before
         // changing the global ReadBook chapter state.
         synchronized(nextRolePrewarmLock) { pendingNaturalNext=null;discardNextRoleWork() }
         val pendingSessionId = beginReadAloudSession(bookUrl, null)
         prepareChapterTransition(continuePlayback = true)
 
+        val originEligible = AtomicBoolean(true)
         fun failPendingRequest(message: String) {
             if (activeSessionId != pendingSessionId) return
+            originEligible.set(false)
+            explicitStartOrigin.cancel(admission)
             markReadAloudStartUnavailable(0, 0, message)
         }
 
@@ -1523,6 +1584,12 @@ abstract class BaseReadAloudService : BaseService(),
             val targetPageStart = chapter.getReadLength(targetPageIndex)
             val targetStartPos = (safePosition - targetPageStart).coerceAtLeast(0)
             ReadBook.durChapterPos = safePosition
+            // The actual validated chapter/start must match the UI receipt.
+            // A clamped position or a previously failed request gets no origin.
+            explicitStartOrigin.adopt(
+                admission, origin.takeIf { originEligible.get() && safePosition == chapterPosition },
+                requestedOriginPosition
+            ) { ownsOriginService(bookUrl) && activeSessionId == pendingSessionId }
             newReadAloud(
                 play = true,
                 pageIndex = targetPageIndex,
@@ -1674,7 +1741,7 @@ abstract class BaseReadAloudService : BaseService(),
             }
 
             override fun onStop() {
-                stopSelf()
+                stopWithOriginRevoked()
             }
 
             override fun onCustomAction(action: String, extras: Bundle?) {
@@ -1861,7 +1928,7 @@ abstract class BaseReadAloudService : BaseService(),
             } catch (e: Exception) {
                 AppLog.put("创建朗读通知出错,${e.localizedMessage}", e, true)
                 //创建通知出错不结束服务就会崩溃,服务必须绑定通知
-                stopSelf()
+                stopWithOriginRevoked()
             }
         }
     }
@@ -1883,7 +1950,7 @@ abstract class BaseReadAloudService : BaseService(),
         prepareChapterTransition(continuePlayback)
         if (!ReadBook.moveToNextChapter(true, fromReadAloud = true)) {
             synchronized(nextRolePrewarmLock) { pendingNaturalNext=null;discardNextRoleWork() }
-            stopSelf()
+            stopWithOriginRevoked()
         }
     }
 

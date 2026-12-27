@@ -154,7 +154,11 @@ class ReaderMenuOpeningDeviceTest {
         .put("bottomReadyMs",it.bottomReadyMs ?: JSONObject.NULL)
         .put("top",openingRecording(it.top)).put("bottom",openingRecording(it.bottom))
         .put("topSize",stageSize(it.topSize)).put("bottomSize",stageSize(it.bottomSize))
-        .put("topPixels",it.topPixels).put("bottomPixels",it.bottomPixels)} ?: JSONObject.NULL
+        .put("topPixels",it.topPixels).put("bottomPixels",it.bottomPixels)
+        .put("insets",JSONObject().put("rootTop",it.insets.rootTop).put("rootBottom",it.insets.rootBottom)
+            .put("insetTop",it.insets.insetTop).put("insetBottom",it.insets.insetBottom)
+            .put("topTop",it.insets.topTop.toDouble()).put("topBottom",it.insets.topBottom.toDouble())
+            .put("bottomTop",it.insets.bottomTop.toDouble()).put("bottomBottom",it.insets.bottomBottom.toDouble()))} ?: JSONObject.NULL
     private fun stages(s:ReadMenu.OpeningStageTrace?):Any=s?.let{JSONObject()
         .put("topMeasure",stageSize(it.topMeasure)).put("bottomMeasure",stageSize(it.bottomMeasure))
         .put("positivePlanMs",it.positivePlanMs ?: JSONObject.NULL)
@@ -509,7 +513,14 @@ class ReaderMenuOpeningDeviceTest {
                         val settledStages=checkNotNull(settledTriple.second)
                         assertNotNull("Actual top native callback received by settled",settledStages.topReadyCallbackMs)
                         assertNotNull("Actual bottom native callback received by settled",settledStages.bottomReadyCallbackMs)
-                        assertNotNull("Exact current native recording and committed palette at draw",observation.stages?.drawProof)
+                        val insetProof = checkNotNull(observation.stages?.drawProof).insets
+                        assertTrue("Fixture has nonzero system bar insets",insetProof.insetTop>0&&insetProof.insetBottom>0)
+                        val safeTop = insetProof.rootTop+insetProof.insetTop
+                        val safeBottom = insetProof.rootBottom-insetProof.insetBottom
+                        assertTrue("Actual first top and bottom cards are within stable system-bar safe window",
+                            safeTop<safeBottom && insetProof.topTop>=safeTop && insetProof.topBottom<=safeBottom &&
+                                insetProof.bottomTop>=safeTop && insetProof.bottomBottom<=safeBottom &&
+                                insetProof.topTop<insetProof.topBottom && insetProof.bottomTop<insetProof.bottomBottom)
                         requireGlass(settled)
                         assertEquals(first.epoch,settled.epoch);assertEquals(first.firstVisible,settled.firstVisible)
                         assertEquals(first.firstVisibleTopRevision,settled.firstVisibleTopRevision)

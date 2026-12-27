@@ -26,7 +26,12 @@ enum class KnowledgeRowStatus(val label: String) {
     NEW("新增"), PRESERVE("保留"), REVIEW("待确认"), CONFLICT("冲突"), MISSING("未匹配")
 }
 enum class KnowledgeRelationScope(val label: String) { READ("已读章节"), CUSTOM("指定章节"), FULL("全书") }
-enum class KnowledgeCastingPolicy(val label: String) { PRESERVE("保留现有配音"), EXACT("优先同款音色"), REASSIGN("重新分配") }
+enum class KnowledgeCastingPolicy(val label: String) {
+    PRESERVE("自动补齐未配音"),
+    EXACT("优先同款音色"), // old internal alias; not shown as a separate policy
+    REASSIGN_AUTO("重配已有自动配音"),
+    REASSIGN("逐项换音色")
+}
 enum class KnowledgeVoiceMatch(val label: String) { EXACT("同款"), SIMILAR("相似替代"), MANUAL("本地音色") }
 
 data class KnowledgeUiField(val key: String, val label: String, val value: String)
@@ -55,6 +60,8 @@ data class KnowledgeUiHistory(
     val reason: String = ""
 )
 data class KnowledgeUiGroup(val id: String, val label: String, val selected: Boolean = true)
+data class KnowledgeUiPoolSource(val id: String, val label: String, val count: Int, val selected: Boolean = false)
+data class KnowledgeUiVoiceExclusion(val id: String, val label: String, val subtitle: String, val excluded: Boolean = false)
 data class KnowledgeImportUiState(
     val mode: KnowledgeUiMode = KnowledgeUiMode.ROLES,
     val stage: KnowledgeUiStage = KnowledgeUiStage.SOURCE,
@@ -83,7 +90,15 @@ data class KnowledgeImportUiState(
     val error: String = "",
     val canParse: Boolean = false,
     val canAnalyze: Boolean = false,
-    val canConfirm: Boolean = false
+    val canConfirm: Boolean = false,
+    val poolOpen: Boolean = false,
+    val poolSources: List<KnowledgeUiPoolSource> = emptyList(),
+    val groupDraft: Boolean = false,
+    val castingSummary: List<String> = emptyList(),
+    val preferSelectedGroups: Boolean = false,
+    val exclusionsOpen: Boolean = false,
+    val voiceExclusions: List<KnowledgeUiVoiceExclusion> = emptyList(),
+    val missingExclusionCount: Int = 0
 )
 sealed interface KnowledgeUiAction {
     object Back : KnowledgeUiAction
@@ -100,6 +115,16 @@ sealed interface KnowledgeUiAction {
     object Export : KnowledgeUiAction
     object BrowseReviews : KnowledgeUiAction
     object SuggestGroups : KnowledgeUiAction
+    object OpenPool : KnowledgeUiAction
+    object ClosePool : KnowledgeUiAction
+    object PreviewPoolGroups : KnowledgeUiAction
+    object ManageGroups : KnowledgeUiAction
+    object RefreshCastingPool : KnowledgeUiAction
+    object ToggleExclusions : KnowledgeUiAction
+    object ClearExclusions : KnowledgeUiAction
+    data class PreferGroupsChanged(val enabled: Boolean) : KnowledgeUiAction
+    data class VoiceExclusionChanged(val id: String, val excluded: Boolean) : KnowledgeUiAction
+    data class PoolSourceChanged(val id: String, val selected: Boolean) : KnowledgeUiAction
     data class PasteSource(val text: String) : KnowledgeUiAction
     data class ConditionsChanged(val text: String) : KnowledgeUiAction
     data class ScopeChanged(val scope: KnowledgeRelationScope) : KnowledgeUiAction
@@ -144,14 +169,14 @@ fun KnowledgeImportScreen(state: KnowledgeImportUiState, onAction: (KnowledgeUiA
     }
     val title = when (state.stage) {
         KnowledgeUiStage.SOURCE -> state.mode.title
-        KnowledgeUiStage.PREVIEW -> "核对与确认"
+        KnowledgeUiStage.PREVIEW -> if (state.groupDraft) "核对推荐分组" else "核对与确认"
         KnowledgeUiStage.RESULT -> "操作结果"
         KnowledgeUiStage.HISTORY -> "操作记录"
         KnowledgeUiStage.UNDO_PREVIEW -> "撤销预览"
     }
     CharacterScaffold(
         title = title,
-        subtitle = state.bookTitle,
+        subtitle = if (state.groupDraft) "新分组供全局使用 · 先保持停用" else state.bookTitle,
         onBack = { if (!state.busy) onAction(KnowledgeUiAction.Back) },
         actions = {
             if (state.stage == KnowledgeUiStage.SOURCE || state.stage == KnowledgeUiStage.RESULT) {
@@ -198,7 +223,7 @@ fun KnowledgeImportScreen(state: KnowledgeImportUiState, onAction: (KnowledgeUiA
                             onAction(KnowledgeUiAction.AnalyzeAi)
                         }
                     } else if (state.mode == KnowledgeUiMode.CASTING) {
-                        KnowledgePrimary("预览配音方案", state.canParse && !state.busy, style) {
+                        KnowledgePrimary("预览配音方案", state.canParse && state.voiceExclusions.any { !it.excluded } && !state.busy, style) {
                             onAction(KnowledgeUiAction.ParseSource)
                         }
                     } else {
@@ -228,14 +253,14 @@ fun KnowledgeImportScreen(state: KnowledgeImportUiState, onAction: (KnowledgeUiA
                             state.warnings.forEach { Text(it, color = style.colors.danger) }
                             Text("可在操作记录中查看撤销选项。", color = style.colors.subText)
                         }
-                        KnowledgeTextAction(onClick = { onAction(KnowledgeUiAction.Export) }, enabled = !state.busy) {
+                        if (!state.groupDraft) KnowledgeTextAction(onClick = { onAction(KnowledgeUiAction.Export) }, enabled = !state.busy) {
                             Text("导出本次结果", color = style.colors.accent)
                         }
                         if (state.lastBatchId.isNotBlank()) KnowledgeTextAction(onClick = {
                             onAction(KnowledgeUiAction.OpenUndo(state.lastBatchId))
                         }, enabled = !state.busy) { Text("撤销本次操作", color = style.colors.accent) }
                     }
-                    KnowledgePrimary("完成", !state.busy, style) { onAction(KnowledgeUiAction.Done) }
+                    KnowledgePrimary(if (state.groupDraft) "返回配音设置" else "完成", !state.busy, style) { onAction(KnowledgeUiAction.Done) }
                 }
                 KnowledgeUiStage.HISTORY -> {
                     LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -271,6 +296,7 @@ fun KnowledgeImportScreen(state: KnowledgeImportUiState, onAction: (KnowledgeUiA
         AlertDialog(onDismissRequest = { confirm = false },
             title = { Text(if (undo) "撤销整批变更？" else "应用所选变更？") },
             text = { Text(if (undo) "撤销整个操作批次，不支持部分撤销。若有后续修改或音色已不可用，本批不会覆盖。"
+                else if (state.groupDraft) "仅创建已明确勾选的新分组，默认停用，不改原分组或任何角色配音。"
                 else "仅应用本次明确选择的 ${state.rows.count { it.selected && it.selectable }} 项。未选择的角色与音色不应受到影响。") },
             confirmButton = { KnowledgeTextAction(onClick = { confirm = false; onAction(KnowledgeUiAction.Confirm) },
                 enabled = KnowledgePresentationPolicy.canConfirm(state.busy, state.canConfirm,
@@ -328,23 +354,103 @@ private fun KnowledgeSource(state: KnowledgeImportUiState, style: CharacterStyle
             KnowledgeSwitch(state.allowWeb, { action(KnowledgeUiAction.AllowWebChanged(it)) }, enabled = enabled)
         }
     }
-    if (state.mode == KnowledgeUiMode.CASTING) KnowledgeCard(style) {
-        Text("处理现有配音", color = style.colors.text, fontWeight = FontWeight.Bold)
-        KnowledgeCastingPolicy.entries.forEach { policy ->
-            KnowledgeChoice(policy.label, state.castingPolicy == policy, enabled, style) {
-                action(KnowledgeUiAction.CastingPolicyChanged(policy))
+    if (state.mode == KnowledgeUiMode.CASTING) {
+        KnowledgeCard(style) {
+            Text("配音方式", color = style.colors.text, fontWeight = FontWeight.Bold)
+            listOf(KnowledgeCastingPolicy.PRESERVE, KnowledgeCastingPolicy.REASSIGN_AUTO, KnowledgeCastingPolicy.REASSIGN).forEach { policy ->
+                KnowledgeChoice(policy.label, state.castingPolicy == policy ||
+                    (state.castingPolicy == KnowledgeCastingPolicy.EXACT && policy == KnowledgeCastingPolicy.PRESERVE), enabled, style) {
+                    action(KnowledgeUiAction.CastingPolicyChanged(policy))
+                }
+            }
+            Text(when (state.castingPolicy) {
+                KnowledgeCastingPolicy.REASSIGN_AUTO -> "只为可验证的原自动配音提供新方案；手选、默认锁定和未知旧绑定不动。"
+                KnowledgeCastingPolicy.REASSIGN -> "逐项进入角色，明确选择新的本地音色；无法验证的旧绑定及锁定默认请在角色资料中处理。"
+                else -> "仅补齐真正未分配且允许自动配音的角色，不覆盖已有配音。"
+            }, color = style.colors.subText)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("允许不同角色共用音色", color = style.colors.text, modifier = Modifier.weight(1f))
+                KnowledgeSwitch(state.allowReuse, { action(KnowledgeUiAction.AllowReuseChanged(it)) }, enabled = enabled)
             }
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("允许不同角色共用音色", color = style.colors.text, modifier = Modifier.weight(1f))
-            KnowledgeSwitch(state.allowReuse, { action(KnowledgeUiAction.AllowReuseChanged(it)) }, enabled = enabled)
+        KnowledgeCard(style) {
+            Text("使用音色范围", fontWeight = FontWeight.Bold, color = style.colors.text)
+            Text("全部可用音色 ${state.voiceExclusions.size} 种 · 本次排除 ${state.voiceExclusions.count { it.excluded }} 种",
+                color = style.colors.text)
+            Text("默认从所有已验证可用的本地目录候选中选择，无需先建分组。这里只生成配音草案，不试听、不合成或新增账号授权。",
+                color = style.colors.subText)
+            if (state.voiceExclusions.isEmpty()) Text("没有可验证的可用音色，请检查音源后刷新。",
+                color = style.colors.subText)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                KnowledgeOutlineAction(onClick = { action(KnowledgeUiAction.ToggleExclusions) }, enabled = enabled,
+                    modifier = Modifier.weight(1f)) { Text(if (state.exclusionsOpen) "收起排除列表" else "排除不想用的音色") }
+                KnowledgeOutlineAction(onClick = { action(KnowledgeUiAction.RefreshCastingPool) }, enabled = enabled,
+                    modifier = Modifier.weight(1f)) { Text("刷新可用音色") }
+            }
+            if (state.exclusionsOpen) {
+                Text("仅影响本次候选选择；勾选后同一音色的别名也会排除，不删除原分组或既有绑定。", color = style.colors.subText)
+                if(state.missingExclusionCount>0)Text("另有 ${state.missingExclusionCount} 项此前排除的音色暂不可用，仍保留排除。",color=style.colors.subText)
+                KnowledgeTextAction(onClick={action(KnowledgeUiAction.ClearExclusions)},enabled=enabled &&
+                    (state.voiceExclusions.any{it.excluded} || state.missingExclusionCount>0)) { Text("清除本次全部排除") }
+                var query by rememberSaveable { mutableStateOf("") }
+                KnowledgeField(query,{query=it},Modifier.fillMaxWidth(),enabled=enabled,singleLine=true,label="搜索音色或来源")
+                val visible = remember(state.voiceExclusions,query) {
+                    state.voiceExclusions.filter { query.isBlank() || it.label.contains(query.trim(),true) ||
+                        it.subtitle.contains(query.trim(),true) }
+                }
+                if(visible.isEmpty()) Text("没有符合条件的音色",color=style.colors.subText)
+                else LazyColumn(Modifier.fillMaxWidth().heightIn(max=280.dp)) {
+                    items(visible,key={it.id}) { voice ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            KnowledgeCheck(voice.excluded,{action(KnowledgeUiAction.VoiceExclusionChanged(voice.id,it))},enabled=enabled)
+                            Column(Modifier.weight(1f)) {
+                                Text(voice.label,color=style.colors.text)
+                                if(voice.subtitle.isNotBlank())Text(voice.subtitle,color=style.colors.subText,fontSize=12.sp)
+                            }
+                        }
+                    }
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("优先我选择的分组",color=style.colors.text)
+                    Text("优先尝试已选组，找不到合格空闲音色时仍可使用其他可用音色。",color=style.colors.subText)
+                }
+                KnowledgeSwitch(state.preferSelectedGroups,{action(KnowledgeUiAction.PreferGroupsChanged(it))},enabled=enabled)
+            }
+            if(state.preferSelectedGroups) {
+                Text("已选优先分组 ${state.groups.count { it.selected }} 个",color=style.colors.subText)
+                if(state.groups.isEmpty())Text("暂没有启用分组，仍可使用全部其他合格音色。",color=style.colors.subText)
+                state.groups.forEach { group ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        KnowledgeCheck(group.selected, { action(KnowledgeUiAction.GroupChanged(group.id, it)) }, enabled = enabled)
+                        Text(group.label, color = style.colors.text)
+                    }
+                }
+            }
         }
-        if (state.groups.isNotEmpty()) {
-            Text("使用的音色分组", fontWeight = FontWeight.Bold, color = style.colors.text)
-            state.groups.forEach { group ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    KnowledgeCheck(group.selected, { action(KnowledgeUiAction.GroupChanged(group.id, it)) }, enabled = enabled)
-                    Text(group.label, color = style.colors.text)
+        KnowledgeCard(style) {
+            Text("音色分组管理（可选）", fontWeight = FontWeight.Bold, color = style.colors.text)
+            Text("已有分组可复用；不建分组也可以直接批量配音。",color=style.colors.subText)
+            KnowledgeOutlineAction(onClick = { action(KnowledgeUiAction.ManageGroups) }, enabled = enabled,
+                modifier = Modifier.fillMaxWidth()) { Text("管理并启用分组") }
+            KnowledgeOutlineAction(onClick = { action(if (state.poolOpen) KnowledgeUiAction.ClosePool else KnowledgeUiAction.OpenPool) },
+                enabled = enabled, modifier = Modifier.fillMaxWidth()) {
+                Text(if (state.poolOpen) "收起推荐分组" else "按当前音色自动推荐分组")
+            }
+            if (state.poolOpen) {
+                Text("明确选择本次使用的已保存 HTTP 音源。仅依据已有标签生成静态成员快照，不会自动纳入新账号、请求试听或合成；新组默认停用。插件及系统音色暂不自动推荐，可继续使用已有分组。",
+                    color = style.colors.subText)
+                if (state.poolSources.isEmpty()) Text("没有可推荐的本地目录音色。", color = style.colors.subText)
+                state.poolSources.forEach { source ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        KnowledgeCheck(source.selected, { action(KnowledgeUiAction.PoolSourceChanged(source.id, it)) }, enabled = enabled)
+                        Text("${source.label} · ${source.count} 种", color = style.colors.text, modifier = Modifier.weight(1f))
+                    }
+                }
+                KnowledgeOutlineAction(onClick = { action(KnowledgeUiAction.PreviewPoolGroups) },
+                    enabled = enabled && state.poolSources.any { it.selected }, modifier = Modifier.fillMaxWidth()) {
+                    Text("预览推荐分组")
                 }
             }
         }
@@ -413,6 +519,9 @@ private fun KnowledgePreview(state: KnowledgeImportUiState, style: CharacterStyl
         }
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp),
             contentPadding = PaddingValues(bottom = 8.dp)) {
+            if (!undo && state.castingSummary.isNotEmpty()) item {
+                KnowledgeCard(style) { state.castingSummary.forEach { Text(it, color = style.colors.text) } }
+            }
             items(state.warnings) { Text(it, color = style.colors.danger) }
             if (state.stage == KnowledgeUiStage.UNDO_PREVIEW) item {
                 Text("核对本批可撤销项；发现任一后续改动或冲突，本批不能撤销。", color = style.colors.subText)

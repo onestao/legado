@@ -166,7 +166,17 @@ def verify(path):
             else:assert first["firstVisibleMs"]<=settled_stage[key]
         proof=first_stage["drawProof"]
         assert isinstance(proof,dict) and set(proof)=={"paletteEpoch","paletteCommittedMs","palette","topReadyMs","bottomReadyMs",
-            "top","bottom","topSize","bottomSize","topPixels","bottomPixels"}
+            "top","bottom","topSize","bottomSize","topPixels","bottomPixels","insets"}
+        insets=proof["insets"]
+        assert isinstance(insets,dict) and set(insets)=={"rootTop","rootBottom","insetTop","insetBottom","topTop","topBottom","bottomTop","bottomBottom"}
+        root_top=integer(insets["rootTop"],0)
+        root_bottom=integer(insets["rootBottom"],root_top+1)
+        safe_top=root_top+integer(insets["insetTop"],1)
+        safe_bottom=root_bottom-integer(insets["insetBottom"],1)
+        assert safe_top<safe_bottom
+        for region in ("top","bottom"):
+            a,b=insets[region+"Top"],insets[region+"Bottom"]
+            assert type(a) in (int,float) and type(b) in (int,float) and safe_top<=a<b<=safe_bottom,"first card outside stable system-bar safe window"
         assert proof["paletteEpoch"]==first["epoch"]
         palette_ms=integer(proof["paletteCommittedMs"],first["startedMs"],first["firstVisibleMs"])
         glass=first["firstVisible"];palette=proof["palette"]

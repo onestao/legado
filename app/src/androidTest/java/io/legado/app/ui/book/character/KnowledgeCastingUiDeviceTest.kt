@@ -64,7 +64,8 @@ class KnowledgeCastingUiDeviceTest {
         PREVIEW_SELECTION, PREVIEW_DB, PREVIEW_CAPTURE, APPLY_OPEN, APPLY_CONFIRM, APPLY_RESULT,
         APPLY_DB, APPLY_CAPTURE, UNDO_OPEN, UNDO_PREVIEW_CAPTURE, UNDO_CONFIRM, UNDO_RESULT,
         UNDO_DB, UNDO_CAPTURE, NO_SYNTHESIS, CLEANUP_ACTIVITY, CLEANUP_DATA, CLEANUP_OFFLINE,
-        RESULT_WRITE
+        RESULT_WRITE, V3_POOL_OPEN, V3_POOL_SCOPE, V3_POOL_PREVIEW, V3_POOL_SAVE,
+        V3_AUTO_SELECT, V3_ALL_POOL_PREVIEW, V3_AUTO_PREVIEW, V3_AUTO_APPLY, V3_AUTO_UNDO
     }
     private enum class FailureKind { ASSERTION, PRECONDITION, INTERRUPTED, TIMEOUT, EXCEPTION, ERROR }
     private enum class CleanupState { NOT_STARTED, IN_PROGRESS, PASS, FAILED }
@@ -157,6 +158,33 @@ class KnowledgeCastingUiDeviceTest {
     }
     private fun text(label:String)=waitFor(label){visibleNodes().firstOrNull{exact(it,label)}}
     private fun click(label:String)=clickNode(text(label),label)
+    private fun scrollFind(label:String):AccessibilityNodeInfo{
+        for(direction in listOf(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD,AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)){
+            repeat(8){
+                val vs=visibleNodes()
+                vs.singleOrNull{exact(it,label)}?.let{return it}
+                val scroll=vs.firstOrNull{it.isScrollable&&it.actionList.any{a->a.id==direction}}
+                if(scroll!=null)scroll.performAction(direction)
+                SystemClock.sleep(250)
+            }
+        }
+        return text(label)
+    }
+    private fun scrollClick(label:String)=clickNode(scrollFind(label),label)
+    private fun refreshPoolAndWait(){
+        scrollClick("刷新可用音色")
+        var consecutive=0
+        // Fresh accessibility observations; the subsequent actual preview
+        // independently rejects the stale original source guard if refresh failed.
+        SystemClock.sleep(250)
+        waitFor("Refreshed casting pool ready"){
+            val node=visibleNodes().singleOrNull{exact(it,"预览配音方案")}?.takeIf{entry->
+                generateSequence(entry){it.parent}.any{it.isVisibleToUser&&it.isEnabled&&it.isClickable}
+            }
+            consecutive=if(node!=null)consecutive+1 else 0
+            node?.takeIf{consecutive>=2}
+        }
+    }
 
     private fun clickNode(n:AccessibilityNodeInfo,label:String){
         var v:AccessibilityNodeInfo?=n
@@ -219,6 +247,50 @@ class KnowledgeCastingUiDeviceTest {
         }
     }
 
+    private fun poolCheck(label:String):AccessibilityNodeInfo {
+        for(direction in listOf(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD,AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)){
+            repeat(8){
+                val vs=visibleNodes();visibleGroupCheck(label,vs)?.let{return it}
+                vs.firstOrNull{it.isScrollable&&it.actionList.any{a->a.id==direction}}?.performAction(direction)
+                SystemClock.sleep(250)
+            }
+        }
+        throw AssertionError("Exact source checkbox not found: "+label)
+    }
+
+    private fun visiblePrioritySwitch():AccessibilityNodeInfo? {
+        val vs=visibleNodes()
+        val title=vs.singleOrNull{exact(it,"优先我选择的分组")} ?: return null
+        val subtitle=vs.singleOrNull{exact(it,"优先尝试已选组，找不到合格空闲音色时仍可使用其他可用音色。")} ?: return null
+        val a=Rect().also(title::getBoundsInScreen);val b=Rect().also(subtitle::getBoundsInScreen)
+        return vs.singleOrNull{node->
+            if(!node.isCheckable||!node.isEnabled||!node.isClickable)false else {
+                val r=Rect().also(node::getBoundsInScreen)
+                r.left>=maxOf(a.right,b.right)-16&&r.centerY() in minOf(a.top,b.top)..maxOf(a.bottom,b.bottom)
+            }
+        }
+    }
+    private fun prioritySwitch():AccessibilityNodeInfo {
+        for(direction in listOf(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD,AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)){
+            repeat(8){
+                visiblePrioritySwitch()?.let{return it}
+                visibleNodes().firstOrNull{it.isScrollable&&it.actionList.any{a->a.id==direction}}?.performAction(direction)
+                SystemClock.sleep(250)
+            }
+        }
+        return waitFor("Exact priority toggle"){visiblePrioritySwitch()}
+    }
+    private fun enablePriority(){
+        val off=prioritySwitch();assertFalse(off.isChecked)
+        assertTrue(off.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+        var consecutive=0
+        waitFor("Explicit priority on"){
+            val node=visiblePrioritySwitch()?.takeIf{it.refresh()&&it.isChecked&&it.isVisibleToUser&&it.isEnabled}
+            consecutive=if(node!=null)consecutive+1 else 0
+            node?.takeIf{consecutive>=2}
+        }
+    }
+
     private fun explicitGroup(label:String){
         phase=Phase.GROUP_INITIAL
         val initial=groupCheck(label)
@@ -268,7 +340,16 @@ class KnowledgeCastingUiDeviceTest {
         }
     }
 
-    private fun runOwnedCasting(){
+    @Test fun actualSavedRecommendationScopeAndAutoReassignmentPreserveProtectedBindings(){
+        try { runOwnedCasting(v3=true) }
+        catch(t:Throwable){
+            rememberFailure(t)
+            runCatching { writeOwnedFailureReceipt() }
+            throw t
+        }
+    }
+
+    private fun runOwnedCasting(v3:Boolean=false){
         phase=Phase.OFFLINE_PREFLIGHT
         offline()
         phase=Phase.OUTPUT_CREATE
@@ -279,18 +360,24 @@ class KnowledgeCastingUiDeviceTest {
         val other=Book(bookUrl="casting-ui-canary:$tag",name="不同角色书-"+tag.take(8),author="另一作者-"+tag)
         val groupName="CAST选择-"+tag.take(8)
         val engineName="CAST本地目录-"+tag.take(8)
+        val recommendationName="推荐音色 · 未分类"
+        val speakerPairs=listOf("held" to "已占用音色","free" to "空闲音色") +
+            if(v3) listOf("oldauto" to "原自动音色", "aaa-blocked" to "不要用音色") else emptyList()
+        val groupPairs=if(v3) speakerPairs.filter{it.first in setOf("held","oldauto")} else speakerPairs
         val groupDao=appDb.readAloudSpeakerGroupDao
         // Do not mutate existing groups or user data; the target runner owns
         // a fresh disposable guest with no enabled user casting groups.
         check(groupDao.enabledGroups().isEmpty())
+        if(v3) check(groupDao.groups().none{it.name==recommendationName})
         check(appDb.httpTTSDao.all.none{it.id>0L}) // no configured user HTTP provider
         check(appDb.bookDao.getBook(book.bookUrl)==null&&appDb.bookDao.getBook(other.bookUrl)==null)
         phase=Phase.LOOPBACK_SETUP
         val endpoint=ServerSocket(0,8,InetAddress.getByName("127.0.0.1"))
         val engine=HttpTTS(id=HttpTTS.nextId{appDb.httpTTSDao.get(it)!=null},name=engineName,
             url="http://127.0.0.1:${endpoint.localPort}/casting-fixture-no-synthesis",contentType="audio/wav",
-            speakersJson="""[{"groupId":"fixture","groupName":"本地声明","items":[{"speakerName":"已占用音色","toneID":"held"},{"speakerName":"空闲音色","toneID":"free"}]}]""")
+            speakersJson="""[{"groupId":"fixture","groupName":"本地声明","items":[${speakerPairs.joinToString(","){(tone,name)->JSONObject().put("speakerName",name).put("toneID",tone).toString()}}]}]""")
         var groupId=0L;var bookKey="";var otherKey=""
+        var excludedEngine:HttpTTS?=null
         var scenario:ActivityScenario<BookCharacterManageActivity>?=null
         var receipt:JSONObject?=null
         val ownedRows=linkedMapOf<Long,String>()
@@ -311,20 +398,29 @@ class KnowledgeCastingUiDeviceTest {
             check(appDb.knowledgeDao.all().none{it.scope==bookKey||it.scope==otherKey})
             phase=Phase.CATALOG_SEED
             appDb.httpTTSDao.insertRestoredSource(engine)
-            groupId=groupDao.insertRestoredGroup(ReadAloudSpeakerGroup(name=groupName,enabled=true,castingGender="neutral"))
+            if(v3){
+                val extra=HttpTTS(id=HttpTTS.nextId{appDb.httpTTSDao.get(it)!=null},name="CAST不选目录-"+tag.take(8),
+                    url="http://127.0.0.1:${endpoint.localPort}/casting-fixture-excluded",contentType="audio/wav",
+                    speakersJson="""[{"groupId":"excluded","groupName":"未选来源","items":[{"speakerName":"未选音色","toneID":"excluded"}]}]""")
+                excludedEngine=extra
+                appDb.httpTTSDao.insertRestoredSource(extra)
+            }
+            groupId=groupDao.insertRestoredGroup(ReadAloudSpeakerGroup(name=groupName,enabled=!v3,castingGender="neutral"))
             check(groupId>0L)
-            groupDao.insertRestoredGroupItems(listOf("held" to "已占用音色","free" to "空闲音色").mapIndexed{index,p->
+            groupDao.insertRestoredGroupItems(groupPairs.mapIndexed{index,p->
                 ReadAloudSpeakerGroupItem(groupId=groupId,engineType=SpeechRoute.ENGINE_HTTP,engineValue=engine.id.toString(),
                     engineName=engineName,speakerName=p.second,toneID=p.first,sourceGroupId="fixture",
                     sourceGroupName="本地声明",sortOrder=index)
             })
-            val group=SpeechVoiceGroupRepository.managedGroups(appDb.httpTTSDao.all).single{it.group.id==groupId}
+            val group=SpeechVoiceGroupRepository.managedGroups(appDb.httpTTSDao.all,enabledOnly=!v3).single{it.group.id==groupId}
             // The synthetic name has no gender marker. Unknown roles require an
             // explicitly neutral group; AUTO would correctly reject this fixture.
             assertEquals("neutral",group.group.castingGender)
-            assertEquals(setOf("held","free"),group.routes.map{it.toneID}.toSet())
+            assertEquals(groupPairs.map{it.first}.toSet(),group.routes.map{it.toneID}.toSet())
             val held=group.routes.single{it.toneID=="held"}.copy(source=SpeechRoute.SOURCE_MANUAL)
-            val free=group.routes.single{it.toneID=="free"}.copy(source=SpeechRoute.SOURCE_AUTO)
+            val free=(if(v3) io.legado.app.help.readaloud.speech.SpeechVoiceCatalogRepository.httpGroups(listOf(engine))
+                .single().options.single{it.toneID=="free"}.toRoute() else group.routes.single{it.toneID=="free"})
+                .copy(source=SpeechRoute.SOURCE_AUTO)
             assertTrue(SpeechRouteAvailability.isPlayable(held)&&SpeechRouteAvailability.isPlayable(free))
             phase=Phase.ROLE_SEED
             val blank=insert(bookKey,"空白角色")
@@ -332,9 +428,10 @@ class KnowledgeCastingUiDeviceTest {
             insert(bookKey,"已配置角色",held.toJson())
             insert(bookKey,"手动默认角色",policy=BookCharacter.VOICE_BINDING_MANUAL_DEFAULT)
             insert(bookKey,"未知旧绑定","unrecognized-fixture-$tag")
+            val auto=if(v3) insert(bookKey,"原自动配音角色",group.routes.single{it.toneID=="oldauto"}.copy(source=SpeechRoute.SOURCE_AUTO).toJson()) else null
             insert(otherKey,"空白角色")
             val before=roles(bookKey);val otherBefore=roles(otherKey)
-            assertEquals(4,before.size);assertEquals(1,otherBefore.size)
+            assertEquals(if(v3)5 else 4,before.size);assertEquals(1,otherBefore.size)
             phase=Phase.LIBRARY_LAUNCH
             val entry=Intent(context,BookCharacterManageActivity::class.java)
                 .putExtra(BookCharacterManageActivity.EXTRA_BOOK_URL,book.bookUrl)
@@ -346,6 +443,108 @@ class KnowledgeCastingUiDeviceTest {
             click("批量配音");text("适配角色配音");text(book.name)
             phase=Phase.CAST_OWNER
             assertCastingOwner(book.bookUrl,bookKey)
+            if(v3){
+                val initialGroups=groupDao.groups();val initialItems=groupDao.items()
+                phase=Phase.V3_POOL_OPEN
+                scrollClick("按当前音色自动推荐分组")
+                phase=Phase.V3_POOL_SCOPE
+                val chosenLabel="$engineName · 4 种"
+                val excludedLabel="${checkNotNull(excludedEngine).name} · 1 种"
+                val chosenSource=poolCheck(chosenLabel);assertFalse(chosenSource.isChecked)
+                assertTrue(chosenSource.performAction(AccessibilityNodeInfo.ACTION_CLICK));awaitGroupChecked(chosenLabel,true)
+                assertFalse(poolCheck(excludedLabel).isChecked)
+                phase=Phase.V3_POOL_PREVIEW
+                scrollClick("预览推荐分组");text("核对推荐分组");text("共选择 0 项")
+                assertEquals(initialGroups,groupDao.groups());assertEquals(initialItems,groupDao.items())
+                assertEquals(before,roles(bookKey));assertTrue(KnowledgeStore.instance.history(bookKey).isEmpty())
+                scrollClick("全选当前");text("共选择 1 项")
+                // New unclassified metadata must not fabricate neutral gender.
+                scrollFind(recommendationName);capture("01-pool-preview")
+                phase=Phase.V3_POOL_SAVE
+                click("确认应用");clickDialog("应用所选变更？","确认应用");text("已创建 1 个停用分组。")
+                val recommended=groupDao.groups().single{it.name==recommendationName}
+                assertFalse(recommended.enabled);assertEquals("auto",recommended.castingGender)
+                assertEquals(initialGroups,groupDao.groups().filter{it.id!=recommended.id})
+                assertEquals(initialItems,groupDao.items().filter{it.groupId!=recommended.id})
+                val newItems=groupDao.itemsByGroup(recommended.id)
+                assertEquals(speakerPairs.map{it.first}.toSet(),newItems.map{it.toneID}.toSet())
+                assertTrue(newItems.all{it.engineType==SpeechRoute.ENGINE_HTTP&&it.engineValue==engine.id.toString()})
+                assertEquals(excludedEngine,appDb.httpTTSDao.get(checkNotNull(excludedEngine).id))
+                assertEquals(before,roles(bookKey));assertEquals(otherBefore,roles(otherKey))
+                val groupBatch=KnowledgeStore.instance.history(bookKey).single()
+                assertEquals(KnowledgeStore.GROUP,groupBatch.changes.single().target.kind)
+                capture("02-pool-created")
+                phase=Phase.V3_AUTO_SELECT
+                click("返回配音设置");text("适配角色配音")
+                // Creating a disabled group changes the source snapshot. An
+                // explicit refresh establishes a new all-pool selection lease.
+                refreshPoolAndWait()
+                scrollClick("重配已有自动配音")
+                // Neither disabled group is enabled. The default all-voices
+                // preview must still work, including explicitly ungrouped free.
+                assertTrue(groupDao.enabledGroups().isEmpty())
+                assertFalse(prioritySwitch().isChecked)
+                scrollClick("排除不想用的音色")
+                for(label in listOf("不要用音色","未选音色")){
+                    val off=poolCheck(label);assertFalse(off.isChecked)
+                    assertTrue(off.performAction(AccessibilityNodeInfo.ACTION_CLICK));awaitGroupChecked(label,true)
+                }
+                scrollClick("收起排除列表")
+                phase=Phase.V3_ALL_POOL_PREVIEW
+                click("预览配音方案");text("核对与确认");text("共选择 1 项")
+                scrollFind("原自动音色 → 空闲音色")
+                assertEquals(before,roles(bookKey));assertEquals(otherBefore,roles(otherKey))
+                assertEquals(1,KnowledgeStore.instance.history(bookKey).size)
+                click("取消，返回上一步");text("适配角色配音")
+                // Controlled fixture setup only: enable exactly the original
+                // occupied-only group, leaving the recommendation disabled.
+                requireOwner()
+                val oldGroup=groupDao.groups().single{it.id==groupId&&it.name==groupName}
+                assertFalse(oldGroup.enabled);groupDao.updateGroup(oldGroup.copy(enabled=true))
+                assertEquals(setOf(groupId),groupDao.enabledGroups().map{it.id}.toSet())
+                assertFalse(groupDao.groups().single{it.id==recommended.id}.enabled)
+                assertTrue(groupDao.itemsByGroup(groupId).none{it.toneID=="free"})
+                refreshPoolAndWait()
+                // The explicit exclusions survive refresh of a changed group snapshot.
+                scrollClick("排除不想用的音色")
+                assertTrue(poolCheck("不要用音色").isChecked);assertTrue(poolCheck("未选音色").isChecked)
+                scrollClick("收起排除列表")
+                // Re-enter explicit priority after catalogue refresh; new group
+                // selection starts unchecked, and exclusions remain in force.
+                enablePriority()
+                val priorGroup=groupCheck(groupName);assertFalse(priorGroup.isChecked)
+                assertTrue(priorGroup.performAction(AccessibilityNodeInfo.ACTION_CLICK));awaitGroupChecked(groupName,true)
+                phase=Phase.V3_AUTO_PREVIEW
+                click("预览配音方案");text("核对与确认");text("共选择 1 项")
+                scrollFind("原自动音色 → 空闲音色")
+                assertEquals(before,roles(bookKey));assertEquals(otherBefore,roles(otherKey))
+                assertEquals(1,KnowledgeStore.instance.history(bookKey).size)
+                capture("03-auto-preview")
+                phase=Phase.V3_AUTO_APPLY
+                click("确认应用");clickDialog("应用所选变更？","确认应用");text("已保存 1 项修改。")
+                val oldAuto=checkNotNull(auto);val after=roles(bookKey);val assigned=after.single{it.id==oldAuto.id}
+                assertEquals(free,SpeechRoute.fromJson(assigned.speechRouteJson))
+                assertEquals(oldAuto,assigned.copy(speechRouteJson=oldAuto.speechRouteJson,updatedAt=oldAuto.updatedAt))
+                assertEquals(before.filter{it.id!=oldAuto.id},after.filter{it.id!=oldAuto.id});assertEquals(otherBefore,roles(otherKey))
+                val autoBatch=KnowledgeStore.instance.history(bookKey).single{it.id!=groupBatch.id}
+                assertEquals(oldAuto.entityUuid,autoBatch.changes.single().target.entityUuid)
+                capture("04-auto-applied")
+                phase=Phase.V3_AUTO_UNDO
+                click("撤销本次操作");text("撤销预览");click("确认撤销整批");clickDialog("撤销整批变更？","确认撤销")
+                text("已撤销 1 项。后续修改未被覆盖。")
+                assertEquals(before,roles(bookKey));assertEquals(otherBefore,roles(otherKey))
+                assertTrue(KnowledgeStore.instance.history(bookKey).single{it.id==autoBatch.id}.undoneAt>0L)
+                assertFalse(groupDao.groups().single{it.id==recommended.id}.enabled)
+                capture("05-auto-restored")
+                receipt=JSONObject().put("entry","SAVED_GROUP_AND_AUTO_REASSIGN").put("sourceSelectionExplicit",true)
+                    .put("excludedSourcePreserved",true).put("groupPreviewNoWrites",true).put("createdDisabledGroups",1)
+                    .put("existingGroupsPreserved",true).put("allPoolWithoutEnabledGroups",true)
+                    .put("excludedVoicesRespected",true).put("priorityFallbackUngrouped",true)
+                    .put("fixturePriorityGroupEnabled",true).put("autoPreviewNoWrites",true).put("appliedAuto",1)
+                    .put("restoredAuto",1).put("protectedRolesPreserved",true).put("otherBookUnchanged",true)
+                    .put("existingSeatReserved",true).put("autoSource",true).put("loopbackConnections",0)
+            } else {
+            enablePriority()
             explicitGroup(groupName)
             phase=Phase.PREVIEW_REQUEST
             click("预览配音方案")
@@ -390,15 +589,16 @@ class KnowledgeCastingUiDeviceTest {
             assertEquals(batch.id,undone.id);assertTrue(undone.undoneAt>0L)
             phase=Phase.UNDO_CAPTURE
             capture("04-restored")
+            receipt=JSONObject().put("entry","ROLE_LIBRARY_BATCH_CASTING").put("selectedGroupExplicitly",true)
+                .put("previewNoWrites",true).put("roles",4).put("applied",1).put("restored",1)
+                .put("otherBookUnchanged",true).put("boundAndManualAndUnknownPreserved",true)
+                .put("existingSeatReserved",true).put("autoSource",true).put("loopbackConnections",0)
+            }
             phase=Phase.NO_SYNTHESIS
             offline()
             endpoint.soTimeout=200
             try{endpoint.accept().use{fail("Unexpected synthesis request to synthetic loopback endpoint")}}
             catch(_:SocketTimeoutException){}
-            receipt=JSONObject().put("entry","ROLE_LIBRARY_BATCH_CASTING").put("selectedGroupExplicitly",true)
-                .put("previewNoWrites",true).put("roles",4).put("applied",1).put("restored",1)
-                .put("otherBookUnchanged",true).put("boundAndManualAndUnknownPreserved",true)
-                .put("existingSeatReserved",true).put("autoSource",true).put("loopbackConnections",0)
         } catch(t:Throwable){
             rememberFailure(t)
             throw t
@@ -417,19 +617,28 @@ class KnowledgeCastingUiDeviceTest {
             }
             if(bookKey.isNotBlank()){
                 val records=appDb.knowledgeDao.all().filter{it.scope==bookKey}
-                check(records.all{it.kind==KnowledgeStore.BATCH}&&records.size<=1)
+                check(records.all{it.kind==KnowledgeStore.BATCH}&&records.size<=(if(v3)2 else 1))
                 records.forEach{appDb.knowledgeDao.delete(it.id)}
             }
+            if(v3) groupDao.groups().singleOrNull{it.name==recommendationName}?.let{created->
+                check(!created.enabled&&created.castingGender=="auto")
+                val members=groupDao.itemsByGroup(created.id)
+                check(members.map{it.toneID}.toSet()==speakerPairs.map{it.first}.toSet()&&
+                    members.all{it.engineValue==engine.id.toString()&&it.engineType==SpeechRoute.ENGINE_HTTP})
+                groupDao.deleteItemsByGroup(created.id);groupDao.deleteGroup(created.id)
+            }
             if(groupId>0){check(groupDao.groups().singleOrNull{it.id==groupId}?.name==groupName)
-                check(groupDao.itemsByGroup(groupId).all{it.engineValue==engine.id.toString()&&it.toneID in setOf("held","free")})
+                check(groupDao.itemsByGroup(groupId).all{it.engineValue==engine.id.toString()&&it.toneID in groupPairs.map{p->p.first}.toSet()})
                 groupDao.deleteItemsByGroup(groupId);groupDao.deleteGroup(groupId)}
             appDb.httpTTSDao.get(engine.id)?.let{check(it==engine);appDb.httpTTSDao.delete(it)}
+            excludedEngine?.let{extra->appDb.httpTTSDao.get(extra.id)?.let{check(it==extra);appDb.httpTTSDao.delete(it)}}
             appDb.bookDao.getBook(book.bookUrl)?.let{check(it.name==book.name&&it.author==book.author);appDb.bookDao.delete(it)}
             appDb.bookDao.getBook(other.bookUrl)?.let{check(it.name==other.name&&it.author==other.author);appDb.bookDao.delete(it)}
             check(bookKey.isBlank()||roles(bookKey).isEmpty())
             check(otherKey.isBlank()||roles(otherKey).isEmpty())
             check(appDb.knowledgeDao.all().none{it.scope==bookKey||it.scope==otherKey})
             check(groupId==0L||groupDao.groups().none{it.id==groupId})
+            if(v3)check(groupDao.groups().none{it.name==recommendationName}&&excludedEngine?.let{appDb.httpTTSDao.get(it.id)==null}!=false)
             check(appDb.httpTTSDao.get(engine.id)==null&&appDb.bookDao.getBook(book.bookUrl)==null&&appDb.bookDao.getBook(other.bookUrl)==null)
             phase=Phase.CLEANUP_OFFLINE
             offline()

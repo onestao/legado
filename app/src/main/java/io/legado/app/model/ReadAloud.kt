@@ -3,6 +3,7 @@ package io.legado.app.model
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.os.SystemClock
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.EventBus
 import io.legado.app.constant.IntentAction
@@ -10,6 +11,8 @@ import io.legado.app.data.appDb
 import io.legado.app.data.entities.HttpTTS
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.readaloud.speech.SpeechRoute
+import io.legado.app.help.readaloud.speech.ReadAloudOriginRegistry
+import io.legado.app.help.readaloud.speech.ReadAloudStartPosition
 import io.legado.app.help.readaloud.speech.SpeechRouteAvailability
 import io.legado.app.help.readaloud.speech.SpeechRouteSanitizer
 import io.legado.app.help.readaloud.speech.SpeechVoiceCatalogRepository
@@ -22,6 +25,13 @@ import io.legado.app.utils.postEvent
 import io.legado.app.utils.startForegroundServiceCompat
 import io.legado.app.utils.toastOnUi
 import splitties.init.appCtx
+import java.util.UUID
+
+/** A process-local provenance issuer, never a paid/send authority. */
+internal object ReadAloudExplicitOrigin {
+    const val EXTRA_TICKET = "reader-explicit-start-origin-ticket"
+    val registry = ReadAloudOriginRegistry({ SystemClock.elapsedRealtime() }) { UUID.randomUUID().toString() }
+}
 
 object ReadAloud {
     private var aloudClass: Class<*> = getReadAloudClass()
@@ -144,6 +154,21 @@ object ReadAloud {
         chapterIndex: Int,
         chapterUrl: String,
         chapterPosition: Int
+    ) = startPosition(context, bookUrl, chapterIndex, chapterUrl, chapterPosition, null)
+
+    /** Only a verified explicit UI new-start callback may use this entry.
+     * It attributes the start; it does not authorize spending or sends. */
+    internal fun playFromExplicitUserStartPosition(
+        context: Context, bookUrl: String, chapterIndex: Int, chapterUrl: String, chapterPosition: Int
+    ) {
+        val position = ReadAloudStartPosition(bookUrl, chapterIndex, chapterUrl, chapterPosition)
+        val ticket = runCatching { ReadAloudExplicitOrigin.registry.issue(position) }.getOrNull()
+        startPosition(context, bookUrl, chapterIndex, chapterUrl, chapterPosition, ticket)
+    }
+
+    private fun startPosition(
+        context: Context, bookUrl: String, chapterIndex: Int, chapterUrl: String,
+        chapterPosition: Int, originTicket: String?
     ) {
         val intent = Intent(context, aloudClass)
         intent.action = IntentAction.playFromPosition
@@ -151,9 +176,11 @@ object ReadAloud {
         intent.putExtra("chapterIndex", chapterIndex)
         intent.putExtra("chapterUrl", chapterUrl)
         intent.putExtra("chapterPosition", chapterPosition)
+        if (originTicket != null) intent.putExtra(ReadAloudExplicitOrigin.EXTRA_TICKET, originTicket)
         try {
             context.startForegroundServiceCompat(intent)
         } catch (e: Exception) {
+            ReadAloudExplicitOrigin.registry.discard(originTicket)
             val msg = "启动选句朗读出错\n${e.localizedMessage}"
             AppLog.put(msg, e)
             context.toastOnUi(msg)
@@ -177,6 +204,7 @@ object ReadAloud {
     }
 
     fun stop(context: Context) {
+        ReadAloudExplicitOrigin.registry.invalidate()
         if (BaseReadAloudService.isRun) {
             val intent = Intent(context, aloudClass)
             intent.action = IntentAction.stop
@@ -185,6 +213,7 @@ object ReadAloud {
     }
 
     fun stopForBookSwitch(context: Context) {
+        ReadAloudExplicitOrigin.registry.invalidate()
         if (BaseReadAloudService.isRun) {
             val intent = Intent(context, aloudClass)
             intent.action = IntentAction.stop

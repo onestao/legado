@@ -46,13 +46,16 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.only
@@ -75,11 +78,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.IntSize
 import androidx.core.graphics.toColorInt
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import io.legado.app.R
 import io.legado.app.constant.BookType
 import io.legado.app.constant.EventBus
@@ -237,9 +243,11 @@ class ReadMenu @JvmOverloads constructor(
         // menu and then populate it in a second cold pass.
         topMenuVisibility.targetState = true
         bottomMenuVisibility.targetState = true
+        // Request the system bars before mounting: their actual inset delivery is asynchronous.
+        callBack.upSystemUiVisibility()
+        ViewCompat.requestApplyInsets(this)
         menuComposition.mount()
         armStagedEntranceCommitObservation()
-        callBack.upSystemUiVisibility()
         if (!LocalConfig.readMenuHelpVersionIsLast) callBack.showHelp()
     }
 
@@ -586,6 +594,8 @@ class ReadMenu @JvmOverloads constructor(
     private var replaceRulesSupported by mutableStateOf(false)
     private var customButtonMetadata by mutableStateOf(emptyMap<Long, ReadMenuCustomButton>())
     private var bottomMenuBounds by mutableStateOf<RectF?>(null)
+    private var topMenuCoordinatesForOpening: LayoutCoordinates? = null
+    private var bottomMenuCoordinatesForOpening: LayoutCoordinates? = null
     private var colorTick by mutableIntStateOf(0)
     private var readerMenuGlassSourceState by mutableStateOf<ViewGroup?>(null)
     private var openingPhase by mutableStateOf(ReaderMenuOpeningPhase.LEGACY_SOLID)
@@ -629,12 +639,48 @@ class ReadMenu @JvmOverloads constructor(
      * Draw proof binds the already committed palette to the synchronous native
      * recording; the asynchronous notification is tracked separately. */
     internal data class OpeningStageSize(val atMs: Long, val width: Int, val height: Int)
+    internal data class OpeningInsetsProof(
+        val rootTop: Int, val rootBottom: Int, val insetTop: Int, val insetBottom: Int,
+        val topTop: Float, val topBottom: Float, val bottomTop: Float, val bottomBottom: Float
+    )
+
+    // Native capture verifies its own exact geometry. Also require the actual
+    // placed cards to fit inside the menu's eventual system-bar-safe window.
+    private fun currentOpeningInsetsProof(): OpeningInsetsProof? {
+        fun actualBounds(coordinates: LayoutCoordinates?): RectF? {
+            if (coordinates == null || !coordinates.isAttached) return null
+            val pos = coordinates.localToWindow(androidx.compose.ui.geometry.Offset.Zero)
+            val size = coordinates.size
+            return RectF(pos.x, pos.y, pos.x + size.width, pos.y + size.height)
+        }
+        val top = actualBounds(topMenuCoordinatesForOpening) ?: return null
+        val bottom = actualBounds(bottomMenuCoordinatesForOpening) ?: return null
+        if (top.width() <= 0f || top.height() <= 0f || bottom.width() <= 0f || bottom.height() <= 0f)
+            return null
+        val root = rootView
+        if (root.height <= 0 || !root.isAttachedToWindow) return null
+        val insets = ViewCompat.getRootWindowInsets(this) ?: return null
+        val stable = insets.getInsetsIgnoringVisibility(
+            WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.navigationBars())
+        val origin = IntArray(2)
+        root.getLocationInWindow(origin)
+        val rootTop = origin[1]
+        val rootBottom = rootTop + root.height
+        val safeTop = rootTop + stable.top
+        val safeBottom = rootBottom - stable.bottom
+        if (safeBottom <= safeTop || listOf(top.top, top.bottom, bottom.top, bottom.bottom).any { !it.isFinite() } ||
+            top.top < safeTop || top.bottom > safeBottom || bottom.top < safeTop || bottom.bottom > safeBottom)
+            return null
+        return OpeningInsetsProof(rootTop, rootBottom, stable.top, stable.bottom,
+            top.top, top.bottom, bottom.top, bottom.bottom)
+    }
+
     internal data class OpeningDrawProof(
         val paletteEpoch: Long, val paletteCommittedMs: Long, val palette: ReaderMenuVisibleFrame,
         val topReadyMs: Long?, val bottomReadyMs: Long?,
         val top: ReaderMenuOpeningRecording?, val bottom: ReaderMenuOpeningRecording?,
         val topSize: OpeningStageSize, val bottomSize: OpeningStageSize,
-        val topPixels: Int, val bottomPixels: Int
+        val topPixels: Int, val bottomPixels: Int, val insets: OpeningInsetsProof
     )
     internal data class OpeningStageTrace(
         val topMeasure: OpeningStageSize? = null, val bottomMeasure: OpeningStageSize? = null,
@@ -744,6 +790,8 @@ class ReadMenu @JvmOverloads constructor(
     private fun beginMenuPresentation() {
         cancelOpeningLayoutAdmission()
         presentationStarted = true
+        topMenuCoordinatesForOpening = null
+        bottomMenuCoordinatesForOpening = null
         presentationEpoch++
         if (io.legado.app.BuildConfig.DEBUG &&
             firstVisibleObserverForTest?.epoch != presentationEpoch)
@@ -784,6 +832,8 @@ class ReadMenu @JvmOverloads constructor(
         setMenuDrawWithheld(false)
         withheldGesture = false
         presentationStarted = false
+        topMenuCoordinatesForOpening = null
+        bottomMenuCoordinatesForOpening = null
         openingPreferences = null
         explicitPreferenceChange = false
         openingPhase = ReaderMenuOpeningPhase.LEGACY_SOLID
@@ -869,6 +919,7 @@ class ReadMenu @JvmOverloads constructor(
     }
 
     // region Compose content
+    @OptIn(ExperimentalLayoutApi::class)
     @Composable
     private fun ReadMenuContent() {
         val compositionColorTick = colorTick
@@ -1100,6 +1151,7 @@ class ReadMenu @JvmOverloads constructor(
                                 !isAttachedToWindow || !isShown ||
                                 !topMenuVisibility.targetState || !bottomMenuVisibility.targetState)
                                 return@ready false
+                            val insetProof = currentOpeningInsetsProof() ?: return@ready false
                             val top = measuredTop
                             val bottom = measuredBottom
                             val realPlan = ReaderMenuGlassPlan.allocateAdaptive(top,bottom,topStrength,bottomStrength)
@@ -1131,7 +1183,7 @@ class ReadMenu @JvmOverloads constructor(
                                     topRecord,bottomRecord,
                                     OpeningStageSize(readyAt,top.width,top.height),
                                     OpeningStageSize(readyAt,bottom.width,bottom.height),
-                                    realPlan.topPixels,realPlan.bottomPixels))
+                                    realPlan.topPixels,realPlan.bottomPixels,insetProof))
                                 appliedGlassPlanForTest = strength to realPlan
                                 committedFrame = palette.copy(reason = realPlan.reason)
                             }
@@ -1179,7 +1231,9 @@ class ReadMenu @JvmOverloads constructor(
                 enter = if (staged) EnterTransition.None else slideInVertically(animationSpec = spatial) { -it } + fadeIn(effects),
                 exit = if (staged) fadeOut(effects) else slideOutVertically(animationSpec = spatial) { -it } + fadeOut(effects)
             ) {
-                val statusBarHeight = WindowInsets.statusBars
+                // The menu requests both bars. Reserve their stable inset during
+                // staged opening, rather than the transient hidden-bar zero.
+                val statusBarHeight = (if (staged) WindowInsets.statusBarsIgnoringVisibility else WindowInsets.statusBars)
                     .asPaddingValues()
                     .calculateTopPadding()
                 // Keep the actual system inset separate and solid for status-icon
@@ -1198,6 +1252,9 @@ class ReadMenu @JvmOverloads constructor(
                         Box(Modifier.fillMaxWidth()
                             .padding(horizontal = sideInset, vertical = if (topRadius > 0.dp) 4.dp else 0.dp)
                             .clip(RoundedCornerShape(topRadius))
+                            .onGloballyPositioned { coordinates ->
+                                topMenuCoordinatesForOpening = coordinates
+                            }
                             .onSizeChanged {
                                 if (io.legado.app.BuildConfig.DEBUG) noteOpeningMeasure(ReaderMenuGlassSlot.TOP,it)
                                 if (measuredTop != it) measuredTop = it
@@ -1319,7 +1376,8 @@ class ReadMenu @JvmOverloads constructor(
                             }
                         }
                     } else null
-                ReadMenuBottomPanel(style = bottomStyle, backdrop = layer, foregroundModifier = foregroundMotion, onSize = {
+                ReadMenuBottomPanel(style = bottomStyle, backdrop = layer, foregroundModifier = foregroundMotion,
+                    reserveSystemBars = staged, onSize = {
                     if (io.legado.app.BuildConfig.DEBUG) noteOpeningMeasure(ReaderMenuGlassSlot.BOTTOM,it)
                     if (measuredBottom != it) measuredBottom = it
                 })
@@ -1328,11 +1386,13 @@ class ReadMenu @JvmOverloads constructor(
         } // CompositionLocalProvider
     }
 
+    @OptIn(ExperimentalLayoutApi::class)
     @Composable
     private fun ReadMenuBottomPanel(
         style: AppDialogStyle,
         backdrop: (@Composable BoxScope.() -> Unit)? = null,
         foregroundModifier: Modifier = Modifier,
+        reserveSystemBars: Boolean,
         onSize: (IntSize) -> Unit
     ) {
         val layout = if (directReader) {
@@ -1346,7 +1406,7 @@ class ReadMenu @JvmOverloads constructor(
         }
         val hasButtons = layout.firstRow.isNotEmpty() || layout.secondRow.isNotEmpty()
         val showBrightness = showBrightnessView && hasButtons
-        val navigationBarBottom = WindowInsets.navigationBars
+        val navigationBarBottom = (if (reserveSystemBars) WindowInsets.navigationBarsIgnoringVisibility else WindowInsets.navigationBars)
             .asPaddingValues()
             .calculateBottomPadding()
 
@@ -1360,6 +1420,7 @@ class ReadMenu @JvmOverloads constructor(
             backdrop = backdrop,
             foregroundModifier = foregroundModifier,
             onBounds = { coordinates ->
+                bottomMenuCoordinatesForOpening = coordinates
                 val pos = coordinates.localToWindow(androidx.compose.ui.geometry.Offset.Zero)
                 val size = coordinates.size
                 val newBounds = RectF(pos.x, pos.y, pos.x + size.width, pos.y + size.height)

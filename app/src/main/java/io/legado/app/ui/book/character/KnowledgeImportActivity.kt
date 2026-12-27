@@ -32,6 +32,7 @@ import io.legado.app.lib.dialogs.selector
 import io.legado.app.ui.book.character.compose.*
 import io.legado.app.ui.book.character.compose.KnowledgeVoiceMatch as UiVoiceMatch
 import io.legado.app.ui.book.read.config.VoiceSamplePlayer
+import io.legado.app.ui.book.read.config.SpeakerGroupManageActivity
 import io.legado.app.ui.config.AiProviderManageActivity
 import io.legado.app.ui.main.ai.AiModelConfig
 import io.legado.app.utils.getPrefString
@@ -76,9 +77,32 @@ class KnowledgeImportActivity : BaseActivity<ViewBinding>(fullScreen = false, im
         val roleMeta: List<KnowledgeRecord>, val reviews: List<KnowledgeRecord>,
         val manualTags: List<KnowledgeRecord>,
         val catalog: Map<String, KnowledgeVoiceCatalog.Entry>, val options: KnowledgeCastingOptions,
-        val explicitChoices: Map<Long, String>
+        val observedCatalogue: List<KnowledgeVoiceCatalog.Entry>, val verifiedKeys: Set<String>,
+        val explicitChoices: Map<Long, String>,
+        val proposalChanges: Map<KnowledgeStore.Target,KnowledgeStore.Change>
     )
     private var castingLease: CastingLease? = null
+    private var castingAutoRoleIds = emptySet<Long>()
+    private data class CastingPoolSnapshot(
+        val prepared: PreparedCastingCatalog, val observed: List<KnowledgeVoiceCatalog.Entry>,
+        val verifiedKeys: Set<String>, val effective: List<KnowledgeVoiceCatalog.Entry>
+    )
+    private var castingPoolSelection: CastingPoolSnapshot? = null
+    private var excludedAllocationIds = emptySet<String>()
+    private var castingReasonCounts = emptyMap<String,Int>()
+    private var poolCatalog = emptyList<KnowledgeVoiceCatalog.Entry>()
+    private var poolKeysBySource = emptyMap<String,Set<String>>()
+    private var poolSourceMatches: (() -> Boolean)? = null
+    private data class GroupLease(
+        val catalog: List<KnowledgeVoiceCatalog.Entry>, val selectedKeys: Set<String>,
+        val groups: List<Pair<Long,KnowledgeStore.VoiceGroupSnapshot>>,
+        val metadata: List<KnowledgeRecord>, val sourceMatches: () -> Boolean,
+        val proposalChanges: Map<KnowledgeStore.Target,KnowledgeStore.Change>
+    )
+    private var groupLease: GroupLease? = null
+    private val manageGroupsResult = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        if (state.mode == KnowledgeUiMode.CASTING && !state.busy) refreshCastingGroups()
+    }
     private var suggestions = emptyMap<String, KnowledgeAiVoiceRanker.Suggestion>()
     private var analyzedCaseIds = emptySet<String>()
     private var aiSummary = ""
@@ -117,7 +141,7 @@ class KnowledgeImportActivity : BaseActivity<ViewBinding>(fullScreen = false, im
                         BookCharacterIdentityMigrator.migrate(current)
                     }
                 require(key.isNotBlank() && (mode == KnowledgeUiMode.VOICE_REVIEWS || current != null)) { "未找到当前书籍" }
-                Triple(current, key, KnowledgeVoiceCatalog.load(this@KnowledgeImportActivity))
+                Triple(current, key, if(mode == KnowledgeUiMode.CASTING) emptyList() else KnowledgeVoiceCatalog.load(this@KnowledgeImportActivity))
             }
             book = data.first
             scope = data.second
@@ -125,9 +149,8 @@ class KnowledgeImportActivity : BaseActivity<ViewBinding>(fullScreen = false, im
             val saved = withContext(IO) { KnowledgeConditions.read(mode.name, scope) }
             state = state.copy(bookTitle = book?.name.orEmpty(), additionalConditions = saved, savedConditions = saved,
                 chapterStart = "1", chapterEnd = (book?.durChapterIndex ?: 0).toString(),
-                groups = catalog.flatMap { it.voice.enabledGroups }.distinctBy { it.id }.map { KnowledgeUiGroup(it.id,it.name) },
-                canAnalyze = mode == KnowledgeUiMode.RELATIONS,
-                canParse = mode == KnowledgeUiMode.CASTING)
+                canAnalyze = mode == KnowledgeUiMode.RELATIONS)
+            if(mode == KnowledgeUiMode.CASTING) installCastingPool(withContext(IO) { loadCastingPool() },initial=true)
         }
     }
 
@@ -322,18 +345,24 @@ class KnowledgeImportActivity : BaseActivity<ViewBinding>(fullScreen = false, im
         showPreview(resetSelection = !sameDraft || rows.isEmpty())
     }
 
+    private fun castingMode() = when (state.castingPolicy) {
+        KnowledgeCastingPolicy.REASSIGN_AUTO -> KnowledgeCastingMode.REASSIGN_AUTO
+        KnowledgeCastingPolicy.REASSIGN -> KnowledgeCastingMode.REASSIGN_EXPLICIT
+        else -> KnowledgeCastingMode.FILL_BLANKS
+    }
+
     private fun castingOptions(): KnowledgeCastingOptions = KnowledgeCastingOptions(
         allowReuse = state.allowReuse,
-        replaceExisting = state.castingPolicy == KnowledgeCastingPolicy.REASSIGN,
+        replaceExisting = castingMode() != KnowledgeCastingMode.FILL_BLANKS,
+        mode = castingMode(), autoRoleIds = castingAutoRoleIds,
+        catalogScope=KnowledgeCastingCatalogScope.ALL_VERIFIED,
+        excludedAllocationIds=excludedAllocationIds.toSet(), preferSelectedGroups=state.preferSelectedGroups,
         selectedGroupIds = state.groups.filter { it.selected }.map { it.id }.toSet(),
         preferredTags = state.additionalConditions.split("，",",","、").map(String::trim).filter(String::isNotBlank).take(12)
     )
 
     private fun castingRows(): List<KnowledgeWorkflow.Row> {
         castingLease = null
-        val options = castingOptions()
-        require(options.selectedGroupIds.isNotEmpty()) { "请先启用并选中至少一个本地配音分组" }
-        val prepared = PreparedCastingCatalog.prepare()
         val chars = appDb.bookCharacterDao.characters(scope).map { it.copy() }
         val roleMeta = store.records(KnowledgeStore.ROLE_META, scope).sortedBy { it.id }
         val reviews = store.records(KnowledgeStore.VOICE_REVIEW, KnowledgeStore.GLOBAL_SCOPE).sortedBy { it.id }
@@ -343,16 +372,41 @@ class KnowledgeImportActivity : BaseActivity<ViewBinding>(fullScreen = false, im
         val metadata = roleMeta.mapNotNull { record ->
             runCatching { io.legado.app.utils.GSON.fromJson(record.payload, KnowledgeRoleMetadata::class.java) }.getOrNull()
         }.filter { it.bookKey == scope && !it.entityUuid.isNullOrBlank() }.groupBy { it.entityUuid }
-        catalog = KnowledgeVoiceCatalog.load(this)
-        require(prepared.matchesSource()) { "本地音色分组已变化，请重新预览。" }
+        val selectedPool = checkNotNull(castingPoolSelection)
+        fun selectedStillValid() = selectedPool.prepared.matchesSource() &&
+            selectedPool.prepared.validRouteKeysAtCommit() == selectedPool.verifiedKeys
+        val staleMessage = "可用音色或分组已变化，请返回刷新可用音色并核对排除后再预览。"
+        require(selectedStillValid()) { staleMessage }
+        val snapshot = loadCastingPool()
+        require(selectedStillValid() && snapshot.observed == selectedPool.observed &&
+            snapshot.verifiedKeys == selectedPool.verifiedKeys) { staleMessage }
+        val prepared = snapshot.prepared
+        catalog = snapshot.effective
+        require(prepared.matchesSource()) { "本地音色目录已变化，请重新预览。" }
         KnowledgeVoiceWorkflow.requireSameCastingRows(chars, appDb.bookCharacterDao.characters(scope))
         KnowledgeVoiceWorkflow.requireSameCastingMetadata(roleMeta + reviews + manualTags,
             store.records(KnowledgeStore.ROLE_META, scope) +
                 store.records(KnowledgeStore.VOICE_REVIEW, KnowledgeStore.GLOBAL_SCOPE) +
                 store.records(KnowledgeStore.VOICE_TAGS, KnowledgeStore.GLOBAL_SCOPE))
         val local = catalog.filter { it.voice.available }.map { it.voice }
+        require(local.any { KnowledgeVoiceAssignment.allocationIdentity(it) !in excludedAllocationIds }) {
+            "没有剩余可用音色，请刷新或调整本次排除。"
+        }
         val localKeys = local.map { it.key }.toSet()
-        val explicitChoices = chars.mapNotNull { row ->
+        fun verified(row: BookCharacter): Boolean {
+            val old = SpeechRoute.fromJson(row.speechRouteJson)
+            return old.isConfigured && SpeechVoiceGroupRepository.routeKey(old) in localKeys &&
+                old.engineType in setOf(SpeechRoute.ENGINE_SYSTEM, SpeechRoute.ENGINE_HTTP, SpeechRoute.ENGINE_PLUGIN)
+        }
+        castingAutoRoleIds = if (castingMode() == KnowledgeCastingMode.REASSIGN_AUTO)
+            chars.filter { KnowledgeVoiceWorkflow.castAccess(it, verified(it), castingMode(), autoSelected = true).editable }
+                .map { it.id }.toSet() else emptySet()
+        val options = castingOptions()
+        val accessById = chars.associate { row -> row.id to KnowledgeVoiceWorkflow.castAccess(row, verified(row), options.mode,
+            autoSelected = row.id in options.autoRoleIds,
+            explicitChoice = castChoices[row.entityUuid]?.role == row) }
+        castingReasonCounts = accessById.values.groupingBy { it.label }.eachCount()
+        val explicitChoices = if (options.mode == KnowledgeCastingMode.REASSIGN_AUTO) emptyMap() else chars.mapNotNull { row ->
             castChoices[row.entityUuid]?.takeIf { it.role == row }?.let { row.id to it.key }
         }.toMap()
         val inputs = chars.map { row ->
@@ -365,8 +419,9 @@ class KnowledgeImportActivity : BaseActivity<ViewBinding>(fullScreen = false, im
             KnowledgeCastingRole(row.id.toString(),
                 KnowledgeRole(name = row.name, gender = row.gender, age = BookCharacterProfileMeta.ageOf(row),
                     roleType = row.roleLabel(), identity = row.identity, voice = imported?.voice),
-                oldKey, locked = !KnowledgeVoiceWorkflow.canCastRole(row, verified,
-                    options.replaceExisting && requested != null), requestedVoiceKey = requested)
+                oldKey, locked = !accessById.getValue(row.id).editable, requestedVoiceKey = requested,
+                lockReason = accessById.getValue(row.id).label,
+                existingAllocationId = old.takeIf { it.isConfigured }?.let(KnowledgeVoiceCatalog::physicalAllocationId)?.takeIf { it.isNotBlank() })
         }
         val plan = KnowledgeVoiceAssignment.plan(inputs, catalog.map { it.voice }, options)
         val byKey = inputs.associateBy { it.roleKey }
@@ -380,29 +435,55 @@ class KnowledgeImportActivity : BaseActivity<ViewBinding>(fullScreen = false, im
                 old.engineType in setOf(SpeechRoute.ENGINE_SYSTEM, SpeechRoute.ENGINE_HTTP, SpeechRoute.ENGINE_PLUGIN)
             // Manual reassignment displays alternatives without allocating or changing a bound
             // role until the user explicitly selects a candidate for that same entity snapshot.
-            val keys = if (KnowledgeVoiceWorkflow.canCastRole(row, verified, options.replaceExisting))
+            // AUTO reassign is a batch recommendation, not manual override. Only
+            // explicit mode or eligible blank roles can offer individual choices.
+            val canOffer = options.mode != KnowledgeCastingMode.REASSIGN_AUTO &&
+                KnowledgeVoiceWorkflow.castAccess(row, verified, options.mode,
+                    autoSelected = row.id in options.autoRoleIds, explicitChoice = true).editable
+            val keys = if (canOffer || options.mode == KnowledgeCastingMode.REASSIGN_AUTO && accessById.getValue(row.id).editable)
                 local.filter { KnowledgeVoiceAssignment.isEligible(input.role, it, options) }.map { it.key }
                 else emptyList()
-            val reason = if (input.locked && keys.isNotEmpty())
-                "保留现有配音；如需重新分配，请先明确选择此角色的音色。" else entry.reason
+            val reason = if (input.locked && canOffer && keys.isNotEmpty())
+                "当前配音不变；进入查看与调整，明确选择此角色的新音色。" else entry.reason
             KnowledgeVoiceWorkflow.CastDecision(id, keys, entry.proposedVoiceKey, reason,
                 entry.status !in setOf(KnowledgeCastingStatus.ASSIGNED, KnowledgeCastingStatus.REUSED))
         }
+        val proposedRows = KnowledgeVoiceWorkflow.castRows(scope, chars, decisions, catalog, explicitChoices,
+            options.replaceExisting, mode = options.mode, autoRoleIds = options.autoRoleIds)
         castingLease = CastingLease(scope, chars, prepared, roleMeta, reviews, manualTags,
-            catalog.associateBy { it.voice.key }, options, explicitChoices)
-        return KnowledgeVoiceWorkflow.castRows(scope, chars, decisions, catalog, explicitChoices, options.replaceExisting)
+            catalog.associateBy { it.voice.key }, options, snapshot.observed, snapshot.verifiedKeys,
+            explicitChoices, exactProposalChanges(proposedRows))
+        return proposedRows
+    }
+
+    // Canonical immutable proposal bytes from the exact full-book preview.
+    // UI filtering, deselection and later mutations cannot introduce an unpreviewed change.
+    private fun exactProposalChanges(proposed: List<KnowledgeWorkflow.Row>): Map<KnowledgeStore.Target,KnowledgeStore.Change> {
+        val changes = proposed.flatMap { it.changes }
+        require(changes.map { it.target }.distinct().size == changes.size)
+        return changes.associateBy { it.target }.toMap()
+    }
+
+    private fun requireExactSelectedProposal(proposed: Map<KnowledgeStore.Target,KnowledgeStore.Change>,
+                                              actual: List<KnowledgeStore.Change>) {
+        require(actual.isNotEmpty() && actual.map { it.target }.distinct().size == actual.size &&
+            actual.all { proposed[it.target] == it }) { "所选修改已变化，请重新预览。" }
     }
 
     /** Runs inside KnowledgeStore's exact snapshot transaction; no engine/SDK/network lookup. */
     private fun validateCastingCommit(lease: CastingLease, changes: List<KnowledgeStore.Change>) {
         require(lease.bookKey == scope)
+        requireExactSelectedProposal(lease.proposalChanges,changes)
         KnowledgeVoiceWorkflow.requireSameCastingRows(lease.roles, appDb.bookCharacterDao.characters(lease.bookKey))
         KnowledgeVoiceWorkflow.requireSameCastingMetadata(lease.roleMeta + lease.reviews + lease.manualTags,
             store.records(KnowledgeStore.ROLE_META, lease.bookKey) +
                 store.records(KnowledgeStore.VOICE_REVIEW, KnowledgeStore.GLOBAL_SCOPE) +
                 store.records(KnowledgeStore.VOICE_TAGS, KnowledgeStore.GLOBAL_SCOPE))
-        val groups = lease.prepared.validGroupsAtCommit().filter { it.group.id.toString() in lease.options.selectedGroupIds }
-        val validKeys = groups.flatMap { it.routes }.map(SpeechVoiceGroupRepository::routeKey).toSet()
+        val validKeys = lease.prepared.validRouteKeysAtCommit()
+        require(validKeys == lease.verifiedKeys) { "本地可用音色已变化，请重新预览。" }
+        val changedIds = mutableSetOf<Long>()
+        val newIdentities = mutableSetOf<String>()
+        fun allocationIdentity(key: String) = lease.catalog[key]?.voice?.let(KnowledgeVoiceAssignment::allocationIdentity) ?: "key:$key"
         for(change in changes) {
             check(change.target.kind == KnowledgeStore.ROLE && change.target.scope == lease.bookKey)
             val after = io.legado.app.utils.GSON.fromJson(checkNotNull(change.after), BookCharacter::class.java)
@@ -414,12 +495,25 @@ class KnowledgeImportActivity : BaseActivity<ViewBinding>(fullScreen = false, im
             val chosen = SpeechRoute.fromJson(after.speechRouteJson)
             val key = SpeechVoiceGroupRepository.routeKey(chosen)
             val explicit = lease.explicitChoices[before.id]
-            check(KnowledgeVoiceWorkflow.canCastRole(before, oldVerified,
-                lease.options.replaceExisting && explicit == key) && chosen.isConfigured && key in validKeys)
-            val source = if (key == explicit) SpeechRoute.SOURCE_MANUAL else SpeechRoute.SOURCE_AUTO
-            check(lease.catalog.getValue(key).route.copy(source = source) == chosen)
-            check(change.target.entityUuid == before.entityUuid &&
+            check(KnowledgeVoiceWorkflow.castAccess(before, oldVerified, lease.options.mode,
+                autoSelected = before.id in lease.options.autoRoleIds,
+                explicitChoice = explicit == key).editable && chosen.isConfigured && key in validKeys)
+            val source = if (lease.options.mode != KnowledgeCastingMode.REASSIGN_AUTO && key == explicit)
+                SpeechRoute.SOURCE_MANUAL else SpeechRoute.SOURCE_AUTO
+            check(lease.catalog.getValue(key).route.copy(source = source) == chosen &&
+                allocationIdentity(key) !in lease.options.excludedAllocationIds)
+            check(change.target.entityUuid == before.entityUuid && changedIds.add(before.id) &&
                 after.copy(id = before.id, speechRouteJson = before.speechRouteJson, updatedAt = before.updatedAt) == before)
+            if (!lease.options.allowReuse) {
+                val identity = allocationIdentity(key)
+                check(newIdentities.add(identity))
+                // Keep every other pre-existing seat reserved, including a
+                // deselected/offscreen auto role and provider aliases.
+                check(lease.roles.none { other -> other.id != before.id &&
+                    SpeechRoute.fromJson(other.speechRouteJson).let { it.isConfigured &&
+                        (KnowledgeVoiceCatalog.physicalAllocationId(it).takeIf(String::isNotBlank)
+                            ?: allocationIdentity(SpeechVoiceGroupRepository.routeKey(it))) == identity } })
+            }
         }
     }
 
@@ -482,7 +576,20 @@ class KnowledgeImportActivity : BaseActivity<ViewBinding>(fullScreen = false, im
         if (d?.book?.coverage?.isNotBlank() == true) warnings.add("资料范围：${d.book.coverage}，可能含未读内容。")
         if (data.isEmpty()) warnings.add("本次没有可应用的数据，请检查资料类别或调整来源。")
         if(aiSummary.isNotBlank()) warnings.add(aiSummary)
-        state = state.copy(stage = KnowledgeUiStage.PREVIEW, warnings = warnings, sourceSummary = "共 ${data.size} 条候选")
+        val castingSummary = if (state.mode == KnowledgeUiMode.CASTING) {
+            val changed = data.count { it.changes.isNotEmpty() }
+            listOf("本次方案：可应用 $changed 项 · 保留或待处理 ${data.size - changed} 项",
+                "全部可用 ${state.voiceExclusions.size} 种 · 排除 ${state.voiceExclusions.count { it.excluded }} 种 · " +
+                    if(state.preferSelectedGroups) "优先 ${state.groups.count { it.selected }} 组（不限制其它音色）" else "未设分组优先",
+                castingReasonCounts.entries.joinToString(" · ") { "${it.key} ${it.value}" },
+                if (changed == 0) when (castingMode()) {
+                    KnowledgeCastingMode.FILL_BLANKS -> "无可补空时，返回选择重配已有自动配音或逐项换音色。"
+                    KnowledgeCastingMode.REASSIGN_AUTO -> "没有符合条件的自动配音新方案。检查可用音色或排除范围；手选不受影响。"
+                    KnowledgeCastingMode.REASSIGN_EXPLICIT -> "进入可调整角色，明确选择候选。锁定默认及未知旧绑定请在角色资料中处理。"
+                } else "先核对候选，仅确认选中的修改；未选择的角色保持原样。")
+        } else emptyList()
+        state = state.copy(stage = KnowledgeUiStage.PREVIEW, groupDraft=false, castingSummary=castingSummary,
+            warnings = warnings, sourceSummary = "共 ${data.size} 条候选")
         renderRows()
     }
 
@@ -527,7 +634,7 @@ class KnowledgeImportActivity : BaseActivity<ViewBinding>(fullScreen = false, im
                         KnowledgeUiField("relationName","关系名称",it.name),KnowledgeUiField("relationType","类别",it.type),
                         KnowledgeUiField("relationDescription","补充说明",it.description)) }.orEmpty() +
                     row.manualTags?.let { listOf(KnowledgeUiField("manualTags","本机人工标签（用逗号分隔）",it)) }.orEmpty(),
-                alternatives=localOptions)
+                alternatives=if (castId != null && castingMode()==KnowledgeCastingMode.REASSIGN_AUTO) emptyList() else localOptions)
         }
         state = state.copy(rows=ui,canConfirm=rows.any { it.id in selected && it.changes.isNotEmpty() } &&
             rows.filter { it.id in selected }.all { selected.containsAll(it.dependencies) })
@@ -553,6 +660,7 @@ class KnowledgeImportActivity : BaseActivity<ViewBinding>(fullScreen = false, im
             rowId.startsWith("review:") -> reviewChoices[rowId.removePrefix("review:").toInt()] =
                 KnowledgeVoiceWorkflow.ReviewChoice(key.removePrefix("same:").removePrefix("similar:"),key.startsWith("same:"))
             rowId.startsWith("cast:") -> {
+                require(castingMode() != KnowledgeCastingMode.REASSIGN_AUTO) { "自动重配请使用预览方案，逐项换音色请选择对应模式。" }
                 val id = rowId.removePrefix("cast:").toLongOrNull() ?: return
                 val role = castingLease?.roles?.singleOrNull { it.id == id } ?: return
                 if (rows.firstOrNull { it.id == rowId }?.voiceOptions?.any { it.id == key } == true)
@@ -612,6 +720,147 @@ class KnowledgeImportActivity : BaseActivity<ViewBinding>(fullScreen = false, im
         return (d.book.title.isNotBlank() && !d.book.title.trim().equals(current.name.trim(),true)) ||
             (d.book.author.isNotBlank() && !d.book.author.trim().equals(current.author.trim(),true))
     }
+    private fun loadCastingPool(): CastingPoolSnapshot {
+        // Source snapshot is taken by prepareAll BEFORE the strict loader.
+        // Exact guarded route identities, not enabled group membership, define availability.
+        val (prepared,loaded) = PreparedCastingCatalog.prepareAll { KnowledgeVoiceCatalog.load(this@KnowledgeImportActivity,strictIdentity=true) }
+        val observed = KnowledgeVoiceCatalog.canonicalEntries(loaded).sortedBy { it.voice.key }
+        val guarded = prepared.validRouteKeysAtCommit()
+        val effective = observed.map { entry ->
+            entry.copy(voice=entry.voice.copy(available=entry.voice.available && entry.route.isConfigured && entry.voice.key in guarded))
+        }
+        val validKeys = effective.filter { it.voice.available }.map { it.voice.key }.toSet()
+        require(prepared.matchesSource() && guarded == validKeys) { "可用音色已变化，请重新刷新。" }
+        return CastingPoolSnapshot(prepared,observed,validKeys,effective)
+    }
+
+    private fun installCastingPool(snapshot: CastingPoolSnapshot, initial: Boolean=false) {
+        val previous=state.groups.associateBy { it.id }
+        castingPoolSelection=snapshot
+        catalog=snapshot.effective
+        val choices=catalog.filter { it.voice.available }.groupBy { KnowledgeVoiceAssignment.allocationIdentity(it.voice) }
+            .map { (id,aliases) ->
+                val names=aliases.map { it.option.speakerName.ifBlank { it.option.engineName } }.distinct()
+                val label=names.firstOrNull().orEmpty().ifBlank { "本地音色" }
+                val subtitle=aliases.map { it.option.engineName }.filter(String::isNotBlank).distinct().joinToString(" · ") +
+                    if(aliases.size>1) " · 同一音色 ${aliases.size} 条目录记录" else ""
+                KnowledgeUiVoiceExclusion(id,label,subtitle,id in excludedAllocationIds)
+            }.sortedWith(compareBy({it.label},{it.subtitle},{it.id}))
+            .groupBy { it.label to it.subtitle }.values.flatMap { sameLabel ->
+                // Two separate configured instances may display the same name.
+                // Disambiguate by stable allocation id order, never expose the id itself.
+                val sorted=sameLabel.sortedBy { it.id }
+                if(sorted.size==1)sorted else sorted.mapIndexed { index,choice ->
+                    choice.copy(label="${choice.label} · 实例 ${index+1}")
+                }
+            }
+        val visibleIds=choices.map { it.id }.toSet()
+        castChoices.clear();castingLease=null;castingAutoRoleIds=emptySet()
+        poolCatalog=emptyList();poolKeysBySource=emptyMap();poolSourceMatches=null
+        state=state.copy(groups=catalog.filter{it.voice.available}.flatMap{it.voice.enabledGroups}.distinctBy{it.id}
+                .map{KnowledgeUiGroup(it.id,it.name,previous[it.id]?.selected ?: initial)},
+            voiceExclusions=choices,missingExclusionCount=(excludedAllocationIds-visibleIds).size,
+            canParse=choices.isNotEmpty(),poolOpen=false,poolSources=emptyList(),castingSummary=emptyList(),error="")
+    }
+
+    private fun refreshCastingGroups() = runWork("刷新本地可用音色",true) {
+        installCastingPool(withContext(IO) { loadCastingPool() })
+    }
+
+    private fun openPool() = runWork("读取本地音色目录",true) {
+        require(state.mode == KnowledgeUiMode.CASTING && state.stage == KnowledgeUiStage.SOURCE)
+        // Current catalogue only; do not synthesize, probe or authorize a new source.
+        val saved = withContext(IO) { KnowledgeVoiceCatalog.prepareSavedRecommendations() }
+        poolCatalog = saved.entries.sortedBy { it.voice.key }
+        poolSourceMatches = saved::matchesSource
+        val sources = poolCatalog.filter { it.voice.available && it.route.isConfigured &&
+            it.route.engineType == SpeechRoute.ENGINE_HTTP && it.voice.key.isNotBlank() }
+            .groupBy { it.route.engineType to it.route.engineValue }.entries
+            .sortedWith(compareBy({it.key.first},{it.key.second}))
+        val labels = sources.map { entry ->
+            entry.value.first().option.engineName.ifBlank { "已配置音源" }
+        }
+        poolKeysBySource = sources.mapIndexed { index, entry ->
+            "source:$index" to entry.value.map { it.voice.key }.toSet()
+        }.toMap()
+        groupLease = null
+        state = state.copy(poolOpen=true,poolSources=sources.mapIndexed { index, entry ->
+            val label = labels[index]
+            val shown = if(labels.count { it==label }>1) "$label · 实例 ${labels.take(index+1).count { it==label }}" else label
+            KnowledgeUiPoolSource("source:$index",shown,entry.value.map { it.voice.key }.distinct().size)
+        },castingSummary=emptyList(),error="")
+    }
+
+    private fun groupMetadata() = (store.records(KnowledgeStore.VOICE_REVIEW,KnowledgeStore.GLOBAL_SCOPE) +
+        store.records(KnowledgeStore.VOICE_TAGS,KnowledgeStore.GLOBAL_SCOPE)).sortedBy { it.id }
+
+    private fun groupSnapshot(): List<Pair<Long,KnowledgeStore.VoiceGroupSnapshot>> {
+        val dao=appDb.readAloudSpeakerGroupDao
+        val items=dao.items().groupBy { it.groupId }
+        return dao.groups().sortedBy { it.id }.map { group -> group.id to
+            KnowledgeStore.VoiceGroupSnapshot(group.copy(),items[group.id].orEmpty().sortedBy { it.id }.map { it.copy() }) }
+    }
+
+    private fun previewPoolGroups() = runWork("准备推荐分组预览",true) {
+        require(state.mode == KnowledgeUiMode.CASTING && state.stage == KnowledgeUiStage.SOURCE && state.poolOpen)
+        val selectedSources = state.poolSources.filter { it.selected }.map { it.id }
+        require(selectedSources.isNotEmpty() && selectedSources.all { it in poolKeysBySource }) { "请选择本次音色来源" }
+        val keys = selectedSources.flatMap { poolKeysBySource.getValue(it) }.toSet()
+        val preview = withContext(IO) {
+            val metadata = groupMetadata()
+            val groups = groupSnapshot()
+            require(poolSourceMatches?.invoke() == true) { "音色目录已变化，请重新选择来源。" }
+            val saved = KnowledgeVoiceCatalog.prepareSavedRecommendations()
+            val current = saved.entries.sortedBy { it.voice.key }
+            require(current == poolCatalog && keys.isNotEmpty() && current.all { it.route.engineType == SpeechRoute.ENGINE_HTTP }) {
+                "音色目录已变化，请重新选择来源。"
+            }
+            val proposed = KnowledgeVoiceWorkflow.recommendedGroupRows(current,keys)
+            require(metadata == groupMetadata() && groups == groupSnapshot() && saved.matchesSource() &&
+                poolSourceMatches?.invoke() == true) { "音色资料或分组已变化，请重新预览。" }
+            GroupLease(current,keys,groups,metadata,saved::matchesSource,exactProposalChanges(proposed)) to proposed
+        }
+        groupLease = preview.first
+        catalog = preview.first.catalog
+        rows = preview.second
+        selected = emptySet()
+        castingLease = null
+        castingAutoRoleIds = emptySet()
+        operationTitle = "创建推荐音色分组"
+        state = state.copy(stage=KnowledgeUiStage.PREVIEW,groupDraft=true,castingSummary=listOf(
+            "本次明确选择 ${selectedSources.size} 个来源 · ${keys.size} 种目录音色",
+            "待创建 ${rows.count { it.changes.isNotEmpty() }} 组。仅勾选后创建停用快照；原分组和角色均不修改。",
+            "创建后返回配音设置，在管理分组中明确启用，再选择使用。"),warnings=emptyList(),
+            sourceSummary=operationTitle)
+        renderRows()
+    }
+
+    // Group draft uses the exact captured catalogue; freshness is checked again
+    // before transaction, while Room-owned groups/tags/reviews are rechecked inside.
+    private fun validateGroupCommit(lease: GroupLease, changes: List<KnowledgeStore.Change>) {
+        require(lease.sourceMatches() && lease.groups == groupSnapshot() && lease.metadata == groupMetadata())
+        requireExactSelectedProposal(lease.proposalChanges,changes)
+        val drafts = KnowledgeVoiceGroupRules.plan(lease.catalog.map { it.voice },lease.selectedKeys)
+            .associateBy { it.name }
+        require(changes.isNotEmpty())
+        for (change in changes) {
+            require(change.target.kind == KnowledgeStore.GROUP && change.target.scope == KnowledgeStore.GLOBAL_SCOPE &&
+                change.before == null)
+            val after = io.legado.app.utils.GSON.fromJson(checkNotNull(change.after),KnowledgeStore.VoiceGroupSnapshot::class.java)
+            val expected = drafts.getValue(after.group.name)
+            val memberKeys = after.items.map(SpeechVoiceGroupRepository::itemKey).sorted()
+            require(change.target.name == expected.name && !after.group.enabled &&
+                after.group.castingGender == expected.castingGender && memberKeys == expected.voiceKeys &&
+                after.items.all { it.engineType == SpeechRoute.ENGINE_HTTP } && memberKeys.all { it in lease.selectedKeys })
+        }
+    }
+
+    private fun returnFromPool() {
+        rows=emptyList();selected=emptySet();groupLease=null;poolCatalog=emptyList();poolKeysBySource=emptyMap();poolSourceMatches=null
+        state=state.copy(stage=KnowledgeUiStage.SOURCE,groupDraft=false,poolOpen=false,poolSources=emptyList(),
+            rows=emptyList(),canConfirm=false,error="",warnings=emptyList(),castingSummary=emptyList())
+    }
+
     private fun browseReviews(grouping: Boolean) = runWork("读取已关联音色资料",true) {
         draft=null
         operationTitle=if(grouping) "创建推荐音色分组" else "管理已关联音色资料"
@@ -630,7 +879,10 @@ class KnowledgeImportActivity : BaseActivity<ViewBinding>(fullScreen = false, im
             val batch = undoBatch ?: return
             runWork("正在安全撤销",false) {
                 val result=withContext(IO) {
-                    requireRoutesAvailable(batch.changes,undo=true)
+                    // Undoing a newly created group only removes that reference;
+                    // no catalogue discovery is needed. Other restore paths retain their existing guard.
+                    if (!batch.changes.all { it.target.kind == KnowledgeStore.GROUP && it.before == null })
+                        requireRoutesAvailable(batch.changes,undo=true)
                     store.undo(batch.id,batch.scope)
                 }
                 require(result.applied) { result.reason }
@@ -650,24 +902,38 @@ class KnowledgeImportActivity : BaseActivity<ViewBinding>(fullScreen = false, im
         runWork("正在保存已确认项目",false) {
             val result=withContext(IO) {
                 val plan=KnowledgeWorkflow.preview(operationTitle.ifBlank { state.mode.title },scope,rows,selected)
-                val cast = if (state.mode == KnowledgeUiMode.CASTING) checkNotNull(castingLease) else null
+                val group = if(state.groupDraft) checkNotNull(groupLease) else null
+                val cast = if (state.mode == KnowledgeUiMode.CASTING && group == null) checkNotNull(castingLease) else null
                 val freshCatalog = if (cast != null) {
                     check(cast.bookKey == scope && cast.options == castingOptions() && cast.prepared.matchesSource())
-                    KnowledgeVoiceCatalog.load(this@KnowledgeImportActivity).also { current ->
-                        check(cast.catalog == current.associateBy { it.voice.key })
+                    KnowledgeVoiceCatalog.load(this@KnowledgeImportActivity, strictIdentity = true).also { current ->
+                        check(cast.observedCatalogue == current.sortedBy { it.voice.key } && cast.prepared.matchesSource())
                     }
-                } else null
+                    cast.catalog.values.toList()
+                } else if(group != null) KnowledgeVoiceCatalog.prepareSavedRecommendations().entries.sortedBy { it.voice.key }
+                    .also { require(it == group.catalog && group.sourceMatches()) { "音色目录已变化，请重新预览。" } }
+                else null
                 requireRoutesAvailable(plan.changes,undo=false,availableCatalog=freshCatalog)
-                val guards = preparedExplicitPluginGuards(plan.changes)
+                val guards = if (group == null) preparedExplicitPluginGuards(plan.changes) else {
+                    // Saved HTTP-only disabled groups cannot create new plugin refs.
+                    // Never call the existing dynamic plugin guard for this draft.
+                    require(plan.changes.all { change -> change.target.kind == KnowledgeStore.GROUP && change.before == null &&
+                        io.legado.app.utils.GSON.fromJson(checkNotNull(change.after),KnowledgeStore.VoiceGroupSnapshot::class.java)
+                            .items.all { it.engineType == SpeechRoute.ENGINE_HTTP } })
+                    emptyList()
+                }
                 store.commit(plan) {
                     if (cast != null) validateCastingCommit(cast, plan.changes)
+                    if (group != null) validateGroupCommit(group,plan.changes)
                     guards.forEach { it() }
                 }
             }
             require(result.applied) { result.reason }
             rows=emptyList();selected=emptySet()
             state=state.copy(stage=KnowledgeUiStage.RESULT,rows=emptyList(),canConfirm=false,lastBatchId=result.batchId,
-                resultSummary=listOf("已保存 ${result.count} 项修改。","可在操作记录查看或撤销这批修改。"))
+                resultSummary=if(state.groupDraft) listOf("已创建 ${result.count} 个停用分组。",
+                    "返回配音设置后刷新可用音色。若需优先使用新组，先管理并启用分组；原角色配音未修改。")
+                else listOf("已保存 ${result.count} 项修改。","可在操作记录查看或撤销这批修改。"))
         }
     }
 
@@ -794,9 +1060,10 @@ class KnowledgeImportActivity : BaseActivity<ViewBinding>(fullScreen = false, im
     private fun back() {
         if(state.busy) return
         when(state.stage) {
-            KnowledgeUiStage.SOURCE -> finish()
+            KnowledgeUiStage.SOURCE -> if(state.poolOpen) returnFromPool() else finish()
             KnowledgeUiStage.UNDO_PREVIEW -> history()
-            else -> state=state.copy(stage=KnowledgeUiStage.SOURCE,rows=emptyList(),canConfirm=false,error="",warnings=emptyList())
+            else -> if(state.groupDraft) returnFromPool() else state=state.copy(stage=KnowledgeUiStage.SOURCE,
+                rows=emptyList(),canConfirm=false,error="",warnings=emptyList(),castingSummary=emptyList())
         }
     }
     override fun onDestroy() {
@@ -808,7 +1075,7 @@ class KnowledgeImportActivity : BaseActivity<ViewBinding>(fullScreen = false, im
         if(state.busy && action != KnowledgeUiAction.CancelWork) return
         when(action) {
             KnowledgeUiAction.Back -> back()
-            KnowledgeUiAction.Done -> finish()
+            KnowledgeUiAction.Done -> if(state.groupDraft) returnFromPool() else finish()
             KnowledgeUiAction.ChooseFile -> chooseFile.launch(arrayOf("*/*"))
             KnowledgeUiAction.ParseSource -> parse()
             KnowledgeUiAction.AnalyzeAi -> analyze()
@@ -821,6 +1088,28 @@ class KnowledgeImportActivity : BaseActivity<ViewBinding>(fullScreen = false, im
             KnowledgeUiAction.Export -> export()
             KnowledgeUiAction.BrowseReviews -> browseReviews(false)
             KnowledgeUiAction.SuggestGroups -> browseReviews(true)
+            KnowledgeUiAction.OpenPool -> openPool()
+            KnowledgeUiAction.ClosePool -> returnFromPool()
+            KnowledgeUiAction.PreviewPoolGroups -> previewPoolGroups()
+            KnowledgeUiAction.ManageGroups -> manageGroupsResult.launch(Intent(this, SpeakerGroupManageActivity::class.java))
+            KnowledgeUiAction.RefreshCastingPool -> refreshCastingGroups()
+            KnowledgeUiAction.ToggleExclusions -> state=state.copy(exclusionsOpen=!state.exclusionsOpen)
+            KnowledgeUiAction.ClearExclusions -> {
+                excludedAllocationIds=emptySet();castChoices.clear();castingLease=null
+                state=state.copy(voiceExclusions=state.voiceExclusions.map{it.copy(excluded=false)},missingExclusionCount=0,castingSummary=emptyList())
+            }
+            is KnowledgeUiAction.PreferGroupsChanged -> { castChoices.clear();castingLease=null
+                state=state.copy(preferSelectedGroups=action.enabled,castingSummary=emptyList()) }
+            is KnowledgeUiAction.VoiceExclusionChanged -> {
+                if(state.voiceExclusions.any{it.id==action.id}) {
+                    excludedAllocationIds=if(action.excluded) excludedAllocationIds+action.id else excludedAllocationIds-action.id
+                    castChoices.clear();castingLease=null
+                    state=state.copy(voiceExclusions=state.voiceExclusions.map{if(it.id==action.id)it.copy(excluded=action.excluded)else it},castingSummary=emptyList())
+                }
+            }
+            is KnowledgeUiAction.PoolSourceChanged -> if(state.poolOpen && action.id in poolKeysBySource) {
+                state=state.copy(poolSources=state.poolSources.map { if(it.id==action.id) it.copy(selected=action.selected) else it })
+            } else Unit
             is KnowledgeUiAction.PasteSource -> {
                 val bytes=action.text.toByteArray(Charsets.UTF_8)
                 if(bytes.isEmpty() || bytes.size>KnowledgeInputs.MAX_FILE_BYTES) state=state.copy(error="粘贴内容为空或过大")
@@ -833,9 +1122,12 @@ class KnowledgeImportActivity : BaseActivity<ViewBinding>(fullScreen = false, im
             is KnowledgeUiAction.ScopeChanged -> state=state.copy(relationScope=action.scope)
             is KnowledgeUiAction.ChapterRangeChanged -> state=state.copy(chapterStart=action.start,chapterEnd=action.end)
             is KnowledgeUiAction.AllowWebChanged -> state=state.copy(allowWeb=action.enabled)
-            is KnowledgeUiAction.CastingPolicyChanged -> state=state.copy(castingPolicy=action.policy)
-            is KnowledgeUiAction.AllowReuseChanged -> state=state.copy(allowReuse=action.enabled)
-            is KnowledgeUiAction.GroupChanged -> state=state.copy(groups=state.groups.map { if(it.id==action.id) it.copy(selected=action.selected) else it })
+            is KnowledgeUiAction.CastingPolicyChanged -> { castChoices.clear(); castingLease=null; castingAutoRoleIds=emptySet()
+                state=state.copy(castingPolicy=action.policy,castingSummary=emptyList()) }
+            is KnowledgeUiAction.AllowReuseChanged -> { castChoices.clear(); castingLease=null
+                state=state.copy(allowReuse=action.enabled,castingSummary=emptyList()) }
+            is KnowledgeUiAction.GroupChanged -> { castChoices.clear(); castingLease=null
+                state=state.copy(groups=state.groups.map { if(it.id==action.id) it.copy(selected=action.selected) else it },castingSummary=emptyList()) }
             is KnowledgeUiAction.SelectRow -> select(listOf(action.id),action.selected)
             is KnowledgeUiAction.SelectRows -> select(action.ids,action.selected)
             is KnowledgeUiAction.EditRow -> applyEdits(action.id,action.values,null)

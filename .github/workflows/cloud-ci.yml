@@ -497,6 +497,22 @@ jobs:
                 --tests 'io.legado.app.help.readaloud.speech.SpeechRuntimeFailureTest.testStatuses'
                 --tests 'io.legado.app.help.readaloud.speech.SpeechRuntimeFailureTest.testLocalAndUnknown'
                 --tests 'io.legado.app.help.readaloud.speech.SpeechRuntimeFailureTest.testNoDurableAuthority'
+                --tests 'io.legado.app.help.readaloud.speech.ReadAloudOriginRegistryTest.exactTicketOnlyOnceAndForgedTicketCannotConsume'
+                --tests 'io.legado.app.help.readaloud.speech.ReadAloudOriginRegistryTest.exactTokenWithWrongBookChapterOrPositionBurnsTicket'
+                --tests 'io.legado.app.help.readaloud.speech.ReadAloudOriginRegistryTest.elapsedExpiryBackwardClockAndProcessRestartFailClosed'
+                --tests 'io.legado.app.help.readaloud.speech.ReadAloudOriginRegistryTest.newerExplicitTicketSupersedesAndDiscardOrStopCannotReviveOld'
+                --tests 'io.legado.app.help.readaloud.speech.ReadAloudOriginRegistryTest.thirtyTwoConcurrentConsumesReturnExactlyOneOrigin'
+                --tests 'io.legado.app.help.readaloud.speech.ReadAloudOriginRegistryTest.sameBookAutomaticSessionDoesNotMintAndUnattributedPositionOrBookSwitchClears'
+                --tests 'io.legado.app.help.readaloud.speech.ReadAloudOriginRegistryTest.stopBeforeAsyncCallbackRevokesConsumedAdmissionAndDoesNotBurnNewTicket'
+                --tests 'io.legado.app.help.readaloud.speech.ReadAloudOriginRegistryTest.replacedInstanceCannotConsumeOrPublishAndSupersededCallbacksCannotEraseNewOrigin'
+                --tests 'io.legado.app.help.knowledge.KnowledgeVoicePoolRulesTest.recommendationIsExplicitDeterministicAndUnknownStaysUnclassified'
+                --tests 'io.legado.app.help.knowledge.KnowledgeVoicePoolRulesTest.recommendationRejectsEmptyStaleUnavailableAndConflictingSelection'
+                --tests 'io.legado.app.help.knowledge.KnowledgeVoicePoolRulesTest.policySeparatesBlankAutoExplicitAndProtectedBindings'
+                --tests 'io.legado.app.help.knowledge.KnowledgeVoicePoolRulesTest.autoReassignmentReservesEveryOldSeatEvenWhenPreviewRowsDeselected'
+                --tests 'io.legado.app.help.knowledge.KnowledgeVoicePoolRulesTest.exactCatalogDuplicateConflictsCannotBeCollapsedByAliasOrOrder'
+                --tests 'io.legado.app.help.knowledge.KnowledgeVoicePoolRulesTest.wholeCatalogWorksWithoutGroupsAndPreferenceFallsBackWhenOccupied'
+                --tests 'io.legado.app.help.knowledge.KnowledgeVoicePoolRulesTest.exclusionUsesPhysicalAllocationIdentityAndNeverReleasesHeldSeat'
+                --tests 'io.legado.app.help.knowledge.KnowledgeVoicePoolRulesTest.sameNamedConfiguredAccountsAreNotExclusionAliases'
               )
             fi
           else
@@ -593,6 +609,114 @@ jobs:
         with:
           name: legado-compose-casting-ai-chat-core
           path: compose-casting-ai-chat-core-results/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Verify exact read-aloud origin registry JVM methods (no skipped tests)
+        id: readaloud_origin_core_verify
+        if: ${{ github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir compose-readaloud-origin-core-results
+          python3 - <<'PY' | tee compose-readaloud-origin-core-results/verification.txt
+          import pathlib, shutil, xml.etree.ElementTree as ET
+          expected = {
+              'io.legado.app.help.readaloud.speech.ReadAloudOriginRegistryTest': {
+                  'exactTicketOnlyOnceAndForgedTicketCannotConsume',
+                  'exactTokenWithWrongBookChapterOrPositionBurnsTicket',
+                  'elapsedExpiryBackwardClockAndProcessRestartFailClosed',
+                  'newerExplicitTicketSupersedesAndDiscardOrStopCannotReviveOld',
+                  'thirtyTwoConcurrentConsumesReturnExactlyOneOrigin',
+                  'sameBookAutomaticSessionDoesNotMintAndUnattributedPositionOrBookSwitchClears',
+                  'stopBeforeAsyncCallbackRevokesConsumedAdmissionAndDoesNotBurnNewTicket',
+                  'replacedInstanceCannotConsumeOrPublishAndSupersededCallbacksCannotEraseNewOrigin',
+              },
+          }
+          assert len(expected) == 1 and sum(map(len, expected.values())) == 8
+          xml_dir = pathlib.Path('app/build/test-results/testAppDebugUnitTest')
+          output = pathlib.Path('compose-readaloud-origin-core-results')
+          executed = 0
+          for cls, methods in expected.items():
+              report = xml_dir / f'TEST-{cls}.xml'
+              assert report.is_file() and not report.is_symlink(), cls
+              shutil.copy2(report, output)
+              root = ET.parse(report).getroot()
+              assert root.tag == 'testsuite' and root.get('name') == cls, cls
+              assert int(root.attrib['tests']) == len(methods), cls
+              assert all(int(root.attrib[key]) == 0 for key in ('failures', 'errors', 'skipped')), cls
+              cases = list(root.iter('testcase'))
+              assert len(cases) == len(methods) and {case.get('name') for case in cases} == methods, cls
+              assert all(case.get('classname') == cls for case in cases), cls
+              for case in cases:
+                  assert not any(case.find(tag) is not None for tag in ('failure', 'error', 'skipped')), cls
+                  print('PASS exact executed read-aloud origin method', cls, case.get('name'))
+              executed += len(cases)
+          assert executed == 8
+          print('PASS exact 8 read-aloud origin JVM methods, zero skipped')
+          PY
+          python3 .github/scripts/compose-parallel-gate.py identity compose-readaloud-origin-core-results/run-identity.json
+
+      - name: Retain read-aloud origin JVM reports before native workers
+        if: ${{ always() && github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: legado-compose-readaloud-origin-core
+          path: compose-readaloud-origin-core-results/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Verify exact voice-pool rules JVM methods (no skipped tests)
+        id: voice_pool_core_verify
+        if: ${{ github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir compose-voice-pool-core-results
+          python3 - <<'PY' | tee compose-voice-pool-core-results/verification.txt
+          import pathlib, shutil, xml.etree.ElementTree as ET
+          expected = {
+              'io.legado.app.help.knowledge.KnowledgeVoicePoolRulesTest': {
+                  'recommendationIsExplicitDeterministicAndUnknownStaysUnclassified',
+                  'recommendationRejectsEmptyStaleUnavailableAndConflictingSelection',
+                  'policySeparatesBlankAutoExplicitAndProtectedBindings',
+                  'autoReassignmentReservesEveryOldSeatEvenWhenPreviewRowsDeselected',
+                  'exactCatalogDuplicateConflictsCannotBeCollapsedByAliasOrOrder',
+                  'wholeCatalogWorksWithoutGroupsAndPreferenceFallsBackWhenOccupied',
+                  'exclusionUsesPhysicalAllocationIdentityAndNeverReleasesHeldSeat',
+                  'sameNamedConfiguredAccountsAreNotExclusionAliases',
+              },
+          }
+          assert len(expected) == 1 and sum(map(len, expected.values())) == 8
+          xml_dir = pathlib.Path('app/build/test-results/testAppDebugUnitTest')
+          output = pathlib.Path('compose-voice-pool-core-results')
+          executed = 0
+          for cls, methods in expected.items():
+              report = xml_dir / f'TEST-{cls}.xml'
+              assert report.is_file() and not report.is_symlink(), cls
+              shutil.copy2(report, output)
+              root = ET.parse(report).getroot()
+              assert root.tag == 'testsuite' and root.get('name') == cls, cls
+              assert int(root.attrib['tests']) == len(methods), cls
+              assert all(int(root.attrib[key]) == 0 for key in ('failures', 'errors', 'skipped')), cls
+              cases = list(root.iter('testcase'))
+              assert len(cases) == len(methods) and {case.get('name') for case in cases} == methods, cls
+              assert all(case.get('classname') == cls for case in cases), cls
+              for case in cases:
+                  assert not any(case.find(tag) is not None for tag in ('failure', 'error', 'skipped')), cls
+                  print('PASS exact executed voice-pool method', cls, case.get('name'))
+              executed += len(cases)
+          assert executed == 8
+          print('PASS exact 8 voice-pool JVM methods, zero skipped')
+          PY
+          python3 .github/scripts/compose-parallel-gate.py identity compose-voice-pool-core-results/run-identity.json
+
+      - name: Retain voice-pool JVM reports before native workers
+        if: ${{ always() && github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: legado-compose-voice-pool-core
+          path: compose-voice-pool-core-results/
           if-no-files-found: warn
           retention-days: 14
 

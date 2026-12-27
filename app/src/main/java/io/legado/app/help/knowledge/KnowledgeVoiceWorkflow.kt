@@ -84,6 +84,36 @@ object KnowledgeVoiceWorkflow {
         }
     }
 
+    /** New group preview from an explicit selection in a verified saved/cache
+     * snapshot. Existing named groups are not overwritten; neither voices nor
+     * groups are enabled by this operation. Host owns the exact commit lease. */
+    fun recommendedGroupRows(
+        catalog: List<KnowledgeVoiceCatalog.Entry>, selectedVoiceKeys: Set<String>
+    ): List<KnowledgeWorkflow.Row> {
+        val store = KnowledgeStore.instance
+        val oldNames = appDb.readAloudSpeakerGroupDao.groups().map { it.name }.toSet()
+        val entries = catalog.groupBy { it.voice.key }
+        val drafts = KnowledgeVoiceGroupRules.plan(catalog.map { it.voice }, selectedVoiceKeys)
+        val now = System.currentTimeMillis()
+        return drafts.mapIndexed { index, draft ->
+            val voices = draft.voiceKeys.map { key ->
+                requireNotNull(entries[key]?.distinct()?.singleOrNull()?.takeIf { it.voice.available })
+            }
+            val existed = draft.name in oldNames
+            val group = ReadAloudSpeakerGroup(name = draft.name, enabled = false,
+                createdAt = now, updatedAt = now, castingGender = draft.castingGender)
+            val snapshot = KnowledgeStore.VoiceGroupSnapshot(group, voices.mapIndexed { order, entry ->
+                SpeechVoiceGroupRepository.itemFromOption(0, entry.option, order, now)
+            })
+            KnowledgeWorkflow.Row("group:recommended:$index", draft.name, "${voices.size} 种可用音色",
+                if (existed) "UNCHANGED" else "ADD",
+                if (existed) "已有同名分组，不覆盖" else "仅创建停用分组；请确认后手动启用",
+                voices.map { it.option.speakerName + " · " + it.option.engineName },
+                changes = if (existed) emptyList() else listOf(store.groupChange(snapshot)),
+                defaultSelected = false)
+        }
+    }
+
     fun linkedRows(catalog: List<KnowledgeVoiceCatalog.Entry>): List<KnowledgeWorkflow.Row> {
         val store=KnowledgeStore.instance
         val local=catalog.associateBy { it.voice.key }
@@ -241,6 +271,21 @@ object KnowledgeVoiceWorkflow {
                 (role.voiceBindingPolicy == BookCharacter.VOICE_BINDING_LEGACY &&
                     role.speechRouteJson.isNotBlank() && existingVerified && explicitReassign))
 
+    /** New UI mode admission. No imported label or unverified route can grant
+     * replacement rights. A legacy blank-source but verified binding may be
+     * changed only after an exact per-role explicit choice. */
+    internal fun castAccess(
+        role: BookCharacter, existingVerified: Boolean, mode: KnowledgeCastingMode,
+        autoSelected: Boolean = false, explicitChoice: Boolean = false
+    ): KnowledgeCastAccess = KnowledgeCastingPolicyRules.evaluate(
+        validIdentity = BookCharacter.validEntityUuid(role.entityUuid),
+        legacyPolicy = role.voiceBindingPolicy == BookCharacter.VOICE_BINDING_LEGACY,
+        manualDefault = role.voiceBindingPolicy == BookCharacter.VOICE_BINDING_MANUAL_DEFAULT,
+        blankRoute = role.mayAutoAssignVoice(), existingVerified = existingVerified,
+        source = SpeechRoute.fromJson(role.speechRouteJson).source, mode = mode,
+        autoSelected = autoSelected, explicitChoice = explicitChoice
+    )
+
     /** Exact full-book identity/occupancy, including rows outside the selected changes. */
     internal fun requireSameCastingRows(expected: List<BookCharacter>, actual: List<BookCharacter>) {
         check(expected.all { BookCharacter.validEntityUuid(it.entityUuid) } &&
@@ -261,10 +306,27 @@ object KnowledgeVoiceWorkflow {
         decisions: List<CastDecision>,
         catalog: List<KnowledgeVoiceCatalog.Entry>,
         manualRoutes: Map<Long, String> = emptyMap(),
-        reassign: Boolean = false
+        reassign: Boolean = false,
+        mode: KnowledgeCastingMode = if (reassign) KnowledgeCastingMode.REASSIGN_EXPLICIT else KnowledgeCastingMode.FILL_BLANKS,
+        autoRoleIds: Set<Long> = emptySet()
     ): List<KnowledgeWorkflow.Row> {
-        val local = catalog.filter { it.voice.available }.associateBy { it.voice.key }
+        val local = KnowledgeVoiceCatalog.canonicalEntries(catalog).filter { it.voice.available }.associateBy { it.voice.key }
+        require(roles.map { it.id }.distinct().size == roles.size &&
+            decisions.map { it.roleId }.distinct().size == decisions.size &&
+            decisions.map { it.roleId }.toSet() == roles.map { it.id }.toSet()) {
+            "角色预览身份冲突，请重新核对。"
+        }
         val byId = roles.associateBy { it.id }
+        if (mode == KnowledgeCastingMode.REASSIGN_AUTO) {
+            require(reassign && autoRoleIds.all { id ->
+                val role = byId[id] ?: return@all false
+                val route = SpeechRoute.fromJson(role.speechRouteJson)
+                val verified = route.isConfigured &&
+                    route.engineType in setOf(SpeechRoute.ENGINE_SYSTEM, SpeechRoute.ENGINE_HTTP, SpeechRoute.ENGINE_PLUGIN) &&
+                    SpeechVoiceGroupRepository.routeKey(route) in local
+                id > 0 && castAccess(role, verified, mode, autoSelected = true).editable
+            }) { "自动重配范围已变化，请重新预览。" }
+        }
         val store = KnowledgeStore.instance
         return decisions.mapNotNull { decision ->
             val role = byId[decision.roleId] ?: return@mapNotNull null
@@ -275,15 +337,17 @@ object KnowledgeVoiceWorkflow {
                 SpeechRoute.ENGINE_SYSTEM, SpeechRoute.ENGINE_HTTP, SpeechRoute.ENGINE_PLUGIN)
             val explicit = manualRoutes[role.id]
             val keys = decision.candidateKeys.distinct().filter { it in local }
-            val editable = canCastRole(role, existingVerified, reassign && explicit != null)
+            val access = castAccess(role, existingVerified, mode, role.id in autoRoleIds,
+                explicitChoice = explicit != null)
+            val editable = access.editable
             val selected = decision.preferredKey?.takeIf {
                 editable && !decision.preserve && it in keys &&
-                    (role.mayAutoAssignVoice() || it == explicit)
+                    (mode != KnowledgeCastingMode.REASSIGN_EXPLICIT || it == explicit)
             }
             val target = selected?.let(local::get)
             val changed = target != null && selected != oldKey
             val alterations = if (changed && target != null) listOf(store.roleChange(bookKey,
-                role.copy(speechRouteJson = target.route.copy(source = if (selected == explicit)
+                role.copy(speechRouteJson = target.route.copy(source = if (selected == explicit && mode != KnowledgeCastingMode.REASSIGN_AUTO)
                     SpeechRoute.SOURCE_MANUAL else SpeechRoute.SOURCE_AUTO).toJson(),
                     updatedAt = System.currentTimeMillis()), role))
             else emptyList()
@@ -291,10 +355,12 @@ object KnowledgeVoiceWorkflow {
                 ?: if (role.speechRouteJson.isNotBlank()) "原绑定（无法识别）"
                 else if (role.voiceBindingPolicy == BookCharacter.VOICE_BINDING_MANUAL_DEFAULT) "已锁定默认音色" else "未分配"
             val newLabel = target?.option?.speakerName ?: oldLabel
-            val canOffer = canCastRole(role, existingVerified, reassign)
+            val canOffer = mode != KnowledgeCastingMode.REASSIGN_AUTO &&
+                castAccess(role, existingVerified, mode, role.id in autoRoleIds,
+                    explicitChoice = mode == KnowledgeCastingMode.REASSIGN_EXPLICIT).editable
             KnowledgeWorkflow.Row("cast:${role.id}", role.name, "$oldLabel → $newLabel",
                 when { changed -> "MERGE"; decision.preserve || !editable -> "UNCHANGED"; keys.isEmpty() -> "MISSING"; else -> "REVIEW" },
-                decision.reason, voiceOptions = keys.filter { canOffer }.map { key ->
+                if (!editable && !canOffer) access.label else decision.reason, voiceOptions = keys.filter { canOffer }.map { key ->
                     val option = local.getValue(key).option
                     KnowledgeWorkflow.Option(key, option.speakerName.ifBlank { option.engineName },
                         listOf(option.engineName, option.toneID).filter(String::isNotBlank).joinToString(" · "))

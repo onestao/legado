@@ -13,7 +13,9 @@ data class KnowledgeLocalVoice(
     val available: Boolean = true,
     val enabledGroups: List<KnowledgeCastingGroup> = emptyList(),
     /** Only explicit, previously user-confirmed identity mappings. Not guessed name aliases. */
-    val confirmedIdentities: List<KnowledgeVoiceHint> = emptyList()
+    val confirmedIdentities: List<KnowledgeVoiceHint> = emptyList(),
+    /** Exact configured instance/voice identity supplied by the local catalog adapter. */
+    val physicalAllocationId: String = ""
 )
 
 data class KnowledgeCastingGroup(

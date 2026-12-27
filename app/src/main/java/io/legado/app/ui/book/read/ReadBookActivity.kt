@@ -5397,11 +5397,16 @@ class ReadBookActivity : BaseReadBookActivity(),
         return ReadSelectionPosition(bookUrl, chapterIndex, chapter.url, position.coerceAtLeast(0))
     }
 
-    private fun playAtReadingPosition(position: ReadSelectionPosition) {
+    private fun playAtReadingPosition(position: ReadSelectionPosition, explicitNewStart: Boolean = false) {
         if (ReadBook.book?.bookUrl != position.bookUrl) return
         pageChanged = false
-        ReadAloud.playFromPosition(this, position.bookUrl, position.chapterIndex,
-            position.chapterUrl, position.chapterPosition)
+        if (explicitNewStart) {
+            ReadAloud.playFromExplicitUserStartPosition(this, position.bookUrl, position.chapterIndex,
+                position.chapterUrl, position.chapterPosition)
+        } else {
+            ReadAloud.playFromPosition(this, position.bookUrl, position.chapterIndex,
+                position.chapterUrl, position.chapterPosition)
+        }
     }
 
     private fun offerReadAloudPositionChoice(onSelected: () -> Unit = {}): Boolean {
@@ -5487,13 +5492,17 @@ class ReadBookActivity : BaseReadBookActivity(),
         )
     }
 
-    override fun onClickReadAloud() {
+    override fun onClickReadAloud() = toggleReadAloud(explicitUserCallback = true)
+
+    private fun toggleReadAloud(explicitUserCallback: Boolean) {
         autoPageStop()
         if (BaseReadAloudService.pause && offerReadAloudPositionChoice()) return
         if (!BaseReadAloudService.isRun) {
             currentReadingResumePosition()?.let { position ->
                 ReadAloud.upReadAloudClass()
-                playAtReadingPosition(position)
+                // Only this actual inactive-service user play path attributes a
+                // new start. Resume choices and automatic paths do not mint it.
+                playAtReadingPosition(position, explicitNewStart = explicitUserCallback)
                 return
             }
         }
@@ -6396,7 +6405,8 @@ class ReadBookActivity : BaseReadBookActivity(),
         }
         observeEvent<Boolean>(EventBus.MEDIA_BUTTON) {
             if (it) {
-                onClickReadAloud()
+                // This shared event is not a verified reader UI callback.
+                toggleReadAloud(explicitUserCallback = false)
             } else {
                 ReadBook.readAloud(!BaseReadAloudService.pause)
             }

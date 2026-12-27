@@ -4,8 +4,13 @@ import android.content.Context
 import androidx.annotation.Keep
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.KnowledgeRecord
+import io.legado.app.data.entities.HttpTTS
+import io.legado.app.data.entities.ReadAloudSpeakerGroup
+import io.legado.app.data.entities.ReadAloudSpeakerGroupItem
+import io.legado.app.help.readaloud.speech.TtsEngineMetadataStore
 import io.legado.app.help.readaloud.speech.SpeakerCastingGender
 import io.legado.app.help.readaloud.speech.SpeechRoute
+import io.legado.app.help.readaloud.speech.SpeechSelection
 import io.legado.app.help.readaloud.speech.SpeechVoiceCatalogRepository
 import io.legado.app.help.readaloud.speech.SpeechVoiceGroupRepository
 import io.legado.app.help.readaloud.speech.SpeechVoiceOption
@@ -51,6 +56,92 @@ import io.legado.tts.plugin.api.TtsSpeakerDescriptor
 object KnowledgeVoiceCatalog {
     data class Entry(val voice: KnowledgeLocalVoice, val option: SpeechVoiceOption, val route: SpeechRoute)
 
+    /** A private immutable-by-copy exact local source lease. No raw HTTP
+     * configuration is exposed to the UI or printed. Revalidate inside the
+     * same Room transaction as group creation. This is NOT a dispatch grant. */
+    internal class SavedRecommendationCatalog internal constructor(
+        val entries: List<Entry>,
+        private val http: List<HttpTTS>,
+        private val groups: List<ReadAloudSpeakerGroup>,
+        private val items: List<ReadAloudSpeakerGroupItem>,
+        private val records: List<KnowledgeRecord>,
+        private val metadataVersion: Long
+    ) {
+        fun matchesSource(): Boolean {
+            val dao = appDb.readAloudSpeakerGroupDao
+            return http == appDb.httpTTSDao.all.sortedBy { it.id } &&
+                groups == dao.groups().sortedBy { it.id } &&
+                items == dao.items().sortedBy { it.id } &&
+                records == KnowledgeVoiceCatalog.recommendationRecords() &&
+                metadataVersion == TtsEngineMetadataStore.version.value
+        }
+    }
+
+    private fun recommendationRecords(): List<KnowledgeRecord> =
+        (KnowledgeStore.instance.records(KnowledgeStore.VOICE_REVIEW, KnowledgeStore.GLOBAL_SCOPE) +
+            KnowledgeStore.instance.records(KnowledgeStore.VOICE_TAGS, KnowledgeStore.GLOBAL_SCOPE))
+            .sortedBy { it.id }
+
+    /** Deliberately narrower than the normal browser: stored HTTP speaker
+     * declarations only. No TextToSpeech constructor, plugin provider,
+     * built-in discovery, login, pack validation, synthesis or network.
+     * Plugin/system entries need a separately proven saved-cache guard. */
+    internal fun prepareSavedRecommendations(): SavedRecommendationCatalog {
+        val dao = appDb.readAloudSpeakerGroupDao
+        val http = appDb.httpTTSDao.all.sortedBy { it.id }.map { it.copy() }
+        val groups = dao.groups().sortedBy { it.id }.map { it.copy() }
+        val items = dao.items().sortedBy { it.id }.map { it.copy() }
+        val records = recommendationRecords().map { it.copy() }
+        val metadataVersion = TtsEngineMetadataStore.version.value
+        val invalid = groups.filter(SpeechVoiceGroupRepository::isInvalidGroup).map { it.id }.toSet()
+        val blocked = items.filter { it.groupId in invalid }.map(SpeechVoiceGroupRepository::itemKey).toSet()
+        val reviews = records.filter { it.kind == KnowledgeStore.VOICE_REVIEW }.mapNotNull {
+            runCatching { GSON.fromJson(it.payload, KnowledgeVoiceLink::class.java) }.getOrNull()
+        }.groupBy { it.localKey }
+        val manual = records.filter { it.kind == KnowledgeStore.VOICE_TAGS }.mapNotNull {
+            runCatching { GSON.fromJson(it.payload, KnowledgeManualVoiceTags::class.java) }.getOrNull()
+                ?.takeIf { value -> value.tags.size <= 30 }
+        }.groupBy { it.localKey }
+        val candidates = SpeechVoiceCatalogRepository.httpGroups(http)
+            .filter { it.warning.isBlank() }
+            .flatMap { it.options }.mapNotNull { option ->
+                if (option.engineType != SpeechRoute.ENGINE_HTTP || !option.explicitSpeaker ||
+                    option.toneID.isBlank() || option.engineValue.toLongOrNull() == null) return@mapNotNull null
+                val key = SpeechVoiceGroupRepository.optionKey(option)
+                val route = option.toRoute()
+                if (!route.isConfigured || key in blocked) return@mapNotNull null
+                val hint = identity(option)
+                val confirmed = reviews[key].orEmpty().filter { sameIdentity(it.localIdentity, hint) }
+                val tags = manual[key].orEmpty().filter { sameIdentity(it.localIdentity, hint) }
+                    .flatMap { it.tags }
+                val declaredGender = when (option.gender) {
+                    TtsSpeakerDescriptor.GENDER_MALE -> "male"
+                    TtsSpeakerDescriptor.GENDER_FEMALE -> "female"
+                    TtsSpeakerDescriptor.GENDER_NEUTRAL -> "neutral"
+                    else -> null
+                }
+                val gender = declaredGender ?: (confirmed.map { it.review.gender } + tags)
+                    .mapNotNull(KnowledgeVoiceGroupRules::declaredGender).distinct().singleOrNull().orEmpty()
+                val age = (confirmed.map { it.review.age } + tags)
+                    .mapNotNull(KnowledgeVoiceGroupRules::declaredAge).distinct().singleOrNull().orEmpty()
+                val local = KnowledgeLocalVoice(key, hint, gender, age,
+                    (option.tags + tags + confirmed.flatMap {
+                        it.review.tags + it.review.scenes + it.review.style
+                    }).filter(String::isNotBlank).distinct(),
+                    available = true, confirmedIdentities = confirmed.map { it.review.voice },
+                    physicalAllocationId = physicalAllocationId(route))
+                Entry(local, option, route)
+            }.groupBy { it.voice.key }.values.mapNotNull { it.distinct().singleOrNull() }
+            .sortedBy { it.voice.key }
+        return SavedRecommendationCatalog(candidates, http, groups, items, records, metadataVersion).also {
+            check(it.matchesSource()) { "音色资料或音源配置已变化，请重新预览。" }
+        }
+    }
+
+    @Suppress("UNUSED_PARAMETER")
+    internal fun loadSavedForRecommendations(context: Context): List<Entry> =
+        prepareSavedRecommendations().entries
+
     fun manualTagRecords(): List<Pair<KnowledgeRecord, KnowledgeManualVoiceTags>> =
         KnowledgeStore.instance.records(KnowledgeStore.VOICE_TAGS, KnowledgeStore.GLOBAL_SCOPE).mapNotNull { record ->
             runCatching { GSON.fromJson(record.payload,KnowledgeManualVoiceTags::class.java).takeIf {
@@ -63,7 +154,32 @@ object KnowledgeVoiceCatalog {
         KnowledgeStore.stableRecordId(KnowledgeStore.VOICE_TAGS, KnowledgeStore.GLOBAL_SCOPE,
             localKey,identity.engine,identity.voiceId,identity.mode,identity.modelVersion,identity.modelFingerprint,identity.language)
 
-    fun load(context: Context): List<Entry> {
+    /** Never infer physical identity from provider name or speaker label.
+     * A configured account/instance is its exact persisted identifier.
+     * A default voice is scoped to that same instance, not a global alias. */
+    internal fun physicalAllocationId(route: SpeechRoute): String {
+        val instance = when (route.engineType) {
+            SpeechRoute.ENGINE_SYSTEM -> SpeechSelection.systemPackage(route.engineValue)
+            SpeechRoute.ENGINE_HTTP -> route.engineValue.toLongOrNull()?.toString() ?: return ""
+            SpeechRoute.ENGINE_PLUGIN -> route.engineValue.trim().lowercase(java.util.Locale.ROOT).takeIf { it.isNotBlank() } ?: return ""
+            else -> return ""
+        }
+        return "configured:" + listOf(route.engineType, instance, route.toneID)
+            .joinToString("|") { "${it.length}:$it" }
+    }
+
+    internal fun canonicalEntries(entries: List<Entry>): List<Entry> {
+        require(entries.all {
+            it.voice.key.isNotBlank() &&
+                it.voice.key == SpeechVoiceGroupRepository.optionKey(it.option) &&
+                it.voice.key == SpeechVoiceGroupRepository.routeKey(it.route) &&
+                it.voice.physicalAllocationId == physicalAllocationId(it.route) &&
+                it.voice.physicalAllocationId.isNotBlank()
+        }) { "音色目录标识不一致，请重新核对。" }
+        return KnowledgeVoiceGroupRules.uniqueExact(entries) { it.voice.key }
+    }
+
+    fun load(context: Context, strictIdentity: Boolean = false): List<Entry> {
         val http = appDb.httpTTSDao.all
         val groups = SpeechVoiceGroupRepository.managedGroups(http)
         val membership = mutableMapOf<String, MutableList<KnowledgeCastingGroup>>()
@@ -84,7 +200,7 @@ object KnowledgeVoiceCatalog {
         val links = KnowledgeStore.instance.records(KnowledgeStore.VOICE_REVIEW, KnowledgeStore.GLOBAL_SCOPE)
             .mapNotNull { runCatching { GSON.fromJson(it.payload, KnowledgeVoiceLink::class.java) }.getOrNull() }
             .groupBy { it.localKey }
-        return SpeechVoiceCatalogRepository.allGroups(context, http)
+        val entries = SpeechVoiceCatalogRepository.allGroups(context, http)
             .flatMap { group ->
                 group.options.map { option ->
                     val key = SpeechVoiceGroupRepository.optionKey(option)
@@ -109,11 +225,13 @@ object KnowledgeVoiceCatalog {
                         }).filter { it.isNotBlank() }.distinct(),
                         available = group.warning.isBlank() && key !in blocked,
                         enabledGroups = membership[key].orEmpty().distinctBy { it.id },
-                        confirmedIdentities = confirmed.map { it.review.voice }
+                        confirmedIdentities = confirmed.map { it.review.voice },
+                        physicalAllocationId = physicalAllocationId(route)
                     )
                     Entry(local, option, route)
                 }
-            }.distinctBy { it.voice.key }
+            }
+        return if (strictIdentity) canonicalEntries(entries) else entries.distinctBy { it.voice.key }
     }
 
     fun identity(option: SpeechVoiceOption): KnowledgeVoiceHint {
