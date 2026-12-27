@@ -91,6 +91,20 @@ internal fun readerMenuMountSlot(phase: ReaderMenuOpeningPhase, allocation: Read
     requested && (allocation.pixels(slot) > 0 ||
         phase == ReaderMenuOpeningPhase.WAITING && allocation.reason == ReaderMenuGlassReason.NOT_MEASURED)
 
+/** Identical canonical adaptive plan, only inside the original withheld
+ * opening deadline. Real host placement and current source/epoch/preferences
+ * are checked by the caller. This cannot admit a visible draw. */
+internal fun readerMenuEarlyMeasuredPlan(phase: ReaderMenuOpeningPhase, withheld: Boolean, closing: Boolean,
+    inputsCurrent: Boolean, startedMs: Long, nowMs: Long, top: IntSize, bottom: IntSize,
+    topStrength: UiGlassBlurStrength, bottomStrength: UiGlassBlurStrength,
+    unavailable: ReaderMenuGlassReason?): ReaderMenuGlassPlan? {
+    if (phase != ReaderMenuOpeningPhase.WAITING || !inputsCurrent || unavailable != null ||
+        (readerMenuInitialWaitRemaining(phase,withheld,closing,startedMs,nowMs) ?: 0L) <= 0L)
+        return null
+    return ReaderMenuGlassPlan.allocateAdaptive(top,bottom,topStrength,bottomStrength)
+        .takeIf { it.totalPixels > 0 }
+}
+
 /** One allocation for the actual measured pixel areas, not dp guesses.
  * If both cannot fit, prefer the bottom interaction card; the other stays
  * opaque. No allocation before both measured regions are available. */
@@ -202,6 +216,21 @@ internal class ReaderMenuGlassController {
     fun unregister(slot: ReaderMenuGlassSlot, view: StableLiquidGlassView) {
         if (views[slot] === view) views.remove(slot)
         view.bind(null)
+    }
+
+    /** The passive AndroidView hosts must actually be placed at the exact
+     * measured card sizes. An already-admitted plan needs no early work.
+     * This check itself cannot bind a renderer or allocate pixels. */
+    fun hasOpeningMeasuredHosts(candidate: ReaderMenuGlassPlan, top: IntSize, bottom: IntSize): Boolean {
+        if (plan.totalPixels != 0 || candidate.totalPixels <= 0) return false
+        return ReaderMenuGlassSlot.entries.all { slot ->
+            if (candidate.pixels(slot) == 0) true else {
+                val size = if (slot == ReaderMenuGlassSlot.TOP) top else bottom
+                val view = views[slot]
+                view != null && view.isAttachedToWindow && view.isShown && view.isLaidOut &&
+                    size.width > 0 && size.height > 0 && view.width == size.width && view.height == size.height
+            }
+        }
     }
 
     fun isReady(slot: ReaderMenuGlassSlot): Boolean =

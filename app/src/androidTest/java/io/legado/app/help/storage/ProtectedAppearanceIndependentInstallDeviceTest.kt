@@ -41,7 +41,15 @@ class ProtectedAppearanceIndependentInstallDeviceTest {
     private val context get()=ins.targetContext
     private val args get()=InstrumentationRegistry.getArguments()
     private val prefs get()=context.defaultSharedPreferences
-    private val root get()=File(context.filesDir,"appearance-independent-fixture")
+    private val root:File get(){
+        // Android may expose the trusted private filesDir through /data/user/0
+        // while File canonicalizes it to /data/data. Resolve that parent only;
+        // the fixture child must itself stay exact, never a redirected path.
+        val parent=context.filesDir.canonicalFile
+        return File(parent,"appearance-independent-fixture").also{
+            check(it.parentFile==parent&&it.canonicalFile==it.absoluteFile){"Fixture private root redirected"}
+        }
+    }
     private val managed get()=context.externalFiles.canonicalFile
     private val fontRoot get()=File(managed,"font")
     private val bgRoot get()=File(managed,"bg")
@@ -219,6 +227,7 @@ class ProtectedAppearanceIndependentInstallDeviceTest {
         initialize("B")
         // Only the runner may transfer the three exact fixture-private files into a newly cleared B.
         val inbox=File(root,"inbox")
+        check(inbox.canonicalFile==inbox.absoluteFile&&inbox.parentFile==root){"Fixture inbox redirected"}
         check(inbox.listFiles()?.map{it.name}?.toSet()==setOf("full.zip","basic.zip","source.json"))
         check(!File(fontRoot,"fixture-source-$run.ttf").exists())
         check(!File(bgRoot,"fixture-source-$run.png").exists())

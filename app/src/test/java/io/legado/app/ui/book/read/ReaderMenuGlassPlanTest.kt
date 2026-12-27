@@ -153,6 +153,28 @@ class ReaderMenuGlassPlanTest {
         assertNull(remaining(ReaderMenuOpeningPhase.COMMIT_SOLID,true,false,start+200))
         assertNull(remaining(ReaderMenuOpeningPhase.LEGACY_SOLID,false,false,start))
 
+        fun early(phase: ReaderMenuOpeningPhase = pending, hidden: Boolean = true,
+            closing: Boolean = false, current: Boolean = true, now: Long = start+927,
+            topSize: IntSize = t, bottomSize: IntSize = b,
+            topStrength: UiGlassBlurStrength = UiGlassBlurStrength.HIGH,
+            bottomStrength: UiGlassBlurStrength = UiGlassBlurStrength.HIGH,
+            unavailable: ReaderMenuGlassReason? = null) =
+            readerMenuEarlyMeasuredPlan(phase,hidden,closing,current,start,now,topSize,bottomSize,
+                topStrength,bottomStrength,unavailable)
+        assertEquals(both,early())
+        assertEquals(bottom,early(topStrength = UiGlassBlurStrength.OFF))
+        assertEquals(top,early(bottomStrength = UiGlassBlurStrength.OFF))
+        assertNull(early(now=start+1000))
+        assertNull(early(now=start+1001))
+        assertNull(early(topSize=IntSize.Zero))
+        assertNull(early(bottomSize=IntSize.Zero))
+        assertNull(early(current=false))
+        assertNull(early(hidden=false))
+        assertNull(early(closing=true))
+        assertNull(early(unavailable=ReaderMenuGlassReason.CONTRAST))
+        assertNull(early(phase=ReaderMenuOpeningPhase.SOLID))
+        assertNull(early(phase=ReaderMenuOpeningPhase.GLASS))
+
     }
 
     @Test fun explicitOpacityKeepsLegacyAndNeverReducesRequestedMinimum() {

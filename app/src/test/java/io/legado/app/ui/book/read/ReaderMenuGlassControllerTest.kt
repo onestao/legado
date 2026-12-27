@@ -95,6 +95,14 @@ class ReaderMenuGlassControllerTest {
             assertFalse(bottom.glassReady)
             assertTrue(admitted.isEmpty())
             assertTrue(configured.isEmpty())
+            val topSize=IntSize(1000,400);val bottomSize=IntSize(1000,750)
+            val early=ReaderMenuGlassPlan.allocateAdaptive(topSize,bottomSize,
+                UiGlassBlurStrength.MEDIUM,UiGlassBlurStrength.MEDIUM)
+            assertTrue(controller.hasOpeningMeasuredHosts(early,topSize,bottomSize))
+            assertFalse(controller.hasOpeningMeasuredHosts(early,IntSize(999,400),bottomSize))
+            assertFalse(controller.hasOpeningMeasuredHosts(early,topSize,IntSize.Zero))
+            assertFalse(controller.hasOpeningMeasuredHosts(ReaderMenuGlassPlan(),topSize,bottomSize))
+            assertTrue(admitted.isEmpty()&&configured.isEmpty())
             fun configure(strength: UiGlassBlurStrength, bottomHeight: Int) {
                 budget = strength.capturePixels
                 controller.configure(source, strength, ReaderMenuGlassPlan.allocate(true,
@@ -105,6 +113,7 @@ class ReaderMenuGlassControllerTest {
             assertTrue(top.glassReady)
             assertTrue(bottom.glassReady)
             assertEquals(1_150_000, admitted.values.sum())
+            assertFalse(controller.hasOpeningMeasuredHosts(early,topSize,bottomSize))
             assertEquals(67L to 750_000, configured[bottom])
             // First presentation is stricter than ordinary live readiness:
             // missing / throttled / wrong-source receipts cannot reveal it.

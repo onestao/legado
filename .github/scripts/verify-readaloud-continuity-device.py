@@ -78,7 +78,8 @@ def case_report(c,idx,requests):
         assert set(c)=={"name","outcome"}
         return {"name":name,"outcome":c["outcome"],"healthy":False,"notRun":True}
     base={"name","outcome","roleCacheSeeded","screenOff","warmCurrent","startedMs","endedMs","healthy",
-          "samples","events","primaryId","roleId","wakeLockPreference","serviceStopped","fixtureRowsRemoved"}
+          "samples","events","primaryId","roleId","wakeLockPreference","serviceStopped","fixtureRowsRemoved",
+          "readerCallbackDetached","readerDetachObservedMs"}
     if idx>=2:base.add("exactRoleRows")
     if c["outcome"]!="NO_INITIAL_AUDIO":
         base.update({"firstPlayingMs","screenBefore","observationStartedMs","screenStayedExpected","actualAudibleRouteIds"})
@@ -90,6 +91,8 @@ def case_report(c,idx,requests):
     assert c["warmCurrent"] is (idx==0)
     assert type(c["wakeLockPreference"]) is bool
     assert c["fixtureRowsRemoved"] is True and c["serviceStopped"] is True
+    assert c["readerCallbackDetached"] is True
+    integer(c["readerDetachObservedMs"],0,16_000)
     assert type(c["healthy"]) is bool
     start=integer(c["startedMs"]);end=integer(c["endedMs"],start)
     assert end-start<=180_000,"case exceeded bounded diagnostic duration"

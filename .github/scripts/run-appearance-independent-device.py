@@ -92,6 +92,10 @@ def verify_log(path,owner):
     require(len(re.findall(r"^OK \(1 test\)$",data,re.M))==1 and
             len(re.findall(r"^INSTRUMENTATION_CODE: -1$",data,re.M))==1,"missing Android successful terminal marker")
 
+def cleanup_marker(complete):
+    return (("PASS two isolated owners; fixture data cleared; offline maintained" if complete
+             else "PASS incomplete fixture data cleared; offline maintained")+"\n").encode("ascii")
+
 def verify(root,expected):
     files={p.name for p in root.iterdir()}
     require(files in (EVIDENCE_REQUIRED,EVIDENCE_REQUIRED|{"summary.json"}) and
@@ -121,7 +125,7 @@ def verify(root,expected):
             x["sourceJsonSha"]==x["targetSourceJsonSha"]==sha(root/"source.json"),"host/target transport hash mismatch")
     require(type(x["fullBytes"]) is int and 1<=x["fullBytes"]<=64*1024*1024 and
             type(x["basicBytes"]) is int and 1<=x["basicBytes"]<=1024*1024,"unbounded transfer bytes")
-    require((root/"cleanup.txt").read_text().splitlines()==["PASS two isolated owners; fixture data cleared; offline maintained"],"cleanup/owner isolation missing")
+    require((root/"cleanup.txt").read_bytes()==cleanup_marker(True),"cleanup/owner isolation missing")
     return {"status":"PASS","methods":2,"independentAppDataOwners":2,"physicalEmulators":1,
             "scope":"exact shared font and selected typography; explicit protected/basic local writer; non-shared background pending",
             "allAppearanceAssetsAcceptance":"NOT_EVALUATED","S3CloudAcceptance":"NOT_EVALUATED"}
@@ -265,9 +269,7 @@ def run(serial,root,expected):
                 adb("shell","rm",marker)
                 pair()
                 adb("shell","test","!","-e",marker)
-                (root/"cleanup.txt").write_text(
-                    ("PASS two isolated owners; fixture data cleared; offline maintained" if both_finished
-                     else "PASS incomplete fixture data cleared; offline maintained")+"\\n")
+                (root/"cleanup.txt").write_bytes(cleanup_marker(both_finished))
             except Exception:
                 if not primary_failed:raise
                 print("Cleanup not verified; original fixture failure preserved.",file=sys.stderr)

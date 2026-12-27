@@ -11,6 +11,7 @@ import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.ViewGroup
 import android.view.View
+import android.view.ViewTreeObserver
 import android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
 import android.widget.FrameLayout
 import android.widget.SeekBar
@@ -228,6 +229,8 @@ class ReadMenu @JvmOverloads constructor(
         }
         val token = menuEpoch.advance()
         closeEpoch = token
+        cancelOpeningLayoutAdmission()
+        if (io.legado.app.BuildConfig.DEBUG) cancelFirstVisibleFrameForTest()
         this.onMenuOutEnd = onMenuOutEnd
         menuAnimationEnabled = readerMotionEnabled(context, anim)
         callBack.onMenuHide()
@@ -384,6 +387,14 @@ class ReadMenu @JvmOverloads constructor(
     // pre-draw capture and source revision remain live at the FINAL coordinates.
     private var menuDrawWithheld = false
     private var openingDrawReady: (() -> Boolean)? = null
+    // One actual opening owns this single global-layout admission listener.
+    private var openingLayoutAdmissionCancel: (() -> Unit)? = null
+
+    private fun cancelOpeningLayoutAdmission() {
+        val cancel = openingLayoutAdmissionCancel
+        openingLayoutAdmissionCancel = null
+        cancel?.invoke()
+    }
     private var withheldGesture = false
     private var savedAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
     private var savedDescendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
@@ -457,6 +468,29 @@ class ReadMenu @JvmOverloads constructor(
                 presentationStartedMs,firstVisibleMs,firstVisibleTopRevision,firstVisibleBottomRevision)
         else null
 
+    /** Instrumentation-only first actual dispatch handoff. No polling, JSON or capture on UI. */
+    internal data class FirstVisibleObservation(
+        val receipt: ReaderMenuOpeningReceipt, val stages: OpeningStageTrace?
+    )
+    private data class FirstVisibleObserver(
+        val epoch: Long, val deliver: (FirstVisibleObservation) -> Unit
+    )
+    private var firstVisibleObserverForTest: FirstVisibleObserver? = null
+
+    internal fun armFirstVisibleFrameForTest(deliver: (FirstVisibleObservation) -> Unit): Long {
+        check(io.legado.app.BuildConfig.DEBUG)
+        check(!presentationStarted && firstVisibleObserverForTest == null)
+        val epoch = presentationEpoch + 1L
+        firstVisibleObserverForTest = FirstVisibleObserver(epoch, deliver)
+        return epoch
+    }
+
+    internal fun cancelFirstVisibleFrameForTest(epoch: Long? = null) {
+        if (io.legado.app.BuildConfig.DEBUG &&
+            (epoch == null || firstVisibleObserverForTest?.epoch == epoch))
+            firstVisibleObserverForTest = null
+    }
+
     private fun setMenuDrawWithheld(value: Boolean) {
         if (menuDrawWithheld == value) return
         menuDrawWithheld = value
@@ -466,6 +500,7 @@ class ReadMenu @JvmOverloads constructor(
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
         } else {
+            cancelOpeningLayoutAdmission()
             importantForAccessibility = savedAccessibility
             descendantFocusability = savedDescendantFocusability
         }
@@ -478,8 +513,12 @@ class ReadMenu @JvmOverloads constructor(
         UiDesignPreferences.readGlassSurface(context,UiGlassSurface.READER_BOTTOM))
 
     private fun beginMenuPresentation() {
+        cancelOpeningLayoutAdmission()
         presentationStarted = true
         presentationEpoch++
+        if (io.legado.app.BuildConfig.DEBUG &&
+            firstVisibleObserverForTest?.epoch != presentationEpoch)
+            cancelFirstVisibleFrameForTest()
         presentationStartedMs = SystemClock.uptimeMillis()
         if (io.legado.app.BuildConfig.DEBUG) openingStageTrace = OpeningStageTrace()
         firstVisibleMs = null
@@ -508,6 +547,8 @@ class ReadMenu @JvmOverloads constructor(
     }
 
     private fun endMenuPresentation() {
+        cancelOpeningLayoutAdmission()
+        if (io.legado.app.BuildConfig.DEBUG) cancelFirstVisibleFrameForTest()
         openingDrawReady = null
         setMenuDrawWithheld(false)
         withheldGesture = false
@@ -537,6 +578,11 @@ class ReadMenu @JvmOverloads constructor(
             if (firstVisibleFrame == null) {
                 firstVisibleFrame = committedFrame
                 firstVisibleMs = SystemClock.uptimeMillis()
+                val observer = firstVisibleObserverForTest
+                firstVisibleObserverForTest = null
+                if (observer != null && observer.epoch == presentationEpoch && presentationStarted &&
+                    closeEpoch == null && isShown)
+                    observer.deliver(FirstVisibleObservation(checkNotNull(openingPresentationForTest),openingStageTrace))
                 android.util.Log.d("LegadoReaderMenuGlass", "opening epoch=$presentationEpoch firstVisible=" +
                     "${firstVisibleFrame?.phase} elapsedMs=${checkNotNull(firstVisibleMs)-presentationStartedMs} " +
                     "topReady=${firstVisibleFrame?.topReady} bottomReady=${firstVisibleFrame?.bottomReady} " +
@@ -652,6 +698,66 @@ class ReadMenu @JvmOverloads constructor(
                     "topRequestedOpacity=${topSetting.opacityPercent} topEffectiveAlpha=${topAppearance?.tint?.alpha} " +
                     "bottomRequestedOpacity=${bottomSetting.opacityPercent} bottomEffectiveAlpha=${bottomAppearance?.tint?.alpha}")
         }
+        // In the first native layout both card sizes may already be known
+        // while the earlier composition still holds NOT_MEASURED. Prime only
+        // the truly placed passive hosts in global layout, before pre-draw;
+        // binding inside Compose measurement could recursively add a child.
+        // SideEffect and native dispatch still own palette and fresh-revision gates.
+        DisposableEffect(controller,presentationEpoch,phase,closeEpoch,sampleSource,
+            currentPreferences,colorTick,topStrength,bottomStrength,unavailable,allocation.reason) {
+            var dispose: (() -> Unit)? = null
+            if (phase == ReaderMenuOpeningPhase.WAITING && menuDrawWithheld && closeEpoch == null &&
+                unavailable == null && allocation.reason == ReaderMenuGlassReason.NOT_MEASURED &&
+                sampleSource is GlassContentRevisionSource && isAttachedToWindow) {
+                val observer = viewTreeObserver
+                if (observer.isAlive) {
+                    val expectedEpoch = presentationEpoch
+                    val expectedColorTick = colorTick
+                    val expectedSource = sampleSource
+                    lateinit var listener: ViewTreeObserver.OnGlobalLayoutListener
+                    lateinit var remove: () -> Unit
+                    remove = {
+                        if (observer.isAlive) observer.removeOnGlobalLayoutListener(listener)
+                        if (openingLayoutAdmissionCancel === remove) openingLayoutAdmissionCancel = null
+                    }
+                    listener = ViewTreeObserver.OnGlobalLayoutListener {
+                        val valid = openingLayoutAdmissionCancel === remove && presentationStarted && presentationEpoch == expectedEpoch &&
+                            openingPhase == ReaderMenuOpeningPhase.WAITING && menuDrawWithheld &&
+                            closeEpoch == null && topMenuVisibility.targetState && bottomMenuVisibility.targetState &&
+                            isAttachedToWindow && isShown && readerMenuGlassSourceState === expectedSource &&
+                            expectedSource.isAttachedToWindow && expectedSource.isShown &&
+                            colorTick == expectedColorTick && currentOpeningPreferences() == currentPreferences &&
+                            !AppConfig.isEInkMode && UiDesignPreferences.isGlassHardwareAllowed(context)
+                        val now = SystemClock.uptimeMillis()
+                        if (!valid || (readerMenuInitialWaitRemaining(openingPhase,menuDrawWithheld,
+                                closeEpoch != null,presentationStartedMs,now) ?: 0L) <= 0L) {
+                            remove()
+                        } else {
+                            val top = measuredTop
+                            val bottom = measuredBottom
+                            val earlyPlan = readerMenuEarlyMeasuredPlan(openingPhase,menuDrawWithheld,
+                                closeEpoch != null,valid,presentationStartedMs,now,top,bottom,
+                                topStrength,bottomStrength,unavailable)
+                            if (earlyPlan != null && controller.hasOpeningMeasuredHosts(earlyPlan,top,bottom)) {
+                                val remaining = readerMenuInitialWaitRemaining(openingPhase,menuDrawWithheld,
+                                    closeEpoch != null,presentationStartedMs,SystemClock.uptimeMillis())
+                                remove()
+                                if (remaining != null && remaining > 0L) {
+                                    controller.configure(expectedSource,topStrength,earlyPlan,bottomStrength)
+                                    if (io.legado.app.BuildConfig.DEBUG)
+                                        noteOpeningAllocation(earlyPlan,false,false)
+                                }
+                            }
+                        }
+                    }
+                    cancelOpeningLayoutAdmission()
+                    openingLayoutAdmissionCancel = remove
+                    observer.addOnGlobalLayoutListener(listener)
+                    dispose = remove
+                }
+            }
+            onDispose { dispose?.invoke() }
+        }
         // Timeout is a MAXIMUM readiness wait, never a fixed presentation
         // delay. A valid current recording releases the gate at its commit.
         // On an initial failure, show one intentional solid presentation for
@@ -668,6 +774,7 @@ class ReadMenu @JvmOverloads constructor(
                 delay(remaining)
                 if (readerMenuInitialWaitRemaining(openingPhase,menuDrawWithheld,
                         closeEpoch != null,presentationStartedMs,SystemClock.uptimeMillis()) != null) {
+                    cancelOpeningLayoutAdmission()
                     openingDrawReady = null
                     initialFallbackReason = ReaderMenuGlassReason.INITIAL_TIMEOUT
                     openingPhase = ReaderMenuOpeningPhase.COMMIT_SOLID
@@ -698,10 +805,12 @@ class ReadMenu @JvmOverloads constructor(
                     allocation.reason)
             }
             if (opening && openingPhase == phase) {
-                if (phase == ReaderMenuOpeningPhase.WAITING && decision == ReaderMenuOpeningPhase.COMMIT_SOLID)
+                if (phase == ReaderMenuOpeningPhase.WAITING && decision == ReaderMenuOpeningPhase.COMMIT_SOLID) {
+                    cancelOpeningLayoutAdmission()
                     initialFallbackReason = unavailable ?: if (topAppearance == null && bottomAppearance == null &&
                         listOf(topSetting,bottomSetting).any { it.strength != UiGlassBlurStrength.OFF &&
                             it.opacityPercent < 100 }) ReaderMenuGlassReason.CONTRAST else allocation.reason
+                }
                 if (decision != phase) openingPhase = decision
                 if (decision == ReaderMenuOpeningPhase.GLASS && menuDrawWithheld) {
                     // The palette/tint in this committed composition must

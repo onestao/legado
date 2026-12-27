@@ -379,6 +379,8 @@ class ReadAloudAcousticContinuityDeviceTest {
             .put("primaryId",primary.id).put("roleId",secondary?.id?:JSONObject.NULL)
         persist()
         var healthy=false
+        var caseFailure:Throwable?=null
+        var fixtureReader:ReadBookActivity?=null
         try{
             appDb.httpTTSDao.insert(primary)
             secondary?.let{appDb.httpTTSDao.insert(it)}
@@ -398,7 +400,8 @@ class ReadAloudAcousticContinuityDeviceTest {
                 .putExtra("inBookshelf",true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             ActivityScenario.launch<ReadBookActivity>(entry).use{scenario->
                 lateinit var reader:ReadBookActivity
-                scenario.onActivity{reader=it}
+                scenario.onActivity{reader=it;fixtureReader=it}
+                var activityFailure:Throwable?=null
                 try{
                     await("native chapter ready"){main("reader ready"){
                         reader.hasWindowFocus()&&ReadBook.book?.bookUrl==bookUrl&&
@@ -481,21 +484,55 @@ class ReadAloudAcousticContinuityDeviceTest {
                             .put("outcome",if(healthy)"BOUNDARY_PROGRESSED" else "BOUNDARY_NOT_PROVED")
                     }
                     result.put("screenStayedExpected",correctScreen).put("actualAudibleRouteIds",JSONArray(actualVoices.toList()))
-                }finally{
+                }catch(failure:Throwable){activityFailure=failure;throw failure}
+                finally{try{
                     if(!power.isInteractive)setScreen(true)
                     main("stop exact audio owner"){if(BaseReadAloudService.isRunningForBook(bookUrl))ReadAloud.stop(reader)}
                     await("fixture service stopped",12_000){!BaseReadAloudService.isRun&&activeService()==null}
                     result.put("serviceStopped",true)
-                }
+                }catch(cleanup:Throwable){
+                    if(activityFailure!=null)activityFailure!!.addSuppressed(cleanup) else throw cleanup
+                }}
             }
-        }finally{
+        }catch(failure:Throwable){caseFailure=failure;throw failure}
+        finally{try{
             result.put("events",events(wallStart)).put("endedMs",SystemClock.elapsedRealtime())
             result.put("healthy",healthy)
             persist()
             if(!power.isInteractive)setScreen(true)
             await("no active playback on cleanup",10_000){!BaseReadAloudService.isRun&&activeService()==null}
-            main("clear exact fixture reader"){
+            // ActivityScenario.close() waits for its lifecycle monitor to observe
+            // DESTROYED. ReadBookActivity.onDestroy() calls super first, then
+            // unregisters this reader later. Do not mutate the singleton before
+            // the actual callback has detached, or forcibly unregister an owner.
+            val detachStart=SystemClock.elapsedRealtime()
+            result.put("readerCallbackDetached",false);persist()
+            var lastBlocked:JSONObject?=null
+            try{
+                await("actual reader callback detached",10_000){
+                    main("reader callback ownership"){
+                        val current=ReadBook.callBack
+                        check(ReadBook.book==null||ReadBook.book?.bookUrl==bookUrl){"Unexpected reader book during fixture disposal"}
+                        if(current!=null){
+                            lastBlocked=JSONObject().put("sameOriginalReader",current===fixtureReader)
+                                .put("isReaderActivity",current is ReadBookActivity)
+                                .put("isDestroyed",(current as? ReadBookActivity)?.isDestroyed?:JSONObject.NULL)
+                                .put("isFinishing",(current as? ReadBookActivity)?.isFinishing?:JSONObject.NULL)
+                            check(current===fixtureReader){"Unexpected callback owner during fixture disposal"}
+                        }
+                        current==null
+                    }
+                }
+            }catch(detach:Throwable){
+                try{lastBlocked?.let{result.put("readerDetachBlocked",it)};persist()}
+                catch(_:Throwable){detach.addSuppressed(IllegalStateException("Partial detach receipt not persisted"))}
+                throw detach
+            }
+            result.put("readerCallbackDetached",true)
+                .put("readerDetachObservedMs",SystemClock.elapsedRealtime()-detachStart);persist()
+            main("clear detached exact fixture reader"){
                 check(ReadBook.callBack==null)
+                check(ReadBook.book==null||ReadBook.book?.bookUrl==bookUrl)
                 if(ReadBook.book?.bookUrl==bookUrl){ReadBook.clearTextChapter();ReadBook.book=null}
             }
             roleKeys.forEach{key->appDb.aiReadAloudRoleCacheDao.deleteByKey(key)
@@ -520,7 +557,9 @@ class ReadAloudAcousticContinuityDeviceTest {
             check(!file.exists()||file.delete())
             check(offline())
             result.put("fixtureRowsRemoved",true);persist()
-        }
+        }catch(cleanup:Throwable){
+            if(caseFailure!=null)caseFailure!!.addSuppressed(cleanup) else throw cleanup
+        }}
         return healthy
     }
 
@@ -557,6 +596,7 @@ class ReadAloudAcousticContinuityDeviceTest {
                 .put("cases",cases).put("requests",JSONArray(server.rows())).toString(2))
         }
         persist()
+        var fixtureFailure:Throwable?=null
         try{
             check(AppConfig.aiProviderList.isEmpty()&&AppConfig.aiModelConfigList.isEmpty())
             val provider=AiProviderConfig(name="Fixture reject only",baseUrl="http://127.0.0.1:${server.port}/ai-denied/v1")
@@ -593,7 +633,8 @@ class ReadAloudAcousticContinuityDeviceTest {
             else cases.put(JSONObject().put("name","role-off").put("outcome","NOT_RUN_BASELINES_NOT_PROVED"))
             persist()
             check(server.rows().none{it.optString("kind")=="ai"||it.optString("kind")=="unexpected"||it.optString("kind")=="server_error"})
-        }finally{
+        }catch(failure:Throwable){fixtureFailure=failure;throw failure}
+        finally{try{
             if(!power.isInteractive)setScreen(true)
             server.close()
             main("restore exact preferences"){
@@ -614,9 +655,11 @@ class ReadAloudAcousticContinuityDeviceTest {
                 dir.listFiles()?.forEach{check(it.deleteRecursively())}
                 if(originallyExisting[dir]==false&&dir.exists())check(dir.delete())
             }
-            check(offline()&&power.isInteractive&&!keyguard.isDeviceSecure)
+            check(ownershipVerified()&&offline()&&power.isInteractive&&!keyguard.isDeviceSecure&&!keyguard.isKeyguardLocked)
             persist()
-        }
+        }catch(cleanup:Throwable){
+            if(fixtureFailure!=null)fixtureFailure!!.addSuppressed(cleanup) else throw cleanup
+        }}
         File(out,"cleanup.txt").writeText("READALOUD_CONTINUITY_OFFLINE_SCOPED_CLEANUP=PASS\n")
     }
 }

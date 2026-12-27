@@ -46,10 +46,12 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
 import java.util.concurrent.Callable
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicReference
 
 /** Normal native TXT reader only. Actual touch, motion, renderer and display;
  * no TTS, injected pattern layer, PixelCopy, user books or network. */
@@ -58,12 +60,19 @@ class ReaderMenuOpeningDeviceTest {
     private val inst=InstrumentationRegistry.getInstrumentation()
     private val ctx=inst.targetContext
     private val handler=Handler(Looper.getMainLooper())
-    private fun <T> bounded(label:String,block:()->T):T {
+    private fun <T> bounded(label:String,onCancel:()->Unit={},block:()->T):T {
         val task=FutureTask(Callable{block()})
         Thread(task,"reader-menu-opening-"+label).apply{isDaemon=true;start()}
         try{return task.get(10,TimeUnit.SECONDS)}
         catch(f:ExecutionException){throw(f.cause?:f)}
-        catch(_:TimeoutException){task.cancel(true);throw AssertionError("Reader menu deadline: "+label)}
+        catch(f:InterruptedException){onCancel();throw f}
+        catch(_:TimeoutException){onCancel();throw AssertionError("Reader menu deadline: "+label)}
+        finally{
+            if(!task.isDone){
+                onCancel()
+                task.cancel(true)
+            }
+        }
     }
     private fun <T> main(label:String,block:()->T):T {
         val task=FutureTask(Callable{block()})
@@ -175,14 +184,47 @@ class ReaderMenuOpeningDeviceTest {
             }
         }
     }
-    private fun screenshot(out:File,name:String):Bitmap = bounded("whole-display"){
-        val b=checkNotNull(inst.uiAutomation.takeScreenshot())
-        try{
-            assertEquals(1440,b.width);assertEquals(3168,b.height)
-            File(out,name+".png").outputStream().use{assertTrue(b.compress(Bitmap.CompressFormat.PNG,100,it))}
-            b
-        }catch(t:Throwable){b.recycle();throw t}
+    private data class FirstCapture(val startMs:Long,val endMs:Long?)
+    // Cancellation and final evidence publication use the same gate. Binder
+    // interruption is best effort, so a late result must not update timing or
+    // acquire a final PNG name after the enclosing fixture has closed its lease.
+    private class CaptureLease {
+        val timing=AtomicReference<FirstCapture>()
+        private var cancelled=false
+        @Synchronized fun cancel(){cancelled=true}
+        private fun checkActive(){
+            if(cancelled||Thread.currentThread().isInterrupted)
+                throw InterruptedException("Reader screenshot cancelled")
+        }
+        @Synchronized fun record(value:FirstCapture){
+            checkActive()
+            timing.set(value)
+        }
+        @Synchronized fun publish(temp:File,target:File){
+            checkActive()
+            check(!target.exists()&&temp.renameTo(target)){"Could not publish reader screenshot"}
+        }
     }
+    private fun screenshot(out:File,name:String,lease:CaptureLease=CaptureLease()):Bitmap =
+        bounded("whole-display",onCancel=lease::cancel){
+            val start=SystemClock.uptimeMillis()
+            lease.record(FirstCapture(start,null))
+            val b=checkNotNull(inst.uiAutomation.takeScreenshot())
+            val end=SystemClock.uptimeMillis()
+            var temporary:File?=null
+            try{
+                lease.record(FirstCapture(start,end))
+                assertEquals(1440,b.width);assertEquals(3168,b.height)
+                // A sibling temporary on the same fixture filesystem stays outside
+                // the archived output directory until the gated final rename.
+                val temp=File.createTempFile("reader-capture-",".part",checkNotNull(out.parentFile))
+                temporary=temp
+                temp.outputStream().use{assertTrue(b.compress(Bitmap.CompressFormat.PNG,100,it))}
+                lease.publish(temp,File(out,name+".png"))
+                b
+            }catch(t:Throwable){b.recycle();throw t}
+            finally{temporary?.delete()}
+        }
     /** The source is the actual native TXT page; prove real glyph-like dark
      * contrast exists inside each later card ROI in the unoccluded screenshot.
      * This is not an optical metric or a replacement for whole-display review. */
@@ -295,7 +337,25 @@ class ReaderMenuOpeningDeviceTest {
                         }
                         true
                     }
-                    main("trace pre-registration"){root.viewTreeObserver.addOnPreDrawListener(listener)}
+                    val firstSignal=CountDownLatch(1)
+                    val firstObservation=AtomicReference<ReadMenu.FirstVisibleObservation>()
+                    val captureLease=CaptureLease()
+                    val armedEpoch=main("trace and first actual dispatch pre-registration"){
+                        val epoch=menu.armFirstVisibleFrameForTest { observation ->
+                            firstObservation.set(observation)
+                            firstSignal.countDown()
+                        }
+                        root.viewTreeObserver.addOnPreDrawListener(listener)
+                        epoch
+                    }
+                    // Pre-start the independent receiver: synchronous input injection can
+                    // itself wait on main, so don't wait for tap() to return before capture.
+                    val captureTask=FutureTask(Callable {
+                        check(firstSignal.await(15,TimeUnit.SECONDS)){"Actual reader menu did not dispatch first visible card"}
+                        screenshot(out,prefix+"-first",captureLease).recycle()
+                        Unit
+                    })
+                    Thread(captureTask,"reader-menu-first-capture-"+index).apply{isDaemon=true;start()}
                     val opened=SystemClock.uptimeMillis()
                     val diagnostic=JSONObject().put("open",index).put("tapMs",opened)
                         .put("firstCaptureStartMs",JSONObject.NULL).put("firstCaptureEndMs",JSONObject.NULL)
@@ -304,25 +364,24 @@ class ReaderMenuOpeningDeviceTest {
                     try{
                         val point=main("touch center"){rect(native).let{it.centerX() to it.centerY()}}
                         tap(point.first,point.second)
-                        await("first actual drawn card"){main("first drawn"){
-                            menu.isShown&&menu.openingPresentationForTest?.let{it.epoch!=priorEpoch&&it.visibleDraws>0&&it.firstVisible!=null}==true
-                        }}
-                        val firstObservation=main("first visible receipt"){
-                            checkNotNull(menu.openingPresentationForTest) to menu.openingStagesForTest
-                        }
-                        val first=firstObservation.first
-                        val captureStart=SystemClock.uptimeMillis()
-                        var completedCaptureMs:Long?=null
-                        try{
-                            screenshot(out,prefix+"-first").recycle()
-                            completedCaptureMs=SystemClock.uptimeMillis()
-                        }finally{
-                            diagnostic.put("firstCaptureStartMs",captureStart)
-                                .put("firstCaptureEndMs",completedCaptureMs ?: JSONObject.NULL)
-                                .put("first",receipt(first)).put("stagesAtFirst",stages(firstObservation.second))
+                        try{captureTask.get(26,TimeUnit.SECONDS)}
+                        catch(f:ExecutionException){throw(f.cause?:f)}
+                        catch(_:TimeoutException){throw AssertionError("Reader first capture deadline")}
+                        finally{
+                            val observed=firstObservation.get()
+                            val timing=captureLease.timing.get()
+                            diagnostic.put("firstCaptureStartMs",timing?.startMs ?: JSONObject.NULL)
+                                .put("firstCaptureEndMs",timing?.endMs ?: JSONObject.NULL)
+                                .put("first",receipt(observed?.receipt)).put("stagesAtFirst",stages(observed?.stages))
                             persist()
                         }
-                        val captureEnd=checkNotNull(completedCaptureMs)
+                        val observation=checkNotNull(firstObservation.get())
+                        val timing=checkNotNull(captureLease.timing.get())
+                        val first=observation.receipt
+                        val captureStart=timing.startMs
+                        val captureEnd=checkNotNull(timing.endMs)
+                        assertEquals(armedEpoch,first.epoch)
+                        assertTrue("New actual opening epoch",first.epoch!=priorEpoch)
                         // Retain the earliest actual display even if the gate fails.
                         requireGlass(first)
                         // This pause captures the actual settled presentation, not
@@ -391,11 +450,19 @@ class ReaderMenuOpeningDeviceTest {
                         records.getJSONObject(records.length()-1).put("closedAndUnmounted",true).put("sameReaderPage",true)
                         persist()
                     }finally{
+                        captureLease.cancel()
+                        captureTask.cancel(true)
                         val partialObservation=main("remove trace listener"){
+                            menu.cancelFirstVisibleFrameForTest(armedEpoch)
                             active=false;root.viewTreeObserver.removeOnPreDrawListener(listener)
                             frames.toList() to menu.openingStagesForTest
                         }
-                        diagnostic.put("lastStages",stages(partialObservation.second))
+                        val observed=firstObservation.get()
+                        val timing=captureLease.timing.get()
+                        diagnostic.put("firstCaptureStartMs",timing?.startMs ?: JSONObject.NULL)
+                            .put("firstCaptureEndMs",timing?.endMs ?: JSONObject.NULL)
+                            .put("first",receipt(observed?.receipt)).put("stagesAtFirst",stages(observed?.stages))
+                            .put("lastStages",stages(partialObservation.second))
                         // Incomplete evidence on failure is retained, never promoted.
                         if(trace.length()<index){
                             trace.put(JSONObject().put("open",index).put("rows",JSONArray(partialObservation.first.map(::traceRow))))
