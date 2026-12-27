@@ -63,6 +63,10 @@ identity() {
         [[ "$(installed_sha "$PKG")" == "$installed_app" && "$(installed_sha "$PKG.test")" == "$installed_test" ]]
 }
 wakefulness() {
+    if [[ "${A7_TYPED_PREFLIGHT:-0}" == 1 ]]; then
+        python3 .github/scripts/a7-api36-preflight.py WAKE_ONLY "$SERIAL" "$RUNNER_TEMP/startup-app-monitor.py"
+        return $?
+    fi
     local dump
     dump="$(shell dumpsys power)" || return 1
     printf '%s\n' "$dump" | sed -nE 's/^[[:space:]]*mWakefulness=(Awake|Asleep|Dozing|Dreaming)$/\1/p'
