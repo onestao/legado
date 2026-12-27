@@ -165,22 +165,24 @@ class KnowledgeCastingUiDeviceTest {
         }
         throw AssertionError("Actual casting action not clickable: "+label)
     }
+    // The checkbox and label are sibling Compose semantics nodes. Match
+    // this exact labelled row, never a generic checkable element.
+    private fun visibleGroupCheck(label:String,vs:List<AccessibilityNodeInfo> = visibleNodes()):AccessibilityNodeInfo? {
+        val title=vs.singleOrNull{exact(it,label)} ?: return null
+        val r=Rect().also(title::getBoundsInScreen)
+        val matches=vs.filter { n->
+            if(!n.isCheckable||!n.isEnabled||!n.isClickable)false else {
+                val b=Rect().also(n::getBoundsInScreen)
+                b.right<=r.left+16&&b.centerY() in (r.top-24)..(r.bottom+24)
+            }
+        }
+        return matches.singleOrNull()
+    }
+
     private fun groupCheck(label:String):AccessibilityNodeInfo {
-        // The checkbox and label are sibling Compose semantics nodes. Locate
-        // the visible checkbox on this exact labelled row, never a generic choice.
         repeat(8){
             val vs=visibleNodes()
-            val title=vs.singleOrNull{exact(it,label)}
-            if(title!=null){
-                val r=Rect().also(title::getBoundsInScreen)
-                val matches=vs.filter { n->
-                    if(!n.isCheckable||!n.isEnabled||!n.isClickable)false else {
-                        val b=Rect().also(n::getBoundsInScreen)
-                        b.right<=r.left+16&&b.centerY() in (r.top-24)..(r.bottom+24)
-                    }
-                }
-                if(matches.size==1)return matches.single()
-            }
+            visibleGroupCheck(label,vs)?.let{return it}
             val scroll=vs.firstOrNull{it.isScrollable&&
                 it.actionList.any{a->a.id==AccessibilityNodeInfo.ACTION_SCROLL_FORWARD}}
             if(scroll!=null)scroll.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
@@ -188,16 +190,31 @@ class KnowledgeCastingUiDeviceTest {
         }
         throw AssertionError("Exact group checkbox not found: "+label)
     }
+
+    // ACTION_CLICK success is only an accepted input. Compose accessibility
+    // semantics may update on a later frame; require actual fresh desired
+    // state with the existing bounded 15s wait, without a second click.
+    private fun awaitGroupChecked(label:String,checked:Boolean):AccessibilityNodeInfo {
+        var consecutive=0
+        return waitFor("Exact selected group state: "+label){
+            val fresh=visibleGroupCheck(label)?.takeIf{it.refresh()&&it.isVisibleToUser&&it.isCheckable&&
+                it.isEnabled&&it.isClickable&&it.isChecked==checked}
+            consecutive=if(fresh!=null)consecutive+1 else 0
+            fresh?.takeIf{consecutive>=2}
+        }
+    }
+
     private fun explicitGroup(label:String){
         phase=Phase.GROUP_INITIAL
         val initial=groupCheck(label)
         assertTrue("Known group is selected initially",initial.isChecked)
         phase=Phase.GROUP_DESELECT
         assertTrue(initial.performAction(AccessibilityNodeInfo.ACTION_CLICK))
-        assertFalse("User explicitly deselects group",groupCheck(label).isChecked)
+        val unselected=awaitGroupChecked(label,false)
+        assertFalse("User explicitly deselects group",unselected.isChecked)
         phase=Phase.GROUP_RESELECT
-        assertTrue(groupCheck(label).performAction(AccessibilityNodeInfo.ACTION_CLICK))
-        assertTrue("User explicitly selects only known group",groupCheck(label).isChecked)
+        assertTrue(unselected.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+        assertTrue("User explicitly selects only known group",awaitGroupChecked(label,true).isChecked)
     }
     private fun capture(label:String){
         requireOwner();val bitmap=checkNotNull(automation.takeScreenshot())
