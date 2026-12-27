@@ -85,7 +85,7 @@ def healthy(r,epoch=None):
     assert r["firstVisibleTopRevision"]==r["firstVisibleBottomRevision"],"first top and bottom producer generations differ"
     assert 0<=r["firstVisibleMs"]-r["startedMs"]<=1500,"opening exceeded bounded wait"
 
-MOTION_KEYS={"scale","pending","running","startedMs","finishedMs","intermediateUpdates"}
+MOTION_KEYS={"scale","pending","running","committedMs","startedMs","finishedMs","intermediateUpdates"}
 def motion_receipt(m,scale,pending,running):
     assert isinstance(m,dict) and set(m)==MOTION_KEYS
     assert type(m["scale"]) in (int,float) and abs(m["scale"]-scale)<.0001
@@ -94,7 +94,7 @@ def motion_receipt(m,scale,pending,running):
     return m
 def unstarted_motion(m,scale=1.0,pending=False):
     motion_receipt(m,scale,pending,False)
-    assert m["startedMs"] is None and m["finishedMs"] is None and m["intermediateUpdates"]==0
+    assert m["committedMs"] is None and m["startedMs"] is None and m["finishedMs"] is None and m["intermediateUpdates"]==0
 def verify(path):
     root=Path(path)
     stages={f"open{i}-{s}.png" for i in (1,2) for s in ("closed","first","settled")}
@@ -124,7 +124,7 @@ def verify(path):
         d=all_receipts["diagnostics"][i-1]
         assert set(d)=={"open","tapMs","firstCaptureStartMs","firstCaptureEndMs","first","stagesAtFirst",
                         "stagesAtSettled","settledObservedMs","lastStages",
-                        "motionAtFirst","motionAtSettled","motionAfterClose"}
+                        "motionAtFirst","motionAtSettled","motionAfterClose","exactMotionCommitMs","firstDisplayChange"}
         for k in ("open","tapMs","firstCaptureStartMs","firstCaptureEndMs","first"):assert d[k]==o[k]
         stage_keys={"topMeasure","bottomMeasure","positivePlanMs","topPixels","bottomPixels",
                     "topReadyCallbackMs","bottomReadyCallbackMs","topAdmittedReadyMs","bottomAdmittedReadyMs","drawProof"}
@@ -134,7 +134,9 @@ def verify(path):
         # motion or a substitute for any first-frame optical gate.
         unstarted_motion(d["motionAtFirst"],.94,True)
         motion=motion_receipt(d["motionAtSettled"],1.0,False,False)
-        motion_start=integer(motion["startedMs"],first["firstVisibleMs"],settled_observed)
+        motion_commit=integer(d["exactMotionCommitMs"],first["firstVisibleMs"],o["firstCaptureStartMs"])
+        assert motion["committedMs"]==motion_commit
+        motion_start=integer(motion["startedMs"],motion_commit,settled_observed)
         motion_finish=integer(motion["finishedMs"],motion_start+1,min(settled_observed,motion_start+1000))
         integer(motion["intermediateUpdates"],1)
         assert motion_receipt(d["motionAfterClose"],1.0,False,False)==motion
@@ -193,6 +195,7 @@ def verify(path):
         assert proof["topPixels"]==expected_top and proof["bottomPixels"]==1_000_000-expected_top,"draw plan is not exact canonical measured allocation"
         assert isinstance(o["lenses"],list) and len(o["lenses"])==2 and {v["region"] for v in o["lenses"]}=={"top","bottom"}
         assert set(o["glyphs"])=={"top","bottom"}
+        assert isinstance(d["firstDisplayChange"],dict) and set(d["firstDisplayChange"])=={"top","bottom"}
         charges=0
         for l in o["lenses"]:
             assert set(l)=={"region","rect","ready","status","pixels","captures","revision"}
@@ -209,6 +212,13 @@ def verify(path):
             assert g["samples"]==((rw+2)//3)*((rh+2)//3)
             integer(g["samples"],101);integer(g["backgroundLuma70"],25,255);integer(g["darkSamples"],16)
             assert g["darkSamples"]<g["samples"]/2
+            change=d["firstDisplayChange"][l["region"]]
+            assert isinstance(change,dict) and set(change)=={"roi","samples","changed"} and change["roi"]==g["roi"]
+            left,top,right,bottom=change["roi"]
+            nx=(right-1)//12-(left+11)//12+1;ny=(bottom-1)//12-(top+11)//12+1
+            assert nx>0 and ny>0 and change["samples"]==nx*ny
+            integer(change["samples"],101);integer(change["changed"],1,change["samples"])
+            assert change["changed"]*10>=change["samples"],"actual first display remains stale in card region"
         assert charges<=1_000_000,"both region charges exceed HIGH minus capsule reserve"
         commits=[];last_pre=last_commit=last_observed=0
         last_post_visible=0
@@ -238,6 +248,7 @@ def verify(path):
                        "committedTraceRows":len(t["rows"]),"bothLivePixelCharge":charges,
                        "sameReaderPage":True,"paletteStable":True,
                        "foregroundMotionUpdated":True,"foregroundMotionDurationMs":motion_finish-motion_start,
+                       "firstDisplayBothCardRegionsChanged":True,
                        "firstVisibleTopRevision":first["firstVisibleTopRevision"],"firstVisibleBottomRevision":first["firstVisibleBottomRevision"]})
     assert epochs[0]<epochs[1]
     c=all_receipts["pendingCancellation"]

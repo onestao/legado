@@ -166,11 +166,12 @@ class ReaderMenuOpeningDeviceTest {
         .put("drawProof",drawProof(it.drawProof))} ?: JSONObject.NULL
     private fun motion(m:ReadMenu.StagedEntranceObservation?):Any=m?.let{JSONObject()
         .put("scale",it.scale.toDouble()).put("pending",it.pending).put("running",it.running)
+        .put("committedMs",it.committedMs ?: JSONObject.NULL)
         .put("startedMs",it.startedMs ?: JSONObject.NULL).put("finishedMs",it.finishedMs ?: JSONObject.NULL)
         .put("intermediateUpdates",it.intermediateUpdates)} ?: JSONObject.NULL
     private fun requireMotionArmed(m:ReadMenu.StagedEntranceObservation){
         assertEquals(.94f,m.scale,.0001f);assertTrue(m.pending);assertFalse(m.running)
-        assertNull(m.startedMs);assertNull(m.finishedMs);assertEquals(0,m.intermediateUpdates)
+        assertNull(m.committedMs);assertNull(m.startedMs);assertNull(m.finishedMs);assertEquals(0,m.intermediateUpdates)
     }
     private fun requireMotionReset(m:ReadMenu.StagedEntranceObservation){
         assertEquals(1f,m.scale,.0001f);assertFalse(m.pending);assertFalse(m.running)
@@ -226,7 +227,9 @@ class ReaderMenuOpeningDeviceTest {
             check(!target.exists()&&temp.renameTo(target)){"Could not publish reader screenshot"}
         }
     }
-    private fun screenshot(out:File,name:String,lease:CaptureLease=CaptureLease()):Bitmap =
+    private class ClosedTextNotPresented:RuntimeException("Actual closed native text page not presented")
+    private fun screenshot(out:File,name:String,lease:CaptureLease=CaptureLease(),
+        accept:((Bitmap)->Boolean)?=null):Bitmap =
         bounded("whole-display",onCancel=lease::cancel){
             val start=SystemClock.uptimeMillis()
             lease.record(FirstCapture(start,null))
@@ -236,6 +239,7 @@ class ReaderMenuOpeningDeviceTest {
             try{
                 lease.record(FirstCapture(start,end))
                 assertEquals(1440,b.width);assertEquals(3168,b.height)
+                if(accept!=null&&!accept(b))throw ClosedTextNotPresented()
                 // A sibling temporary on the same fixture filesystem stays outside
                 // the archived output directory until the gated final rename.
                 val temp=File.createTempFile("reader-capture-",".part",checkNotNull(out.parentFile))
@@ -246,6 +250,62 @@ class ReaderMenuOpeningDeviceTest {
             }catch(t:Throwable){b.recycle();throw t}
             finally{temporary?.delete()}
         }
+    // Actual closed synthetic text must occupy separated upper/lower body
+    // bands. A model-ready Loading... screen has no glyphs in either band.
+    private fun closedTextPresented(b:Bitmap):Boolean {
+        fun band(top:Double,bottom:Double):Boolean {
+            var samples=0;var dark=0;var light=0
+            for(y in (b.height*top).toInt() until (b.height*bottom).toInt() step 6)
+                for(x in (b.width*.10).toInt() until (b.width*.90).toInt() step 6){
+                    val c=b.getPixel(x,y)
+                    val lum=.2126*Color.red(c)+.7152*Color.green(c)+.0722*Color.blue(c)
+                    samples++;if(lum<100)dark++; if(lum>130)light++
+                }
+            return dark>=samples/100&&dark<samples/2&&light>samples/2
+        }
+        return band(.12,.37)&&band(.62,.87)
+    }
+
+    private fun closedTextScreenshot(out:File,name:String):Bitmap {
+        // Bounded observation, not an opening retry; no invalid baseline is
+        // published as accepted evidence. Keep the last actual PNG on failure.
+        // Exactly two bounded captures at most; each has the original 10s deadline.
+        try{return screenshot(out,name,accept=::closedTextPresented)}
+        catch(_:ClosedTextNotPresented){}
+        val last=screenshot(out,name)
+        if(closedTextPresented(last))return last
+        last.recycle();throw AssertionError("Closed native reader text was not physically presented")
+    }
+
+    private class DisplaySample(val width:Int,val height:Int,val colors:IntArray) {
+        fun at(x:Int,y:Int)=colors[(y/12)*((width+11)/12)+x/12]
+        companion object {
+            fun from(b:Bitmap):DisplaySample {
+                val colors=IntArray(((b.width+11)/12)*((b.height+11)/12))
+                var i=0
+                for(y in 0 until b.height step 12)for(x in 0 until b.width step 12)colors[i++]=b.getPixel(x,y)
+                return DisplaySample(b.width,b.height,colors)
+            }
+        }
+    }
+    // This inexpensive first-display check rejects a stale ordinary text
+    // frame; it is not a blur metric and cannot replace full-display review.
+    private fun firstDisplayChange(closed:DisplaySample,first:DisplaySample,area:Rect):JSONObject {
+        check(closed.width==first.width&&closed.height==first.height)
+        val roi=Rect(area).apply{inset((width()*.10f).toInt(),(height()*.10f).toInt())}
+        check(roi.width()>0&&roi.height()>0&&Rect(0,0,closed.width,closed.height).contains(roi))
+        var n=0;var changed=0
+        for(y in ((roi.top+11)/12)*12 until roi.bottom step 12)
+            for(x in ((roi.left+11)/12)*12 until roi.right step 12){
+                val a=closed.at(x,y);val b=first.at(x,y)
+                val delta=maxOf(kotlin.math.abs(Color.red(a)-Color.red(b)),
+                    kotlin.math.abs(Color.green(a)-Color.green(b)),kotlin.math.abs(Color.blue(a)-Color.blue(b)))
+                n++;if(delta>=20)changed++
+            }
+        return JSONObject().put("roi",JSONArray(listOf(roi.left,roi.top,roi.right,roi.bottom)))
+            .put("samples",n).put("changed",changed)
+    }
+
     /** The source is the actual native TXT page; prove real glyph-like dark
      * contrast exists inside each later card ROI in the unoccluded screenshot.
      * This is not an optical metric or a replacement for whole-display review. */
@@ -336,7 +396,9 @@ class ReaderMenuOpeningDeviceTest {
                 for(index in 1..2){
                     val prefix="open"+index
                     stillReader()
-                    val before=screenshot(out,prefix+"-closed")
+                    val before=closedTextScreenshot(out,prefix+"-closed")
+                    val closedSample=DisplaySample.from(before)
+                    val firstSample=AtomicReference<DisplaySample>()
                     val frames=mutableListOf<OpeningTraceRow>()
                     var active=true
                     val listener=ViewTreeObserver.OnPreDrawListener{
@@ -359,10 +421,14 @@ class ReaderMenuOpeningDeviceTest {
                         true
                     }
                     val firstSignal=CountDownLatch(1)
+                    val commitSignal=CountDownLatch(1)
+                    val firstCommitted=AtomicReference<Long>()
                     val firstObservation=AtomicReference<ReadMenu.FirstVisibleObservation>()
                     val captureLease=CaptureLease()
                     val armedEpoch=main("trace and first actual dispatch pre-registration"){
-                        val epoch=menu.armFirstVisibleFrameForTest { observation ->
+                        val epoch=menu.armFirstVisibleFrameForTest(commit={ whenMs->
+                            firstCommitted.set(whenMs);commitSignal.countDown()
+                        }) { observation ->
                             firstObservation.set(observation)
                             firstSignal.countDown()
                         }
@@ -372,8 +438,15 @@ class ReaderMenuOpeningDeviceTest {
                     // Pre-start the independent receiver: synchronous input injection can
                     // itself wait on main, so don't wait for tap() to return before capture.
                     val captureTask=FutureTask(Callable {
+                        val deadline=SystemClock.uptimeMillis()+15000L
                         check(firstSignal.await(15,TimeUnit.SECONDS)){"Actual reader menu did not dispatch first visible card"}
-                        screenshot(out,prefix+"-first",captureLease).recycle()
+                        check(commitSignal.await((deadline-SystemClock.uptimeMillis()).coerceAtLeast(0L),TimeUnit.MILLISECONDS)){
+                            "Actual first menu hardware frame did not commit"}
+                        // Capture only after the exact admitted hardware frame
+                        // was submitted. The original dispatch-to-capture
+                        // <=500ms gate remains unchanged and can still fail.
+                        val image=screenshot(out,prefix+"-first",captureLease)
+                        try{firstSample.set(DisplaySample.from(image))}finally{image.recycle()}
                         Unit
                     })
                     Thread(captureTask,"reader-menu-first-capture-"+index).apply{isDaemon=true;start()}
@@ -384,7 +457,9 @@ class ReaderMenuOpeningDeviceTest {
                         .put("stagesAtSettled",JSONObject.NULL).put("settledObservedMs",JSONObject.NULL)
                         .put("lastStages",JSONObject.NULL)
                         .put("motionAtFirst",JSONObject.NULL).put("motionAtSettled",JSONObject.NULL)
+                        .put("exactMotionCommitMs",JSONObject.NULL)
                         .put("motionAfterClose",JSONObject.NULL)
+                        .put("firstDisplayChange",JSONObject.NULL)
                     diagnostics.put(diagnostic)
                     try{
                         val point=main("touch center"){rect(native).let{it.centerX() to it.centerY()}}
@@ -399,6 +474,7 @@ class ReaderMenuOpeningDeviceTest {
                                 .put("firstCaptureEndMs",timing?.endMs ?: JSONObject.NULL)
                                 .put("first",receipt(observed?.receipt)).put("stagesAtFirst",stages(observed?.stages))
                                 .put("motionAtFirst",motion(observed?.motion))
+                                .put("exactMotionCommitMs",firstCommitted.get() ?: JSONObject.NULL)
                             persist()
                         }
                         val observation=checkNotNull(firstObservation.get())
@@ -420,6 +496,7 @@ class ReaderMenuOpeningDeviceTest {
                         val settledObservation=main("settled receipt"){Pair(Triple(
                             checkNotNull(menu.openingPresentationForTest),menu.openingStagesForTest,SystemClock.uptimeMillis()),
                             checkNotNull(menu.stagedEntranceForTest))}
+                        val exactMotionCommit=checkNotNull(firstCommitted.get())
                         val settledMotion=settledObservation.second
                         val settledTriple=settledObservation.first
                         val settled=settledTriple.first
@@ -427,19 +504,12 @@ class ReaderMenuOpeningDeviceTest {
                             .put("settledObservedMs",settledTriple.third)
                             .put("motionAtSettled",motion(settledMotion))
                         persist()
-                        requireMotionReset(settledMotion)
-                        val motionStarted=checkNotNull(settledMotion.startedMs)
-                        val motionFinished=checkNotNull(settledMotion.finishedMs)
-                        assertTrue("Motion starts only after actual first glass dispatch",
-                            motionStarted>=checkNotNull(first.firstVisibleMs))
-                        assertTrue("Actual intermediate animation updates before settled",
-                            settledMotion.intermediateUpdates>0 && motionFinished>motionStarted &&
-                                motionFinished<=settledTriple.third && motionFinished-motionStarted<=1000L)
+                        // Retain the actual settled display even on motion assertion failure.
+                        screenshot(out,prefix+"-settled").recycle()
                         val settledStages=checkNotNull(settledTriple.second)
                         assertNotNull("Actual top native callback received by settled",settledStages.topReadyCallbackMs)
                         assertNotNull("Actual bottom native callback received by settled",settledStages.bottomReadyCallbackMs)
                         assertNotNull("Exact current native recording and committed palette at draw",observation.stages?.drawProof)
-                        screenshot(out,prefix+"-settled").recycle()
                         requireGlass(settled)
                         assertEquals(first.epoch,settled.epoch);assertEquals(first.firstVisible,settled.firstVisible)
                         assertEquals(first.firstVisibleTopRevision,settled.firstVisibleTopRevision)
@@ -447,12 +517,31 @@ class ReaderMenuOpeningDeviceTest {
                         val nativeEvidence=main("actual lens and glyph geometry"){lensJson(menu)}
                         assertEquals(2,nativeEvidence.length())
                         val glyphs=JSONObject()
+                        val displayChanges=JSONObject()
                         for(i in 0 until nativeEvidence.length()){
                             val v=nativeEvidence.getJSONObject(i);val r=v.getJSONArray("rect")
                             assertTrue("Actual producer revision",v.getLong("revision")>=0L)
-                            glyphs.put(v.getString("region"),glyphEvidence(before,Rect(r.getInt(0),r.getInt(1),r.getInt(2),r.getInt(3))))
+                            val area=Rect(r.getInt(0),r.getInt(1),r.getInt(2),r.getInt(3))
+                            glyphs.put(v.getString("region"),glyphEvidence(before,area))
+                            displayChanges.put(v.getString("region"),firstDisplayChange(closedSample,checkNotNull(firstSample.get()),area))
                         }
                         assertEquals(setOf("top","bottom"),glyphs.keys().asSequence().toSet())
+                        diagnostic.put("firstDisplayChange",displayChanges);persist()
+                        for(region in listOf("top","bottom")){
+                            val change=displayChanges.getJSONObject(region)
+                            val n=change.getInt("samples");val changed=change.getInt("changed")
+                            assertTrue("Actual first display changes in $region",n>100&&changed*10>=n)
+                        }
+                        requireMotionReset(settledMotion)
+                        val motionStarted=checkNotNull(settledMotion.startedMs)
+                        val motionFinished=checkNotNull(settledMotion.finishedMs)
+                        assertEquals(exactMotionCommit,checkNotNull(settledMotion.committedMs))
+                        assertTrue("Motion starts only after exact admitted hardware frame commit",
+                            exactMotionCommit>=checkNotNull(first.firstVisibleMs)&&motionStarted>=exactMotionCommit)
+                        assertTrue("First physical capture starts only after committed frame",captureStart>=exactMotionCommit)
+                        assertTrue("Actual intermediate animation updates before settled",
+                            settledMotion.intermediateUpdates>0 && motionFinished>motionStarted &&
+                                motionFinished<=settledTriple.third && motionFinished-motionStarted<=1000L)
                         val committedFrames=main("stop early trace"){
                             active=false;root.viewTreeObserver.removeOnPreDrawListener(listener);frames.toList()
                         }.map(::traceRow)
@@ -514,6 +603,7 @@ class ReaderMenuOpeningDeviceTest {
                             .put("firstCaptureEndMs",timing?.endMs ?: JSONObject.NULL)
                             .put("first",receipt(observed?.receipt)).put("stagesAtFirst",stages(observed?.stages))
                                 .put("motionAtFirst",motion(observed?.motion))
+                                .put("exactMotionCommitMs",firstCommitted.get() ?: JSONObject.NULL)
                             .put("lastStages",stages(partialObservation.second))
                         // Incomplete evidence on failure is retained, never promoted.
                         if(trace.length()<index){
@@ -558,7 +648,7 @@ class ReaderMenuOpeningDeviceTest {
                     assertEquals(pending.third,menu.descendantFocusability)
                     val m=checkNotNull(menu.stagedEntranceForTest)
                     requireMotionReset(m)
-                    assertNull(m.startedMs);assertNull(m.finishedMs);assertEquals(0,m.intermediateUpdates)
+                    assertNull(m.committedMs);assertNull(m.startedMs);assertNull(m.finishedMs);assertEquals(0,m.intermediateUpdates)
                     checkNotNull(menu.openingPresentationForTest) to m
                 }
                 val cancelledMotion=after.second
@@ -575,7 +665,7 @@ class ReaderMenuOpeningDeviceTest {
                     val r=checkNotNull(menu.openingPresentationForTest)
                     assertTrue(r.withheld&&r.firstVisible==null)
                     val m=checkNotNull(menu.stagedEntranceForTest)
-                    requireMotionReset(m);assertNull(m.startedMs);assertNull(m.finishedMs)
+                    requireMotionReset(m);assertNull(m.committedMs);assertNull(m.startedMs);assertNull(m.finishedMs)
                     assertEquals(0,m.intermediateUpdates)
                     menu.runMenuOut(anim=false)
                     m
@@ -584,7 +674,7 @@ class ReaderMenuOpeningDeviceTest {
                     !menu.isShown&&menu.childCount==0&&lenses(menu).isEmpty()
                 }}
                 val reducedAfter=main("reduced motion cleanup"){checkNotNull(menu.stagedEntranceForTest)}
-                requireMotionReset(reducedAfter);assertNull(reducedAfter.startedMs);assertNull(reducedAfter.finishedMs)
+                requireMotionReset(reducedAfter);assertNull(reducedAfter.committedMs);assertNull(reducedAfter.startedMs);assertNull(reducedAfter.finishedMs)
                 assertEquals(0,reducedAfter.intermediateUpdates);stillReader()
                 cancelled=JSONObject().put("before",receipt(pending.first)).put("after",receipt(afterReceipt))
                     .put("motionAfterCancel",motion(cancelledMotion))

@@ -8,6 +8,8 @@ import android.database.ContentObserver
 import android.graphics.Canvas
 import android.graphics.RectF
 import android.net.Uri
+import android.os.Build
+import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.AttributeSet
@@ -236,6 +238,7 @@ class ReadMenu @JvmOverloads constructor(
         topMenuVisibility.targetState = true
         bottomMenuVisibility.targetState = true
         menuComposition.mount()
+        armStagedEntranceCommitObservation()
         callBack.upSystemUiVisibility()
         if (!LocalConfig.readMenuHelpVersionIsLast) callBack.showHelp()
     }
@@ -377,12 +380,21 @@ class ReadMenu @JvmOverloads constructor(
     private var stagedEntranceScale by mutableFloatStateOf(1f)
     private var stagedEntrancePending = false
     private var stagedEntranceAnimator: ValueAnimator? = null
+    private class StagedEntranceCommitTicket(val epoch:Long,val observer:ViewTreeObserver) {
+        lateinit var callback:Runnable
+        var drawn = false
+    }
+    private var stagedEntranceCommitTicket:StagedEntranceCommitTicket? = null
+    private var stagedEntrancePreDraw:Pair<ViewTreeObserver,ViewTreeObserver.OnPreDrawListener>? = null
+    private var stagedEntranceCommitFallback:Runnable? = null
+    private var stagedEntranceCommitMs: Long? = null
     private var stagedEntranceStartedMs: Long? = null
     private var stagedEntranceFinishedMs: Long? = null
     private var stagedEntranceIntermediateUpdates = 0
 
     private fun stopStagedEntrance(reset: Boolean) {
         stagedEntrancePending = false
+        clearStagedEntranceCommitObservation()
         val animator = stagedEntranceAnimator
         stagedEntranceAnimator = null // invalidate callbacks before cancel
         animator?.cancel()
@@ -392,17 +404,110 @@ class ReadMenu @JvmOverloads constructor(
     private fun prepareStagedEntrance(eligible: Boolean) {
         stopStagedEntrance(reset = true)
         if (io.legado.app.BuildConfig.DEBUG) {
+            stagedEntranceCommitMs = null
             stagedEntranceStartedMs = null
             stagedEntranceFinishedMs = null
             stagedEntranceIntermediateUpdates = 0
         }
-        if (eligible && menuAnimationEnabled) {
+        if (eligible && menuAnimationEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             stagedEntranceScale = .94f
             stagedEntrancePending = true
         }
     }
 
-    private fun startStagedEntranceAfterDraw() {
+    private fun removeStagedEntrancePreDraw() {
+        val registered = stagedEntrancePreDraw
+        stagedEntrancePreDraw = null
+        registered?.let { (observer, listener) ->
+            if (observer.isAlive) observer.removeOnPreDrawListener(listener)
+        }
+    }
+
+    private fun clearStagedEntranceCommitObservation() {
+        removeStagedEntrancePreDraw()
+        val ticket = stagedEntranceCommitTicket
+        stagedEntranceCommitTicket = null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) ticket?.let {
+            if (it.observer.isAlive) it.observer.unregisterFrameCommitCallback(it.callback)
+        }
+        stagedEntranceCommitFallback?.let { removeCallbacks(it) }
+        stagedEntranceCommitFallback = null
+    }
+
+    private fun armStagedEntranceCommitObservation() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || !stagedEntrancePending ||
+            stagedEntrancePreDraw != null || stagedEntranceCommitTicket?.drawn == true) return
+        val observer = viewTreeObserver
+        if (!observer.isAlive || !isHardwareAccelerated) {
+            // No actual hardware frame receipt is possible; don't leave controls
+            // permanently scaled or pretend an animation was committed.
+            stopStagedEntrance(reset = true)
+            return
+        }
+        val listener = ViewTreeObserver.OnPreDrawListener {
+            if (stagedEntrancePending && closeEpoch == null && presentationStarted) {
+                val old = stagedEntranceCommitTicket
+                if (old?.drawn != true) {
+                    old?.let { if (it.observer.isAlive) it.observer.unregisterFrameCommitCallback(it.callback) }
+                    val ticket = StagedEntranceCommitTicket(presentationEpoch,observer)
+                    ticket.callback = Runnable {
+                        val committedAt = SystemClock.uptimeMillis()
+                        if (Looper.myLooper() == Looper.getMainLooper()) onStagedEntranceFrameCommit(ticket,committedAt)
+                        else post { onStagedEntranceFrameCommit(ticket,committedAt) }
+                    }
+                    stagedEntranceCommitTicket = ticket
+                    observer.registerFrameCommitCallback(ticket.callback)
+                }
+            }
+            true
+        }
+        stagedEntrancePreDraw = observer to listener
+        observer.addOnPreDrawListener(listener)
+    }
+
+    private fun noteStagedEntranceDraw(hardware:Boolean) {
+        if (!stagedEntrancePending || menuDrawWithheld || closeEpoch != null ||
+            !presentationStarted || visibility != VISIBLE || !isShown) return
+        if (!hardware) { stopStagedEntrance(reset = true);return }
+        val ticket = stagedEntranceCommitTicket
+        // Only the ticket registered BEFORE this traversal can own this draw.
+        if (ticket == null || ticket.epoch != presentationEpoch) {
+            // No ticket for this admitted traversal: never label a later
+            // commit as the first. Keep the real material, but skip motion.
+            stopStagedEntrance(reset = true)
+            return
+        }
+        if (ticket.drawn) return
+        ticket.drawn = true
+        removeStagedEntrancePreDraw()
+        // A lost hardware receipt must not strand a scaled UI. This is an
+        // explicit no-animation fallback, never credit for commit or motion.
+        val fallback = Runnable {
+            if (stagedEntranceCommitTicket === ticket && stagedEntrancePending)
+                stopStagedEntrance(reset = true)
+        }
+        stagedEntranceCommitFallback = fallback
+        postDelayed(fallback,2500L)
+    }
+
+    private fun onStagedEntranceFrameCommit(ticket:StagedEntranceCommitTicket, committedAt:Long) {
+        if (stagedEntranceCommitTicket !== ticket || ticket.epoch != presentationEpoch ||
+            !stagedEntrancePending || closeEpoch != null || !presentationStarted) return
+        if (!ticket.drawn) {
+            stagedEntranceCommitTicket = null
+            return // hidden or otherwise non-admitted traversal
+        }
+        clearStagedEntranceCommitObservation()
+        if (io.legado.app.BuildConfig.DEBUG) {
+            stagedEntranceCommitMs = committedAt
+            val observed = firstCommitObserverForTest
+            firstCommitObserverForTest = null
+            if (observed?.first == ticket.epoch) observed.second(committedAt)
+        }
+        startStagedEntranceAfterCommit()
+    }
+
+    private fun startStagedEntranceAfterCommit() {
         if (!stagedEntrancePending || menuDrawWithheld || closeEpoch != null ||
             !presentationStarted || visibility != VISIBLE || !isShown) return
         stagedEntrancePending = false
@@ -445,13 +550,13 @@ class ReadMenu @JvmOverloads constructor(
 
     internal data class StagedEntranceObservation(
         val scale: Float, val pending: Boolean, val running: Boolean,
-        val startedMs: Long?, val finishedMs: Long?, val intermediateUpdates: Int
+        val committedMs: Long?, val startedMs: Long?, val finishedMs: Long?, val intermediateUpdates: Int
     )
 
     internal val stagedEntranceForTest: StagedEntranceObservation?
         get() = if (io.legado.app.BuildConfig.DEBUG) StagedEntranceObservation(
             stagedEntranceScale,stagedEntrancePending,stagedEntranceAnimator != null,
-            stagedEntranceStartedMs,stagedEntranceFinishedMs,stagedEntranceIntermediateUpdates
+            stagedEntranceCommitMs,stagedEntranceStartedMs,stagedEntranceFinishedMs,stagedEntranceIntermediateUpdates
         ) else null
     private var onMenuOutEnd: (() -> Unit)? = null
     private var contentObserver: ContentObserver? = null
@@ -593,19 +698,26 @@ class ReadMenu @JvmOverloads constructor(
         val epoch: Long, val deliver: (FirstVisibleObservation) -> Unit
     )
     private var firstVisibleObserverForTest: FirstVisibleObserver? = null
+    private var firstCommitObserverForTest: Pair<Long,(Long)->Unit>? = null
 
-    internal fun armFirstVisibleFrameForTest(deliver: (FirstVisibleObservation) -> Unit): Long {
+    internal fun armFirstVisibleFrameForTest(
+        commit: ((Long)->Unit)? = null, deliver: (FirstVisibleObservation) -> Unit
+    ): Long {
         check(io.legado.app.BuildConfig.DEBUG)
-        check(!presentationStarted && firstVisibleObserverForTest == null)
+        check(!presentationStarted && firstVisibleObserverForTest == null && firstCommitObserverForTest == null)
         val epoch = presentationEpoch + 1L
         firstVisibleObserverForTest = FirstVisibleObserver(epoch, deliver)
+        firstCommitObserverForTest = commit?.let { epoch to it }
         return epoch
     }
 
     internal fun cancelFirstVisibleFrameForTest(epoch: Long? = null) {
-        if (io.legado.app.BuildConfig.DEBUG &&
-            (epoch == null || firstVisibleObserverForTest?.epoch == epoch))
-            firstVisibleObserverForTest = null
+        if (io.legado.app.BuildConfig.DEBUG) {
+            if (epoch == null || firstVisibleObserverForTest?.epoch == epoch)
+                firstVisibleObserverForTest = null
+            if (epoch == null || firstCommitObserverForTest?.first == epoch)
+                firstCommitObserverForTest = null
+        }
     }
 
     private fun setMenuDrawWithheld(value: Boolean) {
@@ -712,7 +824,7 @@ class ReadMenu @JvmOverloads constructor(
                     "fallback=$initialFallbackReason suppressedDraws=$suppressedDraws")
             }
         }
-        startStagedEntranceAfterDraw()
+        noteStagedEntranceDraw(canvas.isHardwareAccelerated)
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {

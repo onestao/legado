@@ -1980,24 +1980,77 @@ jobs:
               val=shell_value(serial,"date","+%s")
               return int(val) if val and re.fullmatch(r"\d{9,12}",val) else None
           
-          def player_readiness(serial):
-              # Only ordinary observation: no launch, unlock, key event, dismissal or setting mutation.
-              deadline=time.monotonic()+20
+          def global_wake_proof(value):
+              # Android 16 PowerManagerService.dumpInternal prints a global section
+              # header and a single-space mWakefulness from getGlobalWakefulnessLocked.
+              # Do not confuse an indented per-group field with this global state.
+              if value is None:
+                  return {"enum":"UNKNOWN","headerCount":0,"globalFieldCount":0,"changing":"UNKNOWN","reason":"CAPTURE_UNAVAILABLE"}
+              lines=value.splitlines()
+              headers=[i for i,l in enumerate(lines) if l=="Power Manager State:"]
+              fields=[(i,l.removeprefix(" mWakefulness=")) for i,l in enumerate(lines) if l.startswith(" mWakefulness=")]
+              changes=[l.removeprefix(" mWakefulnessChanging=") for l in lines if l.startswith(" mWakefulnessChanging=")]
+              proof={"enum":"UNKNOWN","headerCount":min(16,len(headers)),"globalFieldCount":min(16,len(fields)),
+                     "changing":changes[0] if len(changes)==1 and changes[0] in ("true","false") else "UNKNOWN","reason":"UNPROVED"}
+              if len(headers)!=1 or len(fields)!=1:
+                  proof["reason"]="MISSING_GLOBAL_FIELD" if not headers or not fields else "AMBIGUOUS_GLOBAL_FIELD"
+              elif fields[0][0]<=headers[0]:
+                  proof["reason"]="INVALID_GLOBAL_ORDER"
+              elif fields[0][1] not in ("Awake","Asleep","Dozing","Dreaming"):
+                  proof["reason"]="UNRECOGNIZED_GLOBAL_ENUM"
+              else:
+                  proof.update(enum=fields[0][1],reason="VERIFIED_GLOBAL_FIELD")
+              return proof
+          
+          def player_readiness(serial,initial_boot,allow_wakeup=True,max_seconds=30):
+              # Read exact current Android state, then one ordinary WAKEUP only when
+              # the known non-Awake state and verified disposable nonsecure user allow.
+              # Never dismiss keyguard, use a power toggle, launch an app or alter settings.
+              deadline=time.monotonic()+max_seconds
               last={"bootCompleted":False,"userUnlocked":False,"keyguardNonsecure":False,"keyguardNotShowing":False,"awake":False}
-              def query(*args):
+              trace={"firstWakeProof":None,"finalWakeProof":None,"action":"NONE"}
+              def query(*args,limit=65536):
                   remaining=deadline-time.monotonic()
-                  return shell_value(serial,*args,limit=65536,seconds=min(3,remaining)) if remaining>0 else None
-              while time.monotonic()<deadline:
+                  return shell_value(serial,*args,limit=limit,seconds=min(3,remaining)) if remaining>0 else None
+              def snapshot():
                   boot=query("getprop","sys.boot_completed");user=query("am","get-started-user-state","0")
-                  policy=query("dumpsys","window","policy") or "";power=query("dumpsys","power") or ""
+                  policy=query("dumpsys","window","policy") or ""
+                  # Guest-side filtering avoids the old entire dumpsys size cap and
+                  # retains the exact authoritative line/indentation in private memory.
+                  power=query("dumpsys power | sed -n -e '/^Power Manager State:$/p' -e '/^ mWakefulness=/p' -e '/^ mWakefulnessChanging=/p'",limit=4096)
                   secure=re.findall(r"(?m)^\s*secure=(true|false)\s*$",policy)
                   showing=re.findall(r"(?m)^\s*showing=(true|false)\s*$",policy)
-                  wake=re.findall(r"(?m)^\s*mWakefulness=(Awake|Asleep|Dozing|Dreaming)\s*$",power)
-                  last={"bootCompleted":boot=="1","userUnlocked":user=="RUNNING_UNLOCKED",
-                        "keyguardNonsecure":secure==["false"],"keyguardNotShowing":showing==["false"],"awake":wake==["Awake"]}
+                  proof=global_wake_proof(power)
+                  state={"bootCompleted":boot=="1","userUnlocked":user=="RUNNING_UNLOCKED",
+                         "keyguardNonsecure":secure==["false"],"keyguardNotShowing":showing==["false"],
+                         "awake":proof["enum"]=="Awake" and proof["reason"]=="VERIFIED_GLOBAL_FIELD"}
+                  return state,proof
+              def nonsecure_ready(state):
+                  return all(state[k] for k in ("bootCompleted","userUnlocked","keyguardNonsecure","keyguardNotShowing"))
+              attempted=False
+              while time.monotonic()<deadline:
+                  last,proof=snapshot()
+                  if trace["firstWakeProof"] is None:trace["firstWakeProof"]=proof
+                  trace["finalWakeProof"]=proof
                   if all(last.values()):break
+                  if (allow_wakeup and not attempted and nonsecure_ready(last) and
+                          proof["reason"]=="VERIFIED_GLOBAL_FIELD" and proof["enum"] in ("Asleep","Dozing","Dreaming")):
+                      attempted=True
+                      if not exact_guest(serial,initial_boot):
+                          trace["action"]="WAKEUP_IDENTITY_UNPROVED";break
+                      # Recheck in the same verified guest immediately before action:
+                      # no input if readiness/security or power state has changed.
+                      last,proof=snapshot();trace["finalWakeProof"]=proof
+                      if all(last.values()):
+                          trace["action"]="BECAME_AWAKE_WITHOUT_INPUT";break
+                      if not nonsecure_ready(last) or proof["reason"]!="VERIFIED_GLOBAL_FIELD" or proof["enum"] not in ("Asleep","Dozing","Dreaming"):
+                          trace["action"]="WAKEUP_RECHECK_DENIED";break
+                      result=query("input","keyevent","KEYCODE_WAKEUP",limit=128)
+                      trace["action"]="KEYCODE_WAKEUP_SENT" if result is not None else "WAKEUP_COMMAND_UNPROVED"
+                      if result is None:break
                   time.sleep(min(.25,max(0,deadline-time.monotonic())))
-              return last
+              if trace["finalWakeProof"] is None:trace["finalWakeProof"]=global_wake_proof(None)
+              return last,trace
           
           def proc_start_ticks(raw,pid):
               if raw is None:return None
@@ -2034,13 +2087,13 @@ jobs:
               if initial_boot is None:
                   dest.write_text(json.dumps({"scope":scope,"streamConnected":False,"completion":"NO_GUEST_IDENTITY"})+"\n")
                   return 2
-              readiness=None;snapshots={}
+              readiness=None;wake_trace=None;ready_handshake=None;snapshots={}
               if scope==PLAYER_SCOPE:
                   if not exact_guest(serial,initial_boot):
                       dest.write_text(json.dumps({"scope":scope,"streamConnected":False,"completion":"NO_EXACT_GUEST"})+"\n");return 2
-                  readiness=player_readiness(serial)
+                  readiness,wake_trace=player_readiness(serial,initial_boot)
                   if not all(readiness.values()):
-                      dest.write_text(json.dumps({"scope":scope,"streamConnected":False,"completion":"ORDINARY_READINESS_UNPROVED","readiness":readiness})+"\n");return 2
+                      dest.write_text(json.dumps({"scope":scope,"streamConnected":False,"completion":"ORDINARY_READINESS_UNPROVED","readiness":readiness,"wakeReadiness":wake_trace})+"\n");return 2
                   observe_player_processes(serial,receipt,snapshots,"before-instrumentation")
               baseline_ok,baseline=exit_info(serial)
               process=None;thread=None;reason="MONITOR_ERROR"
@@ -2081,6 +2134,14 @@ jobs:
                   else:
                       reason="NO_CURRENT_EPOCH";return 2
                   receipt.anchor=anchor
+                  if scope==PLAYER_SCOPE:
+                      # Ordinary state still valid at the actual stream handshake. No
+                      # second key input or retry after the bounded first wake attempt.
+                      if not exact_guest(serial,initial_boot):
+                          reason="GUEST_IDENTITY_CHANGED_BEFORE_INSTRUMENTATION";return 2
+                      readiness,ready_handshake=player_readiness(serial,initial_boot,allow_wakeup=False,max_seconds=8)
+                      if not all(readiness.values()):
+                          reason="ORDINARY_READINESS_LOST";return 2
                   ready_path.write_text("stream-connected\n")
                   deadline=time.monotonic()+(400 if scope==PLAYER_SCOPE else 900)
                   if scope==PLAYER_SCOPE:
@@ -2103,7 +2164,7 @@ jobs:
                   final_ok,final=exit_info(serial) if same_guest else (False,set())
                   data=receipt.summary()
                   if scope==PLAYER_SCOPE:
-                      data.update({"readiness":readiness,"processIdentities":list(snapshots.values()),
+                      data.update({"readiness":readiness,"wakeReadiness":wake_trace,"readyHandshake":ready_handshake,"processIdentities":list(snapshots.values()),
                                    "exceptionTypes":[{"pid":p,"type":t} for p,t in sorted(receipt.exception_types)],
                                    "nativeSignals":[{"pid":p,"signal":n} for p,n in sorted(receipt.native_signals)],
                                    "diagnosticScope":"PRE_RESTORATION_SAME_PAIR_PLAYER_CRASH_ONLY"})
@@ -2213,7 +2274,7 @@ jobs:
               PLAYER_CRASH_MONITOR_PID=$!
               PLAYER_CRASH_MONITOR_TICKS="$(sed 's/.*) //' "/proc/$PLAYER_CRASH_MONITOR_PID/stat" | awk '{print $20}')" || return 1
               [[ "$PLAYER_CRASH_MONITOR_TICKS" =~ ^[0-9]+$ ]] || return 1
-              for ((j=0;j<750;j++)); do
+              for ((j=0;j<950;j++)); do
                   kill -0 "$PLAYER_CRASH_MONITOR_PID" 2>/dev/null || return 1
                   if [[ -f "$PLAYER_CRASH_MONITOR_READY" ]]; then break; fi
                   sleep .1
@@ -2222,6 +2283,11 @@ jobs:
           }
           player_crash_diag_finish() {
               local transport_rc="$1" diag_rc=0
+              # Restore-trap status is not an instrumentation transport receipt. Only
+              # the exact wrapper-emitted exit file proves a transport invocation.
+              if [[ ! -f "$OUT/instrumentation-dock-popup-transition.txt.exit" ]]; then
+                  transport_rc=NO_TRANSPORT_RECEIPT
+              fi
               [[ "${PLAYER_CRASH_MONITOR_FINISHED:-0}" != 1 ]] || return 0
               PLAYER_CRASH_MONITOR_FINISHED=1
               if player_crash_owns_monitor; then
@@ -2239,7 +2305,10 @@ jobs:
           from pathlib import Path
           p=Path(sys.argv[1]);assert p.stat().st_size<=262144
           data=json.loads(p.read_text())
-          assert data["scope"]=="dock-popup-transition" and data["streamConnected"] is True and data["completion"]=="STOP_REQUEST"
+          assert data["scope"]=="dock-popup-transition"
+          if data.get("completion")!="STOP_REQUEST" or data.get("streamConnected") is not True:
+              print("PLAYER_CRASH_MONITOR_NOT_PROVED")
+              sys.exit(2)
           assert data["sameGuest"] is True and all(data["readiness"].values())
           assert data["diagnosticScope"]=="PRE_RESTORATION_SAME_PAIR_PLAYER_CRASH_ONLY"
           PY_PLAYER_MONITOR_CHECK
