@@ -17,7 +17,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        scope: ${{ fromJSON(contains(github.event.head_commit.message, '[reader-opening-acoustic-appearance-a7-retry-only]') && '["reader-opening","acoustic-continuity","appearance-independent","search-explore-a7"]' || contains(github.event.head_commit.message, '[reader-opening-acoustic-appearance-a7-only]') && '["reader-opening","acoustic-continuity","appearance-independent","search-explore-a7"]' || contains(github.event.head_commit.message, '[reader-opening-acoustic-appearance-only]') && '["reader-opening","acoustic-continuity","appearance-independent"]' || contains(github.event.head_commit.message, '[a6-reader-rule-adaptive-feather-only]') && '["reader-rule","adaptive-feather"]' || contains(github.event.head_commit.message, '[dock-acquisition-diagnostic-only]') && '["dock-acquisition"]' || contains(github.event.head_commit.message, '[reader-opening-dock-transition-only]') && '["reader-opening","dock-popup-transition"]' || '["legacy"]') }}
+        scope: ${{ fromJSON(contains(github.event.head_commit.message, '[reader-a7-startup-diagnostic-only]') && '["reader-opening","search-explore-a7"]' || contains(github.event.head_commit.message, '[reader-opening-acoustic-appearance-a7-retry-only]') && '["reader-opening","acoustic-continuity","appearance-independent","search-explore-a7"]' || contains(github.event.head_commit.message, '[reader-opening-acoustic-appearance-a7-only]') && '["reader-opening","acoustic-continuity","appearance-independent","search-explore-a7"]' || contains(github.event.head_commit.message, '[reader-opening-acoustic-appearance-only]') && '["reader-opening","acoustic-continuity","appearance-independent"]' || contains(github.event.head_commit.message, '[a6-reader-rule-adaptive-feather-only]') && '["reader-rule","adaptive-feather"]' || contains(github.event.head_commit.message, '[dock-acquisition-diagnostic-only]') && '["dock-acquisition"]' || contains(github.event.head_commit.message, '[reader-opening-dock-transition-only]') && '["reader-opening","dock-popup-transition"]' || '["legacy"]') }}
     runs-on: ubuntu-latest
     # Same bounded old/G0 tests plus four independently bounded Phase4 methods.
     # Cold SDK/boot caps are unchanged (10+4+4 min); up to 6 x 180 s test
@@ -72,18 +72,20 @@ jobs:
           trio_only='[reader-opening-acoustic-appearance-only]' in event['head_commit']['message']
           quad_only='[reader-opening-acoustic-appearance-a7-only]' in event['head_commit']['message']
           quad_retry_only='[reader-opening-acoustic-appearance-a7-retry-only]' in event['head_commit']['message']
+          startup_pair_only='[reader-a7-startup-diagnostic-only]' in event['head_commit']['message']
           scope=env['EXACT_TARGET_SCOPE']
-          assert (quad_retry_only and scope in ('reader-opening','acoustic-continuity','appearance-independent','search-explore-a7')) or (quad_only and scope in ('reader-opening','acoustic-continuity','appearance-independent','search-explore-a7')) or (trio_only and scope in ('reader-opening','acoustic-continuity','appearance-independent')) or (dual_only and scope in ('reader-rule','adaptive-feather')) or (dock_only and scope=='dock-acquisition') or (opening_transition_only and scope in ('reader-opening','dock-popup-transition')) or (not quad_retry_only and not quad_only and not trio_only and not dual_only and not dock_only and not opening_transition_only and scope=='legacy')
+          assert (startup_pair_only and scope in ('reader-opening','search-explore-a7')) or (quad_retry_only and scope in ('reader-opening','acoustic-continuity','appearance-independent','search-explore-a7')) or (quad_only and scope in ('reader-opening','acoustic-continuity','appearance-independent','search-explore-a7')) or (trio_only and scope in ('reader-opening','acoustic-continuity','appearance-independent')) or (dual_only and scope in ('reader-rule','adaptive-feather')) or (dock_only and scope=='dock-acquisition') or (opening_transition_only and scope in ('reader-opening','dock-popup-transition')) or (not startup_pair_only and not quad_retry_only and not quad_only and not trio_only and not dual_only and not dock_only and not opening_transition_only and scope=='legacy')
+          assert not startup_pair_only or not any((quad_retry_only,quad_only,trio_only,role_physical_only,a3_ordinary_only,a3_startup_retry,a4_route_warm,dual_only,dock_only,opening_transition_only))
           assert not quad_retry_only or not any((quad_only,trio_only,role_physical_only,a3_ordinary_only,a3_startup_retry,a4_route_warm,dual_only,dock_only,opening_transition_only))
           assert not quad_only or not any((trio_only,role_physical_only,a3_ordinary_only,a3_startup_retry,a4_route_warm,dual_only,dock_only,opening_transition_only))
           assert not trio_only or not any((role_physical_only,a3_ordinary_only,a3_startup_retry,a4_route_warm,dual_only,dock_only,opening_transition_only))
           assert not dual_only or not any((role_physical_only,a3_ordinary_only,a3_startup_retry,a4_route_warm,dock_only,opening_transition_only))
           assert not dock_only or not any((role_physical_only,a3_ordinary_only,a3_startup_retry,a4_route_warm,dual_only,opening_transition_only))
           assert not opening_transition_only or not any((role_physical_only,a3_ordinary_only,a3_startup_retry,a4_route_warm,dual_only,dock_only))
-          opening_only=(opening_transition_only or trio_only or quad_only or quad_retry_only) and scope=='reader-opening'
+          opening_only=(opening_transition_only or trio_only or quad_only or quad_retry_only or startup_pair_only) and scope=='reader-opening'
           audio_only=(trio_only or quad_only or quad_retry_only) and scope=='acoustic-continuity'
           appearance_only=(trio_only or quad_only or quad_retry_only) and scope=='appearance-independent'
-          a7_only=(quad_only or quad_retry_only) and scope=='search-explore-a7'
+          a7_only=(quad_only or quad_retry_only or startup_pair_only) and scope=='search-explore-a7'
           popup_transition_only=opening_transition_only and scope=='dock-popup-transition'
           reader_only=dual_only and scope=='reader-rule'
           feather_only=dual_only and scope=='adaptive-feather'
@@ -469,22 +471,36 @@ jobs:
               for path,sha in expected_source.items():
                   assert git('rev-parse',previous+':'+path)==git('rev-parse','HEAD:'+path)==git('hash-object',path)==sha,path
               return expected_source
-          def verify_exact_quad_retry(pin,previous,event,env,git,has_phase4,has_reader_glass):
-              assert '[visual-smoke-only]' in event['head_commit']['message'] and '[reader-opening-acoustic-appearance-a7-retry-only]' in event['head_commit']['message']
-              assert env['EXACT_TARGET_SCOPE'] in ('reader-opening','acoustic-continuity','appearance-independent','search-explore-a7')
+          def verify_exact_quad_retry(pin,previous,event,env,git,has_phase4,has_reader_glass,startup_pair=False):
+              source=pin['build_head']
+              assert '[visual-smoke-only]' in event['head_commit']['message']
               assert env['GITHUB_RUN_ATTEMPT']=='1'
               assert pin['build_branch']=='compose' and pin['build_run']==52072420782
-              assert pin['build_head']==previous=='06aa67658ac4e262942eacae99e736702c6a8e7c'
+              assert source=='06aa67658ac4e262942eacae99e736702c6a8e7c'
               assert git('rev-parse','HEAD^')==previous
-              assert git('rev-parse',previous+'^')=='894f9afd12b32440894d038731835eca73bff967'
-              assert git('rev-parse',previous+'~1^{tree}')=='5f904ec8ff2ebd1209169a83807f4f8bf5f0ee9e'
-              assert git('rev-parse',previous+'^{tree}')=='8a04a57bc75438544480b4a5cec5e0cc0ec52ba8'
+              assert git('rev-parse',source+'^')=='894f9afd12b32440894d038731835eca73bff967'
+              assert git('rev-parse',source+'~1^{tree}')=='5f904ec8ff2ebd1209169a83807f4f8bf5f0ee9e'
+              assert git('rev-parse',source+'^{tree}')=='8a04a57bc75438544480b4a5cec5e0cc0ec52ba8'
               assert event['after']==env['GITHUB_SHA']==git('rev-parse','HEAD')
               pin_path='.github/visual-device-pin.json'
               workflow_path='.github/workflows/visual-device-smoke.yml'
-              assert set(git('diff','--name-only',previous,'HEAD').splitlines())=={pin_path,workflow_path}
-              assert git('rev-parse',previous+':'+workflow_path)=='3a720dcd2390e9dfa739111dc29e81c126079780'
-              assert git('rev-parse',previous+':'+pin_path)=='5fc4b33533dc0113656dc6bfe9c810ddf6cf0ad9'
+              if startup_pair:
+                  assert '[reader-a7-startup-diagnostic-only]' in event['head_commit']['message']
+                  assert env['EXACT_TARGET_SCOPE'] in ('reader-opening','search-explore-a7')
+                  assert previous=='d06c0b6d8bd2a26f70614d13f6233d2a71113644'
+                  assert git('rev-parse',previous+'^')==source
+                  assert git('rev-parse',previous+'^{tree}')=='a8afdcc4d37053e05284e7e380b83cb3e72d5a94'
+                  assert set(git('diff','--name-only',source,previous).splitlines())=={pin_path,workflow_path}
+                  assert git('rev-parse',previous+':'+workflow_path)=='dd4272ff351c44cbbc617ab0666969aad3b4c884'
+                  assert git('rev-parse',previous+':'+pin_path)=='be908eb11aa234ecbfc84fd483f8669c20d5c5d2'
+                  assert git('diff','--name-only',previous,'HEAD')==workflow_path
+              else:
+                  assert '[reader-opening-acoustic-appearance-a7-retry-only]' in event['head_commit']['message']
+                  assert env['EXACT_TARGET_SCOPE'] in ('reader-opening','acoustic-continuity','appearance-independent','search-explore-a7')
+                  assert previous==source
+                  assert set(git('diff','--name-only',previous,'HEAD').splitlines())=={pin_path,workflow_path}
+              assert git('rev-parse',source+':'+workflow_path)=='3a720dcd2390e9dfa739111dc29e81c126079780'
+              assert git('rev-parse',source+':'+pin_path)=='5fc4b33533dc0113656dc6bfe9c810ddf6cf0ad9'
               assert git('rev-parse','HEAD:'+pin_path)==git('hash-object',pin_path)=='be908eb11aa234ecbfc84fd483f8669c20d5c5d2'
               assert git('rev-parse','HEAD:'+workflow_path)==git('hash-object',workflow_path)
               assert has_phase4 and has_reader_glass and pin.get('instrumentation')
@@ -502,7 +518,7 @@ jobs:
                   'app/src/test/java/io/legado/app/ui/book/read/ReaderMenuGlassControllerTest.kt':'01ee82f8c57a7a110354b31c96d8333d892655e4',
                   'app/src/test/java/io/legado/app/ui/book/read/ReaderMenuGlassPlanTest.kt':'eda746a9d45db038580dbb2b4a5d32bde151985d',
               }
-              assert len(batch)==12 and set(git('diff','--name-only',previous+'^',previous).splitlines())==set(batch)
+              assert len(batch)==12 and set(git('diff','--name-only',source+'^',source).splitlines())==set(batch)
               helpers={
                   '.github/scripts/run-reader-menu-opening-device.sh':'8009fce66df820115a128b13637f376d0a96d3e7',
                   '.github/scripts/prepare-offline-guest.sh':'957337bbfe4dd952c1746b413d202f7556197755',
@@ -535,9 +551,12 @@ jobs:
               assert not (set(batch)&set(helpers))
               expected_source=batch|helpers
               for path,sha in expected_source.items():
-                  assert git('rev-parse',previous+':'+path)==git('rev-parse','HEAD:'+path)==git('hash-object',path)==sha,path
+                  assert git('rev-parse',source+':'+path)==git('rev-parse',previous+':'+path)==git('rev-parse','HEAD:'+path)==git('hash-object',path)==sha,path
               return expected_source
-          if quad_retry_only:
+          if startup_pair_only:
+              assert not any((r2_fixture_retry,isolated_guest_retry,paginated_artifact_retry,offset_control_retry))
+              expected_source=verify_exact_quad_retry(pin,previous,event,env,git,has_phase4,has_reader_glass,True)
+          elif quad_retry_only:
               assert not any((r2_fixture_retry,isolated_guest_retry,paginated_artifact_retry,offset_control_retry))
               expected_source=verify_exact_quad_retry(pin,previous,event,env,git,has_phase4,has_reader_glass)
           elif quad_only:
@@ -566,7 +585,12 @@ jobs:
               if previous!=pin['build_head']:
                   git=lambda *args: subprocess.check_output(['git',*args],text=True).strip()
                   assert git('rev-parse','HEAD^')==previous
-                  if a3_startup_retry:
+                  if startup_pair_only:
+                      # Exact prior target and unchanged source/pin proof above.
+                      assert previous=='d06c0b6d8bd2a26f70614d13f6233d2a71113644' and has_phase4 and has_reader_glass
+                      assert git('rev-parse',previous+'^')==pin['build_head']
+                      assert git('diff','--name-only',previous,'HEAD')=='.github/workflows/visual-device-smoke.yml'
+                  elif a3_startup_retry:
                       # Exact route-only source/pin/parent/changed-path proof above.
                       assert a3_ordinary_only and has_phase4 and has_reader_glass
                   elif offset_control_retry:
@@ -631,10 +655,10 @@ jobs:
           phys_paths=('.github/scripts/run-predictive-physical-device.sh','.github/scripts/decode-predictive-wm-back.py')
           assert all((subprocess.run(['git','cat-file','-e',pin['build_head']+':'+path],capture_output=True).returncode==0)==has_predictive_system for path in phys_paths), 'Physical Back test and proof scripts must match exact source'
           if has_phase4:
-              assert pin['build_branch']=='compose' and (pin['build_head']==previous or isolated_guest_retry or paginated_artifact_retry or offset_control_retry or a3_startup_retry)
+              assert pin['build_branch']=='compose' and (pin['build_head']==previous or isolated_guest_retry or paginated_artifact_retry or offset_control_retry or a3_startup_retry or startup_pair_only)
               assert subprocess.check_output(['git','rev-parse','HEAD^'],text=True).strip()==previous
               expected_changed={'.github/visual-device-pin.json'}
-              if isolated_guest_retry or paginated_artifact_retry or a3_ordinary_only or role_physical_only or dual_only or dock_only or opening_transition_only or trio_only or quad_only or quad_retry_only: expected_changed.add('.github/workflows/visual-device-smoke.yml')
+              if isolated_guest_retry or paginated_artifact_retry or a3_ordinary_only or role_physical_only or dual_only or dock_only or opening_transition_only or trio_only or quad_only or quad_retry_only or startup_pair_only: expected_changed.add('.github/workflows/visual-device-smoke.yml')
               if offset_control_retry:
                   expected_changed|={'.github/workflows/visual-device-smoke.yml',
                                     '.github/scripts/verify-phase4-device.py',
@@ -682,7 +706,7 @@ jobs:
               fp.write(f"a3_startup_retry={'true' if a3_startup_retry else 'false'}\n")
               fp.write(f"a4_route_warm={'true' if a4_route_warm else 'false'}\n")
               fp.write(f"role_physical_only={'true' if role_physical_only else 'false'}\n")
-              fp.write(f"target_only={'true' if (a3_ordinary_only or role_physical_only or dual_only or dock_only or opening_transition_only or trio_only or quad_only or quad_retry_only) else 'false'}\n")
+              fp.write(f"target_only={'true' if (a3_ordinary_only or role_physical_only or dual_only or dock_only or opening_transition_only or trio_only or quad_only or quad_retry_only or startup_pair_only) else 'false'}\n")
               fp.write(f"navigation_only={'true' if (a3_ordinary_only or role_physical_only or reader_only) else 'false'}\n")
               fp.write(f"reader_only={'true' if reader_only else 'false'}\n")
               fp.write(f"feather_only={'true' if feather_only else 'false'}\n")
@@ -693,7 +717,8 @@ jobs:
               fp.write(f"appearance_only={'true' if appearance_only else 'false'}\n")
               fp.write(f"a7_only={'true' if a7_only else 'false'}\n")
               fp.write(f"quad_retry_only={'true' if quad_retry_only else 'false'}\n")
-              fp.write(f"exact_attempt_one={'true' if (role_physical_only or dual_only or dock_only or opening_transition_only or trio_only or quad_only or quad_retry_only) else 'false'}\n")
+              fp.write(f"startup_pair_only={'true' if startup_pair_only else 'false'}\n")
+              fp.write(f"exact_attempt_one={'true' if (role_physical_only or dual_only or dock_only or opening_transition_only or trio_only or quad_only or quad_retry_only or startup_pair_only) else 'false'}\n")
               boundary_path='app/src/androidTest/java/io/legado/app/model/ReadBookBoundaryDiagnosticDeviceTest.kt'
               boundary_exists=subprocess.run(['git','cat-file','-e',pin['build_head']+':'+boundary_path],capture_output=True).returncode==0
               fp.write(f"has_boundary_diagnostic={'true' if boundary_exists else 'false'}\n")
@@ -732,13 +757,16 @@ jobs:
                         'workflow_sha256':hashlib.sha256(pathlib.Path('.github/workflows/visual-device-smoke.yml').read_bytes()).hexdigest(),
                         'source_verifiers':expected_source}
               pathlib.Path('visual-device-results/dual-target-provenance.json').write_text(json.dumps(evidence,indent=2)+'\n')
-          if quad_only or quad_retry_only:
+          if quad_only or quad_retry_only or startup_pair_only:
               import hashlib
-              evidence={'mode':scope,'source_commit':pin['build_head'],'source_tree':git('rev-parse',previous+'^{tree}'),
+              evidence={'mode':scope,'source_commit':pin['build_head'],'source_tree':git('rev-parse',pin['build_head']+'^{tree}'),
                         'source_ci_run':pin['build_run'],'source_attempt':1,'workflow_commit':git('rev-parse','HEAD'),
                         'workflow_tree':git('rev-parse','HEAD^{tree}'),'pin_blob':git('rev-parse','HEAD:.github/visual-device-pin.json'),
                         'workflow_sha256':hashlib.sha256(pathlib.Path('.github/workflows/visual-device-smoke.yml').read_bytes()).hexdigest(),
                         'source_verifiers':expected_source}
+              if startup_pair_only:
+                  evidence['prior_target_commit']=previous
+                  evidence['startup_diagnostic_only_retry']=True
               pathlib.Path('visual-device-results/quad-target-provenance.json').write_text(json.dumps(evidence,indent=2)+'\n')
           if trio_only:
               import hashlib
@@ -1361,6 +1389,359 @@ jobs:
           (cd "$out/dock-acquisition" && sha256sum -c ../evidence-sha256.txt)
           python3 .github/scripts/verify-dock-acquisition-device.py "$out/dock-acquisition" "$out/instrumentation-dock-acquisition.txt" > "$out/final-gate.json"
           printf '%s\n' 'PASS dock acquisition DIAGNOSTIC COLLECTION only; whole-display visual review REQUIRED; full optical acceptance NOT_EVALUATED' > "$out/summary.txt"
+      - name: Prepare exact startup-pair sanitized monitor
+        if: ${{ steps.pin.outputs.startup_pair_only == 'true' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Only sanitized enum events and allowlisted app stack frames leave
+          # runner memory; never write raw device-wide logcat to disk.
+          cat > "$RUNNER_TEMP/startup-app-monitor.py" <<'PY_STARTUP_MONITOR'
+          import collections,json,os,pathlib,re,selectors,signal,subprocess,sys,threading,time
+          PKG="io.legado.app.tts.test"
+          PACKAGE=re.compile(r"(?<![A-Za-z0-9_.])io\.legado\.app\.tts\.test(?:\.test)?(?=$|[^A-Za-z0-9_.])")
+          LINE=re.compile(r"^\s*(\d{9,12}\.\d{1,6})\s+(\d+)\s+\d+\s+[VDIWEF]\s+([A-Za-z0-9_.$-]{1,64})\s*:\s*(.*)$")
+          STACK=re.compile(r"^\s*at (io\.legado\.app\.[A-Za-z0-9_.$]+)\([A-Za-z0-9_.$-]+\.(?:kt|java):(\d{1,6})\)\s*$")
+          METHODS={"reader-opening":"actualNormalReaderGlassFirstOpenAndReopenNoWhiteFlash","search-explore-a7":"actualSearchExploreLoadingAndPhysicalBack"}
+          def kind(name):
+              if name==PKG:return "app"
+              if name==PKG+".test":return "test"
+              if name.startswith(PKG+":") or name.startswith(PKG+".test:"):return "child"
+              return None
+          class Receipt:
+              def __init__(self,scope):
+                  self.scope=scope;self.start=time.monotonic()
+                  self.counts=collections.Counter();self.events=[];self.frames=[];self.pids={};self.pending_fatal=set();self.seen_pids=set();self.anr_pids=set();self.retired_other=set();self.anchor=None;self.dropped=0
+              def add(self,category,pid=None):
+                  self.counts[category]+=1
+                  row={"category":category,"elapsedMs":int((time.monotonic()-self.start)*1000)}
+                  if pid is not None:row["pid"]=pid
+                  if len(self.events)<128:self.events.append(row)
+                  else:self.dropped+=1
+              def owner(self,pid,name):
+                  k=kind(name)
+                  if k and 0<pid<1_000_000 and (pid in self.seen_pids or len(self.seen_pids)<128) and (pid in self.pids or len(self.pids)<64):
+                      self.pids[pid]=k;self.seen_pids.add(pid);self.retired_other.discard(pid)
+                      return True
+                  self.pids.pop(pid,None);self.pending_fatal.discard(pid)
+                  if pid in self.seen_pids:self.retired_other.add(pid)
+                  return False
+              def feed(self,raw):
+                  m=LINE.fullmatch(raw[:4096].rstrip("\r\n"))
+                  if not m or self.anchor is None or float(m[1])<self.anchor:return
+                  pid=int(m[2]);tag=m[3];msg=m[4];known=pid in self.pids
+                  if tag=="am_proc_start":
+                      q=re.match(r"^\[\d+,(\d+),\d+,([^,\]]+),",msg)
+                      if q and self.owner(int(q[1]),q[2]):self.add("APP_PROCESS_START",int(q[1]))
+                      return
+                  if tag in {"am_proc_died","am_anr","am_crash","am_kill"}:
+                      q=re.match(r"^\[\d+,(\d+),([^,\]]+)(?:,|\])",msg)
+                      if q and self.owner(int(q[1]),q[2]):
+                          p=int(q[1])
+                          if tag=="am_anr":
+                              lower=msg.lower()
+                              cls="ANR_NO_FOCUSED_WINDOW" if "no focused window" in lower else "ANR_INPUT_DISPATCH" if "input dispatch" in lower else "APP_ANR_OTHER"
+                              self.anr_pids.add(p)
+                          else:cls={"am_proc_died":"APP_PROCESS_DIED","am_crash":"APP_CRASH_EVENT","am_kill":"APP_KILL_EVENT"}[tag]
+                          self.add(cls,p)
+                          if tag=="am_proc_died":self.pids.pop(p,None)
+                      return
+                  if tag in {"ActivityManager","ActivityTaskManager","InputDispatcher","WindowManager","lmkd"} and PACKAGE.search(msg):
+                      q=re.search(r"\bStart proc (\d+):([A-Za-z0-9_.:]+)",msg)
+                      if q and self.owner(int(q[1]),q[2]):self.add("APP_PROCESS_START",int(q[1]))
+                      else:
+                          lower=msg.lower()
+                          if "no focused window" in lower:self.add("ANR_NO_FOCUSED_WINDOW")
+                          elif "anr in" in lower or "not responding" in lower:self.add("APP_ANR_OTHER")
+                          elif "has died" in lower:self.add("APP_PROCESS_DIED")
+                          elif "force stopping" in lower:self.add("APP_FORCE_STOP")
+                          elif "killing" in lower or "kill " in lower:self.add("APP_KILL_EVENT")
+                          elif "displayed" in lower:self.add("APP_ACTIVITY_DISPLAYED")
+                          elif "instrumentation" in lower:self.add("APP_INSTRUMENTATION_EVENT")
+                      return
+                  if tag=="AndroidRuntime":
+                      if "FATAL EXCEPTION:" in msg:
+                          if known:self.add("APP_FATAL_EXCEPTION",pid)
+                          elif len(self.pending_fatal)<32:self.pending_fatal.add(pid)
+                          return
+                      q=re.fullmatch(r"Process: ([A-Za-z0-9_.:]+), PID: (\d+)",msg)
+                      if q and int(q[2])==pid and self.owner(pid,q[1]):
+                          if pid in self.pending_fatal:self.add("APP_FATAL_EXCEPTION",pid);self.pending_fatal.discard(pid)
+                          return
+                      if pid in self.pids:
+                          q=STACK.fullmatch(msg)
+                          if q and len(self.frames)<24:
+                              name=q[1];owner,method=name.rsplit(".",1)
+                              frame={"class":owner,"method":method,"line":int(q[2])}
+                              if frame not in self.frames:self.frames.append(frame)
+                          elif msg.startswith(("java.lang.OutOfMemoryError","java.lang.IllegalStateException","java.lang.SecurityException","java.lang.NullPointerException","java.lang.ClassNotFoundException","java.lang.NoClassDefFoundError")):
+                              self.add("APP_JAVA_EXCEPTION",pid)
+                      return
+                  if known and tag in {"libc","DEBUG"} and ("Fatal signal" in msg or "signal 11 (" in msg or "signal 6 (" in msg):
+                      self.add("APP_NATIVE_SIGNAL",pid)
+                  if known and tag in {"TestRunner","AndroidJUnitRunner","TestExecutor"} and METHODS[self.scope] in msg:
+                      if "started:" in msg:self.add("EXACT_METHOD_STARTED",pid)
+                      elif "finished:" in msg:self.add("EXACT_METHOD_FINISHED",pid)
+                      elif "failed:" in msg:self.add("EXACT_METHOD_FAILED",pid)
+              def summary(self):
+                  return {"scope":self.scope,"eventCounts":dict(sorted(self.counts.items())),"events":self.events,
+                          "allowlistedAppFrames":self.frames,"knownProcessCount":len(self.seen_pids),"droppedEvents":self.dropped}
+          def bounded_capture(args,limit=262144,seconds=5):
+              """Read at most limit bytes; reject oversized/incomplete output, never save raw."""
+              try:
+                  p=subprocess.Popen(args,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
+                  buf=bytearray();deadline=time.monotonic()+seconds
+                  try:
+                      with selectors.DefaultSelector() as sel:
+                          sel.register(p.stdout,selectors.EVENT_READ)
+                          while True:
+                              remaining=deadline-time.monotonic()
+                              if remaining<=0 or not sel.select(remaining):return None
+                              chunk=os.read(p.stdout.fileno(),min(8192,limit+1-len(buf)))
+                              if not chunk:break
+                              buf.extend(chunk)
+                              if len(buf)>limit:return None
+                      return bytes(buf) if p.wait(timeout=max(.1,deadline-time.monotonic()))==0 else None
+                  finally:
+                      if p.poll() is None:
+                          p.terminate()
+                          try:p.wait(timeout=1)
+                          except subprocess.TimeoutExpired:p.kill();p.wait(timeout=1)
+                      p.stdout.close()
+              except (OSError,subprocess.SubprocessError):return None
+          
+          def exit_info(serial):
+              records=set();available=True
+              for package in (PKG,PKG+".test"):
+                  raw=bounded_capture(["adb","-s",serial,"shell","dumpsys","activity","exit-info",package])
+                  if raw is None:available=False;continue
+                  text=raw.decode("utf8","replace")
+                  for part in re.split(r"ApplicationExitInfo\s+#\d+:",text)[1:]:
+                      name=re.search(r"\bprocess=([A-Za-z0-9_.:]+)",part)
+                      pid=re.search(r"\bpid=(\d+)",part)
+                      reason=re.search(r"\breason=(\d+)\b",part)
+                      status=re.search(r"\bstatus=(-?\d+)\b",part)
+                      if name and pid and reason and kind(name[1]):
+                          records.add((kind(name[1]),int(pid[1]),int(reason[1]),int(status[1]) if status else None))
+              return available,records
+          
+          def matched_last_anr(serial,receipt,observed_guard):
+              has_anr=observed_guard or any(k.startswith("ANR_") or k=="APP_ANR_OTHER" for k in receipt.counts)
+              result={"attempted":has_anr,"targetPidMatched":False,"examinedBytes":0,"allowlistedAppFrames":[]}
+              if not has_anr:return result
+              raw=bounded_capture(["adb","-s",serial,"shell","dumpsys","activity","lastanr"])
+              if raw is None:return result
+              result["examinedBytes"]=len(raw)
+              text=raw.decode("utf8","replace")
+              lines=text.splitlines()
+              # Only a direct ANR header naming this exact process followed by its own
+              # PID header in that report block, matched to a current am_anr event, may
+              # contribute frames. No arbitrary activity-list PID or other process stack.
+              heads=[i for i,l in enumerate(lines) if re.search(r"(?i)\b(?:ANR in\b|Process:)",l) and PACKAGE.search(l)]
+              if len(heads)!=1:return result
+              start=heads[0]
+              header=lines[start:min(start+8,len(lines))]
+              pids={int(x) for line in header for x in re.findall(r"(?i)\bpid\s*[:=]\s*(\d+)",line)}
+              if len(pids)!=1 or not pids<=(receipt.anr_pids-receipt.retired_other):return result
+              pid=next(iter(pids));result["targetPidMatched"]=True
+              main=False
+              for line in lines[start+1:]:
+                  if re.match(r'^"[^"]+"',line):
+                      if main:break
+                      main=line.startswith('"main"')
+                      continue
+                  if re.search(r"(?i)\b(?:ANR in\b|Process:)",line) or re.match(r"^----- pid ",line):break
+                  if not main:continue
+                  q=STACK.fullmatch(line)
+                  if q and len(result["allowlistedAppFrames"])<16:
+                      owner,method=q[1].rsplit(".",1)
+                      frame={"class":owner,"method":method,"line":int(q[2])}
+                      if frame not in result["allowlistedAppFrames"]:result["allowlistedAppFrames"].append(frame)
+              return result
+          def self_test():
+              r=Receipt("reader-opening")
+              r.anchor=1800000000
+              prefix="1800000001.123  1234  1234 E "
+              r.feed("1799999999.123  9999  9999 E AndroidRuntime: Process: "+PKG+", PID: 9999")
+              r.feed(prefix+"AndroidRuntime: FATAL EXCEPTION: main")
+              r.feed(prefix+"AndroidRuntime: Process: "+PKG+", PID: 1234")
+              r.feed(prefix+"AndroidRuntime:     at io.legado.app.ui.book.read.ReadMenu.dispatchDraw(ReadMenu.kt:561)")
+              r.feed(prefix+"AndroidRuntime: SECRET_NOT_ALLOWED")
+              r.feed(prefix+"ActivityManager: ANR in "+PKG+" reason: no focused window SECRET_NOT_ALLOWED")
+              r.feed(prefix+"ActivityManager: ANR in com.example.other reason: no focused window")
+              r.feed(prefix+"TestRunner: started: "+METHODS["reader-opening"]+"(io.legado.app.ui.book.read.ReaderMenuOpeningDeviceTest)")
+              r.feed(prefix+"am_proc_died: [0,1234,"+PKG+",0,0]")
+              s=r.summary()
+              assert s["eventCounts"]=={"ANR_NO_FOCUSED_WINDOW":1,"APP_FATAL_EXCEPTION":1,"APP_PROCESS_DIED":1,"EXACT_METHOD_STARTED":1}
+              assert s["allowlistedAppFrames"]==[{"class":"io.legado.app.ui.book.read.ReadMenu","method":"dispatchDraw","line":561}]
+              assert "SECRET_NOT_ALLOWED" not in json.dumps(s) and "com.example" not in json.dumps(s) and 9999 not in r.seen_pids
+              r.feed(prefix+"am_proc_start: [0,1234,10001,com.example.other,activity]")
+              assert 1234 not in r.pids and 1234 in r.retired_other
+              print("Sanitized startup monitor classifier self-test PASS")
+          def shell_value(serial,*args,limit=4096,seconds=5):
+              raw=bounded_capture(["adb","-s",serial,"shell",*args],limit,seconds)
+              return raw.decode("utf8","replace").strip() if raw is not None else None
+          def boot_identity(serial):
+              value=shell_value(serial,"cat","/proc/sys/kernel/random/boot_id")
+              return value if value and re.fullmatch(r"[0-9a-f-]{36}",value) else None
+          def exact_guest(serial,boot):
+              raw=bounded_capture(["adb","devices"],4096)
+              if raw is None:return False
+              rows=[l.split() for l in raw.decode("utf8","replace").splitlines()[1:] if l.strip()]
+              if rows!=[[serial,"device"]] or boot_identity(serial)!=boot:return False
+              if shell_value(serial,"getprop","ro.kernel.qemu")!="1" or shell_value(serial,"getprop","ro.build.version.sdk")!="36":return False
+              if shell_value(serial,"am","get-current-user")!="0" or shell_value(serial,"settings","get","global","airplane_mode_on")!="1":return False
+              if shell_value(serial,"ip","-4","route","show","default")!="" or shell_value(serial,"ip","-6","route","show","default")!="":return False
+              for pkg,key in ((PKG,"EXPECTED_APK_SHA256"),(PKG+".test","DEVICE_TEST_APK_SHA256")):
+                  p=shell_value(serial,"pm","path",pkg)
+                  if not p or not re.fullmatch(r"package:/data/app/[A-Za-z0-9_./=+~-]+/base\.apk",p):return False
+                  sha=shell_value(serial,"sha256sum",p.removeprefix("package:"),seconds=10)
+                  if not sha or sha.split()[0]!=os.environ.get(key):return False
+              return True
+          def guest_epoch(serial):
+              val=shell_value(serial,"date","+%s")
+              return int(val) if val and re.fullmatch(r"\d{9,12}",val) else None
+          def main(serial,scope,dest,ready_path):
+              assert re.fullmatch(r"emulator-\d+",serial) and scope in METHODS
+              assert dest.parent.name=="visual-device-results" and dest.name=="startup-app-diagnostic.json"
+              receipt=Receipt(scope);stop=threading.Event();connected=threading.Event();parser_error=threading.Event()
+              signal.signal(signal.SIGTERM,lambda *_:stop.set())
+              signal.signal(signal.SIGINT,lambda *_:stop.set())
+              initial_boot=boot_identity(serial)
+              if initial_boot is None:
+                  dest.write_text(json.dumps({"scope":scope,"streamConnected":False,"completion":"NO_GUEST_IDENTITY"})+"\n")
+                  return 2
+              baseline_ok,baseline=exit_info(serial)
+              process=None;thread=None;reason="MONITOR_ERROR"
+              try:
+                  process=subprocess.Popen(["adb","-s",serial,"logcat","-v","epoch","-b","main","-b","system","-b","crash","-b","events","-T","1"],
+                      stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,encoding="utf8",errors="replace",bufsize=1)
+                  def consume():
+                      try:
+                          for line in process.stdout:
+                              if not connected.is_set():connected.set()
+                              receipt.feed(line)
+                      except Exception:
+                          parser_error.set()
+                  thread=threading.Thread(target=consume,daemon=True);thread.start()
+                  # -T 1 may contain historical records. Drop all until a future
+                  # guest epoch anchor; no target starts before this handshake.
+                  if not connected.wait(5) or process.poll() is not None:
+                      reason="NO_LIVE_STREAM";return 2
+                  epoch=guest_epoch(serial)
+                  if epoch is None:
+                      reason="NO_GUEST_EPOCH";return 2
+                  anchor=epoch+1
+                  for _ in range(10):
+                      now=guest_epoch(serial)
+                      if now is not None and now>=anchor:break
+                      time.sleep(.2)
+                  else:
+                      reason="NO_CURRENT_EPOCH";return 2
+                  receipt.anchor=anchor
+                  ready_path.write_text("stream-connected\n")
+                  deadline=time.monotonic()+900
+                  while process.poll() is None and thread.is_alive() and not parser_error.is_set() and not stop.wait(.1) and time.monotonic()<deadline:pass
+                  reason="PARSER_ERROR" if parser_error.is_set() else "STOP_REQUEST" if stop.is_set() and process.poll() is None else "STREAM_EXIT" if process.poll() is not None or not thread.is_alive() else "DEADLINE"
+              finally:
+                  if process is not None and process.poll() is None:
+                      process.terminate()
+                      try:process.wait(timeout=3)
+                      except subprocess.TimeoutExpired:process.kill();process.wait(timeout=2)
+                  if thread is not None:thread.join(2)
+                  if thread is not None and thread.is_alive():reason="PARSER_NOT_JOINED"
+                  same_guest=exact_guest(serial,initial_boot)
+                  if not same_guest:reason="GUEST_IDENTITY_CHANGED"
+                  final_ok,final=exit_info(serial) if same_guest else (False,set())
+                  data=receipt.summary()
+                  guard=dest.parent/"a7-warm-startup"/"anr-guard.json"
+                  observed_guard=False
+                  if scope=="search-explore-a7" and guard.is_file():
+                      try:
+                          state=json.loads(guard.read_text())
+                          observed_guard=state.get("systemAnrDialog") is True and state.get("interaction")=="NONE"
+                      except (OSError,ValueError,TypeError):pass
+                  data["lastAnr"]=matched_last_anr(serial,receipt,observed_guard) if same_guest else {"attempted":False,"targetPidMatched":False,"examinedBytes":0,"allowlistedAppFrames":[]}
+                  eligible=receipt.seen_pids-receipt.retired_other
+                  current_exits={record for record in final-baseline if record[1] in eligible}
+                  data.update({"streamConnected":connected.is_set(),"completion":reason,"sameGuest":same_guest,
+                      "guestEpochAnchor":receipt.anchor,
+                      "exitInfoBaselineAvailable":baseline_ok,"exitInfoFinalAvailable":final_ok,
+                      "newExitRecords":[{"processKind":k,"pid":p,"reasonCode":r,"status":s}
+                          for k,p,r,s in sorted(current_exits,key=lambda x:(x[0],x[1],x[2],x[3] if x[3] is not None else -999))[:32]]
+                          if baseline_ok and final_ok else []})
+                  dest.write_text(json.dumps(data,indent=2)+"\n")
+              return 0 if connected.is_set() and reason=="STOP_REQUEST" else 2
+          if __name__=="__main__":
+              if sys.argv[1:]==["--self-test"]:self_test()
+              else:sys.exit(main(sys.argv[1],sys.argv[2],pathlib.Path(sys.argv[3]),pathlib.Path(sys.argv[4])))
+          PY_STARTUP_MONITOR
+          python3 "$RUNNER_TEMP/startup-app-monitor.py" --self-test
+          cat > "$RUNNER_TEMP/startup-pair-monitor.sh" <<'SH_STARTUP_MONITOR'
+          startup_diag_finish() {
+              local rc=$1 diag_rc=0
+              trap - EXIT INT TERM
+              set +e
+              owns_monitor() {
+                  [[ "$STARTUP_DIAG_PID" =~ ^[0-9]+$ && "$STARTUP_DIAG_TICKS" =~ ^[0-9]+$ &&
+                     -r "/proc/$STARTUP_DIAG_PID/stat" && -r "/proc/$STARTUP_DIAG_PID/cmdline" ]] || return 1
+                  [[ "$(sed 's/.*) //' "/proc/$STARTUP_DIAG_PID/stat" | awk '{print $20}')" == "$STARTUP_DIAG_TICKS" &&
+                     "$(tr '\0' ' ' < "/proc/$STARTUP_DIAG_PID/cmdline")" == *startup-app-monitor.py* ]]
+              }
+              if owns_monitor; then
+                  kill -TERM "$STARTUP_DIAG_PID" || diag_rc=1
+                  for ((j=0;j<950;j++)); do owns_monitor || break; sleep .1; done
+                  if owns_monitor; then kill -KILL "$STARTUP_DIAG_PID"; diag_rc=1; fi
+              fi
+              wait "$STARTUP_DIAG_PID" || diag_rc=1
+              python3 - "$STARTUP_DIAG_OUTPUT" <<'PY_MONITOR_CHECK' || diag_rc=1
+          import json,sys
+          from pathlib import Path
+          data=json.loads(Path(sys.argv[1]).read_text())
+          assert data['streamConnected'] is True and data['completion']=='STOP_REQUEST'
+          PY_MONITOR_CHECK
+              printf 'original_target_exit=%s\nstartup_monitor_exit=%s\n' "$rc" "$diag_rc" > visual-device-results/startup-monitor-status.txt
+              if [[ "$rc" != 0 ]]; then exit "$rc"; fi
+              exit "$diag_rc"
+          }
+          startup_diag_start() {
+              local serial="$1" package path expected listing route4 route6
+              [[ "$GITHUB_ACTIONS" == true && "$serial" =~ ^emulator-[0-9]+$ ]]
+              [[ "$EXACT_TARGET_SCOPE" == reader-opening || "$EXACT_TARGET_SCOPE" == search-explore-a7 ]]
+              listing="$(timeout 15 adb devices | awk 'NR>1 && NF {print $1" "$2}')"
+              [[ "$listing" == "$serial device" ]]
+              [[ "$(timeout 15 adb -s "$serial" shell getprop ro.kernel.qemu | tr -d '\r')" == 1 ]]
+              [[ "$(timeout 15 adb -s "$serial" shell getprop ro.build.version.sdk | tr -d '\r')" == 36 ]]
+              [[ "$(timeout 15 adb -s "$serial" shell am get-current-user | tr -d '\r')" == 0 ]]
+              [[ "$(timeout 15 adb -s "$serial" shell settings get global airplane_mode_on | tr -d '\r')" == 1 ]]
+              route4="$(timeout 15 adb -s "$serial" shell ip -4 route show default | tr -d '\r')"
+              route6="$(timeout 15 adb -s "$serial" shell ip -6 route show default | tr -d '\r')"
+              [[ -z "$route4" && -z "$route6" ]]
+              for package in "$PKG" "$PKG.test"; do
+                  path="$(timeout 15 adb -s "$serial" shell pm path "$package" | tr -d '\r')"
+                  [[ "$path" =~ ^package:/data/app/[A-Za-z0-9_./=+~-]+/base\.apk$ ]]
+                  if [[ "$package" == "$PKG" ]]; then expected="$EXPECTED_APK_SHA256"; else expected="$DEVICE_TEST_APK_SHA256"; fi
+                  [[ "$(timeout 15 adb -s "$serial" shell sha256sum "${path#package:}" | cut -d' ' -f1)" == "$expected" ]]
+              done
+              STARTUP_DIAG_OUTPUT=visual-device-results/startup-app-diagnostic.json
+              STARTUP_DIAG_READY="$RUNNER_TEMP/startup-monitor-ready"
+              test ! -e "$STARTUP_DIAG_OUTPUT" && test ! -e "$STARTUP_DIAG_READY"
+              python3 "$RUNNER_TEMP/startup-app-monitor.py" "$serial" "$EXACT_TARGET_SCOPE" "$STARTUP_DIAG_OUTPUT" "$STARTUP_DIAG_READY" &
+              STARTUP_DIAG_PID=$!
+              STARTUP_DIAG_TICKS="$(sed 's/.*) //' "/proc/$STARTUP_DIAG_PID/stat" | awk '{print $20}')"
+              [[ "$STARTUP_DIAG_TICKS" =~ ^[0-9]+$ ]]
+              trap 'startup_diag_finish $?' EXIT
+              trap 'exit 130' INT
+              trap 'exit 143' TERM
+              for ((j=0;j<250;j++)); do
+                  kill -0 "$STARTUP_DIAG_PID" 2>/dev/null || exit 1
+                  if [[ -f "$STARTUP_DIAG_READY" ]]; then break; fi
+                  sleep .1
+              done
+              grep -Fx stream-connected "$STARTUP_DIAG_READY"
+          }
+          SH_STARTUP_MONITOR
+          bash -n "$RUNNER_TEMP/startup-pair-monitor.sh"
       - name: Reader menu first-open and reopen receipt only
         if: ${{ steps.pin.outputs.opening_only == 'true' }}
         shell: bash
@@ -1379,12 +1760,16 @@ jobs:
           out=visual-device-results/reader-menu-opening-target
           mkdir -p "$out"
           printf '%s\n' 'NOT_PROVED: reader menu opening only' > "$out/summary.txt"
+          if [[ "${{ steps.pin.outputs.startup_pair_only }}" == true ]]; then
+            source "$RUNNER_TEMP/startup-pair-monitor.sh"
+            startup_diag_start "$serial"
+          fi
           set +e
           bash .github/scripts/run-reader-menu-opening-device.sh "$serial" "$out" > "$out/wrapper.log" 2>&1
           code=$?
           set -e
           printf '%s\n' "$code" > "$out/wrapper.exit"
-          cat "$out/wrapper.log"
+          if [[ "${{ steps.pin.outputs.startup_pair_only }}" != true ]]; then cat "$out/wrapper.log"; fi
           test "$code" = 0
           grep -Fx 'display_override_restored=1' "$out/config-restoration.txt"
           cmp "$out/wm-size-before.txt" "$out/wm-size-restored.txt"
@@ -1565,6 +1950,8 @@ jobs:
           def classify(text):
               categories={
                   "foreground":"Not in intended foreground",
+                  "system_anr_before_interaction":"SYSTEM_ANR_DIALOG_NO_INTERACTION",
+                  "unknown_focus_before_interaction":"SYSTEM_OR_UNKNOWN_FOCUS_NO_INTERACTION",
                   "hierarchy":"UiAutomator could not obtain actual hierarchy",
                   "main_navigation_missing":"Actual Main navigation not visible",
                   "books_navigation_missing":"Actual Books navigation not visible",
@@ -1606,6 +1993,11 @@ jobs:
           }
           test ! -e "$PREDICTIVE_WARM_MAIN_DIR"
           mkdir "$PREDICTIVE_WARM_MAIN_DIR"
+          if [[ "${{ steps.pin.outputs.startup_pair_only }}" == true ]]; then
+            source "$RUNNER_TEMP/startup-pair-monitor.sh"
+            startup_diag_start "$serial"
+            export A7_FAIL_ON_SYSTEM_ANR=1
+          fi
           set +e
           timeout 480 python3 - <<'PY_A7_WARM' > "$RUNNER_TEMP/a7-warm.log" 2>&1
           import os,pathlib,runpy
@@ -1613,6 +2005,43 @@ jobs:
           scope=runpy.run_path('.github/scripts/visual-device-smoke.py')
           scope['capture'].__globals__['OUT']=pathlib.Path(os.environ['PREDICTIVE_WARM_MAIN_DIR'])
           assert scope['PKG']=='io.legado.app.tts.test' and os.environ.get('GITHUB_ACTIONS')=='true'
+          if os.environ.get('A7_FAIL_ON_SYSTEM_ANR')=='1':
+              import json,re
+              globals_=scope['capture'].__globals__
+              raw_hierarchy=globals_['hierarchy']
+              raw_shell=globals_['shell']
+              def fail_before_input(system_dialog,target_focus):
+                  (pathlib.Path(os.environ['PREDICTIVE_WARM_MAIN_DIR'])/'anr-guard.json').write_text(json.dumps(
+                      {'systemAnrDialog':system_dialog,'targetFocus':target_focus,'interaction':'NONE'},indent=2)+'\n')
+                  raise AssertionError('SYSTEM_ANR_DIALOG_NO_INTERACTION' if system_dialog else 'SYSTEM_OR_UNKNOWN_FOCUS_NO_INTERACTION')
+              def guarded_shell(*args,**kwargs):
+                  if len(args)>=2 and args[0]=='input' and args[1] in ('tap','swipe','keyevent'):
+                      try:
+                          state=raw_shell('dumpsys','window','windows',timeout=10)
+                          focus=[line for line in state.splitlines() if re.match(r'\s*mCurrentFocus\s*[:=]',line)]
+                          if any('Application Not Responding:' in line for line in focus):
+                              fail_before_input(True,any('Application Not Responding: '+scope['PKG'] in line for line in focus))
+                          target=bool(focus) and all(re.search(r'(?<![A-Za-z0-9_.])'+re.escape(scope['PKG'])+r'/',line) for line in focus)
+                      except AssertionError:raise
+                      except Exception:target=False
+                      if not target:fail_before_input(False,False)
+                  return raw_shell(*args,**kwargs)
+              def guarded_hierarchy(label):
+                  root=raw_hierarchy(label)
+                  system_ids={node.get('resource-id') for node in root.iter('node') if node.get('package')=='android'}
+                  if {'android:id/aerr_close','android:id/aerr_wait'}<=system_ids:
+                      target_focus=None
+                      try:
+                          focus=scope['shell']('dumpsys','activity','activities',timeout=10)
+                          target_focus=any('Application Not Responding: '+scope['PKG'] in line and
+                                           re.match(r'\s*(mCurrentFocus|mFocusedWindow)\s*[:=]',line) for line in focus.splitlines())
+                      except Exception:pass
+                      fail_before_input(True,target_focus)
+                  return root
+              globals_['hierarchy']=guarded_hierarchy
+              scope['hierarchy']=guarded_hierarchy
+              globals_['shell']=guarded_shell
+              scope['shell']=guarded_shell
           def offline():
               assert scope['shell']('settings','get','global','airplane_mode_on').strip()=='1'
               assert not scope['shell']('ip','-4','route','show','default').strip()
@@ -1685,7 +2114,7 @@ jobs:
           warm_code=$?
           set -e
           printf '%s\n' "$warm_code" > visual-device-results/a7-warm.exit
-          if [[ "${{ steps.pin.outputs.quad_retry_only }}" == true ]]; then
+          if [[ "${{ steps.pin.outputs.quad_retry_only }}" == true || "${{ steps.pin.outputs.startup_pair_only }}" == true ]]; then
             retain_a7_scope_log "$RUNNER_TEMP/a7-warm.log" visual-device-results/a7-warm-diagnostic.json "$warm_code" || true
           fi
           test "$warm_code" = 0
@@ -1712,7 +2141,7 @@ jobs:
           code=$?
           set -e
           printf '%s\n' "$code" > visual-device-results/a7-wrapper.exit
-          if [[ "${{ steps.pin.outputs.quad_retry_only }}" == true ]]; then
+          if [[ "${{ steps.pin.outputs.quad_retry_only }}" == true || "${{ steps.pin.outputs.startup_pair_only }}" == true ]]; then
             retain_a7_scope_log "$RUNNER_TEMP/a7-wrapper.log" visual-device-results/a7-wrapper-diagnostic.json "$code" || true
           fi
           test "$code" = 0
@@ -2292,7 +2721,7 @@ jobs:
           export PREDICTIVE_APP_SHA256="$EXPECTED_APK_SHA256" PREDICTIVE_TEST_SHA256="$DEVICE_TEST_APK_SHA256"
           bash .github/scripts/run-feedback-hardware-diagnostics.sh "${serials[0]}" visual-device-results/user-feedback
       - name: Capture bounded device and renderer diagnostics
-        if: ${{ always() && matrix.scope != 'acoustic-continuity' && matrix.scope != 'appearance-independent' && matrix.scope != 'search-explore-a7' }}
+        if: ${{ always() && !contains(github.event.head_commit.message, '[reader-a7-startup-diagnostic-only]') && matrix.scope != 'acoustic-continuity' && matrix.scope != 'appearance-independent' && matrix.scope != 'search-explore-a7' }}
         shell: bash
         run: |
           mkdir -p visual-device-results
@@ -2312,7 +2741,7 @@ jobs:
             timeout 10 "$ADB" emu kill || true
           fi
       - name: Stop isolated nonvisual fixture guest without app-wide captures
-        if: ${{ always() && (matrix.scope == 'acoustic-continuity' || matrix.scope == 'appearance-independent' || matrix.scope == 'search-explore-a7') }}
+        if: ${{ always() && (contains(github.event.head_commit.message, '[reader-a7-startup-diagnostic-only]') || matrix.scope == 'acoustic-continuity' || matrix.scope == 'appearance-independent' || matrix.scope == 'search-explore-a7') }}
         shell: bash
         run: |
           set -euo pipefail
