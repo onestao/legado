@@ -1,16 +1,34 @@
 package io.legado.app.help.readaloud.speech
 
+import android.content.Context
+import android.os.Build
+import io.legado.app.BuildConfig
 import com.script.ScriptException
 import io.legado.app.data.entities.HttpTTS
 import io.legado.app.help.http.dns.DnsScope
 import io.legado.app.model.analyzeRule.AnalyzeUrl
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import okhttp3.Authenticator
+import okhttp3.ConnectionSpec
+import okhttp3.CookieJar
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
 import okhttp3.Response
 import org.mozilla.javascript.WrappedException
 import java.io.IOException
+import java.io.File
+import java.net.InetAddress
+import java.net.Proxy
+import java.net.ProtocolException
+import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
@@ -104,6 +122,113 @@ object HttpTtsSingleRequestExecutor {
         currentCoroutineContext().ensureActive()
         validateAudioResponse(httpTts, response)
         return response
+    }
+
+    /**
+     * DEBUG disposable synthetic FILE probe only. Deliberately NOT the normal
+     * AnalyzeUrl/client route: its shared client supports redirects, retries,
+     * custom rule headers and Cronet. No real provider route uses this method.
+     * The fixture ledger must durably authorize its one send before calling.
+     */
+    internal suspend fun executeFixtureLoopbackSingle(
+        context: Context,
+        authority: RouteFixtureAuthority,
+        port: Int,
+        expectedBytes: Int,
+        expectedSha256: String
+    ): ByteArray = withContext(Dispatchers.IO) {
+        requireFixtureLoopbackOwner(context, authority)
+        require(port in 1024..65535)
+        require(expectedBytes in 44..2_000_000 && expectedSha256.matches(Regex("[a-f0-9]{64}")))
+        val endpoint = "http://127.0.0.1:$port/v3-fixture/audio"
+        val request = Request.Builder().url(endpoint).get()
+            .header("Accept", "audio/wav").header("Accept-Encoding", "identity")
+            .build()
+        val url = request.url
+        check(url.scheme == "http" && url.host == "127.0.0.1" && url.port == port &&
+            url.encodedPath == "/v3-fixture/audio" && url.query == null && url.fragment == null &&
+            url.username.isEmpty() && url.password.isEmpty())
+        val attempted = AtomicBoolean(false)
+        val client = OkHttpClient.Builder()
+            .proxy(Proxy.NO_PROXY)
+            .dns { host ->
+                check(host == "127.0.0.1") { "Synthetic loopback host only" }
+                listOf(InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1)))
+            }
+            .authenticator(Authenticator.NONE)
+            .proxyAuthenticator(Authenticator.NONE)
+            .cookieJar(CookieJar.NO_COOKIES)
+            .cache(null)
+            .retryOnConnectionFailure(false)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .connectionSpecs(listOf(ConnectionSpec.CLEARTEXT))
+            .protocols(listOf(Protocol.HTTP_1_1))
+            .connectTimeout(3, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .writeTimeout(3, TimeUnit.SECONDS)
+            .callTimeout(8, TimeUnit.SECONDS)
+            // This sole fixture-local network guard rejects any second wire
+            // attempt, including HTTP follow-ups not covered by retry=false.
+            // It adds no headers, no credentials, and performs no other I/O.
+            .addNetworkInterceptor { chain ->
+                val next = chain.request()
+                if (next.url != url || next.method != "GET" || next.body != null ||
+                    next.header("Authorization") != null || next.header("Cookie") != null ||
+                    next.header("Proxy-Authorization") != null ||
+                    !attempted.compareAndSet(false, true)
+                ) throw ProtocolException("Unexpected synthetic HTTP follow-up")
+                chain.proceed(next)
+            }
+            .build()
+        try {
+            currentCoroutineContext().ensureActive()
+            requireFixtureLoopbackOwner(context, authority)
+            client.newCall(request).execute().use { response ->
+                check(attempted.get() && response.request.url == url &&
+                    response.priorResponse == null && response.cacheResponse == null)
+                // Use the production validator with inert, unpersisted synthetic
+                // metadata only; no BaseSource rules/login state are consulted.
+                validateAudioResponse(HttpTTS(id = 0L, name = "Synthetic fixture",
+                    url = endpoint, contentType = "audio/wav"), response)
+                check(response.code == 200 && response.body.contentLength() == expectedBytes.toLong())
+                val bytes = ByteArray(expectedBytes)
+                response.body.byteStream().use { input ->
+                    var offset = 0
+                    while (offset < bytes.size) {
+                        currentCoroutineContext().ensureActive()
+                        val read = input.read(bytes, offset, bytes.size - offset)
+                        check(read > 0) { "Truncated synthetic WAV" }
+                        offset += read
+                    }
+                    check(input.read() == -1) { "Oversize synthetic WAV" }
+                }
+                val sha = MessageDigest.getInstance("SHA-256").digest(bytes)
+                    .joinToString("") { "%02x".format(it.toInt() and 255) }
+                check(sha == expectedSha256)
+                check(String(bytes, 0, 4, Charsets.US_ASCII) == "RIFF" &&
+                    String(bytes, 8, 4, Charsets.US_ASCII) == "WAVE")
+                currentCoroutineContext().ensureActive()
+                requireFixtureLoopbackOwner(context, authority)
+                bytes
+            }
+        } finally {
+            client.connectionPool.evictAll()
+            client.dispatcher.executorService.shutdown()
+        }
+    }
+
+    internal fun requireFixtureLoopbackOwner(context: Context, authority: RouteFixtureAuthority) {
+        check(BuildConfig.DEBUG && context.packageName == "io.legado.app.tts.test" &&
+            context.applicationInfo.uid == android.os.Process.myUid() &&
+            Build.VERSION.SDK_INT == 36 &&
+            (Build.FINGERPRINT.lowercase().contains("generic") || Build.MODEL.lowercase().contains("sdk")) &&
+            Build.FINGERPRINT == authority.fingerprint &&
+            authority.ownerToken.matches(Regex("[a-f0-9]{48}")))
+        val marker = File(context.dataDir.canonicalFile, "route-execution-fixture-owner")
+        check(marker.parentFile == context.dataDir.canonicalFile &&
+            marker.canonicalFile == marker.absoluteFile && marker.isFile &&
+            marker.length() == 48L && marker.readText() == authority.ownerToken)
     }
 
     internal fun validateAudioResponse(httpTts: HttpTTS, response: Response) {

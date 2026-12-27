@@ -1032,11 +1032,8 @@ class HttpReadAloudService : BaseReadAloudService(),
             } else if (route?.engineType == SpeechRoute.ENGINE_SYSTEM || httpTts == null) {
                 synthesizeSystemSpeakFile(fileName, speakText, route ?: defaultSystemRoute(), plan)
             } else {
-                AtomicSpeakCache.write(getSpeakFileAsMd5(fileName)) { temp ->
-                    val inputStream = getSpeakStream(httpTts, speakText, route, plan)
-                        ?: return@write false
-                    inputStream.use { input -> temp.outputStream().use { output -> input.copyTo(output) } }
-                    true
+                AtomicSpeakCache.writeStream(getSpeakFileAsMd5(fileName)) {
+                    getSpeakStream(httpTts, speakText, route, plan)
                 }
             }
         }.fold(
