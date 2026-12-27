@@ -59,5 +59,67 @@ class ProtectedAppearanceJournalProofTest {
         Files.createSymbolicLink(file.toPath(),other.toPath())
         assertThrows(IllegalArgumentException::class.java){ProtectedAppearanceJournalProof.proof(file)}
         assertEquals(live,other.readText())
+
+        // Model Android's app-private filesDir alias exactly. The historic
+        // typed entry spelling provably fails the existing strict hash proof;
+        // only the trusted parent is resolved, never arbitrary snapshot paths.
+        val parent=tmp.newFolder("actual-files").canonicalFile
+        val alias=File(tmp.root,"files-alias")
+        Files.createSymbolicLink(alias.toPath(),parent.toPath())
+        val typedRoot=protectedAppearancePublishedJournalRoot(alias)
+        assertEquals(File(parent,"restore_journal"),typedRoot)
+        val typedSnapshot=File(typedRoot,"snapshot/0").apply{check(parentFile!!.mkdirs());writeText(live)}
+        val aliasedRoot=File(alias,"restore_journal")
+        val aliasedSnapshot=File(aliasedRoot,"snapshot/0")
+        val beforeHash=ProtectedAppearanceJournalProof.digest(live)
+        assertEquals(typedSnapshot,aliasedSnapshot.canonicalFile)
+        assertThrows(IllegalArgumentException::class.java){
+            ProtectedAppearanceJournalProof.snapshotProof(aliasedSnapshot,true)
+        }
+        assertEquals(beforeHash,ProtectedAppearanceJournalProof.snapshotProof(typedSnapshot,true))
+        val gen="generation"
+        val preparing=File(parent,".restore_journal.preparing-$gen").apply{check(mkdir())}
+        File(preparing,"state.json").writeText("state")
+        File(preparing,"snapshot/0").apply{check(parentFile!!.mkdirs());writeText(live)}
+        val typedEntry=RestoreJournal.Entry(File(parent,"shareReadConfig.json").path,
+            typedSnapshot.path,false,true)
+        val proof=ProtectedAppearanceJournalProof.Entry("shareReadConfig.json",beforeHash,beforeHash)
+        val typedState=RestoreJournal.State(status="appearance_prewrite",generation=gen,
+            entries=arrayListOf(typedEntry),protectedAppearance=listOf(proof))
+        assertTrue(restoreJournalPreparingStateIsComplete(preparing,typedRoot,typedState))
+        val aliasPreparing=File(alias,preparing.name)
+        assertTrue(restoreJournalPreparingCandidateSafe(alias,aliasPreparing))
+        val foreign=tmp.newFolder("foreign-preparing")
+        val foreignState=File(foreign,"state.json").apply{writeText("foreign")}
+        val redirected=File(alias,".restore_journal.preparing-redirect")
+        Files.createSymbolicLink(redirected.toPath(),foreign.toPath())
+        assertFalse(restoreJournalPreparingCandidateSafe(alias,redirected))
+        Files.delete(redirected.toPath())
+        val candidateState=File(preparing,"state.json")
+        check(candidateState.delete())
+        Files.createSymbolicLink(candidateState.toPath(),foreignState.toPath())
+        assertFalse(restoreJournalPreparingCandidateSafe(alias,aliasPreparing))
+        Files.delete(candidateState.toPath());candidateState.writeText("state")
+        for(sidecar in listOf(".state.json.staging",".state.json.backup")){
+            val redirect=File(preparing,sidecar)
+            Files.createSymbolicLink(redirect.toPath(),foreignState.toPath())
+            assertFalse(restoreJournalPreparingCandidateSafe(alias,aliasPreparing))
+            Files.delete(redirect.toPath())
+        }
+        assertEquals("foreign",foreignState.readText())
+        val outside=File(foreign,".restore_journal.preparing-outside").apply{check(mkdir())}
+        assertFalse(restoreJournalPreparingCandidateSafe(alias,outside))
+        assertTrue(restoreJournalPreparingCandidateSafe(alias,aliasPreparing))
+        val aliasEntry=typedEntry.copy(snapshotPath=aliasedSnapshot.path)
+        assertFalse(restoreJournalPreparingStateIsComplete(preparing,typedRoot,typedState.copy(entries=arrayListOf(aliasEntry))))
+        // Legacy generic recovery remains compatible with its own historical alias.
+        assertTrue(restoreJournalPreparingStateIsComplete(preparing,aliasedRoot,typedState.copy(
+            status="applying",entries=arrayListOf(aliasEntry),protectedAppearance=null)))
+        check(typedSnapshot.delete());check(typedSnapshot.parentFile!!.delete())
+        val unrelated=tmp.newFolder("unrelated").canonicalFile
+        Files.createSymbolicLink(typedSnapshot.parentFile!!.toPath(),unrelated.toPath())
+        assertThrows(IllegalArgumentException::class.java){protectedAppearancePublishedJournalRoot(alias)}
+        Files.delete(typedSnapshot.parentFile!!.toPath())
+        Files.delete(alias.toPath())
     }
 }

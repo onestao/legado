@@ -269,6 +269,114 @@ class ProtectedAppearanceIndependentInstallDeviceTest {
         Unit
     }
 
+    /** Failure-only synthetic diagnostic. No raw layout, arbitrary path,
+     * credential or production exception text is emitted. Read the exact
+     * bounded local fixture owner/receipt state; never recover or mutate it. */
+    private suspend fun fontContinuationFailure(outcome:Restore.PendingSectionOutcome,
+        before:Map<String,String>,fontSha:String,localKey:String?,localSecret:String?,localClock:Long):String {
+        val reasonCodes=mapOf(
+            "共享阅读配置本机状态已变化，请重新预览" to "PREFLIGHT_CHANGED",
+            "旧外观恢复与本机新修改存在冲突，保留本机配置，未写入" to "JOURNAL_CONFLICT",
+            "共享阅读配置无法建立恢复日志，未写入" to "JOURNAL_BEGIN",
+            "共享字体安装已写入，完成凭据待核验" to "COMPLETION_PROOF",
+            "共享字体安装已写入，保护凭据待核验" to "RECEIPT_PENDING",
+            "共享阅读配置未全部完成，请保留原备份；如显示未同步请重启" to "INSTALL_OR_TYPED_FAILURE")
+        val codes=outcome.pendingReasons.mapNotNull(reasonCodes::get).distinct().sorted()
+        val report=JSONObject().put("fontReasonCodes",JSONArray(codes))
+            .put("otherReasonCount",outcome.pendingReasons.count{it !in reasonCodes})
+            .put("appliedKinds",JSONArray(outcome.applied.map{it.name}.sorted()))
+            .put("appliedCount",outcome.appearanceFieldsApplied)
+        runCatching {
+            val after=withContext(Dispatchers.Main.immediate){localLayoutFiles()}
+            val nativeBefore=JSONObject(before.getValue(native))
+            val nativeAfter=JSONObject(after.getValue(native))
+            val oldFont=nativeBefore.getString("textFont")
+            val actualFont=nativeAfter.getString("textFont")
+            nativeAfter.put("textFont",oldFont)
+            check(fontSha.matches(Regex("[0-9a-f]{64}")))
+            val dest=File(fontRoot,"$fontSha.ttf")
+            val safeDest=dest.canonicalFile==dest.absoluteFile&&dest.parentFile==fontRoot
+            val assetExists=safeDest&&dest.isFile
+            val assetMatches=assetExists&&dest.length() in 12..8L*1024*1024&&hash(dest)==fontSha
+            report.put("selectedFontChanged",actualFont!=oldFont).put("selectedFontExpected",actualFont==dest.absolutePath)
+                .put("selectedNonFontFieldsSame",nativeBefore.toString()==nativeAfter.toString())
+                .put("unselectedOwnersSame",before.keys==after.keys&&before.keys.filterNot{it==native}.all{before[it]==after[it]})
+                .put("diskLiveAllSame",after.all{(name,json)->File(context.filesDir.canonicalFile,name).let{
+                    it.canonicalFile==it.absoluteFile&&it.isFile&&it.length()<=512L*1024&&it.readText()==json}})
+                .put("assetExists",assetExists).put("assetHashMatches",assetMatches)
+                .put("assetNativeRenderable",assetMatches&&runCatching{Typeface.createFromFile(dest)!=null}.getOrDefault(false))
+                .put("localArchiveCredentialSame",localKey==LocalConfig.password)
+                .put("localCloudCredentialSame",localSecret==prefs.getString(PreferKey.webDavPassword,null))
+                .put("fullClockSame",localClock==LocalConfig.lastBackup)
+        }.onFailure{if(it is kotlinx.coroutines.CancellationException)throw it;report.put("layoutProbeUnavailable",true)}
+        runCatching {
+            // Only fixed application-private children and marker names. Do not
+            // read arbitrary paths from a persisted journal or reveal UUIDs.
+            val parent=splitties.init.appCtx.filesDir
+            val journalRoot=File(parent.canonicalFile,"restore_journal")
+            val stateFile=File(journalRoot,"state.json")
+            report.put("productionPrivateParentAlias",parent.absoluteFile!=parent.canonicalFile)
+                .put("legacyJournalSnapshotAlias",File(parent,"restore_journal/snapshot/0").let{it.absoluteFile!=it.canonicalFile})
+            val states=setOf("applying","appearance_prewrite","appearance_conflict","pending","crashed","rolling_back")
+            val state=if(stateFile.isFile&&stateFile.canonicalFile==stateFile.absoluteFile&&stateFile.length() in 1..512L*1024)
+                JSONObject(stateFile.readText())else null
+            report.put("journalState",state?.optString("status")?.takeIf{it in states}?:if(stateFile.exists())"UNKNOWN" else "ABSENT")
+                .put("journalTyped",state?.let{it.has("protectedAppearance")&&!it.isNull("protectedAppearance")}==true)
+            val entries=state?.optJSONArray("entries")
+            var canonicalMatch=false;var aliasMatch=false
+            if(entries!=null&&entries.length()<=256){
+                for(i in 0 until entries.length()){
+                    val e=entries.optJSONObject(i)?:continue
+                    if(e.optString("targetPath")==File(parent.canonicalFile,native).absolutePath){
+                        val expected=File(journalRoot,"snapshot/$i").absolutePath
+                        val alias=File(parent,"restore_journal/snapshot/$i").absolutePath
+                        canonicalMatch=e.optString("snapshotPath")==expected
+                        aliasMatch=alias!=expected&&e.optString("snapshotPath")==alias
+                    }
+                }
+            }
+            report.put("selectedJournalSnapshotCanonical",canonicalMatch).put("selectedJournalSnapshotAlias",aliasMatch)
+            val receipts=File(parent.canonicalFile,ProtectedAppearanceInstall.RECEIPTS_DIRECTORY)
+            val dirs=if(receipts.exists()) {
+                check(receipts.isDirectory&&receipts.canonicalFile==receipts.absoluteFile)
+                checkNotNull(receipts.listFiles()).also{check(it.size<=256)}
+            }else emptyArray()
+            val owned=dirs.filter{it.isDirectory&&it.canonicalFile==it.absoluteFile&&
+                it.name.matches(Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"))}
+            val marks=JSONObject()
+            for(name in listOf("intent","created-0","verified-0","typed-committed","journal-pending","released","removed-0"))
+                marks.put(name,owned.count{dir->File(dir,name).let{it.canonicalFile==it.absoluteFile&&it.isFile}})
+            report.put("receiptMarkerCounts",marks)
+        }.onFailure{if(it is kotlinx.coroutines.CancellationException)throw it;report.put("journalProbeUnavailable",true)}
+        return report.toString()
+    }
+    /** Positive native proof only after a real selected typed commit.
+     * Validate the exact published snapshot spelling and old/new hashes,
+     * without interpreting any arbitrary path from journal JSON. */
+    private fun requireCanonicalTypedJournal(owner:String) {
+        check(owner==native||owner==epub)
+        val parent=context.filesDir.canonicalFile
+        val journal=protectedAppearancePublishedJournalRoot(context.filesDir)
+        val stateFile=File(journal,"state.json")
+        check(stateFile.canonicalFile==stateFile.absoluteFile&&stateFile.isFile&&stateFile.length() in 1..512L*1024)
+        val state=JSONObject(stateFile.readText())
+        assertEquals("pending",state.getString("status"))
+        val entries=state.getJSONArray("entries")
+        val target=File(parent,owner)
+        val indices=(0 until entries.length()).filter{entries.getJSONObject(it).getString("targetPath")==target.absolutePath}
+        assertEquals(1,indices.size)
+        val index=indices.single()
+        val row=entries.getJSONObject(index)
+        val snapshot=File(journal,"snapshot/$index")
+        assertTrue("Typed journal snapshot is not the exact canonical owner",row.getString("snapshotPath")==snapshot.absolutePath&&
+            snapshot.canonicalFile==snapshot.absoluteFile&&!row.getBoolean("directory"))
+        val proofs=state.getJSONArray("protectedAppearance")
+        val matching=(0 until proofs.length()).map{proofs.getJSONObject(it)}.filter{it.getString("owner")==owner}
+        assertEquals(1,matching.size)
+        val proof=matching.single()
+        assertTrue("Typed journal old snapshot hash differs",ProtectedAppearanceJournalProof.snapshotProof(snapshot,row.getBoolean("existed"))==proof.getString("before"))
+        assertTrue("Typed journal new owner hash differs",ProtectedAppearanceJournalProof.proof(target)==proof.getString("after"))
+    }
     @Test fun targetActualSelectedAppearanceContinuation()=runBlocking(Dispatchers.IO){
         initialize("B")
         // Only the runner may transfer the three exact fixture-private files into a newly cleared B.
@@ -330,8 +438,12 @@ class ProtectedAppearanceIndependentInstallDeviceTest {
             assertTrue(runCatching{Restore.commitPendingSections(font,setOf(selected.token,pendingType.token))}.isFailure)
             assertTrue("Unselected reader layouts changed",original==localLayoutFiles())
             val outcome=Restore.commitPendingSections(font,setOf(selected.token))
-            assertEquals(1,outcome.appearanceFieldsApplied)
-            assertTrue(Restore.PendingSectionKind.APPEARANCE_SHARED_TEXT in outcome.applied)
+            val fontFailed=outcome.appearanceFieldsApplied!=1||Restore.PendingSectionKind.APPEARANCE_SHARED_TEXT !in outcome.applied
+            val diagnostic=if(fontFailed)fontContinuationFailure(outcome,original,proof.getString("fontSha"),localKey,localSecret,localClock)
+                else "Shared font continuation"
+            assertEquals(diagnostic,1,outcome.appearanceFieldsApplied)
+            assertTrue(diagnostic,Restore.PendingSectionKind.APPEARANCE_SHARED_TEXT in outcome.applied)
+            requireCanonicalTypedJournal(native)
         }finally{Restore.discardPrepared(font)}
         val restoredPath=File(shared(native).getString("textFont"))
         assertEquals(fontRoot.canonicalFile,restoredPath.canonicalFile.parentFile)
@@ -355,6 +467,7 @@ class ProtectedAppearanceIndependentInstallDeviceTest {
             val result=Restore.commitPendingSections(typography,fields.map{it.token}.toSet())
             assertEquals(2,result.appearanceFieldsApplied)
             assertTrue(Restore.PendingSectionKind.TYPOGRAPHY_SHARED_TEXT in result.applied)
+            requireCanonicalTypedJournal(native)
         }finally{Restore.discardPrepared(typography)}
         assertEquals(34,shared(native).getInt("textSize"))
         assertEquals(25,shared(native).getInt("paddingTop"))

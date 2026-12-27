@@ -44,9 +44,6 @@ object RestoreJournal {
     private val rootDir: File
         get() = appCtx.filesDir.getFile("restore_journal")
 
-    private val snapshotDir: File
-        get() = rootDir.getFile("snapshot")
-
     private val stateFile: File
         get() = rootDir.getFile("state.json")
 
@@ -137,7 +134,11 @@ object RestoreJournal {
         val state = State(status = if(beforeLive!=null)STATUS_APPEARANCE_PREWRITE else STATUS_APPLYING)
         val typed=if(beforeLive!=null)arrayListOf<ProtectedAppearanceJournalProof.Entry>()else null
         val generation = requireNotNull(state.generation)
-        val parent = requireNotNull(rootDir.parentFile).apply { mkdirs() }.canonicalFile
+        // Generic legacy journals retain their original absolute storage spelling.
+        // Typed proofs require the exact canonical published snapshot path.
+        val publishedRoot = if(beforeLive!=null) protectedAppearancePublishedJournalRoot(appCtx.filesDir) else rootDir
+        val publishedSnapshots = File(publishedRoot,"snapshot")
+        val parent = requireNotNull(publishedRoot.parentFile).apply { mkdirs() }.canonicalFile
         val preparingRoot = File(parent, ".restore_journal.preparing-$generation")
         val preparingSnapshots = File(preparingRoot, "snapshot")
         var detached: File? = null
@@ -159,7 +160,7 @@ object RestoreJournal {
             check(preparingSnapshots.mkdirs()) { "Unable to create restore journal staging" }
             targets.forEachIndexed { index, target ->
                 val preparingSnapshot = File(preparingSnapshots, index.toString())
-                val publishedSnapshot = snapshotDir.getFile(index.toString())
+                val publishedSnapshot = File(publishedSnapshots,index.toString())
                 val entry = if(beforeLive!=null) {
                     val bytes=ProtectedAppearanceJournalProof.read(target)
                     val before=bytes?.let(ProtectedAppearanceJournalProof::digest)?:ProtectedAppearanceJournalProof.ABSENT
@@ -206,7 +207,7 @@ object RestoreJournal {
                 state.protectedAppearance=typed.toList()
             }
             writeStateFile(File(preparingRoot, "state.json"), state)
-            check(restoreJournalPreparingStateIsComplete(preparingRoot, rootDir, state)) {
+            check(restoreJournalPreparingStateIsComplete(preparingRoot,publishedRoot,state)) {
                 "Restore journal staging is incomplete"
             }
             synchronized(stateLock) {
@@ -221,12 +222,13 @@ object RestoreJournal {
                 require(current == null || current.status == STATUS_PENDING) {
                     "Previous restore journal is not stable: ${current?.status}"
                 }
+                if(beforeLive!=null) check(protectedAppearancePublishedJournalRoot(appCtx.filesDir)==publishedRoot)
                 detached = detachJournalUnlocked("replaced")
                 try {
-                    NioFileExchange.move(preparingRoot, rootDir)
+                    NioFileExchange.move(preparingRoot,publishedRoot)
                 } catch (publishError: Throwable) {
                     detached?.takeIf { it.exists() }?.let { old ->
-                        runCatching { NioFileExchange.move(old, rootDir) }
+                        runCatching { NioFileExchange.move(old,publishedRoot) }
                             .onFailure { publishError.addSuppressed(it) }
                     }
                     throw publishError
@@ -276,11 +278,13 @@ object RestoreJournal {
             require(ProtectedAppearanceJournalProof.valid(proofs,false)&&
                 proofs.map{it.owner}.toSet()==beforeLive.keys&&beforeLive.keys==after.keys)
             val parent=appCtx.filesDir.canonicalFile
+            val typedSnapshotDir=File(protectedAppearancePublishedJournalRoot(appCtx.filesDir),"snapshot")
             val armed=proofs.map{proof->
                 val entry=state.entries.single{File(it.targetPath).name==proof.owner}
                 val target=File(parent,proof.owner)
                 val snapshot=File(entry.snapshotPath)
-                require(File(entry.targetPath)==target&&!entry.directory&&snapshot.parentFile==snapshotDir)
+                require(File(entry.targetPath)==target&&!entry.directory&&
+                    snapshot==File(typedSnapshotDir,state.entries.indexOf(entry).toString()))
                 check(ProtectedAppearanceJournalProof.proof(target)==proof.before&&
                     ProtectedAppearanceJournalProof.snapshotProof(snapshot,entry.existed)==proof.before&&
                     ProtectedAppearanceJournalProof.digest(beforeLive.getValue(proof.owner))==proof.beforeLive)
@@ -627,17 +631,36 @@ object RestoreJournal {
             .asSequence()
             .filter { it.isDirectory && it.name.startsWith(".restore_journal.preparing-") }
             .sortedByDescending { it.lastModified() }
-            .firstOrNull { candidate ->
+            .mapNotNull { candidate ->
+                // Reject redirected staging or atomic sidecars BEFORE recovery
+                // can delete/move anything. A legitimate filesDir parent alias
+                // remains allowed; the candidate and its fixed children do not.
+                if(!restoreJournalPreparingCandidateSafe(appCtx.filesDir,candidate))return@mapNotNull null
                 val candidateState = runCatching {
                     val file = File(candidate, "state.json")
+                    check(restoreJournalPreparingCandidateSafe(appCtx.filesDir,candidate))
                     AtomicTextFileStore(file).recoverInterruptedCommit()
+                    check(restoreJournalPreparingCandidateSafe(appCtx.filesDir,candidate))
                     GSON.fromJsonObject<State>(file.readText()).getOrThrow()
                 }.getOrNull()
-                candidateState != null &&
-                    restoreJournalPreparingStateIsComplete(candidate, rootDir, candidateState)
-            }
+                if(candidateState==null) return@mapNotNull null
+                // Only typed states use the new exact canonical path. Do
+                // not reinterpret/migrate old aliased typed entries; they
+                // cannot prove ownership of a canonical published snapshot.
+                val paths=if(candidateState.protectedAppearance!=null) {
+                    runCatching {
+                        val published=protectedAppearancePublishedJournalRoot(appCtx.filesDir)
+                        val source=File(requireNotNull(published.parentFile),candidate.name)
+                        val snaps=File(source,"snapshot")
+                        require(source.absoluteFile==source.canonicalFile&&snaps.absoluteFile==snaps.canonicalFile&&
+                            !Files.isSymbolicLink(source.toPath())&&!Files.isSymbolicLink(snaps.toPath()))
+                        source to published
+                    }.getOrNull() ?: return@mapNotNull null
+                }else candidate to rootDir
+                paths.takeIf{restoreJournalPreparingStateIsComplete(it.first,it.second,candidateState)}
+            }.firstOrNull()
         if (preparing != null) {
-            NioFileExchange.move(preparing, rootDir)
+            NioFileExchange.move(preparing.first,preparing.second)
         }
     }
 
@@ -678,6 +701,40 @@ internal fun canClaimRestoreRollback(
         (activeRestoreGeneration == null ||
             activeRestoreGeneration == requestedActiveGeneration)
 }
+
+/** Resolve only the trusted application-private parent. The fixed typed
+ * journal and snapshot children must remain exact; never canonicalize an
+ * arbitrary persisted path or accept a redirected child. Legacy generic
+ * journals continue using their historical spelling. */
+internal fun protectedAppearancePublishedJournalRoot(filesDir:File):File {
+    val parent=filesDir.canonicalFile
+    require(parent.isDirectory)
+    val root=File(parent,"restore_journal")
+    val snapshots=File(root,"snapshot")
+    require(root.absoluteFile==root.canonicalFile&&snapshots.absoluteFile==snapshots.canonicalFile&&
+        !Files.isSymbolicLink(root.toPath())&&!Files.isSymbolicLink(snapshots.toPath()))
+    return root
+}
+
+/** No recovery through a redirected candidate or state sidecar. The
+ * supplied parent is the trusted app-private directory, including its
+ * legitimate Android alias. Only a fixed direct child and regular fixed
+ * state members (or proven absence) are eligible for the original scan. */
+internal fun restoreJournalPreparingCandidateSafe(filesDir:File,candidate:File):Boolean = runCatching {
+    val parent=filesDir.canonicalFile
+    val name=candidate.name
+    val canonicalCandidate=File(parent,name)
+    require(parent.isDirectory&&name.startsWith(".restore_journal.preparing-")&&
+        name.length>".restore_journal.preparing-".length&&candidate.parentFile?.canonicalFile==parent)
+    require(!Files.isSymbolicLink(candidate.toPath())&&canonicalCandidate.absoluteFile==canonicalCandidate.canonicalFile&&
+        candidate.canonicalFile==canonicalCandidate&&canonicalCandidate.isDirectory)
+    listOf("state.json",".state.json.staging",".state.json.backup").all{name->
+        val leaf=File(canonicalCandidate,name)
+        val path=leaf.toPath()
+        leaf.absoluteFile==leaf.canonicalFile&&!Files.isSymbolicLink(path)&&
+            (Files.isRegularFile(path,LinkOption.NOFOLLOW_LINKS)||Files.notExists(path,LinkOption.NOFOLLOW_LINKS))
+    }
+}.getOrDefault(false)
 
 internal fun restoreJournalPreparingStateIsComplete(
     preparingRoot: File,
