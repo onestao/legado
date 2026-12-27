@@ -9,6 +9,15 @@ import sys
 from pathlib import Path
 
 validate_png = runpy.run_path(str(Path(__file__).with_name("compose-qa-verify.py")))["validate_png"]
+# Shared exact V1 validator. The historical default still consumes only its
+# original schema. Source-pinned V1 wrappers must lock this helper blob too.
+_primary=runpy.run_path(str(Path(__file__).with_name("verify-dock-acquisition-device.py")))
+PRIMARY_BLOCK_V1=_primary["PRIMARY_BLOCK_V1"]
+validate_primary_block=_primary["validate_primary_block"]
+primary_probe=_primary["primary_probe"]
+primary_stable=_primary["primary_stable"]
+primary_pixels=_primary["primary_pixels"]
+primary_owner_geometry=_primary["primary_owner_geometry"]
 FEATHER_METHOD="io.legado.app.ui.book.read.PlayerRawOpticsDeviceTest#ttsMiuixLightActualHighDpiAdaptiveLeadingBand"
 STAGES=(("single",1,"DOCK"),("dual",2,"SHEET"),("triple",3,"MODAL"),
         ("triple-changed",3,"MODAL"),("dual-restored",2,"SHEET"),("single-restored",1,"DOCK"))
@@ -38,7 +47,7 @@ def verify_instrumentation(path):
     assert not current and events==[1,0,"OK","END"],"missing/duplicate/out-of-order runner receipts"
 
 
-def verify(path):
+def verify(path,primary_v1=False):
     p=Path(path)
     expected={name+".png" for name,_,_ in STAGES}|{"receipts.json","cleanup.txt"}
     assert {r.name for r in p.iterdir()}==expected,"missing or extra adaptive feather evidence"
@@ -51,9 +60,9 @@ def verify(path):
         return result
     receipts=json.loads((p/"receipts.json").read_text(),object_pairs_hook=unique_dict)
     assert isinstance(receipts,list) and len(receipts)==len(STAGES)
-    geometry=None; previous_triple=None
+    geometry=None; previous_triple=None;reference=None;primary_receipts=[]
     for receipt,(name,count,owner) in zip(receipts,STAGES):
-        assert set(receipt)=={"stage","owner","density","left","top","width","height","wantedBand","actualBand","wholeDisplayStable","regions"}
+        assert set(receipt)==({"stage","owner","density","left","top","width","height","wantedBand","actualBand","wholeDisplayStable","regions"} | ({"primaryBlock","primaryBlockOccluders"} if primary_v1 else set()))
         assert receipt["stage"]==name and receipt["owner"]==owner and receipt["density"]==3.5
         assert receipt["wholeDisplayStable"] is True
         validate_png(p/(name+".png"),True,(1440,3168))
@@ -62,6 +71,14 @@ def verify(path):
         left,top,width,height,wanted,actual=(receipt[k] for k in fields)
         assert width>0 and height>0 and 0<=left<=1440-width and 0<=top<=3168-height
         assert wanted==min(63,height)
+        if primary_v1:
+            block=validate_primary_block(receipt["primaryBlock"],receipt["primaryBlockOccluders"],[left,top,left+width,top+height])
+            if reference is None:reference=block
+            assert block==reference,"native primary block rect/theme/fill/ink changed"
+            primary_owner_geometry(owner,receipt["primaryBlockOccluders"],count)
+            bands=primary_pixels(p/(name+".png"),reference,receipt["primaryBlockOccluders"])
+            if owner=="DOCK":assert all(x["status"]=="MATCH" for x in bands)
+            primary_receipts.append({"stage":name,"bands":bands})
         geo=(left,top,width,height)
         if geometry is None:geometry=geo
         assert geo==geometry,"actual dock geometry changed across stages"
@@ -83,16 +100,19 @@ def verify(path):
         if name=="triple":previous_triple=regions
         if name=="triple-changed":
             assert previous_triple and all(a["captures"]>b["captures"] for a,b in zip(regions,previous_triple))
-    print(json.dumps({"actual_high_dpi_adaptive_feather_receipt":"PASS",
+    verdict={"actual_high_dpi_adaptive_feather_receipt":"PASS",
                       "whole_display_visual_review":"REQUIRED",
                       "full_pixelcopy_optical_acceptance":"NOT_EVALUATED",
-                      "fixture_cleanup":"PASS","geometry":geometry,"stages":receipts},indent=2))
+                      "fixture_cleanup":"PASS","geometry":geometry,"stages":receipts}
+    if primary_v1:verdict.update(primary_block_schema="V1",primary_block=reference,primary_block_pixels=primary_receipts)
+    print(json.dumps(verdict,indent=2))
 
 if __name__=="__main__":
-    if len(sys.argv)!=3:sys.exit("usage: verify-adaptive-feather-device.py EVIDENCE_DIR INSTRUMENTATION_LOG")
+    if len(sys.argv) not in (3,4) or len(sys.argv)==4 and sys.argv[3]!=PRIMARY_BLOCK_V1:
+        sys.exit("usage: verify-adaptive-feather-device.py EVIDENCE_DIR INSTRUMENTATION_LOG [--primary-block-v1]")
     try:
         verify_instrumentation(sys.argv[2])
-        verify(sys.argv[1])
+        verify(sys.argv[1],len(sys.argv)==4)
     except (AssertionError,OSError,ValueError,TypeError,KeyError) as exc:
         print("HIGH_DPI_ADAPTIVE_FEATHER_NOT_PROVED:",exc,file=sys.stderr)
         sys.exit(2)

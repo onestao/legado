@@ -2767,6 +2767,7 @@ private fun ReadAloudPlayerContent(
                         PlayerControlDock(
                             state = state,
                             colors = dockColors,
+                            readerPrimaryAccent = colors.accent to colors.accentText,
                             compact = landscape || veryShort,
                             backdrop = backdrop,
                             exposedDock=exposedRegion!=null,
@@ -6212,6 +6213,7 @@ internal fun MinimalProgress(
 private fun PlayerControlDock(
     state: ReadAloudPlayerPanel.PlayerUiState,
     colors: PlayerColors,
+    readerPrimaryAccent: Pair<Color, Color>,
     compact: Boolean,
     backdrop: io.legado.app.ui.widget.compose.LegadoBackdrop?,
     exposedDock:Boolean,
@@ -6233,7 +6235,7 @@ private fun PlayerControlDock(
         SharedPlayerTransportRow(state.playing, state.playbackBusy, compact, colors,
             onPlayPause = onPlayPause, onPreviousChapter = onPreviousChapter, onNextChapter = onNextChapter,
             opticalBackdrop = backdrop,exposedDock=exposedDock,readerOpacityPercent=readerOpacityPercent,
-            modalContinuity=modalContinuity)
+            modalContinuity=modalContinuity,readerPrimaryAccent=readerPrimaryAccent)
         SharedPlayerFeatureRow(listOf(
             PlayerFeatureAction("player-feature-chapter", R.drawable.ic_toc, context.getString(R.string.chapter_list), activeSheet == PlayerSheet.Chapter) { onSheetChange(PlayerSheet.Chapter) },
             PlayerFeatureAction("player-feature-timer", R.drawable.ic_time_add_24dp,
@@ -6247,6 +6249,12 @@ private fun PlayerControlDock(
     }
 }
 
+/** Debug binding of the actual native colored primary; never a raw lens receipt. */
+internal data class PlayerPrimaryBlockSnapshot(
+    val themeAccentArgb: Int, val fillArgb: Int, val inkArgb: Int
+)
+internal val PlayerPrimaryBlockKey = SemanticsPropertyKey<PlayerPrimaryBlockSnapshot>("PlayerPrimaryBlock")
+
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 internal fun SharedPlayerTransportRow(playing: Boolean, busy: Boolean, compact: Boolean, colors: PlayerColors,
@@ -6254,7 +6262,8 @@ internal fun SharedPlayerTransportRow(playing: Boolean, busy: Boolean, compact: 
     previousEnabled: Boolean = true, playEnabled: Boolean = true, nextEnabled: Boolean = true,
     onStopLongPress: (() -> Unit)? = null, tagPrefix: String = "player",
     opticalBackdrop: io.legado.app.ui.widget.compose.LegadoBackdrop? = null,exposedDock:Boolean=false,
-    readerOpacityPercent:Int?=null, modalContinuity:Boolean=false) {
+    readerOpacityPercent:Int?=null, modalContinuity:Boolean=false,
+    readerPrimaryAccent: Pair<Color, Color>? = null) {
     val context = LocalContext.current
         Row(
             modifier = Modifier.widthIn(max = 280.dp).fillMaxWidth(),
@@ -6268,8 +6277,15 @@ internal fun SharedPlayerTransportRow(playing: Boolean, busy: Boolean, compact: 
                 enabled = previousEnabled, tag = "$tagPrefix-transport-previous", onClick = onPreviousChapter
             )
             val miuix = useMiuixChrome()
-            val playFill = if (miuix) colors.primaryText.copy(alpha = 1f) else MaterialTheme.colorScheme.primaryContainer
-            val playInk = Color(PlayerControlTones.ink(
+            // The expanded reader's primary action is a visible theme block,
+            // not a sample-dependent transparent overlay. Use the original
+            // palette, before dock-glass contrast may neutralize its accent.
+            val readerBlock = readerPrimaryAccent?.takeIf { playEnabled }?.let {
+                PlayerControlTones.accentBlock(it.first.toArgb(), it.second.toArgb())
+            }
+            val playFill = readerBlock?.let { Color(it.first) } ?:
+                if (miuix) colors.primaryText.copy(alpha = 1f) else MaterialTheme.colorScheme.primaryContainer
+            val playInk = readerBlock?.let { Color(it.second) } ?: Color(PlayerControlTones.ink(
                 if (miuix) colors.background.toArgb() else MaterialTheme.colorScheme.onPrimaryContainer.toArgb(), playFill.toArgb()))
             val playIcon: @Composable (Color) -> Unit = { actualInk ->
                 if (busy) {
@@ -6294,13 +6310,23 @@ internal fun SharedPlayerTransportRow(playing: Boolean, busy: Boolean, compact: 
             // A genuine optical sample can instead use the already defined
             // native same-polarity tonal surface and paired readable ink.
             // This avoids whitening a dark cover just to support a black icon.
-            val glassFill=if(miuix)colors.selectedSurface else playFill
-            val glassInk=if(miuix)colors.selectedInk else playInk
+            val glassFill=if(miuix && readerBlock==null)colors.selectedSurface else playFill
+            val glassInk=if(miuix && readerBlock==null)colors.selectedInk else playInk
+            // Keep the reader's central colored block stable through modal
+            // ownership/budget changes; the surrounding dock still uses real
+            // glass. Other transport surfaces keep their existing local lens.
             PlayerPrimaryOptic(playSize,playShape,
                 if(modalContinuity)glassFill else playFill,if(modalContinuity)glassInk else playInk,
-                colors,opticalBackdrop,playEnabled,exposedDock,
+                colors,opticalBackdrop.takeUnless { readerBlock != null },playEnabled,exposedDock,
                 glassFill,glassInk,if(miuix).25f else .35f,readerOpacityPercent,realTextSource = tagPrefix == "player") { fill,actualInk,diagnostic ->
-                val playModifier = Modifier.size(playSize).testTag("$tagPrefix-transport-play").then(diagnostic)
+                val primaryBlockDiagnostic = if (io.legado.app.BuildConfig.DEBUG && readerBlock != null) {
+                    Modifier.semantics {
+                        this[PlayerPrimaryBlockKey] = PlayerPrimaryBlockSnapshot(
+                            checkNotNull(readerPrimaryAccent).first.toArgb(), fill.toArgb(), actualInk.toArgb())
+                    }
+                } else Modifier
+                val playModifier = Modifier.size(playSize).testTag("$tagPrefix-transport-play")
+                    .then(diagnostic).then(primaryBlockDiagnostic)
                 if (onStopLongPress != null) {
                     Box(playModifier.clip(playShape)
                         .background(fill).cancelTransportDrag(playEnabled)

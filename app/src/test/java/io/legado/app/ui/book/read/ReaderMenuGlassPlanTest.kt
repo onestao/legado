@@ -214,6 +214,36 @@ class ReaderMenuGlassPlanTest {
             assertNull(readerMenuGlassTint(style, .25f, 100))
             assertNull(readerMenuGlassTint(style.copy(secondaryText = surface), .25f, 0))
         }
+        // Neutral body text can win the clearer tint while the owner's
+        // dark blue accent remains independently readable over that tint.
+        val base = AppDialogStyle(Color.Black,Color.White,Color.White,Color.White,
+            Color.Black,Color.Black,Color.Black,Color.White,
+            24.dp,12.dp,FontFamily.Default,FontFamily.Default)
+        val blue = Color(0xff101040)
+        val colored = base.copy(secondaryText=Color(0xff555555),accent=blue,onAccent=Color.White)
+        val neutral = colored.copy(primaryText=Color.Black,secondaryText=Color.Black,
+            accent=Color.Black,onAccent=Color.White)
+        val oldClear = checkNotNull(readerMenuGlassAppearance(neutral,0f,0)).tint
+        val original = checkNotNull(readerMenuGlassAppearance(colored,0f,0))
+        assertTrue(original.tint.alpha > oldClear.alpha)
+        val restored = checkNotNull(readerAdaptiveAppearance(colored,0))
+        assertEquals(oldClear,restored.tint)
+        assertEquals(blue,restored.style.accent)
+        assertEquals(Color.White,restored.style.onAccent)
+        assertEquals(oldClear,readerMenuGlassTint(restored.style,0f,0))
+        // The identical blue is safe over the actual glass and the white
+        // surface, but not over a distinct imported solid blue field.
+        val unusualField = checkNotNull(readerAdaptiveAppearance(colored.copy(fieldSurface=blue),0))
+        assertEquals(oldClear,unusualField.tint)
+        assertNotEquals(blue,unusualField.style.accent)
+        assertEquals(oldClear,readerMenuGlassTint(unusualField.style,0f,0))
+        val unreadable = checkNotNull(readerAdaptiveAppearance(colored.copy(accent=Color.White),0))
+        assertEquals(oldClear,unreadable.tint)
+        assertNotEquals(Color.White,unreadable.style.accent)
+        assertEquals(oldClear,readerMenuGlassTint(unreadable.style,0f,0))
+        val accentLum = unreadable.style.accent.luminance()
+        val pairedLum = unreadable.style.onAccent.luminance()
+        assertTrue((maxOf(accentLum,pairedLum)+.05f)/(minOf(accentLum,pairedLum)+.05f) >= 4.5f)
         val plan = ReaderMenuGlassPlan.allocate(false, IntSize(900, 400), IntSize(900, 700),
             UiGlassBlurStrength.HIGH, ReaderMenuGlassReason.SOLID_OPACITY)
         assertEquals(0, plan.totalPixels)

@@ -370,7 +370,36 @@ internal fun readerAdaptiveAppearance(style: AppDialogStyle, opacityPercent: Int
         onAccent=if(ink==Color.Black)Color.White else Color.Black)
     val safer=readerMenuGlassAppearance(neutral,opacityPercent/100f,opacityPercent)
         ?.copy(adjustedForeground=true)
-    return listOfNotNull(original,safer).minByOrNull { it.tint.alpha }
+    val chosen = listOfNotNull(original,safer).minByOrNull { it.tint.alpha } ?: return null
+    if (chosen.style.accent == style.accent) return chosen
+    // Keep the exact winning optical tint, but do not discard a theme accent
+    // simply because the neutral text palette allowed a clearer backdrop.
+    // Recheck the candidate through the original solver; a different tint
+    // (even a stronger opacity) is not permission to modify this material.
+    fun solidContrast(foreground: Color, background: Color): Boolean =
+        foreground.alpha == 1f &&
+            androidx.core.graphics.ColorUtils.calculateContrast(foreground.toArgb(),
+                background.copy(alpha=1f).toArgb()) >= 4.5
+    fun withAccent(accent: Color): ReaderMenuGlassAppearance? {
+        // Existing solid reader palette requires 4.5:1 on every field role;
+        // the glass-only control check is independently 3:1. Neither can be
+        // bypassed merely because the original pigment looks acceptable.
+        if (!solidContrast(accent,style.surface) || !solidContrast(accent,style.fieldSurface)) return null
+        val pairedInk = Color(ReaderSheetStyle.readableColor(
+            style.onAccent.toArgb(),intArrayOf(accent.toArgb())))
+        if (!solidContrast(pairedInk,accent)) return null
+        val candidate = chosen.style.copy(accent=accent,onAccent=pairedInk)
+        if (candidate == chosen.style) return chosen
+        val checked = readerMenuGlassTint(candidate,opacityPercent/100f,opacityPercent)
+        return if (checked == chosen.tint) chosen.copy(style=candidate,
+            adjustedForeground=candidate != style) else null
+    }
+    withAccent(style.accent)?.let { return it }
+    val backgrounds = intArrayOf(chosen.tint.compositeOver(Color.Black).toArgb(),
+        chosen.tint.compositeOver(Color.White).toArgb(),style.surface.copy(alpha=1f).toArgb(),
+        style.fieldSurface.copy(alpha=1f).toArgb())
+    val adjustedAccent = Color(ReaderSheetStyle.readableColor(style.accent.toArgb(),backgrounds))
+    return withAccent(adjustedAccent) ?: chosen
 }
 
 /** Actual native LiquidGlass underneath original Compose controls.

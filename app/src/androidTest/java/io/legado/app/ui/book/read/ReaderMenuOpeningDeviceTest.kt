@@ -164,6 +164,17 @@ class ReaderMenuOpeningDeviceTest {
         .put("topAdmittedReadyMs",it.topAdmittedReadyMs ?: JSONObject.NULL)
         .put("bottomAdmittedReadyMs",it.bottomAdmittedReadyMs ?: JSONObject.NULL)
         .put("drawProof",drawProof(it.drawProof))} ?: JSONObject.NULL
+    private fun motion(m:ReadMenu.StagedEntranceObservation?):Any=m?.let{JSONObject()
+        .put("scale",it.scale.toDouble()).put("pending",it.pending).put("running",it.running)
+        .put("startedMs",it.startedMs ?: JSONObject.NULL).put("finishedMs",it.finishedMs ?: JSONObject.NULL)
+        .put("intermediateUpdates",it.intermediateUpdates)} ?: JSONObject.NULL
+    private fun requireMotionArmed(m:ReadMenu.StagedEntranceObservation){
+        assertEquals(.94f,m.scale,.0001f);assertTrue(m.pending);assertFalse(m.running)
+        assertNull(m.startedMs);assertNull(m.finishedMs);assertEquals(0,m.intermediateUpdates)
+    }
+    private fun requireMotionReset(m:ReadMenu.StagedEntranceObservation){
+        assertEquals(1f,m.scale,.0001f);assertFalse(m.pending);assertFalse(m.running)
+    }
     private fun requireGlass(r:ReaderMenuOpeningReceipt){
         assertEquals("No solid fallback after a healthy opening",ReaderMenuOpeningPhase.GLASS,r.phase)
         assertFalse(r.withheld)
@@ -372,6 +383,8 @@ class ReaderMenuOpeningDeviceTest {
                         .put("first",JSONObject.NULL).put("stagesAtFirst",JSONObject.NULL)
                         .put("stagesAtSettled",JSONObject.NULL).put("settledObservedMs",JSONObject.NULL)
                         .put("lastStages",JSONObject.NULL)
+                        .put("motionAtFirst",JSONObject.NULL).put("motionAtSettled",JSONObject.NULL)
+                        .put("motionAfterClose",JSONObject.NULL)
                     diagnostics.put(diagnostic)
                     try{
                         val point=main("touch center"){rect(native).let{it.centerX() to it.centerY()}}
@@ -385,6 +398,7 @@ class ReaderMenuOpeningDeviceTest {
                             diagnostic.put("firstCaptureStartMs",timing?.startMs ?: JSONObject.NULL)
                                 .put("firstCaptureEndMs",timing?.endMs ?: JSONObject.NULL)
                                 .put("first",receipt(observed?.receipt)).put("stagesAtFirst",stages(observed?.stages))
+                                .put("motionAtFirst",motion(observed?.motion))
                             persist()
                         }
                         val observation=checkNotNull(firstObservation.get())
@@ -396,19 +410,32 @@ class ReaderMenuOpeningDeviceTest {
                         assertTrue("New actual opening epoch",first.epoch!=priorEpoch)
                         // Retain the earliest actual display even if the gate fails.
                         requireGlass(first)
+                        requireMotionArmed(observation.motion)
                         // This pause captures the actual settled presentation, not
                         // a readiness synchronization or a substitute for early evidence.
                         SystemClock.sleep(350)
                         await("both live native lenses"){main("ready lenses"){lenses(menu).let{
                             it.size==2&&it.all{v->v.glassReady&&v.nativeCapturePixels>0&&v.nativeCaptureCount>0}
                         }}}
-                        val settledObservation=main("settled receipt"){Triple(
-                            checkNotNull(menu.openingPresentationForTest),menu.openingStagesForTest,SystemClock.uptimeMillis())}
-                        val settled=settledObservation.first
-                        diagnostic.put("stagesAtSettled",stages(settledObservation.second))
-                            .put("settledObservedMs",settledObservation.third)
+                        val settledObservation=main("settled receipt"){Pair(Triple(
+                            checkNotNull(menu.openingPresentationForTest),menu.openingStagesForTest,SystemClock.uptimeMillis()),
+                            checkNotNull(menu.stagedEntranceForTest))}
+                        val settledMotion=settledObservation.second
+                        val settledTriple=settledObservation.first
+                        val settled=settledTriple.first
+                        diagnostic.put("stagesAtSettled",stages(settledTriple.second))
+                            .put("settledObservedMs",settledTriple.third)
+                            .put("motionAtSettled",motion(settledMotion))
                         persist()
-                        val settledStages=checkNotNull(settledObservation.second)
+                        requireMotionReset(settledMotion)
+                        val motionStarted=checkNotNull(settledMotion.startedMs)
+                        val motionFinished=checkNotNull(settledMotion.finishedMs)
+                        assertTrue("Motion starts only after actual first glass dispatch",
+                            motionStarted>=checkNotNull(first.firstVisibleMs))
+                        assertTrue("Actual intermediate animation updates before settled",
+                            settledMotion.intermediateUpdates>0 && motionFinished>motionStarted &&
+                                motionFinished<=settledTriple.third && motionFinished-motionStarted<=1000L)
+                        val settledStages=checkNotNull(settledTriple.second)
                         assertNotNull("Actual top native callback received by settled",settledStages.topReadyCallbackMs)
                         assertNotNull("Actual bottom native callback received by settled",settledStages.bottomReadyCallbackMs)
                         assertNotNull("Exact current native recording and committed palette at draw",observation.stages?.drawProof)
@@ -467,6 +494,9 @@ class ReaderMenuOpeningDeviceTest {
                         val close=main("dismiss point"){rect(native).let{it.centerX() to it.centerY()}}
                         tap(close.first,close.second)
                         await("fully closed and unmounted"){main("actual closed menu"){!menu.isShown&&menu.childCount==0&&lenses(menu).isEmpty()}}
+                        val closedMotion=main("closed foreground motion"){checkNotNull(menu.stagedEntranceForTest)}
+                        diagnostic.put("motionAfterClose",motion(closedMotion))
+                        requireMotionReset(closedMotion)
                         stillReader()
                         records.getJSONObject(records.length()-1).put("closedAndUnmounted",true).put("sameReaderPage",true)
                         persist()
@@ -483,6 +513,7 @@ class ReaderMenuOpeningDeviceTest {
                         diagnostic.put("firstCaptureStartMs",timing?.startMs ?: JSONObject.NULL)
                             .put("firstCaptureEndMs",timing?.endMs ?: JSONObject.NULL)
                             .put("first",receipt(observed?.receipt)).put("stagesAtFirst",stages(observed?.stages))
+                                .put("motionAtFirst",motion(observed?.motion))
                             .put("lastStages",stages(partialObservation.second))
                         // Incomplete evidence on failure is retained, never promoted.
                         if(trace.length()<index){
@@ -502,6 +533,7 @@ class ReaderMenuOpeningDeviceTest {
                     val focusability=menu.descendantFocusability
                     menu.runMenuIn(anim=true)
                     val r=checkNotNull(menu.openingPresentationForTest)
+                    requireMotionArmed(checkNotNull(menu.stagedEntranceForTest))
                     assertTrue(r.epoch!=priorEpoch&&r.phase==ReaderMenuOpeningPhase.WAITING&&r.withheld)
                     assertEquals(0,r.visibleDraws);assertNull(r.firstVisible)
                     assertNull(r.firstVisibleTopRevision);assertNull(r.firstVisibleBottomRevision)
@@ -524,14 +556,39 @@ class ReaderMenuOpeningDeviceTest {
                 val after=main("pending close restored owner"){
                     assertEquals(pending.second,menu.importantForAccessibility)
                     assertEquals(pending.third,menu.descendantFocusability)
-                    checkNotNull(menu.openingPresentationForTest)
+                    val m=checkNotNull(menu.stagedEntranceForTest)
+                    requireMotionReset(m)
+                    assertNull(m.startedMs);assertNull(m.finishedMs);assertEquals(0,m.intermediateUpdates)
+                    checkNotNull(menu.openingPresentationForTest) to m
                 }
-                assertEquals(pending.first.epoch,after.epoch)
-                assertEquals(ReaderMenuOpeningPhase.LEGACY_SOLID,after.phase)
-                assertFalse(after.withheld);assertNull(after.firstVisible);assertEquals(0,after.visibleDraws)
-                assertNull(after.firstVisibleTopRevision);assertNull(after.firstVisibleBottomRevision)
+                val cancelledMotion=after.second
+                val afterReceipt=after.first
+                assertEquals(pending.first.epoch,afterReceipt.epoch)
+                assertEquals(ReaderMenuOpeningPhase.LEGACY_SOLID,afterReceipt.phase)
+                assertFalse(afterReceipt.withheld);assertNull(afterReceipt.firstVisible);assertEquals(0,afterReceipt.visibleDraws)
+                assertNull(afterReceipt.firstVisibleTopRevision);assertNull(afterReceipt.firstVisibleBottomRevision)
                 stillReader()
-                cancelled=JSONObject().put("before",receipt(pending.first)).put("after",receipt(after))
+                // Reduced-motion request uses the same real owner, but never
+                // arms the foreground animator. Close before any native draw.
+                val reducedMotion=main("reduced motion pending owner"){
+                    menu.runMenuIn(anim=false)
+                    val r=checkNotNull(menu.openingPresentationForTest)
+                    assertTrue(r.withheld&&r.firstVisible==null)
+                    val m=checkNotNull(menu.stagedEntranceForTest)
+                    requireMotionReset(m);assertNull(m.startedMs);assertNull(m.finishedMs)
+                    assertEquals(0,m.intermediateUpdates)
+                    menu.runMenuOut(anim=false)
+                    m
+                }
+                await("reduced motion close/unmount"){main("reduced motion closed"){
+                    !menu.isShown&&menu.childCount==0&&lenses(menu).isEmpty()
+                }}
+                val reducedAfter=main("reduced motion cleanup"){checkNotNull(menu.stagedEntranceForTest)}
+                requireMotionReset(reducedAfter);assertNull(reducedAfter.startedMs);assertNull(reducedAfter.finishedMs)
+                assertEquals(0,reducedAfter.intermediateUpdates);stillReader()
+                cancelled=JSONObject().put("before",receipt(pending.first)).put("after",receipt(afterReceipt))
+                    .put("motionAfterCancel",motion(cancelledMotion))
+                    .put("reducedMotionPending",motion(reducedMotion)).put("reducedMotionAfterCancel",motion(reducedAfter))
                     .put("touchConsumed",true).put("focusAndAccessRestored",true)
                     .put("unmounted",true).put("sameReaderPage",true)
                 persist()

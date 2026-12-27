@@ -35,5 +35,17 @@ class PlayerControlTonesTest {
         val white = 0xffffffff.toInt()
         val navy = 0xff123456.toInt()
         assertEquals(navy, PlayerControlTones.ink(navy, white))
+        // Restore the theme accent exactly, even for a normally translucent
+        // theme value; an unreadable preferred ink is safely replaced.
+        for (accent in listOf(0x00d829a7, 0x804285f4.toInt(), 0xff000000.toInt(), 0xffffffff.toInt(), 0xff777777.toInt())) {
+            for (preferred in listOf(accent, navy, white)) {
+                val (fill, ink) = PlayerControlTones.accentBlock(accent, preferred)
+                assertEquals(accent or 0xff000000.toInt(), fill)
+                assertEquals(255, ink ushr 24)
+                assertTrue(PlayerControlTones.contrast(ink, fill) >= 4.5)
+            }
+        }
+        assertEquals(0xff000000.toInt(), PlayerControlTones.accentBlock(white, white).second)
+        assertEquals(white, PlayerControlTones.accentBlock(0xff000000.toInt(), 0xff000000.toInt()).second)
     }
 }

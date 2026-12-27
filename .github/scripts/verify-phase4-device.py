@@ -1,5 +1,7 @@
 """Phase4 exact device evidence only; no simulator rendering or test execution."""
 import math
+import json
+import struct
 import re
 import runpy
 import sys
@@ -42,6 +44,47 @@ for key, stem in B_PREFIXES.items():
     FILES[key] = tuple(f"player-optics/{stem}-{n}.png" for n in
         ("chromatic-off","chromatic-on",*extra,"after-pointer","narrow","default-cover-paused","glass-off","eink")) + (
         f"player-optics/{stem}-metrics.txt",)
+
+PRIMARY_BLOCK_V1="--primary-block-v1"
+READER_BLOCK_STAGES=(("primary-colored","DOCK"),("primary-sheet-open","SHEET"),
+    ("primary-sheet-close","DOCK"),("primary-modal-open","MODAL"),("primary-modal-close","DOCK"),
+    ("glass-off","DOCK"),("eink","DOCK"))
+
+def phase4_files(primary_v1=False):
+    files=dict(FILES)
+    if primary_v1:
+        for group in ("player-tts","player-tts-illustrated"):
+            stem=B_PREFIXES[group]
+            files[group]=tuple(f"player-optics/{stem}-{label}.png" for label,_ in READER_BLOCK_STAGES)+(f"player-optics/{stem}-metrics.txt",)
+    return files
+
+def verify_reader_primary(data,group,out,helper):
+    rows=re.findall(r"^primaryBlockRoute=(\S+) owner=(\S+) visiblePixelProof=(true|false) (\{.*\})$",data,re.M)
+    assert len(rows)==len(READER_BLOCK_STAGES),"missing/duplicate native primary receipts"
+    assert len(re.findall(r"^primaryBlockRoute=.*$",data,re.M))==len(rows),"malformed native primary receipt"
+    assert len(re.findall(r"^READER_PRIMARY_COLORED_BLOCK_NATIVE_CALLBACKS_PASS$",data,re.M))==1
+    reference=None;viewport=None
+    for (label,owner,visible,payload),(expected_label,expected_owner) in zip(rows,READER_BLOCK_STAGES):
+        assert (label,owner)==(expected_label,expected_owner),"wrong native primary stage"
+        receipt=json.loads(payload,object_pairs_hook=helper["unique_dict"])
+        assert isinstance(receipt,dict) and set(receipt)=={"primaryBlock","primaryBlockOccluders"}
+        block,occluders=receipt["primaryBlock"],receipt["primaryBlockOccluders"]
+        path=out/"pixelcopy"/f"player-optics/{B_PREFIXES[group]}-{label}.png"
+        with path.open("rb") as f:header=f.read(24)
+        size=struct.unpack_from(">II",header,16);assert all(64<=n<=4096 for n in size)
+        if viewport is None:viewport=size
+        assert size==viewport,"actual primary window size changed"
+        helper["validate_primary_block"](block,occluders,[0,0,*size],False,size,False)
+        helper["primary_owner_geometry"](owner,occluders,1 if owner=="DOCK" else 2)
+        visible_now=not any(helper["_intersects"](block["rect"],o["rect"]) for o in occluders)
+        assert (visible=="true")==visible_now,"declared primary visibility disagrees with actual hierarchy"
+        if reference is None:reference=block
+        assert {k:block[k] for k in ("themeAccentArgb","fillArgb","inkArgb")}=={k:reference[k] for k in ("themeAccentArgb","fillArgb","inkArgb")}
+        if label not in ("glass-off","eink"):assert block["rect"]==reference["rect"]
+        bands=helper["primary_pixels"](path,block,occluders,viewport=size)
+        if visible_now:assert all(x["status"]=="MATCH" for x in bands)
+        print("actual reader primary block",group,label,json.dumps(bands,separators=(",",":")))
+
 
 def verify_player_profile(data, group):
     # Same actual method emits measured source contrast bounds before PixelCopy.
@@ -115,23 +158,25 @@ def verify_player_optics(data, group):
     assert physical==int(difference)<=3, (group,"ordinary fallback pixel")
     verify_player_profile(data,group)
 
-def verify_phase4(out, verify_status):
+def verify_phase4(out, verify_status, primary_v1=False):
     # Keep old device status parser exactly, independently check all six
     # methods and actual PixelCopy file contracts. Verify every group even
     # when a different method failed so the resulting diagnosis is complete.
     failures = []
     png = runpy.run_path(str(Path(__file__).with_name("compose-qa-verify.py")))["validate_png"]
+    files=phase4_files(primary_v1)
+    helper=runpy.run_path(str(Path(__file__).with_name('verify-dock-acquisition-device.py'))) if primary_v1 else None
     for group, case in METHODS.items():
         try:
             verify_status(f"instrumentation-{group}.txt", {case})
-            for name in FILES[group]:
+            for name in files[group]:
                 f = out / "pixelcopy" / name
                 if f.suffix == ".png":
                     png(f, True)
                 else:
                     data = f.read_text()
                     assert data.strip(), f"missing actual metrics {name}"
-            data = (out/"pixelcopy"/FILES[group][-1]).read_text()
+            data = (out/"pixelcopy"/files[group][-1]).read_text()
             if group == "g1-compose":
                 m=re.fullmatch(r"actual sameRect=.+ chromaticPixels=(\d+) rgbDelta=([0-9.]+) captureCount=([1-9]\d*) successfulDraws=([1-9]\d*) PASS",data.strip())
                 assert m and int(m[1])>=20 and float(m[2])>=.5, group
@@ -140,6 +185,8 @@ def verify_phase4(out, verify_status):
                     m=re.findall(rf"^{engine} sameRect=.+ actual chromatic A/B=Fringe\(before=\d+, after=\d+, increased=(\d+), delta=([0-9.]+)\)$",data,re.M)
                     assert len(m)==1 and int(m[0][0])>=20 and float(m[0][1])>=.5,engine
                     assert len(re.findall(rf"^{engine} real 5 tabs; press/drag/cancel/route/tap/off; static raw=[1-9]\d* PASS$",data,re.M))==1,engine
+            elif primary_v1 and group in ('player-tts','player-tts-illustrated'):
+                verify_reader_primary(data,group,out,helper)
             else:
                 verify_player_optics(data, group)
             print("PASS complete actual Phase4 device evidence",group)
@@ -148,7 +195,7 @@ def verify_phase4(out, verify_status):
     assert not failures, failures
 
 if __name__ == "__main__":
-    assert sys.argv[1:] == ["files"]
-    values=[name for names in FILES.values() for name in names]
+    assert sys.argv[1:] in (["files"],["files",PRIMARY_BLOCK_V1])
+    values=[name for names in phase4_files(len(sys.argv)==3).values() for name in names]
     assert len(values)==len(set(values))
     print("\n".join(values))

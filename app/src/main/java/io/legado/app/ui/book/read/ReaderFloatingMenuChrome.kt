@@ -66,6 +66,7 @@ internal fun ReaderFloatingMenuSurface(
     contentPadding:PaddingValues=PaddingValues(0.dp),
     onBounds:((LayoutCoordinates)->Unit)?=null,
     backdrop: (@Composable BoxScope.() -> Unit)? = null,
+    foregroundModifier: Modifier = Modifier,
     content:@Composable ColumnScope.()->Unit
 ){
     val eink=AppConfig.isEInkMode
@@ -81,12 +82,12 @@ internal fun ReaderFloatingMenuSurface(
         shadowElevation=if(eink) 0.dp else 6.dp
     ) {
         if (backdrop == null) {
-            Column(Modifier.padding(contentPadding),content=content)
+            Column(Modifier.padding(contentPadding).then(foregroundModifier),content=content)
         } else {
             // Backdrop is matchParentSize-only; the existing content owns layout.
             Box {
                 backdrop()
-                Column(Modifier.padding(contentPadding),content=content)
+                Column(Modifier.padding(contentPadding).then(foregroundModifier),content=content)
             }
         }
     }

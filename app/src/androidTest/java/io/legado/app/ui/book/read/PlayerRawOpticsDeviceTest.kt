@@ -110,6 +110,8 @@ class PlayerRawOpticsDeviceTest {
         }
     }
 
+    // Stable historical method IDs; reader-only local-lens content was
+    // intentionally superseded by the visible native primary block.
     @Test fun ttsMaterialActualPrimaryOpticsAndCallbacks() = exercise(true, UiDesignEngine.MATERIAL_EXPRESSIVE, false)
     @Test fun audioMiuixActualPrimaryOpticsAndCallbacks() = exercise(false, UiDesignEngine.MIUIX, true)
     @Test fun ttsMaterialIllustratedCoverPrimaryOpticsAndCallbacks() =
@@ -401,11 +403,11 @@ class PlayerRawOpticsDeviceTest {
                     }
                     await(scenario,"player-transport-play","actual player mount"){true}
                     bind(false)
-                    await(scenario,"player-transport-play","real local cover and dock"){it.coverReady&&it.sample?.sampleAvailable==true}
+                    await(scenario,"player-transport-play","real local cover and colored primary"){it.coverReady&&it.sample==null&&it.block!=null}
                     if(roundedDockOnly) {
                         data class DockEvidence(val rect:IntRect,val policy:PlayerDockPresentationSnapshot,
-                            val owners:List<String>,val raw:Boolean,val mask:Boolean,val external:Boolean,val density:Float,
-                            val regions:List<PlayerBackdropRegionReceipt>)
+                            val owners:List<String>,val block:PrimaryBlockObservation?,val mask:Boolean,val external:Boolean,val density:Float,
+                            val regions:List<PlayerBackdropRegionReceipt>,val blockOccluders:List<PrimaryBlockOccluder>?)
                         fun dock(label:String,check:(DockEvidence)->Boolean):DockEvidence {
                             val deadline=SystemClock.uptimeMillis()+15_000
                             var last:DockEvidence?=null
@@ -420,14 +422,23 @@ class PlayerRawOpticsDeviceTest {
                                         val policy=node.config.getOrNull(PlayerDockPresentationKey) ?: continue
                                         val pos=IntArray(2);root.view.getLocationInWindow(pos)
                                         val b=node.boundsInRoot
+                                        val screen=IntArray(2);root.view.getLocationOnScreen(screen)
+                                        val primary=nodes.filter{it.config.getOrNull(SemanticsProperties.TestTag)=="player-transport-play"}.singleOrNull()
+                                        fun screenRect(node:SemanticsNode):IntRect{
+                                            val r=node.boundsInRoot
+                                            return IntRect(screen[0]+r.left.roundToInt(),screen[1]+r.top.roundToInt(),
+                                                screen[0]+r.right.roundToInt(),screen[1]+r.bottom.roundToInt())
+                                        }
+                                        val blockRect=primary?.let(::screenRect)
                                         last=DockEvidence(IntRect(pos[0]+b.left.roundToInt(),pos[1]+b.top.roundToInt(),
                                             pos[0]+b.right.roundToInt(),pos[1]+b.bottom.roundToInt()),policy,
                                             nodes.mapNotNull{it.config.getOrNull(PlayerBackdropOwnerKey)},
-                                            nodes.any{it.config.getOrNull(PlayerLensDiagnosticsKey)?.invoke()?.sampleAvailable==true},
+                                            primaryBlock(activity,primary,blockRect),
                                             nodes.any{it.config.getOrNull(SemanticsProperties.TestTag)=="player-dock-underlap-material"},
                                             nodes.any{it.config.getOrNull(SemanticsProperties.TestTag)=="player-dock-transition-strip"},
                                             activity.resources.displayMetrics.density,
-                                            nodes.firstNotNullOfOrNull { it.config.getOrNull(PlayerBackdropRegionsKey)?.invoke() }.orEmpty())
+                                            nodes.firstNotNullOfOrNull { it.config.getOrNull(PlayerBackdropRegionsKey)?.invoke() }.orEmpty(),
+                                            primaryBlockOccluders(nodes,::screenRect))
                                         break
                                     }
                                 }
@@ -504,7 +515,8 @@ class PlayerRawOpticsDeviceTest {
                             }
                             data class Probe(val owner:String?, val rect:IntRect, val roi:IntRect,
                                 val count:Int,val acquisition:PlayerAcquisitionSnapshot?,val presentation:PlayerDockPresentationSnapshot?,
-                                val raw:Boolean,val mask:Boolean,val regions:List<PlayerBackdropRegionReceipt>,
+                                val raw:Boolean,val block:PrimaryBlockObservation?,val mask:Boolean,val regions:List<PlayerBackdropRegionReceipt>,
+                                val blockOccluders:List<PrimaryBlockOccluder>?,
                                 val density:Float,val animatorsEnabled:Boolean,val eInk:Boolean,
                                 val glyphLayouts:Int,val glyphs:Int,val glyphHits:Int, val overlayOverlap:Boolean?,
                                 val drawMatches:Int,val draw:PlayerAcquisitionDrawSnapshot?,val palette:PlayerDockPaletteSnapshot?,
@@ -524,7 +536,9 @@ class PlayerRawOpticsDeviceTest {
                                         .put("presentation",presentation?.let{org.json.JSONObject().put("underlapDp",it.underlapDp.toDouble())
                                             .put("modalContinuity",it.modalContinuity).put("surfaceArgb",it.surfaceArgb)
                                             .put("continuityArgb",it.continuityArgb)}?:org.json.JSONObject.NULL)
-                                        .put("raw",raw).put("maskTag",mask).put("glyphLayouts",glyphLayouts)
+                                        .put("raw",raw).put("primaryBlock",block?.json()?:org.json.JSONObject.NULL)
+                                        .put("primaryBlockOccluders",primaryBlockOccludersJson(blockOccluders))
+                                        .put("maskTag",mask).put("glyphLayouts",glyphLayouts)
                                         .put("glyphs",glyphs).put("glyphHits",glyphHits)
                                         .put("overlayOverlap",overlayOverlap?:org.json.JSONObject.NULL)
                                     val list=org.json.JSONArray()
@@ -641,9 +655,12 @@ class PlayerRawOpticsDeviceTest {
                                                 intersects(screenRect(it),roi)
                                             }else null
                                         }
+                                        val primary=nodes.filter{inside(it,dockNode)&&it.config.getOrNull(SemanticsProperties.TestTag)=="player-transport-play"}.singleOrNull()
                                         found=Probe(owners.singleOrNull(),rect,roi,acquisitionNodes.size,acquisition,presentation,
                                             nodes.any{it.config.getOrNull(PlayerLensDiagnosticsKey)?.invoke()?.sampleAvailable==true},
-                                            materials.isNotEmpty(),regions,density,android.animation.ValueAnimator.areAnimatorsEnabled(),
+                                            primaryBlock(activity,primary,primary?.let(::screenRect)),
+                                            materials.isNotEmpty(),regions,primaryBlockOccluders(nodes,::screenRect),
+                                            density,android.animation.ValueAnimator.areAnimatorsEnabled(),
                                             AppConfig.isEInkMode,layouts,glyphs,glyphHits,overlap,drawNodes.size,draw,palette,scrims.size,scrim)
                                         break
                                     }
@@ -917,7 +934,7 @@ class PlayerRawOpticsDeviceTest {
                             }
                             scene(false)
                             fun ready(label:String,count:Int,owner:String):DockEvidence =
-                                dock(label){it.owners==listOf(owner)&&it.raw&&it.mask&&!it.external&&
+                                dock(label){it.owners==listOf(owner)&&it.block!=null&&it.mask&&!it.external&&
                                     !it.policy.modalContinuity&&it.policy.underlapDp>18f&&it.regions.size==count&&
                                     it.regions.all{r->r.currentStatic&&r.recordedPixels>0}}
                             fun whole(label:String,count:Int,owner:String,expectedReduced:Boolean):DockEvidence {
@@ -973,6 +990,8 @@ class PlayerRawOpticsDeviceTest {
                                     .put("left",before.rect.left+screenOffsetX).put("top",before.rect.top+screenOffsetY)
                                     .put("width",before.rect.width).put("height",before.rect.height).put("wantedBand",wanted)
                                     .put("actualBand",actual).put("wholeDisplayStable",true).put("regions",regions)
+                                    .put("primaryBlock",checkNotNull(before.block).json())
+                                    .put("primaryBlockOccluders",primaryBlockOccludersJson(before.blockOccluders))
                                 val receipts=checkNotNull(featherReceipts)
                                 receipts.put(receipt)
                                 File(out,"receipts.json").writeText(receipts.toString(2)+"\n")
@@ -1003,12 +1022,12 @@ class PlayerRawOpticsDeviceTest {
                         }
                         scene(false)
                         val aDock=dock("actual scene with inside mask"){it.owners==listOf("DOCK")&&
-                            it.policy.underlapDp>18f&&abs(it.policy.underlapDp*it.density-it.rect.height)<=2f&&it.mask&&!it.external&&it.raw&&
+                            it.policy.underlapDp>18f&&abs(it.policy.underlapDp*it.density-it.rect.height)<=2f&&it.mask&&!it.external&&it.block!=null&&
                             it.regions.size==1&&it.regions.all{r->r.currentStatic&&r.recordedPixels>0}}
                         val aFrame=real("scene-a")
                         val idleFrame=real("scene-a-idle")
                         scene(true)
-                        val bDock=dock("alternate actual scene"){it.owners==listOf("DOCK")&&it.mask&&!it.external&&it.raw&&
+                        val bDock=dock("alternate actual scene"){it.owners==listOf("DOCK")&&it.mask&&!it.external&&it.block!=null&&
                             it.regions.size==1&&it.regions.single().currentStatic&&it.regions.single().captureCount>aDock.regions.single().captureCount}
                         assertEquals(aDock.rect,bDock.rect)
                         val bFrame=real("scene-b")
@@ -1059,16 +1078,16 @@ class PlayerRawOpticsDeviceTest {
                             if(!finalClear)SystemClock.sleep(80)
                         }
                         assertTrue("Real final dialogue can scroll fully clear and remains actionable",finalClear)
-                        val scrolled=dock("real list scroll source"){ it.raw&&it.regions.size==1&&
+                        val scrolled=dock("real list scroll source"){ it.block!=null&&it.regions.size==1&&
                             it.regions.single().currentStatic&&it.regions.single().captureCount>bDock.regions.single().captureCount }
                         File(out,"$name-metrics.txt").appendText("scrollRegion=${scrolled.regions.single()}\n")
                         fun sheet(feature:String,label:String){
                             scene(true)
-                            dock("$label base settled before opening"){it.owners==listOf("DOCK")&&it.raw&&it.mask&&
+                            dock("$label base settled before opening"){it.owners==listOf("DOCK")&&it.block!=null&&it.mask&&
                                 it.regions.size==1&&it.regions.single().currentStatic}
                             click(feature)
                             val shown=dock("$label live dock"){it.owners==listOf("SHEET")&&
-                                !it.policy.modalContinuity&&it.raw&&it.mask&&!it.external&&it.regions.size==2&&
+                                !it.policy.modalContinuity&&it.block!=null&&it.mask&&!it.external&&it.regions.size==2&&
                                 it.regions.all{r->r.currentStatic&&r.recordedPixels>0}}
                             assertEquals(r,shown.rect)
                             assertTrue("Combined recorded pixels charged to previous one-region budget",
@@ -1079,7 +1098,7 @@ class PlayerRawOpticsDeviceTest {
                             // is visible; the unobscured dock must still use its
                             // own current optical region rather than a static tint.
                             scene(false)
-                            val changedDock=dock("$label new source"){it.raw&&!it.policy.modalContinuity&&it.regions.size==2&&
+                            val changedDock=dock("$label new source"){it.block!=null&&!it.policy.modalContinuity&&it.regions.size==2&&
                                 it.regions.zip(shown.regions).all{(now,old)->now.currentStatic&&now.captureCount>old.captureCount}}
                             val changedFrame=real("$label-changed")
                             var liveDelta=0L
@@ -1088,7 +1107,7 @@ class PlayerRawOpticsDeviceTest {
                             File(out,"$name-metrics.txt").appendText("$label liveDockSourceDelta=$liveDelta regions=${changedDock.regions}\n")
                             assertTrue("Actual visible dock responds to new real text under active sheet",liveDelta>noise&&liveDelta>0)
                             click(feature)
-                            val closed=dock("$label release"){it.owners==listOf("DOCK")&&!it.policy.modalContinuity&&it.raw}
+                            val closed=dock("$label release"){it.owners==listOf("DOCK")&&!it.policy.modalContinuity&&it.block!=null}
                             assertEquals(r,closed.rect)
                         }
                         sheet("player-feature-characters","role-open")
@@ -1106,14 +1125,14 @@ class PlayerRawOpticsDeviceTest {
                         }
                         scene(false)
                         val lowDock=dock("default LOW39 real scene A"){it.owners==listOf("DOCK")&&
-                            it.raw&&it.mask&&!it.external&&it.regions.size==1&&
+                            it.block!=null&&it.mask&&!it.external&&it.regions.size==1&&
                             it.regions.single().currentStatic&&it.policy.underlapDp>18f}
                         assertEquals(r,lowDock.rect)
                         val lowA=real("default-low39-scene-a")
                         val lowIdle=real("default-low39-scene-a-idle")
                         scene(true)
                         val lowChanged=dock("default LOW39 real scene B"){it.owners==listOf("DOCK")&&
-                            it.raw&&it.mask&&it.regions.size==1&&it.regions.single().currentStatic&&
+                            it.block!=null&&it.mask&&it.regions.size==1&&it.regions.single().currentStatic&&
                             it.regions.single().captureCount>lowDock.regions.single().captureCount}
                         assertEquals(r,lowChanged.rect)
                         val lowB=real("default-low39-scene-b")
@@ -1155,7 +1174,7 @@ class PlayerRawOpticsDeviceTest {
                     assertEquals(UiGlassBlurStrength.HIGH,UiDesignPreferences.readGlassBlur(app))
                     real("explicit-opacity-100")
                     val solidDock=closeModal("explicit 100% no dock raw sampler"){
-                        it.sample==null&&!it.localScrim&&it.ordinaryScrim
+                        it.sample==null&&it.block!=null&&!it.localScrim&&it.ordinaryScrim
                     }
                     assertNull(solidDock.sample)
                     click(chip)
@@ -1186,7 +1205,7 @@ class PlayerRawOpticsDeviceTest {
                     assertNull(modal("ordinary no capture on source update"){it.optics==null}.optics)
                     val offA=real("off-a")
                     proveRateModalSource(a,rawA,rawB,opticalA,repeatA,opticalB,offA,offB,name)
-                    closeModal("real player retained after modal close"){it.sample==null}
+                    closeModal("real player retained after modal close"){it.sample==null&&it.block!=null}
                     assertEquals("Opening/closing actual popup never changes global speech rate",oldRate,AppConfig.ttsSpeechRatePercent)
                 }finally{scenario.onActivity{player?.setForegroundActive(false)}}
             }
@@ -1284,8 +1303,49 @@ class PlayerRawOpticsDeviceTest {
         assertTrue("Glass off does not sample changing text",opaqueNoise/n<=maxOf(1.0,3*noise/n))
     }
 
+    private data class PrimaryBlockOccluder(val tag:String,val rect:IntRect) {
+        fun json()=org.json.JSONObject().put("tag",tag)
+            .put("rect",org.json.JSONArray(listOf(rect.left,rect.top,rect.right,rect.bottom)))
+    }
+    /** Actual existing overlay nodes, independent of expected owner/ROI. */
+    private fun primaryBlockOccluders(nodes:List<SemanticsNode>,rect:(SemanticsNode)->IntRect):List<PrimaryBlockOccluder>? {
+        val result=mutableListOf<PrimaryBlockOccluder>()
+        for(tag in listOf("player-catalog-viewport","speed-popup-frame")) {
+            val matches=nodes.filter{it.config.getOrNull(SemanticsProperties.TestTag)==tag}
+            if(matches.size>1)return null
+            val node=matches.singleOrNull()?:continue
+            val r=rect(node)
+            if(r.width<=0||r.height<=0)return null
+            result+=PrimaryBlockOccluder(tag,r)
+        }
+        return result
+    }
+
+    private fun primaryBlockOccludersJson(values:List<PrimaryBlockOccluder>?):Any =
+        values?.let{org.json.JSONArray(it.map(PrimaryBlockOccluder::json))}?:org.json.JSONObject.NULL
+
+    private data class PrimaryBlockObservation(val value:PlayerPrimaryBlockSnapshot,val rect:IntRect) {
+        fun json()=org.json.JSONObject().put("themeAccentArgb",value.themeAccentArgb)
+            .put("fillArgb",value.fillArgb).put("inkArgb",value.inkArgb)
+            .put("rect",org.json.JSONArray(listOf(rect.left,rect.top,rect.right,rect.bottom)))
+    }
+
+    /** Separate real native action receipt, never a pretend local raw sample. */
+    private fun primaryBlock(activity:AudioResourceManagementActivity,node:SemanticsNode?,rect:IntRect?):PrimaryBlockObservation? {
+        if(node==null||rect==null||rect.width<=0||rect.height<=0||
+            node.config.getOrNull(PlayerLensDiagnosticsKey)!=null)return null
+        val b=node.config.getOrNull(PlayerPrimaryBlockKey)?:return null
+        val palette=ReaderSheetStyle.resolve(activity)
+        val theme=playerColorsForPalette(palette)
+        val expected=PlayerControlTones.accentBlock(theme.accent.toArgb(),theme.accentText.toArgb())
+        if(b.themeAccentArgb!=theme.accent.toArgb()||b.fillArgb!=expected.first||b.inkArgb!=expected.second||
+            (b.fillArgb ushr 24)!=255||(b.inkArgb ushr 24)!=255||PlayerControlTones.contrast(b.inkArgb,b.fillArgb)<4.5)return null
+        return PrimaryBlockObservation(b,rect)
+    }
+
     private data class Observation(val button: IntRect, val sample: PlayerLensDeviceSnapshot?, val coverReady: Boolean,val coverUnavailable:Boolean, val localScrim:Boolean,val ordinaryScrim:Boolean,
-        val screenOffsetX: Int, val screenOffsetY: Int, val coverFallbackRequested: Boolean)
+        val screenOffsetX: Int, val screenOffsetY: Int, val coverFallbackRequested: Boolean,
+        val block:PrimaryBlockObservation?=null)
 
     private fun roots(view: View): List<ViewRootForTest> = buildList {
         if (view is ViewRootForTest) add(view)
@@ -1307,7 +1367,8 @@ class PlayerRawOpticsDeviceTest {
                 nodes.any { it.config.getOrNull(SemanticsProperties.TestTag) == "player-atmosphere-scrim:local" },
                 nodes.any { it.config.getOrNull(SemanticsProperties.TestTag) == "player-atmosphere-scrim:ordinary" },
                 screen[0] - location[0], screen[1] - location[1],
-                nodes.any { it.config.getOrNull(PlayerCoverFallbackRequestedKey) == true })
+                nodes.any { it.config.getOrNull(PlayerCoverFallbackRequestedKey) == true },
+                primaryBlock(activity,hit,rect))
         }
         return null
     }
@@ -1423,6 +1484,26 @@ class PlayerRawOpticsDeviceTest {
 
     private fun saveSnapshot(name:String,bitmap:Bitmap) {
         File(out,"$name.png").outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG,100,it)) }
+    }
+
+    /** Actual visible colored ring, excludes the centered play/pause glyph. */
+    private fun provePrimaryBlockPixels(bitmap:Bitmap,rect:IntRect,fill:Int) {
+        assertTrue(rect.left>=0&&rect.top>=0&&rect.right<=bitmap.width&&rect.bottom<=bitmap.height)
+        var pixels=0;var matching=0
+        for(y in rect.top until rect.bottom)for(x in rect.left until rect.right){
+            val nx=(x+.5f-(rect.left+rect.right)/2f)/rect.width
+            val ny=(y+.5f-(rect.top+rect.bottom)/2f)/rect.height
+            val r2=nx*nx+ny*ny
+            if(r2<.30f*.30f||r2>.40f*.40f)continue
+            pixels++
+            val actual=bitmap.getPixel(x,y)
+            val delta=maxOf(abs(AndroidColor.red(actual)-AndroidColor.red(fill)),
+                abs(AndroidColor.green(actual)-AndroidColor.green(fill)),
+                abs(AndroidColor.blue(actual)-AndroidColor.blue(fill)))
+            if(delta<=3)matching++
+        }
+        assertTrue("Actual native primary colored ring must be present: "+matching+"/"+pixels,
+            pixels>=100&&matching*100L>=pixels*90L)
     }
 
     private fun rawRect(observation: Observation): IntRect {
@@ -1639,7 +1720,8 @@ class PlayerRawOpticsDeviceTest {
                 prefs.edit().putString(PreferKey.themeMode, mode).commit()
                 AppConfig.themeMode = mode; AppConfig.isEInkMode = false
                 UiDesignPreferences.write(app, oldDesign.copy(engine = engine, colorMode = UiDesignColorMode.SEED,
-                    seedArgb = 0xff808080.toInt(), paletteStyle = "NEUTRAL", glass = true, uiFontScale = 10))
+                    seedArgb = if(reader)0xffa92525.toInt() else 0xff808080.toInt(),
+                    paletteStyle = if(reader)"TONAL_SPOT" else "NEUTRAL", glass = true, uiFontScale = 10))
                 UiDesignPreferences.writeGlassBlur(app, UiGlassBlurStrength.HIGH)
                 if(reader) resetPlayerSurfaces()
                 PlayerLensDeviceProbe.setChromatic(false)
@@ -1754,6 +1836,120 @@ class PlayerRawOpticsDeviceTest {
                                 paragraphText = "Local neutral fixture",
                                 focusText = ReadAloudPlayerPanel.FocusTextUi("fixture", 0, "Local neutral fixture")))
                         }
+                    }
+                    if(reader) {
+                        // The reader's former local chromatic/pressure lens was
+                        // deliberately replaced by an opaque theme primary. Keep
+                        // actual dock hardware/source proof and native callbacks.
+                        // The audio-only branch below retains its original lens
+                        // and long-press acceptance, without reinterpretation.
+                        data class RouteBlock(val primary:PrimaryBlockObservation,val occluders:List<PrimaryBlockOccluder>,
+                            val owner:String,val regions:List<PlayerBackdropRegionReceipt>)
+                        fun routeBlock(want:String,glass:Boolean):RouteBlock {
+                            val deadline=SystemClock.uptimeMillis()+15_000
+                            var last:RouteBlock?=null
+                            while(SystemClock.uptimeMillis()<deadline){
+                                last=null
+                                scenario.onActivity{activity->
+                                    for(root in roots(activity.window.decorView)){
+                                        val nodes=root.semanticsOwner.getAllSemanticsNodes(false)
+                                        val dock=nodes.singleOrNull{it.config.getOrNull(SemanticsProperties.TestTag)=="player-control-dock"}?:continue
+                                        val node=nodes.singleOrNull{it.config.getOrNull(SemanticsProperties.TestTag)==tag}?:continue
+                                        if(node.id!=dock.id&&!generateSequence(node.parent){it.parent}.any{it.id==dock.id})continue
+                                        val win=IntArray(2);root.view.getLocationInWindow(win)
+                                        fun rect(n:SemanticsNode):IntRect{
+                                            val r=n.boundsInRoot
+                                            return IntRect(win[0]+r.left.roundToInt(),win[1]+r.top.roundToInt(),
+                                                win[0]+r.right.roundToInt(),win[1]+r.bottom.roundToInt())
+                                        }
+                                        val block=primaryBlock(activity,node,rect(node))?:continue
+                                        val overlays=primaryBlockOccluders(nodes,::rect)?:continue
+                                        val owner=nodes.mapNotNull{it.config.getOrNull(PlayerBackdropOwnerKey)}.singleOrNull()?:continue
+                                        val regions=nodes.firstNotNullOfOrNull{it.config.getOrNull(PlayerBackdropRegionsKey)?.invoke()}.orEmpty()
+                                        last=RouteBlock(block,overlays,owner,regions)
+                                        break
+                                    }
+                                }
+                                val current=last
+                                val regionCount=if(want=="DOCK")1 else 2
+                                val valid=current!=null&&current.owner==want&&(if(glass)current.regions.size==regionCount&&
+                                    current.regions.all{it.currentStatic&&it.captureCount>0&&it.recordedPixels>0&&
+                                        it.recordedPixels.toLong()+it.featherReservedPixels<=it.budgetPixels}
+                                    else current.regions.isEmpty())
+                                if(valid&&current!=null&&when(want){
+                                    "DOCK"->current.occluders.isEmpty()
+                                    "SHEET"->current.occluders.any{it.tag=="player-catalog-viewport"}
+                                    "MODAL"->current.occluders.any{it.tag=="speed-popup-frame"}
+                                    else->false
+                                })return current
+                                SystemClock.sleep(80)
+                            }
+                            throw AssertionError("Actual primary block route not ready: "+want)
+                        }
+                        fun tapTag(target:String){
+                            val hit=await(scenario,target,"real native popup target"){true}
+                            val down=SystemClock.uptimeMillis()
+                            pointer(hit,down,MotionEvent.ACTION_DOWN)
+                            pointer(hit,down,MotionEvent.ACTION_UP)
+                        }
+                        fun intersects(a:IntRect,b:IntRect)=a.left<b.right&&a.right>b.left&&a.top<b.bottom&&a.bottom>b.top
+                        fun captureBlock(label:String,state:RouteBlock,baseline:PlayerPrimaryBlockSnapshot,baselineRect:IntRect?=null){
+                            assertEquals("Reader's actual block palette must remain unchanged",baseline,state.primary.value)
+                            baselineRect?.let{assertEquals("Popup must preserve exact native primary bounds",it,state.primary.rect)}
+                            val bitmap=snapshot(scenario,"$name-$label")
+                            try{
+                                val after=routeBlock(state.owner,state.regions.isNotEmpty())
+                                assertEquals("Primary block unchanged across actual frame copy",state.primary,after.primary)
+                                assertEquals("Actual occluders unchanged across frame copy",state.occluders,after.occluders)
+                                val rect=state.primary.rect
+                                // A physically occluded control is not an
+                                // optical failure or a visible color proof.
+                                val visible=!state.occluders.any{intersects(it.rect,rect)}
+                                if(visible) provePrimaryBlockPixels(bitmap,rect,baseline.fillArgb)
+                                val receipt=org.json.JSONObject().put("primaryBlock",state.primary.json())
+                                    .put("primaryBlockOccluders",primaryBlockOccludersJson(state.occluders))
+                                File(out,"$name-metrics.txt").appendText(
+                                    "primaryBlockRoute=$label owner="+state.owner+" visiblePixelProof="+visible+" "+receipt+"\n")
+                            }finally{bitmap.recycle()}
+                        }
+                        val startBlock=await(scenario,tag,"actual native primary and real local cover"){
+                            it.coverReady&&!it.coverFallbackRequested&&it.localScrim&&!it.ordinaryScrim&&it.sample==null&&it.block!=null
+                        }
+                        val initial=routeBlock("DOCK",true)
+                        val stablePalette=initial.primary.value
+                        captureBlock("primary-colored",initial,stablePalette)
+                        tapTag("player-feature-chapter")
+                        captureBlock("primary-sheet-open",routeBlock("SHEET",true),stablePalette,initial.primary.rect)
+                        tapTag("player-feature-chapter")
+                        captureBlock("primary-sheet-close",routeBlock("DOCK",true),stablePalette,initial.primary.rect)
+                        tapTag("player-speed-global")
+                        captureBlock("primary-modal-open",routeBlock("MODAL",true),stablePalette,initial.primary.rect)
+                        tapTag("speed-popup-close")
+                        captureBlock("primary-modal-close",routeBlock("DOCK",true),stablePalette,initial.primary.rect)
+                        assertEquals("Popup actions cannot trigger playback",0,play.get())
+                        val target=await(scenario,tag,"actual primary after popup close"){it.sample==null&&it.block?.value==stablePalette}
+                        val d=SystemClock.uptimeMillis()
+                        pointer(target,d,MotionEvent.ACTION_DOWN)
+                        pointer(target,d,MotionEvent.ACTION_CANCEL)
+                        instrumentation.waitForIdleSync()
+                        assertEquals("Cancelled pointer cannot play",0,play.get())
+                        tapTag(tag)
+                        instrumentation.waitForIdleSync()
+                        assertEquals("One native primary action",1,play.get())
+                        assertEquals(0,stop.get())
+                        scenario.onActivity{UiDesignPreferences.writeGlassBlur(app,UiGlassBlurStrength.OFF)}
+                        await(scenario,tag,"OFF keeps opaque primary and ordinary source"){
+                            it.sample==null&&it.block?.value==stablePalette&&it.ordinaryScrim&&!it.localScrim
+                        }
+                        captureBlock("glass-off",routeBlock("DOCK",false),stablePalette)
+                        scenario.onActivity{AppConfig.isEInkMode=true;UiDesignPreferences.writeGlassBlur(app,UiGlassBlurStrength.HIGH)}
+                        await(scenario,tag,"eInk keeps opaque primary and no lens"){
+                            it.sample==null&&it.block?.value==stablePalette&&it.ordinaryScrim&&!it.localScrim
+                        }
+                        captureBlock("eink",routeBlock("DOCK",false),stablePalette)
+                        assertTrue(startBlock.block!=null)
+                        File(out,"$name-metrics.txt").appendText("READER_PRIMARY_COLORED_BLOCK_NATIVE_CALLBACKS_PASS\n")
+                        return@use
                     }
                     await(scenario, tag, "real cover, measured local source and initial raw sample") {
                         it.coverReady && !it.coverFallbackRequested && it.localScrim && !it.ordinaryScrim && it.sample?.sampleAvailable == true

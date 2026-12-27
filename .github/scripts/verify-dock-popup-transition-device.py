@@ -8,6 +8,15 @@ import sys
 from pathlib import Path
 
 validate_png = runpy.run_path(str(Path(__file__).with_name("compose-qa-verify.py")))["validate_png"]
+# Shared exact V1 validator. The historical default still consumes only its
+# original schema. Source-pinned V1 wrappers must lock this helper blob too.
+_primary=runpy.run_path(str(Path(__file__).with_name("verify-dock-acquisition-device.py")))
+PRIMARY_BLOCK_V1=_primary["PRIMARY_BLOCK_V1"]
+validate_primary_block=_primary["validate_primary_block"]
+primary_probe=_primary["primary_probe"]
+primary_stable=_primary["primary_stable"]
+primary_pixels=_primary["primary_pixels"]
+primary_owner_geometry=_primary["primary_owner_geometry"]
 DIAGNOSTIC_METHOD="io.legado.app.ui.book.read.PlayerRawOpticsDeviceTest#ttsMiuixLightActualDockPopupTransitionDiagnostic"
 OWNERS=(("single","DOCK",1),("dual","SHEET",2),("triple","MODAL",3))
 STAGES=tuple((prefix+"-"+suffix,owner,count) for prefix,owner,count in OWNERS for suffix in ("a","idle","b"))
@@ -56,15 +65,16 @@ def valid_rect(r):
 def ready(p,count):
     return len(p["regions"])==count and all(r["static"] and r["recorded"]>0 for r in p["regions"]) and p["regions"][0]["drawn"]==p["regions"][0]["reserved"]>0
 
-def probe(p,final=False):
+def probe(p,final=False,primary_v1=False):
     assert isinstance(p,dict)
     integer(p["timeMs"])
     if p["present"] is False:
         assert not final and set(p)=={"timeMs","present"}
         return
-    assert p["present"] is True and set(p)=={"timeMs","present","owner","rect","roi","density","animatorsEnabled","eInk","acquisitionMatches","acquisition",
+    assert p["present"] is True and set(p)==({"timeMs","present","owner","rect","roi","density","animatorsEnabled","eInk","acquisitionMatches","acquisition",
         "presentation","raw","maskTag","glyphLayouts","glyphs","glyphHits","overlayOverlap","regions",
-        "drawMatches","actualDraw","palette","scrimMatches","scrimAlpha"}
+        "drawMatches","actualDraw","palette","scrimMatches","scrimAlpha"} | ({"primaryBlock","primaryBlockOccluders"} if primary_v1 else set()))
+    primary_probe(p,final,primary_v1)
     assert p["owner"] is None or p["owner"] in ("DOCK","SHEET","MODAL","NONE")
     rect_ok=valid_rect(p["rect"]);roi_ok=valid_rect(p["roi"])
     if final:assert rect_ok and roi_ok and p["density"]==3.5
@@ -145,7 +155,7 @@ def classify(record,draws,observations):
             "observedInlineScrimAlphas":sorted(set(scrim)),
             "actualDraws":fresh}
 
-def verify(path):
+def verify(path,primary_v1=False):
     root=Path(path)
     pngs={f"{label}-{stage}.png" for label,*_ in EVENTS for stage in ("before","early","settled")}
     assert {f.name for f in root.iterdir()}==pngs|{"transition.json","cleanup.txt"},"missing or extra evidence"
@@ -153,7 +163,7 @@ def verify(path):
     for f in pngs:validate_png(root/f,True,(1440,3168))
     records=json.loads((root/"transition.json").read_text(),object_pairs_hook=unique_dict)
     assert isinstance(records,list) and len(records)==4
-    result=[]
+    result=[];reference=None
     for r,(label,tag,owner,count,to,to_count) in zip(records,EVENTS):
         assert set(r)=={"label","tag","from","fromCount","to","toCount","touch","before","downMs","downEndMs","upMs",
             "upEndMs","earlyStartMs","earlyEndMs","earlyBefore","earlyAfter","settled","frames"}
@@ -162,13 +172,13 @@ def verify(path):
         integer(r["touch"][0],0,1439);integer(r["touch"][1],0,3167)
         times=[integer(r[k]) for k in ("downMs","downEndMs","upMs","upEndMs","earlyStartMs","earlyEndMs")]
         assert times==sorted(times)
-        for name in ("before","settled"):probe(r[name],True)
+        for name in ("before","settled"):probe(r[name],True,primary_v1)
         for name,bound in (("earlyBefore","earlyStartMs"),("earlyAfter","earlyEndMs")):
             p=r[name]
             # The read is an already committed observation, not a synchronous
             # pre-screenshot semantics traversal. Missing or stale is explicit.
             if p is not None:
-                probe(p);assert p["timeMs"]<=r[bound],"early observation time is after capture boundary"
+                probe(p,primary_v1=primary_v1);assert p["timeMs"]<=r[bound],"early observation time is after capture boundary"
         assert r["before"]["owner"]==owner and r["settled"]["owner"]==to
         assert r["before"]["timeMs"]<=r["downMs"] and r["settled"]["timeMs"]>=r["earlyEndMs"]
         assert r["earlyStartMs"]-r["upEndMs"]<=500,"early display snapshot too late"
@@ -181,7 +191,7 @@ def verify(path):
             a=integer(frame["preMs"]);b=integer(frame["commitMs"],max(a,prev[1]))
             c=integer(frame["observedMs"],max(b,prev[2]));prev=(a,b,c)
             for name,t in (("pre",a),("post",c)):
-                p=frame[name];probe(p);assert p["timeMs"]==t
+                p=frame[name];probe(p,primary_v1=primary_v1);assert p["timeMs"]==t
                 early_obs.append(p)
                 if p["present"] and p["actualDraw"] is not None:
                     d=p["actualDraw"];k=(d["handleToken"],d["sequence"])
@@ -193,16 +203,43 @@ def verify(path):
         observed=early_obs+[r["earlyBefore"],r["earlyAfter"]]
         draws=sorted(actual.values(),key=lambda d:(d["atMs"],d["handleToken"],d["sequence"]))
         findings=classify(r,draws,observed)
+        if primary_v1:
+            before,settled=r["before"],r["settled"]
+            if reference is None:reference=before["primaryBlock"]
+            primary_stable([before,settled]+observed,reference)
+            primary_owner_geometry(owner,before["primaryBlockOccluders"],count)
+            primary_owner_geometry(to,settled["primaryBlockOccluders"],to_count)
+            bands_before=primary_pixels(root/f"{label}-before.png",reference,before["primaryBlockOccluders"])
+            bands_settled=primary_pixels(root/f"{label}-settled.png",reference,settled["primaryBlockOccluders"])
+            if owner=="DOCK":assert all(x["status"]=="MATCH" for x in bands_before)
+            if to=="DOCK":assert all(x["status"]=="MATCH" for x in bands_settled)
+            # A modal can cover the button. Only matching, current evidence on
+            # both boundaries may authorize omission of intersected side bands.
+            ea,eb=r["earlyBefore"],r["earlyAfter"]
+            timely_geometry=(ea is not None and eb is not None and ea["present"] and eb["present"] and
+                r["upMs"]<=ea["timeMs"]<=r["earlyStartMs"] and r["earlyStartMs"]-ea["timeMs"]<=300 and
+                r["earlyStartMs"]<=eb["timeMs"]<=r["earlyEndMs"] and
+                ea["primaryBlockOccluders"]==eb["primaryBlockOccluders"])
+            early_occluders=ea["primaryBlockOccluders"] if timely_geometry else []
+            bands_early=primary_pixels(root/f"{label}-early.png",reference,early_occluders,strict=bool(timely_geometry))
+            findings.update(primaryBlock=reference,primaryBlockPixels={"before":bands_before,"early":bands_early,"settled":bands_settled},
+                earlyPrimaryOcclusionProof="CURRENT_MATCHED_HIERARCHY" if timely_geometry else "UNPROVED_NO_TIMELY_MATCHED_HIERARCHY",
+                earlyPrimaryColorDisposition="UNPROVED" if not timely_geometry or any(x["status"]=="UNPROVED_COLOR" for x in bands_early) else
+                    "OCCLUSION_BOUNDED" if any(x["status"]=="OCCLUDED_NOT_EVALUATED" for x in bands_early) else "VISIBLE_BLOCK_MATCH")
         findings.update({"event":label,"firstEarlyCommittedMs":min(commits)-r["upMs"],
                          "earlyScreenshotStartAfterUpMs":r["earlyStartMs"]-r["upMs"],
                          "earlyBeforeObservationMs":None if r["earlyBefore"] is None else r["earlyBefore"]["timeMs"],
                          "earlyAfterObservationMs":None if r["earlyAfter"] is None else r["earlyAfter"]["timeMs"],
                          "dockGeometryStable":r["before"]["rect"]==r["settled"]["rect"]})
         result.append(findings)
-    print(json.dumps({"diagnostic_collection":"PASS","full_optical_acceptance":"NOT_EVALUATED",
-        "whole_display_visual_review":"REQUIRED","scope_results":result,"fixture_cleanup":"PASS"},indent=2))
+    verdict={"diagnostic_collection":"PASS","full_optical_acceptance":"NOT_EVALUATED",
+        "whole_display_visual_review":"REQUIRED","scope_results":result,"fixture_cleanup":"PASS"}
+    if primary_v1:verdict.update(primary_block_schema="V1",primary_block=reference,
+        early_primary_continuity="UNPROVED" if any(x["earlyPrimaryColorDisposition"]=="UNPROVED" for x in result) else "BOUNDED")
+    print(json.dumps(verdict,indent=2))
 if __name__=="__main__":
-    if len(sys.argv)!=3:sys.exit("usage: verify-dock-popup-transition-device.py EVIDENCE_DIR INSTRUMENTATION_LOG")
-    try:verify_instrumentation(sys.argv[2]);verify(sys.argv[1])
+    if len(sys.argv) not in (3,4) or len(sys.argv)==4 and sys.argv[3]!=PRIMARY_BLOCK_V1:
+        sys.exit("usage: verify-dock-popup-transition-device.py EVIDENCE_DIR INSTRUMENTATION_LOG [--primary-block-v1]")
+    try:verify_instrumentation(sys.argv[2]);verify(sys.argv[1],len(sys.argv)==4)
     except (AssertionError,OSError,ValueError,TypeError,KeyError) as e:
         print("DOCK_POPUP_TRANSITION_INCOMPLETE:",e,file=sys.stderr);sys.exit(2)

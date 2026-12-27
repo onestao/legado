@@ -1,5 +1,8 @@
 package io.legado.app.ui.book.read
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.content.Context
 import android.database.ContentObserver
 import android.graphics.Canvas
@@ -12,6 +15,7 @@ import android.view.MotionEvent
 import android.view.ViewGroup
 import android.view.View
 import android.view.ViewTreeObserver
+import android.view.animation.DecelerateInterpolator
 import android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
 import android.widget.FrameLayout
 import android.widget.SeekBar
@@ -60,6 +64,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -67,6 +72,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.dp
@@ -208,6 +214,7 @@ class ReadMenu @JvmOverloads constructor(
 
     fun runMenuIn(anim: Boolean = !AppConfig.isEInkMode) {
         if (!mayReopenReaderMenu(closeEpoch != null, onMenuOutEnd != null)) return
+        val reopening = closeEpoch != null
         menuEpoch.advance()
         closeEpoch = null
         onMenuOutEnd = null
@@ -215,6 +222,12 @@ class ReadMenu @JvmOverloads constructor(
         // Withhold a fresh optical presentation before the first visible frame.
         // Repeated show requests while already mounted must not restart admission.
         if (!presentationStarted) beginMenuPresentation()
+        else if (reopening && openingPhase != ReaderMenuOpeningPhase.LEGACY_SOLID) {
+            // Reversing a close may resume unfinished foreground motion in the
+            // same mounted epoch; it cannot restart admission or rescale a settled menu.
+            if (menuAnimationEnabled && stagedEntranceScale < 1f) stagedEntrancePending = true
+            else if (!menuAnimationEnabled) stopStagedEntrance(reset = true)
+        }
         callBack.onMenuShow()
         this.visibility = VISIBLE
         // ComposeView may compose immediately on attach. Supply the final
@@ -234,6 +247,7 @@ class ReadMenu @JvmOverloads constructor(
         }
         val token = menuEpoch.advance()
         closeEpoch = token
+        stopStagedEntrance(reset = false)
         cancelOpeningLayoutAdmission()
         if (io.legado.app.BuildConfig.DEBUG) cancelFirstVisibleFrameForTest()
         this.onMenuOutEnd = onMenuOutEnd
@@ -357,6 +371,88 @@ class ReadMenu @JvmOverloads constructor(
     private val menuEpoch = ReaderPresentationEpoch()
     private var closeEpoch by mutableStateOf<Long?>(null)
     private var menuAnimationEnabled by mutableStateOf(!AppConfig.isEInkMode)
+    // A staged glass menu needs final native sample coordinates from its first
+    // layout. Move only the independent Compose foreground visually, leaving
+    // both native glass layers, status inset, panel bounds and contrast fixed.
+    private var stagedEntranceScale by mutableFloatStateOf(1f)
+    private var stagedEntrancePending = false
+    private var stagedEntranceAnimator: ValueAnimator? = null
+    private var stagedEntranceStartedMs: Long? = null
+    private var stagedEntranceFinishedMs: Long? = null
+    private var stagedEntranceIntermediateUpdates = 0
+
+    private fun stopStagedEntrance(reset: Boolean) {
+        stagedEntrancePending = false
+        val animator = stagedEntranceAnimator
+        stagedEntranceAnimator = null // invalidate callbacks before cancel
+        animator?.cancel()
+        if (reset) stagedEntranceScale = 1f
+    }
+
+    private fun prepareStagedEntrance(eligible: Boolean) {
+        stopStagedEntrance(reset = true)
+        if (io.legado.app.BuildConfig.DEBUG) {
+            stagedEntranceStartedMs = null
+            stagedEntranceFinishedMs = null
+            stagedEntranceIntermediateUpdates = 0
+        }
+        if (eligible && menuAnimationEnabled) {
+            stagedEntranceScale = .94f
+            stagedEntrancePending = true
+        }
+    }
+
+    private fun startStagedEntranceAfterDraw() {
+        if (!stagedEntrancePending || menuDrawWithheld || closeEpoch != null ||
+            !presentationStarted || visibility != VISIBLE || !isShown) return
+        stagedEntrancePending = false
+        if (!readerMotionEnabled(context, menuAnimationEnabled)) {
+            stagedEntranceScale = 1f
+            return
+        }
+        val epoch = presentationEpoch
+        val animator = ValueAnimator.ofFloat(stagedEntranceScale, 1f)
+        animator.duration = 180L
+        animator.interpolator = DecelerateInterpolator()
+        animator.addUpdateListener { value ->
+            if (stagedEntranceAnimator === animator && presentationEpoch == epoch && closeEpoch == null) {
+                val scale = (value.animatedValue as Float).coerceIn(.94f,1f)
+                stagedEntranceScale = scale
+                if (io.legado.app.BuildConfig.DEBUG && scale > .94f && scale < 1f)
+                    stagedEntranceIntermediateUpdates++
+            }
+        }
+        animator.addListener(object : AnimatorListenerAdapter() {
+            override fun onAnimationEnd(animation: Animator) {
+                if (stagedEntranceAnimator === animator && presentationEpoch == epoch && closeEpoch == null) {
+                    stagedEntranceScale = 1f
+                    stagedEntranceAnimator = null
+                    if (io.legado.app.BuildConfig.DEBUG) stagedEntranceFinishedMs = SystemClock.uptimeMillis()
+                }
+            }
+        })
+        stagedEntranceAnimator = animator
+        if (io.legado.app.BuildConfig.DEBUG) stagedEntranceStartedMs = SystemClock.uptimeMillis()
+        animator.start()
+    }
+
+    // Read state in the graphics layer only; no per-frame recomposition,
+    // remeasure, native host movement, alpha fade or source capture churn.
+    private fun Modifier.stagedEntranceForeground() = graphicsLayer {
+        scaleX = stagedEntranceScale
+        scaleY = stagedEntranceScale
+    }
+
+    internal data class StagedEntranceObservation(
+        val scale: Float, val pending: Boolean, val running: Boolean,
+        val startedMs: Long?, val finishedMs: Long?, val intermediateUpdates: Int
+    )
+
+    internal val stagedEntranceForTest: StagedEntranceObservation?
+        get() = if (io.legado.app.BuildConfig.DEBUG) StagedEntranceObservation(
+            stagedEntranceScale,stagedEntrancePending,stagedEntranceAnimator != null,
+            stagedEntranceStartedMs,stagedEntranceFinishedMs,stagedEntranceIntermediateUpdates
+        ) else null
     private var onMenuOutEnd: (() -> Unit)? = null
     private var contentObserver: ContentObserver? = null
 
@@ -490,7 +586,8 @@ class ReadMenu @JvmOverloads constructor(
 
     /** Instrumentation-only first actual dispatch handoff. No polling, JSON or capture on UI. */
     internal data class FirstVisibleObservation(
-        val receipt: ReaderMenuOpeningReceipt, val stages: OpeningStageTrace?
+        val receipt: ReaderMenuOpeningReceipt, val stages: OpeningStageTrace?,
+        val motion: StagedEntranceObservation
     )
     private data class FirstVisibleObserver(
         val epoch: Long, val deliver: (FirstVisibleObservation) -> Unit
@@ -562,6 +659,7 @@ class ReadMenu @JvmOverloads constructor(
             else -> null
         }
         val eligible = initialFallbackReason == null
+        prepareStagedEntrance(eligible)
         openingPhase = if (eligible) ReaderMenuOpeningPhase.WAITING else ReaderMenuOpeningPhase.LEGACY_SOLID
         setMenuDrawWithheld(eligible)
     }
@@ -570,6 +668,7 @@ class ReadMenu @JvmOverloads constructor(
         cancelOpeningLayoutAdmission()
         if (io.legado.app.BuildConfig.DEBUG) cancelFirstVisibleFrameForTest()
         openingDrawReady = null
+        stopStagedEntrance(reset = true)
         setMenuDrawWithheld(false)
         withheldGesture = false
         presentationStarted = false
@@ -604,7 +703,8 @@ class ReadMenu @JvmOverloads constructor(
                 firstVisibleObserverForTest = null
                 if (observer != null && observer.epoch == presentationEpoch && presentationStarted &&
                     closeEpoch == null && isShown)
-                    observer.deliver(FirstVisibleObservation(checkNotNull(openingPresentationForTest),openingStageTrace))
+                    observer.deliver(FirstVisibleObservation(checkNotNull(openingPresentationForTest),openingStageTrace,
+                        checkNotNull(stagedEntranceForTest)))
                 android.util.Log.d("LegadoReaderMenuGlass", "opening epoch=$presentationEpoch firstVisible=" +
                     "${firstVisibleFrame?.phase} elapsedMs=${checkNotNull(firstVisibleMs)-presentationStartedMs} " +
                     "topReady=${firstVisibleFrame?.topReady} bottomReady=${firstVisibleFrame?.bottomReady} " +
@@ -612,6 +712,7 @@ class ReadMenu @JvmOverloads constructor(
                     "fallback=$initialFallbackReason suppressedDraws=$suppressedDraws")
             }
         }
+        startStagedEntranceAfterDraw()
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
@@ -675,6 +776,7 @@ class ReadMenu @JvmOverloads constructor(
         var bottomNativeReady by remember { mutableStateOf(false) }
         val phase = openingPhase
         val staged = phase != ReaderMenuOpeningPhase.LEGACY_SOLID
+        val foregroundMotion = if (staged && menuAnimationEnabled) Modifier.stagedEntranceForeground() else Modifier
         // Intentional preference edits *after* the opening may still change
         // the live material; only automatic late initial admission is latched.
         val currentPreferences = OpeningPreferences(settings.glass,topSetting,bottomSetting)
@@ -999,7 +1101,7 @@ class ReadMenu @JvmOverloads constructor(
                                 }
                             }
                             val surfaceColor = if (prepareTop) Color.Transparent else style.surface
-                            Column(Modifier.fillMaxWidth().background(surfaceColor)) {
+                            Column(Modifier.fillMaxWidth().background(surfaceColor).then(foregroundMotion)) {
                     // Toolbar（书名 + 换源/刷新/缓存 + 三点菜单）
                     ReadMenuTitleBar(
                         state = ReadMenuTitleBarState(
@@ -1105,7 +1207,7 @@ class ReadMenu @JvmOverloads constructor(
                             }
                         }
                     } else null
-                ReadMenuBottomPanel(style = bottomStyle, backdrop = layer, onSize = {
+                ReadMenuBottomPanel(style = bottomStyle, backdrop = layer, foregroundModifier = foregroundMotion, onSize = {
                     if (io.legado.app.BuildConfig.DEBUG) noteOpeningMeasure(ReaderMenuGlassSlot.BOTTOM,it)
                     if (measuredBottom != it) measuredBottom = it
                 })
@@ -1118,6 +1220,7 @@ class ReadMenu @JvmOverloads constructor(
     private fun ReadMenuBottomPanel(
         style: AppDialogStyle,
         backdrop: (@Composable BoxScope.() -> Unit)? = null,
+        foregroundModifier: Modifier = Modifier,
         onSize: (IntSize) -> Unit
     ) {
         val layout = if (directReader) {
@@ -1143,6 +1246,7 @@ class ReadMenu @JvmOverloads constructor(
             style = style,
             modifier = Modifier.heightIn(max = maxHeight * 0.66f).onSizeChanged(onSize),
             backdrop = backdrop,
+            foregroundModifier = foregroundModifier,
             onBounds = { coordinates ->
                 val pos = coordinates.localToWindow(androidx.compose.ui.geometry.Offset.Zero)
                 val size = coordinates.size

@@ -713,6 +713,30 @@ jobs:
           # by the marker. A marker omitting the suite cannot silently run only old tests.
           source_suite=subprocess.run(['git','cat-file','-e',pin['build_head']+':.github/scripts/verify-phase4-device.py'],capture_output=True).returncode==0
           assert source_suite==has_phase4, 'Exact source and device suite differ'
+          # Reader primary's native colored block replaces only the old reader
+          # center optics contract. Select its verifier mode from reviewed exact
+          # source blobs, never from a marker, mutable receipt or APK label.
+          primary_block_v1=False
+          if has_phase4:
+              primary_test='app/src/androidTest/java/io/legado/app/ui/book/read/PlayerRawOpticsDeviceTest.kt'
+              primary_text=git('show',pin['build_head']+':'+primary_test)
+              primary_block_v1='READER_PRIMARY_COLORED_BLOCK_NATIVE_CALLBACKS_PASS' in primary_text
+              if primary_block_v1:
+                  primary_locks={
+                      primary_test:'01f36cf7426a8e990687d1ad490e9939d15ac46a',
+                      'app/src/main/java/io/legado/app/ui/book/read/ReadAloudPlayerPanel.kt':'1bd023f27970b27198f01d80ac35bc20da5151da',
+                      'app/src/main/java/io/legado/app/ui/book/read/PlayerControlTones.kt':'c087457b884b1321bc4b0f5f2d2729a8e04a62d0',
+                      'app/src/main/java/io/legado/app/ui/book/read/PlayerVisualShell.kt':'5cf69f3e480ca049621d4f54b8cc0dce015f8956',
+                      'app/src/test/java/io/legado/app/ui/book/read/PlayerControlTonesTest.kt':'77d53b9f764e8152c217e4d1b1fde07dc9ccd8d2',
+                      '.github/scripts/run-adaptive-feather-device.sh':'5b33affc9c879fd1cbffdc41bdc68640db84e34f',
+                      '.github/scripts/run-dock-acquisition-device.sh':'3a2f572145cace83d7a1d9bb9b9b757493c56d97',
+                      '.github/scripts/run-dock-popup-transition-device.sh':'3d82bce16f26de02a86a070cebdfd1deb3b429c8',
+                      '.github/scripts/verify-dock-acquisition-device.py':'a7c3456260391bcf88c5f46f9fad3e42bb765ebf',
+                      '.github/scripts/verify-dock-popup-transition-device.py':'398ba99c25e001be4e6b8af7505bf88e3d65874b',
+                      '.github/scripts/verify-adaptive-feather-device.py':'376db628008d5305b7b06edd3c01c243f9e885d8',
+                      '.github/scripts/verify-phase4-device.py':'9beec356d0b8f5b33a59a4a12252b26542ea63a6'}
+                  assert all(git('rev-parse',ref+':'+path)==sha for path,sha in primary_locks.items()
+                             for ref in (pin['build_head'],'HEAD')), 'Unreviewed reader primary V1 source or verifier'
           reader_suite=subprocess.run(['git','cat-file','-e',pin['build_head']+':.github/scripts/verify-reader-glass-device.py'],capture_output=True).returncode==0
           assert reader_suite==has_reader_glass, 'Exact source requires its reader-glass diagnostic suite'
           # Physical OS Back case is source-selected, never a marker's optional omission.
@@ -765,6 +789,7 @@ jobs:
               fp.write(f"has_instrumentation={'true' if inst else 'false'}\n")
               fp.write(f"has_g0={'true' if has_g0 or has_phase4 else 'false'}\n")
               fp.write(f"has_phase4={'true' if has_phase4 else 'false'}\n")
+              fp.write(f"primary_block_v1={'true' if primary_block_v1 else 'false'}\n")
               fp.write(f"has_reader_glass={'true' if has_reader_glass else 'false'}\n")
               fp.write(f"has_predictive_system={'true' if has_predictive_system else 'false'}\n")
               fp.write(f"offset_control_retry={'true' if offset_control_retry else 'false'}\n")
@@ -1418,7 +1443,9 @@ jobs:
           mkdir -p "$out"
           printf '%s\n' 'NOT_PROVED: adaptive feather only' > "$out/summary.txt"
           set +e
-          bash .github/scripts/run-adaptive-feather-device.sh "$serial" "$out" > "$out/wrapper.log" 2>&1
+          primary_args=()
+          if [ "${{ steps.pin.outputs.primary_block_v1 }}" = true ]; then primary_args=(--primary-block-v1); fi
+          bash .github/scripts/run-adaptive-feather-device.sh "$serial" "$out" "${primary_args[@]}" > "$out/wrapper.log" 2>&1
           code=$?
           set -e
           printf '%s\n' "$code" > "$out/wrapper.exit"
@@ -1430,7 +1457,7 @@ jobs:
           cmp "$out/guest-evidence-files.txt" "$out/expected-evidence-files.txt"
           test "$(wc -l < "$out/evidence-sha256.txt")" -eq 8
           (cd "$out/adaptive-feather" && sha256sum -c ../evidence-sha256.txt)
-          python3 .github/scripts/verify-adaptive-feather-device.py "$out/adaptive-feather" "$out/instrumentation-adaptive-feather.txt" > "$out/final-gate.json"
+          python3 .github/scripts/verify-adaptive-feather-device.py "$out/adaptive-feather" "$out/instrumentation-adaptive-feather.txt" "${primary_args[@]}" > "$out/final-gate.json"
           printf '%s\n' 'PASS high-DPI adaptive feather receipts; whole-display visual review REQUIRED; full PixelCopy optical acceptance NOT_EVALUATED' > "$out/summary.txt"
       - name: Dock acquisition diagnostic receipt only
         if: ${{ steps.pin.outputs.dock_only == 'true' }}
@@ -1451,7 +1478,9 @@ jobs:
           mkdir -p "$out"
           printf '%s\n' 'NOT_PROVED: dock acquisition diagnostic only' > "$out/summary.txt"
           set +e
-          bash .github/scripts/run-dock-acquisition-device.sh "$serial" "$out" > "$out/wrapper.log" 2>&1
+          primary_args=()
+          if [ "${{ steps.pin.outputs.primary_block_v1 }}" = true ]; then primary_args=(--primary-block-v1); fi
+          bash .github/scripts/run-dock-acquisition-device.sh "$serial" "$out" "${primary_args[@]}" > "$out/wrapper.log" 2>&1
           code=$?
           set -e
           printf '%s\n' "$code" > "$out/wrapper.exit"
@@ -1463,7 +1492,7 @@ jobs:
           cmp "$out/guest-evidence-files.txt" "$out/expected-evidence-files.txt"
           test "$(wc -l < "$out/evidence-sha256.txt")" -eq 11
           (cd "$out/dock-acquisition" && sha256sum -c ../evidence-sha256.txt)
-          python3 .github/scripts/verify-dock-acquisition-device.py "$out/dock-acquisition" "$out/instrumentation-dock-acquisition.txt" > "$out/final-gate.json"
+          python3 .github/scripts/verify-dock-acquisition-device.py "$out/dock-acquisition" "$out/instrumentation-dock-acquisition.txt" "${primary_args[@]}" > "$out/final-gate.json"
           printf '%s\n' 'PASS dock acquisition DIAGNOSTIC COLLECTION only; whole-display visual review REQUIRED; full optical acceptance NOT_EVALUATED' > "$out/summary.txt"
       - name: Prepare exact startup-pair sanitized monitor
         if: ${{ steps.pin.outputs.startup_pair_only == 'true' }}
@@ -2275,7 +2304,9 @@ jobs:
           mkdir -p "$out"
           printf '%s\n' 'NOT_PROVED: player popup transition diagnostic only' > "$out/summary.txt"
           set +e
-          bash .github/scripts/run-dock-popup-transition-device.sh "$serial" "$out" > "$out/wrapper.log" 2>&1
+          primary_args=()
+          if [ "${{ steps.pin.outputs.primary_block_v1 }}" = true ]; then primary_args=(--primary-block-v1); fi
+          bash .github/scripts/run-dock-popup-transition-device.sh "$serial" "$out" "${primary_args[@]}" > "$out/wrapper.log" 2>&1
           code=$?
           set -e
           printf '%s\n' "$code" > "$out/wrapper.exit"
@@ -2287,7 +2318,7 @@ jobs:
           cmp "$out/guest-evidence-files.txt" "$out/expected-evidence-files.txt"
           test "$(wc -l < "$out/evidence-sha256.txt")" -eq 14
           (cd "$out/dock-popup-transition" && sha256sum -c ../evidence-sha256.txt)
-          python3 .github/scripts/verify-dock-popup-transition-device.py "$out/dock-popup-transition" "$out/instrumentation-dock-popup-transition.txt" > "$out/final-gate.json"
+          python3 .github/scripts/verify-dock-popup-transition-device.py "$out/dock-popup-transition" "$out/instrumentation-dock-popup-transition.txt" "${primary_args[@]}" > "$out/final-gate.json"
           printf '%s\n' 'PASS popup transition DIAGNOSTIC COLLECTION only; per-event UNPROVED retained; whole-display visual review REQUIRED; full optical acceptance NOT_EVALUATED' > "$out/summary.txt"
       - name: Run exact same-build Compose and native Window PixelCopy tests
         if: ${{ steps.pin.outputs.has_instrumentation == 'true' && steps.pin.outputs.target_only != 'true' }}
@@ -2302,6 +2333,9 @@ jobs:
             # This fresh disposable guest must have no retained device results.
             timeout 15 adb shell run-as "$PKG" test ! -e files/visual-device-instrumentation
           fi
+          export PRIMARY_BLOCK_V1="${{ steps.pin.outputs.primary_block_v1 }}"
+          primary_args=()
+          if [ "$PRIMARY_BLOCK_V1" = true ]; then primary_args=(--primary-block-v1); fi
           OLD_CLASS=io.legado.app.ui.widget.compose.LegadoBackdropDeviceTest
           G0_CLASS=io.legado.app.ui.widget.compose.LiquidNavigationPrototypeDeviceTest
           old_filter="$OLD_CLASS#hardwareBackdropTracksSourceAndReleasesWhenOff,$OLD_CLASS#nativeLensSamplesOnlyConsumerRegion"
@@ -2334,11 +2368,12 @@ jobs:
               for file in "${g0_files[@]}"; do pull_evidence "$file"; done
             else
               while IFS= read -r file; do pull_evidence "$file"; done < <(python3 - "$group" <<'PYFILES'
-          import runpy, sys
+          import os, runpy, sys
           group=sys.argv[1]
           phase4=runpy.run_path('.github/scripts/verify-phase4-device.py')
-          if group in phase4['FILES']:
-              print('\n'.join(phase4['FILES'][group]))
+          files=phase4['phase4_files'](True) if os.environ['PRIMARY_BLOCK_V1']=='true' else phase4['FILES']
+          if group in files:
+              print('\n'.join(files[group]))
               if group=='g1-main':
                   print('g1-main/main-deadline.txt')
                   for engine in ('miuix','material_expressive'):
@@ -2582,7 +2617,7 @@ jobs:
           fi
           if [ "${{ steps.pin.outputs.has_phase4 }}" = true ]; then
             # Exact names authored by the device methods; retain partial real evidence.
-            while IFS= read -r file; do pull_evidence "$file"; done < <(python3 .github/scripts/verify-phase4-device.py files)
+            while IFS= read -r file; do pull_evidence "$file"; done < <(python3 .github/scripts/verify-phase4-device.py files "${primary_args[@]}")
             # Diagnostic-only: required exact screenshots and metrics remain unchanged.
             pull_evidence g1-main/main-deadline.txt
             # Optional measured source diagnostics: never substitute a frame
@@ -2608,7 +2643,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          HAS_G0="${{ steps.pin.outputs.has_g0 }}" HAS_PHASE4="${{ steps.pin.outputs.has_phase4 }}" HAS_READER_GLASS="${{ steps.pin.outputs.has_reader_glass }}" HAS_PREDICTIVE_SYSTEM="${{ steps.pin.outputs.has_predictive_system }}" python3 - <<'PY'
+          HAS_G0="${{ steps.pin.outputs.has_g0 }}" HAS_PHASE4="${{ steps.pin.outputs.has_phase4 }}" HAS_READER_GLASS="${{ steps.pin.outputs.has_reader_glass }}" HAS_PREDICTIVE_SYSTEM="${{ steps.pin.outputs.has_predictive_system }}" PRIMARY_BLOCK_V1="${{ steps.pin.outputs.primary_block_v1 }}" python3 - <<'PY'
           import os, collections, re
           from pathlib import Path
           out=Path('visual-device-results')
@@ -2671,7 +2706,8 @@ jobs:
                   import runpy
                   phase4=runpy.run_path('.github/scripts/verify-phase4-device.py')
                   verify_phase4=phase4['verify_phase4']
-                  verify_phase4(out, verify)
+                  if os.environ['PRIMARY_BLOCK_V1']=='true':verify_phase4(out, verify, True)
+                  else:verify_phase4(out, verify)
               except (AssertionError,OSError,ValueError) as exc:
                   failures.append('Phase4 production/backend optics: '+str(exc))
           total=9 if os.environ['HAS_PHASE4']=='true' else (3 if os.environ['HAS_G0']=='true' else 2)

@@ -7,6 +7,12 @@ set -euo pipefail
 [[ "${1:-}" =~ ^emulator-[0-9]+$ ]]
 SERIAL="$1"
 OUT="${2:?dedicated output directory required}"
+# Explicit source-pinned V1 only; old two-argument invocation remains exact.
+primary_args=()
+if [[ "$#" == 3 ]]; then
+    [[ "$3" == --primary-block-v1 ]]
+    primary_args=(--primary-block-v1)
+else [[ "$#" == 2 ]]; fi
 mkdir -p "$OUT"
 PKG=io.legado.app.tts.test
 ADB=(adb -s "$SERIAL")
@@ -136,4 +142,4 @@ printf '%s\n' "${files[@]}" | LC_ALL=C sort > "$OUT/expected-evidence-files.txt"
 cmp "$OUT/guest-evidence-files.txt" "$OUT/expected-evidence-files.txt"
 (cd "$OUT/adaptive-feather" && sha256sum -c ../evidence-sha256.txt)
 offline
-python3 .github/scripts/verify-adaptive-feather-device.py "$OUT/adaptive-feather" "$OUT/instrumentation-adaptive-feather.txt" > "$OUT/adaptive-feather-gate.json"
+python3 .github/scripts/verify-adaptive-feather-device.py "$OUT/adaptive-feather" "$OUT/instrumentation-adaptive-feather.txt" "${primary_args[@]}" > "$OUT/adaptive-feather-gate.json"

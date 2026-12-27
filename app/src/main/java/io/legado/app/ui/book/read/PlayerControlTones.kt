@@ -13,6 +13,12 @@ internal object PlayerControlTones {
         return 0xff000000.toInt() or (mix(16) shl 16) or (mix(8) shl 8) or mix(0)
     }
 
+    /** Historic reader primary action: exact opaque theme RGB and readable ink. */
+    fun accentBlock(accent: Int, preferred: Int): Pair<Int, Int> {
+        val fill = accent or 0xff000000.toInt()
+        return fill to ink(preferred, fill)
+    }
+
     fun ink(preferred: Int, background: Int): Int {
         val color = preferred or 0xff000000.toInt()
         if (contrast(color, background) >= 4.5) return color

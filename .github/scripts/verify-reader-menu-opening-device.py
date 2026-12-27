@@ -85,6 +85,16 @@ def healthy(r,epoch=None):
     assert r["firstVisibleTopRevision"]==r["firstVisibleBottomRevision"],"first top and bottom producer generations differ"
     assert 0<=r["firstVisibleMs"]-r["startedMs"]<=1500,"opening exceeded bounded wait"
 
+MOTION_KEYS={"scale","pending","running","startedMs","finishedMs","intermediateUpdates"}
+def motion_receipt(m,scale,pending,running):
+    assert isinstance(m,dict) and set(m)==MOTION_KEYS
+    assert type(m["scale"]) in (int,float) and abs(m["scale"]-scale)<.0001
+    assert m["pending"] is pending and m["running"] is running
+    integer(m["intermediateUpdates"])
+    return m
+def unstarted_motion(m,scale=1.0,pending=False):
+    motion_receipt(m,scale,pending,False)
+    assert m["startedMs"] is None and m["finishedMs"] is None and m["intermediateUpdates"]==0
 def verify(path):
     root=Path(path)
     stages={f"open{i}-{s}.png" for i in (1,2) for s in ("closed","first","settled")}
@@ -113,12 +123,21 @@ def verify(path):
         # Extra diagnostic evidence, not a substitute for any original gate.
         d=all_receipts["diagnostics"][i-1]
         assert set(d)=={"open","tapMs","firstCaptureStartMs","firstCaptureEndMs","first","stagesAtFirst",
-                        "stagesAtSettled","settledObservedMs","lastStages"}
+                        "stagesAtSettled","settledObservedMs","lastStages",
+                        "motionAtFirst","motionAtSettled","motionAfterClose"}
         for k in ("open","tapMs","firstCaptureStartMs","firstCaptureEndMs","first"):assert d[k]==o[k]
         stage_keys={"topMeasure","bottomMeasure","positivePlanMs","topPixels","bottomPixels",
                     "topReadyCallbackMs","bottomReadyCallbackMs","topAdmittedReadyMs","bottomAdmittedReadyMs","drawProof"}
         first_stage=d["stagesAtFirst"];settled_stage=d["stagesAtSettled"];last_stage=d["lastStages"]
         settled_observed=integer(d["settledObservedMs"],first["firstVisibleMs"])
+        # This is motion state/render-layer update evidence, NOT actual display
+        # motion or a substitute for any first-frame optical gate.
+        unstarted_motion(d["motionAtFirst"],.94,True)
+        motion=motion_receipt(d["motionAtSettled"],1.0,False,False)
+        motion_start=integer(motion["startedMs"],first["firstVisibleMs"],settled_observed)
+        motion_finish=integer(motion["finishedMs"],motion_start+1,min(settled_observed,motion_start+1000))
+        integer(motion["intermediateUpdates"],1)
+        assert motion_receipt(d["motionAfterClose"],1.0,False,False)==motion
         for s in (first_stage,settled_stage,last_stage):
             assert isinstance(s,dict) and set(s)==stage_keys
             for k in ("topMeasure","bottomMeasure"):
@@ -218,17 +237,21 @@ def verify(path):
                        "firstCapturedAfterDrawMs":o["firstCaptureStartMs"]-first["firstVisibleMs"],
                        "committedTraceRows":len(t["rows"]),"bothLivePixelCharge":charges,
                        "sameReaderPage":True,"paletteStable":True,
+                       "foregroundMotionUpdated":True,"foregroundMotionDurationMs":motion_finish-motion_start,
                        "firstVisibleTopRevision":first["firstVisibleTopRevision"],"firstVisibleBottomRevision":first["firstVisibleBottomRevision"]})
     assert epochs[0]<epochs[1]
     c=all_receipts["pendingCancellation"]
-    assert set(c)=={"before","after","touchConsumed","focusAndAccessRestored","unmounted","sameReaderPage"}
+    assert set(c)=={"before","after","touchConsumed","focusAndAccessRestored","unmounted","sameReaderPage",
+                    "motionAfterCancel","reducedMotionPending","reducedMotionAfterCancel"}
+    for key in ("motionAfterCancel","reducedMotionPending","reducedMotionAfterCancel"):unstarted_motion(c[key])
     for k in ("touchConsumed","focusAndAccessRestored","unmounted","sameReaderPage"):assert c[k] is True
     r=receipt(c["before"]);a=receipt(c["after"],r["epoch"])
     assert r["epoch"]>epochs[-1] and r["phase"]=="WAITING" and r["withheld"] is True
     assert r["visibleDraws"]==0 and r["firstVisible"] is None and r["fallbackReason"] is None
     assert a["phase"]=="LEGACY_SOLID" and a["withheld"] is False and a["visibleDraws"]==0 and a["firstVisible"] is None
     print(json.dumps({"opening_receipt":"PASS","full_optical_acceptance":"NOT_EVALUATED",
-        "whole_display_visual_review":"REQUIRED","pending_owner_cancellation":"PASS","opens":result,"fixture_cleanup":"PASS"},indent=2))
+        "whole_display_visual_review":"REQUIRED","foreground_motion_display_review":"REQUIRED",
+        "foreground_motion_state":"PASS","pending_owner_cancellation":"PASS","opens":result,"fixture_cleanup":"PASS"},indent=2))
 if __name__=="__main__":
     if len(sys.argv)!=3:sys.exit("usage: verify-reader-menu-opening-device.py EVIDENCE_DIR INSTRUMENTATION_LOG")
     try:

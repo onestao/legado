@@ -7,6 +7,12 @@ set -euo pipefail
 [[ "${1:-}" =~ ^emulator-[0-9]+$ ]]
 SERIAL="$1"
 OUT="${2:?dedicated output directory required}"
+# Explicit source-pinned V1 only; old two-argument invocation remains exact.
+primary_args=()
+if [[ "$#" == 3 ]]; then
+    [[ "$3" == --primary-block-v1 ]]
+    primary_args=(--primary-block-v1)
+else [[ "$#" == 2 ]]; fi
 mkdir -p "$OUT"
 PKG=io.legado.app.tts.test
 ADB=(adb -s "$SERIAL")
@@ -136,4 +142,4 @@ printf '%s\n' "${files[@]}" | LC_ALL=C sort > "$OUT/expected-evidence-files.txt"
 cmp "$OUT/guest-evidence-files.txt" "$OUT/expected-evidence-files.txt"
 (cd "$OUT/dock-acquisition" && sha256sum -c ../evidence-sha256.txt)
 offline
-python3 .github/scripts/verify-dock-acquisition-device.py "$OUT/dock-acquisition" "$OUT/instrumentation-dock-acquisition.txt" > "$OUT/dock-acquisition-gate.json"
+python3 .github/scripts/verify-dock-acquisition-device.py "$OUT/dock-acquisition" "$OUT/instrumentation-dock-acquisition.txt" "${primary_args[@]}" > "$OUT/dock-acquisition-gate.json"
