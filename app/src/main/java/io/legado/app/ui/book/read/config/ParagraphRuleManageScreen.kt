@@ -17,6 +17,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -50,6 +52,7 @@ import io.legado.app.ui.widget.compose.AppManagementLazyColumn
 import io.legado.app.ui.widget.compose.AppManagementListRow
 import io.legado.app.ui.widget.compose.AppManagementMenuAction
 import io.legado.app.ui.widget.compose.AppManagementScaffold
+import io.legado.app.ui.widget.compose.LocalAppManagementMenuObserver
 import io.legado.app.ui.widget.compose.LegadoMiuixSwitch
 import io.legado.app.ui.widget.compose.rememberAppManagementPalette
 import sh.calvin.reorderable.ReorderableItem
@@ -76,6 +79,9 @@ internal fun ParagraphRuleManageScreen(
     onBeginDrag: () -> Unit,
     onMove: (Int, Int) -> Unit,
     onEndDrag: () -> Unit,
+    rootFrameEpoch: Int = 0,
+    onRootFrame: (Int, Boolean) -> Unit = { _, _ -> },
+    onMenuLease: ((Any, Boolean) -> Unit)? = null,
 ) {
     val canChangeData = loaded && !loading && !busy && !dragging
     val focus = LocalFocusManager.current
@@ -104,11 +110,15 @@ internal fun ParagraphRuleManageScreen(
         }
     }
     val canInteract = canChangeData && settledKeys == orderKeys && layoutMatches
+    // A committed composition with current layout keys, not a hardware
+    // draw receipt. Actual Android window evidence is verified separately.
+    SideEffect { onRootFrame(rootFrameEpoch, canInteract) }
     val reorderState = rememberReorderableLazyListState(lazyState) { from, to -> onMove(from.index, to.index) }
     val menu = listOf(
         AppManagementMenuAction(stringResource(R.string.import_str), enabled = canChangeData, onClick = onImport),
         AppManagementMenuAction(stringResource(R.string.help), onClick = onHelp)
     )
+    CompositionLocalProvider(LocalAppManagementMenuObserver provides onMenuLease) {
     AppManagementScaffold(
         title = stringResource(R.string.paragraph_rule_manage),
         selectedCount = 0,
@@ -219,5 +229,6 @@ internal fun ParagraphRuleManageScreen(
                 }
             }
         }
+    }
     }
 }

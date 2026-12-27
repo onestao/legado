@@ -70,6 +70,45 @@ class LegadoBackdropPolicyTest {
         assertTrue(tall.recorded.height < tall.rect.height)
         assertTrue(tall.recorded.width.toLong() * tall.recorded.height <= LegadoBackdropPolicy.MAX_CAPTURE_PIXELS)
         assertNull(LegadoBackdropPolicy.plan(source, Offset(-100f, 0f), IntSize(1328, 1000), 84))
+        // Actual dock detail band must not jump from a full 18dp to no
+        // transition solely because other independently live regions split
+        // the budget. Keep the old exact rectangle where it fits.
+        val cases = listOf(
+            Triple(IntSize(1008, 760), 47, 47),   // 1080, density 2.625
+            Triple(IntSize(1356, 820), 63, 49),   // 1440, density 3.5; triple LOW
+            Triple(IntSize(1332, 900), 81, 50),   // 1440, density 4.5; triple LOW
+        )
+        for ((consumer, requestedBand, tripleLowBand) in cases) {
+            val low = UiGlassBlurStrength.LOW.capturePixels
+            assertEquals(consumer.width * tripleLowBand,
+                LegadoBackdropPolicy.leadingFeatherPixels(consumer.width, consumer.height, requestedBand, low / 3))
+            for (strength in listOf(UiGlassBlurStrength.LOW, UiGlassBlurStrength.MEDIUM, UiGlassBlurStrength.HIGH)) {
+                val admitted = (1..3).map { owners ->
+                    val budget = strength.capturePixels / owners
+                    val charge = LegadoBackdropPolicy.leadingFeatherPixels(consumer.width, consumer.height, requestedBand, budget)
+                    val cap = minOf(100_000, budget / 4)
+                    assertTrue(charge > 0 && charge <= cap && charge % consumer.width == 0)
+                    assertTrue(charge / consumer.width <= minOf(consumer.height, requestedBand))
+                    // It is the maximal whole-row rectangle within the old cap.
+                    assertTrue(charge == consumer.width * minOf(consumer.height, requestedBand) ||
+                        charge.toLong() + consumer.width > cap)
+                    val plan = checkNotNull(LegadoBackdropPolicy.plan(source, Offset(42f, 2200f), consumer, 84, budget - charge))
+                    assertTrue(plan.recorded.width.toLong() * plan.recorded.height + charge <= budget)
+                    charge
+                }
+                assertTrue(admitted.zipWithNext().all { (larger, smaller) -> larger >= smaller })
+            }
+        }
+        assertEquals(1008 * 47, LegadoBackdropPolicy.leadingFeatherPixels(1008, 760, 47, 800_000))
+        assertEquals(1332 * 75, LegadoBackdropPolicy.leadingFeatherPixels(1332, 900, 81, 800_000))
+        assertEquals(1356 * 4, LegadoBackdropPolicy.leadingFeatherPixels(1356, 4, 63, 800_000))
+        assertEquals(0, LegadoBackdropPolicy.leadingFeatherPixels(0, 100, 20, 800_000))
+        assertEquals(0, LegadoBackdropPolicy.leadingFeatherPixels(100, 0, 20, 800_000))
+        assertEquals(0, LegadoBackdropPolicy.leadingFeatherPixels(100, 100, 0, 800_000))
+        assertEquals(0, LegadoBackdropPolicy.leadingFeatherPixels(100, 100, 20, 0))
+        assertEquals(0, LegadoBackdropPolicy.leadingFeatherPixels(100, 100, 20, 399))
+        assertEquals(0, LegadoBackdropPolicy.leadingFeatherPixels(Int.MAX_VALUE, Int.MAX_VALUE, Int.MAX_VALUE, Int.MAX_VALUE))
+        assertEquals(100_000, LegadoBackdropPolicy.leadingFeatherPixels(1, Int.MAX_VALUE, Int.MAX_VALUE, Int.MAX_VALUE))
     }
 
     @Test fun effectMustBeInsideRecordedRealSource() {

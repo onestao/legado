@@ -1,5 +1,7 @@
 package io.legado.app.ui.book.read.config
 
+import android.animation.ValueAnimator
+import android.os.Build
 import android.os.Bundle
 import android.view.View
 import androidx.compose.runtime.getValue
@@ -18,6 +20,7 @@ import io.legado.app.data.entities.ParagraphRule
 import io.legado.app.data.entities.ParagraphRuleVar
 import io.legado.app.help.http.newCallResponseBody
 import io.legado.app.help.http.importHttpClient as okHttpClient
+import io.legado.app.help.config.AppConfig
 import io.legado.app.model.ReadBook
 import io.legado.app.ui.file.HandleFileContract
 import io.legado.app.ui.association.ParagraphRuleImportPolicy
@@ -25,13 +28,9 @@ import io.legado.app.ui.association.ParagraphRulePackageParser
 import io.legado.app.ui.association.readLimitedImportText
 import io.legado.app.ui.login.SourceLoginActivity
 import io.legado.app.ui.widget.compose.setLegadoContent
-import io.legado.app.ui.widget.compose.showComposeChoiceListDialog
-import io.legado.app.ui.widget.compose.showComposeConfirmDialog
-import io.legado.app.ui.widget.compose.showComposeTextInputDialog
 import io.legado.app.utils.GSON
 import io.legado.app.utils.readBytes
 import io.legado.app.utils.sendToClip
-import io.legado.app.utils.showHelp
 import io.legado.app.utils.startActivity
 import io.legado.app.utils.toastOnUi
 import kotlinx.coroutines.CancellationException
@@ -66,6 +65,20 @@ class ParagraphRuleManageActivity : BaseActivity<ViewBinding>() {
     private var loadVersion = 0
     private var loadJob: Job? = null
     private val canInteract get() = loaded && !loading && !busy && !dragging
+    private val nativeBackEligible by lazy(LazyThreadSafetyMode.NONE) {
+        Build.VERSION.SDK_INT >= 34 && !AppConfig.isEInkMode && ValueAnimator.areAnimatorsEnabled()
+    }
+    override val usePlatformRootBack: Boolean get() = nativeBackEligible
+    private lateinit var ruleBack: ReaderRuleBackOwner
+    private var rootFrameEpoch by mutableStateOf(0)
+    private fun invalidateBackFrame() {
+        rootFrameEpoch++
+        if (::ruleBack.isInitialized) ruleBack.invalidateFrame(rootFrameEpoch)
+    }
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (::ruleBack.isInitialized) ruleBack.refresh()
+    }
 
     private val importDoc = registerForActivityResult(HandleFileContract()) { result ->
         result.uri?.let { uri ->
@@ -79,13 +92,14 @@ class ParagraphRuleManageActivity : BaseActivity<ViewBinding>() {
                 toastOnUi(if (count == 0) R.string.wrong_format else R.string.success)
             }
         }
+        ruleBack.externalCompleted()
     }
 
     private val exportRuleResult = registerForActivityResult(HandleFileContract()) { result ->
         result.uri?.let { uri ->
             val url = uri.toString()
             if (url.startsWith("http://", true) || url.startsWith("https://", true)) {
-                showComposeConfirmDialog(
+                ruleBack.showConfirmDialog(
                     title = getString(R.string.upload_url),
                     message = url,
                     positiveText = getString(R.string.copy_text),
@@ -99,9 +113,11 @@ class ParagraphRuleManageActivity : BaseActivity<ViewBinding>() {
                 toastOnUi(R.string.export_success)
             }
         }
+        ruleBack.externalCompleted()
     }
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
+        ruleBack = ReaderRuleBackOwner(this, usePlatformRootBack) { canInteract && !orderChanged }
         bookUrl = intent.getStringExtra("bookUrl") ?: ReadBook.book?.bookUrl
         refreshOnResume = savedInstanceState?.getBoolean("refreshOnResume") == true
         composeRoot.setLegadoContent {
@@ -109,9 +125,10 @@ class ParagraphRuleManageActivity : BaseActivity<ViewBinding>() {
                 rules = rules, enabledIds = enabledIds, hasBook = bookUrl != null,
                 loaded = loaded, loading = loading, busy = busy, dragging = dragging,
                 onBack = { finish() }, onAdd = ::showAddActions, onRetry = ::load,
-                onImport = ::showImportActions, onHelp = { showHelp("paragraphRuleHelp") },
+                onImport = ::showImportActions, onHelp = { ruleBack.showHelp("paragraphRuleHelp") },
                 onToggle = ::toggle, onLogin = ::login, onActions = ::showActions,
-                onBeginDrag = ::beginDrag, onMove = ::swap, onEndDrag = ::finishDrag
+                onBeginDrag = ::beginDrag, onMove = ::swap, onEndDrag = ::finishDrag,
+                rootFrameEpoch = rootFrameEpoch, onRootFrame = ruleBack::reportFrame, onMenuLease = ruleBack::menuLease
             )
         }
     }
@@ -123,6 +140,7 @@ class ParagraphRuleManageActivity : BaseActivity<ViewBinding>() {
             refreshReadBookIfNeeded()
         }
         load()
+        ruleBack.externalCompleted()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -132,7 +150,7 @@ class ParagraphRuleManageActivity : BaseActivity<ViewBinding>() {
 
     private fun showAddActions() {
         if (!canInteract) return
-        showComposeChoiceListDialog(
+        ruleBack.showChoiceListDialog(
             title = getString(R.string.paragraph_rule_manage),
             labels = listOf(getString(R.string.add), getString(R.string.import_str), getString(R.string.import_on_line))
         ) { index ->
@@ -146,7 +164,7 @@ class ParagraphRuleManageActivity : BaseActivity<ViewBinding>() {
 
     private fun showImportActions() {
         if (!canInteract) return
-        showComposeChoiceListDialog(
+        ruleBack.showChoiceListDialog(
             title = getString(R.string.import_str),
             labels = listOf(getString(R.string.import_str), getString(R.string.import_on_line))
         ) { index ->
@@ -159,6 +177,7 @@ class ParagraphRuleManageActivity : BaseActivity<ViewBinding>() {
 
     private fun launchImportFile() {
         if (!canInteract) return
+        ruleBack.externalStarted()
         importDoc.launch {
             mode = HandleFileContract.FILE
             title = getString(R.string.import_str)
@@ -168,7 +187,7 @@ class ParagraphRuleManageActivity : BaseActivity<ViewBinding>() {
 
     private fun showImportUrlDialog() {
         if (!canInteract) return
-        showComposeTextInputDialog(
+        ruleBack.showTextInputDialog(
             title = getString(R.string.import_on_line),
             hint = "https://...",
             onPositive = { value ->
@@ -216,6 +235,7 @@ class ParagraphRuleManageActivity : BaseActivity<ViewBinding>() {
 
     private fun load() {
         if (busy || dragging) return
+        invalidateBackFrame()
         cancelLoad()
         loading = true
         val version = loadVersion
@@ -228,7 +248,7 @@ class ParagraphRuleManageActivity : BaseActivity<ViewBinding>() {
                 if (version == loadVersion) loaded = false
                 toastOnUi(error.localizedMessage ?: getString(R.string.wrong_format))
             } finally {
-                if (version == loadVersion) loading = false
+                if (version == loadVersion) { loading = false; ruleBack.refresh() }
             }
         }
     }
@@ -236,6 +256,7 @@ class ParagraphRuleManageActivity : BaseActivity<ViewBinding>() {
     private fun work(block: suspend () -> Unit) {
         if (busy || dragging) return
         busy = true
+        invalidateBackFrame()
         cancelLoad()
         lifecycleScope.launch {
             try {
@@ -252,6 +273,7 @@ class ParagraphRuleManageActivity : BaseActivity<ViewBinding>() {
                     toastOnUi(error.localizedMessage ?: getString(R.string.wrong_format))
                 } finally {
                     busy = false
+                    ruleBack.refresh()
                 }
             }
         }
@@ -281,6 +303,7 @@ class ParagraphRuleManageActivity : BaseActivity<ViewBinding>() {
     private fun login(rule: ParagraphRule) {
         if (!canInteract) return
         refreshOnResume = true
+        ruleBack.externalStarted()
         startActivity<SourceLoginActivity> {
             putExtra("bookType", -1)
             putExtra("type", "paragraphRule")
@@ -293,6 +316,7 @@ class ParagraphRuleManageActivity : BaseActivity<ViewBinding>() {
     private fun openEditRule(ruleId: Long? = null) {
         if (!canInteract) return
         refreshOnResume = true
+        ruleBack.externalStarted()
         startActivity<ParagraphRuleEditActivity> {
             ruleId?.let { putExtra("id", it) }
         }
@@ -303,7 +327,7 @@ class ParagraphRuleManageActivity : BaseActivity<ViewBinding>() {
         val actions = paragraphRuleActions(rule, includeLogin)
         val title = if (ParagraphRuleAction.EDIT in actions) rule.displayName()
             else "${rule.displayName()} · ${getString(R.string.read_only)}"
-        showComposeChoiceListDialog(title, actions.map { getString(it.titleRes) }) { index ->
+        ruleBack.showChoiceListDialog(title, actions.map { getString(it.titleRes) }) { index ->
             when (actions.getOrNull(index)) {
                 ParagraphRuleAction.EDIT -> openEditRule(rule.id)
                 ParagraphRuleAction.EXPORT -> exportRule(rule)
@@ -318,16 +342,21 @@ class ParagraphRuleManageActivity : BaseActivity<ViewBinding>() {
 
     private fun editVars(rule: ParagraphRule) {
         if (!canInteract) return
+        val preparation = ruleBack.prepare()
         lifecycleScope.launch {
-            val raw = withContext(Dispatchers.IO) {
-                GSON.toJson(appDb.paragraphRuleDao.vars(rule.id).associate { it.name to it.value })
+            try {
+                val raw = withContext(Dispatchers.IO) {
+                    GSON.toJson(appDb.paragraphRuleDao.vars(rule.id).associate { it.name to it.value })
+                }
+                ruleBack.showTextInputDialog(
+                    title = getString(R.string.paragraph_rule_vars),
+                    hint = getString(R.string.paragraph_rule_vars_json),
+                    initialValue = raw,
+                    onPositive = { text -> saveVars(rule.id, text) }
+                )
+            } finally {
+                ruleBack.prepared(preparation)
             }
-            showComposeTextInputDialog(
-                title = getString(R.string.paragraph_rule_vars),
-                hint = getString(R.string.paragraph_rule_vars_json),
-                initialValue = raw,
-                onPositive = { text -> saveVars(rule.id, text) }
-            )
         }
     }
 
@@ -363,6 +392,7 @@ class ParagraphRuleManageActivity : BaseActivity<ViewBinding>() {
 
     private fun exportRule(rule: ParagraphRule) {
         if (!canInteract) return
+        ruleBack.externalStarted()
         exportRuleResult.launch {
             mode = HandleFileContract.EXPORT
             fileData = HandleFileContract.FileData(
@@ -377,7 +407,7 @@ class ParagraphRuleManageActivity : BaseActivity<ViewBinding>() {
 
     private fun deleteRule(rule: ParagraphRule) {
         if (!canInteract) return
-        showComposeConfirmDialog(
+        ruleBack.showConfirmDialog(
             title = getString(R.string.draw),
             message = getString(R.string.sure_del) + "\n" + rule.displayName(),
             positiveText = getString(R.string.yes),
@@ -394,6 +424,7 @@ class ParagraphRuleManageActivity : BaseActivity<ViewBinding>() {
     private fun beginDrag() {
         if (!canInteract) return
         dragging = true
+        invalidateBackFrame()
         orderChanged = false
         cancelLoad()
     }

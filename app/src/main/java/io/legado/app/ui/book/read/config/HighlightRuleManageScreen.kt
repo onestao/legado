@@ -14,6 +14,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.LaunchedEffect
@@ -44,6 +46,8 @@ import io.legado.app.ui.widget.compose.AppManagementLazyColumn
 import io.legado.app.ui.widget.compose.AppManagementListRow
 import io.legado.app.ui.widget.compose.AppManagementMenuAction
 import io.legado.app.ui.widget.compose.AppManagementScaffold
+import io.legado.app.ui.widget.compose.LocalAppManagementMenuObserver
+import io.legado.app.ui.widget.compose.LocalAppManagementSearchFocusObserver
 import io.legado.app.ui.widget.compose.LegadoMiuixSwitch
 import io.legado.app.ui.widget.compose.rememberAppManagementPalette
 import sh.calvin.reorderable.ReorderableItem
@@ -73,6 +77,10 @@ internal fun HighlightRuleManageScreen(
     onBeginDrag: () -> Unit,
     onMove: (Int, Int) -> Unit,
     onEndDrag: () -> Unit,
+    rootFrameEpoch: Int = 0,
+    onRootFrame: (Int, Boolean) -> Unit = { _, _ -> },
+    onMenuLease: ((Any, Boolean) -> Unit)? = null,
+    onSearchFocus: ((Any, Boolean) -> Unit)? = null,
 ) {
     val canChangeData = loaded && !loading && !busy && !dragging
     val focus = LocalFocusManager.current
@@ -103,6 +111,9 @@ internal fun HighlightRuleManageScreen(
         }
     }
     val canInteract = canChangeData && settledKeys == orderKeys && layoutMatches
+    // A committed composition with current layout keys, not a hardware
+    // draw receipt. Actual Android window evidence is verified separately.
+    SideEffect { onRootFrame(rootFrameEpoch, canInteract) }
     var lastQuery by remember { mutableStateOf(query) }
     LaunchedEffect(query) {
         if (lastQuery != query) {
@@ -117,6 +128,8 @@ internal fun HighlightRuleManageScreen(
         AppManagementMenuAction(stringResource(R.string.help), onClick = onHelp),
         AppManagementMenuAction(stringResource(R.string.reader_assets_title), onClick = onAssets)
     )
+    CompositionLocalProvider(LocalAppManagementSearchFocusObserver provides onSearchFocus,
+        LocalAppManagementMenuObserver provides onMenuLease) {
     AppManagementScaffold(
         title = stringResource(R.string.highlight_rule_manage),
         selectedCount = 0, totalCount = allRules.size,
@@ -233,5 +246,6 @@ internal fun HighlightRuleManageScreen(
                 }
             }
         }
+    }
     }
 }

@@ -36,6 +36,9 @@ import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -259,6 +262,10 @@ internal fun AppChromeIconAction(
     }
 }
 
+// Opt-in only for guarded reader-rule management. Other screens retain their exact modifier.
+internal val LocalAppManagementSearchFocusObserver = staticCompositionLocalOf<((Any, Boolean) -> Unit)?> { null }
+internal val LocalAppManagementMenuObserver = staticCompositionLocalOf<((Any, Boolean) -> Unit)?> { null }
+
 @Composable
 internal fun AppChromeSearch(
     query: String,
@@ -267,6 +274,12 @@ internal fun AppChromeSearch(
     onQueryChange: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val observer = LocalAppManagementSearchFocusObserver.current
+    val searchModifier = if (observer == null) modifier else {
+        val token = remember { Any() }
+        DisposableEffect(observer, token) { onDispose { observer(token, false) } }
+        modifier.onFocusChanged { observer(token, it.hasFocus) }
+    }
     val colors = palette.settings
     val background = opaqueChromeSurface(Color(colors.row), colors.page, AppConfig.isNightTheme)
     val foreground = readableChromeColor(colors.primaryText, background)
@@ -290,7 +303,7 @@ internal fun AppChromeSearch(
         MiuixTextField(
             value = query,
             onValueChange = onQueryChange,
-            modifier = modifier.fillMaxWidth().heightIn(min = AppChromeSpacing.TouchTarget),
+            modifier = searchModifier.fillMaxWidth().heightIn(min = AppChromeSpacing.TouchTarget),
             backgroundColor = background,
             cornerRadius = searchRadius,
             label = hint,
@@ -306,7 +319,7 @@ internal fun AppChromeSearch(
         TextField(
             value = query,
             onValueChange = onQueryChange,
-            modifier = modifier.fillMaxWidth(),
+            modifier = searchModifier.fillMaxWidth(),
             singleLine = true,
             textStyle = TextStyle(color = foreground, fontFamily = colors.bodyFontFamily, fontSize = 15.sp),
             placeholder = { Text(hint, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis) },
@@ -324,6 +337,13 @@ internal fun AppChromeSearch(
 
 private data class PendingChromeMenuAction(val generation: Int, val action: () -> Unit)
 
+private class ScopedChromeMenuLease(private val observer: (Any, Boolean) -> Unit) {
+    private val token = Any()
+    private var active = true
+    init { observer(token, true) }
+    fun close() { if (active) { active = false; observer(token, false) } }
+}
+
 @Composable
 internal fun AppChromeOverflow(
     actionsProvider: () -> List<AppManagementMenuAction>,
@@ -339,6 +359,13 @@ internal fun AppChromeOverflow(
     var generation by remember { mutableIntStateOf(0) }
     var pending by remember { mutableStateOf<PendingChromeMenuAction?>(null) }
     val currentEnabled by rememberUpdatedState(enabled)
+    val menuObserver = LocalAppManagementMenuObserver.current
+    var menuLease by remember { mutableStateOf<ScopedChromeMenuLease?>(null) }
+    fun releaseMenuLease(expected: ScopedChromeMenuLease? = menuLease) {
+        expected?.close()
+        if (menuLease === expected) menuLease = null
+    }
+    DisposableEffect(Unit) { onDispose { releaseMenuLease() } }
     val colors = palette.settings
     val miuix = useMiuixChrome()
     // E-ink and explicitly reduced motion retain the existing snap-opening anchored
@@ -347,6 +374,7 @@ internal fun AppChromeOverflow(
         LaunchedEffect(Unit) {
             pending = null
             show = false
+            releaseMenuLease()
         }
         if (enabled) {
             AppManagementMoreActionButton(actionsProvider = actionsProvider, palette = palette,
@@ -360,16 +388,24 @@ internal fun AppChromeOverflow(
         if (!enabled) {
             pending = null
             show = false
+            releaseMenuLease()
         }
     }
     LaunchedEffect(pending) {
         val selected = pending ?: return@LaunchedEffect
         // Selection removes the anchored popup in this composition; dispatch only
         // after that disposal/frame and before admitting another open.
-        withFrameNanos { }
-        if (pending === selected) {
-            pending = null
-            if (currentEnabled && generation == selected.generation) selected.action()
+        val selectedLease = menuLease
+        try {
+            withFrameNanos { }
+            if (pending === selected) {
+                pending = null
+                if (currentEnabled && generation == selected.generation) selected.action()
+            }
+        } finally {
+            // Selection may synchronously hand off to a dialog, external
+            // window or work owner. Keep this exact lease until that admission.
+            releaseMenuLease(selectedLease)
         }
     }
     val menuSurface = opaqueChromeSurface(Color(colors.row), colors.page, AppConfig.isNightTheme)
@@ -386,6 +422,7 @@ internal fun AppChromeOverflow(
                     if (items.isNotEmpty()) {
                         snapshot = items.filterNot { it.danger } + items.filter { it.danger }
                         generation++
+                        menuLease = menuObserver?.let { ScopedChromeMenuLease(it) }
                         show = true
                     }
                 }
@@ -408,7 +445,10 @@ internal fun AppChromeOverflow(
                 DropdownMenu(
                     expanded = show && enabled,
                     onDismissRequest = {
-                        if (displayedGeneration == generation) show = false
+                        if (displayedGeneration == generation) {
+                            show = false
+                            if (pending == null) releaseMenuLease()
+                        }
                     },
                     shape = RoundedCornerShape(if (miuix) palette.miuix.panelRadius ?: 16.dp else 12.dp),
                     containerColor = menuSurface,

@@ -125,6 +125,50 @@ class PlayerRawOpticsDeviceTest {
     @Test fun ttsMiuixLightActualRoundedDockAndSheetContinuity() =
         exerciseRateModal(UiDesignEngine.MIUIX, false, "player-speed-global", roundedDockOnly = true)
 
+    // Separate, explicitly disposable high-DPI receipt/whole-display probe.
+    // This does not replace the strict PixelCopy optical acceptance methods.
+    @Test fun ttsMiuixLightActualHighDpiAdaptiveLeadingBand() {
+        require(app.packageName=="io.legado.app.tts.test" && app.applicationInfo.uid==android.os.Process.myUid())
+        require(InstrumentationRegistry.getArguments().getString("adaptive_feather_fixture")=="disposable-emulator-only")
+        require(Build.VERSION.SDK_INT==36 && (Build.FINGERPRINT.lowercase().contains("generic") ||
+            Build.MODEL.lowercase().contains("sdk")))
+        check(featherOffline())
+        check(!BaseReadAloudService.isRun && !io.legado.app.service.AudioPlayService.isRun &&
+            io.legado.app.model.ReadBook.book==null)
+        assertEquals(560,app.resources.displayMetrics.densityDpi)
+        exerciseRateModal(UiDesignEngine.MIUIX,false,"player-speed-global",
+            roundedDockOnly=true,adaptiveFeatherOnly=true)
+    }
+
+    private fun <T> featherBounded(label:String,block:()->T):T {
+        val task=java.util.concurrent.FutureTask(java.util.concurrent.Callable{block()})
+        Thread(task,"adaptive-feather-"+label).apply{isDaemon=true;start()}
+        try{return task.get(10,TimeUnit.SECONDS)}
+        catch(f:java.util.concurrent.ExecutionException){throw(f.cause?:f)}
+        catch(_:java.util.concurrent.TimeoutException){task.cancel(true);throw AssertionError("Adaptive feather deadline: "+label)}
+    }
+    private fun featherOffline():Boolean {
+        val pipes=instrumentation.uiAutomation.executeShellCommandRw("/system/bin/sh")
+        try {
+            return featherBounded("offline"){
+                val script="set -eu\n" +
+                    "airplane=\$(settings get global airplane_mode_on)\n" +
+                    "route4=\$(ip -4 route show default)\n" +
+                    "route6=\$(ip -6 route show default)\n" +
+                    "test \"\$airplane\" = 1\n" +
+                    "test -z \"\$route4\"\n" +
+                    "test -z \"\$route6\"\n" +
+                    "printf 'FEATHER_OFFLINE_OK\\n'\n"
+                android.os.ParcelFileDescriptor.AutoCloseOutputStream(pipes[1]).use{it.write(script.toByteArray(Charsets.UTF_8))}
+                android.os.ParcelFileDescriptor.AutoCloseInputStream(pipes[0]).use{
+                    val bytes=ByteArray(32);var n=0
+                    while(n<bytes.size){val count=it.read(bytes,n,bytes.size-n);if(count<0)break;if(count>0)n+=count}
+                    n<bytes.size&&String(bytes,0,n,Charsets.UTF_8)=="FEATHER_OFFLINE_OK\n"
+                }
+            }
+        }finally{pipes.forEach{runCatching{it.close()}}}
+    }
+
     private data class ModalObservation(val frame:IntRect, val exclusions:List<IntRect>,
         val optics:RatePopupOpticsSnapshot?, val sourceInside:Boolean, val modalOutside:Boolean,
         val ownerNames:List<String>, val nestedRawConsumer:Boolean, val density:Float)
@@ -162,10 +206,15 @@ class PlayerRawOpticsDeviceTest {
         return null
     }
 
-    private fun exerciseRateModal(engine:UiDesignEngine,dark:Boolean,chip:String,roundedDockOnly:Boolean=false) {
+    private fun exerciseRateModal(engine:UiDesignEngine,dark:Boolean,chip:String,roundedDockOnly:Boolean=false,
+        adaptiveFeatherOnly:Boolean=false) {
         assertEquals("io.legado.app.tts.test",app.packageName)
         assertTrue(Build.VERSION.SDK_INT>=33)
-        val name=if(roundedDockOnly)"rounded-dock-MIUIX-light" else "rate-modal-"+engine.name+"-"+chip
+        val name=if(adaptiveFeatherOnly)"adaptive-feather" else if(roundedDockOnly)"rounded-dock-MIUIX-light" else "rate-modal-"+engine.name+"-"+chip
+        val out=if(adaptiveFeatherOnly)File(app.filesDir,"visual-device-instrumentation/adaptive-feather").apply{
+            check(!exists()&&mkdirs())
+        }else this.out
+        val featherReceipts=if(adaptiveFeatherOnly)org.json.JSONArray() else null
         val prefs=app.defaultSharedPreferences
         val oldTheme=AppConfig.themeMode;val oldThemePref=prefs.getString(PreferKey.themeMode,null)
         val oldInk=AppConfig.isEInkMode;val oldDesign=UiDesignPreferences.read(app)
@@ -177,6 +226,7 @@ class PlayerRawOpticsDeviceTest {
         val pauseField=BaseReadAloudService::class.java.getDeclaredField("pause").apply{isAccessible=true}
         val wasRunning=runField.getBoolean(null);val wasPaused=pauseField.getBoolean(null)
         val cover=File(app.cacheDir,"$name-cover.png")
+        if(adaptiveFeatherOnly)check(!cover.exists())
         Bitmap.createBitmap(800,1200,Bitmap.Config.ARGB_8888).let{b->
             try{drawIllustratedCover(Canvas(b));cover.outputStream().use{assertTrue(b.compress(Bitmap.CompressFormat.PNG,100,it))}}
             finally{b.recycle()}
@@ -358,14 +408,21 @@ class PlayerRawOpticsDeviceTest {
                                     // submitting the existing non-retriable PixelCopy.
                                     // A producer receipt alone can precede a queued
                                     // HWUI render/buffer fence on a contended guest.
-                                    File(out,"$name-metrics.txt").appendText("stable $label since=$stableSince observed=$now $current\n")
+                                    if(!adaptiveFeatherOnly)File(out,"$name-metrics.txt").appendText("stable $label since=$stableSince observed=$now $current\n")
                                     // The measured local blend is charged before source allocation.
                                     // A hardware fixture with this supported geometry must actually
                                     // draw the leading raw-detail fade, not just report a request.
                                     val dockRegion=current.regions.first()
-                                    val band=(18*current.density).roundToInt()
                                     if(current.mask) {
-                                        assertEquals(current.rect.width*band,dockRegion.featherReservedPixels)
+                                        // Derive the exact admitted whole-row band independently
+                                        // from the live consumer receipt, including shared LOW budgets.
+                                        val width=current.rect.width
+                                        assertTrue(width>0&&current.rect.height>0)
+                                        val budget=dockRegion.budgetPixels.toLong()
+                                        assertTrue(budget in 1L..1_600_000L)
+                                        val band=minOf((18*current.density).roundToInt(),current.rect.height,
+                                            minOf(100_000L,budget/4).toInt()/width)
+                                        assertEquals(width*band,dockRegion.featherReservedPixels)
                                         assertEquals("Actual bounded leading-detail blend",dockRegion.featherReservedPixels,
                                             dockRegion.featherDrawnPixels)
                                         assertTrue(dockRegion.featherDrawnPixels>0)
@@ -402,6 +459,101 @@ class PlayerRawOpticsDeviceTest {
                                     chapterKey="rounded-dock-fixture-$alternate",currentCueIndex=0,paragraphIndex=0,
                                     sceneSegments=segments,voiceBookUrl="fixture://rounded-dock-local"))
                             }
+                        }
+                        if(adaptiveFeatherOnly) {
+                            // Actual low strength in all three independent live handles.
+                            scenario.onActivity{
+                                for(surface in listOf(UiGlassSurface.PLAYER_DOCK,UiGlassSurface.PLAYER_SHEET)){
+                                    val setting=UiGlassSurfaceSettings(UiGlassBlurStrength.LOW,39)
+                                    UiDesignPreferences.writeGlassSurface(app,surface,setting)
+                                    assertEquals(setting,UiDesignPreferences.readGlassSurface(app,surface))
+                                }
+                            }
+                            scene(false)
+                            fun ready(label:String,count:Int,owner:String):DockEvidence =
+                                dock(label){it.owners==listOf(owner)&&it.raw&&it.mask&&!it.external&&
+                                    !it.policy.modalContinuity&&it.policy.underlapDp>18f&&it.regions.size==count&&
+                                    it.regions.all{r->r.currentStatic&&r.recordedPixels>0}}
+                            fun whole(label:String,count:Int,owner:String,expectedReduced:Boolean):DockEvidence {
+                                val before=ready(label,count,owner)
+                                assertEquals(3.5f,before.density,0.001f)
+                                val wanted=minOf((18*before.density).roundToInt(),before.rect.height)
+                                val actual=before.regions.first().featherDrawnPixels/before.rect.width
+                                assertTrue(actual>0)
+                                if(expectedReduced)assertTrue("High-DPI shared budget must shorten the actual band",actual<wanted)
+                                else assertEquals(wanted,actual)
+                                var screenOffsetX=0;var screenOffsetY=0;var foundDock=false
+                                scenario.onActivity{activity->
+                                    val root=roots(activity.window.decorView).firstOrNull{candidate->
+                                        candidate.semanticsOwner.getAllSemanticsNodes(false).any{it.config.getOrNull(SemanticsProperties.TestTag)=="player-control-dock"}
+                                    } ?: error("Actual dock root lost")
+                                    val win=IntArray(2);val screen=IntArray(2)
+                                    root.view.getLocationInWindow(win);root.view.getLocationOnScreen(screen)
+                                    screenOffsetX=screen[0]-win[0];screenOffsetY=screen[1]-win[1];foundDock=true
+                                    if(owner=="MODAL") {
+                                        val modal=checkNotNull(observeRateModal(activity))
+                                        val optics=checkNotNull(modal.optics)
+                                        assertTrue(modal.modalOutside&&!modal.nestedRawConsumer&&modal.ownerNames==listOf("MODAL")&&
+                                            optics.rendered&&optics.currentStatic&&optics.captures>0&&optics.consumerDraws>0)
+                                    }
+                                }
+                                assertTrue(foundDock)
+                                val bitmap=featherBounded("whole-display"){checkNotNull(instrumentation.uiAutomation.takeScreenshot())}
+                                try{
+                                    assertEquals(1440,bitmap.width);assertEquals(3168,bitmap.height)
+                                    assertTrue(before.rect.left+screenOffsetX>=0&&before.rect.top+screenOffsetY>=0&&
+                                        before.rect.right+screenOffsetX<=bitmap.width&&before.rect.bottom+screenOffsetY<=bitmap.height)
+                                    File(out,"$label.png").outputStream().use{assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG,100,it))}
+                                }finally{bitmap.recycle()}
+                                val after=ready("$label after display capture",count,owner)
+                                assertEquals("Actual draw/geometry/recording unchanged across whole-display capture",before,after)
+                                val regions=org.json.JSONArray()
+                                before.regions.forEachIndexed{index,r->
+                                    val expectedBudget=800_000/count
+                                    assertEquals(expectedBudget.toLong(),r.budgetPixels.toLong())
+                                    assertTrue(r.recordedPixels.toLong()+r.featherReservedPixels<=expectedBudget)
+                                    assertTrue(r.captureCount>0&&r.currentStatic)
+                                    if(index==0) {
+                                        val expectedBand=minOf(wanted,minOf(100_000,expectedBudget/4)/before.rect.width)
+                                        assertEquals(before.rect.width*expectedBand,r.featherReservedPixels)
+                                        assertEquals(r.featherReservedPixels,r.featherDrawnPixels)
+                                    }else assertEquals(0,r.featherReservedPixels+r.featherDrawnPixels)
+                                    regions.put(org.json.JSONObject().put("budget",r.budgetPixels).put("recorded",r.recordedPixels)
+                                        .put("reserved",r.featherReservedPixels).put("drawn",r.featherDrawnPixels)
+                                        .put("captures",r.captureCount).put("static",r.currentStatic))
+                                }
+                                assertTrue(before.regions.sumOf{it.budgetPixels.toLong()}<=800_000L)
+                                val receipt=org.json.JSONObject().put("stage",label).put("owner",owner).put("density",before.density.toDouble())
+                                    .put("left",before.rect.left+screenOffsetX).put("top",before.rect.top+screenOffsetY)
+                                    .put("width",before.rect.width).put("height",before.rect.height).put("wantedBand",wanted)
+                                    .put("actualBand",actual).put("wholeDisplayStable",true).put("regions",regions)
+                                val receipts=checkNotNull(featherReceipts)
+                                receipts.put(receipt)
+                                File(out,"receipts.json").writeText(receipts.toString(2)+"\n")
+                                return before
+                            }
+                            val single=whole("single",1,"DOCK",false)
+                            click("player-feature-chapter")
+                            val dual=whole("dual",2,"SHEET",false)
+                            assertEquals(single.rect,dual.rect)
+                            // Actual UI path: selecting global rate must leave the chapter
+                            // sheet open and admit a third real (not simulated) consumer.
+                            click("player-speed-global")
+                            val triple=whole("triple",3,"MODAL",true)
+                            assertEquals(single.rect,triple.rect)
+                            scene(true)
+                            val changed=whole("triple-changed",3,"MODAL",true)
+                            assertEquals(triple.rect,changed.rect)
+                            assertTrue(changed.regions.zip(triple.regions).all{(now,old)->now.captureCount>old.captureCount})
+                            click("speed-popup-close")
+                            val dualRestored=whole("dual-restored",2,"SHEET",false)
+                            assertEquals(single.rect,dualRestored.rect)
+                            click("player-feature-chapter")
+                            val singleRestored=whole("single-restored",1,"DOCK",false)
+                            assertEquals(single.rect,singleRestored.rect)
+                            assertEquals("Opening/closing real rate modal did not change speech rate",oldRate,AppConfig.ttsSpeechRatePercent)
+                            check(featherOffline())
+                            return@use
                         }
                         scene(false)
                         val aDock=dock("actual scene with inside mask"){it.owners==listOf("DOCK")&&
@@ -601,7 +753,19 @@ class PlayerRawOpticsDeviceTest {
                 UiDesignPreferences.write(app,oldDesign);UiDesignPreferences.writeGlassBlur(app,oldBlur)
                 restorePlayerSurfacePrefs(prefs,oldPlayerSurfaces)
             }
-            cover.delete()
+            if(adaptiveFeatherOnly){
+                check(cover.delete())
+                check(featherOffline())
+                assertEquals(oldThemePref,prefs.getString(PreferKey.themeMode,null))
+                assertEquals(oldTheme,AppConfig.themeMode);assertEquals(oldInk,AppConfig.isEInkMode)
+                assertEquals(oldDesign,UiDesignPreferences.read(app));assertEquals(oldBlur,UiDesignPreferences.readGlassBlur(app))
+                assertEquals(oldPlayerSurfaces,playerSurfacePrefs(prefs));assertEquals(oldRate,AppConfig.ttsSpeechRatePercent)
+                assertEquals(wasRunning,runField.getBoolean(null));assertEquals(wasPaused,pauseField.getBoolean(null))
+            }else cover.delete()
+        }
+        if(adaptiveFeatherOnly){
+            assertEquals(6,checkNotNull(featherReceipts).length())
+            File(out,"cleanup.txt").writeText("ADAPTIVE_FEATHER_OFFLINE_SCOPED_CLEANUP=PASS\n")
         }
     }
 

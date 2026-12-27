@@ -108,13 +108,15 @@ internal object LegadoBackdropPolicy {
 
     // The top material-only blend uses an explicitly bounded local saveLayer.
     // Charge its whole pixel rectangle before the source capture plan, even
-    // though the rounded corners clip some pixels. At most 100k and 1/4 of
-    // this consumer's allocated budget; oversized/unsupported surfaces
-    // retain ordinary live blur without the optional feather.
+    // though rounded corners clip some pixels. Keep the same hard 100k and
+    // 1/4 per-consumer caps. At high DPI or with several live consumers, shrink
+    // the actual leading band rather than dropping the entire transition.
     fun leadingFeatherPixels(width: Int, height: Int, bandPx: Int, budget: Int): Int {
         if (width <= 0 || height <= 0 || bandPx <= 0 || budget <= 0) return 0
-        val area = width.toLong() * minOf(height, bandPx)
-        return if (area <= minOf(100_000, budget / 4)) area.toInt() else 0
+        val maxCharge = minOf(100_000, budget / 4)
+        val admittedBand = minOf(height, bandPx, maxCharge / width)
+        // By construction this multiplication is <= maxCharge <= 100k.
+        return width * admittedBand
     }
 
     fun captureInterval(strength: UiGlassBlurStrength, lowRam: Boolean): Long =
@@ -368,7 +370,7 @@ internal class LegadoBackdrop(
 
     // This is a second DRAW of the canonical recording, not a second RECORD.
     // The existing full-strength blur is below it. Blend a fading amount of
-    // actual source detail over just the leading 18dp (before the first seek
+    // actual source detail over up to the leading 18dp (before the first seek
     // control), leaving controls sharp in their sibling. The temporary
     // saveLayer is strictly restricted to the charged band, never the dock.
     internal fun drawLeadingFeather(scope: DrawScope, shape: Shape, enabled: Boolean) = with(scope) {
@@ -388,8 +390,13 @@ internal class LegadoBackdrop(
         if (consumer.size.width <= 0 || consumer.size.height <= 0 ||
             plan.recorded.width.toLong() * plan.recorded.height + leadingFeatherReservedPixels > capturePixelBudget ||
             size.width != consumer.size.width.toFloat() || size.height != consumer.size.height.toFloat()) return@with
-        val band = minOf(leadingFeatherBandPx, consumer.size.height)
-        if (band <= 0 || consumer.size.width.toLong() * band != leadingFeatherReservedPixels.toLong()) return@with
+        // Reserve and draw the identical admitted rectangular band. A stale
+        // reserve after a geometry change must never enlarge the saveLayer.
+        val reserve = LegadoBackdropPolicy.leadingFeatherPixels(consumer.size.width,
+            consumer.size.height, leadingFeatherBandPx, capturePixelBudget)
+        if (reserve != leadingFeatherReservedPixels) return@with
+        val band = reserve / consumer.size.width
+        if (band <= 0 || consumer.size.width.toLong() * band != reserve.toLong()) return@with
         val outline = shape.createOutline(size, layoutDirection, this) as? Outline.Rounded ?: return@with
         val path = Path().apply { addRoundRect(outline.roundRect) }
         val gradient = Brush.verticalGradient(0f to Color.Black.copy(alpha = .52f),

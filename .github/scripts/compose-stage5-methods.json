@@ -257,6 +257,15 @@
         "actualS3OverlapAndFixedRouteStopBeforeDifferentSelectionWrites"
       ],
       "path": "app/src/test/java/io/legado/app/lib/cloud/NativeCacheCloudSafetyTest.kt"
+    },
+    "io.legado.app.ui.book.read.config.ReaderRuleBackStateTest": {
+      "methods": [
+        "onlyCurrentSettledFrameAndQuietModelCanRelease",
+        "exactDialogAdmissionAndAsyncPreparationHandoffNeverReleaseEarly",
+        "searchIdentityAndExternalHandoffStayGuarded",
+        "overlappingPreparationsAndCleanupAreIdentityScoped"
+      ],
+      "path": "app/src/test/java/io/legado/app/ui/book/read/config/ReaderRuleBackStateTest.kt"
     }
   },
   "three": {
