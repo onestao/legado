@@ -269,57 +269,56 @@ jobs:
           def verify_exact_opening_transition(pin,previous,event,env,git,has_phase4,has_reader_glass):
               assert '[visual-smoke-only]' in event['head_commit']['message'] and '[reader-opening-dock-transition-only]' in event['head_commit']['message']
               assert env['EXACT_TARGET_SCOPE'] in ('reader-opening','dock-popup-transition')
-              assert pin['build_branch']=='compose' and pin['build_run']==52050458330
-              assert pin['build_head']==previous=='b4dcbaf490711a3dbba26755ae3c326a35169389'
+              assert pin['build_branch']=='compose' and pin['build_run']==52055339153
+              assert pin['build_head']==previous=='97040d3d6de2010eff6726c826ff30857cdcac76'
               assert git('rev-parse','HEAD^')==previous
-              assert git('rev-parse',previous+'^{tree}')=='eb7850b737bd13d85c95a14411e857f736ce42c2'
+              assert git('rev-parse',previous+'^{tree}')=='ae47bf10f81bb85433018cb62a397e3be1bf865c'
               assert event['after']==env['GITHUB_SHA']==git('rev-parse','HEAD')
               pin_path='.github/visual-device-pin.json'
               workflow_path='.github/workflows/visual-device-smoke.yml'
               assert set(git('diff','--name-only',previous,'HEAD').splitlines())=={pin_path,workflow_path}
-              assert git('rev-parse',previous+':'+workflow_path)=='f5b9d3bbb86478faa3759f741e9fa0cac3e38cec'
-              assert git('rev-parse',previous+':'+pin_path)=='1dfcec3e3eefd3ce727bbd80e959aaa1557caca7'
-              assert git('rev-parse','HEAD:'+pin_path)==git('hash-object',pin_path)=='2dee60b1de5c93b6a5543391fb5e0cdb03e608d2'
+              assert git('rev-parse',previous+':'+workflow_path)=='d025fae43a768b19fedfa4b943224be0896abfc9'
+              assert git('rev-parse',previous+':'+pin_path)=='2dee60b1de5c93b6a5543391fb5e0cdb03e608d2'
+              assert git('rev-parse','HEAD:'+pin_path)==git('hash-object',pin_path)=='19591bea34ff14ccf5f5de91015eaa58a07885a8'
               assert has_phase4 and has_reader_glass and pin.get('instrumentation')
-              assert git('rev-parse',previous+'^')=='dbd57972fcded37bc0cf8f6efa15cf8ca5163efa'
-              assert git('rev-parse',previous+'~2')=='8e1691384023cf1f74ab6475687d9c394d1d78b4'
-              assert git('diff','--name-only',previous+'^',previous)=='app/src/test/java/io/legado/app/ui/book/read/NativeReaderFloatingChromeTest.kt'
-              changed_source={'.github/scripts/run-dock-popup-transition-device.sh',
-                  '.github/scripts/run-reader-menu-opening-device.sh',
-                  '.github/scripts/verify-dock-popup-transition-device.py',
-                  '.github/scripts/verify-reader-menu-opening-device.py',
+              assert git('rev-parse',previous+'^')=='e405be8d2ab58c2151e853fd3f64810983c49153'
+              assert git('rev-parse',previous+'~2')=='b4dcbaf490711a3dbba26755ae3c326a35169389'
+              assert set(git('diff','--name-only',previous+'~2',previous+'^').splitlines())=={pin_path,workflow_path}
+              changed_source={'.github/scripts/verify-dock-popup-transition-device.py',
                   'app/src/androidTest/java/io/legado/app/ui/book/read/PlayerRawOpticsDeviceTest.kt',
-                  'app/src/androidTest/java/io/legado/app/ui/book/read/ReaderMenuOpeningDeviceTest.kt',
                   'app/src/main/java/io/legado/app/ui/book/read/PlayerBackdropAcquisition.kt',
-                  'app/src/main/java/io/legado/app/ui/book/read/PlayerDockUnderlap.kt',
-                  'app/src/main/java/io/legado/app/ui/book/read/ReadAloudPlayerPanel.kt',
+                  'app/src/main/java/io/legado/app/ui/book/read/PlayerVisualShell.kt',
                   'app/src/main/java/io/legado/app/ui/book/read/ReadMenu.kt',
                   'app/src/main/java/io/legado/app/ui/book/read/ReaderMenuGlass.kt',
-                  'app/src/main/java/io/legado/app/ui/book/read/config/SpeechRatePopup.kt',
-                  'app/src/test/java/io/legado/app/ui/book/read/NativeReaderFloatingChromeTest.kt',
+                  'app/src/main/java/io/legado/app/ui/widget/compose/LegadoBackdrop.kt',
+                  'app/src/test/java/io/legado/app/ui/book/read/PlayerBackdropAcquisitionTest.kt',
                   'app/src/test/java/io/legado/app/ui/book/read/ReaderMenuGlassControllerTest.kt',
-                  'app/src/test/java/io/legado/app/ui/book/read/ReaderMenuGlassPlanTest.kt'}
-              assert set(git('diff','--name-only',previous+'~2',previous).splitlines())==changed_source
+                  'app/src/test/java/io/legado/app/ui/book/read/ReaderMenuGlassPlanTest.kt',
+                  'app/src/test/java/io/legado/app/ui/widget/compose/LegadoBackdropPolicyTest.kt'}
+              assert set(git('diff','--name-only',previous+'^',previous).splitlines())==changed_source
               expected_source={
                   '.github/scripts/run-dock-popup-transition-device.sh':'3fa6680cbe3fb33d8dad731071a5d9b818a47494',
                   '.github/scripts/run-reader-menu-opening-device.sh':'8009fce66df820115a128b13637f376d0a96d3e7',
-                  '.github/scripts/verify-dock-popup-transition-device.py':'cfb852bd1643626afc985e079c6a25adc9fba5dc',
+                  '.github/scripts/verify-dock-popup-transition-device.py':'3844c673d43ddf9bd7caa9deb961a5240a38a859',
                   '.github/scripts/verify-reader-menu-opening-device.py':'62393e9773d3b2136b1b0309b799835caa64e11d',
-                  'app/src/androidTest/java/io/legado/app/ui/book/read/PlayerRawOpticsDeviceTest.kt':'bb9fbf988f7656fa3291f962b9aaf7a58cdda246',
+                  'app/src/androidTest/java/io/legado/app/ui/book/read/PlayerRawOpticsDeviceTest.kt':'60b29c37bb1eca7decd08f63a708b13884075044',
                   'app/src/androidTest/java/io/legado/app/ui/book/read/ReaderMenuOpeningDeviceTest.kt':'4ccb6867089aecf4d3486a11ab7cf1e335922699',
-                  'app/src/main/java/io/legado/app/ui/book/read/PlayerBackdropAcquisition.kt':'ba6cfa75f1ea92bf165eddaaec3eba6ae913415f',
+                  'app/src/main/java/io/legado/app/ui/book/read/PlayerBackdropAcquisition.kt':'1c31e533e09e05a7b7885077b5238273d54c3278',
                   'app/src/main/java/io/legado/app/ui/book/read/PlayerDockUnderlap.kt':'f87b95c1bde2f32f74671d7e261830e658c8120e',
                   'app/src/main/java/io/legado/app/ui/book/read/ReadAloudPlayerPanel.kt':'d91e80dea523a87b7da7bacbf9f517fff3fec876',
-                  'app/src/main/java/io/legado/app/ui/book/read/ReadMenu.kt':'3c37ef845dac4d76af9e4449bf1f51131dc36982',
-                  'app/src/main/java/io/legado/app/ui/book/read/ReaderMenuGlass.kt':'cd1270ee9c4c6f1d14b02a094cac82d31abd715a',
+                  'app/src/main/java/io/legado/app/ui/book/read/ReadMenu.kt':'24fdc49decc0535249649257d6d719997396dff9',
+                  'app/src/main/java/io/legado/app/ui/book/read/ReaderMenuGlass.kt':'f7c648da48fbc664d80d26f978527053fc0d8e85',
                   'app/src/main/java/io/legado/app/ui/book/read/config/SpeechRatePopup.kt':'7590d90f6b4d88d641a0534a747ca9794845a9ae',
                   'app/src/test/java/io/legado/app/ui/book/read/NativeReaderFloatingChromeTest.kt':'61e7399877ad56477c1b8492d0f8965a3fcf51a9',
-                  'app/src/test/java/io/legado/app/ui/book/read/ReaderMenuGlassControllerTest.kt':'895b63bd8a11e07da71be67a95fef70719fadbb8',
-                  'app/src/test/java/io/legado/app/ui/book/read/ReaderMenuGlassPlanTest.kt':'c49a36a08677f7618ce752b5d2ef34948e6a4294',
+                  'app/src/test/java/io/legado/app/ui/book/read/ReaderMenuGlassControllerTest.kt':'8a775adbf18caf671cfa3b8b319fc4cacea46a9e',
+                  'app/src/test/java/io/legado/app/ui/book/read/ReaderMenuGlassPlanTest.kt':'31267975de71dc33d1f9156af4821e7c4c4eb57c',
                   '.github/scripts/compose-qa-verify.py':'7444d52590008424e21c22dc421b57885e396f38',
                   '.github/scripts/visual-device-smoke.py':'02e817372a29c847b318f3a319ba14f845e63f05',
                   'app/src/main/java/io/legado/app/ui/widget/StableLiquidGlassView.kt':'fbc96f254a83e58f09ff577cd6bc907089d619d0',
-                  'app/src/main/java/io/legado/app/ui/widget/compose/LegadoBackdrop.kt':'5c5cbc2d5281d8c47f0d4b3da1c5df9f7808f43c'}
+                  'app/src/main/java/io/legado/app/ui/widget/compose/LegadoBackdrop.kt':'86c9570220efd2a2655749581cef919e4cde8037',
+                  'app/src/main/java/io/legado/app/ui/book/read/PlayerVisualShell.kt':'5cf69f3e480ca049621d4f54b8cc0dce015f8956',
+                  'app/src/test/java/io/legado/app/ui/book/read/PlayerBackdropAcquisitionTest.kt':'e30e3d1cb261a8cb1dcb4cb98c5959cacc3cf465',
+                  'app/src/test/java/io/legado/app/ui/widget/compose/LegadoBackdropPolicyTest.kt':'c2809621a33805d3315bf4406608ba411ddb4697'}
               for path,sha in expected_source.items():
                   assert git('rev-parse',previous+':'+path)==git('rev-parse','HEAD:'+path)==git('hash-object',path)==sha,path
               return expected_source
