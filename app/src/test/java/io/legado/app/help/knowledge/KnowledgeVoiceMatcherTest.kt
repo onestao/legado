@@ -101,4 +101,26 @@ class KnowledgeVoiceAssignmentTest {
         assertNull(plan.entries[0].proposedVoiceKey)
         assertEquals("one", plan.entries[1].proposedVoiceKey)
     }
+    @Test fun autoFillPolicyLocksEveryExistingOrUnknownBindingAndRetainsOccupancy() {
+        fun row(id: Long, route: String="", policy: Int=0) =
+            io.legado.app.data.entities.BookCharacter(id=id, bookUrl="book", name="Role$id",
+                entityUuid=id.toString().padStart(32,'0'), speechRouteJson=route, voiceBindingPolicy=policy)
+        val blank=row(1)
+        val pinned=row(2,"configured")
+        val unknown=row(3,"unrecognized")
+        val manualDefault=row(4,policy=io.legado.app.data.entities.BookCharacter.VOICE_BINDING_MANUAL_DEFAULT)
+        assertTrue(KnowledgeVoiceWorkflow.canCastRole(blank,false,false))
+        assertFalse(KnowledgeVoiceWorkflow.canCastRole(pinned,true,false))
+        assertTrue(KnowledgeVoiceWorkflow.canCastRole(pinned,true,true))
+        assertFalse(KnowledgeVoiceWorkflow.canCastRole(unknown,false,true))
+        assertFalse(KnowledgeVoiceWorkflow.canCastRole(manualDefault,false,true))
+        assertFalse(KnowledgeVoiceWorkflow.canCastRole(blank.copy(entityUuid=""),false,false))
+        val roles=listOf(role("pinned",existing="one",locked=true),role("unknown",locked=true),
+            role("manualDefault",locked=true),role("blank"))
+        val plan=KnowledgeVoiceAssignment.plan(roles,listOf(voice("one"),voice("two")))
+        assertEquals(listOf(KnowledgeCastingStatus.PRESERVED,KnowledgeCastingStatus.PRESERVED,
+            KnowledgeCastingStatus.PRESERVED,KnowledgeCastingStatus.ASSIGNED),plan.entries.map{it.status})
+        assertEquals("two",plan.changed.single().proposedVoiceKey)
+    }
+
 }

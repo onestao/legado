@@ -1,6 +1,7 @@
 package io.legado.app.help.knowledge
 
 import io.legado.app.data.entities.BookCharacter
+import io.legado.app.data.entities.KnowledgeRecord
 import io.legado.app.data.entities.ReadAloudSpeakerGroup
 import io.legado.app.data.appDb
 import io.legado.app.help.readaloud.speech.SpeechRoute
@@ -232,33 +233,68 @@ object KnowledgeVoiceWorkflow {
         return adaptationOrder(rows) { it.first }.map { it.second }
     }
 
+    /** Raw unknown/legacy bindings are never treated as empty. Reassignment needs a verified
+     * current binding and a separate explicit choice; manual-default remains locked. */
+    internal fun canCastRole(role: BookCharacter, existingVerified: Boolean, explicitReassign: Boolean): Boolean =
+        BookCharacter.validEntityUuid(role.entityUuid) &&
+            (role.mayAutoAssignVoice() ||
+                (role.voiceBindingPolicy == BookCharacter.VOICE_BINDING_LEGACY &&
+                    role.speechRouteJson.isNotBlank() && existingVerified && explicitReassign))
+
+    /** Exact full-book identity/occupancy, including rows outside the selected changes. */
+    internal fun requireSameCastingRows(expected: List<BookCharacter>, actual: List<BookCharacter>) {
+        check(expected.all { BookCharacter.validEntityUuid(it.entityUuid) } &&
+            expected.sortedBy { it.id } == actual.sortedBy { it.id }) {
+            "角色资料或配音占用已变化，请重新预览。"
+        }
+    }
+
+    internal fun requireSameCastingMetadata(expected: List<KnowledgeRecord>, actual: List<KnowledgeRecord>) {
+        check(expected.sortedBy { it.id } == actual.sortedBy { it.id }) {
+            "角色或音色资料已变化，请重新预览。"
+        }
+    }
+
     fun castRows(
         bookKey: String,
         roles: List<BookCharacter>,
         decisions: List<CastDecision>,
         catalog: List<KnowledgeVoiceCatalog.Entry>,
-        manualRoutes: Map<Long, String> = emptyMap()
+        manualRoutes: Map<Long, String> = emptyMap(),
+        reassign: Boolean = false
     ): List<KnowledgeWorkflow.Row> {
         val local = catalog.filter { it.voice.available }.associateBy { it.voice.key }
         val byId = roles.associateBy { it.id }
         val store = KnowledgeStore.instance
         return decisions.mapNotNull { decision ->
             val role = byId[decision.roleId] ?: return@mapNotNull null
+            require(role.bookUrl == bookKey)
             val current = SpeechRoute.fromJson(role.speechRouteJson)
             val oldKey = current.takeIf { it.isConfigured }?.let(SpeechVoiceGroupRepository::routeKey)
+            val existingVerified = oldKey != null && oldKey in local && current.engineType in setOf(
+                SpeechRoute.ENGINE_SYSTEM, SpeechRoute.ENGINE_HTTP, SpeechRoute.ENGINE_PLUGIN)
+            val explicit = manualRoutes[role.id]
             val keys = decision.candidateKeys.distinct().filter { it in local }
-            val selected = manualRoutes[role.id]?.takeIf { it in keys }
-                ?: decision.preferredKey?.takeIf { !decision.preserve && it in keys }
+            val editable = canCastRole(role, existingVerified, reassign && explicit != null)
+            val selected = decision.preferredKey?.takeIf {
+                editable && !decision.preserve && it in keys &&
+                    (role.mayAutoAssignVoice() || it == explicit)
+            }
             val target = selected?.let(local::get)
             val changed = target != null && selected != oldKey
             val alterations = if (changed && target != null) listOf(store.roleChange(bookKey,
-                role.copy(speechRouteJson = target.route.toJson(), updatedAt = System.currentTimeMillis()), role))
+                role.copy(speechRouteJson = target.route.copy(source = if (selected == explicit)
+                    SpeechRoute.SOURCE_MANUAL else SpeechRoute.SOURCE_AUTO).toJson(),
+                    updatedAt = System.currentTimeMillis()), role))
             else emptyList()
-            val oldLabel = oldKey?.let { local[it]?.option?.speakerName ?: "原音色（未在可用目录）" } ?: "未分配"
+            val oldLabel = oldKey?.let { local[it]?.option?.speakerName ?: "原音色（未在可用目录）" }
+                ?: if (role.speechRouteJson.isNotBlank()) "原绑定（无法识别）"
+                else if (role.voiceBindingPolicy == BookCharacter.VOICE_BINDING_MANUAL_DEFAULT) "已锁定默认音色" else "未分配"
             val newLabel = target?.option?.speakerName ?: oldLabel
+            val canOffer = canCastRole(role, existingVerified, reassign)
             KnowledgeWorkflow.Row("cast:${role.id}", role.name, "$oldLabel → $newLabel",
-                when { changed -> "MERGE"; decision.preserve -> "UNCHANGED"; keys.isEmpty() -> "MISSING"; else -> "REVIEW" },
-                decision.reason, voiceOptions = keys.map { key ->
+                when { changed -> "MERGE"; decision.preserve || !editable -> "UNCHANGED"; keys.isEmpty() -> "MISSING"; else -> "REVIEW" },
+                decision.reason, voiceOptions = keys.filter { canOffer }.map { key ->
                     val option = local.getValue(key).option
                     KnowledgeWorkflow.Option(key, option.speakerName.ifBlank { option.engineName },
                         listOf(option.engineName, option.toneID).filter(String::isNotBlank).joinToString(" · "))

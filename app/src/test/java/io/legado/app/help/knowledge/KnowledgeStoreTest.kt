@@ -306,4 +306,49 @@ class KnowledgeStoreTest {
         assertNull(store.recordById(tags.id))
         assertEquals(external,store.recordById(external.id))
     }
+    @Test fun autoFillFullBookLeaseRejectsUnselectedOccupancyChangeAndUndoRestoresBlank() {
+        val roleDao=db.bookCharacterDao
+        roleDao.insertKnowledgeCharacter(BookCharacter(bookUrl=book,name="Blank"))
+        roleDao.insertKnowledgeCharacter(BookCharacter(bookUrl=book,name="Manual default",
+            voiceBindingPolicy=BookCharacter.VOICE_BINDING_MANUAL_DEFAULT))
+        roleDao.insertKnowledgeCharacter(BookCharacter(bookUrl=book,name="Unknown",speechRouteJson="unrecognized legacy"))
+        roleDao.insertKnowledgeCharacter(BookCharacter(bookUrl=book,name="Existing",
+            speechRouteJson="""{"engineType":"http","engineValue":"1","toneID":"old"}"""))
+        roleDao.insertKnowledgeCharacter(BookCharacter(bookUrl="another",name="Other"))
+        val initial=roleDao.characters(book)
+        val blank=initial.single { it.name=="Blank" }
+        val occupied=initial.single { it.name=="Existing" }
+        val proposed=blank.copy(speechRouteJson=io.legado.app.help.readaloud.speech.SpeechRoute(
+            engineType="http",engineValue="1",toneID="new",source="auto").toJson(),updatedAt=blank.updatedAt+1)
+        val plan=store.plan("automatic fill",book,listOf(store.roleChange(book,proposed,blank)))
+        val global=KnowledgeStore.GLOBAL_SCOPE
+        val tagIdentity=KnowledgeVoiceHint(engine="sample",voiceId="v")
+        val tag=KnowledgeStore.record(KnowledgeStore.VOICE_TAGS,global,"voice_tags:casting-sample",
+            KnowledgeManualVoiceTags("local",tagIdentity,listOf("旁白")))
+        db.knowledgeDao.put(tag)
+        val metadata=store.records(KnowledgeStore.VOICE_TAGS,global).sortedBy{it.id}
+        val guard={
+            KnowledgeVoiceWorkflow.requireSameCastingRows(initial,roleDao.characters(book))
+            KnowledgeVoiceWorkflow.requireSameCastingMetadata(metadata,store.records(KnowledgeStore.VOICE_TAGS,global))
+        }
+        roleDao.updateCharacter(occupied.copy(speechRouteJson=proposed.speechRouteJson,updatedAt=occupied.updatedAt+1))
+        assertFalse(store.commit(plan,guard).applied)
+        assertEquals(blank,roleDao.getCharacter(blank.id))
+        assertTrue(store.history(book).isEmpty())
+        roleDao.updateCharacter(occupied)
+        db.knowledgeDao.put(KnowledgeStore.record(KnowledgeStore.VOICE_TAGS,global,tag.id,
+            KnowledgeManualVoiceTags("local",tagIdentity,listOf("主角"))))
+        assertFalse(store.commit(plan,guard).applied)
+        assertEquals(initial,roleDao.characters(book))
+        assertTrue(store.history(book).isEmpty())
+        db.knowledgeDao.put(tag)
+        val result=store.commit(plan,guard)
+        assertTrue(result.applied)
+        assertEquals(proposed,roleDao.getCharacter(blank.id))
+        assertEquals(initial.filterNot{it.id==blank.id},roleDao.characters(book).filterNot{it.id==blank.id})
+        assertTrue(roleDao.characters("another").single().speechRouteJson.isBlank())
+        assertTrue(KnowledgeStore(db).undo(result.batchId,book).applied)
+        assertEquals(initial,roleDao.characters(book))
+    }
+
 }
