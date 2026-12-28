@@ -11,13 +11,13 @@ permissions:
 
 jobs:
   visual-device-smoke:
-    name: ${{ matrix.scope == 'casting-ui' && (contains(github.event.head_commit.message, '[casting-ui-v3-auto-owned-fixture-only]') && 'Owned CASTING V3 saved grouping and AUTO reassignment fixture' || contains(github.event.head_commit.message, '[casting-ui-owned-fixture-only]') && 'Owned CASTING role-library fixture' || 'Owned CASTING role-library diagnostic (source full CI failed)') || matrix.scope == 'route-execution-v3' && 'V3 owned FILE Room and real process restart fixture' || matrix.scope == 'reader-opening' && 'Reader menu first/reopen receipt' || matrix.scope == 'acoustic-continuity' && 'Local acoustic continuity diagnostic (NOT acceptance)' || matrix.scope == 'appearance-independent' && 'Protected/basic appearance independent A-B receipt' || matrix.scope == 'search-explore-a7' && 'A7 Search and Explore physical Back receipt' || matrix.scope == 'dock-popup-transition' && 'Player popup transition diagnostic (NOT optical acceptance)' || matrix.scope == 'dock-acquisition' && 'Dock acquisition diagnostic (NOT optical acceptance)' || matrix.scope == 'reader-rule' && 'A6 reader-rule physical proof' || matrix.scope == 'adaptive-feather' && 'Adaptive feather high-DPI proof' || contains(github.event.head_commit.message, '[a4-role-physical-only]') && 'A4 role physical proof (NOT full optical acceptance)' || contains(github.event.head_commit.message, '[a4-app-a3-warm-route-only]') && 'A3 route proof on A4 app (NOT full optical acceptance)' || contains(github.event.head_commit.message, '[a3-ordinary-route-only]') && 'A3 ordinary route proof (NOT full optical acceptance)' || 'visual-device-smoke' }}
+    name: ${{ contains(github.event.head_commit.message, '[legado-grouped-acceptance-v1]') && format('Grouped exact {0}',matrix.scope) || matrix.scope == 'casting-ui' && (contains(github.event.head_commit.message, '[casting-ui-v3-auto-owned-fixture-only]') && 'Owned CASTING V3 saved grouping and AUTO reassignment fixture' || contains(github.event.head_commit.message, '[casting-ui-owned-fixture-only]') && 'Owned CASTING role-library fixture' || 'Owned CASTING role-library diagnostic (source full CI failed)') || matrix.scope == 'route-execution-v3' && 'V3 owned FILE Room and real process restart fixture' || matrix.scope == 'reader-opening' && 'Reader menu first/reopen receipt' || matrix.scope == 'acoustic-continuity' && 'Local acoustic continuity diagnostic (NOT acceptance)' || matrix.scope == 'appearance-independent' && 'Protected/basic appearance independent A-B receipt' || matrix.scope == 'search-explore-a7' && 'A7 Search and Explore physical Back receipt' || matrix.scope == 'dock-popup-transition' && 'Player popup transition diagnostic (NOT optical acceptance)' || matrix.scope == 'dock-acquisition' && 'Dock acquisition diagnostic (NOT optical acceptance)' || matrix.scope == 'reader-rule' && 'A6 reader-rule physical proof' || matrix.scope == 'adaptive-feather' && 'Adaptive feather high-DPI proof' || contains(github.event.head_commit.message, '[a4-role-physical-only]') && 'A4 role physical proof (NOT full optical acceptance)' || contains(github.event.head_commit.message, '[a4-app-a3-warm-route-only]') && 'A3 route proof on A4 app (NOT full optical acceptance)' || contains(github.event.head_commit.message, '[a3-ordinary-route-only]') && 'A3 ordinary route proof (NOT full optical acceptance)' || 'visual-device-smoke' }}
     if: ${{ github.repository == 'onestao/legado' && github.event_name == 'push' && github.ref_name == 'compose' && contains(github.event.head_commit.message, '[visual-smoke-only]') }}
     strategy:
       fail-fast: false
       max-parallel: 2
       matrix:
-        scope: ${{ fromJSON(contains(github.event.head_commit.message, '[a7-0109-live-focus-physical-only]') && '["search-explore-a7"]' || contains(github.event.head_commit.message, '[a7-0109-focus-observation-only]') && '["search-explore-a7"]' || contains(github.event.head_commit.message, '[a7-0109-typed-preflight-physical-only]') && '["search-explore-a7"]' || contains(github.event.head_commit.message, '[reader-opening-0109-geometry-only]') && '["reader-opening"]' || contains(github.event.head_commit.message, '[a7-2216-startup-physical-diagnostic-only]') && '["search-explore-a7"]' || (contains(github.event.head_commit.message, '[casting-ui-v3-auto-owned-fixture-only]') || contains(github.event.head_commit.message, '[casting-ui-owned-fixture-only]') || contains(github.event.head_commit.message, '[casting-ui-owned-fixture-diagnostic-only]') || contains(github.event.head_commit.message, '[casting-ui-owned-fixture-diagnostic-recovery-only]')) && '["casting-ui"]' || (contains(github.event.head_commit.message, '[route-execution-v3-fixture-only]') || contains(github.event.head_commit.message, '[route-execution-v3-fixture-recovery-only]')) && '["route-execution-v3"]' || contains(github.event.head_commit.message, '[reader-opening-dock-popup-primary-v1-monitored-only]') && '["reader-opening","dock-popup-transition"]' || contains(github.event.head_commit.message, '[player-primary-crash-diagnostic-only]') && '["dock-popup-transition"]' || contains(github.event.head_commit.message, '[reader-opening-dock-popup-primary-v1-only]') && '["reader-opening","dock-popup-transition"]' || contains(github.event.head_commit.message, '[appearance-independent-only]') && '["appearance-independent"]' || contains(github.event.head_commit.message, '[reader-a7-startup-diagnostic-only]') && '["reader-opening","search-explore-a7"]' || contains(github.event.head_commit.message, '[reader-opening-acoustic-appearance-a7-retry-only]') && '["reader-opening","acoustic-continuity","appearance-independent","search-explore-a7"]' || contains(github.event.head_commit.message, '[reader-opening-acoustic-appearance-a7-only]') && '["reader-opening","acoustic-continuity","appearance-independent","search-explore-a7"]' || contains(github.event.head_commit.message, '[reader-opening-acoustic-appearance-only]') && '["reader-opening","acoustic-continuity","appearance-independent"]' || contains(github.event.head_commit.message, '[a6-reader-rule-adaptive-feather-only]') && '["reader-rule","adaptive-feather"]' || contains(github.event.head_commit.message, '[dock-acquisition-diagnostic-only]') && '["dock-acquisition"]' || contains(github.event.head_commit.message, '[reader-opening-dock-transition-only]') && '["reader-opening","dock-popup-transition"]' || '["legacy"]') }}
+        scope: ${{ fromJSON(contains(github.event.head_commit.message, '[legado-grouped-acceptance-v1]') && '["casting-ui","reader-opening","dock-popup-transition"]' || contains(github.event.head_commit.message, '[a7-0109-live-focus-physical-only]') && '["search-explore-a7"]' || contains(github.event.head_commit.message, '[a7-0109-focus-observation-only]') && '["search-explore-a7"]' || contains(github.event.head_commit.message, '[a7-0109-typed-preflight-physical-only]') && '["search-explore-a7"]' || contains(github.event.head_commit.message, '[reader-opening-0109-geometry-only]') && '["reader-opening"]' || contains(github.event.head_commit.message, '[a7-2216-startup-physical-diagnostic-only]') && '["search-explore-a7"]' || (contains(github.event.head_commit.message, '[casting-ui-v3-auto-owned-fixture-only]') || contains(github.event.head_commit.message, '[casting-ui-owned-fixture-only]') || contains(github.event.head_commit.message, '[casting-ui-owned-fixture-diagnostic-only]') || contains(github.event.head_commit.message, '[casting-ui-owned-fixture-diagnostic-recovery-only]')) && '["casting-ui"]' || (contains(github.event.head_commit.message, '[route-execution-v3-fixture-only]') || contains(github.event.head_commit.message, '[route-execution-v3-fixture-recovery-only]')) && '["route-execution-v3"]' || contains(github.event.head_commit.message, '[reader-opening-dock-popup-primary-v1-monitored-only]') && '["reader-opening","dock-popup-transition"]' || contains(github.event.head_commit.message, '[player-primary-crash-diagnostic-only]') && '["dock-popup-transition"]' || contains(github.event.head_commit.message, '[reader-opening-dock-popup-primary-v1-only]') && '["reader-opening","dock-popup-transition"]' || contains(github.event.head_commit.message, '[appearance-independent-only]') && '["appearance-independent"]' || contains(github.event.head_commit.message, '[reader-a7-startup-diagnostic-only]') && '["reader-opening","search-explore-a7"]' || contains(github.event.head_commit.message, '[reader-opening-acoustic-appearance-a7-retry-only]') && '["reader-opening","acoustic-continuity","appearance-independent","search-explore-a7"]' || contains(github.event.head_commit.message, '[reader-opening-acoustic-appearance-a7-only]') && '["reader-opening","acoustic-continuity","appearance-independent","search-explore-a7"]' || contains(github.event.head_commit.message, '[reader-opening-acoustic-appearance-only]') && '["reader-opening","acoustic-continuity","appearance-independent"]' || contains(github.event.head_commit.message, '[a6-reader-rule-adaptive-feather-only]') && '["reader-rule","adaptive-feather"]' || contains(github.event.head_commit.message, '[dock-acquisition-diagnostic-only]') && '["dock-acquisition"]' || contains(github.event.head_commit.message, '[reader-opening-dock-transition-only]') && '["reader-opening","dock-popup-transition"]' || '["legacy"]') }}
     runs-on: ubuntu-latest
     # Same bounded old/G0 tests plus four independently bounded Phase4 methods.
     # Cold SDK/boot caps are unchanged (10+4+4 min); up to 6 x 180 s test
@@ -87,18 +87,21 @@ jobs:
           casting_v3_only='[casting-ui-v3-auto-owned-fixture-only]' in event['head_commit']['message']
           assert sum((casting_normal,casting_v3_only,casting_recovery,casting_original))<=1
           casting_failed_diagnostic=casting_original or casting_recovery
-          casting_only=casting_normal or casting_v3_only or casting_failed_diagnostic
+          grouped_only='[legado-grouped-acceptance-v1]' in event['head_commit']['message']
+          grouped_casting=grouped_only and env['EXACT_TARGET_SCOPE']=='casting-ui'
+          casting_only=casting_normal or casting_v3_only or casting_failed_diagnostic or grouped_casting
           a7_2216_only='[a7-2216-startup-physical-diagnostic-only]' in event['head_commit']['message']
           a7_live_only='[a7-0109-live-focus-physical-only]' in event['head_commit']['message']
           a7_focus_only='[a7-0109-focus-observation-only]' in event['head_commit']['message']
           a7_0109_only='[a7-0109-typed-preflight-physical-only]' in event['head_commit']['message']
           reader_0109_only='[reader-opening-0109-geometry-only]' in event['head_commit']['message']
           scope=env['EXACT_TARGET_SCOPE']
+          assert not grouped_only or sorted(re.findall(r'\[[^\]\r\n]+\]',event['head_commit']['message']))==sorted(('[visual-smoke-only]','[legado-grouped-acceptance-v1]'))
           assert not a7_live_only or sorted(__import__('re').findall(r'\[[^\]\r\n]+\]',event['head_commit']['message']))==sorted(('[visual-smoke-only]','[a7-0109-live-focus-physical-only]'))
           assert not a7_focus_only or sorted(__import__('re').findall(r'\[[^\]\r\n]+\]',event['head_commit']['message']))==sorted(('[visual-smoke-only]','[a7-0109-focus-observation-only]'))
           assert not a7_0109_only or sorted(__import__('re').findall(r'\[[^\]\r\n]+\]',event['head_commit']['message']))==sorted(('[visual-smoke-only]','[a7-0109-typed-preflight-physical-only]'))
           assert not reader_0109_only or sorted(__import__('re').findall(r'\[[^\]\r\n]+\]',event['head_commit']['message']))==sorted(('[visual-smoke-only]','[reader-opening-0109-geometry-only]'))
-          assert (a7_live_only and scope=='search-explore-a7') or (a7_focus_only and scope=='search-explore-a7') or (a7_0109_only and scope=='search-explore-a7') or (reader_0109_only and scope=='reader-opening') or (a7_2216_only and scope=='search-explore-a7') or (casting_only and scope=='casting-ui') or (route_v3_only and scope=='route-execution-v3') or (monitored_ui_pair_only and scope in ('reader-opening','dock-popup-transition')) or (player_crash_only and scope=='dock-popup-transition') or (ui_primary_pair_only and scope in ('reader-opening','dock-popup-transition')) or (appearance_single_only and scope=='appearance-independent') or (startup_pair_only and scope in ('reader-opening','search-explore-a7')) or (quad_retry_only and scope in ('reader-opening','acoustic-continuity','appearance-independent','search-explore-a7')) or (quad_only and scope in ('reader-opening','acoustic-continuity','appearance-independent','search-explore-a7')) or (trio_only and scope in ('reader-opening','acoustic-continuity','appearance-independent')) or (dual_only and scope in ('reader-rule','adaptive-feather')) or (dock_only and scope=='dock-acquisition') or (opening_transition_only and scope in ('reader-opening','dock-popup-transition')) or (not a7_live_only and not a7_focus_only and not a7_0109_only and not reader_0109_only and not a7_2216_only and not casting_only and not route_v3_only and not monitored_ui_pair_only and not player_crash_only and not ui_primary_pair_only and not appearance_single_only and not startup_pair_only and not quad_retry_only and not quad_only and not trio_only and not dual_only and not dock_only and not opening_transition_only and scope=='legacy')
+          assert (grouped_only and scope in ('casting-ui','reader-opening','dock-popup-transition')) or (a7_live_only and scope=='search-explore-a7') or (a7_focus_only and scope=='search-explore-a7') or (a7_0109_only and scope=='search-explore-a7') or (reader_0109_only and scope=='reader-opening') or (a7_2216_only and scope=='search-explore-a7') or (casting_only and scope=='casting-ui') or (route_v3_only and scope=='route-execution-v3') or (monitored_ui_pair_only and scope in ('reader-opening','dock-popup-transition')) or (player_crash_only and scope=='dock-popup-transition') or (ui_primary_pair_only and scope in ('reader-opening','dock-popup-transition')) or (appearance_single_only and scope=='appearance-independent') or (startup_pair_only and scope in ('reader-opening','search-explore-a7')) or (quad_retry_only and scope in ('reader-opening','acoustic-continuity','appearance-independent','search-explore-a7')) or (quad_only and scope in ('reader-opening','acoustic-continuity','appearance-independent','search-explore-a7')) or (trio_only and scope in ('reader-opening','acoustic-continuity','appearance-independent')) or (dual_only and scope in ('reader-rule','adaptive-feather')) or (dock_only and scope=='dock-acquisition') or (opening_transition_only and scope in ('reader-opening','dock-popup-transition')) or (not a7_live_only and not a7_focus_only and not a7_0109_only and not reader_0109_only and not a7_2216_only and not casting_only and not route_v3_only and not monitored_ui_pair_only and not player_crash_only and not ui_primary_pair_only and not appearance_single_only and not startup_pair_only and not quad_retry_only and not quad_only and not trio_only and not dual_only and not dock_only and not opening_transition_only and scope=='legacy')
           assert not a7_2216_only or not any((casting_only,route_v3_only,monitored_ui_pair_only,player_crash_only,ui_primary_pair_only,appearance_single_only,startup_pair_only,quad_retry_only,quad_only,trio_only,role_physical_only,a3_ordinary_only,a3_startup_retry,a4_route_warm,dual_only,dock_only,opening_transition_only))
           assert not casting_only or not any((route_v3_only,monitored_ui_pair_only,player_crash_only,ui_primary_pair_only,appearance_single_only,startup_pair_only,quad_retry_only,quad_only,trio_only,role_physical_only,a3_ordinary_only,a3_startup_retry,a4_route_warm,dual_only,dock_only,opening_transition_only))
           assert not route_v3_only or not any((monitored_ui_pair_only,player_crash_only,ui_primary_pair_only,appearance_single_only,startup_pair_only,quad_retry_only,quad_only,trio_only,role_physical_only,a3_ordinary_only,a3_startup_retry,a4_route_warm,dual_only,dock_only,opening_transition_only))
@@ -113,12 +116,12 @@ jobs:
           assert not dual_only or not any((role_physical_only,a3_ordinary_only,a3_startup_retry,a4_route_warm,dock_only,opening_transition_only))
           assert not dock_only or not any((role_physical_only,a3_ordinary_only,a3_startup_retry,a4_route_warm,dual_only,opening_transition_only))
           assert not opening_transition_only or not any((role_physical_only,a3_ordinary_only,a3_startup_retry,a4_route_warm,dual_only,dock_only))
-          opening_only=(reader_0109_only or monitored_ui_pair_only or ui_primary_pair_only or opening_transition_only or trio_only or quad_only or quad_retry_only or startup_pair_only) and scope=='reader-opening'
+          opening_only=(grouped_only or reader_0109_only or monitored_ui_pair_only or ui_primary_pair_only or opening_transition_only or trio_only or quad_only or quad_retry_only or startup_pair_only) and scope=='reader-opening'
           audio_only=(trio_only or quad_only or quad_retry_only) and scope=='acoustic-continuity'
           appearance_only=(trio_only or quad_only or quad_retry_only or appearance_single_only) and scope=='appearance-independent'
           a7_only=(a7_live_only or a7_0109_only or quad_only or quad_retry_only or startup_pair_only or a7_2216_only) and scope=='search-explore-a7'
-          popup_transition_only=(monitored_ui_pair_only or player_crash_only or ui_primary_pair_only or opening_transition_only) and scope=='dock-popup-transition'
-          player_monitor_popup=monitored_ui_pair_only and scope=='dock-popup-transition'
+          popup_transition_only=(grouped_only or monitored_ui_pair_only or player_crash_only or ui_primary_pair_only or opening_transition_only) and scope=='dock-popup-transition'
+          player_monitor_popup=(grouped_only or monitored_ui_pair_only) and scope=='dock-popup-transition'
           reader_only=dual_only and scope=='reader-rule'
           feather_only=dual_only and scope=='adaptive-feather'
           assert not role_physical_only or not (a3_ordinary_only or a3_startup_retry or a4_route_warm), 'Role physical mode is distinct from A3 modes'
@@ -1661,7 +1664,19 @@ jobs:
                   assert git('rev-parse',source+':'+path)==git('rev-parse',previous+':'+path)==git('rev-parse','HEAD:'+path)==git('hash-object',path)==sha,path
               expected_source[runner_path]='d10a9ac28b1ee6875cc6f6813815c8173a28ec39'
               return expected_source
-          if a7_live_only:
+          if grouped_only:
+              assert not any((r2_fixture_retry,isolated_guest_retry,paginated_artifact_retry,offset_control_retry))
+              assert has_phase4 and has_reader_glass and pin['build_branch']=='compose'
+              assert pin['build_head']==previous=='afc2d78e9db456718e4fff62aeee25270b13cb34' and pin['build_run']==52199369209
+              assert git('rev-parse','HEAD^')==previous and git('rev-parse',previous+'^{tree}')=='232892b5e3ed9a331437a238aba108dcc9255bc7'
+              assert git('rev-parse','HEAD:.github/visual-device-pin.json')=='799c71c7ca9136ea2351119f922ac6d63119db40'
+              assert set(git('diff','--name-only',previous,'HEAD').splitlines())=={'.github/visual-device-pin.json','.github/workflows/visual-device-smoke.yml','.github/scripts/run-split-casting-device.sh'}
+              expected_source={".github/scripts/a7-api36-preflight.py":"33ffaba04b498d284303348a96c9f96498ad8c94",".github/scripts/run-dock-popup-transition-device.sh":"5a420c10cbeda9711ee7b47bbf47760905a89a75",".github/scripts/verify-dock-popup-transition-device.py":"398ba99c25e001be4e6b8af7505bf88e3d65874b",".github/scripts/run-reader-menu-opening-device.sh":"8009fce66df820115a128b13637f376d0a96d3e7",".github/scripts/verify-reader-menu-opening-device.py":"ab5f0644579ab9bfbffa6ab90fb7421804f17907",".github/scripts/verify-route-execution-file-restart-device.py":"248e9ff964bec3d8cc40eb3d8bcfafd3c5a8e9f7",".github/scripts/compose-qa-verify.py":"7444d52590008424e21c22dc421b57885e396f38","app/src/androidTest/java/io/legado/app/ui/book/read/ReaderMenuOpeningDeviceTest.kt":"9ddc01af9fc920913240cdd9857bd3b5c3b53d63","app/src/androidTest/java/io/legado/app/ui/book/read/PlayerRawOpticsDeviceTest.kt":"01f36cf7426a8e990687d1ad490e9939d15ac46a","app/src/main/java/io/legado/app/ui/book/read/ReadAloudPlayerPanel.kt":"1bd023f27970b27198f01d80ac35bc20da5151da","app/src/main/java/io/legado/app/ui/book/read/PlayerControlTones.kt":"c087457b884b1321bc4b0f5f2d2729a8e04a62d0","app/src/main/java/io/legado/app/ui/book/read/ReadMenu.kt":"5d6c627e8df56445e2383876aac715bd392b1d94","app/src/main/java/io/legado/app/ui/book/read/config/ReaderSheetStyle.kt":"0e0b47b1d3b8a629c539b26bf28c5409499407f5","app/src/test/java/io/legado/app/ui/book/read/config/ReaderExactMemoTest.kt":"633a487a17c6923f02e984c538cbf9e899ab4685","app/src/androidTest/java/io/legado/app/ui/book/character/KnowledgeCastingUiDeviceTest.kt":"f2f9ec53f63d743ad88cace92d700212900055be",".github/scripts/run-split-casting-device.sh":"e3bdfcbf1eddba55702461fc3ec1562793093988",".github/workflows/cloud-ci.yml":"f736cd72c987713f5bdf28cdf0664a4538b68362"}
+              for path,sha in expected_source.items():
+                  assert git('rev-parse',previous+':'+path)==sha,path
+                  host_sha='8a7947dafd0488de6be064068adf7c5e1752a4ff' if path=='.github/scripts/run-split-casting-device.sh' else sha
+                  assert git('rev-parse','HEAD:'+path)==git('hash-object',path)==host_sha,path
+          elif a7_live_only:
               assert not any((r2_fixture_retry,isolated_guest_retry,paginated_artifact_retry,offset_control_retry))
               assert a7_only
               expected_source=verify_exact_a7_live(pin,previous,event,env,git,has_phase4,has_reader_glass)
@@ -1814,6 +1829,8 @@ jobs:
               allowed.add('.github/scripts/a7-focus-observation.py')
           if a7_0109_only or a7_focus_only or a7_live_only:
               allowed|={'.github/scripts/a7-api36-preflight.py','.github/scripts/run-search-explore-predictive-device.sh'}
+          if grouped_only:
+              allowed.add('.github/scripts/run-split-casting-device.sh')
           if route_v3_recovery:
               allowed.add('.github/scripts/run-route-execution-file-restart-device.sh')
           if player_crash_only:
@@ -1847,13 +1864,13 @@ jobs:
                       '.github/scripts/verify-dock-popup-transition-device.py':'398ba99c25e001be4e6b8af7505bf88e3d65874b',
                       '.github/scripts/verify-adaptive-feather-device.py':'376db628008d5305b7b06edd3c01c243f9e885d8',
                       '.github/scripts/verify-phase4-device.py':'9beec356d0b8f5b33a59a4a12252b26542ea63a6'}
-                  if monitored_ui_pair_only or route_v3_only or casting_only or a7_2216_only or reader_0109_only or a7_0109_only or a7_focus_only or a7_live_only:
+                  if grouped_only or monitored_ui_pair_only or route_v3_only or casting_only or a7_2216_only or reader_0109_only or a7_0109_only or a7_focus_only or a7_live_only:
                       primary_locks['.github/scripts/run-dock-popup-transition-device.sh']='5a420c10cbeda9711ee7b47bbf47760905a89a75'
                   for path,sha in primary_locks.items():
                       assert git('rev-parse',pin['build_head']+':'+path)==sha,path
                       expected_host='5a420c10cbeda9711ee7b47bbf47760905a89a75' if player_crash_only and path=='.github/scripts/run-dock-popup-transition-device.sh' else sha
                       assert git('rev-parse','HEAD:'+path)==expected_host,path
-          assert not (monitored_ui_pair_only or player_crash_only or ui_primary_pair_only) or primary_block_v1, 'UI primary target requires exact V1 source'
+          assert not (grouped_only or monitored_ui_pair_only or player_crash_only or ui_primary_pair_only) or primary_block_v1, 'UI primary target requires exact V1 source'
           reader_suite=subprocess.run(['git','cat-file','-e',pin['build_head']+':.github/scripts/verify-reader-glass-device.py'],capture_output=True).returncode==0
           assert reader_suite==has_reader_glass, 'Exact source requires its reader-glass diagnostic suite'
           # Physical OS Back case is source-selected, never a marker's optional omission.
@@ -1865,13 +1882,15 @@ jobs:
               assert pin['build_branch']=='compose' and (pin['build_head']==previous or isolated_guest_retry or paginated_artifact_retry or offset_control_retry or a3_startup_retry or startup_pair_only or player_crash_only or route_v3_recovery or casting_recovery or a7_2216_only or reader_0109_only or a7_0109_only or a7_focus_only or a7_live_only)
               assert subprocess.check_output(['git','rev-parse','HEAD^'],text=True).strip()==previous
               expected_changed={'.github/visual-device-pin.json'}
-              if isolated_guest_retry or paginated_artifact_retry or a3_ordinary_only or role_physical_only or dual_only or dock_only or opening_transition_only or trio_only or quad_only or quad_retry_only or startup_pair_only or appearance_single_only or ui_primary_pair_only or player_crash_only or monitored_ui_pair_only or route_v3_only or casting_only or a7_2216_only or reader_0109_only or a7_0109_only or a7_focus_only or a7_live_only: expected_changed.add('.github/workflows/visual-device-smoke.yml')
+              if grouped_only or isolated_guest_retry or paginated_artifact_retry or a3_ordinary_only or role_physical_only or dual_only or dock_only or opening_transition_only or trio_only or quad_only or quad_retry_only or startup_pair_only or appearance_single_only or ui_primary_pair_only or player_crash_only or monitored_ui_pair_only or route_v3_only or casting_only or a7_2216_only or reader_0109_only or a7_0109_only or a7_focus_only or a7_live_only: expected_changed.add('.github/workflows/visual-device-smoke.yml')
               if a7_live_only:
                   expected_changed.add('.github/scripts/a7-live-focus-guard.py')
               if a7_focus_only or a7_live_only:
                   expected_changed.add('.github/scripts/a7-focus-observation.py')
               if a7_0109_only or a7_focus_only or a7_live_only:
                   expected_changed|={'.github/scripts/a7-api36-preflight.py','.github/scripts/run-search-explore-predictive-device.sh'}
+              if grouped_only:
+                  expected_changed.add('.github/scripts/run-split-casting-device.sh')
               if route_v3_recovery:
                   expected_changed.add('.github/scripts/run-route-execution-file-restart-device.sh')
               if player_crash_only:
@@ -1926,7 +1945,8 @@ jobs:
               fp.write(f"a3_startup_retry={'true' if a3_startup_retry else 'false'}\n")
               fp.write(f"a4_route_warm={'true' if a4_route_warm else 'false'}\n")
               fp.write(f"role_physical_only={'true' if role_physical_only else 'false'}\n")
-              fp.write(f"target_only={'true' if (a3_ordinary_only or role_physical_only or dual_only or dock_only or opening_transition_only or trio_only or quad_only or quad_retry_only or startup_pair_only or appearance_single_only or ui_primary_pair_only or player_crash_only or monitored_ui_pair_only or route_v3_only or casting_only or a7_2216_only or reader_0109_only or a7_0109_only or a7_focus_only or a7_live_only) else 'false'}\n")
+              fp.write(f"grouped_only={'true' if grouped_only else 'false'}\n")
+              fp.write(f"target_only={'true' if (grouped_only or a3_ordinary_only or role_physical_only or dual_only or dock_only or opening_transition_only or trio_only or quad_only or quad_retry_only or startup_pair_only or appearance_single_only or ui_primary_pair_only or player_crash_only or monitored_ui_pair_only or route_v3_only or casting_only or a7_2216_only or reader_0109_only or a7_0109_only or a7_focus_only or a7_live_only) else 'false'}\n")
               fp.write(f"navigation_only={'true' if (a3_ordinary_only or role_physical_only or reader_only) else 'false'}\n")
               fp.write(f"reader_only={'true' if reader_only else 'false'}\n")
               fp.write(f"feather_only={'true' if feather_only else 'false'}\n")
@@ -1950,7 +1970,7 @@ jobs:
               fp.write(f"a7_only={'true' if a7_only else 'false'}\n")
               fp.write(f"quad_retry_only={'true' if quad_retry_only else 'false'}\n")
               fp.write(f"startup_pair_only={'true' if startup_pair_only else 'false'}\n")
-              fp.write(f"exact_attempt_one={'true' if (role_physical_only or dual_only or dock_only or opening_transition_only or trio_only or quad_only or quad_retry_only or startup_pair_only or appearance_single_only or ui_primary_pair_only or player_crash_only or monitored_ui_pair_only or route_v3_only or casting_only or a7_2216_only or reader_0109_only or a7_0109_only or a7_focus_only or a7_live_only) else 'false'}\n")
+              fp.write(f"exact_attempt_one={'true' if (grouped_only or role_physical_only or dual_only or dock_only or opening_transition_only or trio_only or quad_only or quad_retry_only or startup_pair_only or appearance_single_only or ui_primary_pair_only or player_crash_only or monitored_ui_pair_only or route_v3_only or casting_only or a7_2216_only or reader_0109_only or a7_0109_only or a7_focus_only or a7_live_only) else 'false'}\n")
               boundary_path='app/src/androidTest/java/io/legado/app/model/ReadBookBoundaryDiagnosticDeviceTest.kt'
               boundary_exists=subprocess.run(['git','cat-file','-e',pin['build_head']+':'+boundary_path],capture_output=True).returncode==0
               fp.write(f"has_boundary_diagnostic={'true' if boundary_exists else 'false'}\n")
@@ -2016,7 +2036,11 @@ jobs:
                         'source_workflow_blob':git('rev-parse',pin['build_head']+':.github/workflows/visual-device-smoke.yml'),
                         'source_verifiers':expected_source,'primary_block_schema':'V1','full_optical_acceptance':'NOT_EVALUATED'}
               pathlib.Path('visual-device-results/ui-primary-target-provenance.json').write_text(json.dumps(evidence,indent=2)+'\n')
-          if casting_only:
+          if grouped_only:
+              import hashlib
+              evidence={'mode':'GROUPED_TARGET_'+scope,'source_commit':pin['build_head'],'source_tree':git('rev-parse',pin['build_head']+'^{tree}'),'source_ci_run':pin['build_run'],'source_attempt':1,'workflow_commit':git('rev-parse','HEAD'),'workflow_tree':git('rev-parse','HEAD^{tree}'),'pin_blob':git('rev-parse','HEAD:.github/visual-device-pin.json'),'source_verifiers':expected_source,'host_split_casting_wrapper_blob':git('rev-parse','HEAD:.github/scripts/run-split-casting-device.sh'),'full_optical_acceptance':'NOT_EVALUATED','real_provider_charge':'NOT_EVALUATED'}
+              pathlib.Path('visual-device-results/grouped-target-provenance.json').write_text(json.dumps(evidence,indent=2)+'\n')
+          if casting_only and not grouped_only:
               import hashlib
               evidence={'mode':'OWNED_SYNTHETIC_CASTING_V3_AUTO_UI_ONLY' if casting_v3_only else 'OWNED_SYNTHETIC_CASTING_UI_ONLY','source_commit':pin['build_head'],'source_tree':git('rev-parse',pin['build_head']+'^{tree}'),
                         'source_ci_run':pin['build_run'],'source_attempt':1,'workflow_commit':git('rev-parse','HEAD'),
@@ -3117,6 +3141,8 @@ jobs:
               return proof
           
           def player_readiness(serial,initial_boot,allow_wakeup=True,max_seconds=30):
+              # Grouped lane uses typed power proof; never send wake input on unknown/non-Awake.
+              typed=os.environ.get('LEGADO_GROUPED_TYPED_WAKE')=='1'
               # Read exact current Android state, then one ordinary WAKEUP only when
               # the known non-Awake state and verified disposable nonsecure user allow.
               # Never dismiss keyguard, use a power toggle, launch an app or alter settings.
@@ -3131,13 +3157,23 @@ jobs:
                   policy=query("dumpsys","window","policy") or ""
                   # Guest-side filtering avoids the old entire dumpsys size cap and
                   # retains the exact authoritative line/indentation in private memory.
-                  power=query("dumpsys power | sed -n -e '/^Power Manager State:$/p' -e '/^ mWakefulness=/p' -e '/^ mWakefulnessChanging=/p'",limit=4096)
+                  power=None if typed else query("dumpsys power | sed -n -e '/^Power Manager State:$/p' -e '/^ mWakefulness=/p' -e '/^ mWakefulnessChanging=/p'",limit=4096)
                   secure=re.findall(r"(?m)^\s*secure=(true|false)\s*$",policy)
                   showing=re.findall(r"(?m)^\s*showing=(true|false)\s*$",policy)
-                  proof=global_wake_proof(power)
+                  if typed:
+                      parser=__import__('runpy').run_path('.github/scripts/a7-api36-preflight.py')
+                      remaining=deadline-time.monotonic()
+                      raw=bounded_capture(['adb','-s',serial,'exec-out','dumpsys','power','--proto'],limit=1048576,seconds=min(5,remaining)) if remaining>0 else None
+                      remaining=deadline-time.monotonic()
+                      full=bounded_capture(['adb','-s',serial,'shell','dumpsys','power'],limit=262144,seconds=min(5,remaining)) if remaining>0 else None
+                      proto=parser['power_proto'](raw); text=parser['text_power'](full)
+                      verified,reason=parser['wake_agreement'](proto,text)
+                      proof={'enum':'Awake' if verified else 'UNKNOWN','reason':'VERIFIED_TYPED_PROTO' if verified else reason,'proto':proto,'text':text}
+                  else:
+                      proof=global_wake_proof(power)
                   state={"bootCompleted":boot=="1","userUnlocked":user=="RUNNING_UNLOCKED",
                          "keyguardNonsecure":secure==["false"],"keyguardNotShowing":showing==["false"],
-                         "awake":proof["enum"]=="Awake" and proof["reason"]=="VERIFIED_GLOBAL_FIELD"}
+                         "awake":proof["enum"]=="Awake" and proof["reason"]==("VERIFIED_TYPED_PROTO" if typed else "VERIFIED_GLOBAL_FIELD")}
                   return state,proof
               def nonsecure_ready(state):
                   return all(state[k] for k in ("bootCompleted","userUnlocked","keyguardNonsecure","keyguardNotShowing"))
@@ -3147,7 +3183,7 @@ jobs:
                   if trace["firstWakeProof"] is None:trace["firstWakeProof"]=proof
                   trace["finalWakeProof"]=proof
                   if all(last.values()):break
-                  if (allow_wakeup and not attempted and nonsecure_ready(last) and
+                  if (not typed and allow_wakeup and not attempted and nonsecure_ready(last) and
                           proof["reason"]=="VERIFIED_GLOBAL_FIELD" and proof["enum"] in ("Asleep","Dozing","Dreaming")):
                       attempted=True
                       if not exact_guest(serial,initial_boot):
@@ -3464,6 +3500,22 @@ jobs:
           code=$?
           set -e
           printf '%s\n' "$code" > "$out/wrapper.exit"
+          if [[ "${{ steps.pin.outputs.grouped_only }}" == true ]]; then
+            # Supplementary debug timing only: retain fixed numeric records, not raw logcat.
+            timeout 10 adb -s "$serial" logcat -d -v brief -s LegadoReaderMenuTiming:D '*:S' | head -c 65536 > "$RUNNER_TEMP/reader-timing-raw.txt" || true
+            python3 - "$RUNNER_TEMP/reader-timing-raw.txt" "$out/reader-timing.json" <<'PY_READER_TIMING'
+          import json,re,sys
+          from pathlib import Path
+          p=Path(sys.argv[1]); rows=[]
+          for l in p.read_text(errors='replace').splitlines():
+              m=re.fullmatch(r'D/LegadoReaderMenuTiming\(\s*\d+\): epoch=(\d+) start=(\d+) mount=(\d+|null) firstComposeCommit=(\d+)',l)
+              if m and len(rows)<16:
+                  e,s,mnt,c=m.groups(); s=int(s);c=int(c)
+                  if mnt!='null' and s<=int(mnt)<=c: rows.append({'epoch':int(e),'mountAfterStartMs':int(mnt)-s,'composeAfterStartMs':c-s,'composeAfterMountMs':c-int(mnt)})
+          Path(sys.argv[2]).write_text(json.dumps({'scope':'SUPPLEMENTAL_NOT_ACCEPTANCE','rows':rows},indent=2)+'\n')
+          PY_READER_TIMING
+            rm -f "$RUNNER_TEMP/reader-timing-raw.txt"
+          fi
           if [[ "${{ steps.pin.outputs.startup_pair_only }}" != true ]]; then cat "$out/wrapper.log"; fi
           test "$code" = 0
           grep -Fx 'display_override_restored=1' "$out/config-restoration.txt"
@@ -3579,8 +3631,31 @@ jobs:
           assert a['allAppearanceAssetsAcceptance']==a['S3CloudAcceptance']=='NOT_EVALUATED'
           PY_APPEARANCE
           printf '%s\n' 'Exact shared font/layout continuation only; unsupported non-shared resources remain pending; no full appearance or S3 acceptance.' > visual-device-results/appearance-scope.txt
+      - name: Independent split casting primary, priority and recommendation functions
+        if: ${{ steps.pin.outputs.grouped_only == 'true' && steps.pin.outputs.casting_only == 'true' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          overall=0
+          for mode in DEFAULT_ALL PRIORITY_EXCLUSION RECOMMENDATION; do
+            rc=0
+            bash .github/scripts/run-split-casting-device.sh "$mode" || rc=$?
+            out="visual-device-results/casting-ui/$mode"
+            printf '%s\n' "$rc" > "$out/lane.exit"
+            if [[ "$rc" != 0 ]]; then overall=1; fi
+            # Reuse the guest only if complete exact ownership/offline cleanup succeeded.
+            printf '%s\n' exact_fixture_stopped=1 exact_fixture_files_removed=1 owner_marker_removed=1 offline_identity_verified=1 | cmp - "$out/host-cleanup.txt"
+            if [[ "$rc" != 0 ]]; then
+              python3 - "$out/failure-stage-classified.json" <<'PY_SPLIT_CLEANUP'
+          import json,sys
+          from pathlib import Path
+          d=json.loads(Path(sys.argv[1]).read_text());assert d.get('status')=='OWNED_TYPED_FAILURE' and d.get('cleanupState')=='PASS'
+          PY_SPLIT_CLEANUP
+            fi
+          done
+          exit "$overall"
       - name: Owned role-library CASTING preview apply undo only
-        if: ${{ steps.pin.outputs.casting_only == 'true' }}
+        if: ${{ steps.pin.outputs.casting_only == 'true' && steps.pin.outputs.grouped_only != 'true' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -4421,6 +4496,7 @@ jobs:
           if [ "${{ steps.pin.outputs.primary_block_v1 }}" = true ]; then primary_args=(--primary-block-v1); fi
           wrapper_args=("${primary_args[@]}")
           if [ "${{ steps.pin.outputs.player_crash_only }}" = true ] || [ "${{ steps.pin.outputs.player_monitor_popup }}" = true ]; then wrapper_args+=(--player-crash-diagnostic); fi
+          if [ "${{ steps.pin.outputs.grouped_only }}" = true ]; then export LEGADO_GROUPED_TYPED_WAKE=1; fi
           bash .github/scripts/run-dock-popup-transition-device.sh "$serial" "$out" "${wrapper_args[@]}" > "$out/wrapper.log" 2>&1
           code=$?
           set -e
@@ -4988,7 +5064,7 @@ jobs:
         uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ${{ contains(github.event.head_commit.message, '[a7-0109-live-focus-physical-only]') && matrix.scope == 'search-explore-a7' && 'search-explore-a7-0109-live-focus-physical-results-api36' || contains(github.event.head_commit.message, '[a7-0109-focus-observation-only]') && matrix.scope == 'search-explore-a7' && 'search-explore-a7-0109-focus-observation-results-api36' || contains(github.event.head_commit.message, '[a7-0109-typed-preflight-physical-only]') && matrix.scope == 'search-explore-a7' && 'search-explore-a7-0109-typed-preflight-results-api36' || contains(github.event.head_commit.message, '[reader-opening-0109-geometry-only]') && matrix.scope == 'reader-opening' && 'reader-menu-opening-0109-geometry-results-api36' || matrix.scope == 'casting-ui' && (contains(github.event.head_commit.message, '[casting-ui-v3-auto-owned-fixture-only]') && 'casting-ui-v3-auto-owned-fixture-results-api36' || contains(github.event.head_commit.message, '[casting-ui-owned-fixture-only]') && 'casting-ui-owned-fixture-results-api36' || 'casting-ui-owned-fixture-diagnostic-results-api36') || matrix.scope == 'route-execution-v3' && 'route-execution-v3-owned-fixture-results-api36' || contains(github.event.head_commit.message, '[reader-opening-dock-popup-primary-v1-monitored-only]') && matrix.scope == 'dock-popup-transition' && 'dock-popup-primary-v1-monitored-results-api36' || contains(github.event.head_commit.message, '[player-primary-crash-diagnostic-only]') && 'dock-popup-primary-crash-diagnostic-results-api36' || matrix.scope == 'reader-opening' && 'reader-menu-opening-results-api36' || matrix.scope == 'acoustic-continuity' && 'readaloud-acoustic-continuity-results-api36' || matrix.scope == 'appearance-independent' && 'appearance-independent-protected-basic-results-api36' || matrix.scope == 'search-explore-a7' && 'search-explore-a7-physical-results-api36' || steps.pin.outputs.opening_only == 'true' && 'reader-menu-opening-results-api36' || steps.pin.outputs.popup_transition_only == 'true' && 'dock-popup-transition-diagnostic-results-api36' || steps.pin.outputs.dock_only == 'true' && 'dock-acquisition-diagnostic-results-api36' || steps.pin.outputs.reader_only == 'true' && 'a6-reader-rule-physical-results-api36' || steps.pin.outputs.feather_only == 'true' && 'adaptive-feather-high-dpi-results-api36' || steps.pin.outputs.role_physical_only == 'true' && 'role-a4-physical-results-api36' || steps.pin.outputs.a4_route_warm == 'true' && 'ordinary-a3-route-on-a4-warm-results-api36' || steps.pin.outputs.a3_ordinary_only == 'true' && 'ordinary-a3-route-results-api36' || 'visual-device-results-api36' }}
+          name: ${{ contains(github.event.head_commit.message, '[legado-grouped-acceptance-v1]') && format('grouped-{0}-results-api36',matrix.scope) || contains(github.event.head_commit.message, '[a7-0109-live-focus-physical-only]') && matrix.scope == 'search-explore-a7' && 'search-explore-a7-0109-live-focus-physical-results-api36' || contains(github.event.head_commit.message, '[a7-0109-focus-observation-only]') && matrix.scope == 'search-explore-a7' && 'search-explore-a7-0109-focus-observation-results-api36' || contains(github.event.head_commit.message, '[a7-0109-typed-preflight-physical-only]') && matrix.scope == 'search-explore-a7' && 'search-explore-a7-0109-typed-preflight-results-api36' || contains(github.event.head_commit.message, '[reader-opening-0109-geometry-only]') && matrix.scope == 'reader-opening' && 'reader-menu-opening-0109-geometry-results-api36' || matrix.scope == 'casting-ui' && (contains(github.event.head_commit.message, '[casting-ui-v3-auto-owned-fixture-only]') && 'casting-ui-v3-auto-owned-fixture-results-api36' || contains(github.event.head_commit.message, '[casting-ui-owned-fixture-only]') && 'casting-ui-owned-fixture-results-api36' || 'casting-ui-owned-fixture-diagnostic-results-api36') || matrix.scope == 'route-execution-v3' && 'route-execution-v3-owned-fixture-results-api36' || contains(github.event.head_commit.message, '[reader-opening-dock-popup-primary-v1-monitored-only]') && matrix.scope == 'dock-popup-transition' && 'dock-popup-primary-v1-monitored-results-api36' || contains(github.event.head_commit.message, '[player-primary-crash-diagnostic-only]') && 'dock-popup-primary-crash-diagnostic-results-api36' || matrix.scope == 'reader-opening' && 'reader-menu-opening-results-api36' || matrix.scope == 'acoustic-continuity' && 'readaloud-acoustic-continuity-results-api36' || matrix.scope == 'appearance-independent' && 'appearance-independent-protected-basic-results-api36' || matrix.scope == 'search-explore-a7' && 'search-explore-a7-physical-results-api36' || steps.pin.outputs.opening_only == 'true' && 'reader-menu-opening-results-api36' || steps.pin.outputs.popup_transition_only == 'true' && 'dock-popup-transition-diagnostic-results-api36' || steps.pin.outputs.dock_only == 'true' && 'dock-acquisition-diagnostic-results-api36' || steps.pin.outputs.reader_only == 'true' && 'a6-reader-rule-physical-results-api36' || steps.pin.outputs.feather_only == 'true' && 'adaptive-feather-high-dpi-results-api36' || steps.pin.outputs.role_physical_only == 'true' && 'role-a4-physical-results-api36' || steps.pin.outputs.a4_route_warm == 'true' && 'ordinary-a3-route-on-a4-warm-results-api36' || steps.pin.outputs.a3_ordinary_only == 'true' && 'ordinary-a3-route-results-api36' || 'visual-device-results-api36' }}
           path: visual-device-results/
           if-no-files-found: warn
           retention-days: 3

@@ -39,7 +39,45 @@ single_offline_guest() {
   d="$(shell dumpsys window policy)" || return 1
   secure="$(printf '%s\n' "$d" | awk '/^[[:space:]]*secure=(true|false)$/ {sub(/^[[:space:]]*secure=/,"");print}')"
   showing="$(printf '%s\n' "$d" | awk '/^[[:space:]]*showing=(true|false)$/ {sub(/^[[:space:]]*showing=/,"");print}')"
-  wake="$(shell dumpsys power | sed -nE 's/^[[:space:]]*mWakefulness=(Awake|Asleep|Dozing|Dreaming)$/\1/p')" || return 1
+  # Typed authoritative API36 power proof. Text missing is allowed only when
+  # the exact protobuf proves boot/system-ready stable Awake without contradiction.
+  # This read-only gate does not use A7's scoped CLI or inject any input.
+  wake="$(python3 - "$serial" <<'PY_CAST_WAKE'
+import os,re,runpy,selectors,subprocess,sys,time
+serial=sys.argv[1]
+assert re.fullmatch(r'emulator-\d+',serial)
+assert os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('EXACT_TARGET_SCOPE')=='casting-ui'
+parser=runpy.run_path('.github/scripts/a7-api36-preflight.py')
+def capture(args,limit,seconds=5):
+    p=None
+    try:
+        p=subprocess.Popen(args,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
+        buf=bytearray();deadline=time.monotonic()+seconds
+        with selectors.DefaultSelector() as sel:
+            sel.register(p.stdout,selectors.EVENT_READ)
+            while True:
+                remaining=deadline-time.monotonic()
+                if remaining<=0 or not sel.select(remaining):return None
+                chunk=os.read(p.stdout.fileno(),min(8192,limit+1-len(buf)))
+                if not chunk:break
+                buf.extend(chunk)
+                if len(buf)>limit:return None
+        return bytes(buf) if p.wait(timeout=max(.1,deadline-time.monotonic()))==0 else None
+    except (OSError,subprocess.SubprocessError):return None
+    finally:
+        if p is not None:
+            if p.poll() is None:
+                p.terminate()
+                try:p.wait(timeout=1)
+                except subprocess.TimeoutExpired:p.kill();p.wait(timeout=1)
+            p.stdout.close()
+proto=parser['power_proto'](capture(['adb','-s',serial,'exec-out','dumpsys','power','--proto'],1048576))
+txt=parser['text_power'](capture(['adb','-s',serial,'shell','dumpsys','power'],262144))
+ok,_=parser['wake_agreement'](proto,txt)
+if ok:print('Awake')
+sys.exit(0 if ok else 2)
+PY_CAST_WAKE
+)" || return 1
   [[ "$secure" == false && "$showing" == false && "$wake" == Awake ]] || return 1
   r4="$(shell ip -4 route show default)" || return 1
   r6="$(shell ip -6 route show default)" || return 1
