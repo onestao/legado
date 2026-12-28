@@ -1416,77 +1416,190 @@ class MainChromeInteractiveDeviceTest {
             }
             error("A10 Back ownership not reached: $owned")
         }
-        // Entry actions use actual visible Compose semantics. Back acceptance
-        // below always uses real global touchscreen gestures, never this helper.
-        fun tapActualLabel(activity:Activity,label:String){
+        // Current-process top-level actual windows only. A focusable
+        // Compose DropdownMenu/Popup and the filter Dialog own independent
+        // roots; the unfocused child's decor is not a popup proxy.
+        data class A10WindowNode(val top:View,val owner:ViewRootForTest,
+                                 val node:androidx.compose.ui.semantics.SemanticsNode)
+        fun composeOwners(view:View):List<ViewRootForTest> = when(view){
+            is ViewRootForTest -> listOf(view)
+            is ViewGroup -> (0 until view.childCount).flatMap{composeOwners(view.getChildAt(it))}
+            else -> emptyList()
+        }
+        fun focusedTopWindows():List<View> = android.view.inspector.WindowInspector.getGlobalWindowViews().filter {
+            it.isAttachedToWindow&&it.isShown&&it.hasWindowFocus()
+        }
+        fun focusedWindowNodes(activity:Activity,independent:Boolean):List<A10WindowNode>{
+            if(resumedPage!==activity||activity.isFinishing||activity.isDestroyed)return emptyList()
+            val top=focusedTopWindows().singleOrNull()?:return emptyList()
+            if(independent){
+                if(top===activity.window.decorView||activity.hasWindowFocus())return emptyList()
+            }else if(top!==activity.window.decorView||!activity.hasWindowFocus())return emptyList()
+            return composeOwners(top).flatMap{owner->
+                if(!owner.view.isAttachedToWindow||!owner.view.isShown)emptyList()
+                else owner.semanticsOwner.getAllSemanticsNodes(false).map{A10WindowNode(top,owner,it)}
+            }
+        }
+        fun windowNodeRect(ref:A10WindowNode,full:Boolean=false):Rect?{
+            val owner=ref.owner.view
+            val clip=Rect()
+            if(!owner.isAttachedToWindow||!owner.isShown||owner.alpha<=0f||
+                !owner.getLocalVisibleRect(clip)||clip.isEmpty)return null
+            val offset=IntArray(2);owner.getLocationInWindow(offset)
+            val b=ref.node.boundsInWindow
+            if(b.width<=0f||b.height<=0f||!b.left.isFinite()||!b.top.isFinite()||
+                !b.right.isFinite()||!b.bottom.isFinite())return null
+            val left=maxOf(b.left,clip.left+offset[0].toFloat())
+            val top=maxOf(b.top,clip.top+offset[1].toFloat())
+            val right=minOf(b.right,clip.right+offset[0].toFloat())
+            val bottom=minOf(b.bottom,clip.bottom+offset[1].toFloat())
+            if(right<=left||bottom<=top)return null
+            // Parent evidence requires the entire interactive row, not a
+            // partially clipped semantic node from the in-flight ViewPager.
+            if(full&&(left!=b.left||top!=b.top||right!=b.right||bottom!=b.bottom||
+                b.width<ref.node.size.width.toFloat()||b.height<ref.node.size.height.toFloat()))return null
+            val screen=IntArray(2);val window=IntArray(2)
+            ref.top.getLocationOnScreen(screen);ref.top.getLocationInWindow(window)
+            val dx=screen[0]-window[0];val dy=screen[1]-window[1]
+            return Rect(kotlin.math.ceil(left+dx).toInt(),kotlin.math.ceil(top+dy).toInt(),
+                kotlin.math.floor(right+dx).toInt(),kotlin.math.floor(bottom+dy).toInt())
+                .takeIf{!it.isEmpty}
+        }
+        fun A10WindowNode.exactLabel(label:String):Boolean =
+            node.config.getOrNull(SemanticsProperties.Text).orEmpty().any{it.text==label}||
+                node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any{it==label}
+        fun actionableRects(refs:List<A10WindowNode>,label:String,full:Boolean=false):List<Rect>{
+            return refs.filter{it.exactLabel(label)&&windowNodeRect(it)!=null}.mapNotNull{ref->
+                generateSequence(ref.node){it.parent}.firstOrNull{
+                    it.config.getOrNull(androidx.compose.ui.semantics.SemanticsActions.OnClick)?.action!=null&&
+                        it.config.getOrNull(SemanticsProperties.Disabled)==null
+                }?.let{ref.copy(node=it)}
+            }.distinctBy{it.owner to it.node.id}.mapNotNull{windowNodeRect(it,full)}
+        }
+        fun uniqueAction(refs:List<A10WindowNode>,label:String,topmost:Boolean=false,full:Boolean=false):Rect?{
+            val hits=actionableRects(refs,label,full)
+            return if(topmost)hits.minByOrNull{it.top}?.takeIf{first->hits.count{it.top==first.top}==1}
+                else hits.singleOrNull()
+        }
+        data class MePlacement(val pagerScrollX:Int,val pagerItem:Int,val host:Rect,val target:Rect)
+        fun settledMePlacement(parent:MainActivity,label:String):MePlacement?=main("A10 actual Me page geometry"){
+            if(resumedPage!==parent||!parent.hasWindowFocus()||parent.isFinishing||parent.isDestroyed||
+                selected(parent)!=R.id.menu_my_config)return@main null
+            val pager=parent.findViewById<ViewPager>(R.id.view_pager_main)?:return@main null
+            val host=parent.findViewById<View>(R.id.settings_overview_content_compose)?:return@main null
+            if(!pager.isAttachedToWindow||!host.isAttachedToWindow||!host.isShown||
+                pager.width<=0||host.width<=0||host.height<=0)return@main null
+            val pagerScreen=IntArray(2);val hostScreen=IntArray(2)
+            pager.getLocationOnScreen(pagerScreen);host.getLocationOnScreen(hostScreen)
+            val clip=Rect()
+            if(!host.getLocalVisibleRect(clip)||clip.left!=0||clip.right!=host.width)return@main null
+            // Me's actual Compose host is MATCH_PARENT in its pager page.
+            // Any horizontally shifted/clipped page is still in transition.
+            if(hostScreen[0]!=pagerScreen[0]+pager.paddingLeft||
+                host.width!=pager.width-pager.paddingLeft-pager.paddingRight)return@main null
+            val owned=focusedWindowNodes(parent,false).filter{ref->
+                generateSequence(ref.owner.view as View){it.parent as? View}.any{it===host}
+            }
+            val target=uniqueAction(owned,label,full=true)?:return@main null
+            val hostRect=Rect(hostScreen[0],hostScreen[1],
+                hostScreen[0]+host.width,hostScreen[1]+host.height)
+            if(!hostRect.contains(target))return@main null
+            MePlacement(pager.scrollX,pager.currentItem,hostRect,target)
+        }
+        fun awaitSettledMe(parent:MainActivity,label:String):Rect{
             val end=SystemClock.uptimeMillis()+12000
+            var previous:MePlacement?=null;var stable=0
             while(SystemClock.uptimeMillis()<end){
-                val acted=main("A10 actual entry action"){
-                    if(!activity.hasWindowFocus())return@main false
-                    fun owners(v:View):List<ViewRootForTest> = when(v){
-                        is ViewRootForTest -> listOf(v)
-                        is ViewGroup -> (0 until v.childCount).flatMap{owners(v.getChildAt(it))}
-                        else -> emptyList()
-                    }
-                    val found=owners(activity.window.decorView).flatMap{owner->
-                        if(!owner.view.isShown)emptyList() else owner.semanticsOwner.getAllSemanticsNodes(false).filter{n->
-                            n.boundsInRoot.width>0&&n.boundsInRoot.height>0&&
-                                n.config.getOrNull(SemanticsProperties.Text)?.any{it.text==label}==true
-                        }.mapNotNull{n->generateSequence(n){it.parent}.firstOrNull{
-                            it.config.getOrNull(androidx.compose.ui.semantics.SemanticsActions.OnClick)!=null&&
-                                it.config.getOrNull(SemanticsProperties.Disabled)==null
-                        }}
-                    }
-                    val action=found.singleOrNull()?.config?.getOrNull(androidx.compose.ui.semantics.SemanticsActions.OnClick)?.action
-                    if(action==null)false else {assertTrue(action());true}
-                }
-                if(acted)return
-                SystemClock.sleep(100)
+                val sample=settledMePlacement(parent,label)
+                stable=if(sample!=null&&sample==previous)stable+1 else if(sample!=null)1 else 0
+                previous=sample
+                if(sample!=null&&stable>=3)return sample.target
+                SystemClock.sleep(80)
             }
-            error("Actual A10 source label not uniquely actionable")
+            // Capture only owned synthetic parent on failure; it cannot count
+            // as a passing parent/Back receipt.
+            if(!File(evidence,"a10-parent.png").exists()&&main("A10 failed Me owner"){
+                resumedPage===parent&&parent.hasWindowFocus()
+            })runCatching{capture("a10-parent")}
+            error("A10 Me selected/whole row stable geometry not reached; last=$previous")
         }
-        fun awaitVisibleText(label:String){
-            val deadline=SystemClock.uptimeMillis()+12000
-            while(SystemClock.uptimeMillis()<deadline){
-                val found=bounded("A10 exact visible text"){
-                    val root=automation.rootInActiveWindow?:return@bounded false
-                    root.findAccessibilityNodeInfosByText(label).any{
-                        it.isVisibleToUser&&it.packageName?.toString()==app.packageName&&
-                            (it.text?.toString()==label||it.contentDescription?.toString()==label)
-                    }
-                }
-                if(found)return
-                val unmerged=main("A10 exact Compose text"){
-                    val a=resumedPage?:return@main false
-                    fun owners(v:View):List<ViewRootForTest> = when(v){
-                        is ViewRootForTest -> listOf(v)
-                        is ViewGroup -> (0 until v.childCount).flatMap{owners(v.getChildAt(it))}
-                        else -> emptyList()
-                    }
-                    a.hasWindowFocus()&&owners(a.window.decorView).any{owner->
-                        owner.view.isShown&&owner.semanticsOwner.getAllSemanticsNodes(false).any{n->
-                            n.boundsInRoot.width>0&&n.boundsInRoot.height>0&&
-                                n.config.getOrNull(SemanticsProperties.Text)?.any{it.text==label}==true
-                        }
-                    }
-                }
-                if(unmerged)return
-                SystemClock.sleep(100)
+        fun menuFailure(child:Activity,stage:String,labels:List<String>,captureName:String):Nothing{
+            val counts=runCatching{main("A10 bounded popup diagnostics"){
+                val refs=focusedWindowNodes(child,true)
+                val rootRefs=focusedWindowNodes(child,false)
+                val exactCounts=labels.map{label->actionableRects(refs,label).size}
+                val rootCounts=labels.map{label->actionableRects(rootRefs,label).size}
+                "focusedWindows=${focusedTopWindows().size} childFocused=${child.hasWindowFocus()} " +
+                    "popupNodes=${refs.size} popupMatches=$exactCounts rootMatches=$rootCounts"
+            }}.getOrDefault("UNAVAILABLE")
+            val owned=runCatching{main("A10 fail screenshot owner"){
+                resumedPage===child&&!child.isFinishing&&!child.isDestroyed&&focusedTopWindows().size==1
+            }}.getOrDefault(false)
+            val captured=owned&&!File(evidence,"$captureName.png").exists()&&
+                runCatching{capture(captureName)}.isSuccess
+            error("A10 actual popup stage=$stage $counts diagnostic=$captureName captured=$captured")
+        }
+        data class IndependentMenu(val top:View,val token:android.os.IBinder,val actions:List<Rect>)
+        fun independentMenuPlacement(child:androidx.activity.ComponentActivity,labels:List<String>):IndependentMenu?=
+            main("A10 exact independent window labels"){
+                val refs=focusedWindowNodes(child,true)
+                val top=refs.firstOrNull()?.top?:return@main null
+                val token=top.windowToken?:return@main null
+                if(!child.onBackPressedDispatcher.hasEnabledCallbacks()||refs.any{it.top!==top})return@main null
+                val rects=labels.map{uniqueAction(refs,it)}
+                if(rects.any{it==null})null else IndependentMenu(top,token,rects.filterNotNull())
             }
-            error("Exact A10 visible text missing")
+        fun awaitIndependentMenu(child:androidx.activity.ComponentActivity,stage:String,
+                                 labels:List<String>,captureName:String):IndependentMenu{
+            val end=SystemClock.uptimeMillis()+12000
+            var prior:IndependentMenu?=null
+            while(SystemClock.uptimeMillis()<end){
+                val ready=independentMenuPlacement(child,labels)
+                if(ready!=null&&ready==prior)return ready
+                prior=ready
+                SystemClock.sleep(80)
+            }
+            menuFailure(child,stage,labels,captureName)
         }
-        // The focusable popup/dialog uses its own active-window identity. Use
-        // real pointer clicks for these controls, not direct callback calls.
         fun tapRect(rect:Rect){
             assertTrue(rect.width()>0&&rect.height()>0)
-            val down=SystemClock.uptimeMillis()
-            for(action in intArrayOf(MotionEvent.ACTION_DOWN,MotionEvent.ACTION_UP)){
-                assertTrue(bounded("A10 actual pointer"){
+            bounded("A10 actual pointer"){
+                val down=SystemClock.uptimeMillis()
+                fun send(action:Int):Boolean{
                     val ev=MotionEvent.obtain(down,SystemClock.uptimeMillis(),action,rect.centerX().toFloat(),rect.centerY().toFloat(),0)
                     ev.source=InputDevice.SOURCE_TOUCHSCREEN
-                    try{automation.injectInputEvent(ev,true)}finally{ev.recycle()}
-                })
+                    return try{automation.injectInputEvent(ev,true)}finally{ev.recycle()}
+                }
+                assertTrue(send(MotionEvent.ACTION_DOWN))
+                var completed=false
+                try{
+                    SystemClock.sleep(40)
+                    assertTrue(send(MotionEvent.ACTION_UP));completed=true
+                }finally{if(!completed)send(MotionEvent.ACTION_CANCEL)}
             }
+        }
+        data class RootControl(val top:View,val token:android.os.IBinder,val rect:Rect)
+        fun rootControl(child:Activity,label:String,topmost:Boolean=false):RootControl?=main("A10 exact active root control"){
+            val refs=focusedWindowNodes(child,false)
+            val top=refs.firstOrNull()?.top?:return@main null
+            val token=top.windowToken?:return@main null
+            uniqueAction(refs,label,topmost,full=true)?.let{RootControl(top,token,it)}
+        }
+        fun tapRootControl(child:Activity,label:String,stage:String,captureName:String,topmost:Boolean=false){
+            val end=SystemClock.uptimeMillis()+12000
+            var prior:RootControl?=null
+            while(SystemClock.uptimeMillis()<end){
+                val hit=rootControl(child,label,topmost)
+                if(hit!=null&&hit==prior&&hit==rootControl(child,label,topmost)){tapRect(hit.rect);return}
+                prior=hit
+                SystemClock.sleep(80)
+            }
+            menuFailure(child,stage,listOf(label),captureName)
+        }
+        fun tapIndependentAction(child:androidx.activity.ComponentActivity,menu:IndependentMenu,
+                                 labels:List<String>,stage:String,captureName:String,index:Int){
+            if(menu!=independentMenuPlacement(child,labels))menuFailure(child,stage,labels,captureName)
+            tapRect(menu.actions[index])
         }
         fun <T> poll(label:String, read:()->T?):T {
             val end=SystemClock.uptimeMillis()+12000
@@ -1525,20 +1638,6 @@ class MainChromeInteractiveDeviceTest {
                 }
                 if(value==expected)Unit else null
             }
-        }
-        fun tapOwnedLabel(label:String,topmost:Boolean=false){
-            val rect=poll("actual owned $label"){
-                bounded("A10 visible exact label"){
-                    val root=automation.rootInActiveWindow?:return@bounded null
-                    if(root.packageName?.toString()!=app.packageName)return@bounded null
-                    val hits=nodes(root).filter{it.isVisibleToUser&&it.packageName?.toString()==app.packageName&&
-                        (it.text?.toString()==label||it.contentDescription?.toString()==label)}
-                        .map{Rect().also(it::getBoundsInScreen)}.filter{it.width()>0&&it.height()>0}.distinct()
-                    if(topmost)hits.sortedBy{it.top}.let{h->h.firstOrNull()?.takeIf{first->h.count{it.top==first.top}==1}}
-                    else hits.singleOrNull()
-                }
-            }
-            tapRect(rect)
         }
         fun backKey(){
             bounded("A10 real modal Back key") {
@@ -1695,10 +1794,13 @@ class MainChromeInteractiveDeviceTest {
                 val parent=awaitPage(MainActivity::class.java) as MainActivity
                 val me=main("A10 actual main tab bounds"){tabBounds(parent).getValue(R.id.menu_my_config)}
                 tapRect(me)
-                awaitVisibleText(app.getString(R.string.book_source_manage))
+                val sourceLabel=app.getString(R.string.book_source_manage)
+                awaitSettledMe(parent,sourceLabel)
                 capture("a10-parent");dump("a10-parent")
                 fun enter(stage:String,diagnosticCapture:String):io.legado.app.ui.book.source.manage.BookSourceActivity{
-                    tapActualLabel(parent,app.getString(R.string.book_source_manage))
+                    // Same actual, fully placed Me row and physical pointer for
+                    // both initial entry and re-entry after native return.
+                    tapRect(awaitSettledMe(parent,sourceLabel))
                     val child=awaitPage(io.legado.app.ui.book.source.manage.BookSourceActivity::class.java)
                         as io.legado.app.ui.book.source.manage.BookSourceActivity
                     assertEquals(parent.taskId,child.taskId);assertFalse(child.isTaskRoot)
@@ -1707,15 +1809,39 @@ class MainChromeInteractiveDeviceTest {
                 }
                 var child=enter("initial-entry","a10-root-before")
                 // Popup owns a real Back before filter/search/parent cases.
-                tapOwnedLabel(app.getString(R.string.more_menu),topmost=true)
-                awaitVisibleText(app.getString(R.string.import_local))
-                capture("a10-menu-open");backKey()
-                assertSame(child,awaitPage(child.javaClass));awaitOwnership(child,false);unchanged()
+                val menuLabel=app.getString(R.string.more_menu)
+                val pageMenuLabels=listOf(app.getString(R.string.import_local),app.getString(R.string.import_on_line))
+                tapRootControl(child,menuLabel,"page-menu-button","a10-menu-open",topmost=true)
+                val pageMenu=awaitIndependentMenu(child,"page-menu",pageMenuLabels,"a10-menu-open")
+                capture("a10-menu-open")
+                if(pageMenu!=independentMenuPlacement(child,pageMenuLabels))
+                    menuFailure(child,"page-menu-stale-before-back",pageMenuLabels,"a10-menu-open")
+                backKey()
+                assertSame(child,awaitPage(child.javaClass));awaitOwnership(child,false);query("");unchanged()
+                poll<Unit>("exact page popup detached/hidden after real Back"){
+                    val gone=main("A10 independent popup owner removed"){
+                        android.view.inspector.WindowInspector.getGlobalWindowViews().none{
+                            it===pageMenu.top&&it.isAttachedToWindow&&it.isShown
+                        }
+                    }
+                    if(gone)Unit else null
+                }
                 capture("a10-menu-dismissed")
                 // Group filter sets a non-empty query without focusing the search field.
-                tapOwnedLabel(app.getString(R.string.menu_action_group))
+                // A compact layout may place this actual control in page overflow.
+                val groupLabel=app.getString(R.string.menu_action_group)
+                val groupDirect=rootControl(child,groupLabel)
+                if(groupDirect!=null)tapRootControl(child,groupLabel,"group-button","a10-query-before")
+                else{
+                    tapRootControl(child,menuLabel,"group-overflow-button","a10-query-before",topmost=true)
+                    val labels=listOf(groupLabel)+pageMenuLabels
+                    val actions=awaitIndependentMenu(child,"group-overflow",labels,"a10-query-before")
+                    tapIndependentAction(child,actions,labels,"group-overflow-stale","a10-query-before",0)
+                }
                 val noGroup=app.getString(R.string.no_group)
-                tapOwnedLabel(noGroup)
+                val filterLabels=listOf(noGroup,app.getString(R.string.group_manage))
+                val filter=awaitIndependentMenu(child,"group-filter",filterLabels,"a10-query-before")
+                tapIndependentAction(child,filter,filterLabels,"group-filter-stale","a10-query-before",0)
                 assertSame(child,awaitPage(child.javaClass))
                 query(noGroup);requireOwnedRows("filter-no-group",child,alpha,beta,false,"a10-query-before")
                 ime(child,false);awaitOwnership(child,true);unchanged()
@@ -1738,7 +1864,8 @@ class MainChromeInteractiveDeviceTest {
                 gesture(w,h,MotionEvent.ACTION_UP){awaitOwnership(child,false);capture("a10-root-commit-held");dump("a10-root-commit-held")}
                 assertSame(parent,awaitPage(MainActivity::class.java))
                 main("A10 exact terminal identity"){assertTrue(child.isFinishing||child.isDestroyed)}
-                unchanged();SystemClock.sleep(320);capture("a10-root-return");dump("a10-root-return")
+                unchanged();SystemClock.sleep(320);awaitSettledMe(parent,sourceLabel)
+                capture("a10-root-return");dump("a10-root-return")
                 log.appendText("A10_QUIET_PHYSICAL_ROOT_CANCEL=PASS EXACT_PARENT_COMMIT=PASS\n")
                 child=enter("ime-reentry","a10-ime-before")
                 val search=poll("search focus target"){field()}
