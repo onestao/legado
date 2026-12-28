@@ -64,6 +64,8 @@ class NativeReadAloudChapterBrowseTest {
         val book = mutableStateOf("fixture-book-a")
         val current = mutableStateOf(14)
         val token = mutableStateOf(1)
+        val visible = mutableStateOf(true)
+        var emptyPage = false
         val requests = mutableListOf<ReadAloudChapterPageRequest>()
         val selected = mutableListOf<Pair<String,Int>>()
         var full = 0
@@ -84,12 +86,12 @@ class NativeReadAloudChapterBrowseTest {
             host.setContent {
                 LegadoComposeTheme {
                     val colors = rememberPlayerColors(ReaderSheetStyle.resolve(activity))
-                    ReadAloudChapterBrowseSheet(book.value,26,current.value,"Chapter "+current.value,true,token.value,
+                    ReadAloudChapterBrowseSheet(book.value,26,current.value,"Chapter "+current.value,visible.value,token.value,
                         colors, { full++ }, { b,i -> selected += b to i },
                         loadPage = { request ->
                             requests += request
                             pendingPage?.await()
-                            db.bookChapterDao.getChapterList(request.bookUrl,request.range.first,request.range.last)
+                            if (emptyPage) emptyList() else db.bookChapterDao.getChapterList(request.bookUrl,request.range.first,request.range.last)
                                 .map { ReadAloudChapterBrowseRow(it.bookUrl,it.index,it.title,it.isVolume) }
                         }, reserveViewport = true)
                 }
@@ -154,6 +156,70 @@ class NativeReadAloudChapterBrowseTest {
             click("player-catalog-full")
             assertEquals(1,full)
             assertEquals(1,selected.size)
+            // Model the real AnimatedVisibility exit: the same subtree remains
+            // composed with visible=false, without altering its last loaded page.
+            fun absent(label: String) = checkNotNull(root(host)).semanticsOwner.getAllSemanticsNodes(true)
+                .none { it.config.getOrNull(SemanticsProperties.TestTag) == label }
+            fun disabled(label: String) = assertNotNull(
+                "Outgoing input must be disabled: $label",
+                node(label).config.getOrNull(SemanticsProperties.Disabled))
+            fun showsEmpty(): Boolean {
+                val empty = activity.getString(io.legado.app.R.string.read_aloud_catalog_empty)
+                return checkNotNull(root(host)).semanticsOwner.getAllSemanticsNodes(true).any { n ->
+                    n.boundsInRoot.height > 0 &&
+                        n.config.getOrNull(SemanticsProperties.Text)?.any { it.text == empty } == true
+                }
+            }
+            val loadedRequests = requests.size
+            val loadedViewport = node("player-catalog-viewport").boundsInRoot
+            visible.value = false
+            settle()
+            assertEquals(loadedRequests, requests.size)
+            assertTrue(absent("player-catalog-loading"))
+            assertTrue(node("player-catalog-row:24").boundsInRoot.height > 0)
+            assertEquals(loadedViewport, node("player-catalog-viewport").boundsInRoot)
+            disabled("player-catalog-row:24")
+            disabled("player-catalog-full")
+            disabled("player-catalog-prev")
+            assertEquals(1, full)
+            assertEquals(1, selected.size)
+
+            // Reopening the SAME book with a fresh token must not reuse the
+            // outgoing page. Hold the new request to distinguish its loading
+            // state, then exercise an actually empty loaded page at exit.
+            pendingPage = CompletableDeferred()
+            emptyPage = true
+            token.value = 3
+            visible.value = true
+            settle()
+            assertEquals(loadedRequests + 1, requests.size)
+            assertEquals(3, requests.last().openToken)
+            assertEquals("fixture-book-b", requests.last().bookUrl)
+            assertTrue(node("player-catalog-loading").boundsInRoot.height > 0)
+            assertTrue(absent("player-catalog-row:24"))
+            pendingPage!!.complete(Unit); pendingPage = null
+            settle()
+            assertTrue(showsEmpty())
+            assertTrue(absent("player-catalog-loading"))
+            visible.value = false
+            settle()
+            assertTrue(showsEmpty())
+            assertTrue(absent("player-catalog-loading"))
+            disabled("player-catalog-full")
+            disabled("player-catalog-prev")
+            assertEquals(loadedRequests + 1, requests.size)
+
+            emptyPage = false
+            token.value = 4
+            visible.value = true
+            settle()
+            assertEquals(loadedRequests + 2, requests.size)
+            assertEquals(4, requests.last().openToken)
+            assertTrue(node("player-catalog-row:24").boundsInRoot.height > 0)
+            assertFalse(showsEmpty())
+            assertTrue(absent("player-catalog-loading"))
+            assertEquals(1, full)
+            assertEquals(1, selected.size)
             // Backup restore uses this same real default-prefs key; no user data.
             ReadAloudPlayerDisplayPreferences.write(activity,70)
             assertEquals(70,ReadAloudPlayerDisplayPreferences.read(prefs))

@@ -506,6 +506,20 @@ class KnowledgeCastingUiDeviceTest {
         physicalTap(unselected)
         stablePoolCheckbox(label,true,reveal=false)
     }
+    /** Filter through the actual visible review tabs. This isolates the one
+     * changed proposal instead of repeatedly swiping through protected rows;
+     * exact role, expected target and whole-book DB assertions still apply.
+     * A real changed proposal must not be inferred from count alone. */
+    private fun verifySingleAutoPreview(expected:SpeechRoute){
+        text("全部 5");text("保留 4");text("待确认 1");text("共选择 1 项")
+        val onlySelected="当前显示 1 项 · 已选 1"
+        // The previous preview's saveable filter may be restored.
+        if(visibleNodes().none{exact(it,onlySelected)})click("待确认 1")
+        text(onlySelected)
+        scrollFind("原自动配音角色")
+        scrollFind("原自动音色 → "+expected.speakerName)
+    }
+
     private fun capture(label:String){
         requireOwner();val bitmap=checkNotNull(automation.takeScreenshot())
         try {
@@ -830,7 +844,7 @@ class KnowledgeCastingUiDeviceTest {
                 scrollClick("收起排除列表")
                 phase=Phase.V3_ALL_POOL_PREVIEW
                 click("预览配音方案");text("核对与确认");text("共选择 1 项")
-                scrollFind("原自动音色 → "+expectedAllRoute.speakerName)
+                verifySingleAutoPreview(expectedAllRoute)
                 assertEquals(before,roles(bookKey));assertEquals(otherBefore,roles(otherKey))
                 assertTrue(KnowledgeStore.instance.history(bookKey).isEmpty())
                 click("取消，返回上一步");text("适配角色配音")
@@ -854,7 +868,7 @@ class KnowledgeCastingUiDeviceTest {
                 stablePoolCheckbox(groupName,true,reveal=false)
                 phase=Phase.V3_AUTO_PREVIEW
                 click("预览配音方案");text("核对与确认");text("共选择 1 项")
-                scrollFind("原自动音色 → "+expectedAllRoute.speakerName)
+                verifySingleAutoPreview(expectedAllRoute)
                 assertEquals(before,roles(bookKey));assertEquals(otherBefore,roles(otherKey))
                 assertTrue(KnowledgeStore.instance.history(bookKey).isEmpty())
                 capture("03-auto-preview")

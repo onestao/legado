@@ -113,7 +113,10 @@ internal fun ReadAloudChapterBrowseSheet(
             result = loaded
         }
     }
-    val currentResult = result?.takeIf { it.request == request && visible }
+    // AnimatedVisibility retains the outgoing sheet during its exit. Keep the
+    // last matching result for rendering, but never load or accept input while
+    // hidden. A fresh open token still resets the complete browse session.
+    val currentResult = result?.takeIf { it.request == request }
     fun browse(delta: Int) {
         val currentPage = clampedPage
         val next = ReadAloudChapterPages.clamp(currentPage + delta, chapterCount)
