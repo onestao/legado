@@ -1,6 +1,5 @@
 package io.legado.app.ui.main.ai.compose
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -76,6 +75,7 @@ import io.legado.app.ui.config.worldBookBackAction
 import io.legado.app.ui.main.ai.AiWorldBookBinding
 import io.legado.app.ui.main.ai.AiWorldBookConfig
 import io.legado.app.ui.main.ai.AiWorldBookEntry
+import io.legado.app.ui.widget.compose.AppChromeBackHandler
 import io.legado.app.ui.widget.compose.LegadoMiuixActionRow
 import io.legado.app.ui.widget.compose.LegadoMiuixCard
 import io.legado.app.ui.widget.compose.LegadoMiuixPalette
@@ -196,7 +196,7 @@ fun AiWorldBookManageRoute(
         }
     }
 
-    BackHandler(enabled=!editorOpen() &&
+    AppChromeBackHandler(enabled=!editorOpen() &&
         (pendingImportId!=null || searchFocused || query.isNotEmpty() || imeVisible),onBack=::rootBack)
 
     LaunchedEffect(pendingBackRequestId) {
@@ -865,7 +865,7 @@ private fun <T:Any> rememberWorldBookEditorBack(original:T,currentDraft:()->T,on
             }
         }
     }
-    BackHandler(enabled=true,onBack=request)
+    AppChromeBackHandler(enabled=true,onBack=request)
     val pending=discardDraft
     if(pending!=null) {
         AlertDialog(

@@ -44,20 +44,20 @@ jobs:
           import hashlib, json, os, pathlib, re, subprocess, zipfile
           def git(*args): return subprocess.check_output(["git",*args], text=True).strip()
           baseline="24b44b13be055dbe0c7117b4959b1f05f22a3a09"
-          before="5a56a7fc5795fef607f63adf046f3e9f6c834773"
+          before="b2b7f5be279ae8596e36ba997c1916ece6a544d0"
           workflow=".github/workflows/compose-incremental-speaking-remount-a12-signed.yml"
-          expected={"app/src/androidTest/java/io/legado/app/ui/book/read/PlayerRoleSheetDeviceTest.kt":["M","e22c7ea8bf6e670efb04c8dab693c47f971f0a45"],"app/src/androidTest/java/io/legado/app/ui/book/read/PlayerRoleSpeakingDeviceTest.kt":["A","ae49087a43128f8327c64786fee53c578820a9a3"],"app/src/main/java/io/legado/app/help/config/AppConfig.kt":["M","7725091d86e54a709705949a0174f7fe549dba77"],"app/src/main/java/io/legado/app/ui/config/AiWorldBookManageActivity.kt":["M","51a2be10960565221e1f42bc6633616eb83e7b26"],"app/src/main/java/io/legado/app/ui/main/ai/compose/AiWorldBookManageScreen.kt":["M","55edd87d011e4d0173cbd9df98bff6aec4ad8506"],"app/src/main/java/io/legado/app/ui/config/WorldBookImportOwnership.kt":["A","418e661791544be82a463882356bf718586b6101"],"app/src/test/java/io/legado/app/ui/config/WorldBookImportOwnershipTest.kt":["A","65d311c822fa409d267e56ab768fb07ab3b6e027"],"app/src/main/AndroidManifest.xml":["M","51fe8ba4764c18e54d8eec914a17893101045358"],".github/workflows/cloud-ci.yml":["M","f722a8b2234418d30187ef9e645f3c1c0dafe92c"],"app/src/androidTest/java/io/legado/app/ui/config/WorldBookBackDeviceTest.kt":["A","17a4f57ff26b5f603b6e2cde44bc8ccd8babd81e"]}
+          expected={"app/src/main/java/io/legado/app/ui/main/ai/compose/AiWorldBookManageScreen.kt":["M","f88fc53c25e7a943b650719cd2b9f9761c3925d1"]}
           head=os.environ["GITHUB_SHA"]; tree=git("rev-parse","HEAD^{tree}")
           assert git("rev-parse","HEAD")==head
           assert git("rev-parse",baseline+"^{tree}")=="cf56ea149597d66497c459ed10d48af859e3341c"
-          assert git("rev-parse",before+"^{tree}")=="32cb608ba9a2cbbb8270e84ac2c93a0ff38b1b2a"
+          assert git("rev-parse",before+"^{tree}")=="65857ac3be5d7ebe91006016d29e65bde8ec7055"
           assert subprocess.run(["git","merge-base","--is-ancestor",baseline,before],check=False).returncode==0
           event=json.loads(pathlib.Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
           assert event["before"]==before and event["head_commit"]["id"]==head
           assert re.findall(r"\[[^\]\r\n]+\]",event["head_commit"]["message"])==["[legado-signed-speaking-remount-a12-incremental-v1]"]
           assert git("rev-parse","HEAD^")==before
           rows=dict((path,status) for status,path in [line.split("\t") for line in git("diff","--name-status","--no-renames",before,head).splitlines()])
-          assert rows==({path:v[0] for path,v in expected.items()}|{workflow:"A"})
+          assert rows==({path:v[0] for path,v in expected.items()}|{workflow:"M"})
           for path,(status,sha) in expected.items():
               assert re.fullmatch("[0-9a-f]{40}",sha) and git("rev-parse",head+":"+path)==git("hash-object",path)==sha
               assert git("ls-tree",head,"--",path).split()[0]=="100644"
@@ -448,7 +448,7 @@ jobs:
           fqn=[f"{cls}.{name}" for cls,names in expected.items() for name in names]
           assert plan["coreMethods"]==fqn and plan["testMethodsByClass"]==expected and plan["nativeMethods"]==0
           assert plan["devicePending"]==["player-role-sheet-remount","player-role-speaking","world-book-a12"] and plan["productionSourceUnchanged"] is False
-          assert plan["changed"]=={"app/src/androidTest/java/io/legado/app/ui/book/read/PlayerRoleSheetDeviceTest.kt":["M","e22c7ea8bf6e670efb04c8dab693c47f971f0a45"],"app/src/androidTest/java/io/legado/app/ui/book/read/PlayerRoleSpeakingDeviceTest.kt":["A","ae49087a43128f8327c64786fee53c578820a9a3"],"app/src/main/java/io/legado/app/help/config/AppConfig.kt":["M","7725091d86e54a709705949a0174f7fe549dba77"],"app/src/main/java/io/legado/app/ui/config/AiWorldBookManageActivity.kt":["M","51a2be10960565221e1f42bc6633616eb83e7b26"],"app/src/main/java/io/legado/app/ui/main/ai/compose/AiWorldBookManageScreen.kt":["M","55edd87d011e4d0173cbd9df98bff6aec4ad8506"],"app/src/main/java/io/legado/app/ui/config/WorldBookImportOwnership.kt":["A","418e661791544be82a463882356bf718586b6101"],"app/src/test/java/io/legado/app/ui/config/WorldBookImportOwnershipTest.kt":["A","65d311c822fa409d267e56ab768fb07ab3b6e027"],"app/src/main/AndroidManifest.xml":["M","51fe8ba4764c18e54d8eec914a17893101045358"],".github/workflows/cloud-ci.yml":["M","f722a8b2234418d30187ef9e645f3c1c0dafe92c"],"app/src/androidTest/java/io/legado/app/ui/config/WorldBookBackDeviceTest.kt":["A","17a4f57ff26b5f603b6e2cde44bc8ccd8babd81e"]}
+          assert plan["changed"]=={"app/src/main/java/io/legado/app/ui/main/ai/compose/AiWorldBookManageScreen.kt":["M","f88fc53c25e7a943b650719cd2b9f9761c3925d1"]}
           pair=json.loads((root/"proof/incremental-build-proof.json").read_text())
           assert pair=={"identity":identity,"app":G["apk_entry"](root/"app"),"instrumentation":G["apk_entry"](root/"instrumentation")}
           schema=root/"proof/app/schemas/io.legado.app.data.AppDatabase/119.json"
