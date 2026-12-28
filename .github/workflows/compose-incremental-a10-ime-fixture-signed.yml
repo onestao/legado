@@ -1,0 +1,451 @@
+# Exact test-fixture-only signed pair. No unit, native, actual device or full acceptance.
+name: Compose Incremental Signed A10 IME Fixture (NOT FULL ACCEPTANCE)
+on:
+  push:
+    branches: [compose]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: compose-incremental-a10-ime-fixture-signed-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  admission:
+    if: ${{ github.repository == 'onestao/legado' && github.ref_name == 'compose' && contains(github.event.head_commit.message, '[legado-signed-a10-ime-fixture-incremental-v1]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tree: ${{ steps.plan.outputs.tree }}
+      version_name: ${{ steps.plan.outputs.version_name }}
+      version_code: ${{ steps.plan.outputs.version_code }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Fail closed on any unreviewed source, scope, or baseline
+        id: plan
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = onestao/legado
+          test "$GITHUB_EVENT_NAME" = push
+          test "$GITHUB_REF_NAME" = compose
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          mkdir incremental-admission
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/52287402495" > incremental-admission/baseline-run.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/52287402495/attempts/1/jobs?per_page=100" > incremental-admission/baseline-jobs.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18046598104" > incremental-admission/baseline-receipt-artifact.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18046598104/zip" > incremental-admission/baseline-receipt.zip
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18047776152" > incremental-admission/baseline-proof-artifact.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18047776152/zip" > incremental-admission/baseline-proof.zip
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/52290102354" > incremental-admission/prior-actual-run.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/52290102354/attempts/1/jobs?per_page=100" > incremental-admission/prior-actual-jobs.json
+          python3 - <<'PY_PLAN'
+          import hashlib,json,os,pathlib,re,subprocess,zipfile
+          def git(*args): return subprocess.check_output(["git",*args],text=True).strip()
+          baseline="02d970266e9bceaf5ee0dd01eb2d15ae2abe3422";before="07b4e637128d57da2a282ea1810dfe72bd13ee5c"
+          workflow=".github/workflows/compose-incremental-a10-ime-fixture-signed.yml"
+          expected={"app/src/androidTest/java/io/legado/app/ui/book/source/manage/BookSourceImeBackDeviceTest.kt":["A","891923713473ea4f94865d7101b89e3ffa759fbf"],".github/workflows/cloud-ci.yml":["M","896c2223647879cd2a8324553b449b0a753f8119"]}
+          head=os.environ["GITHUB_SHA"];tree=git("rev-parse","HEAD^{tree}")
+          assert git("rev-parse","HEAD")==head and git("rev-parse","HEAD^")==before
+          assert git("rev-parse",before+"^")==baseline
+          assert git("rev-parse",baseline+"^{tree}")=="b7791bc223c93a3437078de30ae911c0379efdbb"
+          assert git("rev-parse",before+"^{tree}")=="da225e02c18051a41382c4ec3faf1be5ad6df22c"
+          prior_host={".github/visual-device-pin.json":["M","70d569789ad4b92f5e82367d39d76366c39663ff"],".github/workflows/visual-book-source-a10.yml":["M","f9376db33baf53ab9eb67f13c8f68cac6a44d4b6"],".github/scripts/run-role-draft-ux-device.sh":["A","99d2b49aa34172412c92ccffce5c0e9295f73820"],".github/scripts/verify-role-draft-ux-device.py":["A","dbe60523c69b7a7cb058642ed90dda4582334d35"]}
+          assert set(git("diff","--name-status","--no-renames",baseline,before).splitlines())=={status+"\t"+p for p,(status,_) in prior_host.items()}
+          for p,(_,sha) in prior_host.items():assert git("rev-parse",before+":"+p)==sha
+          event=json.loads(pathlib.Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+          assert event["before"]==before and event["head_commit"]["id"]==head
+          assert re.findall(r"\[[^\]\r\n]+\]",event["head_commit"]["message"])==["[legado-signed-a10-ime-fixture-incremental-v1]"]
+          rows=dict((path,status) for status,path in [line.split("\t") for line in git("diff","--name-status","--no-renames",before,head).splitlines()])
+          assert rows==({path:v[0] for path,v in expected.items()}|{workflow:"A"})
+          for path,(status,sha) in expected.items():
+              assert re.fullmatch("[0-9a-f]{40}",sha) and git("rev-parse",head+":"+path)==git("hash-object",path)==sha
+              assert git("ls-tree",head,"--",path).split()[0]=="100644"
+          assert git("ls-tree",head,"--",workflow).split()[0]=="100644"
+          assert not git("diff","--name-only",baseline,head,"--","app/src/main","app/src/test","app/schemas","app/build.gradle")
+          unchanged={"app/src/androidTest/java/io/legado/app/ui/main/MainChromeInteractiveDeviceTest.kt":"3c45ccf541f95f95a5bb5d8b86ffe1203b55edb6","app/src/androidTest/java/io/legado/app/ui/book/character/CharacterVoiceDraftDeviceTest.kt":"2e030d30a3b0a8ad8a31a15ff7d43b35f3d13943","app/src/test/java/io/legado/app/ui/book/character/CharacterVoiceDraftAndTargetTest.kt":"1e82eff8790c55f8ff58e1ed31855064ec344130"}
+          for p,sha in unchanged.items():assert git("rev-parse",head+":"+p)==git("rev-parse",baseline+":"+p)==sha
+          root=pathlib.Path("incremental-admission")
+          run=json.loads((root/"baseline-run.json").read_text())
+          assert (run["id"],run["head_sha"],run["head_branch"],run["event"],run["status"],run["conclusion"],run["run_attempt"],run["name"])==(52287402495,baseline,"compose","push","completed","success",1,"Compose Incremental Signed A10 Role Device Fixtures (NOT FULL ACCEPTANCE)")
+          jobs=json.loads((root/"baseline-jobs.json").read_text())
+          actual=[[j["id"],j["name"],j["conclusion"]] for j in jobs["jobs"]]
+          assert jobs["total_count"]==len(actual)==3 and sorted(actual)==sorted([[161702226885,"admission","success"],[161702410439,"signed-pair","success"],[161707357740,"scoped-receipt","success"]])
+          assert all(j["run_id"]==52287402495 and j["status"]=="completed" for j in jobs["jobs"])
+          prior=json.loads((root/"prior-actual-run.json").read_text())
+          assert (prior["id"],prior["head_sha"],prior["head_branch"],prior["event"],prior["status"],prior["conclusion"],prior["run_attempt"],prior["name"])==(52290102354,before,"compose","push","completed","failure",1,"A10 and Role Draft actual scoped device (NOT FULL ACCEPTANCE)")
+          pjobs=json.loads((root/"prior-actual-jobs.json").read_text())
+          pj=[[j["id"],j["name"],j["conclusion"]] for j in pjobs["jobs"]]
+          assert pjobs["total_count"]==len(pj)==2 and sorted(pj)==sorted([[161711293218,"Exact a10-book-source","failure"],[161711293668,"Exact role-draft-ux","success"]])
+          assert all(j["run_id"]==52290102354 and j["status"]=="completed" for j in pjobs["jobs"])
+          def opened(kind,id,name,size,digest):
+              art=json.loads((root/f"baseline-{kind}-artifact.json").read_text())
+              assert (art["id"],art["name"],art["size_in_bytes"],art["digest"],art["expired"])==(id,name,size,"sha256:"+digest,False)
+              assert art["workflow_run"]["id"]==52287402495 and art["workflow_run"]["head_sha"]==baseline
+              archive=root/f"baseline-{kind}.zip";assert archive.stat().st_size==size and hashlib.sha256(archive.read_bytes()).hexdigest()==digest
+              z=zipfile.ZipFile(archive);assert z.testzip() is None and len(z.namelist())==len(set(z.namelist()))
+              return z
+          with opened("receipt",18046598104,"incremental-signed-a10-role-device-fixtures-receipt-NOT-FULL",1773,"a6b699d59fb160040d8e8b4483a0efe178b63d36475af0ef7eb6ce60497d4ffb") as z:
+              assert z.namelist()==["incremental-scope.json"];receipt=json.loads(z.read("incremental-scope.json"))
+          assert receipt==json.loads(r'''{"artifactInventory":{"app/legado_app_3.26.12281940_29974300.apk":"6b663074c02fd4745c487be2a96025de3024cc088dc8702d2517a3a76bab5928","instrumentation/app-app-debug-androidTest.apk":"51c07698c4e21646edf01b33eb03b2047478f5276cd6fa8752d7e716529b80c4","plan/baseline-jobs.json":"ab846b0864896a5f5c85803165ccf52de557d88b455838709b5432640bbde14d","plan/baseline-proof-artifact.json":"128e19e51f80b6e949e2fd117b463dbb14db323c1e99b5bd54eed5963e4d6541","plan/baseline-proof.zip":"7074bb674c841d07eac8c8cbec1bc87886b42c88e0c3dde3056622eaf271679d","plan/baseline-receipt-artifact.json":"308c47e29f787d330d88e01d1f0955234db260d194251e7d41e78e5825aa9677","plan/baseline-receipt.zip":"b6224c8c9cb1ed559914b56947f3d0052e43207ff459fd6b0b8732c3b9fcabdc","plan/baseline-run.json":"1cb17e50f7a83d47c0d578690664e204bc6dc33eecde59289b72a2ea2c1a1266","plan/baseline-schema119.json":"21dcf5b73f4bc50584438b1174c8d973a2efe99cbd3987ec69f5de508b95a50e","plan/plan.json":"341d9ff3da75ff6c6edc53e17bd6fa5f6bb27175951a1c7b99990ac8987f6fcd","proof/app/schemas/io.legado.app.data.AppDatabase/119.json":"21dcf5b73f4bc50584438b1174c8d973a2efe99cbd3987ec69f5de508b95a50e","proof/incremental-build-proof.json":"e173998b7d685ff04e508cfff789abefd0ed10641f52531a33ec794941f8529d"},"baselineFullStatus":"FAILED","baselineHistoricalOnly":"26d72fb0f634094a5dd3adea23f7cecae23e6a81","baselineRun":52281614615,"baselineSchemaDigest":"21dcf5b73f4bc50584438b1174c8d973a2efe99cbd3987ec69f5de508b95a50e","baselineScopedReceiptDigest":"b6224c8c9cb1ed559914b56947f3d0052e43207ff459fd6b0b8732c3b9fcabdc","deviceA10":"NOT_EVALUATED","deviceRoleDraft":"NOT_EVALUATED","executedCore":[],"executedNative":[],"fullAcceptance":"NOT_EVALUATED","historicalRoleCoreMethods":["emptyDraftCannotConfirm","draftChoiceAndDiscardNeverDeliverCandidate","lastSelectedCandidateIsDeliveredAtMostOnce","openingFullRowProofIsDetachedFromInputAndReturnedCopies","exactBookRoleAndActualUuidWithOptionalIntentUuidAreRequired","explicitManualVoiceChangesOnlyRoutePolicyAndTimestamp","explicitDefaultResetPreventsAccidentalAutoAssignment","exactCatalogRequiresConfiguredManualRouteIncludingStyle","identicalToneInDifferentGroupCannotReplaceRemovedOption","removedOrRenamedStyleRejectsPreviouslySelectedRoute","removedSourceAndChangedSpeakerRejectPreviouslySelectedRoute","simulatedFullRowEqualityRejectsConflictingOrDeletedRows","missingBookPreservesExactValidRoleAsReadOnly","missingBookDeniesAbsentWrongOrInvalidRoleIdentity","presentBookCanonicalMismatchDeniesEvenExactRole"],"identity":{"abi":"arm64-v8a","attempt":"1","head":"02d970266e9bceaf5ee0dd01eb2d15ae2abe3422","run":"52287402495","tree":"b7791bc223c93a3437078de30ae911c0379efdbb","version_code":"29974300","version_name":"3.26.12281940debug"},"pair":{"app":{"name":"legado_app_3.26.12281940_29974300.apk","sha256":"6b663074c02fd4745c487be2a96025de3024cc088dc8702d2517a3a76bab5928","size":66806928},"identity":{"abi":"arm64-v8a","attempt":"1","head":"02d970266e9bceaf5ee0dd01eb2d15ae2abe3422","run":"52287402495","tree":"b7791bc223c93a3437078de30ae911c0379efdbb","version_code":"29974300","version_name":"3.26.12281940debug"},"instrumentation":{"name":"app-app-debug-androidTest.apk","sha256":"51c07698c4e21646edf01b33eb03b2047478f5276cd6fa8752d7e716529b80c4","size":2924340}},"productionSourceUnchanged":true,"releaseEligible":false,"scope":"SIGNED_INCREMENTAL_A10_ROLE_DEVICE_FIXTURES","status":"SCOPED_SIGNED_PAIR_FIXTURE_ONLY_PASS"}''')
+          with opened("proof",18047776152,"incremental-signed-pair-proof",11925,"7d2c30d6458f4baafd341eec1a9ef4fcfa292d61a4f9366dde47fe262af46d5b") as z:
+              assert {n:hashlib.sha256(z.read(n)).hexdigest() for n in z.namelist()}==json.loads(r'''{"incremental-build-proof.json":"e173998b7d685ff04e508cfff789abefd0ed10641f52531a33ec794941f8529d","app/schemas/io.legado.app.data.AppDatabase/119.json":"21dcf5b73f4bc50584438b1174c8d973a2efe99cbd3987ec69f5de508b95a50e"}''')
+              schema=z.read("app/schemas/io.legado.app.data.AppDatabase/119.json")
+              assert receipt["pair"]==json.loads(z.read("incremental-build-proof.json"))
+          assert hashlib.sha256(schema).hexdigest()=="21dcf5b73f4bc50584438b1174c8d973a2efe99cbd3987ec69f5de508b95a50e"
+          (root/"baseline-schema119.json").write_bytes(schema)
+          test=pathlib.Path("app/src/androidTest/java/io/legado/app/ui/book/source/manage/BookSourceImeBackDeviceTest.kt").read_text()
+          assert test.count("fun actualWhitespaceImeConsumesFirstPhysicalBackThenQuery(")==1
+          (root/"plan.json").write_text(json.dumps({"scope":"SIGNED_INCREMENTAL_A10_IME_FIXTURE","source":head,"tree":tree,"baseline":baseline,"baselineRun":52287402495,"baselineFullStatus":"FAILED","baselineScopedReceiptDigest":"a6b699d59fb160040d8e8b4483a0efe178b63d36475af0ef7eb6ce60497d4ffb","baselineSchemaDigest":"21dcf5b73f4bc50584438b1174c8d973a2efe99cbd3987ec69f5de508b95a50e","changed":expected,"coreMethods":0,"nativeMethods":0,"devicePending":["a10-ime-only"],"productionSourceUnchanged":True,"historicalRoleCoreMethods":receipt["historicalRoleCoreMethods"],"priorActualRun":52290102354,"priorA10FullScope":"FAILED","priorRoleJob":"SUCCESS_HISTORICAL_ONLY","fullAcceptance":"NOT_EVALUATED","releaseEligible":False},sort_keys=True)+"\n")
+          PY_PLAN
+          version_name="3.$(TZ=Asia/Shanghai date +%y.%m%d%H%M)"
+          version_code=$(($(date -u +%s) / 60))
+          [[ "$version_code" =~ ^[0-9]+$ ]] && [ "$version_code" -gt 29974300 ]
+          printf 'tree=%s\nversion_name=%s\nversion_code=%s\n' "$(git rev-parse HEAD^{tree})" "$version_name" "$version_code" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: incremental-plan-baseline
+          path: incremental-admission/
+          if-no-files-found: error
+          retention-days: 14
+
+  signed-pair:
+    needs: admission
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      NATIVE_QA_TEST_SIGNING: legado-ci-debug
+      R2_TEST_PUSH: 'true'
+      R2_VERSION_NAME: ${{ needs.admission.outputs.version_name }}
+      R2_VERSION_CODE: ${{ needs.admission.outputs.version_code }}
+      EXPECTED_TREE: ${{ needs.admission.outputs.tree }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Require exact admitted tree and attempt
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$EXPECTED_TREE"
+          test "$GITHUB_RUN_ATTEMPT" = 1
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: gradle
+      - name: Grant gradlew permission
+        run: chmod +x gradlew
+      - name: Ensure Android 37 SDK for isolated test build
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT=${ANDROID_SDK_ROOT:-$ANDROID_HOME}
+          if [ ! -f "$SDK_ROOT/platforms/android-37.0/android.jar" ] || [ ! -x "$SDK_ROOT/build-tools/37.0.0/aapt" ]; then
+            SDK_MANAGER=$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager | sort -V | tail -1)
+            test -x "$SDK_MANAGER"
+            "$SDK_MANAGER" --sdk_root="$SDK_ROOT" "platforms;android-37.0" "build-tools;37.0.0"
+          fi
+      - name: Build APK
+        id: build_apk
+        shell: bash
+        env:
+          BUILD_MODE: debug-apk
+          TARGET_ABI: arm64-v8a
+          RELEASE_PACKAGE: io.legado.app.tts
+        run: |
+          if [ "$R2_TEST_PUSH" = "true" ]; then
+            VERSION_NAME="$R2_VERSION_NAME"
+            VERSION_CODE="$R2_VERSION_CODE"
+          else
+            VERSION_NAME="3.$(TZ=Asia/Shanghai date +%y.%m%d%H%M)"
+            VERSION_CODE=$(($(date -u +%s) / 60))
+          fi
+          if ! [[ "$VERSION_CODE" =~ ^[0-9]+$ ]] || [ "$VERSION_CODE" -lt 29960000 ]; then
+            echo "Unexpected VERSION_CODE: $VERSION_CODE" >&2
+            exit 1
+          fi
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+
+          if [ "$BUILD_MODE" = "release-apk" ]; then
+            GRADLE_TASK=":app:assembleAppRelease"
+            APK_OUT_DIR="app/build/outputs/apk/app/release"
+          else
+            GRADLE_TASK=":app:assembleAppDebug"
+            APK_OUT_DIR="app/build/outputs/apk/app/debug"
+          fi
+
+          EXTRA_ARGS=()
+          if [ "$TARGET_ABI" != "all" ]; then
+            EXTRA_ARGS+=("-Pabi=$TARGET_ABI")
+          fi
+          if [ "$BUILD_MODE" = "release-apk" ]; then
+            if [ "$RELEASE_PACKAGE" = "io.legado.app.release" ]; then
+              EXTRA_ARGS+=("-PRELEASE_APP_ID_SUFFIX=.release")
+            else
+              EXTRA_ARGS+=("-PRELEASE_APP_ID_SUFFIX=.tts")
+            fi
+          fi
+
+          CACHE_ARGS=(--build-cache)
+          if [ "$R2_TEST_PUSH" = "true" ]; then
+            test "$BUILD_MODE" = "debug-apk"
+            test "$TARGET_ABI" = "arm64-v8a"
+            CACHE_ARGS=(--no-build-cache -Pkotlin.incremental=false)
+          fi
+
+          rm -rf dist "$APK_OUT_DIR"
+          mkdir -p dist
+          GRADLE_TASKS=("$GRADLE_TASK")
+          if [ "$GITHUB_REF_NAME" = compose ]; then
+            test "$R2_TEST_PUSH" = true
+            test -f app/src/androidTest/java/io/legado/app/ui/widget/compose/LegadoBackdropDeviceTest.kt
+            rm -rf dist-device-test app/build/outputs/apk/androidTest
+            mkdir -p dist-device-test
+            # Same Gradle invocation, package variant, version, ABI and signing parameters as the app.
+            GRADLE_TASKS+=(":app:assembleAppDebugAndroidTest")
+          fi
+
+          GRADLE_ARGS=("${GRADLE_TASKS[@]}" \
+            "${EXTRA_ARGS[@]}" \
+            -PVERSION_NAME="$VERSION_NAME" \
+            -PVERSION_CODE="$VERSION_CODE" \
+            -PRELEASE_STORE_FILE=ci-debug.keystore \
+            -PRELEASE_STORE_PASSWORD=legado-ci-debug \
+            -PRELEASE_KEY_ALIAS=legado-ci-debug \
+            -PRELEASE_KEY_PASSWORD=legado-ci-debug \
+            -Dorg.gradle.jvmargs="-XX:+UseParallelGC -Xmx4g -Xms256m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
+            "${CACHE_ARGS[@]}" \
+            --no-daemon \
+            --max-workers=2 \
+            --stacktrace)
+          ./gradlew "${GRADLE_ARGS[@]}"
+
+          cp "$APK_OUT_DIR"/*.apk dist/
+          ls -lh dist/*.apk
+
+          AAPT=$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -type f -name aapt | sort -V | tail -n 1)
+          test -x "$AAPT"
+          for apk in dist/*.apk; do
+            BADGING=$("$AAPT" dump badging "$apk")
+            grep -F "versionCode='${VERSION_CODE}'" <<< "$BADGING"
+            if [ "$R2_TEST_PUSH" = "true" ]; then
+              grep -F "versionName='${VERSION_NAME}debug'" <<< "$BADGING"
+            fi
+          done
+      - name: Verify retained historical Room schema 118
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY_SCHEMA'
+          import json, pathlib, subprocess
+          root=pathlib.Path("app/schemas/io.legado.app.data.AppDatabase")
+          old=json.loads(subprocess.check_output(["git","show",f"HEAD:{root}/117.json"]))
+          assert json.loads((root/"117.json").read_bytes())==old
+          # Exact historical 118 exported by the previous green KSP step.
+          # Current compilation generates 119, not 118.
+          import hashlib
+          retained=(root/"118.json").read_bytes()
+          assert retained==subprocess.check_output(["git","show",f"HEAD:{root}/118.json"])
+          assert hashlib.sha256(retained).hexdigest()=="dff2c6288d5403880454a491a148f8a1f3bac9ca3751d7a4a639ddb21ffd2fa9"
+          new=json.loads(retained)
+          assert new["database"]["version"]==118
+          a={e["tableName"]:e for e in old["database"]["entities"]}
+          b={e["tableName"]:e for e in new["database"]["entities"]}
+          assert set(a)==set(b)
+          assert all(a[k]==b[k] for k in a if k!="book_characters")
+          x,y=a["book_characters"],b["book_characters"]
+          assert y["fields"][:-2]==x["fields"] and y["indices"]==x["indices"]
+          assert y["primaryKey"]==x["primaryKey"] and y.get("foreignKeys")==x.get("foreignKeys")
+          tail=y["fields"][-2:]
+          assert [f["columnName"] for f in tail]==["voiceBindingPolicy","roleLevelSource"]
+          assert all(f["affinity"]=="INTEGER" and f["notNull"] and str(f["defaultValue"])=="0" for f in tail)
+          print("PASS retained actual generated additive Room schema 118")
+          PY_SCHEMA
+      - name: Verify actual generated Phase6 RSS composite Room schema 119
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY_SCHEMA_119'
+          import copy, json, pathlib, subprocess
+          root=pathlib.Path("app/schemas/io.legado.app.data.AppDatabase")
+          retained=(root/"118.json").read_bytes()
+          assert retained==subprocess.check_output(["git","show",f"HEAD:{root}/118.json"])
+          old=json.loads(retained)
+          new=json.loads((root/"119.json").read_bytes())
+          assert old["database"]["version"]==118 and new["database"]["version"]==119
+          a={e["tableName"]:e for e in old["database"]["entities"]}
+          b={e["tableName"]:e for e in new["database"]["entities"]}
+          assert set(a)==set(b)
+          assert all(a[k]==b[k] for k in a if k!="rssReadRecords")
+          expected=copy.deepcopy(a["rssReadRecords"])
+          assert expected["primaryKey"]=={"autoGenerate":False,"columnNames":["record"]}
+          assert expected["createSql"].endswith("PRIMARY KEY(`record`))")
+          expected["primaryKey"]["columnNames"]=["record","origin"]
+          expected["createSql"]=expected["createSql"].replace("PRIMARY KEY(`record`))","PRIMARY KEY(`record`, `origin`))")
+          assert b["rssReadRecords"]==expected, "RSS schema changes beyond composite record+origin key"
+          assert new["database"].get("views",[])==old["database"].get("views",[])
+          assert new["database"]["identityHash"]!=old["database"]["identityHash"]
+          print("PASS actual generated Room 119; only RSS read identity changed")
+          PY_SCHEMA_119
+      - name: Verify isolated TTS test package
+        shell: bash
+        run: |
+          AAPT=$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -type f -name aapt | sort -V | tail -n 1)
+          test -x "$AAPT"
+          APK=(dist/*.apk)
+          test "${#APK[@]}" -eq 1
+          BADGING=$("$AAPT" dump badging "${APK[0]}")
+          grep -F "package: name='io.legado.app.tts.test'" <<< "$BADGING"
+          grep -E "application-label:'(Legado|阅读)'" <<< "$BADGING"
+          MANIFEST=$("$AAPT" dump xmltree "${APK[0]}" AndroidManifest.xml)
+          grep -F '"io.legado.app.tts.test.readerProvider"' <<< "$MANIFEST"
+          grep -F '"io.legado.app.tts.test.fileProvider"' <<< "$MANIFEST"
+          APK_SIGNER="$(dirname "$AAPT")/apksigner"
+          test -x "$APK_SIGNER"
+          CERT_OUT=$("$APK_SIGNER" verify --verbose --print-certs "${APK[0]}")
+          grep -Fx "Verified using v2 scheme (APK Signature Scheme v2): true" <<< "$CERT_OUT"
+          grep -Fx "Verified using v3 scheme (APK Signature Scheme v3): true" <<< "$CERT_OUT"
+          echo "$CERT_OUT"
+          if [ "$R2_TEST_PUSH" = "true" ]; then
+            grep -Fx "application-debuggable" <<< "$BADGING"
+            grep -Fx "native-code: 'arm64-v8a'" <<< "$BADGING"
+            grep -Fx "sdkVersion:'24'" <<< "$BADGING"
+            grep -Fx "targetSdkVersion:'36'" <<< "$BADGING"
+            grep -F "compileSdkVersion='37'" <<< "$BADGING"
+            CERT_DIGESTS=$(sed -n 's/^.*certificate SHA-256 digest: //p' <<< "$CERT_OUT" | tr '[:upper:]' '[:lower:]' | sort -u)
+            test "$CERT_DIGESTS" = "d6441f18d3413a81c0e82e51f550c558c5d79213e921b02dec30bd3473d4f2b6"
+          fi
+      - name: Verify Compose instrumentation APK (separate, same build)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t TEST_APKS < <(find app/build/outputs/apk/androidTest -type f -name '*.apk')
+          test "${#TEST_APKS[@]}" -eq 1
+          TEST_APK="${TEST_APKS[0]}"
+          AAPT=$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -type f -name aapt | sort -V | tail -n 1)
+          APKSIGNER="$(dirname "$AAPT")/apksigner"
+          test -x "$AAPT" && test -x "$APKSIGNER"
+          BADGING=$("$AAPT" dump badging "$TEST_APK")
+          grep -F "package: name='io.legado.app.tts.test.test'" <<< "$BADGING"
+          # AAPT badging omits instrumentation attributes; inspect its actual manifest element.
+          TEST_MANIFEST=$("$AAPT" dump xmltree "$TEST_APK" AndroidManifest.xml)
+          test "$(grep -cE '^[[:space:]]*E: instrumentation([[:space:]]|$)' <<< "$TEST_MANIFEST" || true)" = 1
+          INSTRUMENTATION=$(awk '/^[[:space:]]*E: instrumentation([[:space:]]|$)/ {inside=1; next} inside && /^[[:space:]]*E: / {inside=0} inside {print}' <<< "$TEST_MANIFEST")
+          grep -Eq 'android:name\([^)]*\)="androidx\.test\.runner\.AndroidJUnitRunner"' <<< "$INSTRUMENTATION"
+          grep -Eq 'android:targetPackage\([^)]*\)="io\.legado\.app\.tts\.test"' <<< "$INSTRUMENTATION"
+          NATIVE=$(grep '^native-code:' <<< "$BADGING" || true)
+          test -z "$NATIVE" || test "$NATIVE" = "native-code: 'arm64-v8a'"
+          CERT_OUT=$("$APKSIGNER" verify --verbose --print-certs "$TEST_APK")
+          grep -Fx "Verified using v2 scheme (APK Signature Scheme v2): true" <<< "$CERT_OUT"
+          grep -Fx "Verified using v3 scheme (APK Signature Scheme v3): true" <<< "$CERT_OUT"
+          CERT_DIGESTS=$(sed -n 's/^.*certificate SHA-256 digest: //p' <<< "$CERT_OUT" | tr '[:upper:]' '[:lower:]' | sort -u)
+          test "$CERT_DIGESTS" = "d6441f18d3413a81c0e82e51f550c558c5d79213e921b02dec30bd3473d4f2b6"
+          cp "$TEST_APK" dist-device-test/
+          sha256sum dist-device-test/*.apk
+      - name: Record exact same-invocation pair proof
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/compose-parallel-gate.py build-proof incremental-build-proof.json dist dist-device-test
+      - uses: actions/upload-artifact@v4
+        with:
+          name: legado-debug-apk-arm64-v8a
+          path: dist/*.apk
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        with:
+          name: legado-device-tests-arm64-v8a
+          path: dist-device-test/*.apk
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        with:
+          name: incremental-signed-pair-proof
+          path: |
+            incremental-build-proof.json
+            app/schemas/io.legado.app.data.AppDatabase/119.json
+          if-no-files-found: error
+          retention-days: 14
+  scoped-receipt:
+    needs: [admission, signed-pair]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      R2_VERSION_NAME: ${{ needs.admission.outputs.version_name }}
+      R2_VERSION_CODE: ${{ needs.admission.outputs.version_code }}
+      EXPECTED_TREE: ${{ needs.admission.outputs.tree }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: incremental-plan-baseline
+          path: incremental-evidence/plan
+      - uses: actions/download-artifact@v4
+        with:
+          name: incremental-signed-pair-proof
+          path: incremental-evidence/proof
+      - uses: actions/download-artifact@v4
+        with:
+          name: legado-debug-apk-arm64-v8a
+          path: incremental-evidence/app
+      - uses: actions/download-artifact@v4
+        with:
+          name: legado-device-tests-arm64-v8a
+          path: incremental-evidence/instrumentation
+      - name: Independently verify current signed pair and unchanged generated schema
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$EXPECTED_TREE"
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          python3 - <<'PY_RECEIPT'
+          import hashlib,json,pathlib,runpy
+          root=pathlib.Path("incremental-evidence")
+          assert {p.name for p in root.iterdir()}=={"plan","proof","app","instrumentation"}
+          G=runpy.run_path(".github/scripts/compose-parallel-gate.py")
+          identity=G["current_identity"]()
+          plan=json.loads((root/"plan/plan.json").read_text())
+          assert plan["source"]==identity["head"] and plan["tree"]==identity["tree"]
+          assert plan["scope"]=="SIGNED_INCREMENTAL_A10_IME_FIXTURE" and plan["fullAcceptance"]=="NOT_EVALUATED" and not plan["releaseEligible"]
+          assert plan["baselineFullStatus"]=="FAILED" and plan["baselineRun"]==52287402495 and plan["baselineScopedReceiptDigest"]=="a6b699d59fb160040d8e8b4483a0efe178b63d36475af0ef7eb6ce60497d4ffb"
+          assert plan["coreMethods"]==plan["nativeMethods"]==0 and plan["devicePending"]==["a10-ime-only"] and plan["productionSourceUnchanged"] is True
+          assert plan["priorActualRun"]==52290102354 and plan["priorA10FullScope"]=="FAILED" and plan["priorRoleJob"]=="SUCCESS_HISTORICAL_ONLY"
+          pair=json.loads((root/"proof/incremental-build-proof.json").read_text())
+          assert pair=={"identity":identity,"app":G["apk_entry"](root/"app"),"instrumentation":G["apk_entry"](root/"instrumentation")}
+          schema=root/"proof/app/schemas/io.legado.app.data.AppDatabase/119.json"
+          assert schema.read_bytes()==(root/"plan/baseline-schema119.json").read_bytes()
+          assert hashlib.sha256(schema.read_bytes()).hexdigest()=="21dcf5b73f4bc50584438b1174c8d973a2efe99cbd3987ec69f5de508b95a50e"
+          import zipfile
+          with zipfile.ZipFile(root/"plan/baseline-receipt.zip") as z:
+              assert z.namelist()==["incremental-scope.json"] and z.testzip() is None
+              baseline=json.loads(z.read("incremental-scope.json"))
+          assert hashlib.sha256((root/"plan/baseline-receipt.zip").read_bytes()).hexdigest()==plan["baselineScopedReceiptDigest"]
+          assert baseline["status"]=="SCOPED_SIGNED_PAIR_FIXTURE_ONLY_PASS" and baseline["historicalRoleCoreMethods"]==plan["historicalRoleCoreMethods"] and len(baseline["historicalRoleCoreMethods"])==15
+          inventory={}
+          for p in sorted(root.rglob("*")):
+              assert not p.is_symlink()
+              if p.is_file():
+                  with p.open("rb") as f: inventory[str(p.relative_to(root))]=hashlib.file_digest(f,"sha256").hexdigest()
+          receipt={"status":"SCOPED_SIGNED_PAIR_IME_FIXTURE_ONLY_PASS","scope":plan["scope"],"fullAcceptance":"NOT_EVALUATED","releaseEligible":False,"baselineFullStatus":"FAILED","deviceA10Ime":"NOT_EVALUATED","priorA10FullScope":"FAILED","priorActualRun":52290102354,"priorRoleJob":"SUCCESS_HISTORICAL_ONLY","productionSourceUnchanged":True,"identity":identity,"pair":pair,"baselineHistoricalOnly":plan["baseline"],"baselineRun":plan["baselineRun"],"baselineScopedReceiptDigest":plan["baselineScopedReceiptDigest"],"baselineSchemaDigest":plan["baselineSchemaDigest"],"executedCore":[],"executedNative":[],"historicalRoleCoreMethods":plan["historicalRoleCoreMethods"],"artifactInventory":inventory}
+          pathlib.Path("incremental-scope.json").write_text(json.dumps(receipt,sort_keys=True)+"\n")
+          PY_RECEIPT
+      - uses: actions/upload-artifact@v4
+        with:
+          name: incremental-signed-a10-ime-fixture-receipt-NOT-FULL
+          path: incremental-scope.json
+          if-no-files-found: error
+          retention-days: 14
