@@ -121,6 +121,7 @@ import io.legado.app.lib.theme.titleTypeface
 import io.legado.app.lib.theme.uiTypeface
 import io.legado.app.ui.book.read.config.rememberReaderMenuDialogStyle
 import io.legado.app.ui.book.read.config.ReaderSheetStyle
+import io.legado.app.ui.book.read.config.ReaderExactMemo
 import io.legado.app.ui.widget.compose.LegadoComposeTheme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
@@ -246,6 +247,13 @@ class ReadMenu @JvmOverloads constructor(
         // Request the system bars before mounting: their actual inset delivery is asynchronous.
         callBack.upSystemUiVisibility()
         ViewCompat.requestApplyInsets(this)
+        if (io.legado.app.BuildConfig.DEBUG && presentationStarted &&
+            openingPhase != ReaderMenuOpeningPhase.LEGACY_SOLID) {
+            openingStageTrace?.let { stage ->
+                if (stage.mountStartMs == null)
+                    openingStageTrace = stage.copy(mountStartMs = SystemClock.uptimeMillis())
+            }
+        }
         menuComposition.mount()
         armStagedEntranceCommitObservation()
         if (!LocalConfig.readMenuHelpVersionIsLast) callBack.showHelp()
@@ -597,6 +605,32 @@ class ReadMenu @JvmOverloads constructor(
     private var topMenuCoordinatesForOpening: LayoutCoordinates? = null
     private var bottomMenuCoordinatesForOpening: LayoutCoordinates? = null
     private var colorTick by mutableIntStateOf(0)
+    // Exact visual values only; survives a closed composition without retaining it.
+    private data class OpeningAppearanceKey(
+        val surface: Color, val fieldSurface: Color, val primary: Color, val secondary: Color,
+        val accent: Color, val onAccent: Color, val opacity: Int
+    )
+    private data class OpeningAppearanceValues(
+        val primary: Color, val secondary: Color, val accent: Color, val onAccent: Color,
+        val tint: Color, val adjusted: Boolean
+    )
+    private val openingAppearanceMemo = ReaderExactMemo<OpeningAppearanceKey, OpeningAppearanceValues?>()
+
+    private fun memoizedOpeningAppearance(style: AppDialogStyle, opacity: Int): ReaderMenuGlassAppearance? {
+        val key = OpeningAppearanceKey(style.surface,style.fieldSurface,style.primaryText,
+            style.secondaryText,style.accent,style.onAccent,opacity)
+        val values = openingAppearanceMemo.get(key) {
+            readerAdaptiveAppearance(style,opacity)?.let {
+                OpeningAppearanceValues(it.style.primaryText,it.style.secondaryText,it.style.accent,
+                    it.style.onAccent,it.tint,it.adjustedForeground)
+            }
+        } ?: return null
+        // Never retain the entire style (e.g. future non-color roles); apply
+        // only the exact solver output onto the current style.
+        return ReaderMenuGlassAppearance(style.copy(primaryText=values.primary,
+            secondaryText=values.secondary,accent=values.accent,onAccent=values.onAccent),
+            values.tint,values.adjusted)
+    }
     private var readerMenuGlassSourceState by mutableStateOf<ViewGroup?>(null)
     private var openingPhase by mutableStateOf(ReaderMenuOpeningPhase.LEGACY_SOLID)
     // Native dispatchDraw is withheld, not the underlying reading page. Geometry,
@@ -687,7 +721,8 @@ class ReadMenu @JvmOverloads constructor(
         val positivePlanMs: Long? = null, val topPixels: Int? = null, val bottomPixels: Int? = null,
         val topReadyCallbackMs: Long? = null, val bottomReadyCallbackMs: Long? = null,
         val topAdmittedReadyMs: Long? = null, val bottomAdmittedReadyMs: Long? = null,
-        val drawProof: OpeningDrawProof? = null
+        val drawProof: OpeningDrawProof? = null,
+        val mountStartMs: Long? = null, val firstComposeCommitMs: Long? = null
     )
     private var openingStageTrace: OpeningStageTrace? = null
     internal val openingStagesForTest: OpeningStageTrace?
@@ -930,7 +965,7 @@ class ReadMenu @JvmOverloads constructor(
         val originalStyle = rememberReadMenuStyle(compositionBaseColor)
         val topSetting = rememberUiGlassSurface(UiGlassSurface.READER_TOP)
         val bottomSetting = rememberUiGlassSurface(UiGlassSurface.READER_BOTTOM)
-        val style = originalStyle.copy(surface = originalStyle.surface.copy(alpha = 1f))
+        val style = remember(originalStyle) { originalStyle.copy(surface = originalStyle.surface.copy(alpha = 1f)) }
         val settings = rememberUiDesignSettings()
         val controller = remember { ReaderMenuGlassController() }
         var measuredTop by remember { mutableStateOf(IntSize.Zero) }
@@ -956,14 +991,16 @@ class ReadMenu @JvmOverloads constructor(
             else -> null
         }
         val topAppearance = if (unavailable == null && topSetting.strength != UiGlassBlurStrength.OFF)
-            remember(style,topSetting.opacityPercent) { readerAdaptiveAppearance(style,topSetting.opacityPercent) } else null
+            remember(style,topSetting.opacityPercent) {
+                memoizedOpeningAppearance(style,topSetting.opacityPercent)
+            } else null
         val bottomAppearance = if (unavailable == null && bottomSetting.strength != UiGlassBlurStrength.OFF) {
             // Same exact appearance input is common for linked surfaces;
             // contrast/ink depends on opacity, not the blur strength.
             if (topSetting.strength != UiGlassBlurStrength.OFF &&
                 topSetting.opacityPercent == bottomSetting.opacityPercent) topAppearance
             else remember(style,bottomSetting.opacityPercent) {
-                readerAdaptiveAppearance(style,bottomSetting.opacityPercent)
+                memoizedOpeningAppearance(style,bottomSetting.opacityPercent)
             }
         } else null
         val topStrength = if(topAppearance != null) topSetting.strength else UiGlassBlurStrength.OFF
@@ -1104,6 +1141,17 @@ class ReadMenu @JvmOverloads constructor(
             }
         }
         SideEffect {
+            if (io.legado.app.BuildConfig.DEBUG && presentationStarted &&
+                compositionEpoch == presentationEpoch && closeEpoch == null &&
+                phase != ReaderMenuOpeningPhase.LEGACY_SOLID) {
+                openingStageTrace?.let { stage ->
+                    if (stage.firstComposeCommitMs == null) {
+                        val now = SystemClock.uptimeMillis()
+                        openingStageTrace = stage.copy(firstComposeCommitMs = now)
+                        android.util.Log.d("LegadoReaderMenuTiming", "epoch=$compositionEpoch start=$presentationStartedMs mount=${stage.mountStartMs} firstComposeCommit=$now")
+                    }
+                }
+            }
             if (changedByUser && !menuDrawWithheld) explicitPreferenceChange = true
             controller.configure(sampleSource, topStrength, allocation, bottomStrength)
             val currentTopReady = topGlass && controller.isReady(ReaderMenuGlassSlot.TOP)
@@ -1395,14 +1443,13 @@ class ReadMenu @JvmOverloads constructor(
         reserveSystemBars: Boolean,
         onSize: (IntSize) -> Unit
     ) {
-        val layout = if (directReader) {
-            ReadMenuButtonConfig.forDirectReader(
+        val templateOnly = directReader && ReadBook.usesPageTemplate()
+        val layout = remember(directReader,buttonLayout,replaceRulesSupported,templateOnly) {
+            if (directReader) ReadMenuButtonConfig.forDirectReader(
                 buttonLayout,
                 allowReplaceRules = replaceRulesSupported,
-                templateOnly = ReadBook.usesPageTemplate()
-            )
-        } else {
-            buttonLayout
+                templateOnly = templateOnly
+            ) else buttonLayout
         }
         val hasButtons = layout.firstRow.isNotEmpty() || layout.secondRow.isNotEmpty()
         val showBrightness = showBrightnessView && hasButtons
@@ -1531,9 +1578,9 @@ class ReadMenu @JvmOverloads constructor(
     @Composable
     private fun rememberReadMenuStyle(baseColor: Int): AppDialogStyle {
         val style = rememberReaderMenuDialogStyle(baseColor)
-        return style.copy(onAccent = Color(ReaderSheetStyle.readableColor(
+        return remember(style) { style.copy(onAccent = Color(ReaderSheetStyle.readableColor(
             style.onAccent.toArgb(), intArrayOf(style.accent.toArgb()),
-        )))
+        ))) }
     }
     // endregion
 
@@ -1682,6 +1729,12 @@ class ReadMenu @JvmOverloads constructor(
     // region Utility
     private fun updateColorConfig() {
         colorTick++
+        // Reader reset and theme refresh happen independently of opening; warm
+        // only the pure exact six-color palette, never a mounted Compose tree.
+        // Preserve the existing update behavior if called from an async event.
+        // Only query Android theme/context on the UI thread.
+        if (Looper.myLooper() == Looper.getMainLooper())
+            ReaderSheetStyle.resolve(context, menuBaseColor())
     }
 
     private fun getCurrentBrightness(ctx: Context): Int {

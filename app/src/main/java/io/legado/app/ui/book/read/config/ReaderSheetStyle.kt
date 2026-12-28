@@ -14,7 +14,27 @@ import io.legado.app.lib.theme.UiCorner
 import io.legado.app.utils.ColorUtils
 import io.legado.app.utils.dpToPx
 
+/** Small exact-value memo; no Context, Views, mutable UI state or renderer ownership.
+ * Null values are cached too (the contrast solver can reject an opacity).
+ * A changed input always recomputes, and capacity is fixed at construction. */
+internal class ReaderExactMemo<K, V>(private val capacity: Int = 2) {
+    init { require(capacity > 0) }
+    private data class Entry<V>(val value: V)
+    private val values = LinkedHashMap<K, Entry<V>>(capacity, 0.75f, true)
+    @Synchronized
+    fun get(key: K, compute: () -> V): V {
+        values[key]?.let { return it.value }
+        return compute().also {
+            values[key] = Entry(it)
+            if (values.size > capacity) values.remove(values.keys.first())
+        }
+    }
+}
+
 object ReaderSheetStyle {
+    private data class PaletteKey(val base: Int, val card: Int, val primary: Int,
+        val accent: Int, val text: Int, val secondary: Int)
+    private val paletteMemo = ReaderExactMemo<PaletteKey, Palette>()
 
     data class Palette(
         val surface: Int,
@@ -40,6 +60,14 @@ object ReaderSheetStyle {
 
     /** The chosen page/app chrome color owns the polarity, not the other theme's card color. */
     internal fun resolvePalette(
+        baseColor: Int, cardColor: Int, primaryColor: Int,
+        accentColor: Int, textColor: Int, secondaryTextColor: Int,
+    ): Palette = paletteMemo.get(PaletteKey(baseColor, cardColor, primaryColor, accentColor,
+        textColor, secondaryTextColor)) {
+        calculatePalette(baseColor, cardColor, primaryColor, accentColor, textColor, secondaryTextColor)
+    }
+
+    private fun calculatePalette(
         baseColor: Int, cardColor: Int, primaryColor: Int,
         accentColor: Int, textColor: Int, secondaryTextColor: Int,
     ): Palette {
