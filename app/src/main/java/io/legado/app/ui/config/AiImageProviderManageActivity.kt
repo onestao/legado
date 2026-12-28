@@ -36,6 +36,8 @@ import java.util.UUID
 
 class AiImageProviderManageActivity : BaseActivity<ActivityAiProviderManageBinding>() {
 
+    override val usePlatformRootBack get() = !io.legado.app.help.config.AppConfig.isEInkMode
+
     override val binding by viewBinding(ActivityAiProviderManageBinding::inflate)
     private val providersState = mutableStateOf<List<AiImageProviderConfig>>(emptyList())
     private val currentProviderIdState = mutableStateOf("")

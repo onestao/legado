@@ -1014,6 +1014,309 @@ class MainChromeInteractiveDeviceTest {
         }
     }
 
+    @Test fun actualAiImageProviderAndCoverDetailPredictiveBack() {
+        requireFixture()
+        assertEquals("Dedicated disposable emulator-only fixture", "true",
+            InstrumentationRegistry.getArguments().getString("legadoPredictiveSettingsA9Fixture"))
+        assertEquals(36,Build.VERSION.SDK_INT)
+        assertTrue(Build.FINGERPRINT.lowercase().contains("generic") || Build.MODEL.lowercase().contains("sdk"))
+        assertEquals(2, Settings.Secure.getInt(app.contentResolver, "navigation_mode", -1))
+        assertTrue(android.animation.ValueAnimator.areAnimatorsEnabled())
+        assertFalse(BaseReadAloudService.isRun)
+        assertFalse(AudioPlayService.isRun)
+        val evidence=File(app.filesDir,"visual-device-instrumentation/predictive-settings-a9").apply { mkdirs() }
+        val automation=inst.uiAutomation
+        val log=File(evidence,"metrics.txt")
+        log.writeText("sdk=${Build.VERSION.SDK_INT} navigation_mode=2 source=GLOBAL_TOUCHSCREEN\n")
+        var resumedPage: Activity?=null
+        val application=app.applicationContext as Application
+        val tracker=object:Application.ActivityLifecycleCallbacks {
+            override fun onActivityCreated(a:Activity,b:Bundle?) {}
+            override fun onActivityStarted(a:Activity) {}
+            override fun onActivityResumed(a:Activity) { resumedPage=a }
+            override fun onActivityPaused(a:Activity) { if(resumedPage===a) resumedPage=null }
+            override fun onActivityStopped(a:Activity) {}
+            override fun onActivitySaveInstanceState(a:Activity,b:Bundle) {}
+            override fun onActivityDestroyed(a:Activity) { if(resumedPage===a) resumedPage=null }
+        }
+        fun <T> bounded(label:String, block:()->T):T {
+            val task=FutureTask(java.util.concurrent.Callable { block() })
+            Thread(task,"settings-predictive-$label").apply {isDaemon=true;start()}
+            try { return task.get(6,TimeUnit.SECONDS) }
+            catch(f:ExecutionException) {throw(f.cause?:f)}
+            catch(_:TimeoutException) {task.cancel(true);throw AssertionError("Settings predictive deadline: $label")}
+        }
+        fun capture(name:String):Pair<Int,Int> = bounded("screen") {
+            val bitmap=checkNotNull(automation.takeScreenshot())
+            try {
+                File(evidence,"$name.png").outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG,100,it)) }
+                bitmap.width to bitmap.height
+            } finally { bitmap.recycle() }
+        }
+        fun dump(name:String) = bounded("window-dump") {
+            val pipe=automation.executeShellCommand("dumpsys window --proto")
+            ParcelFileDescriptor.AutoCloseInputStream(pipe).use { input ->
+                val file=File(evidence,"$name-window.pb")
+                file.outputStream().use { output ->
+                    val buffer=ByteArray(8192)
+                    var total=0
+                    while(true) {
+                        val n=input.read(buffer); if(n<0) break
+                        total+=n;check(total<=16*1024*1024) {"WindowManager dump too large"}
+                        output.write(buffer,0,n)
+                    }
+                    assertTrue(total>0)
+                }
+            }
+        }
+        fun awaitPage(type:Class<out Activity>, aiImageSection:Boolean=false):Activity {
+            val deadline=SystemClock.uptimeMillis()+12_000
+            while(SystemClock.uptimeMillis()<deadline) {
+                val active=main("actual ordinary window") {
+                    resumedPage?.takeIf { type.isInstance(it) && !it.isFinishing && !it.isDestroyed &&
+                        it.hasWindowFocus() && (!aiImageSection || (it is ConfigActivity &&
+                            it.intent.getStringExtra(io.legado.app.ui.config.AiSettingsRoutes.EXTRA_SECTION)=="image" &&
+                            it.supportFragmentManager.findFragmentById(R.id.configFrameLayout) is io.legado.app.ui.config.AiConfigFragment &&
+                            it.supportFragmentManager.findFragmentById(R.id.configFrameLayout)?.isResumed==true)) }
+                }
+                if(active!=null)return active
+                SystemClock.sleep(100)
+            }
+            fail("Actual page never became resumed/focused: ${type.simpleName} aiImageSection=$aiImageSection")
+            error("unreachable")
+        }
+        fun gesture(w:Int,h:Int,terminal:Int,reverseHeld:(()->Unit)?=null,held:()->Unit) {
+            val down=SystemClock.uptimeMillis();val y=h/2f
+            var last=1;var finished=false
+            fun send(action:Int, x:Int) {
+                assertTrue("Real system input rejected $action",bounded("touch") {
+                    val event=MotionEvent.obtain(down,SystemClock.uptimeMillis(),action,x.toFloat(),y,0)
+                    event.source=InputDevice.SOURCE_TOUCHSCREEN
+                    try { automation.injectInputEvent(event,true) } finally {event.recycle()}
+                })
+            }
+            send(MotionEvent.ACTION_DOWN,last)
+            try {
+                repeat(10) { i -> SystemClock.sleep(32);last=1+(w*4/5-1)*(i+1)/10;send(MotionEvent.ACTION_MOVE,last) }
+                SystemClock.sleep(220);held()
+                if(reverseHeld!=null){
+                    check(terminal==MotionEvent.ACTION_CANCEL)
+                    val outer=last;val inner=w/5
+                    repeat(8){i->SystemClock.sleep(32);last=outer-(outer-inner)*(i+1)/8;send(MotionEvent.ACTION_MOVE,last)}
+                    SystemClock.sleep(180);reverseHeld()
+                }
+                send(terminal,last);finished=true
+            } finally { if(!finished)send(MotionEvent.ACTION_CANCEL,last) }
+        }
+        fun assertQuiet(a:androidx.activity.ComponentActivity) = main("quiet settings dispatcher") {
+            assertFalse("Actual quiet ordinary route must release app Back callback",a.onBackPressedDispatcher.hasEnabledCallbacks())
+            assertFalse(a.isFinishing)
+        }
+        // Entry actions use actual visible Compose semantics. Back acceptance
+        // below always uses real global touchscreen gestures, never this helper.
+        fun tapActualLabel(activity:Activity,label:String){
+            val end=SystemClock.uptimeMillis()+12000
+            while(SystemClock.uptimeMillis()<end){
+                val acted=main("A9 actual entry action"){
+                    if(!activity.hasWindowFocus())return@main false
+                    fun owners(v:View):List<ViewRootForTest> = when(v){
+                        is ViewRootForTest -> listOf(v)
+                        is ViewGroup -> (0 until v.childCount).flatMap{owners(v.getChildAt(it))}
+                        else -> emptyList()
+                    }
+                    val found=owners(activity.window.decorView).flatMap{owner->
+                        if(!owner.view.isShown)emptyList() else owner.semanticsOwner.getAllSemanticsNodes(false).filter{n->
+                            n.boundsInRoot.width>0&&n.boundsInRoot.height>0&&
+                                n.config.getOrNull(SemanticsProperties.Text)?.any{it.text==label}==true
+                        }.mapNotNull{n->generateSequence(n){it.parent}.firstOrNull{
+                            it.config.getOrNull(androidx.compose.ui.semantics.SemanticsActions.OnClick)!=null&&
+                                it.config.getOrNull(SemanticsProperties.Disabled)==null
+                        }}
+                    }
+                    val action=found.singleOrNull()?.config?.getOrNull(androidx.compose.ui.semantics.SemanticsActions.OnClick)?.action
+                    if(action==null)false else {assertTrue(action());true}
+                }
+                if(acted)return
+                SystemClock.sleep(100)
+            }
+            error("Actual A9 source label not uniquely actionable")
+        }
+        fun awaitVisibleText(label:String){
+            val deadline=SystemClock.uptimeMillis()+12000
+            while(SystemClock.uptimeMillis()<deadline){
+                val found=bounded("A9 exact visible text"){
+                    val root=automation.rootInActiveWindow?:return@bounded false
+                    root.findAccessibilityNodeInfosByText(label).any{
+                        it.isVisibleToUser&&it.packageName?.toString()==app.packageName&&
+                            (it.text?.toString()==label||it.contentDescription?.toString()==label)
+                    }
+                }
+                if(found)return
+                val unmerged=main("A9 exact Compose text"){
+                    val a=resumedPage?:return@main false
+                    fun owners(v:View):List<ViewRootForTest> = when(v){
+                        is ViewRootForTest -> listOf(v)
+                        is ViewGroup -> (0 until v.childCount).flatMap{owners(v.getChildAt(it))}
+                        else -> emptyList()
+                    }
+                    a.hasWindowFocus()&&owners(a.window.decorView).any{owner->
+                        owner.view.isShown&&owner.semanticsOwner.getAllSemanticsNodes(false).any{n->
+                            n.boundsInRoot.width>0&&n.boundsInRoot.height>0&&
+                                n.config.getOrNull(SemanticsProperties.Text)?.any{it.text==label}==true
+                        }
+                    }
+                }
+                if(unmerged)return
+                SystemClock.sleep(100)
+            }
+            error("Exact A9 visible text missing")
+        }
+        fun coverDialog(activity:Activity){
+            val deadline=SystemClock.uptimeMillis()+12000
+            var clicked=false
+            while(SystemClock.uptimeMillis()<deadline&&!clicked){
+                clicked=main("A9 actual one owned cover cell"){
+                    val list=activity.findViewById<androidx.recyclerview.widget.RecyclerView>(R.id.recyclerView)
+                    if(list==null||list.adapter?.itemCount!=1||list.childCount!=1||!activity.hasWindowFocus())false
+                    else {val cell=list.getChildAt(0);assertTrue(cell.isShown);assertTrue(cell.performLongClick());true}
+                }
+                if(!clicked)SystemClock.sleep(100)
+            }
+            assertTrue(clicked)
+            awaitVisibleText(app.getString(R.string.cover_collection_delete_image_confirm))
+            capture("a9-cover-dialog")
+            bounded("A9 real dialog Back key"){
+                val down=SystemClock.uptimeMillis()
+                for(action in intArrayOf(android.view.KeyEvent.ACTION_DOWN,android.view.KeyEvent.ACTION_UP)){
+                    assertTrue(automation.injectInputEvent(android.view.KeyEvent(down,SystemClock.uptimeMillis(),action,
+                        android.view.KeyEvent.KEYCODE_BACK,0),true))
+                }
+            }
+            assertSame(activity,awaitPage(activity.javaClass))
+            assertQuiet(activity as androidx.activity.ComponentActivity)
+            capture("a9-cover-dialog-cancelled")
+        }
+        val prefs=app.defaultSharedPreferences
+        val keys=UiDesignPreferences.keys+setOf(PreferKey.themeMode,PreferKey.defaultHomePage,PreferKey.mainDoubleBackExit,
+            PreferKey.defaultToRead,PreferKey.autoRefresh,PreferKey.autoCheckNewBackup,"autoUpdateVariant",
+            PreferKey.aiImageProviderList,PreferKey.aiCurrentImageProviderId,PreferKey.coverCollectionDay,PreferKey.coverCollectionNight)
+        val saved=prefs.all.filterKeys{it in keys}
+        val oldEink=AppConfig.isEInkMode
+        val savedLocal=mapOf("privacyPolicyOk" to LocalConfig.contains("privacyPolicyOk"),
+            "appVersionCode" to LocalConfig.contains("appVersionCode"),"password" to LocalConfig.contains("password"))
+        val oldPrivacy=LocalConfig.privacyPolicyOk
+        val oldVersion=LocalConfig.versionCode
+        assertTrue(LocalConfig.password.isNullOrEmpty())
+        val oldPasswordPresent=LocalConfig.password!=null
+        val manager=io.legado.app.help.config.CoverCollectionManager
+        val originalCollections=kotlinx.coroutines.runBlocking{manager.load(false)}
+        assertTrue(originalCollections.isEmpty());assertTrue(AppConfig.aiImageProviderList.isEmpty())
+        val provider=io.legado.app.ui.main.ai.AiImageProviderConfig(id="a9-local-provider",name="A9 local provider",
+            baseUrl="http://127.0.0.1:9/v1",model="fixture")
+        var fixture:io.legado.app.help.config.CoverCollectionManager.Collection?=null
+        val input=File(app.cacheDir,"a9-cover-input.png");assertFalse(input.exists())
+        main("register A9 lifecycle tracker"){application.registerActivityLifecycleCallbacks(tracker)}
+        try{
+            LocalConfig.privacyPolicyOk=true
+            LocalConfig.versionCode=app.packageManager.getPackageInfo(app.packageName,0).longVersionCode
+            LocalConfig.password=""
+            prefs.edit().putString(PreferKey.themeMode,"1").putString(PreferKey.defaultHomePage,"bookshelf")
+                .putBoolean(PreferKey.mainDoubleBackExit,false).putBoolean(PreferKey.defaultToRead,false)
+                .putBoolean(PreferKey.autoRefresh,false).putBoolean(PreferKey.autoCheckNewBackup,false)
+                .putBoolean("autoUpdateVariant",false).commit()
+            AppConfig.isEInkMode=false
+            UiDesignPreferences.write(app,UiDesignPreferences.read(app).copy(engine=UiDesignEngine.MATERIAL_EXPRESSIVE,glass=false))
+            main("owned A9 local provider"){
+                AppConfig.aiImageProviderList=listOf(provider);AppConfig.aiCurrentImageProviderId=provider.id
+            }
+            val bitmap=Bitmap.createBitmap(40,60,Bitmap.Config.ARGB_8888)
+            try{bitmap.eraseColor(Color.rgb(44,112,93));input.outputStream().use{assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG,100,it))}}
+            finally{bitmap.recycle()}
+            fixture=kotlinx.coroutines.runBlocking{manager.create("A9 local cover",false)}
+            fixture=kotlinx.coroutines.runBlocking{manager.addImages(app,checkNotNull(fixture),listOf(android.net.Uri.fromFile(input)))}
+            val cover=checkNotNull(fixture);val coverPath=File(cover.images.single());assertTrue(coverPath.isFile)
+            val imageBytes=coverPath.readBytes()
+            val providerKeys=setOf(PreferKey.aiImageProviderList,PreferKey.aiCurrentImageProviderId)
+            val providerPreference=prefs.all.filterKeys{it in providerKeys}
+            fun unchanged(){
+                main("A9 unchanged provider config"){
+                    assertEquals(providerPreference,prefs.all.filterKeys{it in providerKeys})
+                    assertEquals(listOf(provider),AppConfig.aiImageProviderList);assertEquals(provider.id,AppConfig.aiCurrentImageProviderId)
+                    assertFalse(BaseReadAloudService.isRun);assertFalse(AudioPlayService.isRun)
+                }
+                assertEquals(cover,kotlinx.coroutines.runBlocking{manager.get(false,cover.id)})
+                assertTrue(imageBytes.contentEquals(coverPath.readBytes()))
+            }
+            MainSession().use{scenario->
+                scenario.launch(checkNotNull(app.packageManager.getLaunchIntentForPackage(app.packageName)))
+                val mainHost=awaitPage(MainActivity::class.java)
+                fun physical(parent:Activity,child:androidx.activity.ComponentActivity,prefix:String,ai:Boolean=false){
+                    assertQuiet(child);unchanged()
+                    val(w,h)=capture("$prefix-before");assertTrue(w>0&&h>w);dump("$prefix-before")
+                    gesture(w,h,MotionEvent.ACTION_CANCEL,reverseHeld={
+                        assertQuiet(child);unchanged();capture("$prefix-reversed");dump("$prefix-reversed")
+                    }){assertQuiet(child);unchanged();capture("$prefix-held");dump("$prefix-held")}
+                    assertSame(child,awaitPage(child.javaClass));assertQuiet(child);unchanged()
+                    SystemClock.sleep(320);capture("$prefix-cancelled");dump("$prefix-cancelled")
+                    gesture(w,h,MotionEvent.ACTION_UP){assertQuiet(child);unchanged();capture("$prefix-commit-held");dump("$prefix-commit-held")}
+                    assertSame(parent,awaitPage(parent.javaClass,ai));assertQuiet(parent as androidx.activity.ComponentActivity)
+                    main("A9 exact terminal identity"){assertTrue(child.isFinishing||child.isDestroyed)}
+                    unchanged();SystemClock.sleep(320);capture("$prefix-return");dump("$prefix-return")
+                    log.appendText("A9_PHYSICAL=${child.javaClass.simpleName} SAME_INSTANCE_CANCEL=PASS EXACT_PARENT_COMMIT=PASS STATE_UNCHANGED=PASS\n")
+                }
+                main("actual AI image settings section"){
+                    mainHost.startActivity(Intent(mainHost,ConfigActivity::class.java).putExtra("configTag",ConfigTag.AI_CONFIG)
+                        .putExtra(io.legado.app.ui.config.AiSettingsRoutes.EXTRA_SECTION,"image"))
+                }
+                val aiParent=awaitPage(ConfigActivity::class.java,true) as ConfigActivity
+                assertQuiet(aiParent);capture("a9-provider-parent-before")
+                tapActualLabel(aiParent,app.getString(R.string.ai_image_provider_manage))
+                val aiChild=awaitPage(io.legado.app.ui.config.AiImageProviderManageActivity::class.java) as androidx.activity.ComponentActivity
+                awaitVisibleText(provider.name);physical(aiParent,aiChild,"a9-provider",true)
+                main("close exact AI parent"){aiParent.finish()};assertSame(mainHost,awaitPage(MainActivity::class.java))
+                main("actual cover collection manager"){mainHost.startActivity(Intent(mainHost,
+                    io.legado.app.ui.config.CoverCollectionManageActivity::class.java))}
+                val coverParent=awaitPage(io.legado.app.ui.config.CoverCollectionManageActivity::class.java) as androidx.activity.ComponentActivity
+                assertQuiet(coverParent);tapActualLabel(coverParent,app.getString(R.string.theme_day))
+                awaitVisibleText(cover.name);capture("a9-cover-parent-before")
+                tapActualLabel(coverParent,cover.name)
+                val coverChild=awaitPage(io.legado.app.ui.config.CoverCollectionDetailActivity::class.java) as androidx.activity.ComponentActivity
+                assertEquals(cover.id,coverChild.intent.getStringExtra("id"));assertFalse(coverChild.intent.getBooleanExtra("isNight",true))
+                coverDialog(coverChild);unchanged();log.appendText("A9_COVER_DELETE_DIALOG_BACK_ONLY=PASS\n")
+                physical(coverParent,coverChild,"a9-cover")
+                main("close exact cover parent"){coverParent.finish()};assertSame(mainHost,awaitPage(MainActivity::class.java))
+            }
+        }finally{
+            main("unregister A9 fixture tracker"){
+                resumedPage?.takeUnless{it is MainActivity}?.finish();application.unregisterActivityLifecycleCallbacks(tracker)
+            }
+            fixture?.let{owned->
+                val current=kotlinx.coroutines.runBlocking{manager.get(false,owned.id)}
+                if(current!=null)kotlinx.coroutines.runBlocking{manager.delete(current)}
+            }
+            if(input.exists())assertTrue(input.delete())
+            assertEquals(originalCollections,kotlinx.coroutines.runBlocking{manager.load(false)})
+            prefs.edit().also{editor->
+                keys.forEach{editor.remove(it)}
+                saved.forEach{(key,value)->when(value){
+                    is String->editor.putString(key,value)
+                    is Boolean->editor.putBoolean(key,value)
+                    is Int->editor.putInt(key,value)
+                    is Long->editor.putLong(key,value)
+                    is Float->editor.putFloat(key,value)
+                    is Set<*>->editor.putStringSet(key,value.filterIsInstance<String>().toSet())
+                    else->Unit
+                }}
+            }.commit()
+            LocalConfig.privacyPolicyOk=oldPrivacy;LocalConfig.versionCode=oldVersion
+            LocalConfig.password=if(oldPasswordPresent)"" else null
+            LocalConfig.edit().also{ed->savedLocal.filterValues{!it}.keys.forEach{key->ed.remove(key)}}.commit()
+            AppConfig.isEInkMode=oldEink
+            assertEquals(saved,prefs.all.filterKeys{it in keys})
+        }
+        log.appendText("A9_FIXTURE_STATE_RESTORED=PASS\nA9_PHYSICAL_ROUTES=2/2\nWM_TYPE_AND_WHOLE_DISPLAY_HELD_REVIEW=REQUIRED\n")
+    }
+
     @Test fun actualQuietOrdinaryActivityCrossActivityPredictiveBack() {
         requireFixture()
         assertEquals("Dedicated disposable emulator-only fixture", "true",

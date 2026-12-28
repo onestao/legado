@@ -384,6 +384,7 @@
             android:windowSoftInputMode="adjustResize|stateHidden" />
         <activity
             android:name=".ui.config.AiImageProviderManageActivity"
+            android:enableOnBackInvokedCallback="true"
             android:launchMode="standard" />
         <activity
             android:name=".ui.config.AiImageProviderEditActivity"
@@ -395,6 +396,7 @@
             android:launchMode="standard" />
         <activity
             android:name=".ui.config.CoverCollectionDetailActivity"
+            android:enableOnBackInvokedCallback="true"
             android:launchMode="standard" />
         <activity
             android:name=".ui.image.ImageCropActivity"

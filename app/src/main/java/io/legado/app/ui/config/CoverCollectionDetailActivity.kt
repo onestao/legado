@@ -26,6 +26,8 @@ import kotlinx.coroutines.launch
 
 class CoverCollectionDetailActivity : BaseActivity<ActivityCoverCollectionDetailBinding>() {
 
+    override val usePlatformRootBack get() = !io.legado.app.help.config.AppConfig.isEInkMode
+
     override val binding by viewBinding(ActivityCoverCollectionDetailBinding::inflate)
 
     private var adapter: Adapter? = null
