@@ -251,6 +251,11 @@ class ReadAloudColdNextDeviceTest {
     private class ColdRoleLoopback:AutoCloseable {
         private val socket=ServerSocket(0,4,InetAddress.getByName("127.0.0.1")).apply{soTimeout=500}
         val port get()=socket.localPort
+        private enum class RoleValidationPhase {
+            REQUEST_LINE, HEADERS, BODY_JSON, OWNER, REQUEST_COUNT, MODEL_STREAM,
+            TOOL_DEFINITION, USER_MESSAGE, PROMPT_COHORT, TARGET_LABEL, TARGET_SET,
+            RELEASE, RESPONSE
+        }
         private class Plan(val name:String,val bookName:String,val actorId:Long,val units:Set<String>){
             val release=CountDownLatch(1)
             @Volatile var requestedMs=0L
@@ -258,6 +263,7 @@ class ReadAloudColdNextDeviceTest {
             @Volatile var completedMs=0L
             @Volatile var complete=false
             @Volatile var requests=0
+            @Volatile var firstFailurePhase:RoleValidationPhase?=null
         }
         @Volatile private var active:Plan?=null
         @Volatile private var closed=false
@@ -283,7 +289,8 @@ class ReadAloudColdNextDeviceTest {
         }
         fun rows()=all.map{p->JSONObject().put("case",p.name).put("requestCount",p.requests)
             .put("unitCount",p.units.size).put("requestedMs",p.requestedMs).put("releasedMs",p.releasedMs)
-            .put("completedMs",p.completedMs).put("responseComplete",p.complete)}
+            .put("completedMs",p.completedMs).put("responseComplete",p.complete)
+            .apply{p.firstFailurePhase?.let{put("firstFailurePhase",it.name)}}}
         fun invalidCount()=invalid
         private fun line(input:InputStream,max:Int=8192):String{
             val b=ByteArrayOutputStream()
@@ -299,30 +306,51 @@ class ReadAloudColdNextDeviceTest {
         private val worker=Thread({
             while(!closed){
                 val accepted=try{socket.accept()}catch(_:SocketTimeoutException){continue}catch(_:Exception){if(!closed)invalid++;break}
+                var phase=RoleValidationPhase.REQUEST_LINE
                 try{accepted.use{client->
                     client.soTimeout=5000
                     val input=client.getInputStream().buffered()
                     check(line(input)=="POST /cold/v1/chat/completions HTTP/1.1")
+                    phase=RoleValidationPhase.HEADERS
                     val headers=mutableMapOf<String,String>();var count=0
                     while(true){val h=line(input);if(h.isEmpty())break;count+=h.length;check(count<=16384)
                         val pair=h.split(':',limit=2);check(pair.size==2)
                         val key=pair[0].lowercase();check(headers.put(key,pair[1].trim())==null)}
                     check(headers["host"]=="127.0.0.1:$port"&&"authorization" !in headers&&"transfer-encoding" !in headers)
+                    phase=RoleValidationPhase.BODY_JSON
                     val request=JSONObject(String(readExact(input,checkNotNull(headers["content-length"]).toInt()),Charsets.UTF_8))
+                    phase=RoleValidationPhase.OWNER
                     val p=checkNotNull(active)
+                    phase=RoleValidationPhase.REQUEST_COUNT
                     p.requests++;check(p.requests==1&&p.requestedMs==0L)
+                    phase=RoleValidationPhase.MODEL_STREAM
                     check(request.getString("model")=="fixture-cold-role"&&request.getBoolean("stream"))
+                    phase=RoleValidationPhase.TOOL_DEFINITION
                     val tools=request.getJSONArray("tools")
                     check(tools.length()==1&&tools.getJSONObject(0).getJSONObject("function").getString("name")=="confirm_read_aloud_role_units")
+                    phase=RoleValidationPhase.USER_MESSAGE
                     val messages=request.getJSONArray("messages")
                     val prompt=(0 until messages.length()).map{messages.getJSONObject(it)}
                         .single{it.getString("role")=="user"}.getString("content")
+                    phase=RoleValidationPhase.PROMPT_COHORT
                     check(prompt.contains("FIXNEXT ${p.name}")&&prompt.contains(p.bookName)&&!prompt.contains("FIXCURRENT"))
-                    val ids=Regex("(?m)^targetUnitIds=([^\\r\\n]+)$").find(prompt)?.groupValues?.get(1)
-                        ?.split(',')?.map{it.trim()}?:error("no exact target units")
-                    check(ids.size==p.units.size&&ids.toSet()==p.units)
+                    phase=RoleValidationPhase.TARGET_LABEL
+                    // buildBatchUnitPrompt interpolates multiline context at
+                    // column zero, so trimIndent may leave its literal labels
+                    // indented. Accept only one exact label with ASCII space/tab
+                    // indentation; never match a substring or silently pick one
+                    // of duplicated labels, and never join adjacent lines.
+                    val prefix="targetUnitIds="
+                    val labels=prompt.lineSequence().filter{it.contains(prefix)}.toList()
+                    val label=labels.single().trimStart(' ','\t')
+                    check(label.startsWith(prefix)&&label.indexOf(prefix,prefix.length)==-1)
+                    val ids=label.removePrefix(prefix).split(',').map{it.trim(' ','\t')}
+                    phase=RoleValidationPhase.TARGET_SET
+                    check(ids.all{it.isNotEmpty()}&&ids.size==p.units.size&&ids.toSet()==p.units)
                     p.requestedMs=SystemClock.elapsedRealtime()
+                    phase=RoleValidationPhase.RELEASE
                     check(p.release.await(75,TimeUnit.SECONDS)&&!closed&&p.releasedMs>=p.requestedMs)
+                    phase=RoleValidationPhase.RESPONSE
                     val resolved=JSONArray()
                     ids.forEach{resolved.put(JSONObject().put("unitId",it).put("roleType","character")
                         .put("characterName","Fixture actor").put("characterId",p.actorId)
@@ -339,7 +367,12 @@ class ReadAloudColdNextDeviceTest {
                     output.write(("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: "+body.size+
                         "\r\nConnection: close\r\n\r\n").toByteArray(Charsets.US_ASCII))
                     output.write(body);output.flush();p.completedMs=SystemClock.elapsedRealtime();p.complete=true
-                }}catch(_:Exception){if(!closed)invalid++}
+                }}catch(_:Exception){if(!closed){
+                    invalid++
+                    // Never retain request/exception text. Preserve the first
+                    // bounded phase, not the later retries' count failure.
+                    active?.let{p->if(p.firstFailurePhase==null)p.firstFailurePhase=phase}
+                }}
             }
         },"cold-role-fixture-loopback").apply{isDaemon=true;start()}
         override fun close(){closed=true;active?.release?.countDown();socket.close();worker.join(4000);check(!worker.isAlive)}
