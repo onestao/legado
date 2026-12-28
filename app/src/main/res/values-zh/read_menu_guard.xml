@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="read_menu_guard_busy">当前按钮操作尚未完成，请完成后再退出。</string>
+    <string name="read_menu_guard_layout_changed">按钮列表已变化，请查看后再试。</string>
+    <string name="read_menu_guard_import_unplaced">导入的按钮已保存在自定义按钮中。布局已变化，请从列表重新添加。</string>
+    <string name="read_menu_guard_operation_failed">按钮操作未能完成，请检查按钮列表后再试。</string>
+    <string name="read_menu_guard_abandon">上一次选择尚未返回结果。是否放弃等待？已保存的按钮会保留。</string>
+    <string name="read_menu_guard_reopen">上一次选择尚未返回，请重新打开本页后再试。</string>
+</resources>

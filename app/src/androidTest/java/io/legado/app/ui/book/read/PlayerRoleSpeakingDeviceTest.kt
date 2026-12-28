@@ -44,6 +44,7 @@ import io.legado.app.help.config.TextReadEnginePolicy
 import io.legado.app.help.readaloud.ReadAloudPlaybackState
 import io.legado.app.help.readaloud.ReadAloudRoleCueReceipt
 import io.legado.app.help.readaloud.ReadAloudRoleIdentity
+import io.legado.app.help.readaloud.ReadAloudSpeechPlanner
 import io.legado.app.help.readaloud.role.ReadAloudRolePreprocessor
 import io.legado.app.help.readaloud.plugin.TtsPluginManager
 import io.legado.app.help.readaloud.speech.SpeechVoiceCatalogRepository
@@ -317,7 +318,9 @@ class PlayerRoleSpeakingDeviceTest {
         if (ReadBook.callBack !== reader || reader.isFinishing || reader.isDestroyed) return@main null
         val top = WindowInspector.getGlobalWindowViews().filter { it.hasWindowFocus() && it.isShown && it.isAttachedToWindow }
             .singleOrNull() ?: return@main null
-        val found = roots(top).flatMap { owner ->
+        val panel = reader.findViewById<ReadAloudPlayerPanel>(R.id.read_aloud_player_panel) ?: return@main null
+        if (panel.rootView !== top || !panel.isAttachedToWindow || !panel.isShown) return@main null
+        val found = roots(panel).flatMap { owner ->
             val view = owner.view; val clip = Rect(); val window = IntArray(2); val screen = IntArray(2)
             if (!view.isAttachedToWindow || !view.isShown || !view.getLocalVisibleRect(clip) || clip.isEmpty) emptyList()
             else {
@@ -339,9 +342,9 @@ class PlayerRoleSpeakingDeviceTest {
         }
         found.singleOrNull()
     }
-    private fun tap(reader: ReadBookActivity, tag: String) {
+    private fun tap(reader: ReadBookActivity, tag: String, timeLimitMs: Long) {
         var prior: Target?=null; var result: Target?=null
-        await("stable exact visible role feature") {
+        await("stable exact visible role feature",timeLimitMs) {
             val current=visibleTarget(reader,tag,true)
             val ok=current!=null&&current==prior
             if(ok) result=current
@@ -359,6 +362,28 @@ class PlayerRoleSpeakingDeviceTest {
             check(send(MotionEvent.ACTION_DOWN));var done=false
             try { SystemClock.sleep(50);check(send(MotionEvent.ACTION_UP));done=true }
             finally { if(!done)runCatching{send(MotionEvent.ACTION_CANCEL)} }
+        }
+    }
+    // Failure-only synthetic UI diagnostics: counts and state, never text or
+    // raw reader/role/provider values. No substitute for positive physical tap.
+    private fun rolePanelFailure(reader:ReadBookActivity,panel:ReadAloudPlayerPanel):JSONObject {
+        val state=panelState(panel)
+        val visible=visibleTarget(reader,"player-feature-characters",true)!=null
+        return main("bounded owned role panel diagnostics") {
+            val focused=WindowInspector.getGlobalWindowViews().filter{it.hasWindowFocus()&&it.isShown&&it.isAttachedToWindow}
+            val panelRoots=roots(panel)
+            val nodes=panelRoots.flatMap{it.semanticsOwner.getAllSemanticsNodes(false)}
+            val feature=nodes.filter{it.config.getOrNull(SemanticsProperties.TestTag)=="player-feature-characters"}
+            JSONObject().put("ownedReader",ReadBook.callBack===reader).put("readerFocused",reader.hasWindowFocus())
+                .put("focusedWindows",focused.size).put("panelOwnsFocusedWindow",focused.singleOrNull()===panel.rootView)
+                .put("panelAttached",panel.isAttachedToWindow).put("panelShown",panel.isShown)
+                .put("panelExpanded",state.expanded).put("panelForeground",state.foregroundActive)
+                .put("panelPhase",state.panelPhase.name).put("panelRoleEnabled",state.multiRoleEnabled)
+                .put("roleDetailVisible",state.roleDetailVisible).put("roleBlocksContent",state.roleBlockingCurrentContent)
+                .put("readMenuVisible",state.readMenuVisible).put("panelRootCount",panelRoots.size)
+                .put("featureTagCount",feature.size)
+                .put("featureClickCount",feature.count{it.config.getOrNull(SemanticsActions.OnClick)?.action!=null})
+                .put("exactClippedFeatureVisible",visible)
         }
     }
     private fun settledCapture(name:String, condition:()->Boolean) {
@@ -457,12 +482,14 @@ class PlayerRoleSpeakingDeviceTest {
         var cleanupPhase="stop"
         var firstFailurePhase:String?=null
         var firstCleanupFailurePhase:String?=null
+        var failurePanel:JSONObject?=null
         val stages=JSONArray()
         fun persist(){File(out,"receipt.json").writeText(JSONObject().put("scope","ACTUAL_LOCAL_PCM_ROLE_SPEAKING_ONLY")
             .put("stages",stages).put("requests",JSONArray(server.rows()))
             .put("bodyHashes",JSONObject(server.bodyHashes)).apply{
                 firstFailurePhase?.let{put("diagnosticPrimaryFailurePhase",it)}
                 firstCleanupFailurePhase?.let{put("diagnosticCleanupFailurePhase",it)}
+                failurePanel?.let{put("diagnosticPanel",it)}
             }.toString(2))}
         fun record(name:String,s:Actual,marker:Boolean?){
             val r=s.receipt
@@ -519,7 +546,7 @@ class PlayerRoleSpeakingDeviceTest {
                     .putBoolean(PreferKey.streamReadAloudAudio,false).putBoolean(PreferKey.ignoreAudioFocus,false)
                     .putBoolean(PreferKey.readAloudByPage,false).putBoolean(PreferKey.recordLog,true)
                     .putBoolean(PreferKey.readAloudSpeakerLoudnessEnabled,false)
-                    .putBoolean(PreferKey.aiAssistantEnabled,false).putBoolean(PreferKey.aiReadAloudRoleEnabled,true)
+                    .putBoolean(PreferKey.aiAssistantEnabled,false)
                     .putBoolean(PreferKey.aiReadAloudNextPreanalysis,false).putBoolean(PreferKey.aiReadAloudBgmEnabled,false)
                     .putBoolean(PreferKey.aiReadAloudAutoCreateCharacters,false).putBoolean(PreferKey.aiReadAloudAutoCreateAvatar,false)
                     .putBoolean(PreferKey.readAloudAutoExpandPlayer,false)
@@ -530,9 +557,14 @@ class PlayerRoleSpeakingDeviceTest {
                 AppConfig.aiReadAloudRoleMode=AppConfig.AI_READ_ALOUD_ROLE_MODE_FULL
                 AppConfig.aiReadAloudRoleFirstResponseTimeoutSeconds=90
                 AppConfig.aiReadAloudRoleModelId=model.id;AppConfig.aiReadAloudRoleBackupModelId=null
+                // Provider-only sync with zero models clears the role flag.
+                // Set it only after the complete exact model owner exists.
+                AppConfig.aiReadAloudRoleEnabled=true
             }
             check(AppConfig.aiProviderList==listOf(dummy)&&AppConfig.aiModelConfigList==listOf(model)&&
-                AppConfig.aiReadAloudRoleBackupModelConfig==null&&AppConfig.ttsEngine==primary.id.toString())
+                AppConfig.aiReadAloudRoleModelConfig==model&&AppConfig.aiReadAloudRoleBackupModelConfig==null&&
+                AppConfig.aiReadAloudRoleEnabled&&pref.getBoolean(PreferKey.aiReadAloudRoleEnabled,false)&&
+                AppConfig.ttsEngine==primary.id.toString())
             phase="import_local_txt"
             val imported=LocalBook.importFile(uri).also{book=it}
             check(imported.bookUrl==bookUrl)
@@ -564,6 +596,16 @@ class PlayerRoleSpeakingDeviceTest {
             phase="seed_current_success_cache"
             seedRoleCache(imported,chapter,who,roleKeys)
             val cacheBefore=checkNotNull(appDb.aiReadAloudRoleCacheDao.get(roleKeys.single()))
+            phase="prove_exact_seeded_role_plan"
+            check(AppConfig.aiReadAloudRoleEnabled&&pref.getBoolean(PreferKey.aiReadAloudRoleEnabled,false)&&
+                AppConfig.aiReadAloudRoleModelConfig==model)
+            val expectedRole=ReadAloudRoleIdentity(key,who.id,who.entityUuid)
+            val planned=ReadAloudSpeechPlanner.build(key,chapter,chapter.buildReadAloudCues(false),
+                multiRoleEnabled=true,roleCacheKey=cacheBefore.cacheKey)
+            check(planned.items.firstOrNull()?.narrator==true&&planned.items.any{!it.narrator&&
+                it.roleIdentityForDisplay==expectedRole&&it.route?.engineType==SpeechRoute.ENGINE_HTTP&&
+                it.route?.engineValue==secondary.id.toString()}) { "seeded cache did not project exact role route" }
+            check(planned.items.all{it.narrator||it.roleIdentityForDisplay==expectedRole})
             check(server.rows().isEmpty()&&!audio.isMusicActive&&fixtureOwner())
             phase="start_exact_local_service"
             exactLocalRoutes()
@@ -578,13 +620,36 @@ class PlayerRoleSpeakingDeviceTest {
                     s.state.phase in setOf(ReadAloudPlaybackState.PHASE_PREPARING,ReadAloudPlaybackState.PHASE_BUFFERING)
             }
             record("held-before-audio",checkNotNull(actual(bookUrl)),null)
-            server.releaseFirst()
             phase="open_actual_role_sheet"
             val panel=main("real player panel"){checkNotNull(ownedReader.findViewById<ReadAloudPlayerPanel>(R.id.read_aloud_player_panel)).also{it.openFromBottom(force=true)}}
-            tap(ownedReader,"player-feature-characters")
             val marker="chapter-role-speaking:character:${who.id}"
             val roleRow="chapter-role:character:${who.id}"
-            val expectedRole=ReadAloudRoleIdentity(key,who.id,who.entityUuid)
+            try {
+                // Keep audio preparation genuinely held while opening the
+                // owned panel; never race a short WAV with UI discovery.
+                await("expanded exact owned player while first response held",4_000){
+                    val ui=panelState(panel)
+                    val owner=ui.roleSheetOwner
+                    server.firstHeld()&&server.rows().isEmpty()&&ui.foregroundActive&&ui.expanded&&
+                        ui.panelPhase==ReadAloudPlayerPanel.PanelPhase.Expanded&&ui.multiRoleEnabled&&
+                        !ui.roleDetailVisible&&!ui.roleBlockingCurrentContent&&!ui.readMenuVisible&&
+                        owner!=null&&owner.bookUrl==bookUrl&&owner.characterBookKey==key&&owner.chapterIndex==0&&
+                        owner.chapterUrl==chapter.chapter.url&&owner.chapterKey==ui.chapterKey&&owner.isValid()&&
+                        expectedRole in ui.roleSheetOccurrences
+                }
+                tap(ownedReader,"player-feature-characters",3_000)
+                await("actual exact role row while first response held",3_000){
+                    server.firstHeld()&&server.rows().isEmpty()&&visibleTarget(ownedReader,roleRow)!=null
+                }
+                check(server.firstHeld()&&server.rows().isEmpty()&&actual(bookUrl)?.let{!it.playing&&it.receipt==null}==true)
+            } catch(t:Throwable) {
+                failurePanel=runCatching{rolePanelFailure(ownedReader,panel)}.getOrNull()
+                throw t
+            } finally {
+                // Always release, including before the outer finally stops
+                // the real service. A failed admission cannot hold a socket.
+                server.releaseFirst()
+            }
             fun positive(value:Actual?):Boolean{
                 val s=value?:return false
                 val r=s.receipt?:return false

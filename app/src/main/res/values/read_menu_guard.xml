@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="read_menu_guard_busy">Please finish the current button operation before leaving.</string>
+    <string name="read_menu_guard_layout_changed">The button list has changed. Review it and try again.</string>
+    <string name="read_menu_guard_import_unplaced">Imported buttons were saved in your custom buttons. The layout has changed; add them again from the list.</string>
+    <string name="read_menu_guard_operation_failed">The button operation could not finish. Review your button list before trying again.</string>
+    <string name="read_menu_guard_abandon">The previous request has no result yet. Abandon it? Your saved buttons will be retained.</string>
+    <string name="read_menu_guard_reopen">The previous picker has not returned. Reopen this page before choosing again.</string>
+</resources>
