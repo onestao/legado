@@ -1,26 +1,27 @@
 {
   "build_branch": "compose",
-  "build_run": 52324626260,
-  "build_head": "77f70af428c7b1fc9f243dfda3b0bd0adfdb244c",
+  "build_run": 52337809245,
+  "build_head": "c85d20cf2b1177563a4a768355fdee870a1cef27",
   "artifact_name": "legado-debug-apk-arm64-v8a",
-  "artifact_id": 18062147987,
-  "artifact_bytes": 60582756,
-  "artifact_digest": "sha256:5a9a72e39ab270b82e7105b4f3a5fffcca0fe61767d14024d9c5829748d0788d",
-  "apk_sha256": "3f8823b9534a03c0aeea183f3928c9acfeaa41bf7da34148db13ffb99e80231f",
-  "apk_bytes": 66872458,
-  "version_code": 29974520,
-  "version_name": "3.26.12282320debug",
-  "device_suite": "scoped-player-role-sheet-a11",
+  "artifact_id": 18067254860,
+  "artifact_bytes": 60617649,
+  "artifact_digest": "sha256:4c323b0d1ac264bf1f719fbdba06ff4eb173a234b4907e6a667443c3ddedda17",
+  "apk_sha256": "0680b42e60ccad90b753b25e3623083698df8e0f3d4fe63006d4d401046bca34",
+  "apk_bytes": 66905252,
+  "version_code": 29974593,
+  "version_name": "3.26.12290033debug",
+  "device_suite": "scoped-speaking-remount-a12",
   "instrumentation": {
-    "artifact_id": 18063920456,
     "artifact_name": "legado-device-tests-arm64-v8a",
-    "artifact_bytes": 2985997,
-    "artifact_digest": "sha256:cff216e97721454cf139b81d7e57554cd645fe4faf325f8122ad7718fe4e5800",
-    "apk_sha256": "6aac54d8b8a7c95897b6c49bda0b69c5a04f801d4004de68df41903a16c9c3f4",
-    "apk_bytes": 3097671,
+    "artifact_id": 18069335805,
+    "artifact_bytes": 3106994,
+    "artifact_digest": "sha256:17eb5513bb9863167007276b76b12504e0b05f9435cffd9fe2b60d5b5524630f",
+    "apk_sha256": "227e7c5b63511fcde965585aeaaf8f544e897ef2e2ace7eb587cf86388ee7e35",
+    "apk_bytes": 3219240,
     "test_classes": {
-      "player-role-sheet": "io.legado.app.ui.book.read.PlayerRoleSheetDeviceTest",
-      "usage-history-a11": "io.legado.app.ui.book.read.config.UsageHistoryBackDeviceTest"
+      "player-role-sheet-remount": "io.legado.app.ui.book.read.PlayerRoleSheetDeviceTest",
+      "player-role-speaking": "io.legado.app.ui.book.read.PlayerRoleSpeakingDeviceTest",
+      "world-book-a12": "io.legado.app.ui.config.WorldBookBackDeviceTest"
     }
   }
 }
