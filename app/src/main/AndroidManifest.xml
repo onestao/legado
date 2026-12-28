@@ -419,6 +419,7 @@
             android:launchMode="standard" />
         <activity
             android:name=".ui.book.character.BookCharacterEditActivity"
+            android:enableOnBackInvokedCallback="true"
             android:launchMode="standard"
             android:windowSoftInputMode="adjustResize|stateHidden" />
         <activity

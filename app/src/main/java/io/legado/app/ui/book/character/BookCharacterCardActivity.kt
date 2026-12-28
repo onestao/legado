@@ -248,10 +248,15 @@ class BookCharacterCardActivity : BaseActivity<ViewBinding>(
     private fun openEdit() {
         if (readOnlyMissingBook) return
         val item = character ?: return
+        if (item.id <= 0L || !BookCharacter.validEntityUuid(item.entityUuid)) {
+            toastOnUi("角色资料已变化，请刷新后重试")
+            return
+        }
         startActivity<BookCharacterEditActivity> {
             putExtra(BookCharacterManageActivity.EXTRA_BOOK_URL, bookUrl.ifBlank { item.bookUrl })
             putExtra(BookCharacterManageActivity.EXTRA_CHARACTER_BOOK_KEY, characterBookKey.ifBlank { item.bookUrl })
             putExtra(BookCharacterManageActivity.EXTRA_CHARACTER_ID, item.id)
+            putExtra(BookCharacterManageActivity.EXTRA_CHARACTER_UUID, item.entityUuid)
         }
     }
 }

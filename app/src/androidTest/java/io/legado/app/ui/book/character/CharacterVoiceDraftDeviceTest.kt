@@ -603,4 +603,321 @@ class CharacterVoiceDraftDeviceTest {
         requireOffline()
         metrics.appendText("EXACT_SYNTHETIC_FIXTURE_REMOVED_OFFLINE_NO_ACTIVE_SERVICE=PASS\n")
     }
+
+    /** One private loopback listener; no remote service, credentials or real audio content. */
+    private class AuditionLoopback(private val path: String, private val tone: String) : java.io.Closeable {
+        val requests = java.util.concurrent.atomic.AtomicInteger()
+        val connections = java.util.concurrent.atomic.AtomicInteger()
+        val held = java.util.concurrent.CountDownLatch(1)
+        val releaseHeld = java.util.concurrent.CountDownLatch(1)
+        private val closed = java.util.concurrent.atomic.AtomicBoolean()
+        private val failure = AtomicReference<Throwable?>()
+        private val server = java.net.ServerSocket(0, 2,
+            java.net.InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1)))
+        val port get() = server.localPort
+        private val wav = java.nio.ByteBuffer.allocate(44 + 16_000 * 2 * 16)
+            .order(java.nio.ByteOrder.LITTLE_ENDIAN).apply {
+                put("RIFF".toByteArray(Charsets.US_ASCII)); putInt(capacity() - 8)
+                put("WAVEfmt ".toByteArray(Charsets.US_ASCII)); putInt(16)
+                putShort(1); putShort(1); putInt(16_000); putInt(32_000); putShort(2); putShort(16)
+                put("data".toByteArray(Charsets.US_ASCII)); putInt(capacity() - 44)
+            }.array()
+        private val worker = Thread({
+            try {
+                while (!closed.get()) {
+                    val socket = try { server.accept() } catch (e: java.net.SocketException) {
+                        if (closed.get()) break else throw e
+                    }
+                    socket.use { peer ->
+                        check(connections.incrementAndGet() in 1..4)
+                        peer.soTimeout = 3_000
+                        check(peer.inetAddress.isLoopbackAddress)
+                        val input = peer.getInputStream()
+                        val header = java.io.ByteArrayOutputStream()
+                        var tail = 0
+                        while (tail != 0x0d0a0d0a) {
+                            val b = input.read()
+                            check(b >= 0 && header.size() < 8192)
+                            header.write(b); tail = (tail shl 8) or b
+                        }
+                        val lines = String(header.toByteArray(), Charsets.US_ASCII).split("\r\n")
+                        check(lines.first() == "GET $path?voice=$tone HTTP/1.1")
+                        check(lines.none { line -> listOf("Authorization:", "Cookie:", "Proxy-Authorization:")
+                            .any { line.startsWith(it, ignoreCase = true) } })
+                        val n = requests.incrementAndGet()
+                        check(n in 1..4)
+                        if (n == 3) {
+                            held.countDown()
+                            check(releaseHeld.await(12, TimeUnit.SECONDS))
+                        }
+                        try {
+                            val output = peer.getOutputStream()
+                            output.write(("HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\n" +
+                                "Content-Length: ${wav.size}\r\nConnection: close\r\n\r\n")
+                                .toByteArray(Charsets.US_ASCII))
+                            output.write(wav); output.flush()
+                        } catch (e: java.io.IOException) {
+                            // The explicitly disposed third request may have been cancelled.
+                            if (n != 3) throw e
+                        }
+                    }
+                }
+            } catch (t: Throwable) { if (!closed.get()) failure.set(t) }
+        }, "role-audition-loopback").apply { isDaemon = true; start() }
+
+        fun assertHealthy() { check(failure.get() == null) { "synthetic loopback protocol failure" } }
+
+        override fun close() {
+            closed.set(true)
+            releaseHeld.countDown()
+            server.close()
+            worker.join(3_000)
+            check(!worker.isAlive)
+            assertHealthy()
+        }
+    }
+
+    @Test fun actualRoleAuditionExplicitLoopbackStopDisposeAndPreemptHook() {
+        require(ctx.packageName == "io.legado.app.tts.test" && ctx.applicationInfo.uid == android.os.Process.myUid())
+        require(InstrumentationRegistry.getArguments().getString("legadoRoleAuditionFixture") == "disposable-emulator-only")
+        require(Build.VERSION.SDK_INT == 36 && (Build.FINGERPRINT.lowercase().contains("generic") ||
+            Build.MODEL.lowercase().contains("sdk")))
+        requireOffline()
+        val evidence = File(ctx.filesDir, "visual-device-instrumentation/role-voice-audition")
+        check(!evidence.exists() && evidence.mkdirs())
+        val metrics = File(evidence, "metrics.txt")
+        metrics.writeText("sdk=36 scope=SYNTHETIC_ROLE_AUDITION_LOOPBACK_ONLY service_start=NOT_EVALUATED\n")
+        val token = UUID.randomUUID().toString()
+        val short = token.take(8)
+        val book = Book(bookUrl = "role-audition-fixture:$token", name = "Role Audition Book $short", author = "fixture")
+        val key = BookIdentity.key(book)
+        val dao = appDb.bookCharacterDao; val books = appDb.bookDao; val http = appDb.httpTTSDao
+        check(key.isNotBlank() && books.getBook(book.bookUrl) == null &&
+            dao.characters(key).isEmpty() && dao.relations(key).isEmpty())
+        val tone = "role-audition-alpha"
+        val speaker = "Fixture Audition Alpha"
+        val groupId = "role-audition-fixture"
+        val groupName = "Fixture audition group"
+        val path = "/role-audition-$token"
+        val cacheBefore = ctx.cacheDir.listFiles().orEmpty().filter {
+            it.name.startsWith("legado-role-audition-")
+        }.map { it.name }.toSet()
+        check(cacheBefore.isEmpty())
+        fun idle(): Boolean {
+            val marker = Any()
+            return main("exact audition reservation idle") {
+                if (!io.legado.app.ui.book.read.config.VoiceSamplePlayer.reserveRoleAudition(marker)) false
+                else {
+                    io.legado.app.ui.book.read.config.VoiceSamplePlayer.releaseRoleAudition(marker); true
+                }
+            }
+        }
+        fun cleanIdle() {
+            await("audition cleanup") {
+                idle() && ctx.cacheDir.listFiles().orEmpty().none { it.name.startsWith("legado-role-audition-") }
+            }
+        }
+        check(idle())
+        fun starts(): Long = main("actual role player admission counter") {
+            io.legado.app.ui.book.read.config.RoleVoiceAudition.playerStartCountForTest()
+        }
+        val baselineStarts = starts()
+        val actualRequests = AuditionLoopback(path, tone).use { loop ->
+            check(loop.port in 1024..65535)
+            val source = HttpTTS(id = HttpTTS.nextId { http.get(it) != null },
+                name = "ROLE-AUDITION-$short",
+                url = "http://127.0.0.1:${loop.port}$path?voice={{currentToneID}}", contentType = "audio/wav",
+                speakersJson = """[{"groupId":"$groupId","groupName":"$groupName","items":[{"speakerName":"$speaker","toneID":"$tone"}]}]""")
+            val route = SpeechRoute(engineType = SpeechRoute.ENGINE_HTTP, engineValue = source.id.toString(),
+                speakerName = speaker, toneID = tone, groupId = groupId, groupName = groupName,
+                source = SpeechRoute.SOURCE_MANUAL)
+            val auditionTag = "character-voice-audition:http:${source.id}:$groupId:$tone"
+            val identity = BookCharacter.newEntityUuid()
+            var id = 0L
+            var insertedBook = false; var insertedSource = false
+            val prefs = ctx.defaultSharedPreferences
+            val savedDesign = prefs.all.filterKeys { it in UiDesignPreferences.keys }
+            val oldEink = AppConfig.isEInkMode
+            val app = ctx.applicationContext as Application
+            val tracker = object : Application.ActivityLifecycleCallbacks {
+                override fun onActivityCreated(a: Activity, b: Bundle?) {}
+                override fun onActivityStarted(a: Activity) {}
+                override fun onActivityResumed(a: Activity) { resumed.set(a) }
+                override fun onActivityPaused(a: Activity) { resumed.compareAndSet(a, null) }
+                override fun onActivityStopped(a: Activity) {}
+                override fun onActivitySaveInstanceState(a: Activity, b: Bundle) {}
+                override fun onActivityDestroyed(a: Activity) { resumed.compareAndSet(a, null) }
+            }
+            main("register audition fixture") { app.registerActivityLifecycleCallbacks(tracker) }
+            try {
+                AppConfig.isEInkMode = false
+                UiDesignPreferences.write(ctx, UiDesignPreferences.read(ctx).copy(
+                    engine = UiDesignEngine.MATERIAL_EXPRESSIVE, glass = false))
+                books.insert(book); insertedBook = true
+                check(http.get(source.id) == null)
+                http.insertRestoredSource(source); insertedSource = true
+                id = dao.insertCharacter(BookCharacter(bookUrl = key, name = "Fixture audition role",
+                    entityUuid = identity, biography = "Owned audition fixture", createdAt = 1L, updatedAt = 2L,
+                    voiceBindingPolicy = BookCharacter.VOICE_BINDING_MANUAL_DEFAULT))
+                val role = checkNotNull(dao.getCharacter(id))
+                fun unchanged() {
+                    assertEquals(role, dao.getCharacter(id)); assertEquals(listOf(role), dao.characters(key))
+                    assertTrue(dao.relations(key).isEmpty())
+                    assertEquals(source, http.get(source.id))
+                    assertNull(io.legado.app.help.readaloud.speech.TtsEngineMetadataStore.probeRecordFor(source))
+                    assertFalse(io.legado.app.help.readaloud.speech.TtsEngineMetadataStore.isHttpArchived(source.id))
+                }
+                // Broken initial UI callback must release its actual reservation without a wire request.
+                var callback = 0
+                main("throwing synthetic audition callback") {
+                    io.legado.app.ui.book.read.config.RoleVoiceAudition.toggle(ctx, Any(), route) { _, _ ->
+                        callback++; error("synthetic UI owner already gone")
+                    }
+                }
+                assertEquals(1, callback); cleanIdle(); assertEquals(0, loop.requests.get())
+                var preemptCallbacks = 0
+                main("reentrant preempt with throwing terminal UI callback") {
+                    io.legado.app.ui.book.read.config.RoleVoiceAudition.toggle(ctx, Any(), route) { _, busy ->
+                        preemptCallbacks++
+                        if (busy) io.legado.app.ui.book.read.config.RoleVoiceAudition.onReadingServiceStarting()
+                        else error("synthetic disappearing UI on preempt")
+                    }
+                }
+                assertEquals(2, preemptCallbacks); cleanIdle(); assertEquals(0, loop.requests.get())
+                assertEquals(baselineStarts, starts())
+                unchanged()
+                val entry = Intent(ctx, BookCharacterCardActivity::class.java)
+                    .putExtra(BookCharacterManageActivity.EXTRA_BOOK_URL, book.bookUrl)
+                    .putExtra(BookCharacterManageActivity.EXTRA_CHARACTER_BOOK_KEY, key)
+                    .putExtra(BookCharacterManageActivity.EXTRA_CHARACTER_ID, role.id)
+                    .putExtra(BookCharacterManageActivity.EXTRA_CHARACTER_UUID, role.entityUuid)
+                ActivityScenario.launch<BookCharacterCardActivity>(entry).use {
+                    lateinit var card: BookCharacterCardActivity
+                    await("actual resumed audition card") {
+                        val a = resumed.get() as? BookCharacterCardActivity
+                        if (a == null) false else { card = a; true }
+                    }
+                    awaitCard(card)
+                    fun openPicker() {
+                        click(card, "role-profile-voice-picker", true)
+                        await("actual role audition window") { guarded(card) && pickerControlsVisible(card) }
+                        setSearch(card, short)
+                        click(card, source.name, false, requireTouchTarget = true)
+                        await("actual exact audition speaker") { visibleText(card, speaker) }
+                        setSearch(card, "Alpha")
+                        await("actual independent audition button") { visibleTag(card, auditionTag) }
+                    }
+                    fun awaitPlaying(n: Int) {
+                        await("actual local WAV playback $n") {
+                            loop.assertHealthy()
+                            loop.requests.get() == n && visibleText(card, "正在试听") &&
+                                visibleText(card, "停止试听")
+                        }
+                    }
+                    openPicker()
+                    click(card, speaker, false, requireTouchTarget = true)
+                    await("staged role draft not persisted") { draftLabel(card, speaker) }
+                    assertEquals(0, loop.requests.get()); assertEquals(baselineStarts, starts()); unchanged()
+                    metrics.appendText("OPEN_SEARCH_DRAFT_AND_THROWING_OWNER_ZERO_REQUESTS=PASS\n")
+                    click(card, auditionTag, true)
+                    awaitPlaying(1); assertEquals(baselineStarts + 1, starts()); capture(evidence, "role-audition-playing")
+                    click(card, auditionTag, true)
+                    await("actual owner stop") { visibleText(card, "试听已停止") }
+                    cleanIdle(); assertEquals(1, loop.requests.get()); assertEquals(baselineStarts + 1, starts()); unchanged()
+                    capture(evidence, "role-audition-stopped")
+                    metrics.appendText("EXPLICIT_TAP_ACTUAL_WAV_ONE_REQUEST_OWNER_STOP_TEMP_REMOVED=PASS\n")
+
+                    click(card, auditionTag, true)
+                    awaitPlaying(2)
+                    assertEquals(baselineStarts + 2, starts())
+                    main("foreign owner cannot stop actual audition") {
+                        io.legado.app.ui.book.read.config.RoleVoiceAudition.stop(Any())
+                    }
+                    assertTrue(visibleText(card, "正在试听"))
+                    assertEquals(2, loop.requests.get())
+                    main("production service-start hook only; no actual service") {
+                        io.legado.app.ui.book.read.config.RoleVoiceAudition.onReadingServiceStarting()
+                    }
+                    await("actual role-only preempt message") { visibleText(card, "请先结束朗读/播放后试听") }
+                    cleanIdle(); assertEquals(2, loop.requests.get()); assertEquals(baselineStarts + 2, starts()); unchanged()
+                    capture(evidence, "role-audition-preempt")
+                    metrics.appendText("FOREIGN_OWNER_NO_STOP_DIRECT_SERVICE_HOOK_STOP_NO_SERVICE_START=PASS\n")
+
+                    click(card, auditionTag, true)
+                    assertTrue(loop.held.await(10, TimeUnit.SECONDS))
+                    assertEquals(3, loop.requests.get())
+                    click(card, "character-voice-cancel", true)
+                    await("actual discard alert while synth held") { visibleText(card, "放弃音色更改？") }
+                    click(card, "放弃", false)
+                    awaitCard(card)
+                    loop.releaseHeld.countDown()
+                    cleanIdle(); assertEquals(3, loop.requests.get()); assertEquals(baselineStarts + 2, starts()); unchanged()
+                    capture(evidence, "role-audition-disposed")
+                    metrics.appendText("DISPOSE_HELD_REQUEST_LATE_RESPONSE_NO_NEW_PLAYER_CREATION_OR_REQUEST=PASS\n")
+
+                    openPicker()
+                    assertEquals(3, loop.requests.get())
+                    click(card, auditionTag, true)
+                    awaitPlaying(4)
+                    assertEquals(baselineStarts + 3, starts())
+                    capture(evidence, "role-audition-reopened")
+                    click(card, auditionTag, true)
+                    cleanIdle()
+                    click(card, "character-voice-cancel", true)
+                    awaitCard(card); unchanged()
+                    requireOffline()
+                    assertEquals(4, loop.requests.get()); assertEquals(baselineStarts + 3, starts()); loop.assertHealthy()
+                    metrics.appendText("FRESH_OWNER_ACTUAL_WAV_EXACT_FOUR_TOTAL_REQUESTS_NO_ROLE_OR_PROBE_WRITES=PASS\n")
+                }
+            } finally {
+                loop.releaseHeld.countDown()
+                try {
+                    main("finish exact audition fixture") {
+                        resumed.get()?.takeIf { it is BookCharacterCardActivity &&
+                            it.intent.getStringExtra(BookCharacterManageActivity.EXTRA_BOOK_URL) == book.bookUrl }?.finish()
+                        app.unregisterActivityLifecycleCallbacks(tracker)
+                    }
+                    cleanIdle()
+                } finally {
+                    try {
+                        if (id > 0) dao.getCharacter(id)?.let {
+                            check(it.bookUrl == key && it.entityUuid == identity); dao.deleteCharacter(it)
+                        }
+                        if (id > 0) assertNull(dao.getCharacter(id))
+                        if (insertedSource) {
+                            http.get(source.id)?.let { check(it == source); http.delete(it) }
+                            assertNull(http.get(source.id))
+                        }
+                        if (insertedBook) {
+                            books.getBook(book.bookUrl)?.let { check(BookIdentity.key(it) == key); books.delete(it) }
+                            assertNull(books.getBook(book.bookUrl))
+                        }
+                        assertTrue(dao.characters(key).isEmpty() && dao.relations(key).isEmpty())
+                    } finally {
+                        AppConfig.isEInkMode = oldEink
+                        assertTrue(prefs.edit().also { editor ->
+                            UiDesignPreferences.keys.forEach { editor.remove(it) }
+                            savedDesign.forEach { (k, v) -> when (v) {
+                                is Boolean -> editor.putBoolean(k, v)
+                                is String -> editor.putString(k, v)
+                                is Int -> editor.putInt(k, v)
+                                is Long -> editor.putLong(k, v)
+                                is Float -> editor.putFloat(k, v)
+                                is Set<*> -> editor.putStringSet(k, v.filterIsInstance<String>().toSet())
+                                else -> error("unsupported fixture design preference")
+                            } }
+                        }.commit())
+                        assertEquals(savedDesign, prefs.all.filterKeys { it in UiDesignPreferences.keys })
+                    }
+                }
+            }
+            loop.requests to loop.connections
+        }
+        requireOffline()
+        cleanIdle()
+        assertEquals(4, actualRequests.first.get())
+        assertEquals(4, actualRequests.second.get())
+        assertEquals(baselineStarts + 3, starts())
+        metrics.appendText("EXACT_FIXTURE_REMOVED_OFFLINE_NO_SERVICE_TEMP_FILES=PASS\n")
+    }
 }

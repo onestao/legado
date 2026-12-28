@@ -67,6 +67,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.readaloud.speech.SpeechEmotion
 import io.legado.app.help.readaloud.speech.SpeechRoute
@@ -189,6 +192,11 @@ data class CharacterVoicePickerContext(
     val status: String = ""
 )
 
+private class RoleAuditionUiOwner {
+    var attached = false
+    var interactive = false
+}
+
 @Composable
 private fun CharacterVoiceDraftDialog(
     title: String,
@@ -201,6 +209,38 @@ private fun CharacterVoiceDraftDialog(
     onRouteSelected: (SpeechRoute) -> Unit
 ) {
     val colors = rememberSpeechVoicePickerColors()
+    val auditionContext = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val auditionOwner = remember { Any() }
+    val ownerUi = remember { RoleAuditionUiOwner() }
+    var auditionRoute by remember { mutableStateOf<SpeechRoute?>(null) }
+    var auditionMessage by remember { mutableStateOf("") }
+    fun stopAudition() { RoleVoiceAudition.stop(auditionOwner) }
+    DisposableEffect(lifecycle, auditionOwner) {
+        ownerUi.attached = true
+        ownerUi.interactive = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> ownerUi.interactive = true
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                    ownerUi.interactive = false
+                    if (ownerUi.attached && auditionRoute != null) {
+                        auditionRoute = null
+                        auditionMessage = "试听已停止"
+                    }
+                    stopAudition()
+                }
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            ownerUi.attached = false
+            ownerUi.interactive = false
+            lifecycle.removeObserver(observer)
+            stopAudition()
+        }
+    }
     val initialKey = initialGroupKey?.takeIf { key -> groups.any { it.key == key } }
     var groupKey by remember { mutableStateOf(initialKey) }
     var engineQuery by remember { mutableStateOf("") }
@@ -242,11 +282,15 @@ private fun CharacterVoiceDraftDialog(
     }
     // The selected engine/speaker may disappear during a local catalog refresh.
     // Never confirm an option which is no longer present or a removed style.
+    LaunchedEffect(groups, groupKey, draft.closed, allowSelection, auditionRoute) {
+        if (draft.closed || !allowSelection || auditionRoute?.let { !isExactCharacterCatalogRoute(it, groups) } == true) stopAudition()
+    }
     val canConfirm = allowSelection && !draft.closed && draft.candidate?.let { route ->
         isExactCharacterCatalogRoute(route, groups)
     } == true
 
     fun cancel() {
+        stopAudition()
         if (draft.closed) return
         if (draft.needsDiscardConfirmation) discardRequested = true
         else {
@@ -255,10 +299,12 @@ private fun CharacterVoiceDraftDialog(
         }
     }
     fun back() {
+        stopAudition()
         // Back from a speaker list keeps the draft and the engine query.
         if (groupKey != null && initialKey == null) groupKey = null else cancel()
     }
     fun confirm() {
+        stopAudition()
         if (!canConfirm) return
         val accepted = draft.confirm() ?: return
         // Close the local transaction before invoking the caller; repeated taps
@@ -311,7 +357,7 @@ private fun CharacterVoiceDraftDialog(
                                                 maxLines = 3, overflow = TextOverflow.Ellipsis)
                                             if (!canConfirm) Text("该音色或风格已变化，请重新选择", color = colors.danger, fontSize = 12.sp)
                                         }
-                                        Text("试听暂不在此入口提供", color = colors.subText, fontSize = 12.sp)
+                                        Text("试听不会改变配音；目前支持明确指定的 HTTP 和插件音色，在线音源可能按其配置执行接口请求。", color = colors.subText, fontSize = 12.sp)
                                     }
                                 }
                             }
@@ -322,7 +368,7 @@ private fun CharacterVoiceDraftDialog(
                                 items(candidates, key = { "engine:${it.key}" }) { item ->
                                     PickerRow(item.title, item.subtitle, routeMatchesGroup(previewRoute, item),
                                         colors, "发言人", selectedLabel = if (draft.candidate == null) "当前" else "待确认",
-                                        onClick = { groupKey = item.key })
+                                        onClick = { stopAudition(); groupKey = item.key })
                                 }
                             } else {
                                 if (quickFilters.isNotEmpty() || categories.size > 1) item(key = "role_filters") {
@@ -367,16 +413,37 @@ private fun CharacterVoiceDraftDialog(
                                                 val emotion = if (selected) styles.firstOrNull {
                                                     it.emotionTag == previewRoute.emotionTag
                                                 } else if (group.hasPerSpeakerStyles) styles.firstOrNull() else null
+                                                stopAudition()
                                                 draft = draft.choose(option.toRoute(emotion))
                                             }))
+                                        val sampleStyle = if (selected) styles.firstOrNull { it.emotionTag == previewRoute.emotionTag }
+                                            else if (group.hasPerSpeakerStyles) styles.firstOrNull() else null
+                                        val sampleRoute = option.toRoute(sampleStyle)
+                                        if (RoleVoiceAudition.supports(sampleRoute)) {
+                                            TextButton(enabled = allowSelection && !draft.closed, onClick = {
+                                                if (ownerUi.attached && ownerUi.interactive && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                                                    RoleVoiceAudition.toggle(auditionContext, auditionOwner, sampleRoute) { message, busy ->
+                                                        if (ownerUi.attached && ownerUi.interactive) {
+                                                            auditionMessage = message
+                                                            if (busy) auditionRoute = sampleRoute
+                                                            else if (auditionRoute == sampleRoute) auditionRoute = null
+                                                        }
+                                                    }
+                                                }
+                                            }, modifier = Modifier.heightIn(min = 48.dp).testTag("character-voice-audition:${option.key}")) {
+                                                Text(if (auditionRoute == sampleRoute) "停止试听" else "试听", color = colors.accent)
+                                            }
+                                        }
                                         if (selected && draft.candidate != null && styles.isNotEmpty()) {
                                             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 6.dp),
                                                 horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                                 EmotionChip("默认风格", previewRoute.emotionTag.isBlank(), colors) {
+                                                    stopAudition()
                                                     draft = draft.choose(option.toRoute())
                                                 }
                                                 styles.forEach { emotion ->
                                                     EmotionChip(emotion.emotionName, previewRoute.emotionTag == emotion.emotionTag, colors) {
+                                                        stopAudition()
                                                         draft = draft.choose(option.toRoute(emotion))
                                                     }
                                                 }
@@ -386,6 +453,8 @@ private fun CharacterVoiceDraftDialog(
                                 }
                             }
                         }
+                        if (auditionMessage.isNotBlank()) Text(auditionMessage, color = colors.accent, fontSize = 12.sp,
+                            maxLines = 2, modifier = Modifier.fillMaxWidth().testTag("character-voice-audition-status"))
                         Row(Modifier.fillMaxWidth().padding(vertical = 4.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             TextButton(onClick = ::cancel, enabled = !draft.closed,

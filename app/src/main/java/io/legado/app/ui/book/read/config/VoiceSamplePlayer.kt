@@ -214,6 +214,24 @@ internal object VoiceSamplePlayer {
 
     private val sessionLock = Any()
     private val activeGeneration = AtomicLong(0L)
+    private val legacyInFlight = mutableSetOf<Long>()
+    private var roleReservation: Any? = null
+
+    internal fun reserveRoleAudition(ticket: Any): Boolean = synchronized(sessionLock) {
+        if (roleReservation != null || legacyInFlight.isNotEmpty()) false
+        else { roleReservation = ticket; true }
+    }
+
+    internal fun releaseRoleAudition(ticket: Any) {
+        synchronized(sessionLock) {
+            if (roleReservation === ticket) roleReservation = null
+        }
+    }
+
+    internal suspend fun fetchRoleAudio(source: HttpTTS, route: SpeechRoute, text: String,
+        speed: Int, file: File, maxBytes: Int) {
+        defaultHttpFetcher.fetchToFile(source, route, text, speed, file, maxBytes)
+    }
 
     @Volatile
     private var activeJob: Job? = null
@@ -279,26 +297,28 @@ internal object VoiceSamplePlayer {
         val myGeneration: Long
         val previousJob: Job?
         synchronized(sessionLock) {
+            check(roleReservation == null) { "角色试听正在进行，请先停止" }
             myGeneration = activeGeneration.incrementAndGet()
+            legacyInFlight.add(myGeneration)
             previousJob = activeJob
             activeJob = myJob
             if (heldPauseToken == null) {
                 heldPauseToken = runCatching { pauseReadAloudHook() }.getOrNull()
             }
         }
-        previousJob?.cancel()
-        TtsPluginManager.cancelScope(TtsPluginManager.SCOPE_SAMPLE)
-
         fun isCurrentGeneration(): Boolean = activeGeneration.get() == myGeneration
 
-        var file = File(context.cacheDir, "legado-voice-preview-${UUID.randomUUID()}.audio")
+        var ownedFile: File? = null
         var httpSource: HttpTTS? = null
         var recordedAvailable = false
-        val percent = runCatching { speechRatePercentProvider() }.getOrDefault(100).coerceIn(25,500)
-        val speakSpeed = ((percent + 5)/10).coerceIn(5,50)
-        var plan = CueRatePlan(speakSpeed, mode = "preview-pending", globalRatePercent = percent)
 
         try {
+            previousJob?.cancel()
+            TtsPluginManager.cancelScope(TtsPluginManager.SCOPE_SAMPLE)
+            var file = File(context.cacheDir, "legado-voice-preview-${UUID.randomUUID()}.audio").also { ownedFile = it }
+            val percent = runCatching { speechRatePercentProvider() }.getOrDefault(100).coerceIn(25,500)
+            val speakSpeed = ((percent + 5)/10).coerceIn(5,50)
+            var plan = CueRatePlan(speakSpeed, mode = "preview-pending", globalRatePercent = percent)
             if (isCurrentGeneration()) onPhase(PreviewPhase.SYNTHESIZING)
             withTimeout(SYNTH_TIMEOUT_MS) {
                 if (route.engineType == SpeechRoute.ENGINE_PLUGIN) {
@@ -325,7 +345,7 @@ internal object VoiceSamplePlayer {
                             throw IOException("插件未返回可播放的音频")
                         }
                         val ext = if (isWavBytes(bytes)) "wav" else "mp3"
-                        file = File(context.cacheDir, "legado-voice-preview-${UUID.randomUUID()}.$ext")
+                        file = File(context.cacheDir, "legado-voice-preview-${UUID.randomUUID()}.$ext").also { ownedFile = it }
                         withContext(Dispatchers.IO) {
                             file.writeBytes(bytes)
                         }
@@ -429,19 +449,24 @@ internal object VoiceSamplePlayer {
             }
             throw t
         } finally {
-            file.delete()
-            val tokenToResume = synchronized(sessionLock) {
-                if (activeGeneration.get() == myGeneration) {
-                    activeJob = null
-                    val t = heldPauseToken
-                    heldPauseToken = null
-                    t
-                } else {
-                    null
+            try {
+                ownedFile?.delete()
+            } finally {
+                val tokenToResume = synchronized(sessionLock) {
+                    if (activeGeneration.get() == myGeneration) {
+                        activeJob = null
+                        val t = heldPauseToken
+                        heldPauseToken = null
+                        t
+                    } else {
+                        null
+                    }
                 }
-            }
-            if (tokenToResume != null) {
-                resumeReadAloudHook(tokenToResume)
+                try {
+                    if (tokenToResume != null) resumeReadAloudHook(tokenToResume)
+                } finally {
+                    synchronized(sessionLock) { legacyInFlight.remove(myGeneration) }
+                }
             }
         }
     }

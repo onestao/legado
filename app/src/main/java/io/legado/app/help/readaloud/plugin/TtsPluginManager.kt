@@ -962,8 +962,10 @@ object TtsPluginManager {
         speedOverride: Float? = null,
         pitchOverride: Float? = null,
         volumeOverride: Float? = null,
-        resolvedSpeed: Float? = null
+        resolvedSpeed: Float? = null,
+        maxAttempts: Int = MAX_RETRY_ATTEMPTS
     ): ByteArray {
+        require(maxAttempts in 1..MAX_RETRY_ATTEMPTS)
         val prepared = prepareSynthesis(route, text, speechRate, speedOverride, pitchOverride, volumeOverride, resolvedSpeed, scope)
         val signal = externalCancellation ?: TtsCancellationSignal()
         val requestId = prepared.request.requestId
@@ -971,7 +973,7 @@ object TtsPluginManager {
         signal.setOnCancelListener { runCatching { provider.cancel(requestId) } }
         admitSpeakerSynthesis(requestId, route, scope, provider, signal, prepared.request.speakerCode)
         return try {
-            val audio = executeWithRetry(provider, prepared.request, signal)
+            val audio = executeWithRetry(provider, prepared.request, signal, maxAttempts)
             when (audio) {
                 is TtsAudioData.Encoded -> audio.bytes
                 is TtsAudioData.Pcm16Mono -> WavHeaderWriter.wrapPcm16MonoAsWav(audio.bytes, audio.sampleRate)
@@ -1193,7 +1195,8 @@ object TtsPluginManager {
     private fun executeWithRetry(
         provider: TtsEngineProvider,
         request: TtsSynthesisRequest,
-        signal: TtsCancellationSignal
+        signal: TtsCancellationSignal,
+        maxAttempts: Int = MAX_RETRY_ATTEMPTS
     ): TtsAudioData {
         var attempt = 0
         while (true) {
@@ -1210,7 +1213,7 @@ object TtsPluginManager {
                 )
             } catch (e: TtsPluginException) {
                 attempt++
-                if (!e.retryable || signal.isCancelled || attempt >= MAX_RETRY_ATTEMPTS) {
+                if (!e.retryable || signal.isCancelled || attempt >= maxAttempts) {
                     throw e
                 }
                 val delayMs = RETRY_DELAYS_MS.getOrElse(attempt - 1) { RETRY_DELAYS_MS.last() }

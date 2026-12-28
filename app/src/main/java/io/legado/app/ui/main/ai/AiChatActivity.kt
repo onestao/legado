@@ -75,7 +75,6 @@ import io.legado.app.lib.dialogs.selector
 import io.legado.app.ui.config.AiWorldBookManageActivity
 import io.legado.app.ui.config.ConfigActivity
 import io.legado.app.ui.config.ConfigTag
-import io.legado.app.ui.book.character.BookCharacterEditActivity
 import io.legado.app.ui.book.character.BookCharacterManageActivity
 import io.legado.app.ui.main.ai.compose.AiChatRoute
 import io.legado.app.ui.main.ai.compose.AiChatScreenActions
@@ -85,6 +84,7 @@ import io.legado.app.ui.widget.compose.BookCoverImage
 import io.legado.app.ui.widget.image.CoverImageView
 import io.legado.app.utils.toastOnUi
 import io.legado.app.utils.viewbindingdelegate.viewBinding
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -481,22 +481,41 @@ class AiChatActivity : BaseActivity<ActivityAiChatBinding>(
     }
 
     private fun openCharacterEditor(companion: AiChatCompanionConfig) {
-        val characterId = companion.characterId.toLongOrNull()
-        if (characterId == null || characterId <= 0L) {
-            toastOnUi("角色卡不存在")
+        // Legacy AI companion records retain a numeric role id and book key
+        // but no expected role UUID. Never promote a fresh row at that id
+        // into authority to edit the old companion's role. Open the exact
+        // saved book's role library for an explicit current-role selection.
+        val key = companion.bookKey
+        if (key.isBlank()) {
+            toastOnUi("角色助手未记录对应书籍，请从书架打开角色库")
             return
         }
         lifecycleScope.launch {
-            val bookUrl = withContext(Dispatchers.IO) {
-                appDb.bookDao.all.firstOrNull { book ->
-                    book.characterBookKey() == companion.bookKey
-                }?.bookUrl.orEmpty()
+            val bookUrl = try {
+                withContext(Dispatchers.IO) {
+                    appDb.bookDao.all.filter { it.characterBookKey() == key }.singleOrNull()
+                        ?.bookUrl?.takeIf { url ->
+                            appDb.bookDao.getBook(url)?.characterBookKey() == key
+                        }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (!isFinishing && !isDestroyed) {
+                    toastOnUi("读取对应书籍失败，请从书架重新打开角色库")
+                }
+                return@launch
             }
+            if (isFinishing || isDestroyed) return@launch
+            if (bookUrl.isNullOrBlank()) {
+                toastOnUi("未找到唯一对应书籍，请从书架打开角色库")
+                return@launch
+            }
+            toastOnUi("角色助手未记录唯一角色标识，请在角色库中选择要编辑的角色")
             startActivity(
-                Intent(this@AiChatActivity, BookCharacterEditActivity::class.java).apply {
+                Intent(this@AiChatActivity, BookCharacterManageActivity::class.java).apply {
                     putExtra(BookCharacterManageActivity.EXTRA_BOOK_URL, bookUrl)
-                    putExtra(BookCharacterManageActivity.EXTRA_CHARACTER_BOOK_KEY, companion.bookKey)
-                    putExtra(BookCharacterManageActivity.EXTRA_CHARACTER_ID, characterId)
+                    putExtra(BookCharacterManageActivity.EXTRA_REQUIRE_CANONICAL_BOOK_KEY, key)
                 }
             )
         }

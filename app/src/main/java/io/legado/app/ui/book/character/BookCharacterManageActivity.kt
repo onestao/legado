@@ -23,6 +23,7 @@ import io.legado.app.help.character.localCharacterVoicePresentations
 import io.legado.app.ui.book.read.page.entities.buildReadAloudCues
 import io.legado.app.utils.getPrefBoolean
 import io.legado.app.help.character.BookCharacterIdentityMigrator
+import io.legado.app.help.book.characterBookKey
 import io.legado.app.help.readaloud.ReadAloudConfigChangeNotifier
 import io.legado.app.help.readaloud.speech.CharacterCastingBatch
 import io.legado.app.help.readaloud.speech.SpeechRoute
@@ -51,6 +52,9 @@ class BookCharacterManageActivity : BaseActivity<ViewBinding>(
 
     private var bookUrl: String = ""
     private var characterBookKey: String = ""
+    // Only the legacy AI companion fallback supplies this exact saved-book
+    // proof; other role-library callers retain their existing entry contract.
+    private var requiredEntryBookKey: String? = null
     private var book: Book? = null
     private var characters by mutableStateOf<List<BookCharacter>>(emptyList())
     private var voiceInfo by mutableStateOf<Map<Long, CharacterVoicePresentation>>(emptyMap())
@@ -63,6 +67,13 @@ class BookCharacterManageActivity : BaseActivity<ViewBinding>(
             ?: ReadBook.book?.bookUrl
             ?: ""
         book = appDb.bookDao.getBook(bookUrl)
+        requiredEntryBookKey = if (intent.hasExtra(EXTRA_REQUIRE_CANONICAL_BOOK_KEY))
+            intent.getStringExtra(EXTRA_REQUIRE_CANONICAL_BOOK_KEY).orEmpty() else null
+        if (requiredEntryBookKey?.let { it.isBlank() || book?.characterBookKey() != it } == true) {
+            toastOnUi("对应书籍资料已变化，请从书架重新打开角色库")
+            finish()
+            return
+        }
         composeView.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
         composeView.setContent {
             LegadoComposeTheme {
@@ -72,7 +83,7 @@ class BookCharacterManageActivity : BaseActivity<ViewBinding>(
                     onBack = ::finish,
                     onAdd = { openEdit() },
                     onOpenCard = { openCard(it.id) },
-                    onEdit = { openEdit(it.id) },
+                    onEdit = { openEdit(it) },
                     onDelete = ::delete,
                     onOpenRelations = ::openRelations,
                     onBatchCasting = { openKnowledge("CASTING") },
@@ -92,6 +103,7 @@ class BookCharacterManageActivity : BaseActivity<ViewBinding>(
     }
 
     private fun load() {
+        if (isFinishing || isDestroyed) return
         val generation = ++loadGeneration
         if (bookUrl.isBlank()) {
             characters = emptyList()
@@ -109,7 +121,14 @@ class BookCharacterManageActivity : BaseActivity<ViewBinding>(
         val rolesEnabled = AppConfig.aiReadAloudRoleEnabled
         roleBack.launch(lifecycleScope, CharacterRoleBackReason.IDENTITY_MIGRATION) {
             val data = withContext(IO) {
-                val key = BookCharacterIdentityMigrator.migrate(book)
+                val required = requiredEntryBookKey
+                val scopedBook = if (required != null) {
+                    appDb.bookDao.getBook(bookUrl)?.takeIf { it.characterBookKey() == required }
+                        ?: return@withContext null
+                } else book
+                // A legacy companion can only navigate to a positively verified
+                // current library; that navigation must not migrate role identities.
+                val key = required ?: BookCharacterIdentityMigrator.migrate(scopedBook)
                 val library = appDb.bookCharacterDao.characters(key)
                 val counts = if (activeBook != null && activeChapter != null && rolesEnabled) {
                     runCatching {
@@ -120,10 +139,15 @@ class BookCharacterManageActivity : BaseActivity<ViewBinding>(
                             }.groupingBy { it.characterId }.eachCount()
                     }.getOrDefault(emptyMap())
                 } else emptyMap()
-                val defaultRoute = SpeechRoute.fromTtsEngineValue(book?.getTtsEngine() ?: AppConfig.ttsEngine)
+                val defaultRoute = SpeechRoute.fromTtsEngineValue(scopedBook?.getTtsEngine() ?: AppConfig.ttsEngine)
                 CharacterLibraryPresentation(key, library, localCharacterVoicePresentations(library, defaultRoute), counts)
             }
             if (generation != loadGeneration || isFinishing || isDestroyed) return@launch
+            if (data == null) {
+                toastOnUi("对应书籍资料已变化，请从书架重新打开角色库")
+                finish()
+                return@launch
+            }
             characterBookKey = data.key
             characters = data.library
             voiceInfo = data.voices
@@ -196,15 +220,25 @@ class BookCharacterManageActivity : BaseActivity<ViewBinding>(
         }
     }
 
-    private fun openEdit(id: Long = 0L) {
+    private fun openEdit(item: BookCharacter? = null) {
         if (bookUrl.isBlank()) {
             toastOnUi("当前书籍不存在")
+            return
+        }
+        // Use the exact displayed row's UUID, not a fresh lookup by a
+        // potentially reused numeric id. The edit page revalidates it.
+        if (item != null && (item.id <= 0L || item.bookUrl != characterBookKey ||
+                !BookCharacter.validEntityUuid(item.entityUuid))) {
+            toastOnUi("角色资料已变化，请刷新后重试")
             return
         }
         startActivity<BookCharacterEditActivity> {
             putExtra(EXTRA_BOOK_URL, bookUrl)
             putExtra(EXTRA_CHARACTER_BOOK_KEY, characterBookKey)
-            if (id > 0) putExtra(EXTRA_CHARACTER_ID, id)
+            if (item != null) {
+                putExtra(EXTRA_CHARACTER_ID, item.id)
+                putExtra(EXTRA_CHARACTER_UUID, item.entityUuid)
+            }
         }
     }
 
@@ -309,5 +343,6 @@ class BookCharacterManageActivity : BaseActivity<ViewBinding>(
         const val EXTRA_CHARACTER_BOOK_KEY = "characterBookKey"
         const val EXTRA_CHARACTER_ID = "characterId"
         const val EXTRA_CHARACTER_UUID = "characterUuid"
+        const val EXTRA_REQUIRE_CANONICAL_BOOK_KEY = "requireCanonicalRoleBookKey"
     }
 }

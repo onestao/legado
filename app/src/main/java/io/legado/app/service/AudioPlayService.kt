@@ -24,6 +24,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import io.legado.app.ui.book.read.config.RoleVoiceAudition
 import io.legado.app.R
 import io.legado.app.base.BaseService
 import io.legado.app.constant.AppConst
@@ -143,6 +144,7 @@ class AudioPlayService : BaseService(),
 
     override fun onCreate() {
         super.onCreate()
+        RoleVoiceAudition.onReadingServiceStarting()
         isRun = true
         exoPlayer.addListener(this)
         AudioPlay.registerService(this)

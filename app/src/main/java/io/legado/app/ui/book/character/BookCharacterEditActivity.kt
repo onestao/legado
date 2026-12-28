@@ -6,6 +6,12 @@ import kotlinx.coroutines.CancellationException
 import io.legado.app.ui.widget.compose.LegadoComposeTheme
 import android.net.Uri
 import android.os.Bundle
+import android.os.Build
+import android.os.Looper
+import android.view.ViewTreeObserver
+import androidx.activity.OnBackPressedCallback
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.EditText
@@ -37,7 +43,7 @@ import io.legado.app.databinding.ItemAiGeneratedImageBinding
 import io.legado.app.help.ai.AiImageGalleryManager
 import io.legado.app.help.ai.AiImageGalleryManager.GalleryFilter
 import io.legado.app.help.ai.AiImageService
-import io.legado.app.help.character.BookCharacterIdentityMigrator
+import io.legado.app.help.book.characterBookKey
 import io.legado.app.help.character.BookCharacterProfileMeta
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.glide.ImageLoader
@@ -76,7 +82,16 @@ class BookCharacterEditActivity : BaseActivity<ViewBinding>(
     imageBg = false
 ) {
 
+    // Native predictive exit is only released for a genuinely quiet outer form.
+    // The separate picker/dialog owns its own Back window.
+    override val usePlatformRootBack get() = !AppConfig.isEInkMode
     private lateinit var composeView: ComposeView
+    private var editPhase by mutableStateOf(CharacterEditPhase.LOADING)
+    private var openingDraft: CharacterEditDraft? = null
+    private var discardPrompt by mutableStateOf<CharacterEditDraft?>(null)
+    private var editBackResumed = false
+    private var editBackCallback: OnBackPressedCallback? = null
+    private val editBackLayoutListener = ViewTreeObserver.OnGlobalLayoutListener { updateEditBackOwnership() }
     override val binding: ViewBinding by lazy {
         composeView = ComposeView(this)
         SimpleViewBinding(composeView)
@@ -85,6 +100,7 @@ class BookCharacterEditActivity : BaseActivity<ViewBinding>(
     private var bookUrl: String = ""
     private var characterBookKey: String = ""
     private var characterId: Long = 0L
+    private lateinit var entryIdentity: CharacterEditEntryIdentity
     private var character = BookCharacter()
     private var draft by mutableStateOf(CharacterEditDraft())
     private var bookName by mutableStateOf("")
@@ -93,13 +109,18 @@ class BookCharacterEditActivity : BaseActivity<ViewBinding>(
     private val waitDialog by lazy { WaitDialog(this) }
 
     private val selectAvatar = registerForActivityResult(HandleFileContract()) { result ->
-        result.uri?.let(::copyAvatar)
+        if (canEditDraft()) result.uri?.let(::copyAvatar)
     }
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
         bookUrl = intent.getStringExtra(BookCharacterManageActivity.EXTRA_BOOK_URL).orEmpty()
         characterBookKey = intent.getStringExtra(BookCharacterManageActivity.EXTRA_CHARACTER_BOOK_KEY).orEmpty()
-        characterId = intent.getLongExtra(BookCharacterManageActivity.EXTRA_CHARACTER_ID, 0L)
+        characterId = if (intent.hasExtra(BookCharacterManageActivity.EXTRA_CHARACTER_ID))
+            intent.getLongExtra(BookCharacterManageActivity.EXTRA_CHARACTER_ID, Long.MIN_VALUE) else 0L
+        entryIdentity = CharacterEditEntryIdentity(characterId,
+            intent.hasExtra(BookCharacterManageActivity.EXTRA_CHARACTER_UUID),
+            intent.getStringExtra(BookCharacterManageActivity.EXTRA_CHARACTER_UUID))
+        installEditBackOwnership()
         composeView.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
         composeView.setContent {
             LegadoComposeTheme {
@@ -107,19 +128,29 @@ class BookCharacterEditActivity : BaseActivity<ViewBinding>(
                     title = if (characterId > 0L) "编辑角色" else "添加角色",
                     draft = draft,
                     speechEngines = speechEngines,
+                    allCatalogSpeechEngines = allCatalogSpeechEngines,
                     bookName = bookName,
-                    onDraftChange = { draft = it },
-                    onBack = ::finish,
+                    onDraftChange = ::updateDraft,
+                    onBack = ::requestEditBack,
                     onSave = ::save,
                     onPickLocalAvatar = {
-                        selectAvatar.launch {
+                        if (canEditDraft()) selectAvatar.launch {
                             mode = HandleFileContract.IMAGE
                         }
                     },
-                    onPickOnlineAvatar = ::showOnlineAvatarDialog,
-                    onPickGalleryAvatar = ::showGalleryAvatarSelector,
-                    onRegenerateAvatar = ::showRegenerateAvatarDialog,
-                    onClearAvatar = { draft = draft.copy(avatar = "") }
+                    onPickOnlineAvatar = { if (canEditDraft()) showOnlineAvatarDialog() },
+                    onPickGalleryAvatar = { if (canEditDraft()) showGalleryAvatarSelector() },
+                    onRegenerateAvatar = { if (canEditDraft()) showRegenerateAvatarDialog() },
+                    onClearAvatar = { updateDraft(draft.copy(avatar = "")) },
+                    editUnavailableText = when (editPhase) {
+                        CharacterEditPhase.LOADING -> "正在加载角色资料…"
+                        CharacterEditPhase.SAVING -> "正在保存角色修改…"
+                        CharacterEditPhase.LOAD_FAILED -> "角色或书籍资料不可用，请返回后重试"
+                        CharacterEditPhase.READY -> null
+                    },
+                    discardPromptVisible = discardPrompt != null,
+                    onCancelDiscard = ::cancelDiscard,
+                    onConfirmDiscard = ::confirmDiscard
                 )
             }
         }
@@ -128,7 +159,110 @@ class BookCharacterEditActivity : BaseActivity<ViewBinding>(
 
     override fun onResume() {
         super.onResume()
-        refreshSpeechEngines()
+        if (editPhase == CharacterEditPhase.READY) refreshSpeechEngines()
+    }
+
+    override fun onPostResume() {
+        super.onPostResume()
+        editBackResumed = true
+        updateEditBackOwnership()
+    }
+
+    override fun onPause() {
+        editBackResumed = false
+        updateEditBackOwnership()
+        super.onPause()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        updateEditBackOwnership()
+    }
+
+    override fun onDestroy() {
+        editBackCallback?.remove()
+        editBackCallback = null
+        if (::composeView.isInitialized && composeView.viewTreeObserver.isAlive) {
+            composeView.viewTreeObserver.removeOnGlobalLayoutListener(editBackLayoutListener)
+        }
+        super.onDestroy()
+    }
+
+    private fun editBackState() = CharacterEditBackState(
+        phase = editPhase,
+        dirty = characterEditDraftChanged(openingDraft, draft),
+        modal = discardPrompt != null,
+        imeVisible = if (::composeView.isInitialized)
+            ViewCompat.getRootWindowInsets(composeView)?.isVisible(WindowInsetsCompat.Type.ime()) else null,
+        windowReady = editBackResumed && hasWindowFocus() && !isFinishing && !isDestroyed,
+        inTaskParent = !isTaskRoot,
+        nativePlatform = usePlatformRootBack && Build.VERSION.SDK_INT >= 34
+    )
+
+    private fun installEditBackOwnership() {
+        val callback = object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() = requestEditBack()
+        }
+        editBackCallback = callback
+        // Register before Compose, once, retaining the older/eInk terminal
+        // policy but adding the same draft guard. No mutation on progress.
+        onBackPressedDispatcher.addCallback(callback)
+        composeView.viewTreeObserver.addOnGlobalLayoutListener(editBackLayoutListener)
+        updateEditBackOwnership()
+    }
+
+    private fun updateEditBackOwnership() {
+        editBackCallback?.isEnabled = !editBackState().allowsPlatformExit()
+    }
+
+    private fun canEditDraft(): Boolean = characterEditAllowsMutation(
+        editPhase, discardPrompt != null, !isFinishing && !isDestroyed
+    )
+
+    private fun updateDraft(value: CharacterEditDraft) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            runOnUiThread { updateDraft(value) }
+            return
+        }
+        if (!canEditDraft()) return
+        draft = value
+        updateEditBackOwnership()
+    }
+
+    // Avatar results may arrive asynchronously after a form field changed.
+    // Merge only the returned avatar into the still-live draft on Main.
+    private fun updateAvatar(value: String) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            runOnUiThread { updateAvatar(value) }
+            return
+        }
+        if (editPhase != CharacterEditPhase.READY || isFinishing || isDestroyed) return
+        draft = draft.copy(avatar = value)
+        updateEditBackOwnership()
+    }
+
+    private fun requestEditBack() {
+        when (editBackState().terminalAction()) {
+            CharacterEditBackAction.IGNORE, CharacterEditBackAction.WAIT -> Unit
+            CharacterEditBackAction.HIDE_IME ->
+                ViewCompat.getWindowInsetsController(composeView)?.hide(WindowInsetsCompat.Type.ime())
+            CharacterEditBackAction.CONFIRM_DISCARD -> {
+                discardPrompt = draft
+                updateEditBackOwnership()
+            }
+            CharacterEditBackAction.EXIT -> finish()
+        }
+    }
+
+    private fun cancelDiscard() {
+        discardPrompt = null
+        updateEditBackOwnership()
+    }
+
+    private fun confirmDiscard() {
+        val confirmed = characterEditMayDiscard(openingDraft, draft, discardPrompt, editPhase)
+        cancelDiscard()
+        if (confirmed && !isFinishing && !isDestroyed) finish()
     }
 
     private fun refreshSpeechEngines() {
@@ -150,38 +284,70 @@ class BookCharacterEditActivity : BaseActivity<ViewBinding>(
 
     private fun load() {
         lifecycleScope.launch {
-            bookName = withContext(IO) { appDb.bookDao.getBook(bookUrl)?.name.orEmpty() }
-            character = withContext(IO) {
-                val loaded = appDb.bookCharacterDao.getCharacter(characterId)
-                val key = characterBookKey.ifBlank {
-                    loaded?.bookUrl ?: BookCharacterIdentityMigrator.migrate(appDb.bookDao.getBook(bookUrl))
+            try {
+                val requestedBookUrl = bookUrl
+                val requestedKey = characterBookKey
+                val identity = entryIdentity
+                val loaded = withContext(IO) {
+                    check(identity.validRequest())
+                    val book = checkNotNull(appDb.bookDao.getBook(requestedBookUrl))
+                    val existing = if (identity.requestedId > 0L)
+                        checkNotNull(appDb.bookCharacterDao.getCharacter(identity.requestedId)) else null
+                    check(identity.matches(existing?.id, existing?.entityUuid))
+                    // The role library has already migrated its own data.
+                    // A legacy new-role entry can derive the exact saved
+                    // book key read-only; loading never writes role records.
+                    val key = requestedKey.ifBlank { book.characterBookKey() }
+                    check(key.isNotBlank() && book.characterBookKey() == key)
+                    val row = existing?.also {
+                        check(it.bookUrl == key)
+                    } ?: BookCharacter(bookUrl = key)
+                    val httpAll = appDb.httpTTSDao.all
+                    val sel = SpeechVoiceCatalogRepository
+                        .allGroups(applicationContext, httpAll, includeArchived = false, includeDisabledPlugins = false)
+                        .map { CharacterSpeechEngineUi(it) }
+                    val all = SpeechVoiceCatalogRepository
+                        .allGroups(applicationContext, httpAll, includeArchived = true, includeDisabledPlugins = true)
+                        .map { CharacterSpeechEngineUi(it) }
+                    LoadedCharacterEdit(book.name, key, row, sel, all)
                 }
-                characterBookKey = key
-                loaded ?: BookCharacter(bookUrl = key)
+                if (isFinishing || isDestroyed || editPhase != CharacterEditPhase.LOADING) return@launch
+                bookName = loaded.bookName
+                characterBookKey = loaded.bookKey
+                character = loaded.row
+                speechEngines = loaded.selectable
+                allCatalogSpeechEngines = loaded.allCatalog
+                val freshDraft = character.toDraft()
+                draft = freshDraft
+                openingDraft = freshDraft
+                editPhase = CharacterEditPhase.READY
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (!isFinishing && !isDestroyed) editPhase = CharacterEditPhase.LOAD_FAILED
+            } finally {
+                updateEditBackOwnership()
             }
-            val (selectable, catalogAll) = withContext(IO) {
-                val httpAll = appDb.httpTTSDao.all
-                val sel = SpeechVoiceCatalogRepository
-                    .allGroups(applicationContext, httpAll, includeArchived = false, includeDisabledPlugins = false)
-                    .map { CharacterSpeechEngineUi(it) }
-                val all = SpeechVoiceCatalogRepository
-                    .allGroups(applicationContext, httpAll, includeArchived = true, includeDisabledPlugins = true)
-                    .map { CharacterSpeechEngineUi(it) }
-                sel to all
-            }
-            speechEngines = selectable
-            allCatalogSpeechEngines = catalogAll
-            draft = character.toDraft()
         }
     }
 
+    private data class LoadedCharacterEdit(
+        val bookName: String,
+        val bookKey: String,
+        val row: BookCharacter,
+        val selectable: List<CharacterSpeechEngineUi>,
+        val allCatalog: List<CharacterSpeechEngineUi>
+    )
+
     private fun save() {
-        val original = character
+        if (!canEditDraft()) return
+        val original = character.copy()
         val draftAtSave = draft
         val bookUrlAtSave = bookUrl
         val bookKeyAtSave = characterBookKey
+        val identityAtSave = entryIdentity
         val name = draftAtSave.name.trim()
-        if (characterBookKey.isBlank()) {
+        if (bookKeyAtSave.isBlank()) {
             toastOnUi("当前书籍不存在")
             return
         }
@@ -189,80 +355,116 @@ class BookCharacterEditActivity : BaseActivity<ViewBinding>(
             toastOnUi("角色名称不能为空")
             return
         }
+        editPhase = CharacterEditPhase.SAVING
+        updateEditBackOwnership()
         lifecycleScope.launch {
-            val now = System.currentTimeMillis()
-            var failure = "已存在同名角色"
-            val result = withContext(IO) {
-                val duplicated = appDb.bookCharacterDao.getCharacter(characterBookKey, name)
-                    ?.takeIf { it.id != original.id }
-                if (duplicated != null) {
-                    return@withContext false
+            var committed = false
+            try {
+                committed = saveDraft(original, draftAtSave, bookUrlAtSave, bookKeyAtSave, identityAtSave, name)
+                if (committed && !isFinishing && !isDestroyed) {
+                    // A successful DB write must never reopen the save gate
+                    // if post-commit playback notification fails.
+                    runCatching { ReadAloudConfigChangeNotifier.notifySpeech() }
+                        .onFailure { toastOnUi("角色已保存，朗读设置将在下次刷新") }
+                    setResult(RESULT_OK)
+                    finish()
                 }
-                val saving = (if (draftAtSave.voiceSelectionChanged) original.withManualVoiceRoute(draftAtSave.speechRouteJson) else original).copy(
-                    bookUrl = characterBookKey,
-                    name = name,
-                    avatar = draftAtSave.avatar.trim(),
-                    gender = BookCharacter.normalizeGender(draftAtSave.gender),
-                    roleLevel = draftAtSave.roleLevel.coerceIn(
-                        BookCharacter.ROLE_NORMAL,
-                        BookCharacter.ROLE_MAIN
-                    ),
-                    roleLevelSource = if (draftAtSave.roleLevelSelected) BookCharacter.ROLE_LEVEL_SOURCE_MANUAL else original.roleLevelSource,
-                    identity = draftAtSave.identity.trim(),
-                    skills = draftAtSave.skills.trim(),
-                    attributes = BookCharacterProfileMeta.mergeAgeIntoAttributes(
-                        draftAtSave.age,
-                        draftAtSave.attributes
-                    ),
-                    appearance = draftAtSave.appearance.trim(),
-                    personality = draftAtSave.personality.trim(),
-                    biography = draftAtSave.biography.trim(),
-                    sortOrder = original.sortOrder.takeIf { it > 0 }
-                        ?: ((appDb.bookCharacterDao.maxCharacterOrder(characterBookKey) ?: -1) + 1),
-                    createdAt = original.createdAt.takeIf { it > 0 } ?: now,
-                    updatedAt = now
-                )
-                try {
-                    // The outer edit form owns its own draft. A changed
-                    // explicit voice needs the same local catalog/availability
-                    // proof as the direct role card; unchanged historical
-                    // references and explicit default resets keep old behavior.
-                    val explicitVoiceGuard = if (draftAtSave.voiceSelectionChanged &&
-                        saving.speechRouteJson.isNotBlank()) {
-                        check(original.id <= 0L || original.bookUrl == bookKeyAtSave) {
-                            "角色资料已变化，请重新打开角色"
-                        }
-                        requireCurrentExplicitRoleBookScope(bookUrlAtSave, bookKeyAtSave, saving.bookUrl)
-                        prepareExplicitCharacterRoute(applicationContext, saving.speechRouteJson)
-                    } else null
-                    SpeechSelection.commitCharacterReference(original.takeIf { it.id > 0 }, saving) {
-                        if (explicitVoiceGuard != null) {
-                            // Recheck inside the existing Room CAS transaction,
-                            // before the single insert/update. No provider calls.
-                            requireCurrentExplicitRoleBookScope(bookUrlAtSave, bookKeyAtSave, saving.bookUrl)
-                            explicitVoiceGuard()
-                        }
-                        if (saving.id > 0) appDb.bookCharacterDao.updateCharacter(saving)
-                        else appDb.bookCharacterDao.insertCharacter(saving)
-                        true
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: android.database.sqlite.SQLiteConstraintException) {
-                    false
-                } catch (e: Exception) {
-                    failure = e.localizedMessage ?: "未能保存角色配音，请重新选择"
-                    false
-                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (!committed && !isFinishing && !isDestroyed) toastOnUi("未能保存角色资料，请重试")
+            } finally {
+                if (!committed && !isFinishing && !isDestroyed) editPhase = CharacterEditPhase.READY
+                updateEditBackOwnership()
             }
-            if (!result) {
-                toastOnUi(failure)
-                return@launch
-            }
-            ReadAloudConfigChangeNotifier.notifySpeech()
-            setResult(RESULT_OK)
-            finish()
         }
+    }
+
+    private suspend fun saveDraft(
+        original: BookCharacter,
+        draftAtSave: CharacterEditDraft,
+        bookUrlAtSave: String,
+        bookKeyAtSave: String,
+        identityAtSave: CharacterEditEntryIdentity,
+        name: String
+    ): Boolean {
+        val now = System.currentTimeMillis()
+        var failure = "已存在同名角色"
+        val result = withContext(IO) {
+            requireCurrentExplicitRoleBookScope(bookUrlAtSave, bookKeyAtSave, original.bookUrl)
+            // Recheck the caller-held identity against both the immutable
+            // opening row and the fresh persisted row before the existing CAS.
+            // For a new role there must never be an expected UUID extra.
+            check(original.id == identityAtSave.requestedId)
+            if (original.id == 0L) check(original.entityUuid.isBlank())
+            val opening = original.takeIf { it.id > 0L }
+            check(identityAtSave.matches(opening?.id, opening?.entityUuid))
+            val fresh = if (identityAtSave.requestedId > 0L)
+                appDb.bookCharacterDao.getCharacter(identityAtSave.requestedId) else null
+            check(identityAtSave.matches(fresh?.id, fresh?.entityUuid))
+            if (fresh != null) check(fresh.bookUrl == bookKeyAtSave)
+            val duplicated = appDb.bookCharacterDao.getCharacter(bookKeyAtSave, name)
+                ?.takeIf { it.id != original.id }
+            if (duplicated != null) {
+                return@withContext false
+            }
+            val saving = (if (draftAtSave.voiceSelectionChanged) original.withManualVoiceRoute(draftAtSave.speechRouteJson) else original).copy(
+                bookUrl = bookKeyAtSave,
+                name = name,
+                avatar = draftAtSave.avatar.trim(),
+                gender = BookCharacter.normalizeGender(draftAtSave.gender),
+                roleLevel = draftAtSave.roleLevel.coerceIn(
+                    BookCharacter.ROLE_NORMAL,
+                    BookCharacter.ROLE_MAIN
+                ),
+                roleLevelSource = if (draftAtSave.roleLevelSelected) BookCharacter.ROLE_LEVEL_SOURCE_MANUAL else original.roleLevelSource,
+                identity = draftAtSave.identity.trim(),
+                skills = draftAtSave.skills.trim(),
+                attributes = BookCharacterProfileMeta.mergeAgeIntoAttributes(
+                    draftAtSave.age,
+                    draftAtSave.attributes
+                ),
+                appearance = draftAtSave.appearance.trim(),
+                personality = draftAtSave.personality.trim(),
+                biography = draftAtSave.biography.trim(),
+                sortOrder = original.sortOrder.takeIf { it > 0 }
+                    ?: ((appDb.bookCharacterDao.maxCharacterOrder(bookKeyAtSave) ?: -1) + 1),
+                createdAt = original.createdAt.takeIf { it > 0 } ?: now,
+                updatedAt = now
+            )
+            try {
+                // The outer edit form owns its own draft. A changed
+                // explicit voice needs the same local catalog/availability
+                // proof as the direct role card; unchanged historical
+                // references and explicit default resets keep old behavior.
+                val explicitVoiceGuard = if (draftAtSave.voiceSelectionChanged &&
+                    saving.speechRouteJson.isNotBlank()) {
+                    check(original.id <= 0L || original.bookUrl == bookKeyAtSave) {
+                        "角色资料已变化，请重新打开角色"
+                    }
+                    requireCurrentExplicitRoleBookScope(bookUrlAtSave, bookKeyAtSave, saving.bookUrl)
+                    prepareExplicitCharacterRoute(applicationContext, saving.speechRouteJson)
+                } else null
+                SpeechSelection.commitCharacterReference(original.takeIf { it.id > 0 }, saving) {
+                    // All outer writes must retain the same actual saved
+                    // book scope. Keep full-row CAS and explicit-route guard.
+                    requireCurrentExplicitRoleBookScope(bookUrlAtSave, bookKeyAtSave, saving.bookUrl)
+                    explicitVoiceGuard?.invoke()
+                    if (saving.id > 0) appDb.bookCharacterDao.updateCharacter(saving)
+                    else appDb.bookCharacterDao.insertCharacter(saving)
+                    true
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: android.database.sqlite.SQLiteConstraintException) {
+                false
+            } catch (e: Exception) {
+                failure = e.localizedMessage ?: "未能保存角色配音，请重新选择"
+                false
+            }
+        }
+        if (!result && !isFinishing && !isDestroyed) toastOnUi(failure)
+        return result
     }
 
     private fun showOnlineAvatarDialog() {
@@ -275,7 +477,7 @@ class BookCharacterEditActivity : BaseActivity<ViewBinding>(
             okButton {
                 val value = dialogBinding.editView.text?.toString()?.trim().orEmpty()
                 if (value.isNotBlank()) {
-                    draft = draft.copy(avatar = value)
+                    updateAvatar(value)
                 }
             }
             cancelButton()
@@ -400,7 +602,7 @@ class BookCharacterEditActivity : BaseActivity<ViewBinding>(
             withContext(IO) {
                 AiImageGalleryManager.setFavorite(image.id, true, null)
             }
-            draft = draft.copy(avatar = AiImageGalleryManager.imageUri(image.id))
+            updateAvatar(AiImageGalleryManager.imageUri(image.id))
             toastOnUi("已设置角色头像")
         }
     }
@@ -462,7 +664,7 @@ class BookCharacterEditActivity : BaseActivity<ViewBinding>(
             }
             waitDialog.dismiss()
             result.onSuccess { image ->
-                draft = draft.copy(avatar = AiImageGalleryManager.imageUri(image.id))
+                updateAvatar(AiImageGalleryManager.imageUri(image.id))
                 toastOnUi("已生成并收藏角色头像")
             }.onFailure {
                 toastOnUi("生成角色头像失败：${it.localizedMessage ?: it.javaClass.simpleName}")
@@ -472,7 +674,7 @@ class BookCharacterEditActivity : BaseActivity<ViewBinding>(
 
     private fun copyAvatar(uri: Uri) {
         if (uri.scheme?.lowercase() in listOf("http", "https")) {
-            draft = draft.copy(avatar = uri.toString())
+            updateAvatar(uri.toString())
             return
         }
         readUri(uri) { fileDoc, inputStream ->
@@ -491,7 +693,7 @@ class BookCharacterEditActivity : BaseActivity<ViewBinding>(
                     FileOutputStream(file).use { outputStream ->
                         inputStream.copyTo(outputStream)
                     }
-                    draft = draft.copy(avatar = file.absolutePath)
+                    updateAvatar(file.absolutePath)
                 }
             }.onFailure {
                 toastOnUi(it.localizedMessage ?: "头像导入失败")

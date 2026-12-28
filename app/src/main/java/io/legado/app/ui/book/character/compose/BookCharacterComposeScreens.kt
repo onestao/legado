@@ -839,17 +839,27 @@ fun CharacterEditScreen(
     onPickGalleryAvatar: () -> Unit,
     onRegenerateAvatar: () -> Unit,
     onClearAvatar: () -> Unit,
-    bookName: String = ""
+    bookName: String = "",
+    editUnavailableText: String? = null,
+    discardPromptVisible: Boolean = false,
+    onCancelDiscard: () -> Unit = {},
+    onConfirmDiscard: () -> Unit = {}
 ) {
     val style = rememberCharacterStyle()
     CharacterScaffold(
         title = title,
         onBack = onBack,
         actions = {
-            KnowledgeTextAction(onClick = onSave) { Text("保存", color = style.colors.accent) }
+            if (editUnavailableText == null) {
+                KnowledgeTextAction(onClick = onSave) { Text("保存", color = style.colors.accent) }
+            }
         }
     ) {
-        LazyColumn(
+        if (editUnavailableText != null) {
+            // Loading/saving/error owns the outer form. Do not expose editable
+            // fields or a second save action while its transition is pending.
+            EmptyCharacterCard(editUnavailableText)
+        } else LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
                 .imePadding()
@@ -903,6 +913,18 @@ fun CharacterEditScreen(
             }
         }
     }
+    if (discardPromptVisible) AlertDialog(
+        onDismissRequest = onCancelDiscard,
+        title = { Text("放弃未保存的角色修改？") },
+        text = { Text("角色资料和草稿配音尚未保存。") },
+        confirmButton = {
+            KnowledgeTextAction(onClick = onConfirmDiscard) { Text("放弃") }
+        },
+        dismissButton = {
+            KnowledgeTextAction(onClick = onCancelDiscard) { Text("继续编辑") }
+        },
+        containerColor = style.colors.card
+    )
 }
 
 @Composable

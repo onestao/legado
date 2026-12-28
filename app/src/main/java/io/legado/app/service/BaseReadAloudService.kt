@@ -27,6 +27,7 @@ import androidx.core.app.NotificationCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.media.AudioFocusRequestCompat
 import androidx.media.AudioManagerCompat
+import io.legado.app.ui.book.read.config.RoleVoiceAudition
 import io.legado.app.R
 import io.legado.app.base.BaseService
 import io.legado.app.constant.AppConst
@@ -178,6 +179,7 @@ abstract class BaseReadAloudService : BaseService(),
         private var suppressNextStopEvent = false
         @Volatile
         private var activeInstance: BaseReadAloudService? = null
+        internal fun hasLiveVoicePreviewBlocker(): Boolean = activeInstance != null || isRun
         private val playbackStateMutationVersion = AtomicLong(0L)
         @Volatile
         private var previewPauseToken: Long? = null
@@ -546,6 +548,7 @@ abstract class BaseReadAloudService : BaseService(),
     @SuppressLint("WakelockTimeout")
     override fun onCreate() {
         super.onCreate()
+        RoleVoiceAudition.onReadingServiceStarting()
         // Transfer only lock ownership; the existing playback handoff remains unchanged.
         val previousLockOwner = activeInstance
         previousLockOwner?.takeIf { it !== this }?.explicitStartOrigin?.revoke()
