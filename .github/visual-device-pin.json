@@ -1,27 +1,26 @@
 {
   "build_branch": "compose",
-  "build_run": 52311117786,
-  "build_head": "2a4128dd2dd301adba9ba03201b101372f8df883",
+  "build_run": 52324626260,
+  "build_head": "77f70af428c7b1fc9f243dfda3b0bd0adfdb244c",
   "artifact_name": "legado-debug-apk-arm64-v8a",
-  "artifact_id": 18058830597,
-  "artifact_bytes": 60553998,
-  "artifact_digest": "sha256:c56ab5d3b79c3ae6e40bd1190edffa581c20431d45055a530d0d3fcea833b32a",
-  "apk_sha256": "084eed71d5252302640a0e678bbdbbe73eaec9b33a1d25616bba81bb64a60a88",
-  "apk_bytes": 66839689,
-  "version_code": 29974445,
-  "version_name": "3.26.12282205debug",
+  "artifact_id": 18062147987,
+  "artifact_bytes": 60582756,
+  "artifact_digest": "sha256:5a9a72e39ab270b82e7105b4f3a5fffcca0fe61767d14024d9c5829748d0788d",
+  "apk_sha256": "3f8823b9534a03c0aeea183f3928c9acfeaa41bf7da34148db13ffb99e80231f",
+  "apk_bytes": 66872458,
+  "version_code": 29974520,
+  "version_name": "3.26.12282320debug",
+  "device_suite": "scoped-player-role-sheet-a11",
   "instrumentation": {
-    "artifact_id": 18055654391,
+    "artifact_id": 18063920456,
     "artifact_name": "legado-device-tests-arm64-v8a",
-    "artifact_bytes": 2909028,
-    "artifact_digest": "sha256:fbbbacc67273bf53548bf731a5697a6959fd6076803ef6e4d6f26ede7bf15dc2",
-    "apk_sha256": "1d199aa4835f451325a9e707f6dc93efdf25e5feaf3fb6390aff7236c1957b97",
-    "apk_bytes": 3020560,
+    "artifact_bytes": 2985997,
+    "artifact_digest": "sha256:cff216e97721454cf139b81d7e57554cd645fe4faf325f8122ad7718fe4e5800",
+    "apk_sha256": "6aac54d8b8a7c95897b6c49bda0b69c5a04f801d4004de68df41903a16c9c3f4",
+    "apk_bytes": 3097671,
     "test_classes": {
-      "outer-role-edit-clean": "io.legado.app.ui.book.character.CharacterEditBackDeviceTest",
-      "outer-role-edit-draft": "io.legado.app.ui.book.character.CharacterEditBackDeviceTest",
-      "role-audition": "io.legado.app.ui.book.character.CharacterVoiceDraftDeviceTest"
+      "player-role-sheet": "io.legado.app.ui.book.read.PlayerRoleSheetDeviceTest",
+      "usage-history-a11": "io.legado.app.ui.book.read.config.UsageHistoryBackDeviceTest"
     }
-  },
-  "device_suite": "scoped-outer-role-edit-audition"
+  }
 }
