@@ -898,4 +898,243 @@ class WorldBookBackDeviceTest {
         requireOffline();check(ownedFixtureMarker())
         metrics.appendText("EXACT_SYNTHETIC_WORLD_BOOKS_REMOVED_OFFLINE_NO_REAL_IMPORT_OR_SERVICE=PASS\n")
     }
+
+    @Test fun actualWorldBookRemainingPopupNestedDraftsAndNativeCommit() {
+        requireFixture()
+        val dir=File(ctx.filesDir,"visual-device-instrumentation/world-book-remainder-a12")
+        check(!dir.exists()&&dir.mkdirs())
+        val metrics=File(dir,"metrics.txt")
+        metrics.writeText("sdk=36 scope=WORLD_BOOK_REMAINDER_A12 parent=ACTUAL_AI_SETTINGS source=GLOBAL_TOUCHSCREEN_AND_SYSTEM_BACK_KEY\n")
+        val gestures=File(dir,"gestures.tsv")
+        gestures.writeText("gesture\twidth\theight\tsafeTop\tsafeBottom\timeBottom\tleftGesture\tx\ty\tendX\tdown\tforwards\treverse\tup\tcancel\n")
+        val states=File(dir,"states.tsv")
+        states.writeText("phase\tuptimeMs\tvalueKind\tfieldFocus\timeVisible\timeBottom\tbackOwned\tstableFrames\n")
+        val prefs=ctx.defaultSharedPreferences
+        // Fresh fixture must have no original raw world-book preference and
+        // no configured AI provider/model. Never touch a real library.
+        check(!prefs.contains(PreferKey.aiWorldBookList)&&AppConfig.aiWorldBookList.isEmpty()&&
+            AppConfig.aiProviderList.isEmpty()&&AppConfig.aiModelConfigList.isEmpty())
+        val token=UUID.randomUUID().toString().take(8)
+        val nameA="World fixture A $token";val nameB="World fixture B $token"
+        val entry=AiWorldBookEntry(title="Fixture entry $token",content="Synthetic entry not for a provider",keys=listOf("fixture"))
+        val a=AiWorldBookConfig(name=nameA,description="Fixture A",order=0,entries=listOf(entry))
+        val b=AiWorldBookConfig(name=nameB,description="Fixture B",order=1)
+        val savedDesign=prefs.all.filterKeys{it in UiDesignPreferences.keys}
+        val oldEink=AppConfig.isEInkMode
+        var expected:List<AiWorldBookConfig>?=null
+        var expectedRaw:String?=null
+        val app=ctx.applicationContext as Application
+        val tracker=object:Application.ActivityLifecycleCallbacks{
+            override fun onActivityCreated(a:Activity,b:Bundle?){}
+            override fun onActivityStarted(a:Activity){}
+            override fun onActivityResumed(a:Activity){resumed.set(a)}
+            override fun onActivityPaused(a:Activity){resumed.compareAndSet(a,null)}
+            override fun onActivityStopped(a:Activity){}
+            override fun onActivitySaveInstanceState(a:Activity,b:Bundle){}
+            override fun onActivityDestroyed(a:Activity){resumed.compareAndSet(a,null)}
+        }
+        main("register world-book fixture"){app.registerActivityLifecycleCallbacks(tracker)}
+        try {
+            main("seed exact synthetic worldbooks"){
+                check(ownedFixtureMarker()&&!prefs.contains(PreferKey.aiWorldBookList)&&AppConfig.aiWorldBookList.isEmpty())
+                AppConfig.isEInkMode=false
+                UiDesignPreferences.write(ctx,UiDesignPreferences.read(ctx).copy(engine=UiDesignEngine.MATERIAL_EXPRESSIVE,glass=false))
+                AppConfig.aiWorldBookList=listOf(a,b)
+                expected=AppConfig.aiWorldBookList
+                expectedRaw=checkNotNull(prefs.getString(PreferKey.aiWorldBookList,null))
+                check(expected!!.map{it.id}.toSet()==setOf(a.id,b.id)&&
+                    expected!!.single{it.id==a.id}.entries.single().id==entry.id)
+            }
+            fun unchanged(){
+                check(ownedFixtureMarker()&&AppConfig.aiWorldBookList==expected&&
+                    prefs.getString(PreferKey.aiWorldBookList,null)==expectedRaw)
+                assertFalse(BaseReadAloudService.isRun);assertFalse(AudioPlayService.isRun)
+            }
+            unchanged()
+            val intent=Intent(ctx,ConfigActivity::class.java).putExtra("configTag",ConfigTag.AI_CONFIG)
+            ActivityScenario.launch<ConfigActivity>(intent).use{scenario->
+                val parent=page(ConfigActivity::class.java);val task=parent.taskId
+                var fragment:AiConfigFragment?=null
+                await("actual AI settings fragment"){
+                    fragment=main("exact AI settings owner"){
+                        parent.supportFragmentManager.findFragmentById(R.id.configFrameLayout) as? AiConfigFragment
+                    }
+                    fragment!=null
+                }
+                val exactFragment=checkNotNull(fragment)
+                fun awaitParent(){
+                    assertSame(parent,page(ConfigActivity::class.java))
+                    var previous:VisibleRect?=null;var stable=0
+                    await("settled actual AI settings and world-book entry"){
+                        nextFrame()
+                        val current=main("same AI settings fragment"){
+                            check(parent.intent.getStringExtra("configTag")==ConfigTag.AI_CONFIG&&
+                                parent.supportFragmentManager.findFragmentById(R.id.configFrameLayout)===exactFragment)
+                            focusedNodes(parent).singleOrNull{it.text("世界书管理")&&rect(it)!=null}?.let(::rect)
+                        }
+                        stable=if(current!=null&&current==previous)stable+1 else if(current!=null)1 else 0
+                        previous=current;stable>=3
+                    }
+                }
+                var child:AiWorldBookManageActivity?=null
+                try{
+                    scrollForWorldBookRow(parent);awaitParent();capture(dir,"parent-before")
+                    click(parent,"世界书管理",false,requireTouchTarget=true)
+                    val owned=page(AiWorldBookManageActivity::class.java);child=owned
+                    assertEquals(task,owned.taskId);assertFalse(owned.isTaskRoot)
+                    val before=rootField(owned,"",nameA,nameB,entry.title,false,quiet=true)
+                    check(visibleText(owned,nameB));unchanged()
+                    stateReceipt(states,"remainder-before","EMPTY",before,true)
+                    snapshot(dir,"remainder-before",window=true)
+                    // The actual focusable popup sits away from both display
+                    // edges; a left-edge DOWN outside can dismiss it by an
+                    // outside-touch route before Back is completed. Exercise
+                    // genuine global system BACK key, not an outside touch,
+                    // and do not claim a native predictive gesture for it.
+                    click(owned,"新增",false,matchDescription=true)
+                    val menu=awaitPopup(owned,menuLabels);capture(dir,"add-menu")
+                    check(popupOwner(owned,menuLabels)===menu);unchanged()
+                    val downTime=SystemClock.uptimeMillis()
+                    fun sendBackKey(action:Int) {
+                        val e=android.view.KeyEvent(downTime,SystemClock.uptimeMillis(),action,
+                            android.view.KeyEvent.KEYCODE_BACK,0,0,
+                            android.view.KeyCharacterMap.VIRTUAL_KEYBOARD,0,0,InputDevice.SOURCE_KEYBOARD)
+                        assertTrue("actual global BACK key rejected",bounded("physical button-style global BACK") {
+                            inst.uiAutomation.injectInputEvent(e,true)
+                        })
+                    }
+                    sendBackKey(android.view.KeyEvent.ACTION_DOWN)
+                    sendBackKey(android.view.KeyEvent.ACTION_UP)
+                    rootField(owned,"",nameA,nameB,entry.title,false,quiet=true)
+                    assertSame(owned,page(AiWorldBookManageActivity::class.java))
+                    check(popupOwner(owned,menuLabels)==null && visibleText(owned,nameB));unchanged()
+                    capture(dir,"add-menu-cancelled")
+                    File(dir,"key-back.tsv").writeText("stage\tsource\tkeyCode\tdown\tup\n"+
+                        "add-popup-back\tKEYBOARD\t4\t1\t1\n")
+                    metrics.appendText("GLOBAL_SYSTEM_BACK_KEY_DISMISSES_ADD_POPUP_ONLY_NO_IMPORT=PASS\n")
+
+                    // Filter exactly one synthetic book, preserving this raw
+                    // query throughout all nested return and discard paths.
+                    enterRaw(owned,null,"",nameA)
+                    gesture("root-filter-ime",geometry(owned),gestures)
+                    val filtered=rootField(owned,nameA,nameA,nameB,entry.title,false)
+                    unchanged();stateReceipt(states,"root-filtered","FILTER",filtered,true)
+
+                    click(owned,"编辑",false)
+                    awaitTitle(owned,"编辑世界书")
+                    stableField(owned,"名称",nameA){it.imeVisible==0&&it.backOwned}
+                    gesture("clean-book-back",geometry(owned),gestures)
+                    val cleanReturn=rootField(owned,nameA,nameA,nameB,entry.title,false)
+                    unchanged();stateReceipt(states,"clean-book-return","FILTER",cleanReturn,true)
+                    capture(dir,"clean-book-return")
+                    metrics.appendText("CLEAN_NESTED_BACK_RETURNS_LOCAL_LIST_WITH_QUERY_NO_WRITE=PASS\n")
+
+                    fun exerciseDirty(prefix:String,title:String,label:String,original:String,changed:String,
+                                      expanded:Boolean) {
+                        awaitTitle(owned,title)
+                        val dirty=enterRaw(owned,label,original,changed)
+                        unchanged()
+                        check(dirty.point.left>1f) // actual global edge is outside the editable field
+                        gesture("$prefix-ime",geometry(owned),gestures)
+                        val hiddenDraft=stableField(owned,label,changed){it.imeVisible==0&&it.imeBottom==0&&it.backOwned}
+                        unchanged();stateReceipt(states,"$prefix-ime-hidden","DIRTY",hiddenDraft,true)
+                        gesture("$prefix-dirty-back",geometry(owned),gestures)
+                        awaitPopup(owned,discardLabels);unchanged();capture(dir,"$prefix-discard-prompt")
+                        click(owned,"继续编辑",false)
+                        awaitTitle(owned,title)
+                        val retained=stableField(owned,label,changed){it.imeVisible==0&&it.imeBottom==0&&it.backOwned}
+                        unchanged();stateReceipt(states,"$prefix-retained","DIRTY",retained,true)
+                        capture(dir,"$prefix-retained")
+                        gesture("$prefix-discard-back",geometry(owned),gestures)
+                        awaitPopup(owned,discardLabels);unchanged()
+                        click(owned,"放弃",false)
+                        val returned=rootField(owned,nameA,nameA,nameB,entry.title,expanded)
+                        unchanged();stateReceipt(states,"$prefix-returned","FILTER",returned,true)
+                        capture(dir,"$prefix-returned")
+                    }
+
+                    click(owned,"编辑",false)
+                    // Exact trailing whitespace is dirty even though the old
+                    // save normalization would trim it from the name.
+                    exerciseDirty("book","编辑世界书","名称",nameA,nameA+" ",false)
+                    metrics.appendText("DIRTY_BOOK_RAW_WHITESPACE_CONTINUE_RETAINS_DISCARD_LOCAL_NO_WRITE=PASS\n")
+
+                    clickCardName(owned,nameA)
+                    rootField(owned,nameA,nameA,nameB,entry.title,true)
+                    click(owned,"新增条目",false)
+                    exerciseDirty("entry","新增条目","条目名称","","Fixture unsaved entry ",true)
+                    metrics.appendText("DIRTY_ENTRY_CONTINUE_RETAINS_DISCARD_PRESERVES_EXPANSION_NO_WRITE=PASS\n")
+
+                    // Open the paste editor but never submit or start any import.
+                    click(owned,"新增",false,matchDescription=true)
+                    awaitPopup(owned,menuLabels)
+                    click(owned,"粘贴导入",false)
+                    exerciseDirty("paste","导入世界书 JSON","JSON",""," {\"fixture\":true} ",true)
+                    metrics.appendText("DIRTY_PASTE_JSON_CONTINUE_RETAINS_DISCARD_NO_IMPORT=PASS\n")
+
+                    val originalExport=AiWorldBookManager.exportStandardWorldBook(
+                        checkNotNull(expected).single{it.id==a.id}).toString(2)
+                    click(owned,"导出",false)
+                    exerciseDirty("export","$nameA · 导出 JSON","JSON",originalExport,originalExport+" ",true)
+                    metrics.appendText("DIRTY_EXPORT_JSON_CONTINUE_RETAINS_DISCARD_NO_WRITE=PASS\n")
+
+                    // Return to quiet root. The expanded row was retained by
+                    // every nested return; collapse it explicitly for a clear
+                    // two-record native preview, not as part of Back.
+                    clickCardName(owned,nameA)
+                    rootField(owned,nameA,nameA,nameB,entry.title,false)
+                    gesture("root-filter-clear",geometry(owned),gestures)
+                    val ready=rootField(owned,"",nameA,nameB,entry.title,false,quiet=true)
+                    assertTrue(visibleText(owned,nameB));unchanged()
+                    stateReceipt(states,"quiet-before-commit","EMPTY",ready,true)
+                    snapshot(dir,"quiet-before-commit",window=true)
+                    gesture("quiet-commit",geometry(owned),gestures){
+                        val r=sameRoot(owned,"");assertFalse(r.backOwned);unchanged()
+                        stateReceipt(states,"quiet-commit-held","EMPTY",r,false)
+                        snapshot(dir,"quiet-commit-held",window=true)
+                    }
+                    awaitParent()
+                    assertTrue(main("exact world-book child terminal"){owned.isFinishing||owned.isDestroyed})
+                    unchanged();snapshot(dir,"parent-return",window=true)
+                    metrics.appendText("QUIET_NATIVE_COMMIT_EXACT_AI_SETTINGS_PARENT_RECORDS_UNCHANGED=PASS\n")
+                }finally{
+                    child?.let{owned->main("teardown only exact world-book child"){
+                        if(!owned.isFinishing&&!owned.isDestroyed&&owned.taskId==task)owned.finish()
+                    }}
+                }
+            }
+        }finally{
+            main("unregister world-book fixture"){app.unregisterActivityLifecycleCallbacks(tracker)}
+            try{
+                main("remove only exact synthetic worldbooks"){
+                    // If unexpected data appeared, fail closed and leave it
+                    // untouched; the disposable guest is the teardown boundary.
+                    val actual=AppConfig.aiWorldBookList
+                    if(expected!=null) {
+                        check(ownedFixtureMarker()&&actual==expected&&
+                            prefs.getString(PreferKey.aiWorldBookList,null)==expectedRaw)
+                        AppConfig.aiWorldBookList=emptyList()
+                    }
+                    check(AppConfig.aiWorldBookList.isEmpty()&&!prefs.contains(PreferKey.aiWorldBookList))
+                }
+            }finally{
+                AppConfig.isEInkMode=oldEink
+                assertTrue(prefs.edit().also{editor->
+                    UiDesignPreferences.keys.forEach{editor.remove(it)}
+                    savedDesign.forEach{(k,v)->when(v){
+                        is Boolean->editor.putBoolean(k,v)
+                        is String->editor.putString(k,v)
+                        is Int->editor.putInt(k,v)
+                        is Long->editor.putLong(k,v)
+                        is Float->editor.putFloat(k,v)
+                        is Set<*>->editor.putStringSet(k,v.filterIsInstance<String>().toSet())
+                        else->error("unsupported fixture design preference")
+                    }}
+                }.commit())
+                assertEquals(savedDesign,prefs.all.filterKeys{it in UiDesignPreferences.keys})
+            }
+        }
+        requireOffline();check(ownedFixtureMarker())
+        metrics.appendText("EXACT_SYNTHETIC_WORLD_BOOKS_REMOVED_OFFLINE_NO_REAL_IMPORT_OR_SERVICE=PASS\n")
+    }
 }

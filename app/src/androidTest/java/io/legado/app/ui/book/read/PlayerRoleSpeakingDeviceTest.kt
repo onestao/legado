@@ -33,6 +33,7 @@ import io.legado.app.data.entities.AiReadAloudRoleCache
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookCharacter
 import io.legado.app.data.entities.HttpTTS
+import io.legado.app.help.DefaultData
 import io.legado.app.help.ai.AiReadAloudRoleService
 import io.legado.app.help.ai.AiTaskKeepAlive
 import io.legado.app.help.book.BookHelp
@@ -44,6 +45,10 @@ import io.legado.app.help.readaloud.ReadAloudPlaybackState
 import io.legado.app.help.readaloud.ReadAloudRoleCueReceipt
 import io.legado.app.help.readaloud.ReadAloudRoleIdentity
 import io.legado.app.help.readaloud.role.ReadAloudRolePreprocessor
+import io.legado.app.help.readaloud.plugin.TtsPluginManager
+import io.legado.app.help.readaloud.speech.SpeechVoiceCatalogRepository
+import io.legado.app.help.readaloud.speech.SpeechVoiceGroupRepository
+import io.legado.app.help.readaloud.speech.TtsEngineMetadataStore
 import io.legado.app.help.readaloud.speech.SpeechRoute
 import io.legado.app.model.ReadAloud
 import io.legado.app.model.ReadBook
@@ -385,8 +390,35 @@ class PlayerRoleSpeakingDeviceTest {
         require(Build.VERSION.SDK_INT==36&&(Build.FINGERPRINT.lowercase().contains("generic")||Build.MODEL.lowercase().contains("sdk")))
         check(fixtureOwner()&&!AiTaskKeepAlive.hasActiveTasksForRestore()&&ReadBook.book==null&&ReadBook.callBack==null&&
             !BaseReadAloudService.isRun&&!AudioPlayService.isRun&&!audio.isMusicActive)
-        check(AppConfig.aiProviderList.isEmpty()&&AppConfig.aiModelConfigList.isEmpty()&&appDb.httpTTSDao.all.isEmpty())
+        check(AppConfig.aiProviderList.isEmpty()&&AppConfig.aiModelConfigList.isEmpty()&&
+            TtsPluginManager.allProviders(includeDisabled=true).isEmpty()) { "non-fresh provider admission" }
         check(!out.exists()&&out.mkdirs())
+        // DefaultData.upVersion() imports the packaged rows asynchronously on
+        // first start. A momentarily empty table is not a fresh baseline.
+        // Only the exact same-process asset objects are admissible, no user rows.
+        val shipped=DefaultData.httpTTS.map { it.copy() }.sortedBy { it.id }
+        check(shipped.map { it.id }.toSet()==setOf(-100L,-29L,1768175007437L)&&shipped.size==3) {
+            "unexpected shipped HTTP fixture baseline"
+        }
+        // The asset omits lastUpdateTime: parsing assigns runtime time.
+        // Authenticate every other field against the packaged source, then
+        // preserve the exact persisted baseline INCLUDING its timestamp.
+        fun matchesShipped(row:HttpTTS)=row.lastUpdateTime>0L&&shipped.any{
+            it.id==row.id&&row.copy(lastUpdateTime=it.lastUpdateTime)==it
+        }
+        var stableBundled=0
+        var priorBundled:List<HttpTTS>?=null
+        var verifiedBundled:List<HttpTTS>?=null
+        await("exact shipped HTTP rows initialized",15_000) {
+            val rows=appDb.httpTTSDao.all.sortedBy { it.id }.map{it.copy()}
+            check(rows.all(::matchesShipped)) { "non-bundled HTTP row at fixture admission" }
+            val complete=rows.size==shipped.size&&rows.map{it.id}==shipped.map{it.id}
+            stableBundled=if(complete&&rows==priorBundled)stableBundled+1 else if(complete)1 else 0
+            priorBundled=rows
+            if(stableBundled>=3)verifiedBundled=rows
+            stableBundled>=3
+        }
+        val bundled=checkNotNull(verifiedBundled)
         val pref=ctx.defaultSharedPreferences
         val keys=setOf(PreferKey.syncBookProgress,PreferKey.syncBookProgressPlus,PreferKey.ttsEngine,
             PreferKey.ttsTimer,PreferKey.ttsFollowSys,PreferKey.streamReadAloudAudio,PreferKey.ignoreAudioFocus,
@@ -400,8 +432,9 @@ class PlayerRoleSpeakingDeviceTest {
             PreferKey.aiReadAloudRoleMode,PreferKey.aiReadAloudRoleFirstResponseTimeoutSeconds,
             PreferKey.aiReadAloudAutoCreateCharacters,PreferKey.aiReadAloudAutoCreateAvatar,PreferKey.readAloudAutoExpandPlayer)
         val saved=pref.all.filterKeys{it in keys}
+        val archiveBefore=bundled.associate{it.id to TtsEngineMetadataStore.isHttpArchived(it.id)}
         val oldEngine=AppConfig.textReadEngine;val oldHttp=ReadAloud.httpTTS
-        check(oldHttp==null)
+        check(oldHttp==null||bundled.any{it==oldHttp}) { "unexpected current HTTP route at admission" }
         val helpKeys=listOf("readHelpVersion","readMenuHelpVersion")
         val helpSaved=LocalConfig.all.filterKeys{it in helpKeys}
         val cacheDirs=listOf(File(ctx.cacheDir,"httpTTS"),File(ctx.cacheDir,"httpTTS_cache"))
@@ -419,10 +452,18 @@ class PlayerRoleSpeakingDeviceTest {
         val server=try{MarkerLoopback()}catch(t:Throwable){check(file.delete());throw t}
         var book:Book?=null;var actor:BookCharacter?=null;var reader:ReadBookActivity?=null
         var narratorSource:HttpTTS?=null;var roleSource:HttpTTS?=null
+        var primaryFailure:Throwable?=null
+        var phase="setup"
+        var cleanupPhase="stop"
+        var firstFailurePhase:String?=null
+        var firstCleanupFailurePhase:String?=null
         val stages=JSONArray()
         fun persist(){File(out,"receipt.json").writeText(JSONObject().put("scope","ACTUAL_LOCAL_PCM_ROLE_SPEAKING_ONLY")
             .put("stages",stages).put("requests",JSONArray(server.rows()))
-            .put("bodyHashes",JSONObject(server.bodyHashes)).toString(2))}
+            .put("bodyHashes",JSONObject(server.bodyHashes)).apply{
+                firstFailurePhase?.let{put("diagnosticPrimaryFailurePhase",it)}
+                firstCleanupFailurePhase?.let{put("diagnosticCleanupFailurePhase",it)}
+            }.toString(2))}
         fun record(name:String,s:Actual,marker:Boolean?){
             val r=s.receipt
             stages.put(JSONObject().put("stage",name).put("phase",s.state.phase).put("serviceSession",s.state.sessionId)
@@ -437,12 +478,41 @@ class PlayerRoleSpeakingDeviceTest {
             persist()
         }
         try {
+            persist()
             val dummy=AiProviderConfig(name="Fixture role cache key only",baseUrl="http://127.0.0.1:${server.port}/forbidden-ai",apiMode=AI_API_MODE_CHAT_COMPLETIONS)
             check(dummy.apiKey.isNullOrBlank()&&dummy.headers.isNullOrBlank())
             val model=AiModelConfig(providerId=dummy.id,modelId="fixture-speaking-cache-key-only")
-            val primary=route(server,"narrator");narratorSource=primary;appDb.httpTTSDao.insert(primary)
-            val secondary=route(server,"role");roleSource=secondary;appDb.httpTTSDao.insert(secondary)
-            check(primary.id!=secondary.id&&appDb.httpTTSDao.all.map{it.id}.toSet()==setOf(primary.id,secondary.id))
+            phase="archive_exact_bundled"
+            check(appDb.httpTTSDao.all.sortedBy{it.id}==bundled)
+            check(TtsEngineMetadataStore.archiveHttpSources(bundled,"disposable local fixture isolation"){ id ->
+                appDb.httpTTSDao.get(id)?.takeIf{row->bundled.any{it==row}}
+            }.getOrThrow()==bundled.size)
+            check(bundled.all{TtsEngineMetadataStore.isHttpArchived(it.id)})
+            check(appDb.httpTTSDao.all.sortedBy{it.id}==bundled)
+            phase="insert_exact_local_routes"
+            val primary=route(server,"narrator")
+            check(appDb.httpTTSDao.get(primary.id)==null);appDb.httpTTSDao.insert(primary);narratorSource=primary
+            val secondary=route(server,"role")
+            check(appDb.httpTTSDao.get(secondary.id)==null);appDb.httpTTSDao.insert(secondary);roleSource=secondary
+            val localIds=setOf(primary.id,secondary.id)
+            val expectedRows=(bundled+listOf(primary,secondary)).sortedBy{it.id}
+            fun exactLocalRoutes() {
+                val rows=appDb.httpTTSDao.all.sortedBy{it.id}
+                check(primary.id!=secondary.id&&rows==expectedRows) { "exact HTTP fixture row mismatch" }
+                val active=rows.filterNot{TtsEngineMetadataStore.isHttpArchived(it.id)}
+                check(active.map{it.id}.toSet()==localIds&&
+                    active.all{it.url.startsWith("http://127.0.0.1:${server.port}/audio/")&&
+                        it.header.isNullOrBlank()&&it.loginUrl.isNullOrBlank()&&it.loginCheckJs.isNullOrBlank()}&&
+                    bundled.all{TtsEngineMetadataStore.isHttpArchived(it.id)}&&
+                    TtsPluginManager.allProviders(includeDisabled=true).isEmpty()) { "non-local route admission" }
+                val available=SpeechVoiceCatalogRepository.assignableRoutes(active)+SpeechVoiceGroupRepository.assignableRoutes(active)
+                check(available.none{it.engineType==SpeechRoute.ENGINE_PLUGIN||
+                    (it.engineType==SpeechRoute.ENGINE_HTTP&&it.engineValue.toLongOrNull()?.let{ id -> id in localIds }!=true)})
+                check(available.filter{it.engineType==SpeechRoute.ENGINE_HTTP}.mapNotNull{it.engineValue.toLongOrNull()}.toSet()==localIds)
+            }
+            exactLocalRoutes()
+            phase="local_settings"
+            check(AppConfig.aiProviderList.isEmpty()&&AppConfig.aiModelConfigList.isEmpty())
             main("local only settings"){
                 pref.edit().putBoolean(PreferKey.syncBookProgress,false).putBoolean(PreferKey.syncBookProgressPlus,false)
                     .putInt(PreferKey.ttsTimer,0).putBoolean(PreferKey.ttsFollowSys,true)
@@ -463,6 +533,7 @@ class PlayerRoleSpeakingDeviceTest {
             }
             check(AppConfig.aiProviderList==listOf(dummy)&&AppConfig.aiModelConfigList==listOf(model)&&
                 AppConfig.aiReadAloudRoleBackupModelConfig==null&&AppConfig.ttsEngine==primary.id.toString())
+            phase="import_local_txt"
             val imported=LocalBook.importFile(uri).also{book=it}
             check(imported.bookUrl==bookUrl)
             imported.charset="UTF-8";imported.tocUrl="^第一章[^\n]*$"
@@ -473,6 +544,7 @@ class PlayerRoleSpeakingDeviceTest {
             val entry=Intent(ctx,ReadBookActivity::class.java).putExtra("bookUrl",bookUrl)
                 .putExtra("inBookshelf",true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             check(fixtureOwner())
+            phase="open_exact_reader"
             val ownedReader=bounded("exact local reader"){inst.startActivitySync(entry) as ReadBookActivity}
             reader=ownedReader
             await("exact native local chapter ready"){main("reader ready"){
@@ -489,13 +561,17 @@ class PlayerRoleSpeakingDeviceTest {
             actor=who
             actor=checkNotNull(appDb.bookCharacterDao.getCharacter(who.id))
             val chapter=main("exact current native chapter"){checkNotNull(ReadBook.curTextChapter)}
+            phase="seed_current_success_cache"
             seedRoleCache(imported,chapter,who,roleKeys)
             val cacheBefore=checkNotNull(appDb.aiReadAloudRoleCacheDao.get(roleKeys.single()))
             check(server.rows().isEmpty()&&!audio.isMusicActive&&fixtureOwner())
+            phase="start_exact_local_service"
+            exactLocalRoutes()
             main("start real explicit local service"){
-                check(ReadAloud.refreshReadAloudClass()==HttpReadAloudService::class.java)
+                check(ReadAloud.refreshReadAloudClass()==HttpReadAloudService::class.java&&ReadAloud.httpTTS?.id==primary.id&&ReadAloud.httpTTS?.url==primary.url)
                 ReadAloud.play(ownedReader,play=true,pageIndex=0,startPos=0)
             }
+            phase="held_first_response"
             await("held first local response and preparing/buffering",12_000){
                 val s=actual(bookUrl)
                 server.firstHeld()&&s!=null&&!s.playing&&s.receipt==null&&
@@ -503,6 +579,7 @@ class PlayerRoleSpeakingDeviceTest {
             }
             record("held-before-audio",checkNotNull(actual(bookUrl)),null)
             server.releaseFirst()
+            phase="open_actual_role_sheet"
             val panel=main("real player panel"){checkNotNull(ownedReader.findViewById<ReadAloudPlayerPanel>(R.id.read_aloud_player_panel)).also{it.openFromBottom(force=true)}}
             tap(ownedReader,"player-feature-characters")
             val marker="chapter-role-speaking:character:${who.id}"
@@ -519,6 +596,7 @@ class PlayerRoleSpeakingDeviceTest {
                         !it.narrator&&it.cue.key==r.cueKey&&it.roleIdentityForDisplay==expectedRole}==true }&&
                     panelState(panel).roleSpeakingReceipt==r&&visibleTarget(ownedReader,marker)!=null
             }
+            phase="playing_exact_role_marker"
             await("actual local PCM exact role marker",25_000){positive(actual(bookUrl))}
             val first=checkNotNull(actual(bookUrl));check(positive(first))
             SystemClock.sleep(350);val second=checkNotNull(actual(bookUrl))
@@ -537,6 +615,7 @@ class PlayerRoleSpeakingDeviceTest {
             assertNull(gated(exactOwner,cue=positiveReceipt.cueIndex+1))
             assertNull(gated(exactOwner,session=positiveReceipt.sessionId+1))
             assertNull(gated(exactOwner,role=expectedRole.copy(entityUuid=BookCharacter.newEntityUuid())))
+            phase="pause_exact_role"
             main("pause exact actual service"){ReadAloud.pause(ownedReader)}
             await("actual paused service marker absent"){
                 val s=actual(bookUrl);s!=null&&!s.playing&&s.state.phase==ReadAloudPlaybackState.PHASE_PAUSED&&
@@ -547,9 +626,11 @@ class PlayerRoleSpeakingDeviceTest {
                 val s=actual(bookUrl);s!=null&&!s.playing&&s.state.phase==ReadAloudPlaybackState.PHASE_PAUSED&&s.receipt==null&&
                     panelState(panel).roleSpeakingReceipt==null&&visibleTarget(ownedReader,roleRow)!=null&&visibleTarget(ownedReader,marker)==null
             }
+            phase="resume_exact_role"
             main("resume exact actual service"){ReadAloud.resume(ownedReader)}
             await("actual resumed local PCM exact role marker"){positive(actual(bookUrl))}
             record("resumed-role",checkNotNull(actual(bookUrl)),true);settledCapture("03-resumed-role"){positive(actual(bookUrl))}
+            phase="seek_exact_narrator"
             val narrator=main("exact current plan narrator cue"){checkNotNull(activeService()).speechItems.first{it.narrator}}
             main("explicit actual seek narrator"){
                 ReadAloud.moveToCue(ownedReader,narrator.index,narrator.cue.chapterPosition,expectedChapterIndex=0,play=true)
@@ -563,12 +644,21 @@ class PlayerRoleSpeakingDeviceTest {
                 val s=actual(bookUrl);s!=null&&s.playing&&s.state.cueIndex==narrator.index&&s.routeId==primary.id&&s.receipt==null&&
                     panelState(panel).roleSpeakingReceipt==null&&visibleTarget(ownedReader,roleRow)!=null&&visibleTarget(ownedReader,marker)==null
             }
+            phase="final_scoped_readback"
+            exactLocalRoutes()
             check(appDb.bookCharacterDao.getCharacter(who.id)==actor&&appDb.bookCharacterDao.relations(key).isEmpty())
             check(appDb.aiReadAloudRoleCacheDao.get(roleKeys.single())==cacheBefore)
             check(appDb.aiReadAloudUsageRecordDao.list(bookUrl=bookUrl).sumOf{it.requestCount}==0)
             check(server.rows().filter{it.optString("kind")=="audio"}.any{it.optString("voice")=="role"&&it.optBoolean("complete")})
             check(fixtureOwner())
+        } catch(t:Throwable) {
+            primaryFailure=t
+            firstFailurePhase=phase
+            runCatching{persist()}
+            throw t
         } finally {
+            try {
+            cleanupPhase="stop_exact_service"
             server.releaseFirst()
             try {
             reader?.let{ownedReader->
@@ -591,58 +681,99 @@ class PlayerRoleSpeakingDeviceTest {
             }
             check(!BaseReadAloudService.isRun&&activeService()==null&&fixtureOwner())
             } finally { server.close() }
+            cleanupPhase="no_pending_fixture_ai"
             await("no fixture AI keepalive",10_000){!AiTaskKeepAlive.hasActiveTasksForRestore()}
-            val usage=appDb.aiReadAloudUsageRecordDao.list(bookUrl=bookUrl)
-            check(usage.all{it.bookUrl==bookUrl&&it.modelId=="fixture-speaking-cache-key-only"})
-            val zeroAiUsage=usage.sumOf{it.requestCount}==0
-            usage.forEach{appDb.aiReadAloudUsageRecordDao.delete(it.id)}
-            check(appDb.aiReadAloudUsageRecordDao.list(bookUrl=bookUrl).isEmpty())
-            roleKeys.forEach{cacheKey->
-                appDb.aiReadAloudRoleCacheDao.get(cacheKey)?.let{check(it.bookUrl==book?.characterBookKey());appDb.aiReadAloudRoleCacheDao.deleteByKey(cacheKey)}
-                check(appDb.aiReadAloudRoleCacheDao.get(cacheKey)==null)
+            // Once the exact service/reader is stopped and the owner is
+            // proven, keep independent cleanup steps going. Never touch an
+            // unexpected row; a row mismatch must not strand scoped prefs.
+            var cleanupError:Throwable?=null
+            fun cleanupStep(name:String,block:()->Unit) {
+                cleanupPhase=name
+                try {
+                    check(fixtureOwner()&&!BaseReadAloudService.isRun&&activeService()==null)
+                    block()
+                } catch(t:Throwable) {
+                    if(firstCleanupFailurePhase==null)firstCleanupFailurePhase=name
+                    val prior=cleanupError
+                    if(prior==null)cleanupError=t else prior.addSuppressed(t)
+                    runCatching{persist()}
+                }
             }
-            actor?.let{ownedActor->
-                appDb.bookCharacterDao.getCharacter(ownedActor.id)?.let{check(it.bookUrl==ownedActor.bookUrl&&it.entityUuid==ownedActor.entityUuid);appDb.bookCharacterDao.deleteCharacter(it)}
-                check(appDb.bookCharacterDao.getCharacter(ownedActor.id)==null)
+            var zeroAiUsage=false
+            cleanupStep("owned_usage") {
+                val usage=appDb.aiReadAloudUsageRecordDao.list(bookUrl=bookUrl)
+                check(usage.all{it.bookUrl==bookUrl&&it.modelId=="fixture-speaking-cache-key-only"})
+                zeroAiUsage=usage.sumOf{it.requestCount}==0
+                usage.forEach{appDb.aiReadAloudUsageRecordDao.delete(it.id)}
+                check(appDb.aiReadAloudUsageRecordDao.list(bookUrl=bookUrl).isEmpty())
             }
-            book?.let{ownedBook->
-                val ownedKey=ownedBook.characterBookKey()
-                check(appDb.aiReadAloudRoleCacheDao.listByBook(ownedKey).isEmpty()&&
-                    appDb.bookCharacterDao.characters(ownedKey).isEmpty()&&appDb.bookCharacterDao.relations(ownedKey).isEmpty())
+            cleanupStep("owned_role_cache") {
+                roleKeys.forEach{cacheKey->
+                    appDb.aiReadAloudRoleCacheDao.get(cacheKey)?.let{check(it.bookUrl==book?.characterBookKey());appDb.aiReadAloudRoleCacheDao.deleteByKey(cacheKey)}
+                    check(appDb.aiReadAloudRoleCacheDao.get(cacheKey)==null)
+                }
+                actor?.let{ownedActor->
+                    appDb.bookCharacterDao.getCharacter(ownedActor.id)?.let{check(it.bookUrl==ownedActor.bookUrl&&it.entityUuid==ownedActor.entityUuid);appDb.bookCharacterDao.deleteCharacter(it)}
+                    check(appDb.bookCharacterDao.getCharacter(ownedActor.id)==null)
+                }
             }
-            (book?:appDb.bookDao.getBook(bookUrl))?.let{owned->
-                check(owned.bookUrl==bookUrl)
-                appDb.bookChapterDao.getChapterList(bookUrl).forEach{BookHelp.delContent(owned,it)}
-                appDb.bookDao.getBook(bookUrl)?.let{check(it.bookUrl==bookUrl);appDb.bookDao.delete(it)}
+            cleanupStep("owned_book_file") {
+                (book?:appDb.bookDao.getBook(bookUrl))?.let{owned->
+                    val ownedKey=owned.characterBookKey()
+                    check(owned.bookUrl==bookUrl&&appDb.aiReadAloudRoleCacheDao.listByBook(ownedKey).isEmpty()&&
+                        appDb.bookCharacterDao.characters(ownedKey).isEmpty()&&appDb.bookCharacterDao.relations(ownedKey).isEmpty())
+                    appDb.bookChapterDao.getChapterList(bookUrl).forEach{BookHelp.delContent(owned,it)}
+                    appDb.bookDao.getBook(bookUrl)?.let{check(it.bookUrl==bookUrl);appDb.bookDao.delete(it)}
+                }
+                check(appDb.bookDao.getBook(bookUrl)==null)
+                check(!file.exists()||file.delete())
             }
-            check(appDb.bookDao.getBook(bookUrl)==null)
-            listOfNotNull(narratorSource,roleSource).forEach{src->
-                appDb.httpTTSDao.get(src.id)?.let{check(it.url==src.url);appDb.httpTTSDao.delete(it)}
-                check(appDb.httpTTSDao.get(src.id)==null)
+            cleanupStep("owned_http_rows") {
+                listOfNotNull(narratorSource,roleSource).forEach{src->
+                    appDb.httpTTSDao.get(src.id)?.let{check(it.url==src.url);appDb.httpTTSDao.delete(it)}
+                    check(appDb.httpTTSDao.get(src.id)==null)
+                }
+                check(appDb.httpTTSDao.all.sortedBy{it.id}==bundled) {
+                    "bundled rows changed or unexpected HTTP rows after exact fixture-ID cleanup"
+                }
             }
-            check(appDb.httpTTSDao.all.isEmpty())
-            check(!file.exists()||file.delete())
-            main("restore exact scoped preferences"){
-                AppConfig.textReadEngine=oldEngine
-                pref.edit().also{e->keys.forEach{e.remove(it)};saved.forEach{(k,v)->when(v){
-                    is String->e.putString(k,v);is Boolean->e.putBoolean(k,v);is Int->e.putInt(k,v)
-                    is Long->e.putLong(k,v);is Float->e.putFloat(k,v);else->error("unexpected scoped pref type")
-                }}}.commit()
-                LocalConfig.edit().also{e->helpKeys.forEach{e.remove(it)};helpSaved.forEach{(k,v)->if(v is Int)e.putInt(k,v)}}.commit()
-                ReadAloud.refreshReadAloudClass();ReadAloud.httpTTS=oldHttp
-                check(saved==pref.all.filterKeys{it in keys})
-                check(helpSaved==LocalConfig.all.filterKeys{it in helpKeys})
+            cleanupStep("restore_scoped_preferences") {
+                main("restore exact scoped preferences"){
+                    AppConfig.textReadEngine=oldEngine
+                    pref.edit().also{e->keys.forEach{e.remove(it)};saved.forEach{(k,v)->when(v){
+                        is String->e.putString(k,v);is Boolean->e.putBoolean(k,v);is Int->e.putInt(k,v)
+                        is Long->e.putLong(k,v);is Float->e.putFloat(k,v);else->error("unexpected scoped pref type")
+                    }}}.commit()
+                    LocalConfig.edit().also{e->helpKeys.forEach{e.remove(it)};helpSaved.forEach{(k,v)->if(v is Int)e.putInt(k,v)}}.commit()
+                    ReadAloud.refreshReadAloudClass();ReadAloud.httpTTS=oldHttp
+                    check(saved==pref.all.filterKeys{it in keys})
+                    check(helpSaved==LocalConfig.all.filterKeys{it in helpKeys})
+                }
+                check(bundled.all{TtsEngineMetadataStore.isHttpArchived(it.id)==archiveBefore[it.id]})
+                check(appDb.httpTTSDao.all.sortedBy{it.id}==bundled)
             }
-            // Same known initially empty fixture-only cache dirs as prior cold-next.
-            for(dir in cacheDirs){
-                check(!java.nio.file.Files.isSymbolicLink(dir.toPath()))
-                dir.listFiles()?.forEach{check(it.isFile&&!java.nio.file.Files.isSymbolicLink(it.toPath())&&
-                    it.canonicalFile.parentFile==dir.canonicalFile);check(it.delete())}
-                if(originallyExisting[dir]==false&&dir.exists())check(dir.delete())
+            cleanupStep("owned_cache_files") {
+                // Same known initially empty fixture-only cache dirs as prior cold-next.
+                for(dir in cacheDirs){
+                    check(!java.nio.file.Files.isSymbolicLink(dir.toPath()))
+                    dir.listFiles()?.forEach{check(it.isFile&&!java.nio.file.Files.isSymbolicLink(it.toPath())&&
+                        it.canonicalFile.parentFile==dir.canonicalFile);check(it.delete())}
+                    if(originallyExisting[dir]==false&&dir.exists())check(dir.delete())
+                }
+            }
+            cleanupStep("request_audit") {
+                check(zeroAiUsage&&server.rows().all{it.optString("kind")=="audio"&&it.optInt("code")==200})
+                // No request-count success claim on an earlier failed phase.
+                if(primaryFailure==null) check(server.rows().size in 2..8)
             }
             persist()
-            check(fixtureOwner()&&zeroAiUsage&&server.rows().size in 2..8&&server.rows().all{it.optString("kind")=="audio"&&it.optInt("code")==200})
+            cleanupError?.let { throw it }
             File(out,"cleanup.txt").writeText("exact_fixture_service_stopped=1\nexact_fixture_rows_removed=1\nscoped_preferences_restored=1\nno_ai_requests=1\n")
+            } catch(cleanup:Throwable) {
+                if(firstCleanupFailurePhase==null)firstCleanupFailurePhase=cleanupPhase
+                runCatching{persist()}
+                if(primaryFailure!=null) primaryFailure!!.addSuppressed(cleanup) else throw cleanup
+            }
         }
     }
 }
