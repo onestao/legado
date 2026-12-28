@@ -1,4 +1,4 @@
-name: A10 BookSource actual scoped predictive Back (NOT FULL ACCEPTANCE)
+name: A10 and Role Draft actual scoped device (NOT FULL ACCEPTANCE)
 'on':
   push:
     branches:
@@ -15,22 +15,23 @@ jobs:
     if: ${{ github.repository == 'onestao/legado' && github.event_name == 'push' && github.ref_name == 'compose' && contains(github.event.head_commit.message, '[legado-a10-book-source-device-v1]') }}
     strategy:
       fail-fast: false
-      max-parallel: 1
+      max-parallel: 2
       matrix:
         scope:
         - a10-book-source
+        - role-draft-ux
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
       PKG: io.legado.app.tts.test
-      AVD_NAME: legado_visual_a10_book_source_api36
+      AVD_NAME: legado_visual_${{ matrix.scope }}_api36
       EXACT_TARGET_SCOPE: ${{ matrix.scope }}
     steps:
     - uses: actions/checkout@v4
       with:
         persist-credentials: false
         fetch-depth: 0
-    - name: Exact A10 scope and immutable host-only source admission
+    - name: Exact independent scope and immutable host-only source admission
       id: pin
       shell: bash
       run: |-
@@ -41,44 +42,51 @@ jobs:
         env=os.environ
         def git(*args):return subprocess.check_output(["git",*args],text=True).strip()
         def exact_hex(s):return re.fullmatch("[0-9a-f]{40}",s) is not None
-        source="26d72fb0f634094a5dd3adea23f7cecae23e6a81";tree="cfbe753d8048126b5ba647e6ec64460692cd559e";run=52281614615;pinsha="a0b5c218544c080817c2d1160955dc2a0b908ce3"
+        source="02d970266e9bceaf5ee0dd01eb2d15ae2abe3422";tree="b7791bc223c93a3437078de30ae911c0379efdbb";run=52287402495;pinsha="70d569789ad4b92f5e82367d39d76366c39663ff"
         assert all(map(exact_hex,(source,tree,pinsha)))
         assert env["GITHUB_REPOSITORY"]=="onestao/legado" and env["GITHUB_EVENT_NAME"]=="push" and env["GITHUB_REF_NAME"]=="compose" and env["GITHUB_RUN_ATTEMPT"]=="1"
-        scope=env["EXACT_TARGET_SCOPE"];assert scope=="a10-book-source"
+        scope=env["EXACT_TARGET_SCOPE"];assert scope in ("a10-book-source","role-draft-ux")
         event=json.loads(pathlib.Path(env["GITHUB_EVENT_PATH"]).read_text())
         assert event["before"]==source and event["head_commit"]["id"]==env["GITHUB_SHA"]==git("rev-parse","HEAD")
         assert sorted(re.findall(r"\[[^\]\r\n]+\]",event["head_commit"]["message"]))==sorted(("[visual-smoke-only]","[legado-a10-book-source-device-v1]"))
         assert git("rev-parse","HEAD^")==source and git("rev-parse",source+"^{tree}")==tree
         new=".github/workflows/visual-book-source-a10.yml";old=".github/workflows/visual-device-smoke.yml";pinpath=".github/visual-device-pin.json"
-        assert set(git("diff","--name-status","--no-renames",source,"HEAD").splitlines())=={"M\t"+new,"M\t"+pinpath}
+        role_wrapper=".github/scripts/run-role-draft-ux-device.sh";role_verifier=".github/scripts/verify-role-draft-ux-device.py"
+        assert set(git("diff","--name-status","--no-renames",source,"HEAD").splitlines())=={"M\t"+new,"M\t"+pinpath,"A\t"+role_wrapper,"A\t"+role_verifier}
         assert git("rev-parse","HEAD:"+pinpath)==git("hash-object",pinpath)==pinsha
         assert git("rev-parse","HEAD:"+old)==git("hash-object",old)=="2482e6004b795d3f6569b2d821ac67ba6071cb12"
-        locks=json.loads(r'''{"app/src/main/java/io/legado/app/ui/book/source/manage/BookSourceActivity.kt":"dfa315140fd2ae59ccc617bc93c818563dff5223","app/src/main/AndroidManifest.xml":"371e8a2f04d3d543677e61f08fde32996f7eef13","app/src/androidTest/java/io/legado/app/ui/main/MainChromeInteractiveDeviceTest.kt":"ed2d0431b4b9c875956f9d3f8ce5a5af62f8b433","app/src/test/java/io/legado/app/ui/book/source/manage/BookSourceBackOwnershipTest.kt":"fb3bfc14273c91e70a7f3a3564e0f7ce7781e349","app/src/main/java/io/legado/app/ui/main/my/MyFragment.kt":"a281504e8a96bf0de5e5e6fe4e73644f61e933fd",".github/scripts/run-predictive-book-source-a10-device.sh":"64595282edb62d6747800ebb05b301ebc50a6f1f",".github/scripts/verify-predictive-book-source-a10-device.py":"35e4ff95c36590870d95adbe29c9f121b6de64f5",".github/workflows/cloud-ci.yml":"7a7eccb27377047d8dcc0788603b85bcf572dbac",".github/scripts/decode-predictive-wm-back.py":"b0f9b513ee42d01600f5b0364c3b14ea9e0976b9",".github/scripts/a7-api36-preflight.py":"33ffaba04b498d284303348a96c9f96498ad8c94",".github/scripts/compose-qa-verify.py":"7444d52590008424e21c22dc421b57885e396f38","app/src/main/java/io/legado/app/base/BaseActivity.kt":"99ddd665c07da93960ae780dcef5713c2182bf4a","app/src/main/java/io/legado/app/ui/widget/compose/AppNavigationChromeComponents.kt":"3898da0330fadf282ff1853d2caae977bf4758b4","app/src/main/java/io/legado/app/ui/book/source/manage/BookSourceScreen.kt":"3ba7ce242129a268d645b17a8869d60e0314a1cc","app/src/main/java/io/legado/app/ui/main/MainActivity.kt":"f597347218888b07b749bb625db442980282c5fd","app/src/main/java/io/legado/app/help/config/AppConfig.kt":"090c3afb27258d42eee6684f654591da81e26fc1","app/src/main/java/io/legado/app/ui/config/ConfigActivity.kt":"92cf870d3cb43c10f156eebd3ac3345c6880c184","app/src/main/java/io/legado/app/ui/widget/compose/AppManagementScaffold.kt":"3e962c120f531d12bd8295edea29a2f55e54214d",".github/scripts/prepare-offline-guest.sh":"957337bbfe4dd952c1746b413d202f7556197755",".github/scripts/compose-parallel-gate.py":"2d0b9584f75c7efc350b4c0daa8a3b3a79db57ce","app/build.gradle":"050c3137c2331ca1fa97988997f33a1bde333c96",".github/workflows/compose-incremental-role-draft-a10-signed.yml":"3375dc1bcaba95322cbd3808dc391dd9e2061b80","app/src/test/java/io/legado/app/ui/book/character/CharacterVoiceDraftAndTargetTest.kt":"1e82eff8790c55f8ff58e1ed31855064ec344130"}''')
+        locks=json.loads(r'''{"app/src/main/java/io/legado/app/ui/book/source/manage/BookSourceActivity.kt":"dfa315140fd2ae59ccc617bc93c818563dff5223","app/src/main/AndroidManifest.xml":"371e8a2f04d3d543677e61f08fde32996f7eef13","app/src/androidTest/java/io/legado/app/ui/main/MainChromeInteractiveDeviceTest.kt":"3c45ccf541f95f95a5bb5d8b86ffe1203b55edb6","app/src/test/java/io/legado/app/ui/book/source/manage/BookSourceBackOwnershipTest.kt":"fb3bfc14273c91e70a7f3a3564e0f7ce7781e349","app/src/main/java/io/legado/app/ui/main/my/MyFragment.kt":"a281504e8a96bf0de5e5e6fe4e73644f61e933fd",".github/scripts/run-predictive-book-source-a10-device.sh":"64595282edb62d6747800ebb05b301ebc50a6f1f",".github/scripts/verify-predictive-book-source-a10-device.py":"35e4ff95c36590870d95adbe29c9f121b6de64f5",".github/workflows/cloud-ci.yml":"a2cc9cb7bc162c481cb775d3bf70d21f39850d2a",".github/scripts/decode-predictive-wm-back.py":"b0f9b513ee42d01600f5b0364c3b14ea9e0976b9",".github/scripts/a7-api36-preflight.py":"33ffaba04b498d284303348a96c9f96498ad8c94",".github/scripts/compose-qa-verify.py":"7444d52590008424e21c22dc421b57885e396f38","app/src/main/java/io/legado/app/base/BaseActivity.kt":"99ddd665c07da93960ae780dcef5713c2182bf4a","app/src/main/java/io/legado/app/ui/widget/compose/AppNavigationChromeComponents.kt":"3898da0330fadf282ff1853d2caae977bf4758b4","app/src/main/java/io/legado/app/ui/book/source/manage/BookSourceScreen.kt":"3ba7ce242129a268d645b17a8869d60e0314a1cc","app/src/main/java/io/legado/app/ui/main/MainActivity.kt":"f597347218888b07b749bb625db442980282c5fd","app/src/main/java/io/legado/app/help/config/AppConfig.kt":"090c3afb27258d42eee6684f654591da81e26fc1","app/src/main/java/io/legado/app/ui/config/ConfigActivity.kt":"92cf870d3cb43c10f156eebd3ac3345c6880c184","app/src/main/java/io/legado/app/ui/widget/compose/AppManagementScaffold.kt":"3e962c120f531d12bd8295edea29a2f55e54214d",".github/scripts/prepare-offline-guest.sh":"957337bbfe4dd952c1746b413d202f7556197755",".github/scripts/compose-parallel-gate.py":"2d0b9584f75c7efc350b4c0daa8a3b3a79db57ce","app/build.gradle":"050c3137c2331ca1fa97988997f33a1bde333c96",".github/workflows/compose-incremental-role-draft-a10-signed.yml":"3375dc1bcaba95322cbd3808dc391dd9e2061b80","app/src/test/java/io/legado/app/ui/book/character/CharacterVoiceDraftAndTargetTest.kt":"1e82eff8790c55f8ff58e1ed31855064ec344130","app/src/androidTest/java/io/legado/app/ui/book/character/CharacterVoiceDraftDeviceTest.kt":"2e030d30a3b0a8ad8a31a15ff7d43b35f3d13943",".github/workflows/compose-incremental-a10-role-device-fixtures-signed.yml":"b4cabdc72971ca830ab58c47ee0ff849384f6ee6","app/src/main/java/io/legado/app/ui/book/character/BookCharacterCardActivity.kt":"3329c5a13c1d4e69685ffb9bab9340ea9256a053","app/src/main/java/io/legado/app/ui/book/character/BookCharacterEditActivity.kt":"a7a354d5d7c52533f2a3e7f56c7ad182e6f6893b","app/src/main/java/io/legado/app/ui/book/character/CharacterVoiceWriteTarget.kt":"1a05b110b4d2c9791481907680b569d5c4c7b33f","app/src/main/java/io/legado/app/ui/book/character/CharacterVoiceRouteGuard.kt":"27e1b4b8bc59dc594d300e99d2326e5860ab7bef","app/src/main/java/io/legado/app/ui/book/character/compose/BookCharacterComposeScreens.kt":"567746c19529c03e0b63cdda335ad8d38cefa2ee","app/src/main/java/io/legado/app/ui/book/read/config/SpeechVoiceRoutePicker.kt":"8153c9cb67795b30f99bc80655e12d5d1f3128da","app/src/main/java/io/legado/app/ui/book/read/config/CharacterVoiceDraft.kt":"16bb12e40214f52a1ce3485b11c8a8a3b9eb7ba3"}''')
         assert locks
         for path,sha in locks.items():
             assert exact_hex(sha) and git("rev-parse",source+":"+path)==git("rev-parse","HEAD:"+path)==git("hash-object",path)==sha,path
-        for path in (new,old,pinpath):assert git("ls-tree","HEAD","--",path).split()[0]=="100644"
+        host_locks={role_wrapper:"99d2b49aa34172412c92ccffce5c0e9295f73820",role_verifier:"dbe60523c69b7a7cb058642ed90dda4582334d35"}
+        for path,sha in host_locks.items():
+            assert exact_hex(sha) and git("rev-parse","HEAD:"+path)==git("hash-object",path)==sha
+        for path in (new,old,pinpath,role_verifier):assert git("ls-tree","HEAD","--",path).split()[0]=="100644"
+        assert git("ls-tree","HEAD","--",role_wrapper).split()[0]=="100755"
         pin=json.loads(pathlib.Path(pinpath).read_text())
         mapping={"BUILD_BRANCH":"build_branch","BUILD_RUN":"build_run","BUILD_HEAD":"build_head","BUILD_ARTIFACT":"artifact_name","BUILD_ARTIFACT_ID":"artifact_id","EXPECTED_ARTIFACT_BYTES":"artifact_bytes","EXPECTED_ARTIFACT_DIGEST":"artifact_digest","EXPECTED_APK_SHA256":"apk_sha256","EXPECTED_APK_BYTES":"apk_bytes","EXPECTED_VERSION_CODE":"version_code","EXPECTED_VERSION_NAME":"version_name"}
-        imap={"DEVICE_TEST_ARTIFACT_ID":"artifact_id","DEVICE_TEST_ARTIFACT":"artifact_name","DEVICE_TEST_ARTIFACT_BYTES":"artifact_bytes","DEVICE_TEST_ARTIFACT_DIGEST":"artifact_digest","DEVICE_TEST_APK_SHA256":"apk_sha256","DEVICE_TEST_APK_BYTES":"apk_bytes","DEVICE_TEST_CLASS":"test_class"}
+        imap={"DEVICE_TEST_ARTIFACT_ID":"artifact_id","DEVICE_TEST_ARTIFACT":"artifact_name","DEVICE_TEST_ARTIFACT_BYTES":"artifact_bytes","DEVICE_TEST_ARTIFACT_DIGEST":"artifact_digest","DEVICE_TEST_APK_SHA256":"apk_sha256","DEVICE_TEST_APK_BYTES":"apk_bytes"}
         assert set(pin)==set(mapping.values())|{"instrumentation","device_suite"}
-        assert pin["build_head"]==source and pin["build_run"]==run and pin["build_branch"]=="compose" and pin["device_suite"]=="scoped-a10-book-source"
+        assert pin["build_head"]==source and pin["build_run"]==run and pin["build_branch"]=="compose" and pin["device_suite"]=="scoped-a10-book-source-role-draft"
         assert pin["artifact_name"]=="legado-debug-apk-arm64-v8a"
-        inst=pin["instrumentation"];assert set(inst)==set(imap.values()) and inst["artifact_name"]=="legado-device-tests-arm64-v8a" and inst["test_class"]=="io.legado.app.ui.main.MainChromeInteractiveDeviceTest"
+        inst=pin["instrumentation"];assert set(inst)==set(imap.values())|{"test_classes"} and inst["artifact_name"]=="legado-device-tests-arm64-v8a"
+        assert inst["test_classes"]=={"a10-book-source":"io.legado.app.ui.main.MainChromeInteractiveDeviceTest","role-draft-ux":"io.legado.app.ui.book.character.CharacterVoiceDraftDeviceTest"}
         for item in (pin,inst):
             for k in ("artifact_id","artifact_bytes","apk_bytes"):assert type(item[k]) is int and item[k]>0
             assert re.fullmatch(r"sha256:[0-9a-f]{64}",item["artifact_digest"]) and re.fullmatch(r"[0-9a-f]{64}",item["apk_sha256"])
-        assert type(pin["version_code"]) is int and pin["version_code"]==29974264 and re.fullmatch(r"3\.\d{2}\.\d{8}debug",pin["version_name"])
+        assert type(pin["version_code"]) is int and pin["version_code"]==29974300 and re.fullmatch(r"3\.\d{2}\.\d{8}debug",pin["version_name"])
         with pathlib.Path(env["GITHUB_ENV"]).open("a") as f:
             for k,v in mapping.items():f.write(f"{k}={pin[v]}\n")
             for k,v in imap.items():f.write(f"{k}={inst[v]}\n")
             f.write(f"EXPECTED_SOURCE_TREE={tree}\n")
+            f.write(f"DEVICE_TEST_CLASS={inst['test_classes'][scope]}\n")
         with pathlib.Path(env["GITHUB_OUTPUT"]).open("a") as f:f.write(f"run_id={run}\nhas_instrumentation=true\n")
         pathlib.Path("visual-device-results/device-pin.json").write_text(json.dumps(pin,sort_keys=True)+"\n")
-        proof={"scope":scope,"source":source,"sourceTree":tree,"sourceRun":run,"sourceAttempt":1,"sourceFullAcceptance":"NOT_EVALUATED_CURRENT_SCOPED_BUILD","historicalFullAcceptance":"FAILED_PRIOR_NORMAL_RUN","releaseEligible":False,"workflowHead":env["GITHUB_SHA"],"workflowTree":git("rev-parse","HEAD^{tree}"),"pinBlob":pinsha,"hostWorkflowBlob":git("rev-parse","HEAD:"+new),"hostWorkflowSha256":hashlib.sha256(pathlib.Path(new).read_bytes()).hexdigest(),"sourceLocks":locks,"currentActualLane":"NOT_EVALUATED","physicalPhone":"NOT_EVALUATED","paidProvider":"NOT_EVALUATED"}
+        proof={"scope":scope,"source":source,"sourceTree":tree,"sourceRun":run,"sourceAttempt":1,"sourceFullAcceptance":"NOT_EVALUATED_CURRENT_SCOPED_BUILD","historicalFullAcceptance":"FAILED_PRIOR_NORMAL_RUN","releaseEligible":False,"workflowHead":env["GITHUB_SHA"],"workflowTree":git("rev-parse","HEAD^{tree}"),"pinBlob":pinsha,"hostWorkflowBlob":git("rev-parse","HEAD:"+new),"hostWorkflowSha256":hashlib.sha256(pathlib.Path(new).read_bytes()).hexdigest(),"sourceLocks":locks,"hostLocks":host_locks,"currentActualLane":"NOT_EVALUATED","physicalPhone":"NOT_EVALUATED","paidProvider":"NOT_EVALUATED"}
         pathlib.Path("visual-device-results/lane-provenance.json").write_text(json.dumps(proof,sort_keys=True)+"\n")
         PY_PIN
-    - name: Verify exact scoped signed pair, plan and 15 role JVM receipts only
+    - name: Verify exact fixture-only signed pair and historical role proof
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
@@ -87,28 +95,26 @@ jobs:
         gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN" > "$RUNNER_TEMP/source-run.json"
         gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN/attempts/1/jobs?per_page=100" > "$RUNNER_TEMP/source-jobs.json"
         gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN/artifacts?per_page=100" > "$RUNNER_TEMP/source-artifacts.json"
-        gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18045526026/zip" > "$RUNNER_TEMP/legado-debug-apk-arm64-v8a.zip"
-        gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18045295517/zip" > "$RUNNER_TEMP/incremental-plan-baseline.zip"
-        gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18045097915/zip" > "$RUNNER_TEMP/incremental-signed-pair-proof.zip"
-        gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18044718762/zip" > "$RUNNER_TEMP/legado-device-tests-arm64-v8a.zip"
-        gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18044368207/zip" > "$RUNNER_TEMP/incremental-signed-role-draft-a10-receipt-NOT-FULL.zip"
+        gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18048360226/zip" > "$RUNNER_TEMP/legado-debug-apk-arm64-v8a.zip"
+        gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18047776152/zip" > "$RUNNER_TEMP/incremental-signed-pair-proof.zip"
+        gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18047481682/zip" > "$RUNNER_TEMP/legado-device-tests-arm64-v8a.zip"
+        gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18047100882/zip" > "$RUNNER_TEMP/incremental-plan-baseline.zip"
+        gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18046598104/zip" > "$RUNNER_TEMP/incremental-signed-a10-role-device-fixtures-receipt-NOT-FULL.zip"
         python3 - <<'PY_SOURCE'
-        import hashlib,json,os,pathlib,re,shutil,stat,zipfile,xml.etree.ElementTree as ET
+        import hashlib,io,json,os,pathlib,shutil,stat,zipfile,xml.etree.ElementTree as ET
         env=os.environ;p=pathlib.Path(env["RUNNER_TEMP"]);out=pathlib.Path("visual-device-results")
         run=json.loads((p/"source-run.json").read_text())
-        assert (str(run["id"]),run["head_sha"],run["head_branch"],run["event"],run["status"],run["conclusion"],run["run_attempt"],run["name"])==(env["BUILD_RUN"],env["BUILD_HEAD"],"compose","push","completed","success",1,"Compose Incremental Signed Role Draft A10 (NOT FULL ACCEPTANCE)")
-        jobs=json.loads((p/"source-jobs.json").read_text())
-        expected_jobs=json.loads(r'''[[161683039971,"admission","success"],[161683179473,"signed-pair","success"],[161688764244,"scoped-receipt","success"]]''')
-        assert jobs["total_count"]==len(jobs["jobs"])==len(expected_jobs)==3
-        assert sorted([[j["id"],j["name"],j["conclusion"]] for j in jobs["jobs"]])==sorted(expected_jobs)
-        assert all(j["status"]=="completed" and j["run_id"]==run["id"] for j in jobs["jobs"])
-        listing=json.loads((p/"source-artifacts.json").read_text())
-        rows=listing["artifacts"]
-        assert listing["total_count"]==len(rows)==len({r["id"] for r in rows})==len({r["name"] for r in rows})==5
-        expected_inventory=json.loads(r'''[[18045526026,"legado-debug-apk-arm64-v8a",60515958,"sha256:b63557c5e986f683c7972efbbc5460338bbfca8a3b7f5a4ac21524a08fef1379"],[18045295517,"incremental-plan-baseline",26715,"sha256:c98d918c7cf2be1e1b8e956e6641adf842707778cafa5db93d2fd681f64377d8"],[18045097915,"incremental-signed-pair-proof",14165,"sha256:7074bb674c841d07eac8c8cbec1bc87886b42c88e0c3dde3056622eaf271679d"],[18044718762,"legado-device-tests-arm64-v8a",2766608,"sha256:5dff011fa7e724b7c0be14fe1c683860a926220a6345e6aa07fabb28de0d4f92"],[18044368207,"incremental-signed-role-draft-a10-receipt-NOT-FULL",1882,"sha256:b6224c8c9cb1ed559914b56947f3d0052e43207ff459fd6b0b8732c3b9fcabdc"]]''')
-        assert sorted([[a["id"],a["name"],a["size_in_bytes"],a["digest"]] for a in rows])==sorted(expected_inventory)
-        assert all(a["workflow_run"]["id"]==run["id"] and a["workflow_run"]["head_sha"]==run["head_sha"] and a["expired"] is False for a in rows)
-        byname={a["name"]:a for a in rows}
+        assert (str(run["id"]),run["head_sha"],run["head_branch"],run["event"],run["status"],run["conclusion"],run["run_attempt"],run["name"])==(env["BUILD_RUN"],env["BUILD_HEAD"],"compose","push","completed","success",1,"Compose Incremental Signed A10 Role Device Fixtures (NOT FULL ACCEPTANCE)")
+        j=json.loads((p/"source-jobs.json").read_text());expected_jobs=json.loads(r'''[[161702226885,"admission","success"],[161702410439,"signed-pair","success"],[161707357740,"scoped-receipt","success"]]''')
+        assert j["total_count"]==len(j["jobs"])==len(expected_jobs)==3
+        assert sorted([[x["id"],x["name"],x["conclusion"]] for x in j["jobs"]])==sorted(expected_jobs)
+        assert all(x["status"]=="completed" and x["run_id"]==run["id"] for x in j["jobs"])
+        listing=json.loads((p/"source-artifacts.json").read_text());rows=listing["artifacts"]
+        assert listing["total_count"]==len(rows)==len({x["id"] for x in rows})==len({x["name"] for x in rows})==5
+        expected_inventory=json.loads(r'''[[18048360226,"legado-debug-apk-arm64-v8a",60516056,"sha256:8589cee438e9be95d2ed2ca72e6f3663c38bd24105b38237f98d8183842584b4"],[18047776152,"incremental-signed-pair-proof",11925,"sha256:7d2c30d6458f4baafd341eec1a9ef4fcfa292d61a4f9366dde47fe262af46d5b"],[18047481682,"legado-device-tests-arm64-v8a",2812950,"sha256:69f42d5de3e8f3b876271a1714f22e150354dfadf4fddb99440e92daa2abef7b"],[18047100882,"incremental-plan-baseline",32812,"sha256:5d3627fa90f4a1643f8313c2cd47e6bda019d97ded3aafca580033d1ad23b983"],[18046598104,"incremental-signed-a10-role-device-fixtures-receipt-NOT-FULL",1773,"sha256:a6b699d59fb160040d8e8b4483a0efe178b63d36475af0ef7eb6ce60497d4ffb"]]''')
+        assert sorted([[x["id"],x["name"],x["size_in_bytes"],x["digest"]] for x in rows])==sorted(expected_inventory)
+        assert all(x["workflow_run"]["id"]==run["id"] and x["workflow_run"]["head_sha"]==run["head_sha"] and x["expired"] is False for x in rows)
+        byname={x["name"]:x for x in rows}
         def open_zip(name):
             a=byname[name];f=p/(name+".zip")
             assert f.is_file() and f.stat().st_size==a["size_in_bytes"]
@@ -118,43 +124,44 @@ jobs:
             assert all(not stat.S_ISLNK(i.external_attr>>16) for i in z.infolist())
             return z
         identity={"abi":"arm64-v8a","attempt":"1","head":env["BUILD_HEAD"],"run":env["BUILD_RUN"],"tree":env["EXPECTED_SOURCE_TREE"],"version_code":env["EXPECTED_VERSION_CODE"],"version_name":env["EXPECTED_VERSION_NAME"]}
-        expected_receipt=json.loads(r'''{"artifactInventory":{"app/legado_app_3.26.12281904_29974264.apk":"6692e64ef2fa39f37f5167f32bc20ce6ac7c5606acc124ff6a8cf8ec14f419ed","instrumentation/app-app-debug-androidTest.apk":"e8313b410e5fcc2d3e0c1c0ad469fee1fc9aff2d607a7428fdacb5df3c9e981d","plan/baseline-run.json":"1009d95c8bbc662b79c9436849198e9628eb257f284a22aa5ebc2a922aef5b08","plan/baseline-schema-artifact.json":"e3818c1bc6c4dc094f8014072dede0e823db4b5c38314d4f82236d20d9355361","plan/baseline-schema.zip":"6e1198bf7420419a2adf713a2b3a410d3f80f36a53c3f1748a6e6f32c9998bef","plan/baseline-schema119.json":"21dcf5b73f4bc50584438b1174c8d973a2efe99cbd3987ec69f5de508b95a50e","plan/plan.json":"eed325756b0cb70d9ca687d83de84a9994fdd79eff77b7c380333afefed4743e","proof/app/schemas/io.legado.app.data.AppDatabase/119.json":"21dcf5b73f4bc50584438b1174c8d973a2efe99cbd3987ec69f5de508b95a50e","proof/incremental-build-proof.json":"7edd9226f480fd9df41e10ebbfb333a6e31ebb48dc4f4ce41d7587ba9fbeaf24","proof/incremental-java.txt":"290c788b0ef53c7787706a0dcb153bbe1b7dcfb72f2590b779c9c59fa5d424ea","proof/incremental-role-proof/TEST-io.legado.app.ui.book.character.CharacterVoiceDraftAndTargetTest.xml":"108573826f4d2f644300c5737a8967c581ee6c1ff575b16917f1e5c0e6c3ff78","proof/incremental-role-proof/role-tests.json":"1f9fc572740c15b9b09ecf2e91b1c29f63a94fb00c32247036ebaf9d71326e04"},"baselineFullStatus":"FAILED","baselineHistoricalOnly":"24b44b13be055dbe0c7117b4959b1f05f22a3a09","baselineRun":52270397955,"baselineSchemaDigest":"6e1198bf7420419a2adf713a2b3a410d3f80f36a53c3f1748a6e6f32c9998bef","deviceA10":"NOT_EVALUATED","deviceRoleDraft":"NOT_EVALUATED","executedCore":["emptyDraftCannotConfirm","draftChoiceAndDiscardNeverDeliverCandidate","lastSelectedCandidateIsDeliveredAtMostOnce","openingFullRowProofIsDetachedFromInputAndReturnedCopies","exactBookRoleAndActualUuidWithOptionalIntentUuidAreRequired","explicitManualVoiceChangesOnlyRoutePolicyAndTimestamp","explicitDefaultResetPreventsAccidentalAutoAssignment","exactCatalogRequiresConfiguredManualRouteIncludingStyle","identicalToneInDifferentGroupCannotReplaceRemovedOption","removedOrRenamedStyleRejectsPreviouslySelectedRoute","removedSourceAndChangedSpeakerRejectPreviouslySelectedRoute","simulatedFullRowEqualityRejectsConflictingOrDeletedRows","missingBookPreservesExactValidRoleAsReadOnly","missingBookDeniesAbsentWrongOrInvalidRoleIdentity","presentBookCanonicalMismatchDeniesEvenExactRole"],"executedNative":[],"fullAcceptance":"NOT_EVALUATED","identity":{"abi":"arm64-v8a","attempt":"1","head":"26d72fb0f634094a5dd3adea23f7cecae23e6a81","run":"52281614615","tree":"cfbe753d8048126b5ba647e6ec64460692cd559e","version_code":"29974264","version_name":"3.26.12281904debug"},"pair":{"app":{"name":"legado_app_3.26.12281904_29974264.apk","sha256":"6692e64ef2fa39f37f5167f32bc20ce6ac7c5606acc124ff6a8cf8ec14f419ed","size":66806930},"identity":{"abi":"arm64-v8a","attempt":"1","head":"26d72fb0f634094a5dd3adea23f7cecae23e6a81","run":"52281614615","tree":"cfbe753d8048126b5ba647e6ec64460692cd559e","version_code":"29974264","version_name":"3.26.12281904debug"},"instrumentation":{"name":"app-app-debug-androidTest.apk","sha256":"e8313b410e5fcc2d3e0c1c0ad469fee1fc9aff2d607a7428fdacb5df3c9e981d","size":2878027}},"productionSourceUnchanged":false,"releaseEligible":false,"roleTests":{"class":"io.legado.app.ui.book.character.CharacterVoiceDraftAndTargetTest","gradleJava":17,"identity":{"abi":"arm64-v8a","attempt":"1","head":"26d72fb0f634094a5dd3adea23f7cecae23e6a81","run":"52281614615","tree":"cfbe753d8048126b5ba647e6ec64460692cd559e","version_code":"29974264","version_name":"3.26.12281904debug"},"isolation":"one-same-build-invocation","methods":["emptyDraftCannotConfirm","draftChoiceAndDiscardNeverDeliverCandidate","lastSelectedCandidateIsDeliveredAtMostOnce","openingFullRowProofIsDetachedFromInputAndReturnedCopies","exactBookRoleAndActualUuidWithOptionalIntentUuidAreRequired","explicitManualVoiceChangesOnlyRoutePolicyAndTimestamp","explicitDefaultResetPreventsAccidentalAutoAssignment","exactCatalogRequiresConfiguredManualRouteIncludingStyle","identicalToneInDifferentGroupCannotReplaceRemovedOption","removedOrRenamedStyleRejectsPreviouslySelectedRoute","removedSourceAndChangedSpeakerRejectPreviouslySelectedRoute","simulatedFullRowEqualityRejectsConflictingOrDeletedRows","missingBookPreservesExactValidRoleAsReadOnly","missingBookDeniesAbsentWrongOrInvalidRoleIdentity","presentBookCanonicalMismatchDeniesEvenExactRole"],"resources":false,"roomDeviceProvider":"NOT_EVALUATED","xmlSha256":"108573826f4d2f644300c5737a8967c581ee6c1ff575b16917f1e5c0e6c3ff78"},"scope":"SIGNED_INCREMENTAL_ROLE_DRAFT_A10","status":"SCOPED_SIGNED_PAIR_AND_ROLE_CORE_PASS"}''')
-        with open_zip("incremental-signed-role-draft-a10-receipt-NOT-FULL") as z:
-            assert z.namelist()==["incremental-scope.json"]; raw_receipt=z.read("incremental-scope.json")
-        receipt=json.loads(raw_receipt)
-        assert receipt==expected_receipt and receipt["identity"]==identity
-        assert receipt["status"]=="SCOPED_SIGNED_PAIR_AND_ROLE_CORE_PASS" and receipt["baselineFullStatus"]=="FAILED" and receipt["fullAcceptance"]=="NOT_EVALUATED" and receipt["releaseEligible"] is False
+        with open_zip("incremental-signed-a10-role-device-fixtures-receipt-NOT-FULL") as z:
+            assert z.namelist()==["incremental-scope.json"];raw=z.read("incremental-scope.json")
+        receipt=json.loads(raw);assert receipt==json.loads(r'''{"artifactInventory":{"app/legado_app_3.26.12281940_29974300.apk":"6b663074c02fd4745c487be2a96025de3024cc088dc8702d2517a3a76bab5928","instrumentation/app-app-debug-androidTest.apk":"51c07698c4e21646edf01b33eb03b2047478f5276cd6fa8752d7e716529b80c4","plan/baseline-jobs.json":"ab846b0864896a5f5c85803165ccf52de557d88b455838709b5432640bbde14d","plan/baseline-proof-artifact.json":"128e19e51f80b6e949e2fd117b463dbb14db323c1e99b5bd54eed5963e4d6541","plan/baseline-proof.zip":"7074bb674c841d07eac8c8cbec1bc87886b42c88e0c3dde3056622eaf271679d","plan/baseline-receipt-artifact.json":"308c47e29f787d330d88e01d1f0955234db260d194251e7d41e78e5825aa9677","plan/baseline-receipt.zip":"b6224c8c9cb1ed559914b56947f3d0052e43207ff459fd6b0b8732c3b9fcabdc","plan/baseline-run.json":"1cb17e50f7a83d47c0d578690664e204bc6dc33eecde59289b72a2ea2c1a1266","plan/baseline-schema119.json":"21dcf5b73f4bc50584438b1174c8d973a2efe99cbd3987ec69f5de508b95a50e","plan/plan.json":"341d9ff3da75ff6c6edc53e17bd6fa5f6bb27175951a1c7b99990ac8987f6fcd","proof/app/schemas/io.legado.app.data.AppDatabase/119.json":"21dcf5b73f4bc50584438b1174c8d973a2efe99cbd3987ec69f5de508b95a50e","proof/incremental-build-proof.json":"e173998b7d685ff04e508cfff789abefd0ed10641f52531a33ec794941f8529d"},"baselineFullStatus":"FAILED","baselineHistoricalOnly":"26d72fb0f634094a5dd3adea23f7cecae23e6a81","baselineRun":52281614615,"baselineSchemaDigest":"21dcf5b73f4bc50584438b1174c8d973a2efe99cbd3987ec69f5de508b95a50e","baselineScopedReceiptDigest":"b6224c8c9cb1ed559914b56947f3d0052e43207ff459fd6b0b8732c3b9fcabdc","deviceA10":"NOT_EVALUATED","deviceRoleDraft":"NOT_EVALUATED","executedCore":[],"executedNative":[],"fullAcceptance":"NOT_EVALUATED","historicalRoleCoreMethods":["emptyDraftCannotConfirm","draftChoiceAndDiscardNeverDeliverCandidate","lastSelectedCandidateIsDeliveredAtMostOnce","openingFullRowProofIsDetachedFromInputAndReturnedCopies","exactBookRoleAndActualUuidWithOptionalIntentUuidAreRequired","explicitManualVoiceChangesOnlyRoutePolicyAndTimestamp","explicitDefaultResetPreventsAccidentalAutoAssignment","exactCatalogRequiresConfiguredManualRouteIncludingStyle","identicalToneInDifferentGroupCannotReplaceRemovedOption","removedOrRenamedStyleRejectsPreviouslySelectedRoute","removedSourceAndChangedSpeakerRejectPreviouslySelectedRoute","simulatedFullRowEqualityRejectsConflictingOrDeletedRows","missingBookPreservesExactValidRoleAsReadOnly","missingBookDeniesAbsentWrongOrInvalidRoleIdentity","presentBookCanonicalMismatchDeniesEvenExactRole"],"identity":{"abi":"arm64-v8a","attempt":"1","head":"02d970266e9bceaf5ee0dd01eb2d15ae2abe3422","run":"52287402495","tree":"b7791bc223c93a3437078de30ae911c0379efdbb","version_code":"29974300","version_name":"3.26.12281940debug"},"pair":{"app":{"name":"legado_app_3.26.12281940_29974300.apk","sha256":"6b663074c02fd4745c487be2a96025de3024cc088dc8702d2517a3a76bab5928","size":66806928},"identity":{"abi":"arm64-v8a","attempt":"1","head":"02d970266e9bceaf5ee0dd01eb2d15ae2abe3422","run":"52287402495","tree":"b7791bc223c93a3437078de30ae911c0379efdbb","version_code":"29974300","version_name":"3.26.12281940debug"},"instrumentation":{"name":"app-app-debug-androidTest.apk","sha256":"51c07698c4e21646edf01b33eb03b2047478f5276cd6fa8752d7e716529b80c4","size":2924340}},"productionSourceUnchanged":true,"releaseEligible":false,"scope":"SIGNED_INCREMENTAL_A10_ROLE_DEVICE_FIXTURES","status":"SCOPED_SIGNED_PAIR_FIXTURE_ONLY_PASS"}''')
+        assert receipt["identity"]==identity and receipt["status"]=="SCOPED_SIGNED_PAIR_FIXTURE_ONLY_PASS" and receipt["baselineFullStatus"]=="FAILED" and receipt["fullAcceptance"]=="NOT_EVALUATED" and receipt["releaseEligible"] is False
         assert receipt["deviceA10"]==receipt["deviceRoleDraft"]=="NOT_EVALUATED"
-        assert receipt["executedNative"]==[] and len(receipt["executedCore"])==15
-        (out/"source-scoped-receipt.json").write_bytes(raw_receipt)
+        assert receipt["executedCore"]==receipt["executedNative"]==[] and receipt["productionSourceUnchanged"] is True and len(receipt["historicalRoleCoreMethods"])==15
+        (out/"source-scoped-receipt.json").write_bytes(raw)
         inventory={}
-        def inspect_zip(name,prefix,expected_files):
+        def inspect_zip(name,prefix,expected):
             with open_zip(name) as z:
-                assert set(z.namelist())==set(expected_files)
+                assert set(z.namelist())==set(expected)
                 payloads={n:z.read(n) for n in z.namelist()}
                 for n,b in payloads.items():inventory[prefix+n]=hashlib.sha256(b).hexdigest()
-                assert {n:hashlib.sha256(b).hexdigest() for n,b in payloads.items()}==expected_files
+                assert {n:hashlib.sha256(b).hexdigest() for n,b in payloads.items()}==expected
                 return payloads
-        planfiles=inspect_zip("incremental-plan-baseline","plan/",json.loads(r'''{"baseline-run.json":"1009d95c8bbc662b79c9436849198e9628eb257f284a22aa5ebc2a922aef5b08","baseline-schema.zip":"6e1198bf7420419a2adf713a2b3a410d3f80f36a53c3f1748a6e6f32c9998bef","baseline-schema-artifact.json":"e3818c1bc6c4dc094f8014072dede0e823db4b5c38314d4f82236d20d9355361","baseline-schema119.json":"21dcf5b73f4bc50584438b1174c8d973a2efe99cbd3987ec69f5de508b95a50e","plan.json":"eed325756b0cb70d9ca687d83de84a9994fdd79eff77b7c380333afefed4743e"}'''))
-        plan=json.loads(planfiles["plan.json"])
-        assert plan==json.loads(r'''{"baseline":"24b44b13be055dbe0c7117b4959b1f05f22a3a09","baselineBuildJob":161645784587,"baselineFullStatus":"FAILED","baselineRun":52270397955,"baselineSchemaArtifact":18039997869,"baselineSchemaDigest":"6e1198bf7420419a2adf713a2b3a410d3f80f36a53c3f1748a6e6f32c9998bef","changed":{".github/workflows/cloud-ci.yml":["M","7a7eccb27377047d8dcc0788603b85bcf572dbac"],"app/src/androidTest/java/io/legado/app/ui/main/MainChromeInteractiveDeviceTest.kt":["M","ed2d0431b4b9c875956f9d3f8ce5a5af62f8b433"],"app/src/main/java/io/legado/app/ui/book/character/BookCharacterCardActivity.kt":["M","3329c5a13c1d4e69685ffb9bab9340ea9256a053"],"app/src/main/java/io/legado/app/ui/book/character/BookCharacterEditActivity.kt":["M","a7a354d5d7c52533f2a3e7f56c7ad182e6f6893b"],"app/src/main/java/io/legado/app/ui/book/character/CharacterVoiceRouteGuard.kt":["A","27e1b4b8bc59dc594d300e99d2326e5860ab7bef"],"app/src/main/java/io/legado/app/ui/book/character/CharacterVoiceWriteTarget.kt":["A","1a05b110b4d2c9791481907680b569d5c4c7b33f"],"app/src/main/java/io/legado/app/ui/book/character/compose/BookCharacterComposeScreens.kt":["M","567746c19529c03e0b63cdda335ad8d38cefa2ee"],"app/src/main/java/io/legado/app/ui/book/read/config/CharacterVoiceDraft.kt":["A","16bb12e40214f52a1ce3485b11c8a8a3b9eb7ba3"],"app/src/main/java/io/legado/app/ui/book/read/config/SpeechVoiceRoutePicker.kt":["M","8153c9cb67795b30f99bc80655e12d5d1f3128da"],"app/src/test/java/io/legado/app/ui/book/character/CharacterVoiceDraftAndTargetTest.kt":["A","1e82eff8790c55f8ff58e1ed31855064ec344130"]},"coreMethods":["emptyDraftCannotConfirm","draftChoiceAndDiscardNeverDeliverCandidate","lastSelectedCandidateIsDeliveredAtMostOnce","openingFullRowProofIsDetachedFromInputAndReturnedCopies","exactBookRoleAndActualUuidWithOptionalIntentUuidAreRequired","explicitManualVoiceChangesOnlyRoutePolicyAndTimestamp","explicitDefaultResetPreventsAccidentalAutoAssignment","exactCatalogRequiresConfiguredManualRouteIncludingStyle","identicalToneInDifferentGroupCannotReplaceRemovedOption","removedOrRenamedStyleRejectsPreviouslySelectedRoute","removedSourceAndChangedSpeakerRejectPreviouslySelectedRoute","simulatedFullRowEqualityRejectsConflictingOrDeletedRows","missingBookPreservesExactValidRoleAsReadOnly","missingBookDeniesAbsentWrongOrInvalidRoleIdentity","presentBookCanonicalMismatchDeniesEvenExactRole"],"devicePending":["a10-book-source","role-draft-ux"],"fullAcceptance":"NOT_EVALUATED","nativeMethods":0,"productionSourceUnchanged":false,"releaseEligible":false,"scope":"SIGNED_INCREMENTAL_ROLE_DRAFT_A10","source":"26d72fb0f634094a5dd3adea23f7cecae23e6a81","tree":"cfbe753d8048126b5ba647e6ec64460692cd559e"}''')
-        assert plan["source"]==identity["head"] and plan["tree"]==identity["tree"] and plan["coreMethods"]==receipt["executedCore"]
-        assert plan["baselineFullStatus"]=="FAILED" and plan["fullAcceptance"]=="NOT_EVALUATED" and plan["releaseEligible"] is False
-        prooffiles=inspect_zip("incremental-signed-pair-proof","proof/",json.loads(r'''{"incremental-build-proof.json":"7edd9226f480fd9df41e10ebbfb333a6e31ebb48dc4f4ce41d7587ba9fbeaf24","incremental-role-proof/TEST-io.legado.app.ui.book.character.CharacterVoiceDraftAndTargetTest.xml":"108573826f4d2f644300c5737a8967c581ee6c1ff575b16917f1e5c0e6c3ff78","incremental-role-proof/role-tests.json":"1f9fc572740c15b9b09ecf2e91b1c29f63a94fb00c32247036ebaf9d71326e04","incremental-java.txt":"290c788b0ef53c7787706a0dcb153bbe1b7dcfb72f2590b779c9c59fa5d424ea","app/schemas/io.legado.app.data.AppDatabase/119.json":"21dcf5b73f4bc50584438b1174c8d973a2efe99cbd3987ec69f5de508b95a50e"}'''))
+        planfiles=inspect_zip("incremental-plan-baseline","plan/",json.loads(r'''{"baseline-jobs.json":"ab846b0864896a5f5c85803165ccf52de557d88b455838709b5432640bbde14d","baseline-proof.zip":"7074bb674c841d07eac8c8cbec1bc87886b42c88e0c3dde3056622eaf271679d","baseline-proof-artifact.json":"128e19e51f80b6e949e2fd117b463dbb14db323c1e99b5bd54eed5963e4d6541","baseline-receipt-artifact.json":"308c47e29f787d330d88e01d1f0955234db260d194251e7d41e78e5825aa9677","baseline-receipt.zip":"b6224c8c9cb1ed559914b56947f3d0052e43207ff459fd6b0b8732c3b9fcabdc","baseline-run.json":"1cb17e50f7a83d47c0d578690664e204bc6dc33eecde59289b72a2ea2c1a1266","baseline-schema119.json":"21dcf5b73f4bc50584438b1174c8d973a2efe99cbd3987ec69f5de508b95a50e","plan.json":"341d9ff3da75ff6c6edc53e17bd6fa5f6bb27175951a1c7b99990ac8987f6fcd"}'''))
+        plan=json.loads(planfiles["plan.json"]);assert plan==json.loads(r'''{"baseline":"26d72fb0f634094a5dd3adea23f7cecae23e6a81","baselineFullStatus":"FAILED","baselineRun":52281614615,"baselineSchemaDigest":"21dcf5b73f4bc50584438b1174c8d973a2efe99cbd3987ec69f5de508b95a50e","baselineScopedReceiptDigest":"b6224c8c9cb1ed559914b56947f3d0052e43207ff459fd6b0b8732c3b9fcabdc","changed":{".github/workflows/cloud-ci.yml":["M","a2cc9cb7bc162c481cb775d3bf70d21f39850d2a"],"app/src/androidTest/java/io/legado/app/ui/book/character/CharacterVoiceDraftDeviceTest.kt":["A","2e030d30a3b0a8ad8a31a15ff7d43b35f3d13943"],"app/src/androidTest/java/io/legado/app/ui/main/MainChromeInteractiveDeviceTest.kt":["M","3c45ccf541f95f95a5bb5d8b86ffe1203b55edb6"]},"coreMethods":0,"devicePending":["a10-book-source","role-draft-ux"],"fullAcceptance":"NOT_EVALUATED","historicalRoleCoreMethods":["emptyDraftCannotConfirm","draftChoiceAndDiscardNeverDeliverCandidate","lastSelectedCandidateIsDeliveredAtMostOnce","openingFullRowProofIsDetachedFromInputAndReturnedCopies","exactBookRoleAndActualUuidWithOptionalIntentUuidAreRequired","explicitManualVoiceChangesOnlyRoutePolicyAndTimestamp","explicitDefaultResetPreventsAccidentalAutoAssignment","exactCatalogRequiresConfiguredManualRouteIncludingStyle","identicalToneInDifferentGroupCannotReplaceRemovedOption","removedOrRenamedStyleRejectsPreviouslySelectedRoute","removedSourceAndChangedSpeakerRejectPreviouslySelectedRoute","simulatedFullRowEqualityRejectsConflictingOrDeletedRows","missingBookPreservesExactValidRoleAsReadOnly","missingBookDeniesAbsentWrongOrInvalidRoleIdentity","presentBookCanonicalMismatchDeniesEvenExactRole"],"nativeMethods":0,"productionSourceUnchanged":true,"releaseEligible":false,"scope":"SIGNED_INCREMENTAL_A10_ROLE_DEVICE_FIXTURES","source":"02d970266e9bceaf5ee0dd01eb2d15ae2abe3422","tree":"b7791bc223c93a3437078de30ae911c0379efdbb"}''')
+        assert plan["source"]==identity["head"] and plan["tree"]==identity["tree"] and plan["historicalRoleCoreMethods"]==receipt["historicalRoleCoreMethods"]
+        assert plan["coreMethods"]==plan["nativeMethods"]==0 and plan["productionSourceUnchanged"] is True and plan["fullAcceptance"]=="NOT_EVALUATED" and plan["releaseEligible"] is False
+        prooffiles=inspect_zip("incremental-signed-pair-proof","proof/",json.loads(r'''{"incremental-build-proof.json":"e173998b7d685ff04e508cfff789abefd0ed10641f52531a33ec794941f8529d","app/schemas/io.legado.app.data.AppDatabase/119.json":"21dcf5b73f4bc50584438b1174c8d973a2efe99cbd3987ec69f5de508b95a50e"}'''))
         proof=json.loads(prooffiles["incremental-build-proof.json"])
-        assert proof==receipt["pair"]=={"identity":identity,"app":{"name":"legado_app_3.26.12281904_29974264.apk","sha256":env["EXPECTED_APK_SHA256"],"size":int(env["EXPECTED_APK_BYTES"])},"instrumentation":{"name":"app-app-debug-androidTest.apk","sha256":env["DEVICE_TEST_APK_SHA256"],"size":int(env["DEVICE_TEST_APK_BYTES"])}}
+        assert proof==receipt["pair"]=={"identity":identity,"app":{"name":"legado_app_3.26.12281940_29974300.apk","sha256":env["EXPECTED_APK_SHA256"],"size":int(env["EXPECTED_APK_BYTES"])},"instrumentation":{"name":"app-app-debug-androidTest.apk","sha256":env["DEVICE_TEST_APK_SHA256"],"size":int(env["DEVICE_TEST_APK_BYTES"])}}
         (out/"source-build-proof.json").write_bytes(prooffiles["incremental-build-proof.json"])
-        cls="io.legado.app.ui.book.character.CharacterVoiceDraftAndTargetTest"
-        xml=prooffiles[f"incremental-role-proof/TEST-{cls}.xml"]
-        role=json.loads(prooffiles["incremental-role-proof/role-tests.json"])
-        assert role==receipt["roleTests"] and role["methods"]==receipt["executedCore"] and role["xmlSha256"]==hashlib.sha256(xml).hexdigest()
-        suite=ET.fromstring(xml)
-        assert (suite.tag,suite.attrib["name"],suite.attrib["tests"],suite.attrib["failures"],suite.attrib["errors"],suite.attrib["skipped"])==("testsuite",cls,"15","0","0","0")
-        tc=suite.findall("testcase")
-        assert len(tc)==15 and sorted(x.attrib["name"] for x in tc)==sorted(role["methods"])
-        assert all(x.attrib["classname"]==cls and not any(x.find(k) is not None for k in ["failure","error","skipped"]) for x in tc)
-        assert re.search(r'version "17([."]|$)',prooffiles["incremental-java.txt"].decode())
-        (out/"source-role-tests.json").write_bytes(prooffiles["incremental-role-proof/role-tests.json"])
+        with zipfile.ZipFile(io.BytesIO(planfiles["baseline-receipt.zip"])) as z:
+            assert z.namelist()==["incremental-scope.json"] and z.testzip() is None
+            historical=json.loads(z.read("incremental-scope.json"))
+        assert historical==json.loads(r'''{"artifactInventory":{"app/legado_app_3.26.12281904_29974264.apk":"6692e64ef2fa39f37f5167f32bc20ce6ac7c5606acc124ff6a8cf8ec14f419ed","instrumentation/app-app-debug-androidTest.apk":"e8313b410e5fcc2d3e0c1c0ad469fee1fc9aff2d607a7428fdacb5df3c9e981d","plan/baseline-run.json":"1009d95c8bbc662b79c9436849198e9628eb257f284a22aa5ebc2a922aef5b08","plan/baseline-schema-artifact.json":"e3818c1bc6c4dc094f8014072dede0e823db4b5c38314d4f82236d20d9355361","plan/baseline-schema.zip":"6e1198bf7420419a2adf713a2b3a410d3f80f36a53c3f1748a6e6f32c9998bef","plan/baseline-schema119.json":"21dcf5b73f4bc50584438b1174c8d973a2efe99cbd3987ec69f5de508b95a50e","plan/plan.json":"eed325756b0cb70d9ca687d83de84a9994fdd79eff77b7c380333afefed4743e","proof/app/schemas/io.legado.app.data.AppDatabase/119.json":"21dcf5b73f4bc50584438b1174c8d973a2efe99cbd3987ec69f5de508b95a50e","proof/incremental-build-proof.json":"7edd9226f480fd9df41e10ebbfb333a6e31ebb48dc4f4ce41d7587ba9fbeaf24","proof/incremental-java.txt":"290c788b0ef53c7787706a0dcb153bbe1b7dcfb72f2590b779c9c59fa5d424ea","proof/incremental-role-proof/TEST-io.legado.app.ui.book.character.CharacterVoiceDraftAndTargetTest.xml":"108573826f4d2f644300c5737a8967c581ee6c1ff575b16917f1e5c0e6c3ff78","proof/incremental-role-proof/role-tests.json":"1f9fc572740c15b9b09ecf2e91b1c29f63a94fb00c32247036ebaf9d71326e04"},"baselineFullStatus":"FAILED","baselineHistoricalOnly":"24b44b13be055dbe0c7117b4959b1f05f22a3a09","baselineRun":52270397955,"baselineSchemaDigest":"6e1198bf7420419a2adf713a2b3a410d3f80f36a53c3f1748a6e6f32c9998bef","deviceA10":"NOT_EVALUATED","deviceRoleDraft":"NOT_EVALUATED","executedCore":["emptyDraftCannotConfirm","draftChoiceAndDiscardNeverDeliverCandidate","lastSelectedCandidateIsDeliveredAtMostOnce","openingFullRowProofIsDetachedFromInputAndReturnedCopies","exactBookRoleAndActualUuidWithOptionalIntentUuidAreRequired","explicitManualVoiceChangesOnlyRoutePolicyAndTimestamp","explicitDefaultResetPreventsAccidentalAutoAssignment","exactCatalogRequiresConfiguredManualRouteIncludingStyle","identicalToneInDifferentGroupCannotReplaceRemovedOption","removedOrRenamedStyleRejectsPreviouslySelectedRoute","removedSourceAndChangedSpeakerRejectPreviouslySelectedRoute","simulatedFullRowEqualityRejectsConflictingOrDeletedRows","missingBookPreservesExactValidRoleAsReadOnly","missingBookDeniesAbsentWrongOrInvalidRoleIdentity","presentBookCanonicalMismatchDeniesEvenExactRole"],"executedNative":[],"fullAcceptance":"NOT_EVALUATED","identity":{"abi":"arm64-v8a","attempt":"1","head":"26d72fb0f634094a5dd3adea23f7cecae23e6a81","run":"52281614615","tree":"cfbe753d8048126b5ba647e6ec64460692cd559e","version_code":"29974264","version_name":"3.26.12281904debug"},"pair":{"app":{"name":"legado_app_3.26.12281904_29974264.apk","sha256":"6692e64ef2fa39f37f5167f32bc20ce6ac7c5606acc124ff6a8cf8ec14f419ed","size":66806930},"identity":{"abi":"arm64-v8a","attempt":"1","head":"26d72fb0f634094a5dd3adea23f7cecae23e6a81","run":"52281614615","tree":"cfbe753d8048126b5ba647e6ec64460692cd559e","version_code":"29974264","version_name":"3.26.12281904debug"},"instrumentation":{"name":"app-app-debug-androidTest.apk","sha256":"e8313b410e5fcc2d3e0c1c0ad469fee1fc9aff2d607a7428fdacb5df3c9e981d","size":2878027}},"productionSourceUnchanged":false,"releaseEligible":false,"roleTests":{"class":"io.legado.app.ui.book.character.CharacterVoiceDraftAndTargetTest","gradleJava":17,"identity":{"abi":"arm64-v8a","attempt":"1","head":"26d72fb0f634094a5dd3adea23f7cecae23e6a81","run":"52281614615","tree":"cfbe753d8048126b5ba647e6ec64460692cd559e","version_code":"29974264","version_name":"3.26.12281904debug"},"isolation":"one-same-build-invocation","methods":["emptyDraftCannotConfirm","draftChoiceAndDiscardNeverDeliverCandidate","lastSelectedCandidateIsDeliveredAtMostOnce","openingFullRowProofIsDetachedFromInputAndReturnedCopies","exactBookRoleAndActualUuidWithOptionalIntentUuidAreRequired","explicitManualVoiceChangesOnlyRoutePolicyAndTimestamp","explicitDefaultResetPreventsAccidentalAutoAssignment","exactCatalogRequiresConfiguredManualRouteIncludingStyle","identicalToneInDifferentGroupCannotReplaceRemovedOption","removedOrRenamedStyleRejectsPreviouslySelectedRoute","removedSourceAndChangedSpeakerRejectPreviouslySelectedRoute","simulatedFullRowEqualityRejectsConflictingOrDeletedRows","missingBookPreservesExactValidRoleAsReadOnly","missingBookDeniesAbsentWrongOrInvalidRoleIdentity","presentBookCanonicalMismatchDeniesEvenExactRole"],"resources":false,"roomDeviceProvider":"NOT_EVALUATED","xmlSha256":"108573826f4d2f644300c5737a8967c581ee6c1ff575b16917f1e5c0e6c3ff78"},"scope":"SIGNED_INCREMENTAL_ROLE_DRAFT_A10","status":"SCOPED_SIGNED_PAIR_AND_ROLE_CORE_PASS"}''')
+        assert historical["executedCore"]==receipt["historicalRoleCoreMethods"] and historical["baselineFullStatus"]=="FAILED"
+        with zipfile.ZipFile(io.BytesIO(planfiles["baseline-proof.zip"])) as z:
+            assert z.testzip() is None and {n:hashlib.sha256(z.read(n)).hexdigest() for n in z.namelist()}==json.loads(r'''{"incremental-build-proof.json":"7edd9226f480fd9df41e10ebbfb333a6e31ebb48dc4f4ce41d7587ba9fbeaf24","incremental-role-proof/TEST-io.legado.app.ui.book.character.CharacterVoiceDraftAndTargetTest.xml":"108573826f4d2f644300c5737a8967c581ee6c1ff575b16917f1e5c0e6c3ff78","incremental-role-proof/role-tests.json":"1f9fc572740c15b9b09ecf2e91b1c29f63a94fb00c32247036ebaf9d71326e04","incremental-java.txt":"290c788b0ef53c7787706a0dcb153bbe1b7dcfb72f2590b779c9c59fa5d424ea","app/schemas/io.legado.app.data.AppDatabase/119.json":"21dcf5b73f4bc50584438b1174c8d973a2efe99cbd3987ec69f5de508b95a50e"}''')
+            cls="io.legado.app.ui.book.character.CharacterVoiceDraftAndTargetTest"
+            xml=z.read(f"incremental-role-proof/TEST-{cls}.xml");role=json.loads(z.read("incremental-role-proof/role-tests.json"))
+            assert role==historical["roleTests"] and role["xmlSha256"]==hashlib.sha256(xml).hexdigest()
+            suite=ET.fromstring(xml);tc=suite.findall("testcase")
+            assert (suite.attrib["tests"],suite.attrib["failures"],suite.attrib["errors"],suite.attrib["skipped"])==("15","0","0","0")
+            assert len(tc)==15 and sorted(x.attrib["name"] for x in tc)==sorted(role["methods"])
+            assert all(x.attrib["classname"]==cls and not any(x.find(k) is not None for k in ["failure","error","skipped"]) for x in tc)
+        (out/"historical-role-tests.json").write_text(json.dumps(role,sort_keys=True)+"\n")
         schema=prooffiles["app/schemas/io.legado.app.data.AppDatabase/119.json"]
         assert schema==planfiles["baseline-schema119.json"] and hashlib.sha256(schema).hexdigest()=="21dcf5b73f4bc50584438b1174c8d973a2efe99cbd3987ec69f5de508b95a50e"
         for kind,name,folder in (("app","legado-debug-apk-arm64-v8a","visual-device-apk"),("instrumentation","legado-device-tests-arm64-v8a","visual-device-test-apk")):
@@ -162,14 +169,13 @@ jobs:
             with open_zip(name) as z:
                 assert z.namelist()==[expected["name"]]
                 info=z.getinfo(expected["name"]);assert info.file_size==expected["size"]
-                target=pathlib.Path(folder);target.mkdir()
-                dest=target/expected["name"]
+                target=pathlib.Path(folder);target.mkdir();dest=target/expected["name"]
                 with z.open(info) as src,dest.open("xb") as dst:shutil.copyfileobj(src,dst)
                 with dest.open("rb") as stream:digest=hashlib.file_digest(stream,"sha256").hexdigest()
                 assert dest.stat().st_size==expected["size"] and digest==expected["sha256"]
                 inventory[kind+"/"+expected["name"]]=digest
         assert inventory==receipt["artifactInventory"]
-        record={"sourceNormalFullPass":False,"normalFullScope":"NOT_EVALUATED_CURRENT_SCOPED_BUILD","historicalFullScope":"FAILED_PRIOR_NORMAL_RUN","releaseEligible":False,"currentActualLane":"NOT_EVALUATED","sourceIdentity":identity,"sourceJobs":expected_jobs,"verifiedRequiredArtifacts":expected_inventory,"pair":proof,"roleJvmMethods":15,"originalFullReceipt":"ABSENT","sourceScopedReceiptDigest":"b6224c8c9cb1ed559914b56947f3d0052e43207ff459fd6b0b8732c3b9fcabdc"}
+        record={"sourceNormalFullPass":False,"normalFullScope":"NOT_EVALUATED_CURRENT_SCOPED_BUILD","historicalFullScope":"FAILED_PRIOR_NORMAL_RUN","releaseEligible":False,"currentActualLane":"NOT_EVALUATED","sourceIdentity":identity,"sourceJobs":expected_jobs,"verifiedRequiredArtifacts":expected_inventory,"pair":proof,"currentJvmMethods":0,"historicalRoleJvmMethods":15,"originalFullReceipt":"ABSENT","sourceScopedReceiptDigest":"a6b699d59fb160040d8e8b4483a0efe178b63d36475af0ef7eb6ce60497d4ffb"}
         (out/"build-provenance.json").write_text(json.dumps(record,sort_keys=True)+"\n")
         PY_SOURCE
     - name: Verify APK identity
@@ -220,7 +226,7 @@ jobs:
         lines=pathlib.Path('visual-device-results/apk-badging.txt').read_text()
         code = re.search(r"versionCode='(\d+)'", lines).group(1)
         name = re.search(r"versionName='([^']+)'", lines).group(1)
-        assert int(code) == 29974264 and code == os.environ['EXPECTED_VERSION_CODE']
+        assert int(code) == 29974300 and code == os.environ['EXPECTED_VERSION_CODE']
         assert name == os.environ['EXPECTED_VERSION_NAME']
         signer=pathlib.Path('visual-device-results/apk-signer.txt').read_text()
         digests=set(re.findall(r'certificate SHA-256 digest: ([a-fA-F0-9]+)', signer))
@@ -309,15 +315,13 @@ jobs:
         test -s "$ANDROID_AVD_HOME/$AVD_NAME.ini"
         "$SDK_ROOT/emulator/emulator" -list-avds | tee visual-device-results/avd-list.txt
         grep -Fx "$AVD_NAME" visual-device-results/avd-list.txt
-        # The A10 UI diagnostic uses a fresh no-audio guest.
+        # Each independent UI diagnostic uses a fresh no-audio guest.
         audio_args=(-no-audio)
         nohup "$SDK_ROOT/emulator/emulator" -avd "$AVD_NAME" -no-window "${audio_args[@]}" -no-snapshot -no-boot-anim -gpu swangle -memory 3072 -cores 2 > "$RUNNER_TEMP/visual-emulator.log" 2>&1 &
         EMULATOR_PID=$!
-        if [[ "$EXACT_TARGET_SCOPE" == a10-book-source ]]; then
-          start_ticks="$(sed 's/.*) //' "/proc/$EMULATOR_PID/stat" | awk '{print $20}')"
-          [[ "$start_ticks" =~ ^[0-9]+$ ]]
-          printf 'VISUAL_EMULATOR_START_TICKS=%s\n' "$start_ticks" >> "$GITHUB_ENV"
-        fi
+        start_ticks="$(sed 's/.*) //' "/proc/$EMULATOR_PID/stat" | awk '{print $20}')"
+        [[ "$start_ticks" =~ ^[0-9]+$ ]]
+        printf 'VISUAL_EMULATOR_START_TICKS=%s\n' "$start_ticks" >> "$GITHUB_ENV"
         printf 'VISUAL_EMULATOR_PID=%s\nANDROID_USER_HOME=%s\nANDROID_EMULATOR_HOME=%s\nANDROID_AVD_HOME=%s\n' "$EMULATOR_PID" "$ANDROID_USER_HOME" "$ANDROID_EMULATOR_HOME" "$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
         # Preserve the existing wait budgets; surface immediate process exit instead of timing out.
         timeout 240 bash -c 'until adb get-state 2>/dev/null | grep -qx device; do
@@ -365,11 +369,11 @@ jobs:
         serial="${rows[0]% device}"
         adb -s "$serial" install -r "$VISUAL_TEST_APK" | tee visual-device-results/instrumentation-install.txt
         grep -Fx Success visual-device-results/instrumentation-install.txt
-        cat > "$RUNNER_TEMP/a10-book-source-preflight.py" <<'PY_PREFLIGHT'
+        cat > "$RUNNER_TEMP/scoped-a10-role-preflight.py" <<'PY_PREFLIGHT'
         import hashlib,json,os,pathlib,re,runpy,selectors,subprocess,sys,time
         serial=sys.argv[1];stage=sys.argv[2];env=os.environ
         assert stage in ("initial","preroute")
-        assert re.fullmatch(r"emulator-\d+",serial) and env["EXACT_TARGET_SCOPE"]=="a10-book-source"
+        assert re.fullmatch(r"emulator-\d+",serial) and env["EXACT_TARGET_SCOPE"] in ("a10-book-source","role-draft-ux")
         def cap(args,limit,seconds=5):
             p=None
             try:
@@ -419,14 +423,16 @@ jobs:
             assert all(initial[k]==receipt[k] for k in ("serial","boot_id","fingerprint","app","test","scope"))
         (out/("typed-preflight-"+stage+".json")).write_text(json.dumps(receipt,sort_keys=True)+"\n")
         PY_PREFLIGHT
-        python3 "$RUNNER_TEMP/a10-book-source-preflight.py" "$serial" initial
+        python3 "$RUNNER_TEMP/scoped-a10-role-preflight.py" "$serial" initial
         printf 'ANDROID_SERIAL=%s\n' "$serial" >> "$GITHUB_ENV"
         printf 'PREDICTIVE_SOURCE_COMMIT=%s\nPREDICTIVE_SOURCE_TREE=%s\nPREDICTIVE_SOURCE_CI_RUN_ID=%s\nPREDICTIVE_APP_ARTIFACT_ID=%s\nPREDICTIVE_TEST_ARTIFACT_ID=%s\nPREDICTIVE_APP_SHA256=%s\nPREDICTIVE_TEST_SHA256=%s\n' "$BUILD_HEAD" "$EXPECTED_SOURCE_TREE" "$BUILD_RUN" "$BUILD_ARTIFACT_ID" "$DEVICE_TEST_ARTIFACT_ID" "$EXPECTED_APK_SHA256" "$DEVICE_TEST_APK_SHA256" >> "$GITHUB_ENV"
     - name: Actual A10 BookSource physical Back only
+      if: ${{ matrix.scope == 'a10-book-source' }}
       shell: bash
       run: |-
         set -euo pipefail
-        python3 "$RUNNER_TEMP/a10-book-source-preflight.py" "$ANDROID_SERIAL" preroute
+        test "$DEVICE_TEST_CLASS" = io.legado.app.ui.main.MainChromeInteractiveDeviceTest
+        python3 "$RUNNER_TEMP/scoped-a10-role-preflight.py" "$ANDROID_SERIAL" preroute
         out=visual-device-results/a10-book-source-target
         test ! -e "$out"
         rc=0
@@ -450,7 +456,8 @@ jobs:
         assert d["whole_display_previous_page_visual_review"]=="REQUIRED" and d["full_predictive_back_acceptance"]==d["physical_phone_acceptance"]=="NOT_EVALUATED"
         PY_A10_FINAL
         printf '%s\n' 'Actual A10 scoped structural gate only; whole-display review required; historical full remains FAILED; current full NOT_EVALUATED' > "$out/summary.txt"
-    - name: Independent current device identity and scoped receipt
+    - name: Independent current A10 device identity and scoped receipt
+      if: ${{ matrix.scope == 'a10-book-source' }}
       shell: bash
       run: |-
         set -euo pipefail
@@ -467,6 +474,56 @@ jobs:
         summary={"scope":env["EXACT_TARGET_SCOPE"],"status":"SCOPED_CURRENT_DEVICE_RECEIPT_PASS","sourceNormalFullAcceptance":"NOT_EVALUATED_CURRENT_SCOPED_BUILD","historicalFullAcceptance":"FAILED_PRIOR_NORMAL_RUN","releaseEligible":False,"physicalPhone":"NOT_EVALUATED","paidProvider":"NOT_EVALUATED","deviceReceipt":json.loads((p/"final-gate.json").read_text())}
         pathlib.Path("visual-device-results/lane-final.json").write_text(json.dumps(summary,sort_keys=True)+"\n")
         PY_IDENTITY
+    - name: Actual Role Draft synthetic local UI and Room only
+      if: ${{ matrix.scope == 'role-draft-ux' }}
+      shell: bash
+      run: |-
+        set -euo pipefail
+        test "$EXACT_TARGET_SCOPE" = role-draft-ux
+        test "$DEVICE_TEST_CLASS" = io.legado.app.ui.book.character.CharacterVoiceDraftDeviceTest
+        python3 "$RUNNER_TEMP/scoped-a10-role-preflight.py" "$ANDROID_SERIAL" preroute
+        out=visual-device-results/role-draft-ux-target
+        test ! -e "$out"
+        rc=0
+        bash .github/scripts/run-role-draft-ux-device.sh "$ANDROID_SERIAL" "$out" || rc=$?
+        printf '%s\n' "$rc" > visual-device-results/role-wrapper.exit
+        test "$rc" = 0
+        printf '%s\n' exact_owned_evidence_removed=1 same_guest_pair_verified=1 offline_verified=1 owner_marker_removed=1 | cmp - "$out/host-cleanup.txt"
+        cmp "$out/expected-guest-inventory.txt" "$out/actual-guest-inventory.txt"
+        cmp "$out/wakefulness-before.txt" "$out/wakefulness-after.txt"
+        test "$(wc -l < "$out/evidence-sha256.txt")" -eq 10
+        (cd "$out/role-voice-draft" && sha256sum -c ../evidence-sha256.txt)
+        printf '%s\n' 0 0 0 | cmp - "$out/instrumentation-role-draft-ux.txt.exit"
+        python3 .github/scripts/verify-role-draft-ux-device.py "$out/role-voice-draft" "$out/instrumentation-role-draft-ux.txt" > "$out/final-gate.json"
+        cmp "$out/role-draft-ux-gate.json" "$out/final-gate.json"
+        python3 - "$out" <<'PY_ROLE_FINAL'
+        import json,pathlib,sys
+        p=pathlib.Path(sys.argv[1]);d=json.loads((p/"final-gate.json").read_text())
+        assert d["scope"]=="ROLE_DRAFT_ACTUAL_SYNTHETIC_DEVICE_ONLY" and d["status"]=="SCOPED_CURRENT_DEVICE_GATE_PASS" and d["exact_test_count"]==1
+        assert all(d[k]=="PASS" for k in ("actual_role_draft_cancel_confirm","actual_stale_and_removed_local_voice_rejection","actual_manual_default_reset","actual_missing_book_read_only","actual_synthetic_scope_cleanup"))
+        assert all(d[k]=="NOT_EVALUATED" for k in ("outer_role_edit_activity","short_viewport_ime_miuix_eink","real_provider_or_audio","physical_phone_acceptance","full_acceptance"))
+        assert d["release_eligible"] is False and d["whole_display_visual_review"]=="REQUIRED"
+        assert len(d["actual_stage_receipt"])==8 and len(d["evidence_sha256"])==10
+        PY_ROLE_FINAL
+        printf '%s\n' 'Actual Role Draft scoped synthetic UI/Room only; whole-display review required; historical full remains FAILED; current full NOT_EVALUATED' > "$out/summary.txt"
+    - name: Independent current Role device identity and scoped receipt
+      if: ${{ matrix.scope == 'role-draft-ux' }}
+      shell: bash
+      run: |-
+        set -euo pipefail
+        test "$EXACT_TARGET_SCOPE" = role-draft-ux
+        out=visual-device-results/role-draft-ux-target
+        python3 - "$out" <<'PY_ROLE_IDENTITY'
+        import os,pathlib,json,sys
+        p=pathlib.Path(sys.argv[1]);env=os.environ
+        raw=(p/"run-identity.txt").read_text().splitlines();pairs=[l.split("=",1) for l in raw]
+        assert all(len(x)==2 for x in pairs);d=dict(pairs);assert len(d)==len(raw)
+        pre=json.loads(pathlib.Path("visual-device-results/typed-preflight-preroute.json").read_text())
+        expected={"source_commit":env["BUILD_HEAD"],"source_tree":env["EXPECTED_SOURCE_TREE"],"source_ci_run":env["BUILD_RUN"],"app_artifact_id":env["BUILD_ARTIFACT_ID"],"test_artifact_id":env["DEVICE_TEST_ARTIFACT_ID"],"app_apk_sha256":env["EXPECTED_APK_SHA256"],"test_apk_sha256":env["DEVICE_TEST_APK_SHA256"],"installed_app_sha256":env["EXPECTED_APK_SHA256"],"installed_test_sha256":env["DEVICE_TEST_APK_SHA256"],"visual_run_id":env["GITHUB_RUN_ID"],"visual_run_attempt":"1","serial":pre["serial"],"build_fingerprint":pre["fingerprint"],"boot_id":pre["boot_id"]}
+        assert d==expected and pre["status"]=="PASS" and pre["scope"]==env["EXACT_TARGET_SCOPE"]
+        summary={"scope":env["EXACT_TARGET_SCOPE"],"status":"SCOPED_CURRENT_DEVICE_RECEIPT_PASS","sourceNormalFullAcceptance":"NOT_EVALUATED_CURRENT_SCOPED_BUILD","historicalFullAcceptance":"FAILED_PRIOR_NORMAL_RUN","releaseEligible":False,"physicalPhone":"NOT_EVALUATED","paidProvider":"NOT_EVALUATED","deviceReceipt":json.loads((p/"final-gate.json").read_text())}
+        pathlib.Path("visual-device-results/lane-final.json").write_text(json.dumps(summary,sort_keys=True)+"\n")
+        PY_ROLE_IDENTITY
     - name: Stop isolated nonvisual fixture guest without app-wide captures
       if: always()
       shell: bash
@@ -488,7 +545,7 @@ jobs:
       uses: actions/upload-artifact@v4
       if: always()
       with:
-        name: a10-book-source-api36
+        name: ${{ matrix.scope }}-api36
         path: visual-device-results/
         if-no-files-found: error
         retention-days: 14
