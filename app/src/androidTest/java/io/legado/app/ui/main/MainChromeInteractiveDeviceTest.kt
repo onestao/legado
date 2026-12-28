@@ -1176,7 +1176,7 @@ class MainChromeInteractiveDeviceTest {
             var clicked=false
             while(SystemClock.uptimeMillis()<deadline&&!clicked){
                 clicked=main("A9 actual one owned cover cell"){
-                    val list=activity.findViewById<androidx.recyclerview.widget.RecyclerView>(R.id.recyclerView)
+                    val list=activity.findViewById<androidx.recyclerview.widget.RecyclerView>(R.id.recycler_view)
                     if(list==null||list.adapter?.itemCount!=1||list.childCount!=1||!activity.hasWindowFocus())false
                     else {val cell=list.getChildAt(0);assertTrue(cell.isShown);assertTrue(cell.performLongClick());true}
                 }
