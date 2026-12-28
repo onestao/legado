@@ -1674,11 +1674,11 @@ jobs:
           if grouped_next:
               assert not any((r2_fixture_retry,isolated_guest_retry,paginated_artifact_retry,offset_control_retry))
               assert has_phase4 and has_reader_glass and pin['build_branch']=='compose' and env['GITHUB_RUN_ATTEMPT']=='1'
-              assert previous==pin['build_head']=='1ea54e77c1fa4ba0eab66ce678bd90a4eb698bcb' and pin['build_run']==52222206433
-              assert git('rev-parse','HEAD^')==previous and git('rev-parse',previous+'^{tree}')=='c995e8cf146266d829f5e056be77825386d93cd1'
-              assert git('rev-parse','HEAD:.github/visual-device-pin.json')=='bc0237768d3d2ccc42534737dc2a178d25b3fdd8'
+              assert previous==pin['build_head']=='e4e76986981bcd569ad943de8dc9f2676bccecd1' and pin['build_run']==52226008262
+              assert git('rev-parse','HEAD^')==previous and git('rev-parse',previous+'^{tree}')=='759e7b697e0a6fcc0e3aa3fe65a9f21679734896'
+              assert git('rev-parse','HEAD:.github/visual-device-pin.json')=='26317aa69beb0bae90696210eaa57496d24e99b2'
               assert set(git('diff','--name-only',previous,'HEAD').splitlines())=={'.github/visual-device-pin.json','.github/workflows/visual-device-smoke.yml'}
-              expected_source={".github/scripts/a7-api36-preflight.py":"33ffaba04b498d284303348a96c9f96498ad8c94",".github/scripts/run-dock-popup-transition-device.sh":"5a420c10cbeda9711ee7b47bbf47760905a89a75",".github/scripts/verify-dock-popup-transition-device.py":"50e500f14dfccb9829cbafe35cfd0d2b9979ed51",".github/scripts/verify-dock-acquisition-device.py":"a7c3456260391bcf88c5f46f9fad3e42bb765ebf",".github/scripts/run-reader-menu-opening-device.sh":"8009fce66df820115a128b13637f376d0a96d3e7",".github/scripts/verify-reader-menu-opening-device.py":"ab5f0644579ab9bfbffa6ab90fb7421804f17907",".github/scripts/verify-route-execution-file-restart-device.py":"248e9ff964bec3d8cc40eb3d8bcfafd3c5a8e9f7",".github/scripts/compose-qa-verify.py":"7444d52590008424e21c22dc421b57885e396f38","app/src/androidTest/java/io/legado/app/ui/book/read/ReaderMenuOpeningDeviceTest.kt":"9ddc01af9fc920913240cdd9857bd3b5c3b53d63","app/src/androidTest/java/io/legado/app/ui/book/read/PlayerRawOpticsDeviceTest.kt":"a005d6820d4d1405227314312d528fe8ceb71a86","app/src/main/java/io/legado/app/ui/book/read/ReadAloudPlayerPanel.kt":"1bd023f27970b27198f01d80ac35bc20da5151da","app/src/main/java/io/legado/app/ui/book/read/PlayerControlTones.kt":"c087457b884b1321bc4b0f5f2d2729a8e04a62d0","app/src/main/java/io/legado/app/ui/book/read/config/SpeechRatePopup.kt":"7590d90f6b4d88d641a0534a747ca9794845a9ae","app/src/main/java/io/legado/app/ui/book/read/ReadMenu.kt":"6e08f7e6fb940644c088d83233813dfacce2095e","app/src/main/java/io/legado/app/ui/book/read/config/ReaderSheetStyle.kt":"0e0b47b1d3b8a629c539b26bf28c5409499407f5","app/src/test/java/io/legado/app/ui/book/read/config/ReaderExactMemoTest.kt":"633a487a17c6923f02e984c538cbf9e899ab4685","app/src/main/java/io/legado/app/ui/book/read/ReadMenuComposeComponents.kt":"fddb903633addb5e0fe8ad68e3e4a748f729a5a0","app/src/test/java/io/legado/app/ui/book/read/ReaderMenuButtonCapacityTest.kt":"92e316b1cf609d5f716d39ff26c61dab5aa162d0","app/src/androidTest/java/io/legado/app/ui/book/character/KnowledgeCastingUiDeviceTest.kt":"9cdaccb34eb50b05a4dced81f8bce6ef72f619b3",".github/scripts/run-split-casting-device.sh":"023675714602a7b4b9db3d2c4f3b01df2e773612",".github/workflows/cloud-ci.yml":"e6539677e1df20827549b8de6a49163d0cbf0cfb",".github/scripts/test-player-popup-contracts.py":"8e34a8ae110fc03790083957009deed01c8820f1","app/src/main/java/io/legado/app/ui/book/read/ReadAloudChapterBrowseSheet.kt":"ea20d0d2f78fd03625cb44c34add0b0b73c97635","app/src/test/java/io/legado/app/ui/book/read/NativeReadAloudChapterBrowseTest.kt":"f90efb621ac7c87062ffb42b52bf671f30bc2224","app/src/main/java/io/legado/app/ui/book/read/ReaderOpeningInsetGeometry.kt":"f62803cd7fb78ee05ae5a9b4b0f371401e1c4e3d","app/src/test/java/io/legado/app/ui/book/read/ReaderOpeningInsetGeometryTest.kt":"5160e944467483d6d99a634cfb42e7a98b3f6cd1",".github/workflows/compose-incremental-casting-signed.yml":"66f89a52ac91d60ae2d9772fa0e8e8af4bad2e26"}
+              expected_source={".github/scripts/a7-api36-preflight.py":"33ffaba04b498d284303348a96c9f96498ad8c94",".github/scripts/run-dock-popup-transition-device.sh":"5a420c10cbeda9711ee7b47bbf47760905a89a75",".github/scripts/verify-dock-popup-transition-device.py":"50e500f14dfccb9829cbafe35cfd0d2b9979ed51",".github/scripts/verify-dock-acquisition-device.py":"a7c3456260391bcf88c5f46f9fad3e42bb765ebf",".github/scripts/run-reader-menu-opening-device.sh":"8009fce66df820115a128b13637f376d0a96d3e7",".github/scripts/verify-reader-menu-opening-device.py":"ab5f0644579ab9bfbffa6ab90fb7421804f17907",".github/scripts/verify-route-execution-file-restart-device.py":"248e9ff964bec3d8cc40eb3d8bcfafd3c5a8e9f7",".github/scripts/compose-qa-verify.py":"7444d52590008424e21c22dc421b57885e396f38","app/src/androidTest/java/io/legado/app/ui/book/read/ReaderMenuOpeningDeviceTest.kt":"9ddc01af9fc920913240cdd9857bd3b5c3b53d63","app/src/androidTest/java/io/legado/app/ui/book/read/PlayerRawOpticsDeviceTest.kt":"a005d6820d4d1405227314312d528fe8ceb71a86","app/src/main/java/io/legado/app/ui/book/read/ReadAloudPlayerPanel.kt":"1bd023f27970b27198f01d80ac35bc20da5151da","app/src/main/java/io/legado/app/ui/book/read/PlayerControlTones.kt":"c087457b884b1321bc4b0f5f2d2729a8e04a62d0","app/src/main/java/io/legado/app/ui/book/read/config/SpeechRatePopup.kt":"7590d90f6b4d88d641a0534a747ca9794845a9ae","app/src/main/java/io/legado/app/ui/book/read/ReadMenu.kt":"6e08f7e6fb940644c088d83233813dfacce2095e","app/src/main/java/io/legado/app/ui/book/read/config/ReaderSheetStyle.kt":"0e0b47b1d3b8a629c539b26bf28c5409499407f5","app/src/test/java/io/legado/app/ui/book/read/config/ReaderExactMemoTest.kt":"633a487a17c6923f02e984c538cbf9e899ab4685","app/src/main/java/io/legado/app/ui/book/read/ReadMenuComposeComponents.kt":"fddb903633addb5e0fe8ad68e3e4a748f729a5a0","app/src/test/java/io/legado/app/ui/book/read/ReaderMenuButtonCapacityTest.kt":"92e316b1cf609d5f716d39ff26c61dab5aa162d0","app/src/androidTest/java/io/legado/app/ui/book/character/KnowledgeCastingUiDeviceTest.kt":"d958da4c6be37edcae4e8525b03b6b2e062547bb",".github/scripts/run-split-casting-device.sh":"7070b46ee007c9ecbf4d05e1bef3a0b02d998cba",".github/workflows/cloud-ci.yml":"e6539677e1df20827549b8de6a49163d0cbf0cfb",".github/scripts/test-player-popup-contracts.py":"8e34a8ae110fc03790083957009deed01c8820f1","app/src/main/java/io/legado/app/ui/book/read/ReadAloudChapterBrowseSheet.kt":"ea20d0d2f78fd03625cb44c34add0b0b73c97635","app/src/test/java/io/legado/app/ui/book/read/NativeReadAloudChapterBrowseTest.kt":"f90efb621ac7c87062ffb42b52bf671f30bc2224","app/src/main/java/io/legado/app/ui/book/read/ReaderOpeningInsetGeometry.kt":"f62803cd7fb78ee05ae5a9b4b0f371401e1c4e3d","app/src/test/java/io/legado/app/ui/book/read/ReaderOpeningInsetGeometryTest.kt":"5160e944467483d6d99a634cfb42e7a98b3f6cd1",".github/workflows/compose-incremental-casting-signed.yml":"b7ca5439b8283b89144cb7351d1bb4f996ab3985"}
               for path,sha in expected_source.items():
                   assert git('rev-parse',previous+':'+path)==git('rev-parse','HEAD:'+path)==git('hash-object',path)==sha,path
           elif grouped_only:
@@ -2208,7 +2208,7 @@ jobs:
           fi
           if [[ "$INCREMENTAL_CASTING_SOURCE" == true ]]; then
             gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN/attempts/1/jobs?per_page=100" > "$RUNNER_TEMP/incremental-source-jobs.json"
-            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18020068737/zip" > "$RUNNER_TEMP/incremental-source-receipt.zip"
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18023305720/zip" > "$RUNNER_TEMP/incremental-source-receipt.zip"
           fi
           python3 - <<'PY'
           import json, os, pathlib
@@ -2243,10 +2243,10 @@ jobs:
           if env.get('ROLE_EXACT_BUILD')=='true':
               assert run['run_attempt']==1,'Role fixture requires exact source attempt 1'
           if incremental_casting:
-              assert run['id']==52222206433 and run['head_sha']=='1ea54e77c1fa4ba0eab66ce678bd90a4eb698bcb' and run['run_attempt']==1
+              assert run['id']==52226008262 and run['head_sha']=='e4e76986981bcd569ad943de8dc9f2676bccecd1' and run['run_attempt']==1
               assert run['name']=='Compose Incremental Signed Casting Priority (NOT FULL ACCEPTANCE)'
               job_data=json.loads(pathlib.Path(env['RUNNER_TEMP'],'incremental-source-jobs.json').read_text())
-              expected_incremental_jobs=[[161490536570,"admission","success"],[161490634228,"signed-pair","success"],[161494361020,"scoped-receipt","success"]]
+              expected_incremental_jobs=[[161502663129,"admission","success"],[161502800598,"signed-pair","success"],[161505950673,"scoped-receipt","success"]]
               assert job_data['total_count']==len(job_data['jobs'])==3
               assert sorted([j['id'],j['name'],j['conclusion']] for j in job_data['jobs'])==sorted(expected_incremental_jobs)
               assert all(j['run_id']==run['id'] and j['status']=='completed' and j['conclusion']=='success' for j in job_data['jobs'])
@@ -2278,10 +2278,10 @@ jobs:
           if incremental_casting:
               import hashlib,zipfile
               receipt_rows=[x for x in rows if x['name']=='incremental-signed-casting-receipt-NOT-FULL' and not x['expired']]
-              assert len(receipt_rows)==1 and receipt_rows[0]['id']==18020068737
-              assert receipt_rows[0]['size_in_bytes']==1452 and receipt_rows[0]['digest']=='sha256:3eb53601aaa3e5d3b31a36e34cc533d9b6951f3239b658d03b521d04245be9a1'
+              assert len(receipt_rows)==1 and receipt_rows[0]['id']==18023305720
+              assert receipt_rows[0]['size_in_bytes']==1449 and receipt_rows[0]['digest']=='sha256:988cb143854f9166540bac9d50fd3972d7ef28d6e94005cf6f237630f6b5b547'
               archive=pathlib.Path(env['RUNNER_TEMP'],'incremental-source-receipt.zip')
-              assert archive.stat().st_size==1452 and hashlib.sha256(archive.read_bytes()).hexdigest()=='3eb53601aaa3e5d3b31a36e34cc533d9b6951f3239b658d03b521d04245be9a1'
+              assert archive.stat().st_size==1449 and hashlib.sha256(archive.read_bytes()).hexdigest()=='988cb143854f9166540bac9d50fd3972d7ef28d6e94005cf6f237630f6b5b547'
               with zipfile.ZipFile(archive) as z:
                   assert z.namelist()==['incremental-scope.json'] and z.testzip() is None
                   raw=z.read('incremental-scope.json')
@@ -2289,14 +2289,14 @@ jobs:
               assert receipt['status']=='SCOPED_SIGNED_PAIR_PASS' and receipt['scope']=='SIGNED_INCREMENTAL_CASTING_PRIORITY_FIXTURE_ONLY'
               assert receipt['fullAcceptance']==receipt['stage5Current']==receipt['deviceCastingPriority']=='NOT_EVALUATED' and receipt['releaseEligible'] is False
               assert receipt['productionSourceUnchanged'] is True and receipt['executedCore']==receipt['executedNative']==[]
-              assert identity=={'abi':'arm64-v8a','attempt':'1','head':env['BUILD_HEAD'],'run':env['BUILD_RUN'],'tree':'c995e8cf146266d829f5e056be77825386d93cd1','version_code':env['EXPECTED_VERSION_CODE'],'version_name':env['EXPECTED_VERSION_NAME']}
+              assert identity=={'abi':'arm64-v8a','attempt':'1','head':env['BUILD_HEAD'],'run':env['BUILD_RUN'],'tree':'759e7b697e0a6fcc0e3aa3fe65a9f21679734896','version_code':env['EXPECTED_VERSION_CODE'],'version_name':env['EXPECTED_VERSION_NAME']}
               pair=receipt['pair']
               assert pair['identity']==identity and pair['app']['sha256']==env['EXPECTED_APK_SHA256'] and pair['app']['size']==int(env['EXPECTED_APK_BYTES'])
               assert pair['instrumentation']['sha256']==env['DEVICE_TEST_APK_SHA256'] and pair['instrumentation']['size']==int(env['DEVICE_TEST_APK_BYTES'])
               baseline=receipt['baselineHistoricalOnly']
               assert receipt['baselineRun']==52216927955 and receipt['baselineReceiptDigest']=='fb23a8d3fb3914d8473dddbe4e501a13a1a5cadcdd26f87145f33fe75566826e'
               assert baseline['identity']['head']=='58f05316cf120363c3f56e4b4c22d4fa49d5c9e7' and baseline['identity']['run']=='52216927955'
-              record['incremental_source']={'scope':receipt['scope'],'fullAcceptance':'NOT_EVALUATED','releaseEligible':False,'receiptArtifact':18020068737,'receiptDigest':'3eb53601aaa3e5d3b31a36e34cc533d9b6951f3239b658d03b521d04245be9a1','baselineRun':52216927955}
+              record['incremental_source']={'scope':receipt['scope'],'fullAcceptance':'NOT_EVALUATED','releaseEligible':False,'receiptArtifact':18023305720,'receiptDigest':'988cb143854f9166540bac9d50fd3972d7ef28d6e94005cf6f237630f6b5b547','baselineRun':52216927955}
               pathlib.Path('visual-device-results/incremental-source-receipt.json').write_bytes(raw)
           pathlib.Path('visual-device-results/build-provenance.json').write_text(json.dumps(record, indent=2) + '\n')
           print(json.dumps(record, indent=2))
