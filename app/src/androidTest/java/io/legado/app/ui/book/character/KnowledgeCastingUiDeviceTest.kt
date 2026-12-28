@@ -263,7 +263,32 @@ class KnowledgeCastingUiDeviceTest {
         val rootRect=Rect().also(root::getBoundsInScreen)
         val viewport=exactViewport(target,action,root)?:return null
         if(labelRect.isEmpty||actionRect.isEmpty||!actionRect.contains(labelRect)||!rootRect.contains(actionRect)||
-            !viewport.contains(actionRect)||!viewport.contains(labelRect))return null
+            !viewport.contains(labelRect))return null
+        if(!viewport.contains(actionRect)){
+            // The exact pending-review tab uses a minimum touch target slightly
+            // taller than its horizontal scroll row. Only its vertical hit slop
+            // may extend outside: the entire real label and its tap center must
+            // still lie inside the freshly proven action/viewport intersection.
+            if(dialogTitle!=null||label!="待确认 1"||phase !in setOf(Phase.V3_ALL_POOL_PREVIEW,Phase.V3_AUTO_PREVIEW)||
+                !listOf("核对与确认","全部 5","保留 4","共选择 1 项").all{expected->
+                    visible.singleOrNull{exact(it,expected)&&it.windowId==action.windowId}?.let{
+                        it.refresh()&&it.isVisibleToUser&&exact(it,expected)
+                    }==true
+                })return null
+            if(actionRect.left<viewport.left||actionRect.right>viewport.right||
+                actionRect.top>=viewport.top||actionRect.bottom<=viewport.bottom||
+                kotlin.math.abs(actionRect.centerY()-viewport.centerY())>1)return null
+            val clipped=Rect(actionRect)
+            if(!clipped.intersect(viewport)||!clipped.contains(labelRect))return null
+            // The scope-label proof itself refreshes nodes. Reaffirm the same
+            // exact actionable geometry after it and before issuing a receipt.
+            if(!target.refresh()||!action.refresh()||!root.refresh()||!exact(target,label)||
+                !root.isVisibleToUser||!target.isVisibleToUser||!action.isVisibleToUser||!action.isEnabled||!action.isClickable||
+                action.actionList.none{it.id==AccessibilityNodeInfo.ACTION_CLICK}||
+                target.windowId!=action.windowId||root.windowId!=action.windowId||
+                Rect().also(target::getBoundsInScreen)!=labelRect||Rect().also(action::getBoundsInScreen)!=actionRect||
+                Rect().also(root::getBoundsInScreen)!=rootRect||exactViewport(target,action,root)!=viewport)return null
+        }
         return PhysicalTouchReceipt(action.windowId,rootRect,labelRect,actionRect,viewport,labelRect.centerX(),labelRect.centerY())
     }
 
