@@ -436,6 +436,9 @@ class S3CloudStorageBackend(
     ):T = uploadMutex.withLock {
             val context=currentCoroutineContext()
             context.ensureActive()
+            val auto=if(scope==S3ContainerScope.MAIN_BACKUP)
+                context[io.legado.app.help.storage.AutomaticBackupIntent] else null
+            auto?.requireCurrent(appCtx)
             if(scope==S3ContainerScope.MAIN_BACKUP && path.startsWith("basic-backup-",ignoreCase=true))
                 require(basic && isBasicBackupZipName(path)) { "基础备份需要独立验证" }
             val expectedSetting=expectedBackend?.let {
@@ -469,6 +472,7 @@ class S3CloudStorageBackend(
             // change between checks. Do not read a replacement target after failure.
             fun guard(candidate:S3Container?=null) {
                 context.ensureActive()
+                auto?.requireCurrent(appCtx)
                 verifyRoute(selected)
                 if(selected.fixedId==null && capturedAutoSwitch!=AppConfig.autoSwitchS3Container ||
                     backendSetting!=appCtx.defaultSharedPreferences.getString(PreferKey.cloudStorageType,null))
@@ -517,7 +521,8 @@ class S3CloudStorageBackend(
                     full=full,
                     uploaded=candidate,
                     delta=delta,
-                    switchedScope=scope.takeIf { autoSwitch && candidate.id!=selected.container.id }
+                    switchedScope=scope.takeIf { autoSwitch && candidate.id!=selected.container.id },
+                    afterAccounting={auto?.recordS3Accounting(appCtx)}
                 )
                 return@withLock acknowledged
             }

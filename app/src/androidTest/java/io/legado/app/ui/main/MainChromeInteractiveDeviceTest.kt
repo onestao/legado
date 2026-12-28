@@ -1317,6 +1317,394 @@ class MainChromeInteractiveDeviceTest {
         log.appendText("A9_FIXTURE_STATE_RESTORED=PASS\nA9_PHYSICAL_ROUTES=2/2\nWM_TYPE_AND_WHOLE_DISPLAY_HELD_REVIEW=REQUIRED\n")
     }
 
+    @Test fun actualBookSourceDynamicPredictiveBack() {
+        requireFixture()
+        assertEquals("Dedicated disposable emulator-only fixture", "true",
+            InstrumentationRegistry.getArguments().getString("legadoPredictiveBookSourceA10Fixture"))
+        assertEquals(36,Build.VERSION.SDK_INT)
+        assertTrue(Build.FINGERPRINT.lowercase().contains("generic") || Build.MODEL.lowercase().contains("sdk"))
+        assertEquals(2, Settings.Secure.getInt(app.contentResolver, "navigation_mode", -1))
+        assertTrue(android.animation.ValueAnimator.areAnimatorsEnabled())
+        assertFalse(BaseReadAloudService.isRun)
+        assertFalse(AudioPlayService.isRun)
+        val evidence=File(app.filesDir,"visual-device-instrumentation/predictive-book-source-a10").apply { mkdirs() }
+        val automation=inst.uiAutomation
+        val log=File(evidence,"metrics.txt")
+        log.writeText("sdk=${Build.VERSION.SDK_INT} navigation_mode=2 source=GLOBAL_TOUCHSCREEN\n")
+        var resumedPage: Activity?=null
+        val application=app.applicationContext as Application
+        val tracker=object:Application.ActivityLifecycleCallbacks {
+            override fun onActivityCreated(a:Activity,b:Bundle?) {}
+            override fun onActivityStarted(a:Activity) {}
+            override fun onActivityResumed(a:Activity) { resumedPage=a }
+            override fun onActivityPaused(a:Activity) { if(resumedPage===a) resumedPage=null }
+            override fun onActivityStopped(a:Activity) {}
+            override fun onActivitySaveInstanceState(a:Activity,b:Bundle) {}
+            override fun onActivityDestroyed(a:Activity) { if(resumedPage===a) resumedPage=null }
+        }
+        fun <T> bounded(label:String, block:()->T):T {
+            val task=FutureTask(java.util.concurrent.Callable { block() })
+            Thread(task,"settings-predictive-$label").apply {isDaemon=true;start()}
+            try { return task.get(6,TimeUnit.SECONDS) }
+            catch(f:ExecutionException) {throw(f.cause?:f)}
+            catch(_:TimeoutException) {task.cancel(true);throw AssertionError("Settings predictive deadline: $label")}
+        }
+        fun capture(name:String):Pair<Int,Int> = bounded("screen") {
+            val bitmap=checkNotNull(automation.takeScreenshot())
+            try {
+                File(evidence,"$name.png").outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG,100,it)) }
+                bitmap.width to bitmap.height
+            } finally { bitmap.recycle() }
+        }
+        fun dump(name:String) = bounded("window-dump") {
+            val pipe=automation.executeShellCommand("dumpsys window --proto")
+            ParcelFileDescriptor.AutoCloseInputStream(pipe).use { input ->
+                val file=File(evidence,"$name-window.pb")
+                file.outputStream().use { output ->
+                    val buffer=ByteArray(8192)
+                    var total=0
+                    while(true) {
+                        val n=input.read(buffer); if(n<0) break
+                        total+=n;check(total<=16*1024*1024) {"WindowManager dump too large"}
+                        output.write(buffer,0,n)
+                    }
+                    assertTrue(total>0)
+                }
+            }
+        }
+        fun awaitPage(type:Class<out Activity>):Activity {
+            val deadline=SystemClock.uptimeMillis()+12_000
+            while(SystemClock.uptimeMillis()<deadline) {
+                val active=main("actual ordinary window") {
+                    resumedPage?.takeIf { type.isInstance(it) && !it.isFinishing && !it.isDestroyed &&
+                        it.hasWindowFocus() }
+                }
+                if(active!=null)return active
+                SystemClock.sleep(100)
+            }
+            fail("Actual page never became resumed/focused: ${type.simpleName}")
+            error("unreachable")
+        }
+        fun gesture(w:Int,h:Int,terminal:Int,reverseHeld:(()->Unit)?=null,held:()->Unit) {
+            val down=SystemClock.uptimeMillis();val y=h/2f
+            var last=1;var finished=false
+            fun send(action:Int, x:Int) {
+                assertTrue("Real system input rejected $action",bounded("touch") {
+                    val event=MotionEvent.obtain(down,SystemClock.uptimeMillis(),action,x.toFloat(),y,0)
+                    event.source=InputDevice.SOURCE_TOUCHSCREEN
+                    try { automation.injectInputEvent(event,true) } finally {event.recycle()}
+                })
+            }
+            send(MotionEvent.ACTION_DOWN,last)
+            try {
+                repeat(10) { i -> SystemClock.sleep(32);last=1+(w*4/5-1)*(i+1)/10;send(MotionEvent.ACTION_MOVE,last) }
+                SystemClock.sleep(220);held()
+                if(reverseHeld!=null){
+                    check(terminal==MotionEvent.ACTION_CANCEL)
+                    val outer=last;val inner=w/5
+                    repeat(8){i->SystemClock.sleep(32);last=outer-(outer-inner)*(i+1)/8;send(MotionEvent.ACTION_MOVE,last)}
+                    SystemClock.sleep(180);reverseHeld()
+                }
+                send(terminal,last);finished=true
+            } finally { if(!finished)send(MotionEvent.ACTION_CANCEL,last) }
+        }
+        fun awaitOwnership(a:androidx.activity.ComponentActivity,owned:Boolean) {
+            val end=SystemClock.uptimeMillis()+12000
+            while(SystemClock.uptimeMillis()<end){
+                if(main("A10 exact Back ownership") { !a.isFinishing && a.hasWindowFocus() && a.onBackPressedDispatcher.hasEnabledCallbacks()==owned })return
+                SystemClock.sleep(80)
+            }
+            error("A10 Back ownership not reached: $owned")
+        }
+        // Entry actions use actual visible Compose semantics. Back acceptance
+        // below always uses real global touchscreen gestures, never this helper.
+        fun tapActualLabel(activity:Activity,label:String){
+            val end=SystemClock.uptimeMillis()+12000
+            while(SystemClock.uptimeMillis()<end){
+                val acted=main("A10 actual entry action"){
+                    if(!activity.hasWindowFocus())return@main false
+                    fun owners(v:View):List<ViewRootForTest> = when(v){
+                        is ViewRootForTest -> listOf(v)
+                        is ViewGroup -> (0 until v.childCount).flatMap{owners(v.getChildAt(it))}
+                        else -> emptyList()
+                    }
+                    val found=owners(activity.window.decorView).flatMap{owner->
+                        if(!owner.view.isShown)emptyList() else owner.semanticsOwner.getAllSemanticsNodes(false).filter{n->
+                            n.boundsInRoot.width>0&&n.boundsInRoot.height>0&&
+                                n.config.getOrNull(SemanticsProperties.Text)?.any{it.text==label}==true
+                        }.mapNotNull{n->generateSequence(n){it.parent}.firstOrNull{
+                            it.config.getOrNull(androidx.compose.ui.semantics.SemanticsActions.OnClick)!=null&&
+                                it.config.getOrNull(SemanticsProperties.Disabled)==null
+                        }}
+                    }
+                    val action=found.singleOrNull()?.config?.getOrNull(androidx.compose.ui.semantics.SemanticsActions.OnClick)?.action
+                    if(action==null)false else {assertTrue(action());true}
+                }
+                if(acted)return
+                SystemClock.sleep(100)
+            }
+            error("Actual A10 source label not uniquely actionable")
+        }
+        fun awaitVisibleText(label:String){
+            val deadline=SystemClock.uptimeMillis()+12000
+            while(SystemClock.uptimeMillis()<deadline){
+                val found=bounded("A10 exact visible text"){
+                    val root=automation.rootInActiveWindow?:return@bounded false
+                    root.findAccessibilityNodeInfosByText(label).any{
+                        it.isVisibleToUser&&it.packageName?.toString()==app.packageName&&
+                            (it.text?.toString()==label||it.contentDescription?.toString()==label)
+                    }
+                }
+                if(found)return
+                val unmerged=main("A10 exact Compose text"){
+                    val a=resumedPage?:return@main false
+                    fun owners(v:View):List<ViewRootForTest> = when(v){
+                        is ViewRootForTest -> listOf(v)
+                        is ViewGroup -> (0 until v.childCount).flatMap{owners(v.getChildAt(it))}
+                        else -> emptyList()
+                    }
+                    a.hasWindowFocus()&&owners(a.window.decorView).any{owner->
+                        owner.view.isShown&&owner.semanticsOwner.getAllSemanticsNodes(false).any{n->
+                            n.boundsInRoot.width>0&&n.boundsInRoot.height>0&&
+                                n.config.getOrNull(SemanticsProperties.Text)?.any{it.text==label}==true
+                        }
+                    }
+                }
+                if(unmerged)return
+                SystemClock.sleep(100)
+            }
+            error("Exact A10 visible text missing")
+        }
+        // The focusable popup/dialog uses its own active-window identity. Use
+        // real pointer clicks for these controls, not direct callback calls.
+        fun tapRect(rect:Rect){
+            assertTrue(rect.width()>0&&rect.height()>0)
+            val down=SystemClock.uptimeMillis()
+            for(action in intArrayOf(MotionEvent.ACTION_DOWN,MotionEvent.ACTION_UP)){
+                assertTrue(bounded("A10 actual pointer"){
+                    val ev=MotionEvent.obtain(down,SystemClock.uptimeMillis(),action,rect.centerX().toFloat(),rect.centerY().toFloat(),0)
+                    ev.source=InputDevice.SOURCE_TOUCHSCREEN
+                    try{automation.injectInputEvent(ev,true)}finally{ev.recycle()}
+                })
+            }
+        }
+        fun <T> poll(label:String, read:()->T?):T {
+            val end=SystemClock.uptimeMillis()+12000
+            while(SystemClock.uptimeMillis()<end){ val value=read();if(value!=null)return value;SystemClock.sleep(80) }
+            error("A10 actual state missing: $label")
+        }
+        fun nodes(root:android.view.accessibility.AccessibilityNodeInfo):List<android.view.accessibility.AccessibilityNodeInfo>{
+            val all=mutableListOf(root);var index=0
+            while(index<all.size){
+                val n=all[index++]
+                for(i in 0 until n.childCount)n.getChild(i)?.let{all.add(it)}
+                check(all.size<=2000){"A10 owned window hierarchy too large"}
+            }
+            return all
+        }
+        fun field():android.view.accessibility.AccessibilityNodeInfo? = bounded("A10 exact actual search field"){
+            val root=automation.rootInActiveWindow?:return@bounded null
+            if(root.packageName?.toString()!=app.packageName)return@bounded null
+            nodes(root).filter{it.isVisibleToUser&&it.isEditable&&it.packageName?.toString()==app.packageName}.singleOrNull()
+        }
+        fun query(expected:String){
+            poll<Unit>("exact actual Compose query") {
+                val value=main("A10 source field semantics"){
+                    val a=resumedPage?:return@main null
+                    if(!a.hasWindowFocus())return@main null
+                    fun owners(v:View):List<ViewRootForTest> = when(v){
+                        is ViewRootForTest -> listOf(v)
+                        is ViewGroup -> (0 until v.childCount).flatMap{owners(v.getChildAt(it))}
+                        else -> emptyList()
+                    }
+                    owners(a.window.decorView).flatMap{owner->
+                        if(!owner.view.isShown)emptyList() else owner.semanticsOwner.getAllSemanticsNodes(false)
+                            .filter{n->n.boundsInRoot.width>0&&n.boundsInRoot.height>0}
+                            .mapNotNull{n->n.config.getOrNull(SemanticsProperties.EditableText)?.text}
+                    }.singleOrNull()
+                }
+                if(value==expected)Unit else null
+            }
+        }
+        fun tapOwnedLabel(label:String,topmost:Boolean=false){
+            val rect=poll("actual owned $label"){
+                bounded("A10 visible exact label"){
+                    val root=automation.rootInActiveWindow?:return@bounded null
+                    if(root.packageName?.toString()!=app.packageName)return@bounded null
+                    val hits=nodes(root).filter{it.isVisibleToUser&&it.packageName?.toString()==app.packageName&&
+                        (it.text?.toString()==label||it.contentDescription?.toString()==label)}
+                        .map{Rect().also(it::getBoundsInScreen)}.filter{it.width()>0&&it.height()>0}.distinct()
+                    if(topmost)hits.sortedBy{it.top}.let{h->h.firstOrNull()?.takeIf{first->h.count{it.top==first.top}==1}}
+                    else hits.singleOrNull()
+                }
+            }
+            tapRect(rect)
+        }
+        fun backKey(){
+            bounded("A10 real modal Back key") {
+                val down=SystemClock.uptimeMillis()
+                for(action in intArrayOf(android.view.KeyEvent.ACTION_DOWN,android.view.KeyEvent.ACTION_UP))
+                    assertTrue(automation.injectInputEvent(android.view.KeyEvent(down,SystemClock.uptimeMillis(),action,
+                        android.view.KeyEvent.KEYCODE_BACK,0),true))
+            }
+        }
+        fun ime(a:Activity,expected:Boolean){
+            poll<Unit>("actual IME visible=$expected"){
+                if(main("A10 IME inset ownership"){
+                    androidx.core.view.ViewCompat.getRootWindowInsets(a.window.decorView)
+                        ?.isVisible(androidx.core.view.WindowInsetsCompat.Type.ime())==expected
+                })Unit else null
+            }
+        }
+        fun rowVisible(label:String,expected:Boolean){
+            poll<Unit>("owned row visibility"){
+                val found=bounded("A10 owned row"){val owner=automation.rootInActiveWindow?:return@bounded false
+                    owner.findAccessibilityNodeInfosByText(label).any{it.isVisibleToUser&&it.packageName?.toString()==app.packageName&&it.text?.toString()==label}}
+                if(found==expected)Unit else null
+            }
+        }
+        val prefs=app.defaultSharedPreferences
+        val keys=UiDesignPreferences.keys+setOf(PreferKey.themeMode,PreferKey.defaultHomePage,PreferKey.mainDoubleBackExit,
+            PreferKey.defaultToRead,PreferKey.autoRefresh,PreferKey.autoCheckNewBackup,"autoUpdateVariant")
+        val saved=prefs.all.filterKeys{it in keys}
+        val oldEink=AppConfig.isEInkMode
+        val localKeys=setOf("privacyPolicyOk","appVersionCode","password","bookSourceHelpVersion")
+        val savedLocal=localKeys.associateWith{LocalConfig.contains(it)}
+        val oldPrivacy=LocalConfig.privacyPolicyOk;val oldVersion=LocalConfig.versionCode
+        val oldHelp=LocalConfig.getInt("bookSourceHelpVersion",0)
+        val oldPasswordPresent=LocalConfig.password!=null
+        assertTrue(LocalConfig.password.isNullOrEmpty())
+        val dao=io.legado.app.data.appDb.bookSourceDao
+        assertEquals("Disposable database only",0,dao.allCount())
+        val a=io.legado.app.data.entities.BookSource(bookSourceUrl="http://127.0.0.1:9/a10-a",
+            bookSourceName="A10 Alpha",bookSourceGroup="A10 owned group",enabled=false,enabledExplore=false)
+        val b=io.legado.app.data.entities.BookSource(bookSourceUrl="http://127.0.0.1:9/a10-b",
+            bookSourceName="A10 Beta",enabled=false,enabledExplore=false,customOrder=1)
+        val alpha=a.getDisPlayNameGroup();val beta=b.getDisPlayNameGroup()
+        var inserted=false
+        fun unchanged(){
+            assertEquals(2,dao.allCount())
+            for(source in listOf(a,b)){
+                val actual=checkNotNull(dao.getBookSource(source.bookSourceUrl))
+                assertTrue(source.equal(actual))
+                assertEquals(source.enabled,actual.enabled);assertEquals(source.enabledExplore,actual.enabledExplore)
+                assertEquals(source.customOrder,actual.customOrder)
+            }
+            assertFalse(BaseReadAloudService.isRun);assertFalse(AudioPlayService.isRun)
+        }
+        main("register A10 lifecycle tracker"){application.registerActivityLifecycleCallbacks(tracker)}
+        try{
+            LocalConfig.privacyPolicyOk=true
+            LocalConfig.versionCode=app.packageManager.getPackageInfo(app.packageName,0).longVersionCode
+            LocalConfig.password=""
+            LocalConfig.edit().putInt("bookSourceHelpVersion",1).commit()
+            prefs.edit().putString(PreferKey.themeMode,"1").putString(PreferKey.defaultHomePage,"bookshelf")
+                .putBoolean(PreferKey.mainDoubleBackExit,false).putBoolean(PreferKey.defaultToRead,false)
+                .putBoolean(PreferKey.autoRefresh,false).putBoolean(PreferKey.autoCheckNewBackup,false)
+                .putBoolean("autoUpdateVariant",false).commit()
+            AppConfig.isEInkMode=false
+            UiDesignPreferences.write(app,UiDesignPreferences.read(app).copy(engine=UiDesignEngine.MATERIAL_EXPRESSIVE,glass=false))
+            dao.insert(a,b);inserted=true
+            MainSession().use{scenario->
+                scenario.launch(checkNotNull(app.packageManager.getLaunchIntentForPackage(app.packageName)))
+                val parent=awaitPage(MainActivity::class.java) as MainActivity
+                val me=main("A10 actual main tab bounds"){tabBounds(parent).getValue(R.id.menu_my_config)}
+                tapRect(me)
+                awaitVisibleText(app.getString(R.string.book_source_manage))
+                capture("a10-parent");dump("a10-parent")
+                fun enter():io.legado.app.ui.book.source.manage.BookSourceActivity{
+                    tapActualLabel(parent,app.getString(R.string.book_source_manage))
+                    val child=awaitPage(io.legado.app.ui.book.source.manage.BookSourceActivity::class.java)
+                        as io.legado.app.ui.book.source.manage.BookSourceActivity
+                    assertEquals(parent.taskId,child.taskId);assertFalse(child.isTaskRoot)
+                    query("");rowVisible(alpha,true);rowVisible(beta,true);awaitOwnership(child,false);unchanged()
+                    return child
+                }
+                var child=enter()
+                // Popup owns a real Back before filter/search/parent cases.
+                tapOwnedLabel(app.getString(R.string.more_menu),topmost=true)
+                awaitVisibleText(app.getString(R.string.import_local))
+                capture("a10-menu-open");backKey()
+                assertSame(child,awaitPage(child.javaClass));awaitOwnership(child,false);unchanged()
+                capture("a10-menu-dismissed")
+                // Group filter sets a non-empty query without focusing the search field.
+                tapOwnedLabel(app.getString(R.string.menu_action_group))
+                val noGroup=app.getString(R.string.no_group)
+                tapOwnedLabel(noGroup)
+                assertSame(child,awaitPage(child.javaClass))
+                query(noGroup);rowVisible(alpha,false);rowVisible(beta,true)
+                ime(child,false);awaitOwnership(child,true);unchanged()
+                val(w,h)=capture("a10-query-before");dump("a10-query-before")
+                gesture(w,h,MotionEvent.ACTION_CANCEL){
+                    awaitOwnership(child,true);capture("a10-query-held");dump("a10-query-held")
+                }
+                assertSame(child,awaitPage(child.javaClass));query(noGroup)
+                awaitOwnership(child,true);unchanged();capture("a10-query-cancelled")
+                gesture(w,h,MotionEvent.ACTION_UP){awaitOwnership(child,true);capture("a10-query-commit-held")}
+                assertSame(child,awaitPage(child.javaClass));query("");rowVisible(alpha,true);rowVisible(beta,true)
+                awaitOwnership(child,false);unchanged();capture("a10-query-cleared")
+                log.appendText("A10_QUERY_CANCEL_AND_CLEAR=PASS SAME_CHILD=PASS\n")
+                capture("a10-root-before");dump("a10-root-before")
+                gesture(w,h,MotionEvent.ACTION_CANCEL,reverseHeld={
+                    awaitOwnership(child,false);capture("a10-root-reversed");dump("a10-root-reversed")
+                }){awaitOwnership(child,false);capture("a10-root-held");dump("a10-root-held")}
+                assertSame(child,awaitPage(child.javaClass));awaitOwnership(child,false);unchanged()
+                SystemClock.sleep(320);capture("a10-root-cancelled");dump("a10-root-cancelled")
+                gesture(w,h,MotionEvent.ACTION_UP){awaitOwnership(child,false);capture("a10-root-commit-held");dump("a10-root-commit-held")}
+                assertSame(parent,awaitPage(MainActivity::class.java))
+                main("A10 exact terminal identity"){assertTrue(child.isFinishing||child.isDestroyed)}
+                unchanged();SystemClock.sleep(320);capture("a10-root-return");dump("a10-root-return")
+                log.appendText("A10_QUIET_PHYSICAL_ROOT_CANCEL=PASS EXACT_PARENT_COMMIT=PASS\n")
+                child=enter()
+                val search=poll("search focus target"){field()}
+                tapRect(Rect().also(search::getBoundsInScreen))
+                ime(child,true);awaitOwnership(child,true)
+                val n=poll("focused editable field"){field()?.takeIf{it.isFocused}}
+                val args=Bundle().apply{putCharSequence(android.view.accessibility.AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE," ")}
+                assertTrue(bounded("A10 actual editable whitespace query"){
+                    n.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_SET_TEXT,args)
+                })
+                query(" ");capture("a10-ime-before")
+                gesture(w,h,MotionEvent.ACTION_UP){capture("a10-ime-held")}
+                assertSame(child,awaitPage(child.javaClass));ime(child,false);query(" ");awaitOwnership(child,true)
+                capture("a10-ime-hidden-query-retained");unchanged()
+                gesture(w,h,MotionEvent.ACTION_UP){awaitOwnership(child,true)}
+                assertSame(child,awaitPage(child.javaClass));query("");unchanged()
+                capture("a10-whitespace-query-cleared")
+                log.appendText("A10_IME_BACK_RETAINS_WHITESPACE=PASS A10_NEXT_BACK_CLEARS_WHITESPACE=PASS SAME_CHILD=PASS\n")
+                // This focused field is deliberately app-owned while focused even after IME dismissal.
+                // Do not falsely claim it has become a quiet native-root route.
+                main("A10 fixture close after search scope"){child.finish()}
+                assertSame(parent,awaitPage(MainActivity::class.java))
+            }
+        }finally{
+            main("unregister A10 fixture tracker"){
+                resumedPage?.takeUnless{it is MainActivity}?.let{it.finish();if(!it.isFinishing)it.finish()}
+                application.unregisterActivityLifecycleCallbacks(tracker)
+            }
+            if(inserted){dao.delete(a.bookSourceUrl);dao.delete(b.bookSourceUrl)}
+            assertEquals(0,dao.allCount())
+            prefs.edit().also{editor->
+                keys.forEach{editor.remove(it)}
+                saved.forEach{(key,value)->when(value){
+                    is String->editor.putString(key,value)
+                    is Boolean->editor.putBoolean(key,value)
+                    is Int->editor.putInt(key,value)
+                    is Long->editor.putLong(key,value)
+                    is Float->editor.putFloat(key,value)
+                    is Set<*>->editor.putStringSet(key,value.filterIsInstance<String>().toSet())
+                    else->Unit
+                }}
+            }.commit()
+            LocalConfig.privacyPolicyOk=oldPrivacy;LocalConfig.versionCode=oldVersion
+            LocalConfig.password=if(oldPasswordPresent)"" else null
+            LocalConfig.edit().also{ed->ed.putInt("bookSourceHelpVersion",oldHelp);savedLocal.filterValues{!it}.keys.forEach{key->ed.remove(key)}}.commit()
+            AppConfig.isEInkMode=oldEink
+            assertEquals(saved,prefs.all.filterKeys{it in keys})
+        }
+        log.appendText("A10_FIXTURE_STATE_RESTORED=PASS A10_MODAL_OWNER=PASS\nWM_TYPE_AND_WHOLE_DISPLAY_HELD_REVIEW=REQUIRED\n")
+    }
+
     @Test fun actualQuietOrdinaryActivityCrossActivityPredictiveBack() {
         requireFixture()
         assertEquals("Dedicated disposable emulator-only fixture", "true",

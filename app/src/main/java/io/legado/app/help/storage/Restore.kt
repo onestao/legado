@@ -119,7 +119,7 @@ object Restore {
         PreferKey.aiFreeSearchSearxngUrl,PreferKey.aiFreeSearchDegoogUrl,PreferKey.themePackageSyncTasks,
         PreferKey.aiAssistantEnabled,PreferKey.aiFreeSearchEnabled,PreferKey.aiEnabledToolNames,
         PreferKey.aiEnabledToolNamesVersion,PreferKey.aiChatAgentMode,PreferKey.aiReadToolMode,
-        PreferKey.backupPath,PreferKey.autoSwitchS3Container,PreferKey.exportToWebDav,
+        PreferKey.backupPath,PreferKey.onlyLatestBackup,PreferKey.autoSwitchS3Container,PreferKey.exportToWebDav,
         PreferKey.syncThemePackages,PreferKey.autoCheckNewBackup,PreferKey.webDavDeviceName,
         PreferKey.syncBookProgress,PreferKey.syncBookProgressPlus,
         PreferKey.publicWebRelayEnabled,PreferKey.publicWebRelayWorkerUrl,PreferKey.publicWebRelayDeviceName,

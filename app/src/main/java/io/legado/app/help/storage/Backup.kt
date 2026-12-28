@@ -148,10 +148,9 @@ object Backup {
         )
     }
 
-    private fun getNowZipFileName(): String {
+    private fun getNowZipFileName(deviceName:String?): String {
         val backupDate = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
             .format(Date(System.currentTimeMillis()))
-        val deviceName = AppConfig.webDavDeviceName
         return if (deviceName?.isNotBlank() == true) {
             "backup${backupDate}-${deviceName}.zip"
         } else {
@@ -176,12 +175,13 @@ object Backup {
 
     fun autoBack(context: Context) {
         val appContext=context.applicationContext?:context
+        val intent=runCatching{AutomaticBackupIntent.capture(appContext)}.getOrElse{return}
         val local=AtomicReference<LocalOutcome?>()
         Coroutine.async {
-            val initial=BackupProtectionState.automaticMode(appContext)
+            val initial=intent.ticket.mode
             if(initial==BackupProtectionState.AutomaticMode.PAUSED||!shouldBackup(appContext,initial))return@async
             delay(5000)
-            runAutomaticBackupIfDue(appContext,local::set)?.let{outcome->
+            runAutomaticBackupIfDue(appContext,local::set,intent)?.let{outcome->
                 if(outcome.retainedPrevious||outcome.basicOnly)appContext.toastOnUi(outcome.localMessage(),Toast.LENGTH_LONG)
             }
         }.onError {
@@ -197,12 +197,16 @@ object Backup {
     }
 
     /** The actual auto path, also independently testable without foreground scheduling delay. */
-    internal suspend fun runAutomaticBackupIfDue(context:Context,onLocalPublished:(LocalOutcome)->Unit={}):LocalOutcome? =
+    internal suspend fun runAutomaticBackupIfDue(context:Context,onLocalPublished:(LocalOutcome)->Unit={},
+        intent:AutomaticBackupIntent=AutomaticBackupIntent.capture(context)):LocalOutcome? =
         mutex.withLock {
-            withContext(IO) {
-                val mode=BackupProtectionState.automaticMode(context)
-                if(mode==BackupProtectionState.AutomaticMode.PAUSED||!shouldBackup(context,mode))return@withContext null
-                val protection=try{BackupProtectionState.automaticProtection(context,mode)}
+            withContext(IO+intent) {
+                val mode=intent.ticket.mode
+                if(!intent.isCurrent(context)||mode==BackupProtectionState.AutomaticMode.PAUSED||
+                    !shouldBackup(context,mode))return@withContext null
+                val protection=try{BackupProtectionState.withCurrentTicket(context,intent.ticket){
+                    BackupProtectionState.automaticProtection(context,mode)
+                }}
                 catch(e:BackupProtectionRequired){
                     if(BackupProtectionState.automaticMode(context)!=BackupProtectionState.AutomaticMode.PAUSED)
                         promptProtection(context,e.message.orEmpty())
@@ -210,7 +214,7 @@ object Backup {
                 }
                 try{
                     // No workspace, DAO export or network before explicit mode/password resolution.
-                    backup(context,AppConfig.backupPath,protection,onLocalPublished=onLocalPublished)
+                    backup(context,intent.path,protection,onLocalPublished=onLocalPublished)
                 }finally{protection.close()}
             }
         }
@@ -246,6 +250,7 @@ object Backup {
         val reached:(BackupGenerationStage)->Unit={stage=it}
         try{
             currentCoroutineContext().ensureActive()
+            currentCoroutineContext()[AutomaticBackupIntent]?.requireCurrent(context)
             check(activeWorkspace==null)
             val workspace=OwnedBackupWorkspace.begin(appCtx.filesDir)
             try{
@@ -439,7 +444,8 @@ object Backup {
         if(appearance is ProtectedAppearanceAssets.Result.Partial)throw BackupAssetsPending()
         checkActive()
         reached(BackupGenerationStage.INNER_ZIP)
-        val zipFileName=getNowZipFileName()
+        val auto=coroutine[AutomaticBackupIntent]
+        val zipFileName=getNowZipFileName(if(auto!=null)auto.deviceName else AppConfig.webDavDeviceName)
         val paths = arrayListOf(*backupFileNames)
         for (i in 0 until paths.size) {
             paths[i] = backupPath + File.separator + paths[i]
@@ -453,7 +459,7 @@ object Backup {
             .takeIf { it.exists() }?.let { paths.add(it.absolutePath) }
         File(backupPath,ProtectedAppearanceAssets.DIRECTORY).takeIf { it.isDirectory }?.let {paths.add(it.absolutePath)}
         File(backupPath,ProtectedBgmAssets.DIRECTORY).takeIf { it.isDirectory }?.let {paths.add(it.absolutePath)}
-        val backupFileName=if(AppConfig.onlyLatestBackup) "backup.zip" else zipFileName
+        val backupFileName=if(auto?.onlyLatest?:AppConfig.onlyLatestBackup) "backup.zip" else zipFileName
         val inner=File(workspace.directory,"inner.zip")
         check(!inner.exists())
         // No active path until all private inner bytes, proof and outer structure are verified.
@@ -505,18 +511,25 @@ object Backup {
         reached(BackupGenerationStage.LOCAL_PUBLISH)
         check(activeWorkspace==null)
         checkActive()
+        val auto=currentCoroutineContext()[AutomaticBackupIntent]
+        auto?.requireCurrent(context)
         // This is the only active path, after actual outer proof and owner install.
         activeWorkspace=workspace
+        val checkOwner={checkActive();auto?.requireCurrent(context);Unit}
+        val publishRename:((()->Unit)->Unit)={commit->
+            if(auto==null)commit() else auto.publishIfCurrent(context){checkActive();commit()}
+        }
         val publication=when{
-            path.isNullOrBlank()->copyBackup(workspace.archive,proof,checkNotNull(context.getExternalFilesDir(null)),fileName,checkActive)
-            path.isContentScheme()->copyBackup(workspace.archive,proof,context,path.toUri(),fileName,cloudName,checkActive)
-            else->copyBackup(workspace.archive,proof,File(path),fileName,checkActive)
+            path.isNullOrBlank()->copyBackup(workspace.archive,proof,checkNotNull(context.getExternalFilesDir(null)),fileName,checkOwner,publishRename)
+            path.isContentScheme()->copyBackup(workspace.archive,proof,context,path.toUri(),fileName,cloudName,checkOwner)
+            else->copyBackup(workspace.archive,proof,File(path),fileName,checkOwner,publishRename)
         }
         val outcome=LocalOutcome(publication.fileName,publication.retainedPrevious,basicOnly)
         runCatching{onLocalPublished(outcome)}.onFailure{AppLog.put("本地备份结果通知失败")}
         AppLog.put(if(basicOnly)"本地基础设置备份已提交" else "本地完整保护备份已提交")
         checkActive()
         if(uploadCloud) {
+            auto?.requireCurrent(context)
             reached(BackupGenerationStage.CLOUD_ACK)
             // Dedicated Basic route/list namespace: do not infer purpose from the filename
             // or use the normal full backup path for a basic archive.
@@ -539,8 +552,15 @@ object Backup {
         }
         checkActive()
         reached(BackupGenerationStage.CLOCK)
-        if(basicOnly)BackupProtectionState.markBasicBackup(context,System.currentTimeMillis())
-        else LocalConfig.lastBackup=System.currentTimeMillis()
+        fun markClock(){
+            checkActive()
+            if(basicOnly)BackupProtectionState.markBasicBackup(context,System.currentTimeMillis())
+            else LocalConfig.lastBackup=System.currentTimeMillis()
+        }
+        // Known account writers and protection edits cannot rebind a late
+        // successful acknowledgement to a different scheduled owner.
+        if(auto!=null)auto.markClockIfCurrent(context,::markClock)
+        else markClock()
         // Protected full includes managed appearance evidence in the sealed archive.
         // Never send plaintext background assets as a side effect of backup.
         return outcome
@@ -785,10 +805,10 @@ object Backup {
     }
 
     private fun copyBackup(source: File, proof: VerifiedBackupPublication.Proof, rootFile: File,
-                           fileName: String, checkActive: () -> Unit): VerifiedBackupPublication.Outcome =
+                           fileName: String, checkActive: () -> Unit, publishRename: (()->Unit)->Unit): VerifiedBackupPublication.Outcome =
         VerifiedBackupPublication.publishFile(source, proof, rootFile, fileName, checkActive) { stage, target ->
             // Same-directory single atomic replace, never truncate or use a fallback.
-            ArchiveAtomicFiles.move(stage,target,replace=true)
+            publishRename { ArchiveAtomicFiles.move(stage,target,replace=true) }
         }
 
     suspend fun clearCache() = mutex.withLock {

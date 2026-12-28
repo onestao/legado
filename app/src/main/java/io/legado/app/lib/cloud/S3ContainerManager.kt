@@ -1,7 +1,11 @@
 package io.legado.app.lib.cloud
 
 import cn.hutool.crypto.symmetric.AES
+import com.google.gson.Strictness
+import com.google.gson.stream.JsonReader
+import com.google.gson.stream.JsonToken
 import io.legado.app.constant.PreferKey
+import io.legado.app.help.storage.BackupConfigurationOwner
 import io.legado.app.help.config.AppConfig
 import io.legado.app.utils.GSON
 import io.legado.app.utils.defaultSharedPreferences
@@ -9,6 +13,7 @@ import io.legado.app.utils.fromJsonObject
 import io.legado.app.utils.getPrefString
 import io.legado.app.utils.putPrefString
 import splitties.init.appCtx
+import java.io.StringReader
 
 object S3ContainerManager {
 
@@ -21,7 +26,7 @@ object S3ContainerManager {
     const val SCOPE_BUBBLE = "bubble"
     const val SCOPE_CACHE = "cache"
 
-    private val lock = Any()
+    private val lock = BackupConfigurationOwner.lock
 
     /** Restore commits already reviewed dormant definitions under the same
      * lock as ordinary edits and upload accounting. Never call HTTP here. */
@@ -41,13 +46,142 @@ object S3ContainerManager {
         emptyList()
     }
 
+    /** Establish the existing legacy representation before an automatic raw
+     * witness is made. A malformed serialized list is not an empty account. */
+    internal fun prepareAutomaticSnapshot() = synchronized(lock) {
+        val prefs=appCtx.defaultSharedPreferences
+        val raw=prefs.getString(PreferKey.s3Containers,null)
+        // Only truly absent catalogue may represent an old pre-catalogue
+        // account. An explicit [] can be the result of a deliberate deletion.
+        val configured=if(raw==null) null else {
+            require(raw.isNotBlank()){ "自动备份账户列表无效" }
+            // Validate raw JSON *before* the model adapter can synthesize a
+            // missing ID or coerce another primitive into a String/Boolean.
+            val identities=readAutomaticCatalogIdentities(raw)
+            GSON.fromJsonObject<List<S3Container>>(raw).getOrThrow().also{rows->
+                require(rows.map{it.id to it.enabled}==identities){
+                    "自动备份账户标识无效"
+                }
+            }.map{it.normalized()}
+        }
+        val items=configured?:listOfNotNull(legacyContainer())
+        require(items.any{it.enabled}){ "自动备份账户未配置" }
+        val selectionRaw=prefs.getString(PreferKey.s3ContainerSelections,null)
+        if(selectionRaw!=null) {
+            require(selectionRaw.isNotBlank()){ "自动备份账户选择无效" }
+            val choices=readAutomaticSelectors(selectionRaw)
+            require(GSON.fromJsonObject<Map<String,String>>(selectionRaw).getOrThrow()==choices){
+                "自动备份账户选择无效"
+            }
+            val selected=choices[SCOPE_BACKUP]?:choices[SCOPE_DEFAULT]
+            require(selected==null||items.any{it.id==selected&&it.enabled}){ "自动备份账户选择无效" }
+        }
+        // Existing representation migration is not a user edit; only do it
+        // after the logical route and selector have been validated.
+        if(configured==null)saveContainersLocked(items)
+        Unit
+    }
+
+    /** Strict, duplicate-aware raw admission only for automatic scheduling.
+     * Never normalize/repair or expose raw settings, never alter manual reads. */
+    private fun validAutomaticIdentity(value:String):Boolean =
+        value.isNotBlank()&&value.none{it.isISOControl()}
+
+    private fun readAutomaticString(reader:JsonReader):String {
+        require(reader.peek()==JsonToken.STRING){"自动备份账户标识无效"}
+        return reader.nextString().also{
+            require(validAutomaticIdentity(it)){"自动备份账户标识无效"}
+        }
+    }
+
+    private fun readUniqueAutomaticName(reader:JsonReader,seen:MutableSet<String>):String =
+        reader.nextName().also{require(seen.add(it)){"自动备份设置存在重复字段"}}
+
+    // JsonReader.skipValue would silently skip duplicate nested object fields.
+    // Consume unknown model members strictly and bound recursion.
+    private fun skipAutomaticValue(reader:JsonReader,depth:Int=0) {
+        require(depth<=64){"自动备份设置结构无效"}
+        when(reader.peek()){
+            JsonToken.BEGIN_OBJECT->{
+                reader.beginObject()
+                val seen=hashSetOf<String>()
+                while(reader.hasNext()){
+                    readUniqueAutomaticName(reader,seen)
+                    skipAutomaticValue(reader,depth+1)
+                }
+                reader.endObject()
+            }
+            JsonToken.BEGIN_ARRAY->{
+                reader.beginArray()
+                while(reader.hasNext())skipAutomaticValue(reader,depth+1)
+                reader.endArray()
+            }
+            JsonToken.STRING,JsonToken.NUMBER->reader.nextString()
+            JsonToken.BOOLEAN->reader.nextBoolean()
+            JsonToken.NULL->reader.nextNull()
+            else->error("自动备份设置结构无效")
+        }
+    }
+
+    private fun readAutomaticCatalogIdentities(raw:String):List<Pair<String,Boolean>> =
+        JsonReader(StringReader(raw)).use{reader->
+            reader.strictness=Strictness.STRICT
+            reader.beginArray()
+            val identities=mutableListOf<Pair<String,Boolean>>()
+            val ids=hashSetOf<String>()
+            while(reader.hasNext()){
+                reader.beginObject()
+                val seen=hashSetOf<String>()
+                var id:String?=null
+                var enabled:Boolean?=null
+                while(reader.hasNext()){
+                    when(readUniqueAutomaticName(reader,seen)){
+                        "id"->id=readAutomaticString(reader)
+                        "enabled"->{
+                            require(reader.peek()==JsonToken.BOOLEAN){"自动备份账户启用状态无效"}
+                            enabled=reader.nextBoolean()
+                        }
+                        else->skipAutomaticValue(reader)
+                    }
+                }
+                reader.endObject()
+                val exactId=requireNotNull(id){"自动备份账户标识无效"}
+                val exactEnabled=requireNotNull(enabled){"自动备份账户启用状态无效"}
+                require(ids.add(exactId)){"自动备份账户标识重复"}
+                identities+=exactId to exactEnabled
+            }
+            reader.endArray()
+            require(identities.isNotEmpty()&&reader.peek()==JsonToken.END_DOCUMENT){
+                "自动备份账户列表无效"
+            }
+            identities
+        }
+
+    private fun readAutomaticSelectors(raw:String):Map<String,String> =
+        JsonReader(StringReader(raw)).use{reader->
+            reader.strictness=Strictness.STRICT
+            reader.beginObject()
+            val choices=linkedMapOf<String,String>()
+            val seen=hashSetOf<String>()
+            while(reader.hasNext()){
+                val scope=readUniqueAutomaticName(reader,seen)
+                require(validAutomaticIdentity(scope)){"自动备份账户选择无效"}
+                choices[scope]=readAutomaticString(reader)
+            }
+            reader.endObject()
+            require(reader.peek()==JsonToken.END_DOCUMENT){"自动备份账户选择无效"}
+            choices
+        }
+
     fun enabledContainers(): List<S3Container> = containers().filter { it.enabled }
 
     fun saveContainers(containers: List<S3Container>) = synchronized(lock) {
+        BackupConfigurationOwner.invalidate()
         saveContainersLocked(containers.map { it.normalized() }.distinctBy { it.id })
     }
 
     fun upsert(container: S3Container) = synchronized(lock) {
+        BackupConfigurationOwner.invalidate()
         val normalized = container.normalized().let {
             if (it.id.isBlank()) it.copy(id = S3Container.newId()) else it
         }
@@ -59,6 +193,7 @@ object S3ContainerManager {
     }
 
     fun delete(id: String) = synchronized(lock) {
+        BackupConfigurationOwner.invalidate()
         val items = containers().filterNot { it.id == id }
         saveContainersLocked(items)
         val selections = selections().filterValues { it != id }.toMutableMap()
@@ -80,6 +215,11 @@ object S3ContainerManager {
     fun selectedId(scope: String = SCOPE_DEFAULT): String? = selected(scope)?.id
 
     fun select(scope: String, id: String?) = synchronized(lock) {
+        BackupConfigurationOwner.invalidate()
+        selectLocked(scope,id)
+    }
+
+    private fun selectLocked(scope:String,id:String?) {
         val selections = selections().toMutableMap()
         if (id.isNullOrBlank()) {
             selections.remove(scope)
@@ -171,7 +311,8 @@ object S3ContainerManager {
         uploaded: S3Container? = null,
         delta: Long = 0L,
         switchedScope: S3ContainerScope? = null,
-        absoluteUsage: Long? = null
+        absoluteUsage: Long? = null,
+        afterAccounting: () -> Unit = {}
     ): Unit = synchronized(lock) {
         guard()
         full.forEach { item ->
@@ -181,7 +322,8 @@ object S3ContainerManager {
             if (absoluteUsage != null) saveContainerUsage(uploaded.id, absoluteUsage)
             else adjustContainerUsage(uploaded.id, delta)
             // An explicitly fixed upload does not select its container for other tasks.
-            if (switchedScope != null) selectContainer(switchedScope, uploaded.id)
+            if (switchedScope != null) selectLocked(switchedScope.key, uploaded.id)
+            afterAccounting()
         }
     }
 

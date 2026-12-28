@@ -460,6 +460,22 @@ jobs:
                 --tests 'io.legado.app.ui.widget.compose.PredictiveBackGestureSessionTest'
                 --tests 'io.legado.app.ui.main.MainRootBackPolicyTest'
                 --tests 'io.legado.app.ui.main.MainSidebarBackVisualTest'
+                --tests 'io.legado.app.ui.book.source.manage.BookSourceBackOwnershipTest.quietEmptyPageWithParentAllowsNativeBack'
+                --tests 'io.legado.app.ui.book.source.manage.BookSourceBackOwnershipTest.everyNonemptyQueryIncludingWhitespaceRemainsAppOwned'
+                --tests 'io.legado.app.ui.book.source.manage.BookSourceBackOwnershipTest.focusedSearchImeMenuAndUnknownInsetsRemainAppOwned'
+                --tests 'io.legado.app.ui.book.source.manage.BookSourceBackOwnershipTest.missingWindowParentOrPlatformOptInRemainAppOwned'
+                --tests 'io.legado.app.ui.main.my.BackupComposeSearchIndexTest.actualComposeKeysAreSearchableWithExactOwner'
+                --tests 'io.legado.app.ui.main.my.BackupComposeSearchIndexTest.composeWinsOnlyForBackupOwnerAndOtherOwnerRoutesArePreserved'
+                --tests 'io.legado.app.ui.main.my.BackupComposeSearchIndexTest.settingsSearchNeverActivatesBackupSwitchSecretOrArchiveAction'
+                --tests 'io.legado.app.help.storage.NativeAutomaticBackupIntentTest.actualDelayedEntryRejectsSameUrlDifferentAccountBeforeExport'
+                --tests 'io.legado.app.help.storage.NativeAutomaticBackupIntentTest.explicitPauseResumeAndDavAbaInvalidateSameRawValues'
+                --tests 'io.legado.app.help.storage.NativeAutomaticBackupIntentTest.explicitBackendAndCommonSettingAbaCannotRebindQueuedIntent'
+                --tests 'io.legado.app.help.storage.NativeAutomaticBackupIntentTest.malformedBackendAndExplicitEmptyS3CannotCapture'
+                --tests 'io.legado.app.help.storage.NativeAutomaticBackupIntentTest.actualGsonRawIdentityAdmissionRejectsMalformedCatalogBeforeCoercion'
+                --tests 'io.legado.app.help.storage.NativeAutomaticBackupIntentTest.actualGsonRawSelectorAdmissionRejectsMalformedOrDisabledEffectiveChoice'
+                --tests 'io.legado.app.help.storage.NativeAutomaticBackupIntentTest.actualLegacyAbsentCatalogMigratesOnlyExactExistingDefault'
+                --tests 'io.legado.app.help.storage.NativeAutomaticBackupIntentTest.backendDirectoryOutputNameOrPathChangeCannotRebindQueuedIntent'
+                --tests 'io.legado.app.help.storage.NativeAutomaticBackupIntentTest.simulatedOwnS3AccountingRequiresReceiptAndRejectsLaterOwnerEdit'
                 --tests 'io.legado.app.ui.widget.StableLiquidGlassLifecycleTest'
                 --tests 'io.legado.app.ui.book.read.config.BgmManagementProjectionTest'
                 --tests 'io.legado.app.ui.book.read.config.ParagraphRuleActionsTest'
@@ -537,6 +553,8 @@ jobs:
             )
           fi
           if [ "$GITHUB_REF_NAME" = compose ] && [ "$R2_TEST_PUSH" = true ]; then
+            # The normal core (including the SDK28 manifest-NONE R1 fixture) is explicitly resource-disabled.
+            IDENTITY_ARGS+=(-PnativeQaResources=false)
             # Never verify stale XML retained by an earlier task/attempt.
             XML_DIR="$PWD/app/build/test-results/testAppDebugUnitTest"
             if [ -d "$XML_DIR" ]; then
@@ -950,6 +968,38 @@ jobs:
         with:
           name: legado-compose-predictive-core
           path: compose-predictive-core-results/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Verify exact A10 BookSource ownership and B1 backup search JVM methods
+        if: ${{ github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/verify-a10-b1-core.py capture app/build/test-results/testAppDebugUnitTest compose-a10-b1-core-results
+
+      - name: Retain exact A10 and B1 JVM receipts
+        if: ${{ always() && github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: legado-compose-a10-b1-core
+          path: compose-a10-b1-core-results/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Verify exact R1 automatic backup intent JVM methods
+        if: ${{ github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/verify-a10-b1-core.py capture-r1 app/build/test-results/testAppDebugUnitTest compose-r1-automatic-backup-core-results
+
+      - name: Retain exact R1 automatic backup JVM receipts
+        if: ${{ always() && github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: legado-compose-r1-automatic-backup-core
+          path: compose-r1-automatic-backup-core-results/
           if-no-files-found: warn
           retention-days: 14
 
@@ -2319,6 +2369,8 @@ jobs:
           test "$(git rev-parse HEAD)" = "$COMPOSE_HEAD"
           test "$(git rev-parse HEAD^{tree})" = "$COMPOSE_TREE"
           python3 .github/scripts/test-compose-parallel-gate.py
+          python3 .github/scripts/verify-a10-b1-core.py verify compose-acceptance-artifacts/legado-compose-a10-b1-core
+          python3 .github/scripts/verify-a10-b1-core.py verify-r1 compose-acceptance-artifacts/legado-compose-r1-automatic-backup-core
           python3 .github/scripts/compose-parallel-gate.py verify compose-acceptance-artifacts | tee compose-full-acceptance.txt
       - uses: actions/upload-artifact@v4
         if: success()

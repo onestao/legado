@@ -1,6 +1,7 @@
 package io.legado.app.help.book.library
 
 import io.legado.app.constant.PreferKey
+import io.legado.app.help.storage.BackupConfigurationOwner
 import io.legado.app.constant.EventBus
 import io.legado.app.lib.cloud.S3Container
 import io.legado.app.lib.cloud.CloudTargetPolicy
@@ -16,7 +17,7 @@ import splitties.init.appCtx
 object LibraryContainerManager {
 
     private const val SCOPE_DEFAULT = "default"
-    private val lock = Any()
+    private val lock = BackupConfigurationOwner.lock
 
     /** Acquired only after S3's writer lock for a combined restore CAS.
      * Dormant additions must not invoke the live reader refresh event. */
@@ -67,6 +68,7 @@ object LibraryContainerManager {
     }
 
     fun select(id: String?) = synchronized(lock) {
+        BackupConfigurationOwner.invalidate()
         val selections = selections().toMutableMap()
         if (id.isNullOrBlank()) {
             selections.remove(SCOPE_DEFAULT)
@@ -78,6 +80,7 @@ object LibraryContainerManager {
     }
 
     fun upsert(config: LibraryContainerConfig): LibraryContainerConfig = synchronized(lock) {
+        BackupConfigurationOwner.invalidate()
         val normalized = config.normalized().let {
             if (it.id.isBlank()) it.copy(container = it.container.copy(id = S3Container.newId())) else it
         }
@@ -91,6 +94,7 @@ object LibraryContainerManager {
     }
 
     fun delete(id: String) = synchronized(lock) {
+        BackupConfigurationOwner.invalidate()
         saveContainersLocked(containers().filterNot { it.id == id })
         if (selectedId() == id) select(containers().firstOrNull { it.id != id }?.id)
         notifyChangedLocked()

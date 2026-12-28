@@ -159,8 +159,31 @@ def case_report(c,idx,requests,ai):
         responses=[r for r in own if r["voice"]==voice and r["textDigest"]==sha(pre["textDigest"])]
         assert len(responses)==1 and responses[0]["cue"]=="next" and responses[0]["responseComplete"] is True
         assert responses[0]["waveSha256"]==pre["sha256"] and responses[0]["endedMs"]<=ready
-        assert any(e["kind"]=="NEXT_FIRST" and e.get("exactReady")=="true" for e in ev)
-        assert any(e["kind"]=="FIRST_QUEUE" and e.get("mode")=="readyObserved" for e in ev)
+        # Exact fixture routes use synthesisThreadCount=1. Production
+        # cachedStartupBatch returns null for chunk.size < 2, so its
+        # actual cache hit queues as normalBatch, not readyObserved.
+        # Do not infer a cache hit from this log: require the independent
+        # key/hash/route/single-GET proof above and complete warmed cohort.
+        expected_count=integer(actual["queueCount"],3,3)  # heading + two synthetic next paragraphs
+        assert {s["cue"] for s in rows if s["chapter"]==1 and audible(s,ids)}==set(range(expected_count))
+        next_requests=[r for r in own if r["cue"]=="next"]
+        assert len(next_requests)==len({(r["voice"],r["textDigest"]) for r in next_requests})==expected_count
+        assert all(r["responseComplete"] is True and r["endedMs"]<=prev for r in next_requests)
+        first_events=[e for e in ev if e["kind"]=="NEXT_FIRST"]
+        warm_events=[e for e in ev if e["kind"]=="NEXT_WARM"]
+        boundary_events=[e for e in ev if e["kind"]=="NATURAL_BOUNDARY"]
+        assert len(first_events)==len(warm_events)==len(boundary_events)==1
+        first_event,warm_event,boundary_event=first_events[0],warm_events[0],boundary_events[0]
+        assert first_event.get("exactReady")=="true"
+        assert warm_event.get("exactFirstReady")=="true" and warm_event.get("fileMode")=="true"
+        assert warm_event.get("requested")==warm_event.get("completed")==str(expected_count)
+        first_offset,warm_offset,boundary_offset=(e["wallOffsetMs"] for e in (first_event,warm_event,boundary_event))
+        queues=[e for e in ev if e["kind"]=="FIRST_QUEUE"]
+        before_queues=[e for e in queues if e["wallOffsetMs"]<first_offset]
+        after_queues=[e for e in queues if e["wallOffsetMs"]>boundary_offset]
+        assert len(queues)==2 and len(before_queues)==len(after_queues)==1
+        assert before_queues[0].get("mode")==after_queues[0].get("mode")=="normalBatch"
+        assert 0<=before_queues[0]["wallOffsetMs"]<first_offset<warm_offset<boundary_offset<after_queues[0]["wallOffsetMs"]<=end-start
     else:
         cross=c["crossing"];assert set(cross)=={"observedMs","readerChapter","workToken","phase","roleRowStillAbsent","nextAudioRequestsBeforeRelease"}
         seen=integer(cross["observedMs"],prev,released)

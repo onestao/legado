@@ -29,6 +29,7 @@ import io.legado.app.lib.cloud.S3CapacityFullException
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.LocalConfig
 import io.legado.app.help.storage.Backup
+import io.legado.app.help.storage.BackupConfigurationOwner
 import io.legado.app.help.storage.BackupConfig
 import io.legado.app.help.storage.BackupProtection
 import io.legado.app.help.storage.BackupProtectionState
@@ -244,7 +245,9 @@ class BackupConfigFragment : ComposeSettingFragment(), MenuProvider {
                             checked = booleanSetting(PreferKey.autoSwitchS3Container, true),
                             visible = s3Visible,
                             onCheckedChange = {
-                                updateBooleanSetting(PreferKey.autoSwitchS3Container, it)
+                                BackupConfigurationOwner.editSetting(PreferKey.autoSwitchS3Container){
+                                    updateBooleanSetting(PreferKey.autoSwitchS3Container, it)
+                                }
                             }
                         ),
                         SettingSwitchSpec(
@@ -368,14 +371,16 @@ class BackupConfigFragment : ComposeSettingFragment(), MenuProvider {
             PreferKey.s3FullWebDavFallbackNeverRemind to false
         )
         booleanDefaults.forEach { (key, defaultValue) ->
-            val raw = preferences.all[key]
-            if (raw != null && raw !is Boolean) {
-                val value = when (raw) {
-                    is String -> raw.toBooleanStrictOrNull() ?: (raw == "1")
-                    is Number -> raw.toInt() != 0
-                    else -> defaultValue
+            BackupConfigurationOwner.withLock {
+                val raw = preferences.all[key]
+                if (raw != null && raw !is Boolean) {
+                    val value = when (raw) {
+                        is String -> raw.toBooleanStrictOrNull() ?: (raw == "1")
+                        is Number -> raw.toInt() != 0
+                        else -> defaultValue
+                    }
+                    BackupConfigurationOwner.editSetting(key){preferences.edit().putBoolean(key, value).apply()}
                 }
-                preferences.edit().putBoolean(key, value).apply()
             }
         }
     }
@@ -414,7 +419,7 @@ class BackupConfigFragment : ComposeSettingFragment(), MenuProvider {
             title = title,
             summary = summary,
             checked = booleanSetting(key, defaultValue),
-            onCheckedChange = { updateBooleanSetting(key, it) }
+            onCheckedChange = { BackupConfigurationOwner.editSetting(key){updateBooleanSetting(key,it)} }
         )
     }
 
@@ -432,7 +437,7 @@ class BackupConfigFragment : ComposeSettingFragment(), MenuProvider {
             summary = choiceLabel(options, stringSetting(key, defaultValue)),
             options = options,
             selectedValue = stringSetting(key, defaultValue),
-            onSelected = { updateStringSetting(key, it) }
+            onSelected = { BackupConfigurationOwner.editSetting(key){updateStringSetting(key,it)} }
         )
     }
 
@@ -471,7 +476,7 @@ class BackupConfigFragment : ComposeSettingFragment(), MenuProvider {
             initialValue = initialValue,
             onPositive = {
                 if(key==PreferKey.webDavDir)DefaultWebDavAuthority.setDirectory(it)
-                else appCtx.defaultSharedPreferences.edit { putString(key,it.trim()) }
+                else BackupConfigurationOwner.editSetting(key){appCtx.defaultSharedPreferences.edit { putString(key,it.trim()) }}
             }
         )
     }

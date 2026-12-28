@@ -2,6 +2,7 @@
 
 package io.legado.app.utils
 
+import io.legado.app.help.storage.BackupConfigurationOwner
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.PendingIntent
@@ -172,13 +173,19 @@ fun Context.getPrefBoolean(key: String, defValue: Boolean = false): Boolean {
     return try {
         defaultSharedPreferences.getBoolean(key, defValue)
     } catch (_: ClassCastException) {
-        val value = when (val raw = defaultSharedPreferences.all[key]) {
-            is String -> raw.toBooleanStrictOrNull()
-            is Number -> raw.toInt() != 0
-            else -> null
-        } ?: return defValue
-        defaultSharedPreferences.edit { putBoolean(key, value) }
-        value
+        BackupConfigurationOwner.editSetting(key) repair@{
+            // Re-read under the account writer lock; never write a stale
+            // normalization result over a concurrent explicit settings edit.
+            val current=defaultSharedPreferences.all[key]
+            if(current==null || current is Boolean)return@repair current as? Boolean ?: defValue
+            val value=when(current){
+                is String -> current.toBooleanStrictOrNull()
+                is Number -> current.toInt()!=0
+                else -> null
+            } ?: return@repair defValue
+            defaultSharedPreferences.edit { putBoolean(key,value) }
+            value
+        }
     }
 }
 
@@ -225,9 +232,13 @@ fun Context.getPrefString(key: String, defValue: String? = null): String? {
     return try {
         defaultSharedPreferences.getString(key, defValue)
     } catch (_: ClassCastException) {
-        val value = defaultSharedPreferences.all[key]?.toString() ?: return defValue
-        defaultSharedPreferences.edit { putString(key, value) }
-        value
+        BackupConfigurationOwner.editSetting(key) repair@{
+            val current=defaultSharedPreferences.all[key] ?: return@repair defValue
+            if(current is String)return@repair current
+            val value=current.toString()
+            defaultSharedPreferences.edit { putString(key,value) }
+            value
+        }
     }
 }
 

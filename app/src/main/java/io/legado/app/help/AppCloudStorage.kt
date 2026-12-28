@@ -8,6 +8,7 @@ import io.legado.app.data.entities.BookProgress
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.storage.Backup
+import io.legado.app.help.storage.AutomaticBackupIntent
 import io.legado.app.help.storage.VerifiedBackupPublication
 import io.legado.app.help.crypto.CompatibleProtectedBackupZip
 import io.legado.app.lib.cloud.CloudBackupPurpose
@@ -196,7 +197,9 @@ object AppCloudStorage {
     }
 
     suspend fun backup(fileName: String): CloudBackupUploadReceipt {
-        val expected = type
+        val auto=currentCoroutineContext()[AutomaticBackupIntent]
+        auto?.requireCurrent(appCtx)
+        val expected = auto?.backend ?: type
         val online=NetworkUtils.isAvailable()
         val requiresFixture=!online||OfflinePrivateDavFixture.isActive()
         val offlineFixture=if(requiresFixture)OfflinePrivateDavFixture.current(expected)else null
@@ -220,7 +223,9 @@ object AppCloudStorage {
      * No full failure automatically invokes this path. */
     internal suspend fun backupBasic(fileName:String,proof:VerifiedBackupPublication.Proof):CloudBackupUploadReceipt {
         ensureNetwork()
-        val expected=type
+        val auto=currentCoroutineContext()[AutomaticBackupIntent]
+        auto?.requireCurrent(appCtx)
+        val expected=auto?.backend ?: type
         val zip=File(Backup.zipFilePath)
         return when(expected) {
             CloudStorageType.WEBDAV -> webDavBackend.uploadPrivateBasicBackup(fileName,zip,expected,proof)

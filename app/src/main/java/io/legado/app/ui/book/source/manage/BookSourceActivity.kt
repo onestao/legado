@@ -1,5 +1,6 @@
 package io.legado.app.ui.book.source.manage
 
+import android.os.Build
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.Menu
@@ -7,8 +8,12 @@ import android.view.MenuItem
 import android.view.SubMenu
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.view.WindowManager
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.viewModels
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -52,6 +57,7 @@ import io.legado.app.data.entities.BookSourcePart
 import io.legado.app.databinding.ActivityBookSourceBinding
 import io.legado.app.help.DirectLinkUpload
 import io.legado.app.help.config.LocalConfig
+import io.legado.app.help.config.AppConfig
 import io.legado.app.model.CheckSource
 import io.legado.app.model.Debug
 import io.legado.app.ui.association.ImportBookSourceDialog
@@ -68,6 +74,8 @@ import io.legado.app.ui.widget.SelectActionBar
 import io.legado.app.ui.widget.compose.AppManagementAction
 import io.legado.app.ui.widget.compose.AppManagementMenuAction
 import io.legado.app.ui.widget.compose.AppManagementScaffold
+import io.legado.app.ui.widget.compose.LocalAppManagementSearchFocusObserver
+import io.legado.app.ui.widget.compose.LocalAppManagementMenuObserver
 import io.legado.app.ui.widget.compose.AppDialogFrame
 import io.legado.app.ui.widget.compose.ComposeDialogFragment
 import io.legado.app.ui.widget.compose.AppDialogSize
@@ -116,6 +124,22 @@ import kotlinx.coroutines.launch
 class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceViewModel>(),
     MenuItem.OnMenuItemClickListener,
     SelectActionBar.CallBack {
+    // Only a quiet in-task page exit is owned by the platform. Legacy/EInk retain BaseActivity's finish callback.
+    override val usePlatformRootBack get() = !AppConfig.isEInkMode
+    private var sourceBackCallback: OnBackPressedCallback? = null
+    private var sourceBackResumed = false
+    private val sourceSearchFocusTokens = mutableSetOf<Any>()
+    private val sourceMenuTokens = mutableSetOf<Any>()
+    private val sourceSearchFocusObserver: (Any, Boolean) -> Unit = { token, active ->
+        if (active) sourceSearchFocusTokens.add(token) else sourceSearchFocusTokens.remove(token)
+        updateSourceBackOwnership()
+    }
+    private val sourceMenuObserver: (Any, Boolean) -> Unit = { token, active ->
+        if (active) sourceMenuTokens.add(token) else sourceMenuTokens.remove(token)
+        updateSourceBackOwnership()
+    }
+    private val sourceBackLayoutListener = ViewTreeObserver.OnGlobalLayoutListener { updateSourceBackOwnership() }
+
     override val binding by viewBinding(ActivityBookSourceBinding::inflate)
     override val viewModel by viewModels<BookSourceViewModel>()
     private val importRecordKey = "bookSourceRecordKey"
@@ -171,6 +195,7 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
         }
     }
     override fun onActivityCreated(savedInstanceState: Bundle?) {
+        installSourceBackOwnership()
         initComposeContent()
         upBookSource()
         initLiveDataGroup()
@@ -178,6 +203,63 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
         if (!LocalConfig.bookSourcesHelpVersionIsLast) {
             showHelp("SourceMBookHelp")
         }
+    }
+
+    private fun sourceImeVisible(): Boolean? =
+        ViewCompat.getRootWindowInsets(binding.root)?.isVisible(WindowInsetsCompat.Type.ime())
+
+    private fun installSourceBackOwnership() {
+        if (Build.VERSION.SDK_INT < 34 || !usePlatformRootBack) return
+        val callback = object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                // The popup/dialog has its own window owner. Never leave this page
+                // during a menu handoff or while the activity window is unfocused.
+                if (!sourceBackResumed || isFinishing || isDestroyed ||
+                    sourceMenuTokens.isNotEmpty() || !hasWindowFocus()) return
+                val imeVisible = sourceImeVisible()
+                if (sourceSearchFocusTokens.isNotEmpty() && imeVisible == null) return
+                if (imeVisible == true) {
+                    ViewCompat.getWindowInsetsController(binding.root)?.hide(WindowInsetsCompat.Type.ime())
+                    return
+                }
+                // Preserve the existing exact non-empty query clearing behavior.
+                finish()
+            }
+        }
+        sourceBackCallback = callback
+        onBackPressedDispatcher.addCallback(this, callback)
+        binding.root.viewTreeObserver.addOnGlobalLayoutListener(sourceBackLayoutListener)
+        updateSourceBackOwnership()
+    }
+
+    private fun updateSourceBackOwnership() {
+        val callback = sourceBackCallback ?: return
+        callback.isEnabled = !bookSourceAllowsPlatformExit(
+            query = searchQueryState.value,
+            searchFocused = sourceSearchFocusTokens.isNotEmpty(),
+            menuOwned = sourceMenuTokens.isNotEmpty(),
+            imeVisible = sourceImeVisible(),
+            windowReady = sourceBackResumed && hasWindowFocus() && !isFinishing && !isDestroyed,
+            inTaskParent = !isTaskRoot,
+            platformAllowed = usePlatformRootBack
+        )
+    }
+
+    override fun onPostResume() {
+        super.onPostResume()
+        sourceBackResumed = true
+        updateSourceBackOwnership()
+    }
+
+    override fun onPause() {
+        sourceBackResumed = false
+        updateSourceBackOwnership()
+        super.onPause()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        updateSourceBackOwnership()
     }
 
     private fun initComposeContent() {
@@ -193,6 +275,10 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
             setContent {
+                CompositionLocalProvider(
+                    LocalAppManagementSearchFocusObserver provides sourceSearchFocusObserver.takeIf { sourceBackCallback != null },
+                    LocalAppManagementMenuObserver provides sourceMenuObserver.takeIf { sourceBackCallback != null }
+                ) {
                 AppManagementScaffold(
                     title = getString(R.string.book_source_manage),
                     selectedCount = selectedUrls.value.size,
@@ -305,6 +391,7 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                         onEdit = ::edit,
                         sourceMenuActions = ::sourceMenuActions
                     )
+                }
                 }
             }
         }
@@ -1007,6 +1094,7 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
             return
         }
         searchQueryState.value = query
+        updateSourceBackOwnership()
         upBookSource(query)
     }
 
@@ -1215,6 +1303,13 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
     }
 
     override fun onDestroy() {
+        sourceBackCallback?.let { callback ->
+            sourceBackCallback = null
+            callback.remove()
+            binding.root.viewTreeObserver.takeIf { it.isAlive }?.removeOnGlobalLayoutListener(sourceBackLayoutListener)
+            sourceSearchFocusTokens.clear()
+            sourceMenuTokens.clear()
+        }
         super.onDestroy()
         if (!Debug.isChecking) {
             Debug.debugMessageMap.clear()
@@ -1222,6 +1317,18 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
     }
 
 }
+
+/** Null IME state and missing parent deliberately fail closed. Whitespace is a query. */
+internal fun bookSourceAllowsPlatformExit(
+    query: String,
+    searchFocused: Boolean,
+    menuOwned: Boolean,
+    imeVisible: Boolean?,
+    windowReady: Boolean,
+    inTaskParent: Boolean,
+    platformAllowed: Boolean
+): Boolean = query.isEmpty() && !searchFocused && !menuOwned && imeVisible == false &&
+    windowReady && inTaskParent && platformAllowed
 
 private const val GROUP_ACTION_LIST_LIMIT = 48
 

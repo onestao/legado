@@ -471,6 +471,7 @@ internal object RestoreCloudConfiguration {
                 val exactNow=prefs.all
                 require(observed.all{key->exactBefore.containsKey(key)==exactNow.containsKey(key)&&
                     exactBefore[key]==exactNow[key]}){"云账户配置已变化，请重新预览"}
+                BackupConfigurationOwner.invalidate()
                 if(!edit.commit())return@libraryLock Outcome(emptyMap(),setOf("本机云账户保存未确认，未改变选择或启用设置"))
                 val actual=prefs.all
                 if(ordinaryJson!=null&&actual[PreferKey.s3Containers]!=ordinaryJson||

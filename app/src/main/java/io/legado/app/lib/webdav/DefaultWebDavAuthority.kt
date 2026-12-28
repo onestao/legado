@@ -1,6 +1,7 @@
 package io.legado.app.lib.webdav
 
 import io.legado.app.constant.PreferKey
+import io.legado.app.help.storage.BackupConfigurationOwner
 import io.legado.app.utils.defaultSharedPreferences
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -14,7 +15,7 @@ import java.io.IOException
 internal object DefaultWebDavAuthority {
     const val DEFAULT_ROOT = "https://dav.jianguoyun.com/dav/"
     private val keys = listOf(PreferKey.webDavUrl,PreferKey.webDavDir,PreferKey.webDavAccount,PreferKey.webDavPassword)
-    private val lock = Any()
+    private val lock = BackupConfigurationOwner.lock
     private var revision = 0L
     internal data class Snapshot internal constructor(
         private val raw:List<Any?>,internal val revision:Long,
@@ -68,6 +69,8 @@ internal object DefaultWebDavAuthority {
     }catch(_:Exception){null} }
 
     fun current():Snapshot?=synchronized(lock){currentLocked()}
+    /** Local result publication only; do not call HTTP while holding this lock. */
+    internal fun <T> withAccountWriteLock(block:()->T):T=synchronized(lock){block()}
     fun currentRoot():HttpUrl?=synchronized(lock){
         try{normalizedRoot(raw(appCtx.defaultSharedPreferences.all))}catch(_:Exception){null}
     }
@@ -76,11 +79,13 @@ internal object DefaultWebDavAuthority {
      * local operation; no connection test or directory initialization. */
     fun setAccount(url:String,account:String,password:String)=synchronized(lock){
         revision++
+        BackupConfigurationOwner.invalidate()
         appCtx.defaultSharedPreferences.edit().putString(PreferKey.webDavUrl,url.trim())
             .putString(PreferKey.webDavAccount,account.trim()).putString(PreferKey.webDavPassword,password).apply()
     }
     fun setDirectory(directory:String)=synchronized(lock){
         revision++
+        BackupConfigurationOwner.invalidate()
         appCtx.defaultSharedPreferences.edit().putString(PreferKey.webDavDir,directory.trim()).apply()
     }
     /** Only the exact rejected active account may lose its password.
@@ -88,6 +93,7 @@ internal object DefaultWebDavAuthority {
     fun clearPasswordIfCurrent(rejected:Snapshot):Boolean=synchronized(lock){
         if(currentLocked()!=rejected)return@synchronized false
         revision++
+        BackupConfigurationOwner.invalidate()
         appCtx.defaultSharedPreferences.edit().remove(PreferKey.webDavPassword).apply()
         true
     }

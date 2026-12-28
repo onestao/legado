@@ -96,6 +96,41 @@ internal fun appearanceMySection(context: Context) = MySettingsSectionModel(
     )
 )
 
+/** The backup page is Compose-owned; the legacy preferences XML is not its index. */
+internal fun backupComposeSearchItems(string: (Int) -> String): List<MySettingsSubSearchItem> {
+    fun item(key: String, title: Int, vararg summaries: Int) = MySettingsSubSearchItem(
+        ownerKey = "web_dav_setting",
+        title = string(title),
+        summary = summaries.joinToString(" · ", transform = string),
+        key = key,
+        ownerConfigTag = ConfigTag.BACKUP_CONFIG
+    )
+    return listOf(
+        item("automaticBackupEnabled", R.string.backup_auto_switch,
+            R.string.backup_auto_schedule_help, R.string.backup_protection_auto_pause),
+        item("automaticBackupType", R.string.backup_auto_type,
+            R.string.backup_auto_type_help, R.string.backup_auto_type_full, R.string.backup_auto_type_basic),
+        item("protectedBackupMode", R.string.backup_auto_credential,
+            R.string.backup_auto_new_help, R.string.backup_reveal_title, R.string.backup_reveal_menu_help),
+        item("web_dav_backup", R.string.backup_protection_full, R.string.backup_protection_full_help),
+        item("basicBackup", R.string.backup_protection_basic, R.string.backup_protection_basic_help),
+        item("web_dav_restore", R.string.p9b_restore_cloud, R.string.p9b_restore_cloud_summary),
+        item("restoreLocalBackup", R.string.p9b_restore_local, R.string.p9b_restore_local_summary),
+        item("pendingRestoreArchives", R.string.backup_pending_title, R.string.backup_pending_registry_help)
+    )
+}
+
+/** Prefer exact Compose descriptors; deduplicate only the backup owner, not unrelated routes. */
+internal fun mergeBackupComposeSearchItems(
+    legacyItems: List<MySettingsSubSearchItem>,
+    composeItems: List<MySettingsSubSearchItem>
+): List<MySettingsSubSearchItem> {
+    val backupKeys = hashSetOf<String>()
+    return (composeItems + legacyItems).filter { item ->
+        item.ownerKey != "web_dav_setting" || backupKeys.add(item.key)
+    }
+}
+
 internal fun openMyAudioResources(context: Context) =
     AudioResourceManagementActivity.start(context, AudioResourceManagementActivity.Section.HOME)
 
@@ -434,7 +469,7 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config),
     }
 
     private fun buildSubSearchItems(): List<MySettingsSubSearchItem> {
-        return listOf(
+        val legacyItems = listOf(
             Triple("theme_setting", R.xml.pref_config_theme, ConfigTag.THEME_CONFIG),
             Triple("theme_setting", R.xml.pref_config_cover, ConfigTag.COVER_CONFIG),
             Triple("theme_setting", R.xml.pref_config_welcome, ConfigTag.WELCOME_CONFIG),
@@ -458,6 +493,7 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config),
                 ownerConfigTag = ConfigTag.WELCOME_CONFIG
             )
         )
+        return mergeBackupComposeSearchItems(legacyItems, backupComposeSearchItems(::getString))
     }
 
     private fun buildPreferenceXmlSearchItems(

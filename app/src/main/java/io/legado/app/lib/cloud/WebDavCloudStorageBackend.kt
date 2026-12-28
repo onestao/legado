@@ -346,7 +346,10 @@ class WebDavCloudStorageBackend : CloudStorageBackend {
         require((if(basicProof==null) isBackupZipName(fileName) else isBasicBackupZipName(fileName)) &&
             fileName.none { it < ' ' || it == '\u007f' }) { "WebDAV 备份文件名无效" }
         if(basicProof!=null) require(file.isFile && file.length()==basicProof.bytes && basicProof.bytes>0) { "基础备份文件已变化" }
+        val auto=currentCoroutineContext()[io.legado.app.help.storage.AutomaticBackupIntent]
+        auto?.requireCurrent(appCtx)
         val captured = privateUploadConfig()
+        auto?.requireCurrent(appCtx)
         fun note(point:OfflineDavTracePoint,first:Long?=null,second:Long?=null,error:Throwable?=null){
             offlineFixture?.let{runCatching{OfflinePrivateDavFixture.note(it,point,first,second,error)}}
         }
@@ -367,6 +370,7 @@ class WebDavCloudStorageBackend : CloudStorageBackend {
         val context = currentCoroutineContext()
         fun guard() {
             context.ensureActive()
+            auto?.requireCurrent(appCtx)
             offlineFixture?.let{OfflinePrivateDavFixture.requireCurrent(it)}
             require(privateUploadConfig()==captured) { "云备份目标已变化，请重新选择" }
         }

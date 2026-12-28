@@ -6,6 +6,7 @@ import io.legado.app.BuildConfig
 import io.legado.app.constant.AppConst
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.PreferKey
+import io.legado.app.help.storage.BackupConfigurationOwner
 import io.legado.app.data.appDb
 import io.legado.app.lib.theme.ThemeRuntimeKeys
 import io.legado.app.utils.GSON
@@ -362,10 +363,12 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
     var backupPath: String?
         get() = appCtx.getPrefString(PreferKey.backupPath)
         set(value) {
-            if (value.isNullOrEmpty()) {
-                appCtx.removePref(PreferKey.backupPath)
-            } else {
-                appCtx.putPrefString(PreferKey.backupPath, value)
+            BackupConfigurationOwner.editSetting(PreferKey.backupPath){
+                if (value.isNullOrEmpty()) {
+                    appCtx.removePref(PreferKey.backupPath)
+                } else {
+                    appCtx.putPrefString(PreferKey.backupPath, value)
+                }
             }
         }
 
@@ -2836,7 +2839,9 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
 
     var autoSwitchS3Container
         get() = appCtx.getPrefBoolean(PreferKey.autoSwitchS3Container, true)
-        set(value) = appCtx.putPrefBoolean(PreferKey.autoSwitchS3Container, value)
+        set(value) { BackupConfigurationOwner.editSetting(PreferKey.autoSwitchS3Container){
+            appCtx.putPrefBoolean(PreferKey.autoSwitchS3Container, value)
+        } }
 
     val webDavDeviceName get() = appCtx.getPrefString(PreferKey.webDavDeviceName, Build.MODEL)
 

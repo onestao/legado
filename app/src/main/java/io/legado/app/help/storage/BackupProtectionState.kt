@@ -29,9 +29,25 @@ internal object BackupProtectionState {
     private const val LAST_BASIC="last_basic_backup"
     private const val VERSION:Byte=1
     private val aad=ALIAS.toByteArray(Charsets.US_ASCII)
-    private val lock=Any()
+    // Mode/credential edits also revoke pending account publications. Use
+    // the same local-only writer monitor; only small settings/Keystore work.
+    private val lock=BackupConfigurationOwner.lock
     private var persistenceUncertain=false
     enum class AutomaticMode { PAUSED, FULL, BASIC_ONLY }
+    // In-process scheduled jobs live only as coroutines; an explicit change
+    // invalidates pending tickets even when the same mode is later restored.
+    private var automaticGeneration=0L
+    internal data class AutomaticTicket(val mode:AutomaticMode,val generation:Long)
+    fun automaticTicket(context:Context):AutomaticTicket=synchronized(lock){
+        AutomaticTicket(automaticMode(context),automaticGeneration)
+    }
+    fun isCurrent(context:Context,ticket:AutomaticTicket):Boolean=synchronized(lock){
+        automaticTicket(context)==ticket
+    }
+    fun <T> withCurrentTicket(context:Context,ticket:AutomaticTicket,block:()->T):T=synchronized(lock){
+        check(isCurrent(context,ticket)) {"自动备份设置已变化，请重新开始"}
+        block()
+    }
     private fun prefs(context:Context):SharedPreferences=context.getSharedPreferences(PREFS,Context.MODE_PRIVATE)
     fun automaticMode(context:Context):AutomaticMode=synchronized(lock){
         if(persistenceUncertain)return@synchronized AutomaticMode.PAUSED
@@ -52,6 +68,7 @@ internal object BackupProtectionState {
     fun selectPausedMode(context:Context,mode:AutomaticMode)=synchronized(lock) {
         require(mode!=AutomaticMode.PAUSED)
         check(automaticMode(context)==AutomaticMode.PAUSED)
+        automaticGeneration++
         persistenceUncertain=true
         check(prefs(context).edit().putString(MODE,AutomaticMode.PAUSED.name)
             .putString(SELECTED,mode.name).commit()) {"备份设置保存失败"}
@@ -68,6 +85,7 @@ internal object BackupProtectionState {
     fun resumeAutomaticFull(context:Context,explicitlyConfirmed:Boolean)=synchronized(lock) {
         require(explicitlyConfirmed) {"完整备份需要明确启用"}
         storedFull(context).use{}
+        automaticGeneration++
         persistenceUncertain=true
         check(prefs(context).edit().putString(MODE,AutomaticMode.FULL.name)
             .putString(SELECTED,AutomaticMode.FULL.name).commit()) {"备份设置保存失败"}
@@ -94,6 +112,7 @@ internal object BackupProtectionState {
     }
     fun chooseAutomaticBasic(context:Context,explicitlyConfirmed:Boolean)=synchronized(lock){
         require(explicitlyConfirmed) {"基础设置备份需要明确选择"}
+        automaticGeneration++
         persistenceUncertain=true
         check(prefs(context).edit().putString(MODE,AutomaticMode.BASIC_ONLY.name)
             .putString(SELECTED,AutomaticMode.BASIC_ONLY.name).commit()) {"备份设置保存失败"}
@@ -101,6 +120,7 @@ internal object BackupProtectionState {
     }
     fun pauseAutomatic(context:Context)=synchronized(lock){
         val selected=preferredAutomaticMode(context)
+        automaticGeneration++
         persistenceUncertain=true
         check(prefs(context).edit().putString(MODE,AutomaticMode.PAUSED.name)
             .putString(SELECTED,selected.name).commit()) {"备份设置保存失败"}
@@ -181,6 +201,7 @@ internal object BackupProtectionState {
             // Publish only after actual key use + readback. No plaintext/default SP or LocalConfig writes.
             val wasUncertain=persistenceUncertain
             val previousSelection=preferredAutomaticMode(context)
+            automaticGeneration++
             persistenceUncertain=true
             check(prefs(context).edit().putString(BLOB,sealed).apply {
                 if(activateAutomatic)putString(MODE,AutomaticMode.FULL.name)
