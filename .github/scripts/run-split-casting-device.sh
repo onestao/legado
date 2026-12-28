@@ -242,8 +242,8 @@ except (AssertionError,OSError,ValueError,KeyError,TypeError,UnicodeError):
             # Never emit stack text, arbitrary method names, assertion message or fixture token.
             m=re.fullmatch(r'\s*at '+re.escape(cls)+r'\.([A-Za-z0-9_]+)\(KnowledgeCastingUiDeviceTest\.kt:(\d{1,4})\)',line)
             allowed_methods={method,'requireOwner','offline','waitFor','text','click','groupCheck','explicitGroup','capture','assertCastingOwner','finishOwnedCasting','writeOwnedFailureReceipt','rememberFailure','runOwnedCasting','awaitGroupChecked','clickDialog','scrollFind','scrollClick','clickNode','poolCheck','visibleGroupCheck','visiblePrioritySwitch','prioritySwitch','enablePriority','refreshPoolAndWait','stablePoolCheckbox'}
-            allowed_methods|={'labelTouchObservation','exactViewport','revealTouch','stableTouchReceipt','physicalTap','checkboxTouchObservation','priorityTouchObservation','stablePrioritySwitch','scrollSwipeCandidates','physicalScroll','revealScroll','scrollPoolCounter','poolCounters','verifySingleAutoPreview'}
-            if m and m.group(1) in allowed_methods and 1<=int(m.group(2))<=1059 and len(diag['fixtureFrames'])<8:
+            allowed_methods|={'labelTouchObservation','exactViewport','revealTouch','stableTouchReceipt','physicalTap','checkboxTouchObservation','priorityTouchObservation','stablePrioritySwitch','scrollSwipeCandidates','physicalScroll','revealScroll','scrollPoolCounter','poolCounters','verifySingleAutoPreview','sourceViewport','sourceTrack','planSourceScroll','appendSourceTrace','revealOwnedSource','verifySourceScrollGeometry','injectOwnedScroll'}
+            if m and m.group(1) in allowed_methods and 1<=int(m.group(2))<=1280 and len(diag['fixtureFrames'])<8:
                 diag['fixtureFrames'].append({'method':m.group(1),'line':int(m.group(2))})
     result.with_name('instrumentation-failure-classified.json').write_text(json.dumps(diag,indent=2)+'\n')
     sys.exit(1)
@@ -319,7 +319,8 @@ try:
     value=json.loads(j.read_bytes(),object_pairs_hook=unique)
     required={'phase','rootBounds','matchCount','matchingChains'}
     counter_fields={'expectedPoolCount','poolCounterCount','poolCounters'}
-    assert set(value) in (required,required|counter_fields)
+    trace_fields={'sourceRevealTrace'}
+    assert set(value) in (required,required|counter_fields,required|trace_fields)
     typed=json.loads((root/'failure-stage-classified.json').read_bytes())
     assert typed.get('status')=='OWNED_TYPED_FAILURE' and value['phase']==typed['phase']
     def rect(s):
@@ -348,6 +349,22 @@ try:
             assert type(sample['excluded']) is int and 0<=sample['excluded']<=99999
             assert type(sample['sameWindow']) is bool and type(sample['visible']) is bool
             rect(sample['bounds'])
+    if trace_fields<=set(value):
+        import os
+        assert os.environ.get('CASTING_CASE')=='PRIORITY_EXCLUSION' and value['phase'] in {'V3_AUTO_SELECT','V3_EXCLUDE_FIRST_ACTION','V3_EXCLUDE_FIRST_STATE','V3_EXCLUDE_SECOND_ACTION','V3_EXCLUDE_SECOND_STATE','V3_ALL_POOL_PREVIEW'}
+        trace=value['sourceRevealTrace'];assert type(trace) is list and 1<=len(trace)<=32
+        for row in trace:
+            assert type(row) is dict and all(type(row[k]) is int for k in ('mode','direction','outcome'))
+            mode,direction,outcome=(row[k] for k in ('mode','direction','outcome'))
+            basic={'mode','direction','outcome'}
+            if mode==0:
+                assert set(row)==basic and direction==0 and outcome in (0,5,6)
+            else:
+                assert mode in (1,2) and direction in (-1,1) and outcome in (0,2,3,4,5,7)
+                assert set(row)==basic|{'viewport','x','fromY','toY'}
+                a,b,c,d=rect(row['viewport']);assert x1<=a<c<=x2 and y1<=b<d<=y2
+                assert all(type(row[k]) is int for k in ('x','fromY','toY')) and a<=row['x']<c and b<=row['fromY']<d and b<=row['toY']<d
+                assert direction*(row['fromY']-row['toY'])>=80
     if p.exists():
         runpy.run_path('.github/scripts/compose-qa-verify.py')['validate_png'](p,True,exact_size=(x2-x1,y2-y1))
 except Exception:

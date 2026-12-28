@@ -355,6 +355,11 @@ class KnowledgeCastingUiDeviceTest {
         // stale gesture or scroll an actionable target that has just appeared.
         // A no-input rejection consumes the caller\'s existing bounded slot.
         if(found()||!scrollSwipeCandidates(label,direction).contains(receipt))return false
+        injectOwnedScroll(receipt)
+        return true
+    }
+
+    private fun injectOwnedScroll(receipt:ScrollSwipe){
         assertTrue(receipt.rootBounds.contains(receipt.viewport)&&receipt.viewport.contains(receipt.x,receipt.fromY)&&
             receipt.viewport.contains(receipt.x,receipt.toY))
         val down=SystemClock.uptimeMillis()
@@ -370,7 +375,6 @@ class KnowledgeCastingUiDeviceTest {
             inject(MotionEvent.ACTION_MOVE,receipt.fromY+(receipt.toY-receipt.fromY)*step/8)
         }
         inject(MotionEvent.ACTION_UP,receipt.toY)
-        return true
     }
 
     private fun revealScroll(label:String,found:()->Boolean){
@@ -396,8 +400,223 @@ class KnowledgeCastingUiDeviceTest {
         }
     }
 
-    private fun revealTouch(label:String,observe:()->PhysicalTouchReceipt?)=
-        revealScroll(label){observe()!=null}
+
+    // Source has a known outer vertical Column and one bounded exclusion
+    // LazyColumn. Their coordinate ownership must not be alternated blindly.
+    private data class SourceAnchor(val label:String,val order:Int,val bounds:Rect)
+    private data class OwnedSourceViewport(
+        val windowId:Int,val root:Rect,val outer:Rect,val inner:Rect?,
+        val outerForward:Boolean,val outerBackward:Boolean,
+        val innerForward:Boolean,val innerBackward:Boolean,val anchors:List<SourceAnchor>
+    )
+    private data class SourceScrollPlan(val mode:Int,val direction:Int,val swipe:ScrollSwipe)
+    private val sourceRevealTrace=org.json.JSONArray()
+    private var sourceRevealTracePhase:Phase?=null
+    private var sourceRevealTraceLabel:String?=null
+    private val sourceAnchors=mapOf("配音方式" to 0,"重配已有自动配音" to 1,"使用音色范围" to 10,
+        "排除不想用的音色" to 11,"收起排除列表" to 11,"刷新可用音色" to 11,
+        "清除本次全部排除" to 12,"搜索音色或来源" to 13,"不要用音色" to 14,
+        "未选音色" to 14,"原自动音色" to 14,"已占用音色" to 14,"空闲音色" to 14,
+        "优先我选择的分组" to 15,"音色分组管理（可选）" to 17)
+    private fun sourceTargetOrder(label:String)=sourceAnchors[label] ?: if(Regex("CAST选择-[0-9a-f]{8}").matches(label))16 else null
+    private fun isExclusionLabel(label:String)=label=="不要用音色"||label=="未选音色"
+
+    private fun sourceViewport(label:String):OwnedSourceViewport? {
+        val root=automation.rootInActiveWindow?:return null
+        if(!root.refresh()||!root.isVisibleToUser||root.packageName?.toString()!=context.packageName)return null
+        val all=nodes(root).filter{it.isVisibleToUser&&it.packageName?.toString()==context.packageName&&it.windowId==root.windowId}
+        fun unique(text:String)=all.singleOrNull{exact(it,text)}?.takeIf{it.refresh()&&it.isVisibleToUser&&exact(it,text)}
+        if(unique("适配角色配音")==null||unique("1 / 3 · 准备资料")==null)return null
+        val cta=unique("预览配音方案")?:return null
+        val primary=generateSequence(cta){it.parent}.firstOrNull{it.isClickable&&it.isVisibleToUser&&it.windowId==root.windowId}?:return null
+        if(!primary.refresh()||!primary.isVisibleToUser)return null
+        val rootRect=Rect().also(root::getBoundsInScreen)
+        val ctaRect=Rect().also(primary::getBoundsInScreen)
+        if(ctaRect.isEmpty||!rootRect.contains(ctaRect))return null
+        val safeRoot=Rect(rootRect).apply{bottom=ctaRect.top}
+        if(safeRoot.isEmpty)return null
+        fun supports(n:AccessibilityNodeInfo,forward:Boolean):Boolean {
+            val key=if(forward)AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+            val axis=if(forward)AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN.id else AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP.id
+            return n.actionList.any{it.id==key||it.id==axis}
+        }
+        fun vertical(n:AccessibilityNodeInfo):Boolean {
+            if(!n.isScrollable||!n.isEnabled||!n.isVisibleToUser)return false
+            val ids=n.actionList.map{it.id}
+            val horizontal=AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_LEFT.id in ids||AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_RIGHT.id in ids
+            val vertical=AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP.id in ids||AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN.id in ids
+            return vertical||!horizontal
+        }
+        fun ancestors(n:AccessibilityNodeInfo)=generateSequence(n.parent){it.parent}.toList()
+        val scrolls=all.filter{vertical(it)}
+        val outer=scrolls.singleOrNull{n->ancestors(n).none{it in scrolls}}?:return null
+        if(!outer.refresh()||!vertical(outer)||outer.windowId!=root.windowId)return null
+        val outerRect=Rect().also(outer::getBoundsInScreen)
+        if(!outerRect.intersect(safeRoot)||outerRect.isEmpty)return null
+        val nested=scrolls.filter{it!=outer&&outer in ancestors(it)}
+        if(nested.size>1)return null
+        val inner=nested.singleOrNull()
+        val innerRect=if(inner!=null){
+            if(!inner.refresh()||!vertical(inner)||inner.windowId!=root.windowId)return null
+            Rect().also(inner::getBoundsInScreen).takeIf{it.intersect(outerRect)&&!it.isEmpty}
+        }else null
+        val known=sourceAnchors.toMutableMap()
+        sourceTargetOrder(label)?.let{known[label]=it}
+        val anchors=known.mapNotNull{(text,order)->
+            val n=unique(text)?:return@mapNotNull null
+            // An exact source heading or row must actually belong to this outer owner.
+            if(outer !in ancestors(n))return@mapNotNull null
+            val b=Rect().also(n::getBoundsInScreen)
+            if(!b.intersect(outerRect)||b.isEmpty)return@mapNotNull null
+            SourceAnchor(text,order,b)
+        }.sortedBy{it.label}
+        if(anchors.isEmpty())return null
+        return OwnedSourceViewport(root.windowId,rootRect,outerRect,innerRect,supports(outer,true),supports(outer,false),
+            inner?.let{supports(it,true)}==true,inner?.let{supports(it,false)}==true,anchors)
+    }
+
+    /** Deterministic safe vertical track derived only from current viewport and
+     * child clipping. The entire line stays outside the nested scroll rect.
+     * The margin is touch geometry, not a guessed display coordinate. */
+    private fun sourceTrack(window:Int,root:Rect,viewport:Rect,blocker:Rect?,direction:Int):ScrollSwipe? {
+        if(viewport.width()<40||viewport.height()<160||direction !in listOf(-1,1))return null
+        val safe=Rect(viewport).apply{inset(8,8)}
+        if(safe.isEmpty)return null
+        val blocked=blocker?.let{Rect(it).apply{inset(-8,-8)}}
+        val xs=mutableListOf(safe.centerX(),safe.left,safe.right-1)
+        blocked?.let{xs.add(it.left-1);xs.add(it.right)}
+        data class Track(val x:Int,val top:Int,val bottom:Int)
+        val tracks=xs.distinct().filter{it in safe.left until safe.right}.flatMap{x->
+            if(blocked!=null&&x in blocked.left until blocked.right){
+                listOf(Track(x,safe.top,minOf(safe.bottom,blocked.top)),Track(x,maxOf(safe.top,blocked.bottom),safe.bottom))
+            }else listOf(Track(x,safe.top,safe.bottom))
+        }.filter{it.bottom-it.top>=160}
+        val best=tracks.sortedWith(compareByDescending<Track>{it.bottom-it.top}
+            .thenBy{kotlin.math.abs(it.x-safe.centerX())}).firstOrNull()?:return null
+        val span=(best.bottom-best.top)*3/5
+        val midpoint=(best.top+best.bottom)/2
+        val upper=midpoint-span/2;val lower=midpoint+span/2
+        if(lower-upper<80)return null
+        return ScrollSwipe(window,root,viewport,best.x,if(direction==1)lower else upper,if(direction==1)upper else lower)
+    }
+
+    private fun planSourceScroll(label:String,view:OwnedSourceViewport):SourceScrollPlan? {
+        val order=sourceTargetOrder(label)?:return null
+        val actual=view.anchors.singleOrNull{it.label==label}
+        val inner=view.inner
+        // For exclusion rows, expose the actual nested list first. Then
+        // use its known lexical row ordering (the real source sorts by label).
+        val useInner=isExclusionLabel(label)&&inner!=null&&inner.height()>=maxOf(160,view.root.height()/5)
+        val mode=if(useInner)2 else 1
+        val viewport=if(useInner)checkNotNull(inner) else view.outer
+        val forward=if(useInner)view.innerForward else view.outerForward
+        val backward=if(useInner)view.innerBackward else view.outerBackward
+        val direction=when {
+            actual!=null -> {
+                // A fully exposed label far from clipping is not a reason to
+                // move a nonactionable checkbox; let its semantics settle.
+                if(actual.bounds.top>=viewport.top+48&&actual.bounds.bottom<=viewport.bottom-48)return null
+                if(actual.bounds.centerY()>=viewport.centerY())1 else -1
+            }
+            useInner -> {
+                val rows=view.anchors.filter{it.order==14&&Rect.intersects(it.bounds,viewport)}.map{it.label}
+                when{
+                    rows.isNotEmpty()&&rows.all{it<label}->1
+                    rows.isNotEmpty()&&rows.all{it>label}->-1
+                    !backward&&forward->1
+                    !forward&&backward->-1
+                    else->return null
+                }
+            }
+            isExclusionLabel(label)&&inner!=null -> if(inner.centerY()>=view.outer.centerY())1 else -1
+            else -> {
+                val earlier=view.anchors.any{it.order<order};val later=view.anchors.any{it.order>order}
+                when{
+                    earlier&&!later->1
+                    later&&!earlier->-1
+                    isExclusionLabel(label)&&view.anchors.any{it.order in 11..13}&&!view.anchors.any{it.order>=15}->1
+                    else->return null
+                }
+            }
+        }
+        if((direction==1&&!forward)||(direction==-1&&!backward))return null
+        val swipe=sourceTrack(view.windowId,view.root,viewport,if(useInner)null else inner,direction)?:return null
+        return SourceScrollPlan(mode,direction,swipe)
+    }
+
+    private fun appendSourceTrace(mode:Int,direction:Int,outcome:Int,swipe:ScrollSwipe?=null){
+        if(sourceRevealTrace.length()>=32)return
+        val row=JSONObject().put("mode",mode).put("direction",direction).put("outcome",outcome)
+        if(swipe!=null)row.put("viewport",swipe.viewport.flattenToString()).put("x",swipe.x)
+            .put("fromY",swipe.fromY).put("toY",swipe.toY)
+        sourceRevealTrace.put(row)
+    }
+
+    private fun revealOwnedSource(label:String,found:()->Boolean){
+        while(sourceRevealTrace.length()>0)sourceRevealTrace.remove(sourceRevealTrace.length()-1)
+        sourceRevealTracePhase=phase;sourceRevealTraceLabel=label
+        val end=SystemClock.uptimeMillis()+18000L
+        var attempts=0;var missing=0;var noProgress=0
+        var lastMode=0;var lastDirection=0;var reversals=0;var modeTransitions=0
+        while(SystemClock.uptimeMillis()<end&&attempts<12&&missing<32&&noProgress<2){
+            if(found()){appendSourceTrace(0,0,5);return}
+            val before=sourceViewport(label)
+            val plan=before?.let{planSourceScroll(label,it)}
+            if(before==null||plan==null){
+                appendSourceTrace(0,0,if(before==null)0 else 6);missing++;SystemClock.sleep(180);continue
+            }
+            // Two stable observations then a third exact re-observation after
+            // proving app/fixture ownership. No injected failure is retried.
+            SystemClock.sleep(100)
+            if(found()){appendSourceTrace(0,0,5);return}
+            if(sourceViewport(label)?.let{planSourceScroll(label,it)}!=plan){
+                appendSourceTrace(plan.mode,plan.direction,2,plan.swipe);missing++;continue
+            }
+            val owned=checkNotNull(diagnosticCastingOwner)
+            requireOwner();assertCastingOwner(owned.first,owned.second)
+            if(found()){appendSourceTrace(0,0,5);return}
+            val current=sourceViewport(label)
+            if(current==null||planSourceScroll(label,current)!=plan){
+                appendSourceTrace(plan.mode,plan.direction,2,plan.swipe);missing++;continue
+            }
+            // A new direction is justified by actual observed anchors, but
+            // never oscillate indefinitely across the same viewport boundary.
+            if(lastMode!=0&&lastMode!=plan.mode&&++modeTransitions>3){appendSourceTrace(0,0,6);return}
+            if(lastMode==plan.mode&&lastDirection!=0&&lastDirection!=plan.direction&&++reversals>1){appendSourceTrace(0,0,6);return}
+            lastMode=plan.mode;lastDirection=plan.direction
+            attempts++
+            try{injectOwnedScroll(plan.swipe)}
+            catch(t:Throwable){appendSourceTrace(plan.mode,plan.direction,7,plan.swipe);runCatching{captureOwnedPreActionFailure(label)};throw t}
+            SystemClock.sleep(350)
+            if(found()){appendSourceTrace(plan.mode,plan.direction,5,plan.swipe);return}
+            var after=sourceViewport(label)
+            repeat(4){if(after==null||after==current){SystemClock.sleep(100);after=sourceViewport(label)}}
+            if(after==null){missing++;appendSourceTrace(plan.mode,plan.direction,0,plan.swipe)}
+            else if(after==current){noProgress++;appendSourceTrace(plan.mode,plan.direction,4,plan.swipe)}
+            else{noProgress=0;missing=0;appendSourceTrace(plan.mode,plan.direction,3,plan.swipe)}
+        }
+    }
+
+    private fun verifySourceScrollGeometry(){
+        val root=Rect(0,0,1080,1920);val outer=Rect(42,399,1038,1726);val inner=Rect(79,731,1001,1466)
+        val outerStroke=checkNotNull(sourceTrack(1,root,outer,inner,1))
+        assertTrue(outerStroke.fromY>outerStroke.toY)
+        assertTrue(!(outerStroke.x in inner.left until inner.right&&
+            minOf(outerStroke.fromY,outerStroke.toY)<inner.bottom&&maxOf(outerStroke.fromY,outerStroke.toY)>=inner.top))
+        val innerStroke=checkNotNull(sourceTrack(1,root,inner,null,-1))
+        assertTrue(inner.contains(innerStroke.x,innerStroke.fromY)&&inner.contains(innerStroke.x,innerStroke.toY))
+        assertTrue(innerStroke.fromY<innerStroke.toY)
+        assertNull(sourceTrack(1,root,outer,outer,1))
+        assertNull(sourceTrack(1,root,Rect(42,400,1038,500),null,1))
+    }
+    private fun revealTouch(label:String,observe:()->PhysicalTouchReceipt?){
+        // The previously passed default/recommendation paths remain unchanged.
+        val prioritySource=phase in setOf(Phase.V3_AUTO_SELECT,Phase.V3_EXCLUDE_FIRST_ACTION,
+            Phase.V3_EXCLUDE_FIRST_STATE,Phase.V3_EXCLUDE_SECOND_ACTION,Phase.V3_EXCLUDE_SECOND_STATE,
+            Phase.V3_ALL_POOL_PREVIEW)
+        if(prioritySource&&sourceTargetOrder(label)!=null)revealOwnedSource(label){observe()!=null}
+        else revealScroll(label){observe()!=null}
+    }
 
     private fun stableTouchReceipt(label:String,observe:()->PhysicalTouchReceipt?):StablePhysicalTouch {
         val end=SystemClock.uptimeMillis()+15000L
@@ -600,6 +819,8 @@ class KnowledgeCastingUiDeviceTest {
             }
             record.put("expectedPoolCount",expected).put("poolCounterCount",counters.size).put("poolCounters",samples)
         }
+        if(sourceRevealTracePhase==phase&&sourceRevealTraceLabel==label.removePrefix("Exact checkbox ")&&sourceRevealTrace.length()>0)
+            record.put("sourceRevealTrace",sourceRevealTrace)
         receipt.writeText(record.toString(2))
         // Only crop the exact active app root. Recheck ownership and root around capture.
         val display=checkNotNull(automation.takeScreenshot())
@@ -649,7 +870,7 @@ class KnowledgeCastingUiDeviceTest {
     }
 
     @Test fun actualPriorityExclusionAndAutoReassignmentPreserveProtectedBindings(){
-        try { runOwnedCasting(Lane.PRIORITY_EXCLUSION) }
+        try { verifySourceScrollGeometry();runOwnedCasting(Lane.PRIORITY_EXCLUSION) }
         catch(t:Throwable){
             rememberFailure(t)
             runCatching { writeOwnedFailureReceipt() }
