@@ -127,6 +127,8 @@ import io.legado.app.lib.theme.rememberUiDesignSettings
 import io.legado.app.lib.theme.uiDesignColorSchemeOrNull
 import io.legado.app.lib.theme.secondaryTextColor
 import io.legado.app.ui.book.read.config.SpeechVoiceRoutePickerDialog
+import io.legado.app.ui.book.read.config.CharacterVoicePickerContext
+import io.legado.app.ui.book.character.CharacterVoiceWriteTarget
 import io.legado.app.ui.book.read.config.speechRouteSummary
 import io.legado.app.ui.widget.compose.LegadoMiuixActionButton
 import io.legado.app.ui.widget.compose.LegadoMiuixCard
@@ -460,7 +462,7 @@ fun CharacterListCard(
                     KnowledgeTextAction(onClick = onOpenVoice,
                         modifier = Modifier.widthIn(min = 48.dp).heightIn(min = 48.dp)
                             .testTag("role-library-voice:${character.id}")) {
-                        Text("选择/试听", color = style.colors.accent, fontSize = 12.sp, maxLines = 2)
+                        Text("选择音色", color = style.colors.accent, fontSize = 12.sp, maxLines = 2)
                     }
                 }
                 KnowledgeTextAction(onClick = { expanded = true },
@@ -520,25 +522,28 @@ private fun MoreActionRow(
 }
 
 @Composable
-fun CharacterCardScreen(
+internal fun CharacterCardScreen(
     character: BookCharacter?,
     onBack: () -> Unit,
     onEdit: () -> Unit,
     speechEngines: List<CharacterSpeechEngineUi> = emptyList(),
     allCatalogSpeechEngines: List<CharacterSpeechEngineUi> = speechEngines,
-    onSpeechRouteChange: (String) -> Unit = {},
+    onSpeechRouteChange: (CharacterVoiceWriteTarget, String) -> Unit = { _, _ -> },
     openVoicePickerRequested: Boolean = false,
     onVoicePickerRequestConsumed: () -> Unit = {},
     onVoicePickerVisibilityChanged: (Any, Boolean) -> Unit = { _, _ -> },
-    voiceInfo: CharacterVoicePresentation? = null
+    voiceInfo: CharacterVoicePresentation? = null,
+    bookName: String = "",
+    voiceWriteInProgress: Boolean = false,
+    readOnlyMissingBook: Boolean = false
 ) {
     val style = rememberCharacterStyle()
     CharacterScaffold(
         title = "角色资料",
         onBack = onBack,
         actions = {
-            KnowledgeTextAction(onClick = onEdit, enabled = character != null) {
-                Text("编辑", color = if (character == null) style.colors.subText else style.colors.accent)
+            KnowledgeTextAction(onClick = onEdit, enabled = character != null && !readOnlyMissingBook) {
+                Text("编辑", color = if (character == null || readOnlyMissingBook) style.colors.subText else style.colors.accent)
             }
         }
     ) {
@@ -560,18 +565,42 @@ fun CharacterCardScreen(
             // before the voice card itself scrolls into view.
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    CharacterHeroCard(character)
-                    CharacterSpeechRouteQuickSwitch(
-                        speechRouteJson = character.speechRouteJson,
-                        manuallyDefault = character.voiceBindingPolicy == BookCharacter.VOICE_BINDING_MANUAL_DEFAULT,
-                        speechEngines = speechEngines,
-                        allCatalogSpeechEngines = allCatalogSpeechEngines,
-                        onChange = onSpeechRouteChange,
-                        openPickerRequested = openVoicePickerRequested,
-                        onPickerRequestConsumed = onVoicePickerRequestConsumed,
-                        onPickerVisibilityChanged = onVoicePickerVisibilityChanged,
-                        voiceInfo = voiceInfo
-                    )
+                    if (readOnlyMissingBook) {
+                        // The picker owner leaves composition (its existing
+                        // dispose releases any visible lease). Never mount a
+                        // new picker or default-reset action in this view.
+                        Text("书籍记录已不存在，角色资料仅供查看。",
+                            color = style.colors.accent, fontSize = 14.sp,
+                            modifier = Modifier.fillMaxWidth().testTag("role-profile-read-only"))
+                    }
+                    CharacterHeroCard(character, bookName)
+                    if (readOnlyMissingBook) {
+                        Surface(modifier = Modifier.fillMaxWidth().testTag("role-profile-voice"),
+                            color = style.colors.card, shape = RoundedCornerShape(style.radius)) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("角色配音", color = style.colors.subText, fontSize = 12.sp)
+                                Text(if (character.speechRouteJson.isNotBlank())
+                                    "已保存的配音记录仍保留，当前无法验证。"
+                                    else "未单独绑定音色，当前无法确认默认音色。",
+                                    color = style.colors.text, fontSize = 14.sp)
+                                Text("书籍恢复前不能编辑、选择音色或恢复默认。",
+                                    color = style.colors.subText, fontSize = 12.sp)
+                            }
+                        }
+                    } else {
+                        CharacterSpeechRouteQuickSwitch(
+                            character = character,
+                            bookName = bookName,
+                            voiceWriteInProgress = voiceWriteInProgress,
+                            speechEngines = speechEngines,
+                            allCatalogSpeechEngines = allCatalogSpeechEngines,
+                            onChange = onSpeechRouteChange,
+                            openPickerRequested = openVoicePickerRequested,
+                            onPickerRequestConsumed = onVoicePickerRequestConsumed,
+                            onPickerVisibilityChanged = onVoicePickerVisibilityChanged,
+                            voiceInfo = voiceInfo
+                        )
+                    }
                 }
             }
             item {
@@ -580,7 +609,7 @@ fun CharacterCardScreen(
                     Text(if (expandedProfile) "收起角色资料" else "展开角色资料 · ${details.size} 项")
                 }
             }
-            if (expandedProfile) item { CharacterProfileDetails(details) }
+            if (expandedProfile) item { CharacterProfileDetails(details, readOnlyMissingBook) }
         }
     }
 }
@@ -599,7 +628,7 @@ private fun BookCharacter.profileDetails(): List<Pair<String,String>> = listOf(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun CharacterHeroCard(character: BookCharacter) {
+private fun CharacterHeroCard(character: BookCharacter, bookName: String) {
     val style = rememberCharacterStyle()
     LegadoMiuixCard(modifier = Modifier.fillMaxWidth(), color = style.colors.card, contentColor = style.colors.text,
         cornerRadius = style.radius, insidePadding = PaddingValues(12.dp)) {
@@ -610,6 +639,8 @@ private fun CharacterHeroCard(character: BookCharacter) {
                     Text(character.displayName(), color = style.colors.text, fontSize = 20.sp,
                         fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Text(character.roleLevelDisplay(), color = style.colors.subText, fontSize = 13.sp)
+                    Text("书籍：${bookName.ifBlank { "书名暂不可用" }}", color = style.colors.subText,
+                        fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         character.genderLabel().takeUnless { it == "未知" }?.let { InfoPill(it, 72.dp) }
                         BookCharacterProfileMeta.ageOf(character).takeIf { it.isNotBlank() }?.let { InfoPill(it, 88.dp) }
@@ -624,19 +655,30 @@ private fun CharacterHeroCard(character: BookCharacter) {
     }
 }
 
+private class OpenCharacterVoiceDraft(
+    val target: CharacterVoiceWriteTarget,
+    val route: SpeechRoute,
+    val context: CharacterVoicePickerContext,
+    val resetOnly: Boolean
+)
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CharacterSpeechRouteQuickSwitch(
-    speechRouteJson: String,
-    manuallyDefault: Boolean,
+    character: BookCharacter,
+    bookName: String,
     speechEngines: List<CharacterSpeechEngineUi>,
     allCatalogSpeechEngines: List<CharacterSpeechEngineUi> = speechEngines,
-    onChange: (String) -> Unit,
+    onChange: (CharacterVoiceWriteTarget, String) -> Unit,
     openPickerRequested: Boolean = false,
     onPickerRequestConsumed: () -> Unit = {},
     onPickerVisibilityChanged: (Any, Boolean) -> Unit = { _, _ -> },
-    voiceInfo: CharacterVoicePresentation? = null
+    voiceInfo: CharacterVoicePresentation? = null,
+    voiceWriteInProgress: Boolean = false
 ) {
     val style = rememberCharacterStyle()
+    val speechRouteJson = character.speechRouteJson
+    val manuallyDefault = character.voiceBindingPolicy == BookCharacter.VOICE_BINDING_MANUAL_DEFAULT
     val route = remember(speechRouteJson) { SpeechRoute.fromJson(speechRouteJson) }
     val groups = remember(speechEngines) { speechEngines.map { it.group } }
     val allGroups = remember(allCatalogSpeechEngines) { allCatalogSpeechEngines.map { it.group } }
@@ -658,17 +700,35 @@ private fun CharacterSpeechRouteQuickSwitch(
             else -> "绑定状态待确认"
         }, attention = !manuallyDefault || speechRouteJson.isNotBlank()
     )
-    var pickerVisible by remember { mutableStateOf(false) }
+    var pickerSession by remember { mutableStateOf<OpenCharacterVoiceDraft?>(null) }
     val pickerOwner = remember { Any() }
     val currentPickerVisibilityChanged by rememberUpdatedState(onPickerVisibilityChanged)
     DisposableEffect(pickerOwner) {
-        onDispose { if (pickerVisible) currentPickerVisibilityChanged(pickerOwner, false) }
+        onDispose { if (pickerSession != null) currentPickerVisibilityChanged(pickerOwner, false) }
     }
-    fun openPicker() {
-        if (!pickerVisible) {
+    fun openPicker(resetOnly: Boolean = false) {
+        if (pickerSession == null && !voiceWriteInProgress) {
+            // Capture ALL database proof fields at opening, before any user
+            // draft or onResume reload can change the displayed row.
+            val target = CharacterVoiceWriteTarget(character)
             onPickerVisibilityChanged(pickerOwner, true)
-            pickerVisible = true
+            pickerSession = OpenCharacterVoiceDraft(target, route,
+                CharacterVoicePickerContext(bookName, character.displayName(), binding.voice,
+                    binding.source, binding.status), resetOnly)
         }
+    }
+    fun dismiss(session: OpenCharacterVoiceDraft) {
+        if (pickerSession !== session) return
+        pickerSession = null
+        onPickerVisibilityChanged(pickerOwner, false)
+    }
+    fun confirm(session: OpenCharacterVoiceDraft, routeJson: String) {
+        if (pickerSession !== session) return
+        pickerSession = null
+        // Acquire the real Activity SPEECH_WRITE lease BEFORE dropping the
+        // visible picker lease. Only this callback can mutate the role row.
+        try { onChange(session.target, routeJson) }
+        finally { onPickerVisibilityChanged(pickerOwner, false) }
     }
     LaunchedEffect(openPickerRequested) {
         if (openPickerRequested) {
@@ -681,48 +741,47 @@ private fun CharacterSpeechRouteQuickSwitch(
         color = style.colors.card,
         shape = RoundedCornerShape(style.radius)
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("角色配音", color = style.colors.subText, fontSize = 12.sp)
-                Text(
-                    text = listOf(binding.voice, binding.source).filter { it.isNotBlank() }.joinToString(" · "),
-                    color = style.colors.text,
-                    fontSize = 14.sp,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 3.dp)
-                )
-                if (binding.status.isNotBlank()) Text(binding.status,
-                    color = if (binding.needsAttention) style.colors.accent else style.colors.subText,
-                    fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            }
-            KnowledgeTextAction(onClick = ::openPicker,
-                modifier = Modifier.heightIn(min=48.dp).widthIn(min=48.dp).testTag("role-profile-voice-picker")) {
-                Text("选择/试听", color = style.colors.accent, fontSize = 13.sp, maxLines = 2)
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)) {
+            Text("角色配音", color = style.colors.subText, fontSize = 12.sp)
+            Text(
+                text = listOf(binding.voice, binding.source).filter { it.isNotBlank() }.joinToString(" · "),
+                color = style.colors.text, fontSize = 14.sp, maxLines = 3, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 3.dp)
+            )
+            if (binding.status.isNotBlank()) Text(binding.status,
+                color = if (binding.needsAttention) style.colors.accent else style.colors.subText,
+                fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                KnowledgeTextAction(onClick = { openPicker() }, enabled = !voiceWriteInProgress,
+                    modifier = Modifier.heightIn(min=48.dp).widthIn(min=48.dp).testTag("role-profile-voice-picker")) {
+                    Text("选择音色", color = style.colors.accent, fontSize = 13.sp)
+                }
+                KnowledgeTextAction(onClick = { openPicker(resetOnly = true) },
+                    enabled = !voiceWriteInProgress && !(manuallyDefault && speechRouteJson.isBlank()),
+                    modifier = Modifier.heightIn(min=48.dp).widthIn(min=48.dp).testTag("role-profile-voice-reset")) {
+                    Text("恢复默认", color = style.colors.subText, fontSize = 13.sp)
+                }
             }
         }
     }
-    if (pickerVisible) {
-        SpeechVoiceRoutePickerDialog(
-            title = "角色配音",
-            groups = groups,
-            currentRoute = route,
-            onDismiss = {
-                pickerVisible = false
-                onPickerVisibilityChanged(pickerOwner, false)
-            },
-            onRouteSelected = { selectedRoute ->
-                pickerVisible = false
-                // The Activity acquires its write lease synchronously in onChange.
-                try { onChange(selectedRoute.toJson()) }
-                finally { onPickerVisibilityChanged(pickerOwner, false) }
-            }
-        )
+    pickerSession?.let { session ->
+        if (session.resetOnly) {
+            AlertDialog(onDismissRequest = { dismiss(session) }, containerColor = style.colors.card,
+                title = { Text("恢复角色默认音色？", color = style.colors.text) },
+                text = { Text("${session.context.characterName}将跟随本书或全局默认朗读引擎，并保留手动默认设置。",
+                    color = style.colors.text) },
+                confirmButton = { KnowledgeTextAction(onClick = { confirm(session, "") }) {
+                    Text("恢复默认", color = style.colors.accent)
+                } },
+                dismissButton = { KnowledgeTextAction(onClick = { dismiss(session) }) {
+                    Text("取消", color = style.colors.subText)
+                } })
+        } else {
+            SpeechVoiceRoutePickerDialog(title = "角色配音", groups = groups,
+                currentRoute = session.route, characterContext = session.context,
+                onDismiss = { dismiss(session) },
+                onRouteSelected = { selectedRoute -> confirm(session, selectedRoute.toJson()) })
+        }
     }
 }
 
@@ -747,13 +806,14 @@ private fun InfoPill(text: String, maxWidth: androidx.compose.ui.unit.Dp) {
 }
 
 @Composable
-private fun CharacterProfileDetails(details: List<Pair<String,String>>) {
+private fun CharacterProfileDetails(details: List<Pair<String,String>>, readOnly: Boolean = false) {
     val style = rememberCharacterStyle()
     LegadoMiuixCard(modifier = Modifier.fillMaxWidth().testTag("role-profile-details"),
         color = style.colors.card, contentColor = style.colors.text,
         cornerRadius = style.radius, insidePadding = PaddingValues(14.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            if (details.isEmpty()) Text("暂无角色资料，可通过编辑补充。", color=style.colors.subText, fontSize=14.sp)
+            if (details.isEmpty()) Text(if (readOnly) "暂无角色资料。" else "暂无角色资料，可通过编辑补充。",
+                color=style.colors.subText, fontSize=14.sp)
             details.forEach { (label,value) ->
                 Column(verticalArrangement=Arrangement.spacedBy(4.dp)) {
                     Text(label, color=style.colors.subText, fontSize=12.sp, fontWeight=FontWeight.Medium)
@@ -778,7 +838,8 @@ fun CharacterEditScreen(
     onPickOnlineAvatar: () -> Unit,
     onPickGalleryAvatar: () -> Unit,
     onRegenerateAvatar: () -> Unit,
-    onClearAvatar: () -> Unit
+    onClearAvatar: () -> Unit,
+    bookName: String = ""
 ) {
     val style = rememberCharacterStyle()
     CharacterScaffold(
@@ -833,6 +894,8 @@ fun CharacterEditScreen(
             item {
                 CharacterSpeechRouteEditor(
                     speechRouteJson = draft.speechRouteJson,
+                    characterName = draft.name,
+                    bookName = bookName,
                     speechEngines = speechEngines,
                     allCatalogSpeechEngines = allCatalogSpeechEngines,
                     onChange = { onDraftChange(draft.copy(speechRouteJson = it, voiceSelectionChanged = true)) }
@@ -845,6 +908,8 @@ fun CharacterEditScreen(
 @Composable
 private fun CharacterSpeechRouteEditor(
     speechRouteJson: String,
+    characterName: String,
+    bookName: String,
     speechEngines: List<CharacterSpeechEngineUi>,
     allCatalogSpeechEngines: List<CharacterSpeechEngineUi> = speechEngines,
     onChange: (String) -> Unit
@@ -853,7 +918,7 @@ private fun CharacterSpeechRouteEditor(
     val route = remember(speechRouteJson) { SpeechRoute.fromJson(speechRouteJson) }
     val groups = remember(speechEngines) { speechEngines.map { it.group } }
     val allGroups = remember(allCatalogSpeechEngines) { allCatalogSpeechEngines.map { it.group } }
-    var pickerVisible by remember { mutableStateOf(false) }
+    var draftPicker by remember { mutableStateOf<Pair<SpeechRoute, CharacterVoicePickerContext>?>(null) }
     Surface(color = style.colors.card, shape = RoundedCornerShape(style.radius)) {
         Column(modifier = Modifier.padding(16.dp)) {
             Text("角色配音", color = style.colors.subText, fontSize = 13.sp)
@@ -878,22 +943,27 @@ private fun CharacterSpeechRouteEditor(
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                SmallAction("选择发言人", { pickerVisible = true })
+                SmallAction("选择发言人", {
+                    draftPicker = route to CharacterVoicePickerContext(bookName, characterName,
+                        speechRouteSummary(route, groups, defaultText = "使用书籍或全局默认朗读引擎", allCatalogGroups = allGroups),
+                        status = "当前角色表单草稿 · 保存角色后生效")
+                })
                 SmallAction("使用默认", { onChange("") })
             }
         }
     }
-    if (pickerVisible) {
-        SpeechVoiceRoutePickerDialog(
-            title = "角色配音",
-            groups = groups,
-            currentRoute = route,
-            onDismiss = { pickerVisible = false },
+    draftPicker?.let { session ->
+        val (openedRoute, openedContext) = session
+        SpeechVoiceRoutePickerDialog(title = "角色配音", groups = groups,
+            currentRoute = openedRoute, characterContext = openedContext,
+            onDismiss = { if (draftPicker === session) draftPicker = null },
             onRouteSelected = { selectedRoute ->
-                pickerVisible = false
-                onChange(selectedRoute.toJson())
-            }
-        )
+                if (draftPicker === session) {
+                    draftPicker = null
+                    // Outer editor remains the sole owner of its eventual save.
+                    onChange(selectedRoute.toJson())
+                }
+            })
     }
 }
 

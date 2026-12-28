@@ -87,6 +87,7 @@ class BookCharacterEditActivity : BaseActivity<ViewBinding>(
     private var characterId: Long = 0L
     private var character = BookCharacter()
     private var draft by mutableStateOf(CharacterEditDraft())
+    private var bookName by mutableStateOf("")
     private var speechEngines by mutableStateOf<List<CharacterSpeechEngineUi>>(emptyList())
     private var allCatalogSpeechEngines by mutableStateOf<List<CharacterSpeechEngineUi>>(emptyList())
     private val waitDialog by lazy { WaitDialog(this) }
@@ -106,6 +107,7 @@ class BookCharacterEditActivity : BaseActivity<ViewBinding>(
                     title = if (characterId > 0L) "编辑角色" else "添加角色",
                     draft = draft,
                     speechEngines = speechEngines,
+                    bookName = bookName,
                     onDraftChange = { draft = it },
                     onBack = ::finish,
                     onSave = ::save,
@@ -148,6 +150,7 @@ class BookCharacterEditActivity : BaseActivity<ViewBinding>(
 
     private fun load() {
         lifecycleScope.launch {
+            bookName = withContext(IO) { appDb.bookDao.getBook(bookUrl)?.name.orEmpty() }
             character = withContext(IO) {
                 val loaded = appDb.bookCharacterDao.getCharacter(characterId)
                 val key = characterBookKey.ifBlank {
@@ -175,6 +178,8 @@ class BookCharacterEditActivity : BaseActivity<ViewBinding>(
     private fun save() {
         val original = character
         val draftAtSave = draft
+        val bookUrlAtSave = bookUrl
+        val bookKeyAtSave = characterBookKey
         val name = draftAtSave.name.trim()
         if (characterBookKey.isBlank()) {
             toastOnUi("当前书籍不存在")
@@ -218,7 +223,25 @@ class BookCharacterEditActivity : BaseActivity<ViewBinding>(
                     updatedAt = now
                 )
                 try {
+                    // The outer edit form owns its own draft. A changed
+                    // explicit voice needs the same local catalog/availability
+                    // proof as the direct role card; unchanged historical
+                    // references and explicit default resets keep old behavior.
+                    val explicitVoiceGuard = if (draftAtSave.voiceSelectionChanged &&
+                        saving.speechRouteJson.isNotBlank()) {
+                        check(original.id <= 0L || original.bookUrl == bookKeyAtSave) {
+                            "角色资料已变化，请重新打开角色"
+                        }
+                        requireCurrentExplicitRoleBookScope(bookUrlAtSave, bookKeyAtSave, saving.bookUrl)
+                        prepareExplicitCharacterRoute(applicationContext, saving.speechRouteJson)
+                    } else null
                     SpeechSelection.commitCharacterReference(original.takeIf { it.id > 0 }, saving) {
+                        if (explicitVoiceGuard != null) {
+                            // Recheck inside the existing Room CAS transaction,
+                            // before the single insert/update. No provider calls.
+                            requireCurrentExplicitRoleBookScope(bookUrlAtSave, bookKeyAtSave, saving.bookUrl)
+                            explicitVoiceGuard()
+                        }
                         if (saving.id > 0) appDb.bookCharacterDao.updateCharacter(saving)
                         else appDb.bookCharacterDao.insertCharacter(saving)
                         true

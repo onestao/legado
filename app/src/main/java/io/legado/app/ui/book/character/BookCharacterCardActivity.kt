@@ -5,6 +5,7 @@ import io.legado.app.help.readaloud.speech.SpeechRoute
 import io.legado.app.help.character.CharacterVoicePresentation
 import io.legado.app.help.character.localCharacterVoicePresentations
 import io.legado.app.help.config.AppConfig
+import io.legado.app.help.book.characterBookKey
 import kotlinx.coroutines.CancellationException
 
 import io.legado.app.ui.widget.compose.LegadoComposeTheme
@@ -51,6 +52,9 @@ class BookCharacterCardActivity : BaseActivity<ViewBinding>(
     private val visiblePickerLeases = mutableMapOf<Any, CharacterRoleBackState.Lease>()
     private var voicePickerRequested by mutableStateOf(false)
     private var character by mutableStateOf<BookCharacter?>(null)
+    private var bookName by mutableStateOf("")
+    private var readOnlyMissingBook by mutableStateOf(false)
+    private var voiceWriteInProgress by mutableStateOf(false)
     private var voiceInfo by mutableStateOf<CharacterVoicePresentation?>(null)
     private var loadGeneration = 0L
     private var speechEngines by mutableStateOf<List<CharacterSpeechEngineUi>>(emptyList())
@@ -86,7 +90,10 @@ class BookCharacterCardActivity : BaseActivity<ViewBinding>(
                         pendingPickerLease = null
                     },
                     onVoicePickerVisibilityChanged = ::onVoicePickerVisibilityChanged,
-                    voiceInfo = voiceInfo
+                    voiceInfo = voiceInfo,
+                    bookName = bookName,
+                    voiceWriteInProgress = voiceWriteInProgress,
+                    readOnlyMissingBook = readOnlyMissingBook
                 )
             }
         }
@@ -101,12 +108,25 @@ class BookCharacterCardActivity : BaseActivity<ViewBinding>(
     private fun load() {
         val generation = ++loadGeneration
         if (characterId <= 0L) {
+            abandonPendingVoicePicker()
             toastOnUi("角色不存在")
             finish()
             return
         }
         lifecycleScope.launch {
             val data = withContext(IO) {
+                val book = appDb.bookDao.getBook(bookUrl)
+                val item = appDb.bookCharacterDao.getCharacter(characterId)
+                val access = resolveCharacterCardAccess(item, bookUrl, characterBookKey,
+                    characterId, characterUuid, book?.characterBookKey())
+                if (access != CharacterCardAccess.WRITABLE) {
+                    // Never resolve a catalog, default voice or mutation route for
+                    // the read-only missing-book presentation.
+                    return@withContext CardPresentation(
+                        item.takeIf { access == CharacterCardAccess.READ_ONLY_MISSING_BOOK },
+                        emptyList(), emptyList(), null, "", access)
+                }
+                val savedBook = checkNotNull(book)
                 val httpAll = appDb.httpTTSDao.all
                 val selectable = SpeechVoiceCatalogRepository
                     .allGroups(applicationContext, httpAll, includeArchived = false, includeDisabledPlugins = false)
@@ -114,25 +134,32 @@ class BookCharacterCardActivity : BaseActivity<ViewBinding>(
                 val catalogAll = SpeechVoiceCatalogRepository
                     .allGroups(applicationContext, httpAll, includeArchived = true, includeDisabledPlugins = true)
                     .map { CharacterSpeechEngineUi(it) }
-                val item = appDb.bookCharacterDao.getCharacter(characterId)
                 val defaultRoute = SpeechRoute.fromTtsEngineValue(
-                    appDb.bookDao.getBook(bookUrl)?.getTtsEngine() ?: AppConfig.ttsEngine)
-                val voice = item?.let { localCharacterVoicePresentations(listOf(it), defaultRoute)[it.id] }
-                CardPresentation(item, selectable, catalogAll, voice)
+                    savedBook.getTtsEngine() ?: AppConfig.ttsEngine)
+                val voice = item?.takeIf { it.bookUrl == characterBookKey }?.let {
+                    localCharacterVoicePresentations(listOf(it), defaultRoute)[it.id]
+                }
+                CardPresentation(item, selectable, catalogAll, voice, savedBook.name, access)
             }
             if (generation != loadGeneration || isFinishing || isDestroyed) return@launch
             val item = data.character
-            if (item == null || (characterUuid.isNotBlank() &&
-                (item.entityUuid != characterUuid || item.bookUrl != characterBookKey))) {
+            if (item == null || data.access == CharacterCardAccess.DENIED || item.id != characterId ||
+                (characterBookKey.isNotBlank() && item.bookUrl != characterBookKey) ||
+                (characterUuid.isNotBlank() && item.entityUuid != characterUuid)) {
+                abandonPendingVoicePicker()
                 toastOnUi("角色不存在")
                 finish()
                 return@launch
             }
+            readOnlyMissingBook = data.access == CharacterCardAccess.READ_ONLY_MISSING_BOOK
             character = item
+            bookName = data.bookName
             speechEngines = data.selectable
             allCatalogSpeechEngines = data.catalog
             voiceInfo = data.voice
-            if (pendingVoicePicker) {
+            if (readOnlyMissingBook) {
+                abandonPendingVoicePicker()
+            } else if (pendingVoicePicker) {
                 pendingVoicePicker = false
                 voicePickerRequested = true
             }
@@ -143,11 +170,21 @@ class BookCharacterCardActivity : BaseActivity<ViewBinding>(
         val character: BookCharacter?,
         val selectable: List<CharacterSpeechEngineUi>,
         val catalog: List<CharacterSpeechEngineUi>,
-        val voice: CharacterVoicePresentation?
+        val voice: CharacterVoicePresentation?,
+        val bookName: String,
+        val access: CharacterCardAccess
     )
+
+    private fun abandonPendingVoicePicker() {
+        pendingVoicePicker = false
+        voicePickerRequested = false
+        roleBack.end(pendingPickerLease)
+        pendingPickerLease = null
+    }
 
     private fun onVoicePickerVisibilityChanged(owner: Any, visible: Boolean) {
         if (visible) {
+            if (readOnlyMissingBook) return
             if (owner !in visiblePickerLeases) {
                 visiblePickerLeases[owner] = roleBack.begin(CharacterRoleBackReason.PICKER_VISIBLE)
             }
@@ -157,31 +194,51 @@ class BookCharacterCardActivity : BaseActivity<ViewBinding>(
         }
     }
 
-    private fun updateSpeechRoute(routeJson: String) {
-        val item = character ?: return
+    private fun updateSpeechRoute(target: CharacterVoiceWriteTarget, routeJson: String) {
+        if (readOnlyMissingBook || voiceWriteInProgress || isFinishing || isDestroyed) return
+        if (bookUrl.isBlank() || !target.matchesScope(characterBookKey, characterId, characterUuid)) {
+            toastOnUi("角色资料已变化，请刷新后重试")
+            load()
+            return
+        }
+        voiceWriteInProgress = true
+        val expected = target.expectedRow()
+        val updated = target.proposedRow(routeJson, System.currentTimeMillis())
         ++loadGeneration // an older load must not restore a preselection voice label
         roleBack.launch(lifecycleScope, CharacterRoleBackReason.SPEECH_WRITE) {
-            val updated = item.withManualVoiceRoute(routeJson).copy(
-                updatedAt = System.currentTimeMillis()
-            )
             try {
+                // Never re-read the current displayed character at confirmation.
+                // The existing transaction checks every field of the opening row.
                 withContext(IO) {
-                    SpeechSelection.commitCharacterReference(item, updated) {
+                    // Check the actual saved book, not just matching intent and role keys.
+                    requireCurrentBookScope(expected)
+                    val guard = if (routeJson.isBlank()) ({}) else prepareExplicitCharacterRoute(applicationContext, routeJson)
+                    SpeechSelection.commitCharacterReference(expected, updated) {
+                        // The CAS transaction is already active. Recheck book identity
+                        // and captured catalog proof before the one role update.
+                        requireCurrentBookScope(expected)
+                        guard()
                         appDb.bookCharacterDao.updateCharacter(updated)
                     }
                 }
+                ReadAloudConfigChangeNotifier.notifySpeech()
+                character = updated
+                voiceInfo = null
+                load()
+                toastOnUi("已更新角色配音")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 toastOnUi(e.localizedMessage ?: "未能保存角色配音，请重新选择")
-                return@launch
+                load()
+            } finally {
+                voiceWriteInProgress = false
             }
-            ReadAloudConfigChangeNotifier.notifySpeech()
-            character = updated
-            voiceInfo = null // do not show the previous binding while re-resolving
-            load()
-            toastOnUi("已更新角色配音")
         }
+    }
+
+    private fun requireCurrentBookScope(expected: BookCharacter) {
+        requireCurrentExplicitRoleBookScope(bookUrl, characterBookKey, expected.bookUrl)
     }
 
     companion object {
@@ -189,6 +246,7 @@ class BookCharacterCardActivity : BaseActivity<ViewBinding>(
     }
 
     private fun openEdit() {
+        if (readOnlyMissingBook) return
         val item = character ?: return
         startActivity<BookCharacterEditActivity> {
             putExtra(BookCharacterManageActivity.EXTRA_BOOK_URL, bookUrl.ifBlank { item.bookUrl })

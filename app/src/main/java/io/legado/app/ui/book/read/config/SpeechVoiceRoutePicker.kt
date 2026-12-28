@@ -37,6 +37,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Surface
@@ -96,8 +97,14 @@ fun SpeechVoiceRoutePickerDialog(
     allowSelection: Boolean = true,
     onDismiss: () -> Unit,
     onRouteSelected: (SpeechRoute) -> Unit,
-    onLogin: ((SpeechVoiceEngineGroup) -> Unit)? = null
+    onLogin: ((SpeechVoiceEngineGroup) -> Unit)? = null,
+    characterContext: CharacterVoicePickerContext? = null
 ) {
+    if (characterContext != null) {
+        CharacterVoiceDraftDialog(title, groups, currentRoute, characterContext,
+            initialGroupKey, allowSelection, onDismiss, onRouteSelected)
+        return
+    }
     val colors = rememberSpeechVoicePickerColors()
     val initialKey = initialGroupKey?.takeIf { key -> groups.any { it.key == key } }
     var selectedGroupKey by remember(initialKey) { mutableStateOf(initialKey) }
@@ -171,6 +178,265 @@ fun SpeechVoiceRoutePickerDialog(
     }
 }
 }
+
+/** Only explicitly opted-in role callers enter this local draft surface.
+ *  The original picker (including its management/preview lifecycle) is untouched. */
+data class CharacterVoicePickerContext(
+    val bookName: String,
+    val characterName: String,
+    val currentVoice: String,
+    val source: String = "",
+    val status: String = ""
+)
+
+@Composable
+private fun CharacterVoiceDraftDialog(
+    title: String,
+    groups: List<SpeechVoiceEngineGroup>,
+    currentRoute: SpeechRoute,
+    character: CharacterVoicePickerContext,
+    initialGroupKey: String?,
+    allowSelection: Boolean,
+    onDismiss: () -> Unit,
+    onRouteSelected: (SpeechRoute) -> Unit
+) {
+    val colors = rememberSpeechVoicePickerColors()
+    val initialKey = initialGroupKey?.takeIf { key -> groups.any { it.key == key } }
+    var groupKey by remember { mutableStateOf(initialKey) }
+    var engineQuery by remember { mutableStateOf("") }
+    var speakerQuery by remember(groupKey) { mutableStateOf("") }
+    var category by remember(groupKey) { mutableStateOf("") }
+    var quickFilter by remember(groupKey) { mutableStateOf("") }
+    var draft by remember { mutableStateOf(CharacterVoiceDraft<SpeechRoute>()) }
+    var discardRequested by remember { mutableStateOf(false) }
+    val group = groups.firstOrNull { it.key == groupKey }
+    val previewRoute = draft.candidate ?: currentRoute
+    val candidates = remember(groups, previewRoute, engineQuery) {
+        visibleSpeechEngineGroups(groups, previewRoute, engineQuery)
+    }
+    val categories = remember(group) {
+        group?.options.orEmpty().map { it.groupName }.filter { it.isNotBlank() }.distinct()
+    }
+    val quickFilters = remember(group) {
+        buildList {
+            val options = group?.options.orEmpty()
+            if (options.any { it.gender == TtsSpeakerDescriptor.GENDER_FEMALE }) add("female" to "女声")
+            if (options.any { it.gender == TtsSpeakerDescriptor.GENDER_MALE }) add("male" to "男声")
+            if (options.any { it.gender == TtsSpeakerDescriptor.GENDER_NEUTRAL }) add("neutral" to "中性")
+            if (options.any { it.styles.isNotEmpty() } || group?.emotions.orEmpty().isNotEmpty()) add("styled" to "有风格")
+        }
+    }
+    val speakers = remember(group, speakerQuery, category, quickFilter) {
+        val keyword = speakerQuery.trim()
+        group?.options.orEmpty().filter { option ->
+            (category.isBlank() || option.groupName == category) &&
+                (keyword.isBlank() || option.matchesKeyword(keyword)) &&
+                when (quickFilter) {
+                    "female" -> option.gender == TtsSpeakerDescriptor.GENDER_FEMALE
+                    "male" -> option.gender == TtsSpeakerDescriptor.GENDER_MALE
+                    "neutral" -> option.gender == TtsSpeakerDescriptor.GENDER_NEUTRAL
+                    "styled" -> option.styles.isNotEmpty() || group?.emotions.orEmpty().isNotEmpty()
+                    else -> true
+                }
+        }
+    }
+    // The selected engine/speaker may disappear during a local catalog refresh.
+    // Never confirm an option which is no longer present or a removed style.
+    val canConfirm = allowSelection && !draft.closed && draft.candidate?.let { route ->
+        isExactCharacterCatalogRoute(route, groups)
+    } == true
+
+    fun cancel() {
+        if (draft.closed) return
+        if (draft.needsDiscardConfirmation) discardRequested = true
+        else {
+            draft = draft.discard()
+            onDismiss()
+        }
+    }
+    fun back() {
+        // Back from a speaker list keeps the draft and the engine query.
+        if (groupKey != null && initialKey == null) groupKey = null else cancel()
+    }
+    fun confirm() {
+        if (!canConfirm) return
+        val accepted = draft.confirm() ?: return
+        // Close the local transaction before invoking the caller; repeated taps
+        // or re-entrant callbacks cannot deliver a second confirmation.
+        draft = accepted.first
+        onRouteSelected(accepted.second)
+    }
+
+    Dialog(onDismissRequest = ::back, properties = DialogProperties(
+        usePlatformDefaultWidth = false, dismissOnClickOutside = false
+    )) {
+        LegadoComposeTheme {
+            val context = LocalContext.current
+            CompositionLocalProvider(LocalTextStyle provides LocalTextStyle.current.copy(
+                fontFamily = FontFamily(context.uiTypeface())
+            )) {
+                Surface(color = colors.page, modifier = Modifier.fillMaxSize()) {
+                    Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()
+                        .padding(horizontal = 12.dp).testTag("character-voice-draft")) {
+                        AppChromeTopBar(group?.title ?: title, colors.page, colors.text,
+                            rememberAppManagementPalette(), ::back) {}
+                        // Fixed search and commit controls surround the only scrolling
+                        // area; the role context scrolls too when the keyboard is open.
+                        Box(Modifier.fillMaxWidth().testTag("character-voice-search")) {
+                            AppChromeSearch(if (group == null) engineQuery else speakerQuery,
+                                if (group == null) "搜索引擎或音色" else "搜索发言人 / 分组 / 标签 / ID",
+                                rememberAppManagementPalette(), {
+                                if (group == null) engineQuery = it else speakerQuery = it
+                            })
+                        }
+                        val listState = rememberLazyListState()
+                        LaunchedEffect(groupKey, engineQuery, speakerQuery, category, quickFilter) { listState.scrollToItem(0) }
+                        LazyColumn(state = listState, modifier = Modifier.fillMaxWidth().weight(1f)
+                            .testTag("character-voice-list"),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            contentPadding = PaddingValues(vertical = 8.dp)) {
+                            item(key = "character_context") {
+                                LegadoMiuixCard(modifier = Modifier.fillMaxWidth(), color = colors.card,
+                                    contentColor = colors.text, cornerRadius = context.composeActionRadius()) {
+                                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        Text(character.characterName.ifBlank { "未命名角色" }, color = colors.text,
+                                            fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                        Text("书籍：${character.bookName.ifBlank { "书名暂不可用" }}", color = colors.subText,
+                                            fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                        Text("当前：${listOf(character.currentVoice, character.source).filter { it.isNotBlank() }.joinToString(" · ")}",
+                                            color = colors.text, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                                        if (character.status.isNotBlank()) Text(character.status, color = colors.subText, fontSize = 12.sp)
+                                        draft.candidate?.let {
+                                            Text("待确认：${speechRouteSummary(it, groups)}", color = colors.accent,
+                                                maxLines = 3, overflow = TextOverflow.Ellipsis)
+                                            if (!canConfirm) Text("该音色或风格已变化，请重新选择", color = colors.danger, fontSize = 12.sp)
+                                        }
+                                        Text("试听暂不在此入口提供", color = colors.subText, fontSize = 12.sp)
+                                    }
+                                }
+                            }
+                            if (group == null) {
+                                if (candidates.isEmpty()) item(key = "empty_engines") {
+                                    Text("没有匹配的可用引擎或音色", color = colors.subText, modifier = Modifier.padding(12.dp))
+                                }
+                                items(candidates, key = { "engine:${it.key}" }) { item ->
+                                    PickerRow(item.title, item.subtitle, routeMatchesGroup(previewRoute, item),
+                                        colors, "发言人", selectedLabel = if (draft.candidate == null) "当前" else "待确认",
+                                        onClick = { groupKey = item.key })
+                                }
+                            } else {
+                                if (quickFilters.isNotEmpty() || categories.size > 1) item(key = "role_filters") {
+                                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        if (quickFilters.isNotEmpty()) Row(
+                                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            EmotionChip("全部", quickFilter.isBlank(), colors) { quickFilter = "" }
+                                            quickFilters.forEach { (key, label) ->
+                                                EmotionChip(label, quickFilter == key, colors) { quickFilter = key }
+                                            }
+                                        }
+                                        if (categories.size > 1) Row(
+                                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            EmotionChip("全部分组", category.isBlank(), colors) { category = "" }
+                                            categories.forEach { label ->
+                                                EmotionChip(label, category == label, colors) { category = label }
+                                            }
+                                        }
+                                    }
+                                }
+                                if (group.warning.isNotBlank()) item(key = "group_warning") {
+                                    Text(group.warning, color = colors.danger, fontSize = 12.sp)
+                                }
+                                if (speakers.isEmpty()) item(key = "empty_speakers") {
+                                    Text("没有匹配的发言人", color = colors.subText, modifier = Modifier.padding(12.dp))
+                                }
+                                items(speakers, key = { "speaker:${it.key}" }) { option ->
+                                    val selected = routeMatchesCharacterOption(previewRoute, group, option)
+                                    val styles = characterVoiceStyles(group, option)
+                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        PickerRow(title = option.speakerName, subtitle = listOf(option.groupName,
+                                            option.toneID, option.description).filter { it.isNotBlank() }
+                                            .joinToString(" · ").ifBlank { group.title }, selected = selected,
+                                            colors = colors, trailing = if (option.explicitSpeaker) "选择" else "默认",
+                                            selectedLabel = if (draft.candidate == null) "当前" else "待确认",
+                                            avatarPath = option.avatarPath, tags = option.tags,
+                                            onClick = if (!allowSelection || draft.closed) null else ({
+                                                val emotion = if (selected) styles.firstOrNull {
+                                                    it.emotionTag == previewRoute.emotionTag
+                                                } else if (group.hasPerSpeakerStyles) styles.firstOrNull() else null
+                                                draft = draft.choose(option.toRoute(emotion))
+                                            }))
+                                        if (selected && draft.candidate != null && styles.isNotEmpty()) {
+                                            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 6.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                EmotionChip("默认风格", previewRoute.emotionTag.isBlank(), colors) {
+                                                    draft = draft.choose(option.toRoute())
+                                                }
+                                                styles.forEach { emotion ->
+                                                    EmotionChip(emotion.emotionName, previewRoute.emotionTag == emotion.emotionTag, colors) {
+                                                        draft = draft.choose(option.toRoute(emotion))
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(onClick = ::cancel, enabled = !draft.closed,
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("character-voice-cancel")) {
+                                Text("取消", color = colors.text)
+                            }
+                            TextButton(onClick = ::confirm, enabled = canConfirm,
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("character-voice-confirm")) {
+                                Text("确认", color = if (canConfirm) colors.accent else colors.subText)
+                            }
+                        }
+                    }
+                }
+                if (discardRequested) {
+                    AlertDialog(onDismissRequest = { discardRequested = false },
+                        containerColor = colors.card, title = { Text("放弃音色更改？", color = colors.text) },
+                        text = { Text("尚未确认的选择不会写入角色资料。", color = colors.text) },
+                        confirmButton = { TextButton(onClick = {
+                            discardRequested = false
+                            if (!draft.closed) {
+                                draft = draft.discard()
+                                onDismiss()
+                            }
+                        }) { Text("放弃", color = colors.danger) } },
+                        dismissButton = { TextButton(onClick = { discardRequested = false }) {
+                            Text("继续选择", color = colors.accent)
+                        } })
+                }
+            }
+        }
+    }
+}
+
+private fun characterVoiceStyles(group: SpeechVoiceEngineGroup, option: SpeechVoiceOption): List<SpeechEmotion> =
+    if (group.hasPerSpeakerStyles) option.styles else group.emotions
+
+private fun routeMatchesCharacterOption(route: SpeechRoute, group: SpeechVoiceEngineGroup,
+    option: SpeechVoiceOption): Boolean {
+    val style = if (route.emotionTag.isBlank()) null
+        else characterVoiceStyles(group, option).firstOrNull { it.emotionTag == route.emotionTag }
+            ?: return false
+    return option.toRoute(style).copy(source = route.source) == route
+}
+
+/** Match every route field, including group identity and actual style, not only tone ID.
+ * The caller supplies a fresh local catalog before a direct write. */
+internal fun isExactCharacterCatalogRoute(route: SpeechRoute, groups: List<SpeechVoiceEngineGroup>): Boolean =
+    route.isConfigured && route.source == SpeechRoute.SOURCE_MANUAL &&
+        route.engineType in setOf(SpeechRoute.ENGINE_SYSTEM, SpeechRoute.ENGINE_HTTP, SpeechRoute.ENGINE_PLUGIN) &&
+        groups.any { group -> group.options.any { routeMatchesCharacterOption(route, group, it) } }
+
 
 fun speechRouteSummary(
     route: SpeechRoute,

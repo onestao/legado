@@ -1556,12 +1556,97 @@ class MainChromeInteractiveDeviceTest {
                 })Unit else null
             }
         }
-        fun rowVisible(label:String,expected:Boolean){
-            poll<Unit>("owned row visibility"){
-                val found=bounded("A10 owned row"){val owner=automation.rootInActiveWindow?:return@bounded false
-                    owner.findAccessibilityNodeInfosByText(label).any{it.isVisibleToUser&&it.packageName?.toString()==app.packageName&&it.text?.toString()==label}}
-                if(found==expected)Unit else null
+        // Read actual visible Compose title nodes from the SAME focused child in
+        // one main-thread snapshot. A missing/inactive root is never evidence
+        // of a filtered row's absence. Use unmerged exact Text, not substring
+        // matches in the merged Android accessibility row (which can combine
+        // title, switch and action descriptions).
+        data class OwnedRows(
+            val ownerCount:Int,
+            val visibleOwnerCount:Int,
+            val alphaAll:Int,
+            val betaAll:Int,
+            val alphaVisible:Int,
+            val betaVisible:Int
+        )
+        fun ownedRows(child:Activity,alpha:String,beta:String):OwnedRows? =
+            main("A10 owned visible row snapshot"){
+                if(resumedPage!==child||child.isFinishing||child.isDestroyed||!child.hasWindowFocus())
+                    return@main null
+                fun owners(v:View):List<ViewRootForTest> = when(v){
+                    is ViewRootForTest -> listOf(v)
+                    is ViewGroup -> (0 until v.childCount).flatMap{owners(v.getChildAt(it))}
+                    else -> emptyList()
+                }
+                val roots=owners(child.window.decorView)
+                var visibleRoots=0
+                var alphaAll=0;var betaAll=0
+                var alphaVisible=0;var betaVisible=0
+                for(owner in roots){
+                    val view=owner.view
+                    val clip=Rect()
+                    if(!view.isAttachedToWindow||!view.isShown||view.alpha<=0f||
+                        view.width<=0||view.height<=0||!view.getLocalVisibleRect(clip)||clip.isEmpty)continue
+                    visibleRoots++
+                    for(node in owner.semanticsOwner.getAllSemanticsNodes(false)){
+                        val texts=node.config.getOrNull(SemanticsProperties.Text)?:continue
+                        val isAlpha=texts.any{it.text==alpha}
+                        val isBeta=texts.any{it.text==beta}
+                        if(!isAlpha&&!isBeta)continue
+                        if(isAlpha)alphaAll++
+                        if(isBeta)betaAll++
+                        // boundsInRoot belongs to this Compose owner. Intersect
+                        // its clipped/laid-out bounds with the owning View's
+                        // actual local visible rectangle; never infer a row
+                        // from DAO contents or an offscreen semantics entry.
+                        val bounds=node.boundsInRoot
+                        val visible=bounds.width>0f&&bounds.height>0f&&
+                            bounds.left.isFinite()&&bounds.top.isFinite()&&
+                            bounds.right.isFinite()&&bounds.bottom.isFinite()&&
+                            bounds.left<clip.right&&bounds.right>clip.left&&
+                            bounds.top<clip.bottom&&bounds.bottom>clip.top
+                        if(visible&&isAlpha)alphaVisible++
+                        if(visible&&isBeta)betaVisible++
+                    }
+                }
+                OwnedRows(roots.size,visibleRoots,alphaAll,betaAll,alphaVisible,betaVisible)
             }
+        fun requireOwnedRows(stage:String,child:Activity,alpha:String,beta:String,
+                             alphaExpected:Boolean,diagnosticCapture:String){
+            val deadline=SystemClock.uptimeMillis()+12000
+            var last:OwnedRows?=null
+            while(SystemClock.uptimeMillis()<deadline){
+                last=ownedRows(child,alpha,beta)
+                val sample=last
+                if(sample!=null&&sample.visibleOwnerCount>0&&sample.betaAll==1&&sample.betaVisible==1&&
+                    (if(alphaExpected)sample.alphaAll==1&&sample.alphaVisible==1
+                    else sample.alphaAll==0&&sample.alphaVisible==0))return
+                SystemClock.sleep(80)
+            }
+            // Bounded fail-only diagnostic. Counts and fixed synthetic stage
+            // labels only: never emit arbitrary hierarchy text or user data.
+            val a11y=runCatching{bounded("A10 failed row accessibility counts"){
+                val root=automation.rootInActiveWindow?:return@bounded "NO_ROOT"
+                if(root.packageName?.toString()!=app.packageName)return@bounded "WRONG_OWNER"
+                fun count(label:String)=root.findAccessibilityNodeInfosByText(label).count{
+                    it.isVisibleToUser&&it.packageName?.toString()==app.packageName&&it.text?.toString()==label
+                }
+                "alpha=${count(alpha)},beta=${count(beta)}"
+            }}.getOrDefault("UNAVAILABLE")
+            val ownsChild=runCatching{main("A10 failed row child ownership"){
+                resumedPage===child&&!child.isFinishing&&!child.isDestroyed&&child.hasWindowFocus()
+            }}.getOrDefault(false)
+            val count=runCatching{bounded("A10 failed row fixture count"){
+                io.legado.app.data.appDb.bookSourceDao.allCount()
+            }}.getOrDefault(-1)
+            // Reuse a not-yet-written expected artifact name only on failure
+            // so the unchanged host retains a child screenshot for diagnosis.
+            // It cannot satisfy any gesture gate: method will fail and metrics
+            // remain incomplete.
+            val captured=ownsChild&&!File(evidence,"$diagnosticCapture.png").exists()&&
+                runCatching{capture(diagnosticCapture)}.isSuccess
+            error("A10 owned row stage=$stage alphaExpected=$alphaExpected childOwned=$ownsChild " +
+                "compose=$last a11y=$a11y fixtureCount=$count diagnostic=$diagnosticCapture captured=$captured")
         }
         val prefs=app.defaultSharedPreferences
         val keys=UiDesignPreferences.keys+setOf(PreferKey.themeMode,PreferKey.defaultHomePage,PreferKey.mainDoubleBackExit,
@@ -1612,15 +1697,15 @@ class MainChromeInteractiveDeviceTest {
                 tapRect(me)
                 awaitVisibleText(app.getString(R.string.book_source_manage))
                 capture("a10-parent");dump("a10-parent")
-                fun enter():io.legado.app.ui.book.source.manage.BookSourceActivity{
+                fun enter(stage:String,diagnosticCapture:String):io.legado.app.ui.book.source.manage.BookSourceActivity{
                     tapActualLabel(parent,app.getString(R.string.book_source_manage))
                     val child=awaitPage(io.legado.app.ui.book.source.manage.BookSourceActivity::class.java)
                         as io.legado.app.ui.book.source.manage.BookSourceActivity
                     assertEquals(parent.taskId,child.taskId);assertFalse(child.isTaskRoot)
-                    query("");rowVisible(alpha,true);rowVisible(beta,true);awaitOwnership(child,false);unchanged()
+                    query("");requireOwnedRows(stage,child,alpha,beta,true,diagnosticCapture);awaitOwnership(child,false);unchanged()
                     return child
                 }
-                var child=enter()
+                var child=enter("initial-entry","a10-root-before")
                 // Popup owns a real Back before filter/search/parent cases.
                 tapOwnedLabel(app.getString(R.string.more_menu),topmost=true)
                 awaitVisibleText(app.getString(R.string.import_local))
@@ -1632,7 +1717,7 @@ class MainChromeInteractiveDeviceTest {
                 val noGroup=app.getString(R.string.no_group)
                 tapOwnedLabel(noGroup)
                 assertSame(child,awaitPage(child.javaClass))
-                query(noGroup);rowVisible(alpha,false);rowVisible(beta,true)
+                query(noGroup);requireOwnedRows("filter-no-group",child,alpha,beta,false,"a10-query-before")
                 ime(child,false);awaitOwnership(child,true);unchanged()
                 val(w,h)=capture("a10-query-before");dump("a10-query-before")
                 gesture(w,h,MotionEvent.ACTION_CANCEL){
@@ -1641,7 +1726,7 @@ class MainChromeInteractiveDeviceTest {
                 assertSame(child,awaitPage(child.javaClass));query(noGroup)
                 awaitOwnership(child,true);unchanged();capture("a10-query-cancelled")
                 gesture(w,h,MotionEvent.ACTION_UP){awaitOwnership(child,true);capture("a10-query-commit-held")}
-                assertSame(child,awaitPage(child.javaClass));query("");rowVisible(alpha,true);rowVisible(beta,true)
+                assertSame(child,awaitPage(child.javaClass));query("");requireOwnedRows("filter-cleared",child,alpha,beta,true,"a10-query-cleared")
                 awaitOwnership(child,false);unchanged();capture("a10-query-cleared")
                 log.appendText("A10_QUERY_CANCEL_AND_CLEAR=PASS SAME_CHILD=PASS\n")
                 capture("a10-root-before");dump("a10-root-before")
@@ -1655,7 +1740,7 @@ class MainChromeInteractiveDeviceTest {
                 main("A10 exact terminal identity"){assertTrue(child.isFinishing||child.isDestroyed)}
                 unchanged();SystemClock.sleep(320);capture("a10-root-return");dump("a10-root-return")
                 log.appendText("A10_QUIET_PHYSICAL_ROOT_CANCEL=PASS EXACT_PARENT_COMMIT=PASS\n")
-                child=enter()
+                child=enter("ime-reentry","a10-ime-before")
                 val search=poll("search focus target"){field()}
                 tapRect(Rect().also(search::getBoundsInScreen))
                 ime(child,true);awaitOwnership(child,true)
