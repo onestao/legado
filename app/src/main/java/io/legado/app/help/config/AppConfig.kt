@@ -1253,6 +1253,18 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
             persistAiWorldBooks(normalizeAiWorldBooks(value))
         }
 
+    /** A pending world-book import may publish only over its exact opening
+     * snapshot. Same normalization, preference operation and writer lock
+     * as the ordinary world-book setter; no retry or other key mutation. */
+    internal fun replaceAiWorldBooksIfUnchanged(
+        expected: List<AiWorldBookConfig>,
+        updated: List<AiWorldBookConfig>
+    ): Boolean = synchronized(aiPrivateStateWriteLock) {
+        if (aiWorldBookList != expected) return@synchronized false
+        persistAiWorldBooks(normalizeAiWorldBooks(updated))
+        true
+    }
+
     var aiPersonaList: List<AiPersonaConfig>
         get() = normalizeAiPersonas(
             GSON.fromJsonArray<AiPersonaConfig>(appCtx.getPrefString(PreferKey.aiPersonaList))

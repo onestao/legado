@@ -412,6 +412,7 @@
             android:launchMode="standard" />
         <activity
             android:name=".ui.config.AiWorldBookManageActivity"
+            android:enableOnBackInvokedCallback="true"
             android:launchMode="standard"
             android:windowSoftInputMode="adjustResize|stateHidden" />
         <activity

@@ -1,5 +1,6 @@
 package io.legado.app.ui.main.ai.compose
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -10,6 +11,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -21,10 +24,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -38,13 +44,19 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -53,10 +65,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import io.legado.app.R
 import io.legado.app.constant.EventBus
 import io.legado.app.help.ai.AiWorldBookManager
 import io.legado.app.help.config.AppConfig
+import io.legado.app.ui.config.WorldBookBackAction
+import io.legado.app.ui.config.worldBookBackAction
 import io.legado.app.ui.main.ai.AiWorldBookBinding
 import io.legado.app.ui.main.ai.AiWorldBookConfig
 import io.legado.app.ui.main.ai.AiWorldBookEntry
@@ -120,7 +136,8 @@ private fun AiComposeStyle.toWorldBookMiuixPalette(): LegadoMiuixPalette {
 
 data class AiWorldBookImportPayload(
     val id: Long,
-    val raw: String
+    val raw: String,
+    val expectedBooks: List<AiWorldBookConfig>
 )
 
 @Composable
@@ -128,9 +145,16 @@ fun AiWorldBookManageRoute(
     initialTargetType: String,
     initialTargetKey: String,
     importPayload: AiWorldBookImportPayload? = null,
-    onImportConsumed: () -> Unit = {},
-    onRequestImportLocal: () -> Unit = {},
-    onRequestImportNetwork: () -> Unit = {},
+    pendingImportId: Long? = null,
+    currentPendingImportId: () -> Long? = { null },
+    pendingBackRequestId: Long? = null,
+    currentPendingBackRequestId: () -> Long? = { null },
+    onPendingBackRequestHandled: (Long) -> Unit = {},
+    isCurrentImport: (Long) -> Boolean = { false },
+    onImportConsumed: (Long) -> Unit = {},
+    onCancelPendingImport: (Long) -> Unit = {},
+    onRequestImportLocal: (List<AiWorldBookConfig>) -> Unit = {},
+    onRequestImportNetwork: (List<AiWorldBookConfig>) -> Unit = {},
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -141,6 +165,49 @@ fun AiWorldBookManageRoute(
     var editingBook by remember { mutableStateOf<WorldBookEditState?>(null) }
     var editingEntry by remember { mutableStateOf<WorldBookEntryEditState?>(null) }
     var jsonEditor by remember { mutableStateOf<WorldBookJsonState?>(null) }
+    val rootListState=rememberLazyListState()
+    var searchFocused by remember { mutableStateOf(false) }
+    var pendingPromptId by remember { mutableStateOf<Long?>(null) }
+    val focusManager=LocalFocusManager.current
+    val keyboard=LocalSoftwareKeyboardController.current
+    val view=LocalView.current
+    val imeVisible=WindowInsets.ime.getBottom(LocalDensity.current)>0
+
+    fun editorOpen()=editingBook!=null || editingEntry!=null || jsonEditor!=null
+
+    fun allowRootAction():Boolean {
+        if(currentPendingImportId()==null && !editorOpen())return true
+        if(currentPendingImportId()!=null)context.toastOnUi("正在导入世界书，请先完成或取消")
+        return false
+    }
+
+    fun rootBack() {
+        val pending=currentPendingImportId()
+        val ime=ViewCompat.getRootWindowInsets(view)?.isVisible(WindowInsetsCompat.Type.ime()) ?: imeVisible
+        when(worldBookBackAction(ime,pending!=null,searchFocused,query,false,false)) {
+            WorldBookBackAction.HIDE_IME -> keyboard?.hide()
+            WorldBookBackAction.PENDING_IMPORT -> pendingPromptId=pending
+            WorldBookBackAction.CLEAR_SEARCH -> {
+                query=""
+                focusManager.clearFocus(force=true)
+            }
+            WorldBookBackAction.LEAVE -> onBack()
+            else -> Unit
+        }
+    }
+
+    BackHandler(enabled=!editorOpen() &&
+        (pendingImportId!=null || searchFocused || query.isNotEmpty() || imeVisible),onBack=::rootBack)
+
+    LaunchedEffect(pendingBackRequestId) {
+        val id=pendingBackRequestId ?: return@LaunchedEffect
+        if(currentPendingImportId()==id)pendingPromptId=id
+        onPendingBackRequestHandled(id)
+    }
+
+    LaunchedEffect(pendingImportId) {
+        if(pendingPromptId!=pendingImportId)pendingPromptId=null
+    }
 
     fun persist(updated: List<AiWorldBookConfig>) {
         AppConfig.aiWorldBookList = updated
@@ -152,10 +219,15 @@ fun AiWorldBookManageRoute(
         books = AppConfig.aiWorldBookList
     }
 
-    fun importWorldBookRaw(raw: String) {
+    fun importWorldBookRaw(raw: String, async: AiWorldBookImportPayload?=null) {
+        val expected=async?.expectedBooks ?: books
+        if(async!=null && (!isCurrentImport(async.id) || editorOpen() || books!=expected)) {
+            context.toastOnUi("导入期间世界书资料已变化，未导入；请重新操作")
+            return
+        }
         runCatching {
-            val imported = AiWorldBookManager.parseStandardWorldBook(raw, books.size)
-            val existingIds = books.map { it.id }.toSet()
+            val imported = AiWorldBookManager.parseStandardWorldBook(raw, expected.size)
+            val existingIds = expected.map { it.id }.toSet()
             if (imported.id in existingIds) {
                 imported.copy(
                     id = AiWorldBookConfig(name = imported.name).id,
@@ -165,7 +237,24 @@ fun AiWorldBookManageRoute(
                 imported
             }
         }.onSuccess { saving ->
-            persist(books + saving)
+            if(async==null) {
+                // Explicit paste import retains its existing save semantics.
+                persist(books+saving)
+            } else {
+                // Exact asynchronous import owner and snapshot. The compare and
+                // write share the existing AppConfig world-book writer lock.
+                val applied=runCatching {
+                    isCurrentImport(async.id) && !editorOpen() && books==expected &&
+                        AppConfig.replaceAiWorldBooksIfUnchanged(expected,expected+saving)
+                }.getOrDefault(false)
+                if(!applied) {
+                    books=AppConfig.aiWorldBookList
+                    context.toastOnUi("导入状态或世界书资料已变化，未导入；请重新操作")
+                    return@onSuccess
+                }
+                books=AppConfig.aiWorldBookList
+                postEvent(EventBus.AI_CONFIG_CHANGED,true)
+            }
             expandedBookId = saving.id
             jsonEditor = null
             context.toastOnUi("世界书已导入")
@@ -174,10 +263,36 @@ fun AiWorldBookManageRoute(
         }
     }
 
-    LaunchedEffect(importPayload?.id) {
-        val payload = importPayload ?: return@LaunchedEffect
-        importWorldBookRaw(payload.raw)
-        onImportConsumed()
+    LaunchedEffect(importPayload?.id,pendingPromptId,pendingBackRequestId) {
+        val payload=importPayload ?: return@LaunchedEffect
+        // The Activity's synchronous pending-Back fence may have requested
+        // confirmation before this composition receives the new prompt.
+        // Never apply while either the request or its dialog is outstanding.
+        if(!isCurrentImport(payload.id) || pendingPromptId==payload.id ||
+            pendingBackRequestId==payload.id || currentPendingBackRequestId()==payload.id)return@LaunchedEffect
+        try {
+            importWorldBookRaw(payload.raw,payload)
+        } finally {
+            onImportConsumed(payload.id)
+        }
+    }
+
+    val prompt=pendingPromptId
+    if(prompt!=null && prompt==pendingImportId) {
+        AlertDialog(
+            onDismissRequest={ pendingPromptId=null },
+            title={ Text("取消本次世界书导入？") },
+            text={ Text("继续等待会保留本次导入。取消后，尚未应用的结果不会写入世界书。") },
+            confirmButton={
+                TextButton(onClick={
+                    onCancelPendingImport(prompt)
+                    pendingPromptId=null
+                }) { Text("取消导入") }
+            },
+            dismissButton={
+                TextButton(onClick={ pendingPromptId=null }) { Text("继续等待") }
+            }
+        )
     }
 
     val editEntryState = editingEntry
@@ -193,7 +308,7 @@ fun AiWorldBookManageRoute(
                 state = jsonState,
                 style = style,
                 onBack = { jsonEditor = null },
-                onImport = ::importWorldBookRaw
+                onImport = { importWorldBookRaw(it) }
             )
             editEntryState != null -> WorldBookEntryEditor(
                 state = editEntryState,
@@ -230,13 +345,18 @@ fun AiWorldBookManageRoute(
                 query = query,
                 expandedBookId = expandedBookId,
                 style = style,
-                onBack = onBack,
+                listState = rootListState,
+                importPending = pendingImportId!=null,
+                onImportPendingBack = { currentPendingImportId()?.let { pendingPromptId=it } },
+                onBack = ::rootBack,
+                onSearchFocusChange = { searchFocused=it },
                 onQueryChange = { query = it },
                 onExpandedChange = { expandedBookId = it },
                 onRefresh = ::reload,
-                onImportLocal = onRequestImportLocal,
-                onImportNetwork = onRequestImportNetwork,
-                onAddBook = {
+                onImportLocal = { if(allowRootAction())onRequestImportLocal(books) },
+                onImportNetwork = { if(allowRootAction())onRequestImportNetwork(books) },
+                onAddBook = addBook@{
+                    if(!allowRootAction())return@addBook
                     editingBook = WorldBookEditState(
                         id = null,
                         name = "",
@@ -245,15 +365,17 @@ fun AiWorldBookManageRoute(
                         enabled = true
                     )
                 },
-                onEditBook = { book -> editingBook = book.toEditState() },
-                onImportPaste = {
+                onEditBook = { book -> if(allowRootAction())editingBook = book.toEditState() },
+                onImportPaste = paste@{
+                    if(!allowRootAction())return@paste
                     jsonEditor = WorldBookJsonState(
                         title = "导入世界书 JSON",
                         text = "",
                         importMode = true
                     )
                 },
-                onCopyBook = { book ->
+                onCopyBook = copyBook@{ book ->
+                    if(!allowRootAction())return@copyBook
                     val copy = book.copy(
                         id = java.util.UUID.randomUUID().toString(),
                         name = "${book.name} 副本",
@@ -263,8 +385,9 @@ fun AiWorldBookManageRoute(
                     persist(books + copy)
                     expandedBookId = copy.id
                 },
-                onDeleteBook = { book -> persist(books.filterNot { it.id == book.id }) },
-                onExportBook = { book ->
+                onDeleteBook = { book -> if(allowRootAction())persist(books.filterNot { it.id == book.id }) },
+                onExportBook = exportBook@{ book ->
+                    if(!allowRootAction())return@exportBook
                     jsonEditor = WorldBookJsonState(
                         title = "${book.name} · 导出 JSON",
                         text = AiWorldBookManager.exportStandardWorldBook(book).toString(2),
@@ -272,9 +395,10 @@ fun AiWorldBookManageRoute(
                     )
                 },
                 onToggleBook = { book ->
-                    persist(books.map { if (it.id == book.id) it.toggleGlobalBinding() else it })
+                    if(allowRootAction())persist(books.map { if (it.id == book.id) it.toggleGlobalBinding() else it })
                 },
-                onAddEntry = { book ->
+                onAddEntry = addEntry@{ book ->
+                    if(!allowRootAction())return@addEntry
                     editingEntry = WorldBookEntryEditState(
                         worldBookId = book.id,
                         id = null,
@@ -295,14 +419,16 @@ fun AiWorldBookManageRoute(
                         maxMatches = "1"
                     )
                 },
-                onEditEntry = { book, entry -> editingEntry = entry.toEditState(book.id) },
-                onDeleteEntry = { book, entry ->
+                onEditEntry = { book, entry -> if(allowRootAction())editingEntry = entry.toEditState(book.id) },
+                onDeleteEntry = deleteEntry@{ book, entry ->
+                    if(!allowRootAction())return@deleteEntry
                     persist(books.map {
                         if (it.id == book.id) it.copy(entries = it.entries.filterNot { item -> item.id == entry.id })
                         else it
                     })
                 },
-                onToggleEntry = { book, entry ->
+                onToggleEntry = toggleEntry@{ book, entry ->
+                    if(!allowRootAction())return@toggleEntry
                     persist(books.map {
                         if (it.id == book.id) {
                             it.copy(entries = it.entries.map { item ->
@@ -324,7 +450,11 @@ private fun WorldBookMainScreen(
     query: String,
     expandedBookId: String,
     style: AiComposeStyle,
+    listState: LazyListState,
+    importPending: Boolean,
+    onImportPendingBack: () -> Unit,
     onBack: () -> Unit,
+    onSearchFocusChange: (Boolean) -> Unit,
     onQueryChange: (String) -> Unit,
     onExpandedChange: (String) -> Unit,
     onRefresh: () -> Unit,
@@ -376,9 +506,16 @@ private fun WorldBookMainScreen(
             onImportPaste = onImportPaste,
             onRefresh = onRefresh
         )
-        SearchField(query, style, onQueryChange)
+        if(importPending) {
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                Text("正在导入世界书…",color=style.colors.secondaryText,modifier=Modifier.weight(1f))
+                TextButton(onClick=onImportPendingBack) { Text("取消导入") }
+            }
+        }
+        SearchField(query, style, onSearchFocusChange, onQueryChange)
         Spacer(modifier = Modifier.height(10.dp))
         LazyColumn(
+            state=listState,
             verticalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.fillMaxSize()
         ) {
@@ -533,6 +670,7 @@ private fun WorldBookAddMenuItem(
 private fun SearchField(
     query: String,
     style: AiComposeStyle,
+    onFocusChange: (Boolean) -> Unit,
     onQueryChange: (String) -> Unit
 ) {
     OutlinedTextField(
@@ -549,6 +687,7 @@ private fun SearchField(
         },
         modifier = Modifier
             .fillMaxWidth()
+            .onFocusChanged { onFocusChange(it.hasFocus) }
             .padding(top = 10.dp)
     )
 }
@@ -694,6 +833,63 @@ private fun EntryRow(
     }
 }
 
+/** A nested editor owns its own terminal Back. Raw field values, not
+ * their trimmed save projection, decide whether explicit discard is needed. */
+@Composable
+private fun <T:Any> rememberWorldBookEditorBack(original:T,currentDraft:()->T,onClose:()->Unit): ()->Unit {
+    // Read delegated raw field states at the actual Back/confirm event.
+    // A snapshot computed only during composition can miss the last input.
+    val latestDraft by rememberUpdatedState(currentDraft)
+    val latestClose by rememberUpdatedState(onClose)
+    var discardDraft by remember(original) { mutableStateOf<T?>(null) }
+    val focus=LocalFocusManager.current
+    val keyboard=LocalSoftwareKeyboardController.current
+    val view=LocalView.current
+    val imeVisible=WindowInsets.ime.getBottom(LocalDensity.current)>0
+    val request: ()->Unit = {
+        val ime=ViewCompat.getRootWindowInsets(view)?.isVisible(WindowInsetsCompat.Type.ime()) ?: imeVisible
+        if(discardDraft!=null) {
+            // Separate modal normally consumes Back; a host callback while
+            // it is present may only cancel the prompt, never discard.
+            discardDraft=null
+        } else {
+            val exact=latestDraft()
+            when(worldBookBackAction(ime,false,false,"",true,exact!=original)) {
+                WorldBookBackAction.HIDE_IME -> keyboard?.hide()
+                WorldBookBackAction.DISCARD_CONFIRM -> discardDraft=exact
+                WorldBookBackAction.RETURN_ROOT -> {
+                    focus.clearFocus(force=true)
+                    latestClose()
+                }
+                else -> Unit
+            }
+        }
+    }
+    BackHandler(enabled=true,onBack=request)
+    val pending=discardDraft
+    if(pending!=null) {
+        AlertDialog(
+            onDismissRequest={ discardDraft=null },
+            title={ Text("放弃未保存的修改？") },
+            text={ Text("继续编辑会保留当前内容。") },
+            confirmButton={
+                TextButton(onClick={
+                    discardDraft=null
+                    // Only this exact draft may be discarded by this prompt.
+                    if(latestDraft()==pending) {
+                        focus.clearFocus(force=true)
+                        latestClose()
+                    }
+                }) { Text("放弃") }
+            },
+            dismissButton={
+                TextButton(onClick={ discardDraft=null }) { Text("继续编辑") }
+            }
+        )
+    }
+    return request
+}
+
 @Composable
 private fun WorldBookJsonEditor(
     state: WorldBookJsonState,
@@ -702,6 +898,7 @@ private fun WorldBookJsonEditor(
     onImport: (String) -> Unit
 ) {
     var text by rememberSaveable { mutableStateOf(state.text) }
+    val requestBack=rememberWorldBookEditorBack(state.text,{ text },onBack)
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -714,7 +911,7 @@ private fun WorldBookJsonEditor(
             title = state.title,
             subtitle = if (state.importMode) "粘贴 RikkaHub lorebook JSON" else "标准 lorebook JSON",
             style = style,
-            onBack = onBack
+            onBack = requestBack
         )
         LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item {
@@ -728,9 +925,9 @@ private fun WorldBookJsonEditor(
                 SaveBar(
                     enabled = !state.importMode || text.trim().isNotBlank(),
                     style = style,
-                    onCancel = onBack,
+                    onCancel = requestBack,
                     onSave = {
-                        if (state.importMode) onImport(text) else onBack()
+                        if (state.importMode) onImport(text) else requestBack()
                     }
                 )
             }
@@ -749,6 +946,9 @@ private fun WorldBookEditor(
     var description by rememberSaveable { mutableStateOf(state.description) }
     var maxEntries by rememberSaveable { mutableStateOf(state.maxEntries) }
     var enabled by rememberSaveable { mutableStateOf(state.enabled) }
+    val requestBack=rememberWorldBookEditorBack(state,{
+        state.copy(name=name,description=description,maxEntries=maxEntries,enabled=enabled)
+    },onBack)
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -761,7 +961,7 @@ private fun WorldBookEditor(
             title = if (state.id == null) "新增世界书" else "编辑世界书",
             subtitle = "资料库设置",
             style = style,
-            onBack = onBack
+            onBack = requestBack
         )
         LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item {
@@ -778,7 +978,7 @@ private fun WorldBookEditor(
                 SaveBar(
                     enabled = name.trim().isNotBlank(),
                     style = style,
-                    onCancel = onBack,
+                    onCancel = requestBack,
                     onSave = {
                         onSave(
                             state.copy(
@@ -846,6 +1046,12 @@ private fun WorldBookEntryEditor(
     var role by rememberSaveable { mutableStateOf(state.role) }
     var scanDepth by rememberSaveable { mutableStateOf(state.scanDepth) }
     var maxMatches by rememberSaveable { mutableStateOf(state.maxMatches) }
+    val requestBack=rememberWorldBookEditorBack(state,{
+        state.copy(title=title,content=content,keys=keys,secondaryKeys=secondaryKeys,
+            excludeKeys=excludeKeys,regexEnabled=regexEnabled,caseSensitive=caseSensitive,enabled=enabled,
+            constant=constant,priority=priority,position=position,injectDepth=injectDepth,role=role,
+            scanDepth=scanDepth,maxMatches=maxMatches)
+    },onBack)
     val regexOk = !regexEnabled || splitKeys(keys)
         .plus(splitKeys(secondaryKeys))
         .plus(splitKeys(excludeKeys))
@@ -862,7 +1068,7 @@ private fun WorldBookEntryEditor(
             title = if (state.id == null) "新增条目" else "编辑条目",
             subtitle = "关键词命中后注入内容",
             style = style,
-            onBack = onBack
+            onBack = requestBack
         )
         LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item {
@@ -939,7 +1145,7 @@ private fun WorldBookEntryEditor(
                 SaveBar(
                     enabled = title.trim().isNotBlank() && content.trim().isNotBlank() && regexOk,
                     style = style,
-                    onCancel = onBack,
+                    onCancel = requestBack,
                     onSave = {
                         onSave(
                             state.copy(

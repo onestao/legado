@@ -17,6 +17,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
@@ -384,6 +385,151 @@ class PlayerRoleSheetDeviceTest {
                 assertTrue(dao.characters(key).isEmpty() && dao.relations(key).isEmpty())
             }
             remove(book, canonical, insertedBook); remove(other, foreign, insertedOther)
+            requireOffline()
+            File(out, "cleanup.txt").writeText("owned_rows_removed=1\nowned_books_removed=1\nno_live_playback=1\n")
+        }
+    }
+
+    /** Supplemental remount witness only, not a rerun of the prior 14-row
+     * filter/foreign-book gate. Explicit new composition token and visible
+     * unfiltered all scope distinguish it from the old filtered pixels. */
+    @Test fun actualFreshAllSelectedRoleSheetRemountWitnessOnly() {
+        requireOffline()
+        val token = UUID.randomUUID().toString()
+        val book = Book(bookUrl = "role-sheet-remount:$token", name = "Role Sheet Remount Fixture $token", author = "fixture")
+        val canonical = BookIdentity.key(book)
+        check(canonical.isNotBlank())
+        val dao = appDb.bookCharacterDao; val books = appDb.bookDao
+        check(books.getBook(book.bookUrl) == null && dao.characters(canonical).isEmpty() && dao.relations(canonical).isEmpty())
+        val out = File(ctx.filesDir, "visual-device-instrumentation/player-role-sheet-remount").apply { check(!exists() && mkdirs()) }
+        val owned = linkedMapOf<Long, String>()
+        var inserted = false
+        try {
+            books.insert(book); inserted = true
+            val seeded = (1..14).map {
+                val uuid = BookCharacter.newEntityUuid()
+                val id = dao.insertCharacter(BookCharacter(bookUrl = canonical, entityUuid = uuid,
+                    name = "Remount Role " + it.toString().padStart(2, '0'), createdAt = 1L, updatedAt = 2L))
+                check(id > 0); owned[id] = uuid; id
+            }
+            val rows = dao.characters(canonical)
+            assertEquals(seeded.toSet(), rows.map { it.id }.toSet())
+            val before = rows.associateBy { it.id }
+            val savedBook = checkNotNull(books.getBook(book.bookUrl))
+            val owner = PlayerRoleSheetOwner(book.bookUrl, canonical, 2, "chapter-two", "${book.bookUrl}:2")
+            val chapterFilter = rows[1].name.substringAfterLast(' ')
+            val allFilter = rows.last().name.substringAfterLast(' ')
+            val occurrences = rows.take(7).map { ReadAloudRoleIdentity(canonical, it.id, it.entityUuid) }
+            val state = ReadAloudPlayerPanel.PlayerUiState(voiceBookUrl = book.bookUrl, chapterIndex = 2,
+                chapterKey = owner.chapterKey, roleSheetOwner = owner, characterChapterConfirmed = true,
+                multiRoleEnabled = true, roleSheetOccurrences = occurrences)
+            val mount = mutableStateOf(0)
+            val location = mutableStateOf(RolePopupLocation(book.bookUrl, 2, owner.chapterKey, owner.chapterUrl,
+                chapterFilter, 0, 0, PlayerRoleSheetScope.ALL, allFilter, 0, 0))
+            fun tag(role: BookCharacter) = "chapter-role:character:${role.id}"
+            fun voiceTag(role: BookCharacter) = "chapter-role-voice:character:${role.id}"
+            data class StableDraw(val stage: Int, val top: View, val token: android.os.IBinder,
+                                  val owner: ViewRootForTest, val rects: List<Rect>)
+            ActivityScenario.launch<AudioResourceManagementActivity>(Intent(ctx, AudioResourceManagementActivity::class.java)).use { scenario ->
+                scenario.onActivity { activity ->
+                    val colors = playerColorsForPalette(ReaderSheetStyle.resolve(activity))
+                    val host = ComposeView(activity)
+                    activity.setContentView(host)
+                    host.setContent {
+                        LegadoComposeTheme {
+                            key(mount.value) {
+                                Box(Modifier.fillMaxSize().background(colors.background)
+                                    .testTag("role-sheet-remount-fixture-${mount.value}")) {
+                                    CharactersSheet(state, colors, onOpenCharacters = { error("unexpected library launch") },
+                                        onOpenRoleCard = { error("unexpected card launch") },
+                                        onOpenRoleVoice = { error("unexpected voice launch") },
+                                        initialLocation = location.value)
+                                }
+                            }
+                        }
+                    }
+                }
+                fun nextFrame() {
+                    val latch = java.util.concurrent.CountDownLatch(1)
+                    val callback = android.view.Choreographer.FrameCallback { latch.countDown() }
+                    scenario.onActivity { android.view.Choreographer.getInstance().postFrameCallback(callback) }
+                    check(latch.await(3, TimeUnit.SECONDS)) { "ROLE_SHEET_REMOUNT frame deadline" }
+                }
+                fun observeStage(stage: Int, chapter: Boolean, query: String?): StableDraw? = observe(scenario) { xs ->
+                    val fresh = xs.singleOrNull { it.tag() == "role-sheet-remount-fixture-$stage" } ?: return@observe null
+                    if (xs.any { it.tag() == "role-sheet-remount-fixture-${1-stage}" }) return@observe null
+                    val token = fresh.top.windowToken ?: return@observe null
+                    val scopeTitle = if (chapter) "本章角色" else "全书角色"
+                    if (xs.none { scopeTitle in it.texts() } ||
+                        xs.none { "本章 7" in it.texts() } || xs.none { "全书 14" in it.texts() }) return@observe null
+                    val editors = xs.filter { it.tag() == "role-search" }
+                    if (query == null) {
+                        if (editors.isNotEmpty() || xs.any { "收起" in it.texts() } || xs.none { "搜索" in it.texts() }) return@observe null
+                    } else {
+                        if (editors.singleOrNull()?.node?.config?.getOrNull(SemanticsProperties.EditableText)?.text != query ||
+                            xs.none { "收起" in it.texts() }) return@observe null
+                    }
+                    val role = if (chapter) rows[1] else rows.last()
+                    val list = xs.singleOrNull { it.tag() == "chapter-role-list" } ?: return@observe null
+                    val row = xs.singleOrNull { it.tag() == tag(role) } ?: return@observe null
+                    val button = xs.singleOrNull { it.tag() == voiceTag(role) } ?: return@observe null
+                    if (!list.rect.contains(button.rect) || !row.rect.contains(button.rect) ||
+                        button.rect.height() < (48 * ctx.resources.displayMetrics.density - 1).toInt()) return@observe null
+                    // Extra neighbor distinguishes the unfiltered remount from a
+                    // stale single-hit query, even if the old role14 remains visible.
+                    val neighbor = if (query == null) xs.singleOrNull { it.tag() == tag(rows[12]) } else null
+                    if (query == null && (neighbor == null || !Rect(neighbor.rect).intersect(list.rect))) return@observe null
+                    if (query != null && xs.any { it.tag() == tag(if (chapter) rows.last() else rows[12]) &&
+                            Rect(it.rect).intersect(list.rect) }) return@observe null
+                    StableDraw(stage, fresh.top, token, fresh.owner,
+                        listOf(Rect(fresh.rect), Rect(list.rect), Rect(row.rect), Rect(button.rect)) +
+                            listOfNotNull(neighbor?.rect?.let(::Rect)))
+                }
+                fun settled(stage: Int, chapter: Boolean, query: String?, shot: String) {
+                    var prior: StableDraw? = null; var stable = 0; var exact: StableDraw? = null
+                    await("fresh mount $stage, chapter=$chapter, query=$query stable geometry") {
+                        nextFrame()
+                        val current = observeStage(stage, chapter, query)
+                        stable = if (current != null && current == prior) stable + 1 else if (current != null) 1 else 0
+                        prior = current
+                        if (stable >= 3) exact = current
+                        stable >= 3
+                    }
+                    nextFrame()
+                    assertEquals(checkNotNull(exact), observeStage(stage, chapter, query))
+                    capture(out, shot)
+                    assertEquals(exact, observeStage(stage, chapter, query))
+                }
+                settled(0, false, allFilter, "01-old-filtered")
+                scenario.onActivity {
+                    location.value = location.value.copy(allQuery = "", allFirstVisibleIndex = 13, allFirstVisibleOffset = 0)
+                    mount.value++
+                }
+                settled(1, false, null, "02-new-unfiltered-position")
+                touch(scenario, "role-scope-chapter")
+                settled(1, true, chapterFilter, "03-new-chapter-query")
+            }
+            assertEquals(before, dao.characters(canonical).associateBy { it.id })
+            assertEquals(savedBook, books.getBook(book.bookUrl))
+            assertTrue(dao.relations(canonical).isEmpty())
+            File(out, "metrics.txt").writeText("ROLE_SHEET_FRESH_REMOUNT_WITNESS_ONLY_V1\n" +
+                "OLD_MOUNT_FILTERED_ALL_SINGLE_HIT_STABLE=PASS\n" +
+                "NEW_MOUNT_ALL_UNFILTERED_LAST_ROW_AND_NEIGHBOR_FULL_ACTION_STABLE=PASS\n" +
+                "NEW_MOUNT_CHAPTER_INDEPENDENT_QUERY_STABLE=PASS\n" +
+                "OWNED_RECORDS_UNCHANGED=PASS\n" +
+                "LIVE_SERVICE_MARKER_NOT_EVALUATED\n")
+        } finally {
+            for ((id, uuid) in owned) {
+                dao.getCharacter(id)?.let {
+                    check(it.bookUrl == canonical && it.entityUuid == uuid); dao.deleteCharacter(it)
+                }
+                assertNull(dao.getCharacter(id))
+            }
+            if (inserted) books.getBook(book.bookUrl)?.let {
+                check(BookIdentity.key(it) == canonical); books.delete(it)
+            }
+            assertNull(books.getBook(book.bookUrl))
+            assertTrue(dao.characters(canonical).isEmpty() && dao.relations(canonical).isEmpty())
             requireOffline()
             File(out, "cleanup.txt").writeText("owned_rows_removed=1\nowned_books_removed=1\nno_live_playback=1\n")
         }
