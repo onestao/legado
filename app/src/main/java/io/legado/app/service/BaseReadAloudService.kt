@@ -49,6 +49,7 @@ import io.legado.app.help.book.characterBookKey
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.readaloud.ReadAloudPlaybackState
+import io.legado.app.help.readaloud.ReadAloudRoleCueReceipt
 import io.legado.app.help.readaloud.ReadAloudProgressState
 import io.legado.app.help.readaloud.ReadAloudSpeakerLoudnessManager
 import io.legado.app.help.readaloud.ReadAloudSpeechPlanItem
@@ -164,6 +165,20 @@ abstract class BaseReadAloudService : BaseService(),
                 sessionId = session,
                 planKey = state.planKey
             )
+        }
+
+        /** Actual published service item only; no reader-position or route/name inference. */
+        internal fun activeRoleCueReceiptForDisplay(): ReadAloudRoleCueReceipt? {
+            val service = activeInstance ?: return null
+            val state = service.floatingPlaybackState
+            val receipt = state.roleCueReceiptForDisplay ?: return null
+            if (!isPlay() || !state.serviceRunning || state.playing != true || state.busy ||
+                state.phase != ReadAloudPlaybackState.PHASE_PLAYING || service.nowSpeak != state.cueIndex ||
+                !receipt.isExactFor(state.bookUrl, state.chapterIndex, state.chapterUrl, state.sessionId,
+                    state.planKey, state.cueIndex, state.cueKey) ||
+                service.currentRoleCueReceiptForDisplay(state.cueIndex) != receipt) return null
+            return receipt.takeIf { activeInstance === service && service.floatingPlaybackState === state &&
+                isPlay() && service.nowSpeak == state.cueIndex }
         }
 
         fun isRunningForBook(bookUrl: String?): Boolean {
@@ -1259,6 +1274,35 @@ abstract class BaseReadAloudService : BaseService(),
         postEvent(EventBus.READ_ALOUD_PROGRESS, snapshot)
     }
 
+    /** Capture only the live service plan item, optionally the exact current queue request. */
+    protected fun currentRoleCueReceiptForDisplay(
+        cueIndex: Int,
+        expectedItem: ReadAloudSpeechPlanItem? = null,
+        expectedChapter: TextChapter? = null
+    ): ReadAloudRoleCueReceipt? {
+        if (activeInstance !== this || !isRun) return null
+        val session = activeSessionId
+        val book = playbackBookUrl
+        val chapterIndex = playbackChapterIndex
+        val chapterUrl = playbackChapterUrl
+        val plan = readAloudPlanKey
+        val chapter = textChapter ?: return null
+        val item = speechItems.getOrNull(cueIndex) ?: return null
+        val cue = readAloudCues.getOrNull(cueIndex) ?: return null
+        val identity = item.roleIdentityForDisplay ?: return null
+        if ((expectedItem != null && expectedItem !== item) ||
+            (expectedChapter != null && expectedChapter !== chapter) || item.index != cueIndex ||
+            cue.index != cueIndex || item.cue !== cue || item.narrator ||
+            item.roleType !in setOf("character", "thought") || item.characterId != identity.characterId ||
+            chapter.chapter.index != chapterIndex || chapter.chapter.url.orEmpty() != chapterUrl) return null
+        val receipt = ReadAloudRoleCueReceipt(book, chapterIndex, chapterUrl, session, plan,
+            cueIndex, cue.key, identity)
+        return receipt.takeIf { it.isExactFor(book, chapterIndex, chapterUrl, session, plan, cueIndex, cue.key) &&
+            activeInstance === this && isRun && activeSessionId == session && playbackBookUrl == book &&
+            playbackChapterIndex == chapterIndex && playbackChapterUrl == chapterUrl && readAloudPlanKey == plan &&
+            textChapter === chapter && speechItems.getOrNull(cueIndex) === item && readAloudCues.getOrNull(cueIndex) === cue }
+    }
+
     protected fun postReadAloudPlaybackPhase(
         phase: String,
         cueIndex: Int = nowSpeak,
@@ -1266,7 +1310,8 @@ abstract class BaseReadAloudService : BaseService(),
         playing: Boolean? = null,
         buffering: Boolean = phase == ReadAloudPlaybackState.PHASE_BUFFERING,
         actualRouteJson: String = "",
-        actualRouteFallback: Boolean = false
+        actualRouteFallback: Boolean = false,
+        roleCueReceiptForDisplay: ReadAloudRoleCueReceipt? = null
     ) {
         val isPlaying = playing ?: when (phase) {
             ReadAloudPlaybackState.PHASE_PLAYING -> isPlay()
@@ -1295,6 +1340,12 @@ abstract class BaseReadAloudService : BaseService(),
             actualRouteJson = actualRouteJson,
             actualRouteFallback = actualRouteFallback
         )
+        state.withRoleCueReceiptForDisplay(roleCueReceiptForDisplay?.takeIf {
+            phase == ReadAloudPlaybackState.PHASE_PLAYING && isPlaying == true && !buffering &&
+                isPlay() && nowSpeak == cueIndex && it.isExactFor(state.bookUrl, state.chapterIndex,
+                    state.chapterUrl, state.sessionId, state.planKey, state.cueIndex, state.cueKey) &&
+                currentRoleCueReceiptForDisplay(cueIndex) == it
+        })
         floatingPlaybackState = state
         bgmPlayer.onPlaybackState(state)
         postEvent(

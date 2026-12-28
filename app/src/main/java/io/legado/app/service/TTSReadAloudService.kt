@@ -430,7 +430,8 @@ class TTSReadAloudService : BaseReadAloudService(), TextToSpeech.OnInitListener 
         }
 
         override fun onStart(s: String) {
-            val cueIndex = utteranceRef(s)?.cueIndex ?: return
+            val ref = utteranceRef(s) ?: return
+            val cueIndex = ref.cueIndex
             if (pause) return
             if (cueIndex != nowSpeak) {
                 syncToCueIndex(cueIndex)
@@ -440,7 +441,8 @@ class TTSReadAloudService : BaseReadAloudService(), TextToSpeech.OnInitListener 
                 ReadAloudPlaybackState.PHASE_PLAYING,
                 cueIndex = cueIndex,
                 actualRouteJson = currentSystemRoute().toJson(),
-                actualRouteFallback = false
+                actualRouteFallback = false,
+                roleCueReceiptForDisplay = currentRoleCueReceiptForDisplay(cueIndex).takeIf { utteranceRef(s) == ref }
             )
             LogUtils.d(TAG, "onStart nowSpeak:$nowSpeak pageIndex:$pageIndex utteranceId:$s")
             textChapter?.let {

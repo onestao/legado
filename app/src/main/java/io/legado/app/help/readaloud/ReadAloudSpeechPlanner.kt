@@ -29,7 +29,16 @@ data class ReadAloudSpeechPlanItem(
     val sourceCueIndex: Int,
     val sourceStart: Int,
     val sourceEnd: Int
-)
+) {
+    // Body property: deliberately excluded from data-class equality/hash/copy and
+    // all playback/cache/request keys. A copy that omits it simply has no UI proof.
+    @Transient
+    internal var roleIdentityForDisplay: ReadAloudRoleIdentity? = null
+        private set
+    internal fun withRoleIdentityForDisplay(identity: ReadAloudRoleIdentity?) = apply {
+        roleIdentityForDisplay = identity?.takeIf { it.isValid() }
+    }
+}
 
 object ReadAloudSpeechPlanner {
 
@@ -102,17 +111,18 @@ object ReadAloudSpeechPlanner {
             chapterIndex = chapter.chapter.index,
             cacheKey = roleCacheKey
         )
-        return project(chapter, baseCues, characters, assignedSegmentsByCue)
+        return project(chapter, baseCues, characters, assignedSegmentsByCue, publishDisplayIdentity = true)
     }
 
     internal fun buildProvisional(
         chapter: TextChapter, baseCues: List<ReadAloudCue>,
         candidate: AiReadAloudRoleService.NextRoleCandidate
-    ): ReadAloudSpeechPlan = project(chapter, baseCues, candidate.projected, candidate.segments.groupBy { it.paragraphIndex })
+    ): ReadAloudSpeechPlan = project(chapter, baseCues, candidate.projected, candidate.segments.groupBy { it.paragraphIndex }, publishDisplayIdentity = false)
 
     private fun project(
         chapter: TextChapter, baseCues: List<ReadAloudCue>, characters: List<BookCharacter>,
-        assignedSegmentsByCue: Map<Int, List<AiReadAloudRoleService.Segment>>
+        assignedSegmentsByCue: Map<Int, List<AiReadAloudRoleService.Segment>>,
+        publishDisplayIdentity: Boolean
     ): ReadAloudSpeechPlan {
         val byId = characters.filter { it.id > 0 }.associateBy { it.id }
         val byName = charactersByNormalizedName(characters)
@@ -165,7 +175,10 @@ object ReadAloudSpeechPlanner {
                     sourceCueIndex = cueIndex,
                     sourceStart = segment.start,
                     sourceEnd = segment.end
-                )
+                ).withRoleIdentityForDisplay(character?.takeIf {
+                    publishDisplayIdentity && segment.roleType in setOf("character", "thought") && displayName != "旁白" &&
+                        segment.characterId > 0L && it.id == segment.characterId
+                }?.let { ReadAloudRoleIdentity(it.bookUrl, it.id, it.entityUuid) })
             }
             if (plannedItems.size == beforeSize) {
                 val plannedCue = cue.copy(index = plannedItems.size)
@@ -279,7 +292,7 @@ object ReadAloudSpeechPlanner {
                         }
                     }
                 }
-                result[index] = item.copy(leftSide = leftSide)
+                result[index] = item.copy(leftSide = leftSide).withRoleIdentityForDisplay(item.roleIdentityForDisplay)
             }
             block.clear()
         }

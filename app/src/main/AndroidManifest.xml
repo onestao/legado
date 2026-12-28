@@ -300,6 +300,7 @@
             android:launchMode="standard" />
         <activity
             android:name=".ui.book.read.config.AiReadAloudUsageRecordActivity"
+            android:enableOnBackInvokedCallback="true"
             android:launchMode="standard" />
         <activity
             android:name=".ui.book.read.config.ParagraphRuleEditActivity"

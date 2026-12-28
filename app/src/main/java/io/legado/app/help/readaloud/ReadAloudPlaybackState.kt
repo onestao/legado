@@ -19,6 +19,14 @@ data class ReadAloudPlaybackState(
     val actualRouteJson: String = "",
     val actualRouteFallback: Boolean = false
 ) {
+    // Display-only evidence; deliberately outside state equality/copy and playback decisions.
+    @Transient
+    internal var roleCueReceiptForDisplay: ReadAloudRoleCueReceipt? = null
+        private set
+    internal fun withRoleCueReceiptForDisplay(receipt: ReadAloudRoleCueReceipt?) = apply {
+        roleCueReceiptForDisplay = receipt
+    }
+
     val busy: Boolean
         get() = buffering || phase == PHASE_PREPARING || phase == PHASE_BUFFERING
 

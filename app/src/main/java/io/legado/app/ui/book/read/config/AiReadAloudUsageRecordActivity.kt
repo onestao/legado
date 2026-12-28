@@ -1,6 +1,10 @@
 package io.legado.app.ui.book.read.config
 
 import android.os.Bundle
+import android.os.Build
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.addCallback
+import androidx.lifecycle.Lifecycle
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -33,6 +37,7 @@ import io.legado.app.lib.theme.themeCardColorOrDefault
 import io.legado.app.lib.theme.themeMutedColorOrDefault
 import io.legado.app.lib.theme.uiTypeface
 import io.legado.app.model.ReadBook
+import io.legado.app.help.config.AppConfig
 import io.legado.app.ui.widget.compose.ComposeActionListDialog
 import io.legado.app.ui.widget.compose.ComposeConfirmDialog
 import io.legado.app.utils.dpToPx
@@ -49,6 +54,12 @@ import java.util.Locale
 class AiReadAloudUsageRecordActivity : BaseActivity<ActivityThemeManageBinding>() {
 
     override val binding by viewBinding(ActivityThemeManageBinding::inflate)
+    override val usePlatformRootBack get() = !AppConfig.isEInkMode
+    // Quiet history navigation is native; an explicitly confirmed local
+    // deletion temporarily owns Back until its existing DAO call returns.
+    // Dialogs retain their own window and cancellation behavior.
+    private var pendingDeletes = 0
+    private var deletionBackCallback: OnBackPressedCallback? = null
 
     private val adapter = UsageAdapter()
     private val selectedIds = linkedSetOf<Long>()
@@ -58,8 +69,66 @@ class AiReadAloudUsageRecordActivity : BaseActivity<ActivityThemeManageBinding>(
     private var currentBookOnly = false
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
+        if (usePlatformRootBack && Build.VERSION.SDK_INT >= 34) {
+            deletionBackCallback = onBackPressedDispatcher.addCallback(this, false) {
+                toastOnUi("正在处理消耗记录，请稍候")
+            }
+        }
         initView()
         load()
+    }
+
+    private fun deferCloseForDeletion(): Boolean {
+        if (deletionBackCallback == null || pendingDeletes == 0 || isFinishing || isDestroyed ||
+            !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return false
+        toastOnUi("正在处理消耗记录，请稍候")
+        return true
+    }
+
+    override fun finish() {
+        if (!deferCloseForDeletion()) super.finish()
+    }
+
+    override fun finishAfterTransition() {
+        if (!deferCloseForDeletion()) super.finishAfterTransition()
+    }
+
+    override fun onDestroy() {
+        // Lifecycle also removes the callback. Clear this exact Activity's
+        // owner before cancellation; old completions cannot re-enable it.
+        deletionBackCallback?.isEnabled = false
+        deletionBackCallback = null
+        super.onDestroy()
+    }
+
+    private fun runDeletion(write: () -> Unit, after: () -> Unit) {
+        val guard = deletionBackCallback
+        if (guard == null) {
+            // Older Android and E-Ink retain the existing behavior.
+            lifecycleScope.launch(Dispatchers.IO) {
+                write()
+                withContext(Dispatchers.Main) {
+                    after()
+                    load()
+                }
+            }
+            return
+        }
+        // Confirm/action callbacks run on Main. Fence before dispatching
+        // the existing one local DAO operation; no retries or extra writes.
+        if (isFinishing || isDestroyed) return
+        pendingDeletes++
+        guard.isEnabled = true
+        lifecycleScope.launch {
+            try {
+                withContext(Dispatchers.IO) { write() }
+                after()
+                load()
+            } finally {
+                pendingDeletes--
+                if (deletionBackCallback === guard) guard.isEnabled = pendingDeletes > 0
+            }
+        }
     }
 
     private fun initView() = binding.run {
@@ -186,12 +255,8 @@ class AiReadAloudUsageRecordActivity : BaseActivity<ActivityThemeManageBinding>(
                 negativeText = getString(R.string.cancel),
                 dangerPositive = true,
                 onPositive = {
-                    lifecycleScope.launch(Dispatchers.IO) {
-                        appDb.aiReadAloudUsageRecordDao.deleteByIds(ids)
-                        withContext(Dispatchers.Main) {
-                            selectedIds.clear()
-                            load()
-                        }
+                    runDeletion({ appDb.aiReadAloudUsageRecordDao.deleteByIds(ids) }) {
+                        selectedIds.clear()
                     }
                 }
             )
@@ -207,12 +272,8 @@ class AiReadAloudUsageRecordActivity : BaseActivity<ActivityThemeManageBinding>(
                 negativeText = getString(R.string.cancel),
                 dangerPositive = true,
                 onPositive = {
-                    lifecycleScope.launch(Dispatchers.IO) {
-                        appDb.aiReadAloudUsageRecordDao.clear()
-                        withContext(Dispatchers.Main) {
-                            selectedIds.clear()
-                            load()
-                        }
+                    runDeletion({ appDb.aiReadAloudUsageRecordDao.clear() }) {
+                        selectedIds.clear()
                     }
                 }
             )
@@ -228,12 +289,8 @@ class AiReadAloudUsageRecordActivity : BaseActivity<ActivityThemeManageBinding>(
                 negativeText = getString(R.string.cancel),
                 onSelected = { index ->
                     if (index == 0) {
-                        lifecycleScope.launch(Dispatchers.IO) {
-                            appDb.aiReadAloudUsageRecordDao.delete(record.id)
-                            withContext(Dispatchers.Main) {
-                                selectedIds.remove(record.id)
-                                load()
-                            }
+                        runDeletion({ appDb.aiReadAloudUsageRecordDao.delete(record.id) }) {
+                            selectedIds.remove(record.id)
                         }
                     }
                 }

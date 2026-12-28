@@ -196,10 +196,7 @@ import io.legado.app.help.ai.AiReadAloudRoleService
 import io.legado.app.help.ai.AiReadAloudRolePreviewSegment
 import io.legado.app.help.ai.AiReadAloudRoleState
 import io.legado.app.help.book.characterBookKey
-import io.legado.app.help.character.BookCharacterIdentityMigrator
 import io.legado.app.help.character.CharacterVoicePresentation
-import io.legado.app.help.character.ChapterRoleOccurrence
-import io.legado.app.help.character.chapterRoleRows
 import io.legado.app.help.character.localCharacterVoicePresentations
 import io.legado.app.ui.book.character.BookCharacterCardActivity
 import io.legado.app.ui.book.character.BookCharacterManageActivity
@@ -212,6 +209,8 @@ import io.legado.app.help.readaloud.ReadAloudSpeakerLoudnessManager
 import io.legado.app.help.readaloud.ReadAloudSpeechPlanItem
 import io.legado.app.help.readaloud.ReadAloudSpeechPlanner
 import io.legado.app.help.readaloud.ReadAloudPlaybackState
+import io.legado.app.help.readaloud.ReadAloudRoleIdentity
+import io.legado.app.help.readaloud.ReadAloudRoleCueReceipt
 import io.legado.app.help.readaloud.speech.SpeechRoute
 import io.legado.app.help.readaloud.speech.SpeechSelection
 import io.legado.app.help.readaloud.speech.SpeechSelectionScope
@@ -265,6 +264,9 @@ import io.legado.app.utils.showDialogFragment
 import io.legado.app.utils.toastOnUi
 import io.legado.app.utils.startActivity
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
@@ -468,7 +470,10 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
         val actualPluginBaseSpeed: Float = 1.0f,
         val voiceSpeedCorrection: Float = 1.00f,
         val voiceSpeedSource: SpeedCorrectionSource = SpeedCorrectionSource.INHERITED_NONE,
-        val voiceSpeedFollowSystemBlocked: Boolean = false
+        val voiceSpeedFollowSystemBlocked: Boolean = false,
+        val roleSheetOwner: PlayerRoleSheetOwner? = null,
+        val roleSheetOccurrences: List<ReadAloudRoleIdentity> = emptyList(),
+        val roleSpeakingReceipt: ReadAloudRoleCueReceipt? = null
     )
 
     private var callBack: CallBack? = null
@@ -495,6 +500,8 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
     private var playbackCueKey = ""
     private var playbackCueText = ""
     private var playbackPlanKey = ""
+    private var playbackBookUrl = ""
+    private var playbackSessionId = 0L
     private var playbackActualRouteJson = ""
     private var playbackActualRouteFallback = false
     private var reidentifyJob: kotlinx.coroutines.Job? = null
@@ -839,6 +846,8 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
         playbackCueKey = state.cueKey
         playbackCueText = state.cueText
         playbackPlanKey = state.planKey
+        playbackBookUrl = state.bookUrl
+        playbackSessionId = state.sessionId
         playbackActualRouteJson = state.actualRouteJson
         playbackActualRouteFallback = state.actualRouteFallback
         if (cueChanged) {
@@ -1270,6 +1279,9 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
             sceneSegments = emptyList(),
             characterPreview = emptyList(),
             characterChapterConfirmed = false,
+            roleSheetOwner = null,
+            roleSheetOccurrences = emptyList(),
+            roleSpeakingReceipt = null,
             currentCueIndex = 0,
             chapterKey = "$bookUrl:$chapterIndex",
             paragraphKey = "$bookUrl:$chapterIndex:loading",
@@ -1334,6 +1346,22 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
         syncPlaybackUiState()
     }
 
+    private fun currentRoleForDisplay(model: PlayerChapterModel? = chapterModelCache): ReadAloudRoleCueReceipt? {
+        if (model == null) return null
+        val owner = model.roleSheetOwner
+        if (!AppConfig.aiReadAloudRoleEnabled || !model.roleCacheReady ||
+            ReadBook.book?.bookUrl != owner.bookUrl || ReadBook.durChapterIndex != owner.chapterIndex ||
+            ReadBook.curTextChapter?.chapter?.index != owner.chapterIndex ||
+            ReadBook.curTextChapter?.chapter?.url != owner.chapterUrl
+        ) return null
+        val item = model.speechItems.getOrNull(playbackCueIndex) ?: return null
+        return currentPlayerRoleReceipt(owner, true, BaseReadAloudService.activeRoleCueReceiptForDisplay(),
+            playbackBookUrl, playbackChapterIndex, playbackChapterUrl, playbackSessionId,
+            playbackPlanKey, playbackCueIndex, playbackCueKey,
+            playbackActualPlaying == true && playbackPhase == ReadAloudPlaybackState.PHASE_PLAYING,
+            playbackBuffering, model.planKey, item.cue.key, item.roleIdentityForDisplay)
+    }
+
     private fun syncPlaybackUiState() {
         val servicePlaying = playbackActualPlaying ?: BaseReadAloudService.isPlay()
         uiState = uiState.copy(
@@ -1343,6 +1371,7 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
                     playbackPhase == ReadAloudPlaybackState.PHASE_PREPARING ||
                     playbackPhase == ReadAloudPlaybackState.PHASE_BUFFERING,
             serviceRunning = BaseReadAloudService.isRun,
+            roleSpeakingReceipt = currentRoleForDisplay(),
             foregroundActive = foregroundActive && visibility == VISIBLE
         )
     }
@@ -1878,11 +1907,10 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
             roleCacheKey = roleCacheKey,
             roleCacheReady = roleCacheReady,
             roleCacheRunning = roleCacheRunning,
-            characterPreview = buildCharacterPreview(
-                BookCharacterIdentityMigrator.migrate(book).ifBlank { book.characterBookKey() },
-                speechPlan.items,
-                roleCacheReady && multiRoleEnabled
-            ),
+            roleSheetOwner = PlayerRoleSheetOwner(book.bookUrl, characterBookKey, chapterSequence,
+                chapter.chapter.url.orEmpty(), chapterKey),
+            roleSheetOccurrences = if (roleCacheReady && multiRoleEnabled)
+                speechPlan.items.mapNotNull { it.roleIdentityForDisplay } else emptyList(),
             audioInfo = audioInfo
         ).also {
             chapterModelCache = it
@@ -2063,7 +2091,9 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
             hasBookVoiceOverride = ReadBook.book?.readConfig?.ttsEngine != null,
             globalSpeechRoute = SpeechRoute.fromTtsEngineValue(AppConfig.ttsEngine),
             voiceSelectionBusy = voiceSelectionBusy,
-            characterPreview = model?.characterPreview.orEmpty(),
+            roleSheetOwner = model?.roleSheetOwner,
+            roleSheetOccurrences = model?.roleSheetOccurrences.orEmpty(),
+            roleSpeakingReceipt = currentRoleForDisplay(model),
             characterChapterConfirmed = multiRoleEnabled && model?.roleCacheReady == true,
             audioInfo = model?.audioInfo ?: AudioInfoUi(enabled = AppConfig.aiReadAloudBgmEnabled),
             nearbyParagraphs = nearby,
@@ -2270,38 +2300,6 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
         uiState = buildState(uiState.mode)
     }
 
-    private fun buildCharacterPreview(
-        bookUrl: String?,
-        speechItems: List<ReadAloudSpeechPlanItem>,
-        confirmed: Boolean
-    ): List<CharacterPreviewUi> {
-        if (bookUrl.isNullOrBlank()) return emptyList()
-        return runCatching {
-            val characters = appDb.bookCharacterDao.characters(bookUrl)
-            val occurrences = speechItems.filter { !it.narrator && it.roleType in setOf("character", "thought") }
-                .map { ChapterRoleOccurrence(it.characterId, it.characterName) }
-            val rows = chapterRoleRows(characters, occurrences, confirmed)
-            val voices = localCharacterVoicePresentations(rows.mapNotNull { it.character },
-                SpeechRoute.fromTtsEngineValue(ReadAloud.ttsEngine))
-            rows.map { row ->
-                val character = row.character
-                CharacterPreviewUi(
-                    id = character?.id ?: 0L,
-                    name = row.name,
-                    role = character?.roleLabel() ?: "未匹配",
-                    summary = character?.previewSummary().orEmpty(),
-                    key = row.key,
-                    voice = character?.let { voices[it.id] } ?: CharacterVoicePresentation(
-                        "跟随默认朗读", status = "未匹配角色", attention = true
-                    ),
-                    segmentCount = row.segmentCount,
-                    characterBookKey = character?.bookUrl.orEmpty(),
-                    entityUuid = character?.entityUuid.orEmpty()
-                )
-            }
-        }.getOrDefault(emptyList())
-    }
-
     private fun buildAudioInfo(bookUrl: String?, chapterIndex: Int): AudioInfoUi {
         if (bookUrl.isNullOrBlank() || chapterIndex < 0) {
             return AudioInfoUi(enabled = AppConfig.aiReadAloudBgmEnabled)
@@ -2371,15 +2369,6 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
         }
     }
 
-
-    private fun BookCharacter.previewSummary(): String {
-        return listOf(identity, skills, attributes, biography)
-            .map { it.trim() }
-            .filter { it.isNotBlank() }
-            .joinToString(" · ")
-            .take(80)
-            .ifBlank { "暂无角色摘要" }
-    }
 
     private fun String.focusSentenceAt(offset: Int): Pair<Int, String> {
         if (isBlank()) return 0 to ""
@@ -3232,7 +3221,8 @@ private data class PlayerChapterModel(
     val roleCacheKey: String?,
     val roleCacheReady: Boolean,
     val roleCacheRunning: Boolean,
-    val characterPreview: List<ReadAloudPlayerPanel.CharacterPreviewUi>,
+    val roleSheetOwner: PlayerRoleSheetOwner,
+    val roleSheetOccurrences: List<ReadAloudRoleIdentity>,
     val audioInfo: ReadAloudPlayerPanel.AudioInfoUi
 )
 
@@ -6739,7 +6729,11 @@ internal data class RolePopupLocation(
     val chapterUrl: String,
     val query: String,
     val firstVisibleIndex: Int,
-    val firstVisibleOffset: Int
+    val firstVisibleOffset: Int,
+    val scope: PlayerRoleSheetScope = PlayerRoleSheetScope.CHAPTER,
+    val allQuery: String = "",
+    val allFirstVisibleIndex: Int = 0,
+    val allFirstVisibleOffset: Int = 0
 )
 
 /** A one-shot local UI lease, not a saved role or playback state. */
@@ -6776,26 +6770,102 @@ internal fun CharactersSheet(
     val latestRoleActionAllowed by rememberUpdatedState(roleActionAllowed)
     val context = LocalContext.current
     val actionShape = context.composeActionShape()
+    val owner = state.roleSheetOwner?.takeIf { it.isValid() && it.bookUrl == state.voiceBookUrl &&
+        it.chapterIndex == state.chapterIndex && it.chapterKey == state.chapterKey }
     val chapter = state.characterChapterConfirmed
     val initial = initialLocation?.takeIf {
-        it.bookUrl == state.voiceBookUrl && it.chapterIndex == state.chapterIndex && it.chapterKey == state.chapterKey
+        it.bookUrl == state.voiceBookUrl && it.chapterIndex == state.chapterIndex &&
+            it.chapterKey == state.chapterKey && (owner == null || it.chapterUrl == owner.chapterUrl)
     }
-    var query by remember(state.chapterKey) { mutableStateOf(initial?.query.orEmpty()) }
-    var showSearch by remember(state.chapterKey) { mutableStateOf(query.isNotBlank()) }
-    val visibleCharacters = remember(state.characterPreview, query) {
-        state.characterPreview.filter { row ->
-            query.isBlank() || listOf(row.name, row.role, row.voice.voice, row.voice.source, row.voice.status)
-                .any { it.contains(query.trim(), ignoreCase = true) }
+    // The library/catalog observation is scoped to the exact owner and default route,
+    // not the active playback cue or newly confirmed chapter occurrence list.
+    var snapshots by remember(owner, state.speechRoute, state.ttsEngines) {
+        mutableStateOf<Pair<List<BookCharacter>, Map<Long, CharacterVoicePresentation>>?>(null)
+    }
+    var snapshotFailed by remember(owner, state.speechRoute, state.ttsEngines) { mutableStateOf(false) }
+    LaunchedEffect(owner, state.speechRoute, state.ttsEngines) {
+        if (owner == null) return@LaunchedEffect
+        try {
+            combine(appDb.bookCharacterDao.flowCharacters(owner.characterBookKey), TtsEngineMetadataStore.version,
+                io.legado.app.help.readaloud.plugin.TtsPluginManager.catalogVersion) { rows, _, _ -> rows }
+                .collectLatest { rows ->
+                    val snapshot = withContext(Dispatchers.IO) {
+                        val members = playerRoleMembership(owner, rows, false, emptyList())
+                        val canonical = members.all.map { it.role }
+                        canonical to localCharacterVoicePresentations(canonical, state.speechRoute)
+                    }
+                    snapshots = snapshot
+                    snapshotFailed = false
+                }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            snapshots = null
+            snapshotFailed = true
         }
     }
-    val roleListState = rememberLazyListState(
-        initialFirstVisibleItemIndex = (initial?.firstVisibleIndex ?: 0).coerceIn(0, visibleCharacters.lastIndex.coerceAtLeast(0)),
-        initialFirstVisibleItemScrollOffset = initial?.firstVisibleOffset ?: 0
-    )
-    var initialQueryApplied by remember { mutableStateOf(false) }
-    LaunchedEffect(query) {
-        if (initialQueryApplied && visibleCharacters.isNotEmpty()) roleListState.scrollToItem(0)
-        initialQueryApplied = true
+    val mapped = remember(owner, snapshots, chapter, state.roleSheetOccurrences) {
+        val snapshot = snapshots
+        if (owner == null || snapshot == null) null else {
+            val members = playerRoleMembership(owner, snapshot.first, chapter, state.roleSheetOccurrences)
+            fun preview(member: PlayerRoleMember): ReadAloudPlayerPanel.CharacterPreviewUi {
+                val role = member.role
+                return ReadAloudPlayerPanel.CharacterPreviewUi(
+                    id = role.id, name = role.displayName(), role = role.roleLabel(),
+                    summary = listOf(role.identity, role.skills, role.attributes, role.biography)
+                        .map { it.trim() }.filter { it.isNotBlank() }.joinToString(" · ").take(80)
+                        .ifBlank { "暂无角色摘要" },
+                    key = "character:${role.id}",
+                    voice = snapshot.second[role.id] ?: CharacterVoicePresentation("跟随默认朗读", status = "未单独绑定", attention = true),
+                    segmentCount = member.count, characterBookKey = role.bookUrl, entityUuid = role.entityUuid)
+            }
+            members.chapter.map(::preview) to members.all.map(::preview)
+        }
+    }
+    // Legacy injected preview is used only by existing isolated Compose fixtures, not the production model.
+    val chapterRows = if (state.roleSheetOwner == null) state.characterPreview else mapped?.first.orEmpty()
+    val allRows = if (state.roleSheetOwner == null) state.characterPreview else mapped?.second.orEmpty()
+    var scope by remember(owner, state.chapterKey) { mutableStateOf(initial?.scope ?: PlayerRoleSheetScope.CHAPTER) }
+    var chapterQuery by remember(owner, state.chapterKey) { mutableStateOf(initial?.query.orEmpty()) }
+    var allQuery by remember(owner, state.chapterKey) { mutableStateOf(initial?.allQuery.orEmpty()) }
+    var chapterSearch by remember(owner, state.chapterKey) { mutableStateOf(chapterQuery.isNotBlank()) }
+    var allSearch by remember(owner, state.chapterKey) { mutableStateOf(allQuery.isNotBlank()) }
+    val chapterSelected = scope == PlayerRoleSheetScope.CHAPTER
+    val query = if (chapterSelected) chapterQuery else allQuery
+    val showSearch = if (chapterSelected) chapterSearch else allSearch
+    fun filtered(rows: List<ReadAloudPlayerPanel.CharacterPreviewUi>, filter: String) = rows.filter { row ->
+        filter.isBlank() || listOf(row.name, row.role, row.voice.voice, row.voice.source, row.voice.status)
+            .any { it.contains(filter.trim(), ignoreCase = true) }
+    }
+    val visibleChapter = remember(chapterRows, chapterQuery) { filtered(chapterRows, chapterQuery) }
+    val visibleAll = remember(allRows, allQuery) { filtered(allRows, allQuery) }
+    val visibleCharacters = if (chapterSelected) visibleChapter else visibleAll
+    val chapterList = androidx.compose.runtime.key(owner, state.chapterKey) { rememberLazyListState() }
+    val allList = androidx.compose.runtime.key(owner, state.chapterKey) { rememberLazyListState() }
+    val roleListState = if (chapterSelected) chapterList else allList
+    var chapterRestored by remember(owner, state.chapterKey) { mutableStateOf(false) }
+    var allRestored by remember(owner, state.chapterKey) { mutableStateOf(false) }
+    var previousChapterQuery by remember(owner, state.chapterKey) { mutableStateOf(chapterQuery) }
+    var previousAllQuery by remember(owner, state.chapterKey) { mutableStateOf(allQuery) }
+    // Only scroll the mounted list. LazyListState for an inactive scope has no layout
+    // and scrollToItem would suspend indefinitely, potentially overwriting user scroll.
+    LaunchedEffect(owner, state.chapterKey, scope, snapshots != null, query, visibleCharacters.isNotEmpty()) {
+        if ((owner != null && snapshots == null) || visibleCharacters.isEmpty()) return@LaunchedEffect
+        if (chapterSelected) {
+            if (!chapterRestored) {
+                chapterList.scrollToItem((initial?.firstVisibleIndex ?: 0).coerceIn(0, visibleChapter.lastIndex),
+                    initial?.firstVisibleOffset ?: 0)
+                chapterRestored = true
+            } else if (previousChapterQuery != chapterQuery) chapterList.scrollToItem(0)
+            previousChapterQuery = chapterQuery
+        } else {
+            if (!allRestored) {
+                allList.scrollToItem((initial?.allFirstVisibleIndex ?: 0).coerceIn(0, visibleAll.lastIndex),
+                    initial?.allFirstVisibleOffset ?: 0)
+                allRestored = true
+            } else if (previousAllQuery != allQuery) allList.scrollToItem(0)
+            previousAllQuery = allQuery
+        }
     }
     fun retainRoleLocation() {
         val bookUrl = state.voiceBookUrl ?: return
@@ -6803,43 +6873,68 @@ internal fun CharactersSheet(
         val activeChapter = ReadBook.curTextChapter?.chapter ?: return
         val chapterUrl = activeChapter.url.orEmpty()
         if (ReadBook.book?.bookUrl != bookUrl || ReadBook.durChapterIndex != state.chapterIndex ||
-            activeChapter.index != state.chapterIndex || chapterUrl.isBlank()) return
+            activeChapter.index != state.chapterIndex || chapterUrl.isBlank() ||
+            !currentRoleSheetOwnerMatches(state)) return
         rolePopupReturnOwner?.retain(RolePopupLocation(bookUrl, state.chapterIndex, state.chapterKey,
-            chapterUrl, query, roleListState.firstVisibleItemIndex, roleListState.firstVisibleItemScrollOffset))
+            chapterUrl, chapterQuery, chapterList.firstVisibleItemIndex, chapterList.firstVisibleItemScrollOffset,
+            scope, allQuery, allList.firstVisibleItemIndex, allList.firstVisibleItemScrollOffset))
     }
-    val matched = state.characterPreview.count { it.id > 0L }
-    val attention = state.characterPreview.count { it.voice.needsAttention }
+    val matched = (if (chapterSelected) chapterRows else allRows).count { it.id > 0L }
+    val attention = (if (chapterSelected) chapterRows else allRows).count { it.voice.needsAttention }
     Column(
         modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp).testTag("chapter-role-sheet"),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text(if (chapter) "本章角色" else "角色资料", color = colors.primaryText,
+                Text(if (chapterSelected) "本章角色" else "全书角色", color = colors.primaryText,
                     fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                val overview = if (chapter) "${matched} 位角色 · ${state.characterPreview.sumOf { it.segmentCount }} 个角色片段"
-                    else "本章角色未确认 · 角色库预览"
+                val overview = if (chapterSelected && !chapter) "本章暂未识别"
+                    else if (chapterSelected) "${matched} 位角色 · ${chapterRows.sumOf { it.segmentCount }} 个角色片段"
+                    else "${matched} 位角色 · 全书角色库"
                 Text(overview + if (attention > 0) " · ${attention} 项需关注" else "",
                     color = colors.secondaryText, fontSize = 11.sp, maxLines = 2)
             }
-            if (state.characterPreview.isNotEmpty()) {
-                TextButton(onClick = { showSearch = !showSearch; if (!showSearch) query = "" },
+            if ((if (chapterSelected) chapterRows else allRows).isNotEmpty()) {
+                TextButton(onClick = {
+                    if (chapterSelected) { chapterSearch = !chapterSearch; if (!chapterSearch) chapterQuery = "" }
+                    else { allSearch = !allSearch; if (!allSearch) allQuery = "" }
+                },
                     modifier = Modifier.widthIn(max = 64.dp).heightIn(min = 48.dp).testTag("role-search-toggle")) {
                     Text(if (showSearch) "收起" else "搜索", color = colors.accent, fontSize = 12.sp)
                 }
             }
             TextButton(onClick = onOpenCharacters,
                 modifier = Modifier.heightIn(min = 48.dp).testTag("role-open-library")) {
-                Text("全部角色 >", color = colors.accent, fontSize = 12.sp)
+                Text("完整角色页 >", color = colors.accent, fontSize = 12.sp)
+            }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            listOf(PlayerRoleSheetScope.CHAPTER to "本章 ${chapterRows.size}", PlayerRoleSheetScope.ALL to "全书 ${allRows.size}").forEach { (target, label) ->
+                TextButton(onClick = { scope = target },
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                        .background(if (scope == target) colors.selectedSurface else Color.Transparent, actionShape)
+                        .testTag(if (target == PlayerRoleSheetScope.CHAPTER) "role-scope-chapter" else "role-scope-all"),
+                ) { Text(label, color = if (scope == target) colors.selectedInk else colors.primaryText,
+                    fontWeight = if (scope == target) FontWeight.SemiBold else FontWeight.Normal) }
             }
         }
         if (showSearch) {
-            OutlinedTextField(query, { query = it }, modifier = Modifier.fillMaxWidth().testTag("role-search"),
-                singleLine = true, placeholder = { Text("搜索本章角色或音色", fontSize = 12.sp) })
+            OutlinedTextField(query, { if (chapterSelected) chapterQuery = it else allQuery = it },
+                modifier = Modifier.fillMaxWidth().testTag("role-search"),
+                singleLine = true, placeholder = { Text(if (chapterSelected) "搜索本章角色或音色" else "搜索全书角色或音色", fontSize = 12.sp) })
         }
         if (visibleCharacters.isEmpty()) {
             Box(Modifier.fillMaxWidth().heightIn(min = 64.dp), contentAlignment = Alignment.Center) {
-                Text(if (query.isNotBlank()) "没有匹配角色" else if (chapter) "本章没有已确认的角色对白" else "暂无角色资料",
+                Text(when {
+                    chapterSelected && !chapter -> "本章暂未识别"
+                    state.roleSheetOwner != null && owner == null -> "角色资料所属章节已变化"
+                    snapshotFailed -> "角色资料读取失败，请重新打开"
+                    owner != null && snapshots == null -> "正在读取角色资料…"
+                    query.isNotBlank() -> "没有匹配角色"
+                    chapterSelected -> "本章没有已确认的角色对白"
+                    else -> "暂无角色资料"
+                },
                     color = colors.secondaryText, fontSize = 13.sp)
             }
         } else {
@@ -6848,13 +6943,15 @@ internal fun CharactersSheet(
                 modifier = Modifier.fillMaxWidth().heightIn(min = 88.dp, max = if (showSearch) 164.dp else 208.dp).testTag("chapter-role-list"),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                items(visibleCharacters, key = { it.key }) { character ->
-                    val actual = if (state.actualRouteFallback && character.id > 0L &&
-                        state.sceneSegments.firstOrNull { it.index == state.currentCueIndex }?.characterId == character.id
-                    ) listOf(state.actualEngineName, state.actualSpeakerName).filter { it.isNotBlank() }.joinToString(" · ")
+                items(visibleCharacters, key = { if (owner != null) it.entityUuid else it.key }) { character ->
+                    val speaking = state.playing && !state.playbackBusy &&
+                        state.playbackPhase == ReadAloudPlaybackState.PHASE_PLAYING &&
+                        isSpeakingPlayerRole(owner, state.roleSpeakingReceipt, character.characterBookKey, character.id, character.entityUuid)
+                    val actual = if (state.actualRouteFallback && speaking) listOf(state.actualEngineName, state.actualSpeakerName).filter { it.isNotBlank() }.joinToString(" · ")
                         else ""
                     val matchedRole = character.id > 0 && BookCharacter.validEntityUuid(character.entityUuid)
                     CharacterPreviewRow(character, colors, actionShape, actualFallback = actual,
+                        speaking = speaking, canonical = owner != null,
                         onOpen = if (matchedRole) ({
                             if (latestRoleActionAllowed()) {
                                 if (onOpenRoleCard != null) onOpenRoleCard(character)
@@ -6899,6 +6996,18 @@ internal fun CharactersSheet(
     }
 }
 
+/** Recheck the exact chapter owner before retaining or launching from a role sheet.
+ * Same index is insufficient when the chapter content/URL has been replaced. */
+private fun currentRoleSheetOwnerMatches(state: ReadAloudPlayerPanel.PlayerUiState): Boolean {
+    val owner = state.roleSheetOwner ?: return true
+    val book = ReadBook.book ?: return false
+    val chapter = ReadBook.curTextChapter?.chapter ?: return false
+    return owner.isValid() && owner.bookUrl == book.bookUrl && owner.bookUrl == state.voiceBookUrl &&
+        owner.characterBookKey == book.characterBookKey() && owner.chapterIndex == state.chapterIndex &&
+        owner.chapterIndex == ReadBook.durChapterIndex && owner.chapterIndex == chapter.index &&
+        owner.chapterUrl == chapter.url.orEmpty() && owner.chapterKey == state.chapterKey
+}
+
 private fun openPreviewCharacterCard(
     context: Context,
     state: ReadAloudPlayerPanel.PlayerUiState,
@@ -6911,10 +7020,12 @@ private fun openPreviewCharacterCard(
     val valid = book != null && book.bookUrl == state.voiceBookUrl &&
         ReadBook.durChapterIndex == state.chapterIndex &&
         book.characterBookKey() == row.characterBookKey && BookCharacter.validEntityUuid(row.entityUuid) &&
+        currentRoleSheetOwnerMatches(state) &&
+        (state.roleSheetOwner == null || state.roleSheetOwner.characterBookKey == row.characterBookKey) &&
         runCatching { appDb.bookCharacterDao.getCharacter(row.id)?.let {
             it.bookUrl == row.characterBookKey && it.entityUuid == row.entityUuid
         } == true }.getOrDefault(false)
-    if (!valid || book == null) {
+    if (!valid || book == null || !currentRoleSheetOwnerMatches(state)) {
         context.toastOnUi("角色资料已变化，请打开完整角色页")
         return
     }
@@ -6939,6 +7050,8 @@ private fun CharacterPreviewRow(
     colors: PlayerColors,
     shape: Shape,
     actualFallback: String,
+    speaking: Boolean,
+    canonical: Boolean,
     onOpen: (() -> Unit)?,
     onOpenVoice: (() -> Unit)?
 ) {
@@ -6963,10 +7076,12 @@ private fun CharacterPreviewRow(
                     color = colors.secondaryText, fontSize = 11.sp, maxLines = 2)
                 Text(listOf(character.voice.voice, character.voice.source).filter { it.isNotBlank() }.joinToString(" · "),
                     color = colors.primaryText, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text(listOf(character.voice.status, (if (character.segmentCount > 0) "本章同音色" else "预览同音色").takeIf { character.voice.shared }.orEmpty())
+                Text(listOf(character.voice.status, (if (canonical) "全书同音色" else if (character.segmentCount > 0) "本章同音色" else "预览同音色").takeIf { character.voice.shared }.orEmpty())
                     .filter { it.isNotBlank() }.joinToString(" · "),
                     color = if (character.voice.needsAttention) colors.accent else colors.secondaryText,
                     fontSize = 11.sp, maxLines = 2)
+                if (speaking) Text("正在朗读", color = colors.accent, fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold, modifier = Modifier.testTag("chapter-role-speaking:${character.key}"))
                 if (actualFallback.isNotBlank()) {
                     Text("当前回退：$actualFallback", color = colors.accent, fontSize = 11.sp,
                         maxLines = 2, overflow = TextOverflow.Ellipsis)

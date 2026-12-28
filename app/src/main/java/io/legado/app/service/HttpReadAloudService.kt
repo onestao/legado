@@ -45,6 +45,7 @@ import io.legado.app.help.exoplayer.InputStreamDataSource
 import io.legado.app.help.http.mediaHttpClient as okHttpClient
 import io.legado.app.help.readaloud.ReadAloudLoudnessAudioProcessor
 import io.legado.app.help.readaloud.ReadAloudPlaybackState
+import io.legado.app.help.readaloud.ReadAloudRoleCueReceipt
 import io.legado.app.help.readaloud.ReadAloudSpeakerLoudnessManager
 import io.legado.app.help.readaloud.ReadAloudSpeechPlan
 import io.legado.app.help.readaloud.ReadAloudSpeechPlanItem
@@ -176,6 +177,12 @@ class HttpReadAloudService : BaseReadAloudService(),
         isFallback: Boolean = false,
         ratePlan: CueRatePlan
     ) {
+        // Assigned before this item enters ExoPlayer, never used by queue/cache logic.
+        var roleCueReceiptForDisplay: ReadAloudRoleCueReceipt? = null
+            private set
+        fun bindRoleCueReceiptForDisplay(receipt: ReadAloudRoleCueReceipt?) {
+            roleCueReceiptForDisplay = receipt
+        }
         val attribution = CueAttributionState(CuePlaybackAttribution(actualRoute, isFallback, ratePlan))
         val actualRoute: SpeechRoute? get() = attribution.current.route
         val isFallback: Boolean get() = attribution.current.isFallback
@@ -700,6 +707,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                     val mediaSource = createMediaSource(factory, request, tag)
                     launch(Main) {
                         if (!queueEpoch.isCurrent(generation)) return@launch
+                        tag.bindRoleCueReceiptForDisplay(roleReceiptForRequest(request))
                         exoPlayer.addMediaSource(mediaSource)
                         resumeWaitingCue(generation)
                     }
@@ -1240,6 +1248,13 @@ class HttpReadAloudService : BaseReadAloudService(),
         return null
     }
 
+    private fun roleReceiptForRequest(request: SpeakAudioRequest): ReadAloudRoleCueReceipt? {
+        val item = request.speechItem ?: return null
+        val chapter = request.chapter ?: return null
+        // A request that was built from a different plan/chapter is not UI evidence.
+        return currentRoleCueReceiptForDisplay(request.index, item, chapter)
+    }
+
     private fun mediaItemForRequest(
         request: SpeakAudioRequest,
         uri: Uri,
@@ -1254,7 +1269,7 @@ class HttpReadAloudService : BaseReadAloudService(),
             actualRoute = actualRoute,
             isFallback = isFallback,
             ratePlan = ratePlan
-        )
+        ).also { it.bindRoleCueReceiptForDisplay(roleReceiptForRequest(request)) }
         return MediaItem.Builder()
             .setUri(uri)
             .setTag(tag)
@@ -1830,8 +1845,8 @@ class HttpReadAloudService : BaseReadAloudService(),
             else -> ReadAloudPlaybackState.PHASE_PREPARING
         }
         val currentCue = syncToMediaItemCue()
-        val attribution = mediaCueTag(exoPlayer.currentMediaItem)
-            ?.takeIf { it.cueIndex == currentCue }?.attribution?.current
+        val tag = mediaCueTag(exoPlayer.currentMediaItem)?.takeIf { it.cueIndex == currentCue }
+        val attribution = tag?.attribution?.current
         val actualRoute = attribution?.route ?: speechRouteForIndex(currentCue)
         postReadAloudPlaybackPhase(
             phase = phase,
@@ -1840,7 +1855,8 @@ class HttpReadAloudService : BaseReadAloudService(),
             playing = actualPlaying,
             buffering = buffering,
             actualRouteJson = actualRoute?.toJson().orEmpty(),
-            actualRouteFallback = attribution?.isFallback ?: false
+            actualRouteFallback = attribution?.isFallback ?: false,
+            roleCueReceiptForDisplay = tag?.roleCueReceiptForDisplay.takeIf { actualPlaying }
         )
     }
 
