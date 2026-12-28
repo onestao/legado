@@ -119,6 +119,7 @@ jobs:
           python3 .github/scripts/test-compose-tier.py
           python3 .github/scripts/test-compose-offline-guest.py
           python3 .github/scripts/test-compose-reader-glass-device.py
+          python3 .github/scripts/test-player-popup-contracts.py
           python3 - <<'PY_VERIFY'
           import runpy
           qa = runpy.run_path(".github/scripts/compose-qa-verify.py")
@@ -448,6 +449,7 @@ jobs:
               FILTERS+=(
                 --tests 'io.legado.app.ui.config.UiDesignSettingsRoundTripTest'
                 --tests 'io.legado.app.ui.book.read.config.ReaderExactMemoTest'
+                --tests 'io.legado.app.ui.book.read.ReaderMenuButtonCapacityTest'
                 --tests 'io.legado.app.service.PlaybackSleepTimerTest'
                 --tests 'io.legado.app.service.ReadAloudWakeLockControllerTest'
                 --tests 'io.legado.app.help.readaloud.NextRoleHandoffLeaseTest'
@@ -576,6 +578,37 @@ jobs:
         with:
           name: legado-compose-reader-memo
           path: compose-reader-memo-results/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Verify exact reader menu capacity JVM methods (no skipped tests)
+        if: ${{ github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir compose-reader-capacity-results
+          python3 - <<'PY' | tee compose-reader-capacity-results/verification.txt
+          import pathlib, shutil, xml.etree.ElementTree as ET
+          cls='io.legado.app.ui.book.read.ReaderMenuButtonCapacityTest'
+          methods={'sameNormalWidthThresholdsAndCap','largeFontSwitchRetainsExactBoundary'}
+          report=pathlib.Path('app/build/test-results/testAppDebugUnitTest') / f'TEST-{cls}.xml'
+          assert report.is_file() and not report.is_symlink()
+          root=ET.parse(report).getroot()
+          assert root.tag=='testsuite' and root.get('name')==cls
+          assert int(root.attrib['tests'])==2 and all(int(root.attrib[k])==0 for k in ('failures','errors','skipped'))
+          cases=list(root.iter('testcase'))
+          assert len(cases)==2 and {c.get('name') for c in cases}==methods
+          assert all(c.get('classname')==cls and not any(c.find(k) is not None for k in ('failure','error','skipped')) for c in cases)
+          shutil.copy2(report,pathlib.Path('compose-reader-capacity-results'))
+          print('PASS exact 2 reader capacity JVM methods, zero skipped')
+          PY
+          python3 .github/scripts/compose-parallel-gate.py identity compose-reader-capacity-results/run-identity.json
+      - name: Retain reader capacity exact JVM evidence
+        if: ${{ always() && github.ref_name == 'compose' && env.R2_TEST_PUSH == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: legado-compose-reader-capacity
+          path: compose-reader-capacity-results/
           if-no-files-found: warn
           retention-days: 14
 

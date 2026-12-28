@@ -665,7 +665,20 @@ class ReadMenu @JvmOverloads constructor(
     private var firstVisibleBottomRevision: Long? = null
     private var initialFallbackReason: ReaderMenuGlassReason? = null
     private var suppressedDraws = 0
+    private var openingDrawRejectCount = 0
     private var visibleDraws = 0
+
+    // Supplemental evidence only; no state change, retry or relaxation of
+    // admission. Bounded to prevent debug output perturbing the deadline.
+    private fun noteOpeningDrawReject(reason: String, attemptMs: Long? = null) {
+        if (!io.legado.app.BuildConfig.DEBUG || !presentationStarted ||
+            openingStageTrace == null || openingDrawRejectCount >= 12) return
+        val now = SystemClock.uptimeMillis()
+        openingDrawRejectCount++
+        android.util.Log.d("LegadoReaderMenuAdmission",
+            "epoch=$presentationEpoch attempt=$openingDrawRejectCount reason=$reason " +
+            "atAfterStartMs=${now-presentationStartedMs} elapsedMs=${attemptMs?.let { now-it } ?: -1L}")
+    }
     private var firstVisibleFrame: ReaderMenuVisibleFrame? = null
     private var committedFrame: ReaderMenuVisibleFrame? = null
 
@@ -837,6 +850,7 @@ class ReadMenu @JvmOverloads constructor(
         firstVisibleTopRevision = null
         firstVisibleBottomRevision = null
         suppressedDraws = 0
+        openingDrawRejectCount = 0
         visibleDraws = 0
         firstVisibleFrame = null
         committedFrame = null
@@ -886,7 +900,18 @@ class ReadMenu @JvmOverloads constructor(
                 openingPhase = ReaderMenuOpeningPhase.GLASS
                 setMenuDrawWithheld(false)
             } else {
-                if (io.legado.app.BuildConfig.DEBUG) suppressedDraws++
+                if (io.legado.app.BuildConfig.DEBUG) {
+                    suppressedDraws++
+                    when {
+                        !canvas.isHardwareAccelerated -> noteOpeningDrawReject("SOFTWARE_CANVAS")
+                        closeEpoch != null -> noteOpeningDrawReject("CLOSING")
+                        openingPhase != ReaderMenuOpeningPhase.WAITING &&
+                            openingPhase != ReaderMenuOpeningPhase.GLASS -> noteOpeningDrawReject("PHASE")
+                        openingDrawReady == null -> noteOpeningDrawReject("NO_COMMITTED_LEASE")
+                        // The lease records its own exact rejection.
+                        else -> Unit
+                    }
+                }
                 return
             }
         }
@@ -1191,34 +1216,45 @@ class ReadMenu @JvmOverloads constructor(
                     openingDrawReady = if (unavailable == null && (prepareTop || prepareBottom) &&
                         preparedSource is GlassContentRevisionSource) {
                         ready@{
+                            val attemptMs = if (io.legado.app.BuildConfig.DEBUG)
+                                SystemClock.uptimeMillis() else null
+                            fun reject(reason: String): Boolean {
+                                if (io.legado.app.BuildConfig.DEBUG && presentationEpoch == preparedEpoch)
+                                    noteOpeningDrawReject(reason,attemptMs)
+                                return false
+                            }
                             fun timeLeft() = (readerMenuInitialWaitRemaining(openingPhase,menuDrawWithheld,
                                 closeEpoch != null,presentationStartedMs,SystemClock.uptimeMillis()) ?: 0L) > 0L
-                            if (!timeLeft() || !presentationStarted || presentationEpoch != preparedEpoch ||
+                            if (!timeLeft()) return@ready reject("DEADLINE_ENTRY")
+                            if (!presentationStarted || presentationEpoch != preparedEpoch ||
                                 colorTick != preparedColorTick || readerMenuGlassSourceState !== preparedSource ||
                                 !preparedSource.isAttachedToWindow || !preparedSource.isShown ||
                                 !isAttachedToWindow || !isShown ||
                                 !topMenuVisibility.targetState || !bottomMenuVisibility.targetState)
-                                return@ready false
-                            val insetProof = currentOpeningInsetsProof() ?: return@ready false
+                                return@ready reject("STALE_OPENING")
+                            val insetProof = currentOpeningInsetsProof() ?: return@ready reject("INSETS")
                             val top = measuredTop
                             val bottom = measuredBottom
                             val realPlan = ReaderMenuGlassPlan.allocateAdaptive(top,bottom,topStrength,bottomStrength)
-                            if (!readerMenuPreparedSlotsMatch(realPlan,prepareTop,prepareBottom) ||
-                                !controller.hasOpeningCurrentPlan(preparedSource,realPlan,top,bottom,topStrength,bottomStrength))
-                                return@ready false
+                            if (!readerMenuPreparedSlotsMatch(realPlan,prepareTop,prepareBottom))
+                                return@ready reject("PREPARED_SLOTS")
+                            if (!controller.hasOpeningCurrentPlan(preparedSource,realPlan,top,bottom,topStrength,bottomStrength))
+                                return@ready reject("CURRENT_PLAN")
                             if ((prepareTop && !controller.isReady(ReaderMenuGlassSlot.TOP)) ||
                                 (prepareBottom && !controller.isReady(ReaderMenuGlassSlot.BOTTOM)))
-                                return@ready false
+                                return@ready reject("NATIVE_NOT_READY")
                             if (currentOpeningPreferences() != currentPreferences || AppConfig.isEInkMode ||
                                 !UiDesignPreferences.isGlassHardwareAllowed(context) ||
-                                compositionThemeInputs != currentOpeningThemeInputs() || !timeLeft())
-                                return@ready false
+                                compositionThemeInputs != currentOpeningThemeInputs())
+                                return@ready reject("VISUAL_INPUT_CHANGED")
+                            if (!timeLeft()) return@ready reject("DEADLINE_AFTER_VISUAL_INPUT")
                             val topRecord = if (prepareTop)
                                 controller.currentOpeningRecording(ReaderMenuGlassSlot.TOP,preparedSource) else null
                             val bottomRecord = if (prepareBottom)
                                 controller.currentOpeningRecording(ReaderMenuGlassSlot.BOTTOM,preparedSource) else null
-                            if (!readerMenuPreparedRevisionsMatch(realPlan,topRecord?.revision,bottomRecord?.revision) ||
-                                !timeLeft()) return@ready false
+                            if (!readerMenuPreparedRevisionsMatch(realPlan,topRecord?.revision,bottomRecord?.revision))
+                                return@ready reject("RECORDINGS_NOT_CURRENT")
+                            if (!timeLeft()) return@ready reject("DEADLINE_AFTER_RECORDINGS")
                             if (io.legado.app.BuildConfig.DEBUG) {
                                 val palette = checkNotNull(preparedPalette)
                                 firstVisibleTopRevision = topRecord?.revision

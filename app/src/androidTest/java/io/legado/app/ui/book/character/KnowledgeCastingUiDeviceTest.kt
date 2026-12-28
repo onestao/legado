@@ -78,6 +78,7 @@ class KnowledgeCastingUiDeviceTest {
     private var cleanupState=CleanupState.NOT_STARTED
     private var outputOwned=false
     private var diagnosticCastingOwner:Pair<String,String>?=null
+    private var diagnosticExpectedPoolCount:Int?=null
 
     private fun rememberFailure(t:Throwable) {
         if(failure!=null)return
@@ -159,22 +160,54 @@ class KnowledgeCastingUiDeviceTest {
     private fun waitFor(label:String,match:()->AccessibilityNodeInfo?):AccessibilityNodeInfo{
         val end=SystemClock.uptimeMillis()+15000L
         while(SystemClock.uptimeMillis()<end){match()?.let{return it};SystemClock.sleep(100)}
+        // Capture non-action label/viewport failures too, before the fixture finally cleans up.
+        runCatching { captureOwnedPreActionFailure(label) }
         throw AssertionError("Actual casting UI missing: "+label)
     }
     private fun text(label:String)=waitFor(label){visibleNodes().firstOrNull{exact(it,label)}}
     private fun click(label:String)=clickNode(label)
     private fun scrollFind(label:String):AccessibilityNodeInfo{
-        for(direction in listOf(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD,AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)){
-            repeat(8){
-                val vs=visibleNodes()
-                vs.singleOrNull{exact(it,label)}?.let{return it}
-                val scroll=vs.firstOrNull{it.isScrollable&&it.actionList.any{a->a.id==direction}}
-                if(scroll!=null)scroll.performAction(direction)
-                SystemClock.sleep(250)
-            }
-        }
+        revealScroll(label){visibleNodes().singleOrNull{exact(it,label)}!=null}
         return text(label)
     }
+
+    // Match exact counter phrase even when Compose merges whole lines into
+    // the containing semantics node. Numeric equality is still strict.
+    // Never dump arbitrary node text or infer a label from nearby controls.
+    private val poolCounterPattern=Regex("""(?m)^[\p{Zs}\t]*全部可用音色[\p{Zs}\t]+([0-9]{1,5})[\p{Zs}\t]*种[\p{Zs}\t]*·[\p{Zs}\t]*本次排除[\p{Zs}\t]+([0-9]{1,5})[\p{Zs}\t]*种[\p{Zs}\t\r]*$""")
+    private data class PoolCounter(val available:Int,val excluded:Int)
+    private fun poolCounters(node:AccessibilityNodeInfo):List<PoolCounter> =
+        listOfNotNull(node.text?.toString(),node.contentDescription?.toString()).distinct()
+            .flatMap{value->poolCounterPattern.findAll(value).map{m->
+                PoolCounter(m.groupValues[1].toInt(),m.groupValues[2].toInt())
+            }.toList()}.distinct()
+    private fun scrollPoolCounter(expected:Int):PoolCounter{
+        check(expected>0)
+        diagnosticExpectedPoolCount=expected
+        // A visible but discrepant number is a different failure than no
+        // counter in the viewport: stop scrolling so it remains observable.
+        revealScroll("全部可用音色"){visibleNodes().any{poolCounters(it).isNotEmpty()}}
+        val counter=waitFor("全部可用音色 $expected 种 · 本次排除 0 种"){
+            val matches=visibleNodes().map{it to poolCounters(it)}.filter{it.second.isNotEmpty()}
+            // No nearest-match, no lower bound, no arbitrary count. Every
+            // visible exact counter must agree with the independent lease.
+            if(matches.isNotEmpty()&&matches.flatMap{it.second}.distinct()==listOf(PoolCounter(expected,0)))
+                matches.first().first else null
+        }
+        // Independent fresh observation immediately before returning proof.
+        // Do not accept a stale or contradictory accessibility snapshot.
+        val exact=PoolCounter(expected,0)
+        if(!counter.refresh()||!counter.isVisibleToUser||counter.packageName?.toString()!=context.packageName||
+            poolCounters(counter)!=listOf(exact)||
+            visibleNodes().flatMap(::poolCounters).distinct()!=listOf(exact)){
+            runCatching{captureOwnedPreActionFailure("全部可用音色 $expected 种 · 本次排除 0 种")}
+            throw AssertionError("Actual default pool counter changed before receipt")
+        }
+        val observed=poolCounters(counter).single()
+        diagnosticExpectedPoolCount=null
+        return observed
+    }
+
     private fun scrollClick(label:String)=clickNode(label,reveal=true)
     private fun refreshPoolAndWait(){
         scrollClick("刷新可用音色")
@@ -234,20 +267,102 @@ class KnowledgeCastingUiDeviceTest {
         return PhysicalTouchReceipt(action.windowId,rootRect,labelRect,actionRect,viewport,labelRect.centerX(),labelRect.centerY())
     }
 
-    private fun revealTouch(label:String,observe:()->PhysicalTouchReceipt?){
-        reveal@ for(direction in listOf(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD,AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)){
+    /** Owned scroll viewport, not a guessed screen coordinate. A source
+     * Column/LazyColumn or preview list exposes exact scroll semantics; a
+     * fixed CTA is a separate active control and must never be touched. */
+    private data class ScrollSwipe(val windowId:Int,val rootBounds:Rect,val viewport:Rect,
+                                   val x:Int,val fromY:Int,val toY:Int)
+
+    private fun scrollSwipeCandidates(label:String,direction:Int):List<ScrollSwipe>{
+        val root=automation.rootInActiveWindow?:return emptyList()
+        if(!root.refresh()||!root.isVisibleToUser||root.packageName?.toString()!=context.packageName)return emptyList()
+        val visible=nodes(root).filter{it.isVisibleToUser&&it.packageName?.toString()==context.packageName&&it.windowId==root.windowId}
+        val rootBounds=Rect().also(root::getBoundsInScreen)
+        val stickyLabels=setOf("预览配音方案","确认应用","确认撤销整批")
+        val sticky=visible.filter{node->stickyLabels.any{exact(node,it)}}.mapNotNull{n->
+            generateSequence(n){it.parent}.firstOrNull{it.isVisibleToUser&&it.isClickable&&it.windowId==root.windowId}
+        }.distinct()
+        // The source/preview exposes at most one fixed bottom primary button.
+        // An ambiguous overlay is not a safe place to inject scrolling.
+        if(sticky.size>1)return emptyList()
+        val stickyTop=sticky.singleOrNull()?.let{n->
+            if(!n.refresh()||!n.isVisibleToUser||n.windowId!=root.windowId)return emptyList()
+            val r=Rect().also(n::getBoundsInScreen)
+            if(r.isEmpty||!rootBounds.contains(r))return emptyList()
+            r.top
+        }?:rootBounds.bottom
+        val exactTarget=visible.singleOrNull{exact(it,label)}
+        val ancestors=exactTarget?.let{generateSequence(it.parent){n->n.parent}.toList()}.orEmpty()
+        val verticalAction=if(direction==AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+            AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN.id else AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP.id
+        fun supports(n:AccessibilityNodeInfo)=n.actionList.any{a->a.id==direction||a.id==verticalAction}
+        val options=visible.filter{it.isScrollable&&it.isEnabled&&supports(it)}
+            .mapNotNull{n->
+                if(!n.refresh()||!n.isVisibleToUser||!n.isScrollable||!n.isEnabled||n.windowId!=root.windowId||
+                    !supports(n))return@mapNotNull null
+                val raw=Rect().also(n::getBoundsInScreen)
+                if(raw.isEmpty||!rootBounds.contains(raw))return@mapNotNull null
+                val viewport=Rect(raw).apply{bottom=minOf(bottom,stickyTop)}
+                if(viewport.width()<80||viewport.height()<160)return@mapNotNull null
+                // Offscreen target: broad reveal; visible but partly clipped:
+                // smaller adjustment avoids jumping over its exact control.
+                val span=if(exactTarget==null)viewport.height()*3/5 else maxOf(80,viewport.height()/4)
+                val upper=viewport.centerY()-span/2;val lower=viewport.centerY()+span/2
+                if(lower-upper<80)return@mapNotNull null
+                val forward=direction==AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+                val swipe=ScrollSwipe(root.windowId,rootBounds,viewport,viewport.centerX(),
+                    if(forward)lower else upper,if(forward)upper else lower)
+                val ancestor=ancestors.indexOf(n).let{if(it<0)Int.MAX_VALUE else it}
+                ancestor to swipe
+            }
+        // Exact target's closest scroll parent first. For offscreen targets
+        // cycle visible nested and outer viewports; unique physical geometry.
+        return options.sortedWith(compareBy<Pair<Int,ScrollSwipe>>{it.first}
+            .thenBy{it.second.viewport.width().toLong()*it.second.viewport.height()}
+            .thenBy{it.second.viewport.top}.thenBy{it.second.viewport.left})
+            .map{it.second}.distinct()
+    }
+
+    private fun physicalScroll(label:String,direction:Int,receipt:ScrollSwipe){
+        val owned=checkNotNull(diagnosticCastingOwner)
+        requireOwner();assertCastingOwner(owned.first,owned.second)
+        // Fresh exact candidate observation immediately before input.
+        assertTrue(scrollSwipeCandidates(label,direction).contains(receipt))
+        assertTrue(receipt.rootBounds.contains(receipt.viewport)&&receipt.viewport.contains(receipt.x,receipt.fromY)&&
+            receipt.viewport.contains(receipt.x,receipt.toY))
+        val down=SystemClock.uptimeMillis()
+        fun inject(action:Int,y:Int){
+            val event=MotionEvent.obtain(down,SystemClock.uptimeMillis(),action,receipt.x.toFloat(),y.toFloat(),0)
+            event.source=InputDevice.SOURCE_TOUCHSCREEN
+            try{assertTrue("Owned physical scroll pointer accepted",automation.injectInputEvent(event,true))}
+            finally{event.recycle()}
+        }
+        inject(MotionEvent.ACTION_DOWN,receipt.fromY)
+        for(step in 1..8){
+            SystemClock.sleep(24)
+            inject(MotionEvent.ACTION_MOVE,receipt.fromY+(receipt.toY-receipt.fromY)*step/8)
+        }
+        inject(MotionEvent.ACTION_UP,receipt.toY)
+    }
+
+    private fun revealScroll(label:String,found:()->Boolean){
+        for(direction in listOf(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD,AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)){
             for(step in 0 until 8){
-                if(observe()!=null)break@reveal
-                val visible=visibleNodes()
-                val title=visible.singleOrNull{exact(it,label)}
-                val scroll=title?.let{node->generateSequence(node.parent){it.parent}
-                    .firstOrNull{it.isVisibleToUser&&it.isScrollable&&it.actionList.any{action->action.id==direction}}}
-                    ?:visible.lastOrNull{it.isScrollable&&it.actionList.any{action->action.id==direction}}
-                scroll?.performAction(direction)
-                SystemClock.sleep(250)
+                if(found())return
+                val choices=scrollSwipeCandidates(label,direction)
+                if(choices.isEmpty())break
+                val chosen=choices[step%choices.size]
+                SystemClock.sleep(100)
+                if(!scrollSwipeCandidates(label,direction).contains(chosen))continue
+                try{physicalScroll(label,direction,chosen)}
+                catch(t:Throwable){runCatching{captureOwnedPreActionFailure(label)};throw t}
+                SystemClock.sleep(350)
             }
         }
     }
+
+    private fun revealTouch(label:String,observe:()->PhysicalTouchReceipt?)=
+        revealScroll(label){observe()!=null}
 
     private fun stableTouchReceipt(label:String,observe:()->PhysicalTouchReceipt?):StablePhysicalTouch {
         val end=SystemClock.uptimeMillis()+15000L
@@ -373,7 +488,7 @@ class KnowledgeCastingUiDeviceTest {
     private fun stablePrioritySwitch(checked:Boolean,reveal:Boolean=true):StablePhysicalTouch {
         val observe={priorityTouchObservation(checked)}
         if(reveal)revealTouch("优先我选择的分组",observe)
-        return stableTouchReceipt("Exact priority toggle",observe)
+        return stableTouchReceipt("优先我选择的分组",observe)
     }
 
     private fun enablePriority(){
@@ -423,8 +538,20 @@ class KnowledgeCastingUiDeviceTest {
         }
         val receipt=File(output,"pre-action-failure.json")
         check(receipt.canonicalFile==receipt.absoluteFile&&receipt.createNewFile())
-        receipt.writeText(JSONObject().put("phase",phase.name).put("rootBounds",bounds.flattenToString())
-            .put("matchCount",matches.size).put("matchingChains",details).toString(2))
+        val record=JSONObject().put("phase",phase.name).put("rootBounds",bounds.flattenToString())
+            .put("matchCount",matches.size).put("matchingChains",details)
+        diagnosticExpectedPoolCount?.let{expected->
+            val counters=nodes(root).filter{it.packageName?.toString()==context.packageName}
+                .flatMap{n->poolCounters(n).map{n to it}}
+            val samples=org.json.JSONArray()
+            counters.take(8).forEach{(n,value)->
+                samples.put(JSONObject().put("available",value.available).put("excluded",value.excluded)
+                    .put("bounds",Rect().also(n::getBoundsInScreen).flattenToString())
+                    .put("sameWindow",n.windowId==root.windowId).put("visible",n.isVisibleToUser))
+            }
+            record.put("expectedPoolCount",expected).put("poolCounterCount",counters.size).put("poolCounters",samples)
+        }
+        receipt.writeText(record.toString(2))
         // Only crop the exact active app root. Recheck ownership and root around capture.
         val display=checkNotNull(automation.takeScreenshot())
         try {
@@ -533,6 +660,7 @@ class KnowledgeCastingUiDeviceTest {
         var excludedEngine:HttpTTS?=null
         var scenario:ActivityScenario<BookCharacterManageActivity>?=null
         var receipt:JSONObject?=null
+        var defaultPoolProof:PoolCounter?=null
         val ownedRows=linkedMapOf<Long,String>()
         fun roles(key:String)=appDb.bookCharacterDao.characters(key).sortedBy{it.id}
         fun insert(key:String,name:String,raw:String="",policy:Int=BookCharacter.VOICE_BINDING_LEGACY):BookCharacter{
@@ -588,6 +716,27 @@ class KnowledgeCastingUiDeviceTest {
             insert(otherKey,"空白角色")
             val before=roles(bookKey);val otherBefore=roles(otherKey)
             assertEquals(if(v3)5 else 4,before.size);assertEquals(1,otherBefore.size)
+            phase=Phase.LIBRARY_LAUNCH
+            val entry=Intent(context,BookCharacterManageActivity::class.java)
+                .putExtra(BookCharacterManageActivity.EXTRA_BOOK_URL,book.bookUrl)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            scenario=ActivityScenario.launch<BookCharacterManageActivity>(entry)
+            phase=Phase.LIBRARY_READY
+            text("空白角色")
+            phase=Phase.CAST_ENTRY
+            click("批量配音");text("适配角色配音");text(book.name)
+            phase=Phase.CAST_OWNER
+            assertCastingOwner(book.bookUrl,bookKey)
+            diagnosticCastingOwner=book.bookUrl to bookKey
+            if(defaultAll||lane==Lane.PRIORITY_EXCLUSION){
+                // Wait for the actual screen's initialized pool, including any
+                // legitimate catalogue source published during app startup.
+                waitFor("Initial verified pool preview enabled"){
+                    visibleNodes().singleOrNull{exact(it,"预览配音方案")}?.takeIf{n->
+                        generateSequence(n){it.parent}.any{it.isVisibleToUser&&it.isEnabled&&it.isClickable}
+                    }
+                }
+            }
             // ALL_VERIFIED includes legitimate system/plugin defaults, not just
             // the two declared HTTP tones. Read the independent exact local
             // lease while offline and prove fixture voices are actually valid.
@@ -628,18 +777,6 @@ class KnowledgeCastingUiDeviceTest {
                     .minByOrNull{it.voice.key}?.route?.copy(source=SpeechRoute.SOURCE_AUTO)
                     ?:error("No eligible unoccupied fixture candidate")
             }else free
-            phase=Phase.LIBRARY_LAUNCH
-            val entry=Intent(context,BookCharacterManageActivity::class.java)
-                .putExtra(BookCharacterManageActivity.EXTRA_BOOK_URL,book.bookUrl)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            scenario=ActivityScenario.launch<BookCharacterManageActivity>(entry)
-            phase=Phase.LIBRARY_READY
-            text("空白角色")
-            phase=Phase.CAST_ENTRY
-            click("批量配音");text("适配角色配音");text(book.name)
-            phase=Phase.CAST_OWNER
-            assertCastingOwner(book.bookUrl,bookKey)
-            diagnosticCastingOwner=book.bookUrl to bookKey
             if(recommend){
                 val initialGroups=groupDao.groups();val initialItems=groupDao.items()
                 phase=Phase.V3_POOL_OPEN
@@ -680,7 +817,8 @@ class KnowledgeCastingUiDeviceTest {
                 scrollClick("重配已有自动配音")
                 // Independent test, only the original disabled group exists.
                 assertTrue(groupDao.enabledGroups().isEmpty())
-                stablePrioritySwitch(false)
+                // Observe the default-off switch at the required enablePriority step;
+                // do not perform a redundant offscreen precheck before exclusions.
                 scrollClick("排除不想用的音色")
                 for((index,label) in listOf("不要用音色","未选音色").withIndex()){
                     phase=if(index==0)Phase.V3_EXCLUDE_FIRST_ACTION else Phase.V3_EXCLUDE_SECOND_ACTION
@@ -745,7 +883,7 @@ class KnowledgeCastingUiDeviceTest {
             } else {
             if(defaultAll){
                 assertTrue(groupDao.groups().isEmpty());assertTrue(groupDao.items().isEmpty())
-                scrollFind("全部可用音色 $poolCount 种 · 本次排除 0 种")
+                defaultPoolProof=scrollPoolCounter(poolCount)
             } else {
                 enablePriority();explicitGroup(groupName)
             }
@@ -795,7 +933,13 @@ class KnowledgeCastingUiDeviceTest {
             capture("04-restored")
             if(defaultAll){assertEquals(groupsBefore,groupDao.groups());assertEquals(itemsBefore,groupDao.items())}
             receipt=JSONObject().put("entry",if(defaultAll)"DEFAULT_ALL_VERIFIED_UNGROUPED" else "ROLE_LIBRARY_BATCH_CASTING").put("selectedGroupExplicitly",!defaultAll)
-                .apply{if(defaultAll){put("noManagedGroups",true);put("interactionPath","PHYSICAL_TOUCH");put("accessibilityAction","NOT_EVALUATED")}}
+                .apply{if(defaultAll){
+                    val countProof=checkNotNull(defaultPoolProof)
+                    check(poolCount>=2&&countProof.available==poolCount&&countProof.excluded==0)
+                    put("noManagedGroups",true);put("interactionPath","PHYSICAL_TOUCH");put("accessibilityAction","NOT_EVALUATED")
+                    put("expectedPoolCount",poolCount);put("observedPoolCount",countProof.available)
+                    put("observedExcludedCount",countProof.excluded);put("verifiedFixtureRoutes",2)
+                }}
                 .put("previewNoWrites",true).put("roles",4).put("applied",1).put("restored",1)
                 .put("otherBookUnchanged",true).put("boundAndManualAndUnknownPreserved",true)
                 .put("existingSeatReserved",true).put("autoSource",true).put("loopbackConnections",0)
@@ -809,6 +953,7 @@ class KnowledgeCastingUiDeviceTest {
             rememberFailure(t)
             throw t
         } finally {
+            diagnosticExpectedPoolCount=null
             diagnosticCastingOwner=null
             cleanupState=CleanupState.IN_PROGRESS
             try {

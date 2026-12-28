@@ -9,6 +9,12 @@ case "${1:-}" in
   *) exit 2;;
 esac
 export CASTING_CASE="$1" CASTING_METHOD="$method"
+# New independent guest scopes are matched one-to-one to the named method.
+# Historical casting-ui remains a separately pinned strict host scope.
+case "${EXACT_TARGET_SCOPE:-}:$CASTING_CASE" in
+  casting-default:DEFAULT_ALL|casting-priority:PRIORITY_EXCLUSION|casting-recommendation:RECOMMENDATION|casting-ui:DEFAULT_ALL|casting-ui:PRIORITY_EXCLUSION|casting-ui:RECOMMENDATION) ;;
+  *) exit 2;;
+esac
 out="visual-device-results/casting-ui/$CASTING_CASE"
 test -d visual-device-results && test ! -L visual-device-results
 if [[ ! -e visual-device-results/casting-ui ]]; then mkdir visual-device-results/casting-ui; fi
@@ -46,7 +52,10 @@ single_offline_guest() {
 import os,re,runpy,selectors,subprocess,sys,time
 serial=sys.argv[1]
 assert re.fullmatch(r'emulator-\d+',serial)
-assert os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('EXACT_TARGET_SCOPE')=='casting-ui'
+scope=os.environ.get('EXACT_TARGET_SCOPE')
+mode=os.environ.get('CASTING_CASE')
+assert os.environ.get('GITHUB_ACTIONS')=='true' and mode in ('DEFAULT_ALL','PRIORITY_EXCLUSION','RECOMMENDATION')
+assert scope=='casting-ui' or scope=={'DEFAULT_ALL':'casting-default','PRIORITY_EXCLUSION':'casting-priority','RECOMMENDATION':'casting-recommendation'}[mode]
 parser=runpy.run_path('.github/scripts/a7-api36-preflight.py')
 def capture(args,limit,seconds=5):
     p=None
@@ -233,8 +242,8 @@ except (AssertionError,OSError,ValueError,KeyError,TypeError,UnicodeError):
             # Never emit stack text, arbitrary method names, assertion message or fixture token.
             m=re.fullmatch(r'\s*at '+re.escape(cls)+r'\.([A-Za-z0-9_]+)\(KnowledgeCastingUiDeviceTest\.kt:(\d{1,4})\)',line)
             allowed_methods={method,'requireOwner','offline','waitFor','text','click','groupCheck','explicitGroup','capture','assertCastingOwner','finishOwnedCasting','writeOwnedFailureReceipt','rememberFailure','runOwnedCasting','awaitGroupChecked','clickDialog','scrollFind','scrollClick','clickNode','poolCheck','visibleGroupCheck','visiblePrioritySwitch','prioritySwitch','enablePriority','refreshPoolAndWait','stablePoolCheckbox'}
-            allowed_methods|={'labelTouchObservation','exactViewport','revealTouch','stableTouchReceipt','physicalTap','checkboxTouchObservation','priorityTouchObservation','stablePrioritySwitch'}
-            if m and m.group(1) in allowed_methods and 1<=int(m.group(2))<=865 and len(diag['fixtureFrames'])<8:
+            allowed_methods|={'labelTouchObservation','exactViewport','revealTouch','stableTouchReceipt','physicalTap','checkboxTouchObservation','priorityTouchObservation','stablePrioritySwitch','scrollSwipeCandidates','physicalScroll','revealScroll','scrollPoolCounter','poolCounters'}
+            if m and m.group(1) in allowed_methods and 1<=int(m.group(2))<=1010 and len(diag['fixtureFrames'])<8:
                 diag['fixtureFrames'].append({'method':m.group(1),'line':int(m.group(2))})
     result.with_name('instrumentation-failure-classified.json').write_text(json.dumps(diag,indent=2)+'\n')
     sys.exit(1)
@@ -308,7 +317,9 @@ def unique(rows):
 try:
     assert j.is_file() and not j.is_symlink()
     value=json.loads(j.read_bytes(),object_pairs_hook=unique)
-    assert set(value)=={'phase','rootBounds','matchCount','matchingChains'}
+    required={'phase','rootBounds','matchCount','matchingChains'}
+    counter_fields={'expectedPoolCount','poolCounterCount','poolCounters'}
+    assert set(value) in (required,required|counter_fields)
     typed=json.loads((root/'failure-stage-classified.json').read_bytes())
     assert typed.get('status')=='OWNED_TYPED_FAILURE' and value['phase']==typed['phase']
     def rect(s):
@@ -324,6 +335,19 @@ try:
         for node in chain:
             assert set(node)==flags|{'bounds'} and all(type(node[k]) is bool for k in flags)
             rect(node['bounds'])
+    if counter_fields<=set(value):
+        import os
+        assert os.environ.get('CASTING_CASE')=='DEFAULT_ALL' and value['phase']=='CAST_OWNER'
+        assert type(value['expectedPoolCount']) is int and 2<=value['expectedPoolCount']<=99999
+        assert type(value['poolCounterCount']) is int and 0<=value['poolCounterCount']<=4096
+        samples=value['poolCounters']
+        assert type(samples) is list and len(samples)==min(value['poolCounterCount'],8)
+        for sample in samples:
+            assert type(sample) is dict and set(sample)=={'available','excluded','bounds','sameWindow','visible'}
+            assert type(sample['available']) is int and 0<=sample['available']<=99999
+            assert type(sample['excluded']) is int and 0<=sample['excluded']<=99999
+            assert type(sample['sameWindow']) is bool and type(sample['visible']) is bool
+            rect(sample['bounds'])
     if p.exists():
         runpy.run_path('.github/scripts/compose-qa-verify.py')['validate_png'](p,True,exact_size=(x2-x1,y2-y1))
 except Exception:
@@ -379,6 +403,10 @@ else:
               'protectedRolesPreserved':True,'otherBookUnchanged':True}
     files=['01-pool-preview.png','02-pool-created.png','result.json']
 result=json.loads((root/'result.json').read_bytes(),object_pairs_hook=unique)
+if mode=='DEFAULT_ALL':
+    count=result.get('expectedPoolCount')
+    assert type(count) is int and 2<=count<=99999
+    expected.update(expectedPoolCount=count,observedPoolCount=count,observedExcludedCount=0,verifiedFixtureRoutes=2)
 assert set(result)==set(expected) and all(type(result[k]) is type(v) and result[k]==v for k,v in expected.items())
 for name in files[:-1]:validator(root/name,True)
 shas={name:hashlib.sha256((root/name).read_bytes()).hexdigest() for name in files}
@@ -386,6 +414,9 @@ shas={name:hashlib.sha256((root/name).read_bytes()).hexdigest() for name in file
 gate={'status':'PASS','scope':'OWNED_SYNTHETIC_CASTING_'+mode+'_UI_ONLY',
       'actualMethod':True,'strictResult':True,'manualVisualReview':'PENDING','realProviderCharge':'NOT_EVALUATED',
       'pngsStructural':len(files)-1,'interactionPath':'PHYSICAL_TOUCH','accessibilityAction':'NOT_EVALUATED'}
+if mode=='DEFAULT_ALL':
+    gate.update(expectedPoolCount=count,observedPoolCount=result['observedPoolCount'],
+                observedExcludedCount=result['observedExcludedCount'],verifiedFixtureRoutes=2)
 (root/'actual-ui-gate.json').write_text(json.dumps(gate,indent=2)+'\n')
 PY_CAST_RESULT
 phase=FINAL_OWNER_CHECK

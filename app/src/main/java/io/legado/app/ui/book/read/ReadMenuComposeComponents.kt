@@ -68,6 +68,10 @@ import io.legado.app.ui.widget.compose.toMiuixPalette
 import io.legado.app.utils.dpToPx
 
 private const val MENU_BUTTONS_PER_PAGE = 4
+internal fun readerMenuButtonsPerPage(widthDp: Float, fontScale: Float): Int {
+    val minimumDp = if (fontScale > 1.3f) 88f else 64f
+    return (widthDp / minimumDp).toInt().coerceIn(1, MENU_BUTTONS_PER_PAGE)
+}
 private val READ_MENU_BUTTON_MIN_HEIGHT = 52.dp
 private val READ_MENU_TITLE_ICON_SIZE = 22.dp
 private val READ_MENU_TITLE_TOUCH_SIZE = 48.dp
@@ -602,79 +606,83 @@ fun ReadMenuButtonGrid(
     val hasSecondRow = secondRow.isNotEmpty()
     if (!hasFirstRow && !hasSecondRow) return
 
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(2.dp)
-    ) {
-        if (hasFirstRow) {
-            ReadMenuButtonRow(
-                buttons = firstRow,
-                customButtonMetadata = customButtonMetadata,
-                autoPageActive = autoPageActive,
-                isNightTheme = isNightTheme,
-                style = style,
-                onClick = onClick,
-                onLongClick = onLongClick
-            )
-        }
-        if (hasSecondRow) {
-            ReadMenuButtonRow(
-                buttons = secondRow,
-                customButtonMetadata = customButtonMetadata,
-                autoPageActive = autoPageActive,
-                isNightTheme = isNightTheme,
-                style = style,
-                onClick = onClick,
-                onLongClick = onLongClick
-            )
+    // Both full-width rows share the exact same viewport. Resolve their
+    // common constraints once; keep the real font-scale/width thresholds
+    // and paging behavior, but avoid a second nested subcomposition.
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val perPage = readerMenuButtonsPerPage(maxWidth.value, LocalDensity.current.fontScale)
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            if (hasFirstRow) {
+                ReadMenuButtonRow(
+                    perPage = perPage,
+                    buttons = firstRow,
+                    customButtonMetadata = customButtonMetadata,
+                    autoPageActive = autoPageActive,
+                    isNightTheme = isNightTheme,
+                    style = style,
+                    onClick = onClick,
+                    onLongClick = onLongClick
+                )
+            }
+            if (hasSecondRow) {
+                ReadMenuButtonRow(
+                    perPage = perPage,
+                    buttons = secondRow,
+                    customButtonMetadata = customButtonMetadata,
+                    autoPageActive = autoPageActive,
+                    isNightTheme = isNightTheme,
+                    style = style,
+                    onClick = onClick,
+                    onLongClick = onLongClick
+                )
+            }
         }
     }
 }
 
 @Composable
 private fun ReadMenuButtonRow(
+    perPage: Int,
     buttons: List<ReadMenuButtonConfig.ButtonRef>,
     customButtonMetadata: Map<Long, ReadMenuCustomButton>,
     autoPageActive: Boolean,
     isNightTheme: Boolean,
     style: AppDialogStyle,
     onClick: (ReadMenuButtonConfig.ButtonRef) -> Unit,
-    onLongClick: (ReadMenuButtonConfig.ButtonRef) -> Boolean,
-    modifier: Modifier = Modifier
+    onLongClick: (ReadMenuButtonConfig.ButtonRef) -> Boolean
 ) {
-    BoxWithConstraints(modifier.fillMaxWidth()) {
-        // Preserve existing two configured rows. Only their viewport page capacity adapts.
-        val minimum = if (LocalDensity.current.fontScale > 1.3f) 88.dp else 64.dp
-        val perPage = (maxWidth / minimum).toInt().coerceIn(1, MENU_BUTTONS_PER_PAGE)
-        val pages = buttons.chunked(perPage)
-        val rowContent: @Composable (List<ReadMenuButtonConfig.ButtonRef>, Boolean) -> Unit = { page, pad ->
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                page.forEach { ref ->
-                    ReadMenuButton(ref, customButtonMetadata, autoPageActive, isNightTheme, style,
-                        { onClick(ref) }, { onLongClick(ref) }, Modifier.weight(1f))
-                }
-                if(pad)repeat(perPage-page.size){Spacer(Modifier.weight(1f))}
+    // ButtonRef and normalized row lists are value data from the config.
+    val pages = remember(buttons, perPage) { buttons.chunked(perPage) }
+    val rowContent: @Composable (List<ReadMenuButtonConfig.ButtonRef>, Boolean) -> Unit = { page, pad ->
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            page.forEach { ref ->
+                ReadMenuButton(ref, customButtonMetadata, autoPageActive, isNightTheme, style,
+                    { onClick(ref) }, { onLongClick(ref) }, Modifier.weight(1f))
             }
+            if(pad)repeat(perPage-page.size){Spacer(Modifier.weight(1f))}
         }
-        if(pages.size<=1) rowContent(buttons,false)
-        else {
-            val pagerState=rememberPagerState(pageCount={pages.size})
-            LaunchedEffect(pages.size) {
-                if(pagerState.currentPage>=pages.size)pagerState.scrollToPage(pages.lastIndex)
+    }
+    if(pages.size<=1) rowContent(buttons,false)
+    else {
+        val pagerState=rememberPagerState(pageCount={pages.size})
+        LaunchedEffect(pages.size) {
+            if(pagerState.currentPage>=pages.size)pagerState.scrollToPage(pages.lastIndex)
+        }
+        Column {
+            HorizontalPager(state=pagerState, modifier=Modifier.fillMaxWidth().testTag("reader-menu-pager")) { page ->
+                pages.getOrNull(page)?.let { rowContent(it,true) }
             }
-            Column {
-                HorizontalPager(state=pagerState, modifier=Modifier.fillMaxWidth().testTag("reader-menu-pager")) { page ->
-                    pages.getOrNull(page)?.let { rowContent(it,true) }
+            Row(Modifier.fillMaxWidth().padding(top=2.dp,bottom=2.dp),
+                horizontalArrangement=Arrangement.Center,verticalAlignment=Alignment.CenterVertically) {
+                repeat(pages.size) { index ->
+                    Box(Modifier.padding(horizontal=2.dp).size(if(index==pagerState.currentPage) 7.dp else 5.dp)
+                        .clip(CircleShape).background(if(index==pagerState.currentPage) style.accent else style.secondaryText.copy(alpha=.5f)))
                 }
-                Row(Modifier.fillMaxWidth().padding(top=2.dp,bottom=2.dp),
-                    horizontalArrangement=Arrangement.Center,verticalAlignment=Alignment.CenterVertically) {
-                    repeat(pages.size) { index ->
-                        Box(Modifier.padding(horizontal=2.dp).size(if(index==pagerState.currentPage) 7.dp else 5.dp)
-                            .clip(CircleShape).background(if(index==pagerState.currentPage) style.accent else style.secondaryText.copy(alpha=.5f)))
-                    }
-                    Text(stringResource(R.string.p2_reader_menu_page,pagerState.currentPage.coerceIn(0,pages.lastIndex)+1,pages.size),
-                        color=style.secondaryText,fontSize=11.sp,modifier=Modifier.padding(start=6.dp))
-                }
+                Text(stringResource(R.string.p2_reader_menu_page,pagerState.currentPage.coerceIn(0,pages.lastIndex)+1,pages.size),
+                    color=style.secondaryText,fontSize=11.sp,modifier=Modifier.padding(start=6.dp))
             }
         }
     }

@@ -520,7 +520,8 @@ class PlayerRawOpticsDeviceTest {
                                 val density:Float,val animatorsEnabled:Boolean,val eInk:Boolean,
                                 val glyphLayouts:Int,val glyphs:Int,val glyphHits:Int, val overlayOverlap:Boolean?,
                                 val drawMatches:Int,val draw:PlayerAcquisitionDrawSnapshot?,val palette:PlayerDockPaletteSnapshot?,
-                                val scrimMatches:Int,val scrimAlpha:Float?) {
+                                val scrimMatches:Int,val scrimAlpha:Float?,
+                                val occluderStates:List<PrimaryBlockOccluderState>?) {
                                 fun innerReady(expected:Int)=regions.size==expected&&regions.all{it.currentStatic&&it.recordedPixels>0}&&
                                     regions.firstOrNull()?.let{it.featherDrawnPixels>0&&it.featherDrawnPixels==it.featherReservedPixels}==true
                                 fun json(time:Long):org.json.JSONObject {
@@ -547,7 +548,8 @@ class PlayerRawOpticsDeviceTest {
                                         .put("drawn",r.featherDrawnPixels).put("captures",r.captureCount).put("static",r.currentStatic)
                                         .put("regionReceipt",r.toString()))}
                                     if(transitionDiagnosticOnly){
-                                        result.put("drawMatches",drawMatches)
+                                        result.put("primaryOccluderStates",org.json.JSONArray(checkNotNull(occluderStates).map{it.json()}))
+                                            .put("drawMatches",drawMatches)
                                             .put("actualDraw",draw?.let{d->org.json.JSONObject().put("sequence",d.sequence)
                                                 .put("atMs",d.atMs).put("hardware",d.hardware).put("valid",d.valid)
                                                 .put("rendered",d.rendered).put("overlayAlpha",d.overlayAlpha.toDouble())
@@ -656,12 +658,16 @@ class PlayerRawOpticsDeviceTest {
                                             }else null
                                         }
                                         val primary=nodes.filter{inside(it,dockNode)&&it.config.getOrNull(SemanticsProperties.TestTag)=="player-transport-play"}.singleOrNull()
+                                        val occluderStates=if(transitionDiagnosticOnly) primaryBlockOccluderStates(nodes,::screenRect) else null
+                                        val occluders=if(occluderStates==null) primaryBlockOccluders(nodes,::screenRect)
+                                            else if(occluderStates.any{it.state=="UNMEASURED"||it.state=="AMBIGUOUS"}) null
+                                            else occluderStates.mapNotNull{it.occluder}
                                         found=Probe(owners.singleOrNull(),rect,roi,acquisitionNodes.size,acquisition,presentation,
                                             nodes.any{it.config.getOrNull(PlayerLensDiagnosticsKey)?.invoke()?.sampleAvailable==true},
                                             primaryBlock(activity,primary,primary?.let(::screenRect)),
-                                            materials.isNotEmpty(),regions,primaryBlockOccluders(nodes,::screenRect),
+                                            materials.isNotEmpty(),regions,occluders,
                                             density,android.animation.ValueAnimator.areAnimatorsEnabled(),
-                                            AppConfig.isEInkMode,layouts,glyphs,glyphHits,overlap,drawNodes.size,draw,palette,scrims.size,scrim)
+                                            AppConfig.isEInkMode,layouts,glyphs,glyphHits,overlap,drawNodes.size,draw,palette,scrims.size,scrim,occluderStates)
                                         break
                                     }
                                 }
@@ -682,9 +688,11 @@ class PlayerRawOpticsDeviceTest {
                                 fun onMain(block:()->Unit){
                                     scenario.onActivity{block()}
                                 }
-                                fun snapshot(label:String){
+                                fun snapshot(label:String,onCaptured:(()->Unit)?=null){
                                     val b=featherBounded("transition-display"){checkNotNull(instrumentation.uiAutomation.takeScreenshot())}
                                     try{
+                                        // Bracket the actual screenshot, not subsequent PNG encoding.
+                                        onCaptured?.invoke()
                                         assertEquals(1440,b.width);assertEquals(3168,b.height)
                                         File(out,label+".png").outputStream().use{assertTrue(b.compress(Bitmap.CompressFormat.PNG,100,it))}
                                     }finally{b.recycle()}
@@ -739,8 +747,13 @@ class PlayerRawOpticsDeviceTest {
                                     val frames=mutableListOf<org.json.JSONObject>()
                                     val active=java.util.concurrent.atomic.AtomicBoolean(true)
                                     val latest=java.util.concurrent.atomic.AtomicReference<org.json.JSONObject?>()
+                                    val pending=java.util.concurrent.atomic.AtomicBoolean(false)
+                                    var lastProbeAt=0L
                                     val listener=android.view.ViewTreeObserver.OnPreDrawListener{
-                                        if(active.get()&&frames.size<180){
+                                        val current=SystemClock.uptimeMillis()
+                                        // Coalesce expensive hierarchy probes and never run one directly in
+                                        // a frame-commit callback. Keep actual raw callback timestamps.
+                                        if(active.get()&&frames.size<180&&current-lastProbeAt>=50L&&pending.compareAndSet(false,true)){
                                             val t=SystemClock.uptimeMillis()
                                             // Avoid traversing all semantics before a real draw.
                                             // The baseline is already sampled; preMs is actual
@@ -749,17 +762,20 @@ class PlayerRawOpticsDeviceTest {
                                             rootView.viewTreeObserver.registerFrameCommitCallback{
                                                 val commit=SystemClock.uptimeMillis()
                                                 val deliver={
-                                                    if(active.get()&&frames.size<180){
-                                                        val observed=observe(false,3,activity)
-                                                        val now=SystemClock.uptimeMillis()
-                                                        val post=probeJson(observed,now)
-                                                        frames+=org.json.JSONObject().put("preMs",t).put("commitMs",commit)
-                                                            .put("observedMs",now).put("pre",pre).put("post",post)
-                                                        latest.set(post)
-                                                    }
+                                                    try {
+                                                        if(active.get()&&frames.size<180){
+                                                            val observed=observe(false,3,activity)
+                                                            val now=SystemClock.uptimeMillis()
+                                                            val post=probeJson(observed,now)
+                                                            frames+=org.json.JSONObject().put("preMs",t).put("commitMs",commit)
+                                                                .put("observedMs",now).put("pre",pre).put("post",post)
+                                                            latest.set(post)
+                                                            lastProbeAt=now
+                                                        }
+                                                    } finally { pending.set(false) }
                                                     Unit
                                                 }
-                                                if(Looper.myLooper()==Looper.getMainLooper())deliver() else handler.post{deliver()}
+                                                handler.post{deliver()}
                                             }
                                         }
                                         true
@@ -787,16 +803,20 @@ class PlayerRawOpticsDeviceTest {
                                         val upEnd=SystemClock.uptimeMillis()
                                         // Retain the actual click even if a following sample,
                                         // screen capture, or owner transition fails.
-                                        record.put("upEndMs",upEnd);persist()
+                                        record.put("upEndMs",upEnd)
+                                        // No JSON I/O between the physical UP and the screenshot.
                                         val earlyBefore=latest.get()
                                         val earlyStart=SystemClock.uptimeMillis()
                                         record.put("earlyStartMs",earlyStart)
                                             .put("earlyBefore",earlyBefore?:org.json.JSONObject.NULL)
-                                        snapshot(label+"-early")
-                                        val earlyAfter=latest.get()
-                                        val earlyEnd=SystemClock.uptimeMillis()
-                                        record.put("earlyEndMs",earlyEnd)
-                                            .put("earlyAfter",earlyAfter?:org.json.JSONObject.NULL)
+                                        var earlyEnd=0L
+                                        snapshot(label+"-early") {
+                                            val earlyAfter=latest.get()
+                                            earlyEnd=SystemClock.uptimeMillis()
+                                            record.put("earlyEndMs",earlyEnd)
+                                                .put("earlyAfter",earlyAfter?:org.json.JSONObject.NULL)
+                                        }
+                                        check(earlyEnd>=earlyStart)
                                         val remaining=up+300L-earlyEnd
                                         if(remaining>0)SystemClock.sleep(remaining)
                                         // Stop additional expensive probes immediately,
@@ -1307,6 +1327,25 @@ class PlayerRawOpticsDeviceTest {
         fun json()=org.json.JSONObject().put("tag",tag)
             .put("rect",org.json.JSONArray(listOf(rect.left,rect.top,rect.right,rect.bottom)))
     }
+    private data class PrimaryBlockOccluderState(val tag:String,val state:String,val count:Int,
+        val occluder:PrimaryBlockOccluder?=null) {
+        fun json()=org.json.JSONObject().put("tag",tag).put("state",state).put("count",count)
+            .put("rect",occluder?.json()?.getJSONArray("rect")?:org.json.JSONObject.NULL)
+    }
+    private fun primaryBlockOccluderStates(nodes:List<SemanticsNode>,rect:(SemanticsNode)->IntRect):List<PrimaryBlockOccluderState> =
+        listOf("player-catalog-viewport","speed-popup-frame").map{tag->
+            val matches=nodes.filter{it.config.getOrNull(SemanticsProperties.TestTag)==tag}
+            when {
+                matches.isEmpty()->PrimaryBlockOccluderState(tag,"ABSENT",0)
+                matches.size!=1->PrimaryBlockOccluderState(tag,"AMBIGUOUS",matches.size)
+                else->{
+                    val r=rect(matches.single())
+                    if(r.width<=0||r.height<=0||r.left<0||r.top<0||r.right>1440||r.bottom>3168)
+                        PrimaryBlockOccluderState(tag,"UNMEASURED",1)
+                    else PrimaryBlockOccluderState(tag,"MEASURED",1,PrimaryBlockOccluder(tag,r))
+                }
+            }
+        }
     /** Actual existing overlay nodes, independent of expected owner/ROI. */
     private fun primaryBlockOccluders(nodes:List<SemanticsNode>,rect:(SemanticsNode)->IntRect):List<PrimaryBlockOccluder>? {
         val result=mutableListOf<PrimaryBlockOccluder>()

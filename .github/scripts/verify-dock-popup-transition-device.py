@@ -65,6 +65,56 @@ def valid_rect(r):
 def ready(p,count):
     return len(p["regions"])==count and all(r["static"] and r["recorded"]>0 for r in p["regions"]) and p["regions"][0]["drawn"]==p["regions"][0]["reserved"]>0
 
+def primary_geometry(p,final,primary_v1):
+    if not primary_v1:
+        primary_probe(p,final,primary_v1)
+        return
+    if "primaryOccluderStates" not in p:
+        # Legacy V1 evidence remains subject to its original strict checks.
+        primary_probe(p,final,primary_v1)
+        return
+    states=p["primaryOccluderStates"]
+    assert isinstance(states,list) and len(states)==2
+    assert [x["tag"] for x in states]==["player-catalog-viewport","speed-popup-frame"]
+    known=[];unknown=False
+    for x in states:
+        assert set(x)=={"tag","state","count","rect"}
+        n=integer(x["count"])
+        if x["state"]=="ABSENT":assert n==0 and x["rect"] is None
+        elif x["state"]=="MEASURED":
+            assert n==1 and valid_rect(x["rect"]);known.append({"tag":x["tag"],"rect":x["rect"]})
+        elif x["state"]=="UNMEASURED":
+            assert n==1 and x["rect"] is None;unknown=True
+        elif x["state"]=="AMBIGUOUS":
+            assert n>1 and x["rect"] is None;unknown=True
+        else:raise AssertionError("unknown primary occluder state")
+    if unknown:
+        # A transient measurement gap is evidence, never an empty occlusion
+        # proof. Validate the intrinsic primary receipt ONLY; no pixel waiver.
+        assert not final and p["primaryBlockOccluders"] is None
+        validate_primary_block(p["primaryBlock"],[],p["rect"],p["raw"])
+    else:
+        assert p["primaryBlockOccluders"]==known
+        primary_probe(p,final,primary_v1)
+
+def exact_display_block(reference,p):
+    """Expected display pigment for a measured and source-locked black inline
+    modal scrim. Underlying opaque block and ink remain separately verified."""
+    assert p["primaryBlockOccluders"] is not None
+    alpha=p["scrimAlpha"]
+    if alpha is None:
+        assert p["scrimMatches"]==0
+        return reference
+    assert p["owner"]=="MODAL" and p["scrimMatches"]==1
+    assert any(o["tag"]=="speed-popup-frame" for o in p["primaryBlockOccluders"])
+    # Settled ordinary modal is exactly source .22f, not a color tolerance.
+    assert abs(alpha-.22)<1e-6,"unproved actual modal scrim alpha"
+    def darken(argb):
+        c=argb&0xffffff
+        rgb=[int(((c>>shift)&255)*(1-alpha)+.5) for shift in (16,8,0)]
+        return (0xff000000|(rgb[0]<<16)|(rgb[1]<<8)|rgb[2])-(1<<32)
+    return dict(reference,fillArgb=darken(reference["fillArgb"]),inkArgb=darken(reference["inkArgb"]))
+
 def probe(p,final=False,primary_v1=False):
     assert isinstance(p,dict)
     integer(p["timeMs"])
@@ -73,8 +123,8 @@ def probe(p,final=False,primary_v1=False):
         return
     assert p["present"] is True and set(p)==({"timeMs","present","owner","rect","roi","density","animatorsEnabled","eInk","acquisitionMatches","acquisition",
         "presentation","raw","maskTag","glyphLayouts","glyphs","glyphHits","overlayOverlap","regions",
-        "drawMatches","actualDraw","palette","scrimMatches","scrimAlpha"} | ({"primaryBlock","primaryBlockOccluders"} if primary_v1 else set()))
-    primary_probe(p,final,primary_v1)
+        "drawMatches","actualDraw","palette","scrimMatches","scrimAlpha"} | ({"primaryBlock","primaryBlockOccluders"} if primary_v1 else set()) | ({"primaryOccluderStates"} if primary_v1 and "primaryOccluderStates" in p else set()))
+    primary_geometry(p,final,primary_v1)
     assert p["owner"] is None or p["owner"] in ("DOCK","SHEET","MODAL","NONE")
     rect_ok=valid_rect(p["rect"]);roi_ok=valid_rect(p["roi"])
     if final:assert rect_ok and roi_ok and p["density"]==3.5
@@ -209,8 +259,10 @@ def verify(path,primary_v1=False):
             primary_stable([before,settled]+observed,reference)
             primary_owner_geometry(owner,before["primaryBlockOccluders"],count)
             primary_owner_geometry(to,settled["primaryBlockOccluders"],to_count)
-            bands_before=primary_pixels(root/f"{label}-before.png",reference,before["primaryBlockOccluders"])
-            bands_settled=primary_pixels(root/f"{label}-settled.png",reference,settled["primaryBlockOccluders"])
+            before_display=exact_display_block(reference,before)
+            settled_display=exact_display_block(reference,settled)
+            bands_before=primary_pixels(root/f"{label}-before.png",before_display,before["primaryBlockOccluders"])
+            bands_settled=primary_pixels(root/f"{label}-settled.png",settled_display,settled["primaryBlockOccluders"])
             if owner=="DOCK":assert all(x["status"]=="MATCH" for x in bands_before)
             if to=="DOCK":assert all(x["status"]=="MATCH" for x in bands_settled)
             # A modal can cover the button. Only matching, current evidence on
@@ -219,12 +271,18 @@ def verify(path,primary_v1=False):
             timely_geometry=(ea is not None and eb is not None and ea["present"] and eb["present"] and
                 r["upMs"]<=ea["timeMs"]<=r["earlyStartMs"] and r["earlyStartMs"]-ea["timeMs"]<=300 and
                 r["earlyStartMs"]<=eb["timeMs"]<=r["earlyEndMs"] and
-                ea["primaryBlockOccluders"]==eb["primaryBlockOccluders"])
+                ea["primaryBlockOccluders"] is not None and ea["primaryBlockOccluders"]==eb["primaryBlockOccluders"] and
+                ea["owner"]==eb["owner"] and ea["scrimMatches"]==eb["scrimMatches"] and ea["scrimAlpha"]==eb["scrimAlpha"] and
+                (ea["scrimAlpha"] is None and ea["scrimMatches"]==0 or ea["scrimAlpha"] is not None and ea["scrimMatches"]==1 and abs(ea["scrimAlpha"]-.22)<1e-6))
             early_occluders=ea["primaryBlockOccluders"] if timely_geometry else []
-            bands_early=primary_pixels(root/f"{label}-early.png",reference,early_occluders,strict=bool(timely_geometry))
+            early_display=exact_display_block(reference,ea) if timely_geometry else reference
+            bands_early=primary_pixels(root/f"{label}-early.png",early_display,early_occluders,strict=bool(timely_geometry))
+            unknown_times=sorted({p["timeMs"] for p in observed if p is not None and p["present"] and p["primaryBlockOccluders"] is None})
             findings.update(primaryBlock=reference,primaryBlockPixels={"before":bands_before,"early":bands_early,"settled":bands_settled},
+                displayFillArgb={"before":before_display["fillArgb"],"early":early_display["fillArgb"] if timely_geometry else None,"settled":settled_display["fillArgb"]},
+                transientOcclusionUnprovedAtMs=unknown_times,
                 earlyPrimaryOcclusionProof="CURRENT_MATCHED_HIERARCHY" if timely_geometry else "UNPROVED_NO_TIMELY_MATCHED_HIERARCHY",
-                earlyPrimaryColorDisposition="UNPROVED" if not timely_geometry or any(x["status"]=="UNPROVED_COLOR" for x in bands_early) else
+                earlyPrimaryColorDisposition="UNPROVED" if not timely_geometry or unknown_times or any(x["status"]=="UNPROVED_COLOR" for x in bands_early) else
                     "OCCLUSION_BOUNDED" if any(x["status"]=="OCCLUDED_NOT_EVALUATED" for x in bands_early) else "VISIBLE_BLOCK_MATCH")
         findings.update({"event":label,"firstEarlyCommittedMs":min(commits)-r["upMs"],
                          "earlyScreenshotStartAfterUpMs":r["earlyStartMs"]-r["upMs"],
