@@ -46,22 +46,23 @@ jobs:
           import hashlib, json, os, pathlib, re, subprocess, zipfile
           def git(*args): return subprocess.check_output(["git",*args], text=True).strip()
           baseline="58f05316cf120363c3f56e4b4c22d4fa49d5c9e7"
-          reviewed="bd1d42c7345850639b6ed58d5f1bfe7c57cd90d4"
+          reviewed="d37f51d5555a79eea85901c204685b00109bc987"
           workflow=".github/workflows/compose-incremental-casting-signed.yml"
-          expected={".github/scripts/run-split-casting-device.sh":["M","023675714602a7b4b9db3d2c4f3b01df2e773612"],".github/visual-device-pin.json":["M","e188d7c0f05623b3bfe8bd0655d3c652d1a54a64"],".github/workflows/cloud-ci.yml":["M","e6539677e1df20827549b8de6a49163d0cbf0cfb"],".github/workflows/visual-device-smoke.yml":["M","e91b75f32e7823e4e7f3cef068a2009fead11f9e"],"app/src/androidTest/java/io/legado/app/ui/book/character/KnowledgeCastingUiDeviceTest.kt":["M","9cdaccb34eb50b05a4dced81f8bce6ef72f619b3"]}
+          expected={".github/scripts/run-split-casting-device.sh":["M","7070b46ee007c9ecbf4d05e1bef3a0b02d998cba"],".github/visual-device-pin.json":["M","bc0237768d3d2ccc42534737dc2a178d25b3fdd8"],".github/workflows/cloud-ci.yml":["M","e6539677e1df20827549b8de6a49163d0cbf0cfb"],".github/workflows/visual-device-smoke.yml":["M","57f25d225d05f202a88beb9d95fae6e4fb53fc49"],"app/src/androidTest/java/io/legado/app/ui/book/character/KnowledgeCastingUiDeviceTest.kt":["M","d958da4c6be37edcae4e8525b03b6b2e062547bb"]}
           head=os.environ["GITHUB_SHA"]; tree=git("rev-parse","HEAD^{tree}")
           assert git("rev-parse","HEAD")==head
           assert git("rev-parse","HEAD^")==reviewed
-          assert git("rev-parse",reviewed+"^{tree}")=="ac661e51c70aec961456edad419a7bd128ecfc13"
+          assert git("rev-parse",reviewed+"^{tree}")=="b12c66bf846702a86f071601dc78871dd850e163"
           assert git("rev-parse",baseline+"^{tree}")=="8b480ac3474fd28f75404114b9ef8547db79ab1c"
           assert subprocess.run(["git","merge-base","--is-ancestor",baseline,reviewed]).returncode==0
           event=json.loads(pathlib.Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
-          before="9ca9a8ec2e215c34bd3238a25e8b8bea4866cf6d"
+          before="5f9696b7e8ccfcd1a9657c6e3df41d2baf0434d6"
           assert event["before"]==before and event["head_commit"]["id"]==head
           assert re.findall(r"\[[^\]\r\n]+\]",event["head_commit"]["message"])==["[legado-signed-casting-priority-incremental-v1]"]
-          assert git("rev-parse",reviewed+"^")==before and git("rev-parse",before+"^{tree}")=="4be6d3260f03419b7abd05630219adc373f0f1c0"
-          assert git("rev-parse",before+"^")==baseline
-          assert set(git("diff","--name-status","--no-renames",reviewed,head).splitlines())=={"A\t"+workflow,"M\t.github/workflows/cloud-ci.yml"}
+          assert git("rev-parse",reviewed+"^")==before and git("rev-parse",before+"^{tree}")=="f2422c63f39f36916c2fbaa1a0edc9104e1af4e1"
+          assert git("rev-parse",before+"^")=="1ea54e77c1fa4ba0eab66ce678bd90a4eb698bcb"
+          assert git("rev-parse","1ea54e77c1fa4ba0eab66ce678bd90a4eb698bcb^{tree}")=="c995e8cf146266d829f5e056be77825386d93cd1"
+          assert set(git("diff","--name-status","--no-renames",reviewed,head).splitlines())=={"M\t"+workflow}
           rows=dict((path,status) for status,path in [line.split("\t") for line in git("diff","--name-status","--no-renames",baseline,head).splitlines()])
           assert rows==({path:v[0] for path,v in expected.items()}|{workflow:"A"})
           for path,(status,sha) in expected.items():
@@ -103,7 +104,7 @@ jobs:
           PY_PLAN
           version_name="3.$(TZ=Asia/Shanghai date +%y.%m%d%H%M)"
           version_code=$(($(date -u +%s) / 60))
-          [[ "$version_code" =~ ^[0-9]+$ ]] && [ "$version_code" -gt 29973807 ]
+          [[ "$version_code" =~ ^[0-9]+$ ]] && [ "$version_code" -gt 29973851 ]
           printf 'tree=%s\nversion_name=%s\nversion_code=%s\n' "$(git rev-parse HEAD^{tree})" "$version_name" "$version_code" >> "$GITHUB_OUTPUT"
       - name: Verify changed runner syntax and exact source method declarations
         shell: bash
