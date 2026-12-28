@@ -1,25 +1,27 @@
 {
   "build_branch": "compose",
-  "build_run": 52294544603,
-  "build_head": "8d6fb51cff536a302864b19c6980c32edf00289e",
+  "build_run": 52311117786,
+  "build_head": "2a4128dd2dd301adba9ba03201b101372f8df883",
   "artifact_name": "legado-debug-apk-arm64-v8a",
-  "artifact_id": 18049537548,
-  "artifact_bytes": 60516186,
-  "artifact_digest": "sha256:bfd08bfb97e4183d3405bcf3e8e051e7e40ee0a46e141de64f71221080f2e7b1",
-  "apk_sha256": "af3d2298d7941144da9048696935563f27d0dcc41e2fc29699556bcaf4bbf775",
-  "apk_bytes": 66806923,
-  "version_code": 29974345,
-  "version_name": "3.26.12282025debug",
+  "artifact_id": 18058830597,
+  "artifact_bytes": 60553998,
+  "artifact_digest": "sha256:c56ab5d3b79c3ae6e40bd1190edffa581c20431d45055a530d0d3fcea833b32a",
+  "apk_sha256": "084eed71d5252302640a0e678bbdbbe73eaec9b33a1d25616bba81bb64a60a88",
+  "apk_bytes": 66839689,
+  "version_code": 29974445,
+  "version_name": "3.26.12282205debug",
   "instrumentation": {
-    "artifact_id": 18049537553,
+    "artifact_id": 18055654391,
     "artifact_name": "legado-device-tests-arm64-v8a",
-    "artifact_bytes": 2842718,
-    "artifact_digest": "sha256:a68d285f954417712d37cf1fb2955cb93b3736d12d0219ad1ad0f781813d53d6",
-    "apk_sha256": "4c5067611ab89d118815210705eea6a6d0ffa63d46ee6d7e41950d2a244814ec",
-    "apk_bytes": 2954140,
+    "artifact_bytes": 2909028,
+    "artifact_digest": "sha256:fbbbacc67273bf53548bf731a5697a6959fd6076803ef6e4d6f26ede7bf15dc2",
+    "apk_sha256": "1d199aa4835f451325a9e707f6dc93efdf25e5feaf3fb6390aff7236c1957b97",
+    "apk_bytes": 3020560,
     "test_classes": {
-      "book-source-ime-only": "io.legado.app.ui.book.source.manage.BookSourceImeBackDeviceTest"
+      "outer-role-edit-clean": "io.legado.app.ui.book.character.CharacterEditBackDeviceTest",
+      "outer-role-edit-draft": "io.legado.app.ui.book.character.CharacterEditBackDeviceTest",
+      "role-audition": "io.legado.app.ui.book.character.CharacterVoiceDraftDeviceTest"
     }
   },
-  "device_suite": "scoped-book-source-ime-only"
+  "device_suite": "scoped-outer-role-edit-audition"
 }
