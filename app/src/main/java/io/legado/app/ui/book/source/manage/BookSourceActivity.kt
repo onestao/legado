@@ -744,9 +744,6 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
         super.onResume()
     }
 
-    override fun onPause() {
-        super.onPause()
-    }
 
 
     private fun initLiveDataGroup() {
