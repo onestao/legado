@@ -607,45 +607,116 @@ class ReadMenu @JvmOverloads constructor(
     private var bottomMenuBounds by mutableStateOf<RectF?>(null)
     private var topMenuCoordinatesForOpening: LayoutCoordinates? = null
     private var bottomMenuCoordinatesForOpening: LayoutCoordinates? = null
-    private data class OpeningBarsGeometry(val root: View,val epoch: Long,
-        val width: Int,val height: Int,val rotation: Int,val x: Int,val y: Int)
-    private data class OpeningBars(val geometry: OpeningBarsGeometry,val top: Int,val bottom: Int)
-    private var openingBarsAtStart: OpeningBars? = null
+    private data class OpeningBars(
+        val geometry: ReaderOpeningInsetGeometry,
+        val reserve: ReaderOpeningInsetReserve,
+        val fromParentBeforeMount: Boolean
+    )
+    // This state is driven by native layout/inset delivery, never by polling.
+    private var openingBarsSnapshot: OpeningBars? = null
+    private var openingBarsReserve by mutableStateOf<ReaderOpeningInsetReserve?>(null)
 
-    // A platform root inset is a valid substitute for initially missing
-    // Compose insets ONLY when the laid-out ReadMenu host actually coincides
-    // with that root. A fitted/offset/padded host keeps its existing Compose
-    // padding; using the whole root inset there would double-pad.
-    private fun rootCoincidentOpeningGeometry(): OpeningBarsGeometry? {
+    private fun updateOpeningBars(snapshot: OpeningBars?) {
+        openingBarsSnapshot = snapshot
+        // The initial parent seed becoming an identical actual host reserve is
+        // not a visual change and must not restart composition.
+        if (openingBarsReserve != snapshot?.reserve) openingBarsReserve = snapshot?.reserve
+    }
+    private var openingBarsObserver: ViewTreeObserver? = null
+    private var openingBarsListener: ViewTreeObserver.OnGlobalLayoutListener? = null
+
+    private fun provenUnlaidMenuParent(): View? {
+        // The cold XML host is a direct MATCH_PARENT child of the reader's
+        // FrameLayout and starts GONE. Only its exact unpadded parent layout
+        // can preseed that child's future window bounds.
+        if (visibility != GONE || isLaidOut || fitsSystemWindows ||
+            paddingLeft != 0 || paddingTop != 0 || paddingRight != 0 || paddingBottom != 0 ||
+            !matrix.isIdentity) return null
+        val p = parent as? FrameLayout ?: return null
+        val lp = layoutParams as? FrameLayout.LayoutParams ?: return null
+        if (lp.width != ViewGroup.LayoutParams.MATCH_PARENT ||
+            lp.height != ViewGroup.LayoutParams.MATCH_PARENT || lp.gravity != -1 ||
+            lp.leftMargin != 0 || lp.topMargin != 0 || lp.rightMargin != 0 || lp.bottomMargin != 0 ||
+            p.paddingLeft != 0 || p.paddingTop != 0 || p.paddingRight != 0 || p.paddingBottom != 0)
+            return null
+        return p
+    }
+
+    private fun measuredOpeningBars(allowColdParent: Boolean): OpeningBars? {
         val root = rootView
-        if (!root.isAttachedToWindow || !isAttachedToWindow || !root.isLaidOut || !isLaidOut ||
-            root.isLayoutRequested || isLayoutRequested || root.width <= 0 || root.height <= 0 ||
-            width != root.width || height != root.height || root.windowToken != windowToken ||
-            fitsSystemWindows || paddingTop != 0 || paddingBottom != 0) return null
+        val host = if (allowColdParent) provenUnlaidMenuParent() ?: this else this
+        if (!root.isAttachedToWindow || !host.isAttachedToWindow || !root.isLaidOut || !host.isLaidOut ||
+            root.isLayoutRequested || host.isLayoutRequested ||
+            root.width <= 0 || root.height <= 0 || host.width <= 0 || host.height <= 0 ||
+            root.windowToken != host.windowToken || fitsSystemWindows ||
+            paddingLeft != 0 || paddingRight != 0 || paddingTop != 0 || paddingBottom != 0) return null
+        var node = host
+        while (node !== root) {
+            if (!node.matrix.isIdentity) return null
+            node = node.parent as? View ?: return null
+        }
+        if (!root.matrix.isIdentity) return null
         val rotation = root.display?.rotation ?: return null
         val rootOrigin = IntArray(2)
-        val menuOrigin = IntArray(2)
+        val hostOrigin = IntArray(2)
         root.getLocationInWindow(rootOrigin)
-        getLocationInWindow(menuOrigin)
-        if (!rootOrigin.contentEquals(menuOrigin)) return null
-        return OpeningBarsGeometry(root,presentationEpoch,root.width,root.height,rotation,
-            rootOrigin[0],rootOrigin[1])
+        host.getLocationInWindow(hostOrigin)
+        if (hostOrigin[0] < rootOrigin[0] ||
+            hostOrigin[0].toLong() + host.width > rootOrigin[0].toLong() + root.width) return null
+        val stable = ViewCompat.getRootWindowInsets(root)?.getInsetsIgnoringVisibility(
+            WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.navigationBars()) ?: return null
+        val geometry = ReaderOpeningInsetGeometry(root,presentationEpoch,rotation,
+            rootOrigin[1],rootOrigin[1]+root.height,hostOrigin[1],hostOrigin[1]+host.height,
+            stable.top,stable.bottom)
+        val reserve = geometry.remaining() ?: return null
+        return OpeningBars(geometry,reserve,host !== this)
     }
 
-    private fun platformStableBars(geometry: OpeningBarsGeometry? = rootCoincidentOpeningGeometry()): OpeningBars? {
-        val proven = geometry ?: return null
-        val stable = ViewCompat.getRootWindowInsets(this)?.getInsetsIgnoringVisibility(
-            WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.navigationBars()) ?: return null
-        return OpeningBars(proven,stable.top,stable.bottom)
+    private fun refreshOpeningBars() {
+        if (!presentationStarted || openingBarsListener == null) return
+        // A pending native layout does not prove a new geometry. The next
+        // global-layout callback replaces the former seed with actual bounds.
+        if (!isLaidOut || isLayoutRequested || rootView.isLayoutRequested) return
+        val actual = measuredOpeningBars(allowColdParent = false)
+        updateOpeningBars(actual)
     }
-    private fun stableBarsDuringOpening(): OpeningBars? {
-        // Never reuse a former full-root snapshot when the current host is
-        // unlaid, layout-pending, fitted or offset. Keep Compose's own padding.
-        val geometry = rootCoincidentOpeningGeometry() ?: return null
-        val current = platformStableBars(geometry)
-        if (current != null) return current
-        return openingBarsAtStart?.takeIf { presentationStarted && menuDrawWithheld &&
-            geometry.root === it.geometry.root && geometry == it.geometry }
+
+    private fun startOpeningBarsObservation() {
+        stopOpeningBarsObservation()
+        updateOpeningBars(measuredOpeningBars(allowColdParent = true))
+        val observer = viewTreeObserver
+        if (!observer.isAlive) return
+        val expectedEpoch = presentationEpoch
+        val listener = ViewTreeObserver.OnGlobalLayoutListener {
+            if (presentationStarted && presentationEpoch == expectedEpoch) refreshOpeningBars()
+        }
+        openingBarsObserver = observer
+        openingBarsListener = listener
+        observer.addOnGlobalLayoutListener(listener)
+    }
+
+    private fun stopOpeningBarsObservation() {
+        val observer = openingBarsObserver
+        val listener = openingBarsListener
+        openingBarsObserver = null
+        openingBarsListener = null
+        if (observer?.isAlive == true && listener != null) observer.removeOnGlobalLayoutListener(listener)
+        updateOpeningBars(null)
+    }
+
+    override fun onApplyWindowInsets(insets: android.view.WindowInsets): android.view.WindowInsets {
+        val result = super.onApplyWindowInsets(insets)
+        refreshOpeningBars()
+        return result
+    }
+
+    private fun stableBarsDuringOpening(): ReaderOpeningInsetReserve? {
+        val root = rootView
+        val rotation = root.display?.rotation ?: return null
+        val reserve = openingBarsReserve
+        return reserve?.takeIf {
+            openingBarsSnapshot?.geometry?.matchesOwner(root,presentationEpoch,rotation) == true
+        }
     }
     private var openingInsetsRejectReason = "INSETS"
 
@@ -738,7 +809,7 @@ class ReadMenu @JvmOverloads constructor(
 
     // Native capture verifies its own exact geometry. Also require the actual
     // placed cards to fit inside the menu's eventual system-bar-safe window.
-    private fun currentOpeningInsetsProof(): OpeningInsetsProof? {
+    private fun currentOpeningInsetsProof(preparedReserve: ReaderOpeningInsetReserve?): OpeningInsetsProof? {
         fun actualBounds(coordinates: LayoutCoordinates?): RectF? {
             if (coordinates == null || !coordinates.isAttached) return null
             val pos = coordinates.localToWindow(androidx.compose.ui.geometry.Offset.Zero)
@@ -766,8 +837,22 @@ class ReadMenu @JvmOverloads constructor(
         val safeBottom = rootBottom - stable.bottom
         if (safeBottom <= safeTop || listOf(top.top, top.bottom, bottom.top, bottom.bottom).any { !it.isFinite() })
             return reject("INSETS_SAFE_RANGE")
-        if (top.top < safeTop || top.bottom > safeBottom) return reject("INSETS_TOP_OUTSIDE")
-        if (bottom.top < safeTop || bottom.bottom > safeBottom) return reject("INSETS_BOTTOM_OUTSIDE")
+        val topOutside = top.top < safeTop || top.bottom > safeBottom
+        val bottomOutside = bottom.top < safeTop || bottom.bottom > safeBottom
+        if (topOutside || bottomOutside) {
+            if (io.legado.app.BuildConfig.DEBUG && openingDrawRejectCount < 12) {
+                val host = IntArray(2)
+                getLocationInWindow(host)
+                val bars = openingBarsSnapshot
+                android.util.Log.d("LegadoReaderMenuInsetGeometry",
+                    "epoch=$presentationEpoch root=$rootTop,$rootBottom safe=$safeTop,$safeBottom " +
+                        "host=${host[1]},${host[1]+height} top=${top.top},${top.bottom} " +
+                        "bottom=${bottom.top},${bottom.bottom} reserve=${bars?.reserve?.top},${bars?.reserve?.bottom} " +
+                        "seedHost=${bars?.geometry?.hostTop},${bars?.geometry?.hostBottom} " +
+                        "parentSeed=${bars?.fromParentBeforeMount} prepared=${preparedReserve?.top},${preparedReserve?.bottom}")
+            }
+            return reject(if (topOutside) "INSETS_TOP_OUTSIDE" else "INSETS_BOTTOM_OUTSIDE")
+        }
         return OpeningInsetsProof(rootTop, rootBottom, stable.top, stable.bottom,
             top.top, top.bottom, bottom.top, bottom.bottom)
     }
@@ -918,7 +1003,7 @@ class ReadMenu @JvmOverloads constructor(
             else -> null
         }
         val eligible = initialFallbackReason == null
-        openingBarsAtStart = if (eligible) platformStableBars() else null
+        if (eligible) startOpeningBarsObservation() else stopOpeningBarsObservation()
         prepareStagedEntrance(eligible)
         openingPhase = if (eligible) ReaderMenuOpeningPhase.WAITING else ReaderMenuOpeningPhase.LEGACY_SOLID
         setMenuDrawWithheld(eligible)
@@ -934,7 +1019,7 @@ class ReadMenu @JvmOverloads constructor(
         presentationStarted = false
         topMenuCoordinatesForOpening = null
         bottomMenuCoordinatesForOpening = null
-        openingBarsAtStart = null
+        stopOpeningBarsObservation()
         openingPreferences = null
         explicitPreferenceChange = false
         openingPhase = ReaderMenuOpeningPhase.LEGACY_SOLID
@@ -1285,7 +1370,7 @@ class ReadMenu @JvmOverloads constructor(
                                 !isAttachedToWindow || !isShown ||
                                 !topMenuVisibility.targetState || !bottomMenuVisibility.targetState)
                                 return@ready reject("STALE_OPENING")
-                            val insetProof = currentOpeningInsetsProof() ?: return@ready reject(openingInsetsRejectReason)
+                            val insetProof = currentOpeningInsetsProof(stableBars) ?: return@ready reject(openingInsetsRejectReason)
                             val top = measuredTop
                             val bottom = measuredBottom
                             val realPlan = ReaderMenuGlassPlan.allocateAdaptive(top,bottom,topStrength,bottomStrength)
@@ -1373,8 +1458,8 @@ class ReadMenu @JvmOverloads constructor(
                 val composeStatusBarHeight = (if (staged) WindowInsets.statusBarsIgnoringVisibility else WindowInsets.statusBars)
                     .asPaddingValues()
                     .calculateTopPadding()
-                val platformStatusBarHeight = with(LocalDensity.current) { (stableBars?.top ?: 0).toDp() }
-                val statusBarHeight = maxOf(composeStatusBarHeight,platformStatusBarHeight)
+                val platformStatusBarHeight = stableBars?.let { bars -> with(LocalDensity.current) { bars.top.toDp() } }
+                val statusBarHeight = platformStatusBarHeight ?: composeStatusBarHeight
                 // Keep the actual system inset separate and solid for status-icon
                 // contrast. Only the control card below is floating and sampled.
                 Column(Modifier.fillMaxWidth()) {
@@ -1516,7 +1601,7 @@ class ReadMenu @JvmOverloads constructor(
                         }
                     } else null
                 ReadMenuBottomPanel(style = bottomStyle, backdrop = layer, foregroundModifier = foregroundMotion,
-                    reserveSystemBars = staged, platformStableBottomPx = stableBars?.bottom ?: 0, onSize = {
+                    reserveSystemBars = staged, platformStableBottomPx = stableBars?.bottom, onSize = {
                     if (io.legado.app.BuildConfig.DEBUG) noteOpeningMeasure(ReaderMenuGlassSlot.BOTTOM,it)
                     if (measuredBottom != it) measuredBottom = it
                 })
@@ -1532,7 +1617,7 @@ class ReadMenu @JvmOverloads constructor(
         backdrop: (@Composable BoxScope.() -> Unit)? = null,
         foregroundModifier: Modifier = Modifier,
         reserveSystemBars: Boolean,
-        platformStableBottomPx: Int,
+        platformStableBottomPx: Int?,
         onSize: (IntSize) -> Unit
     ) {
         val templateOnly = directReader && ReadBook.usesPageTemplate()
@@ -1548,8 +1633,8 @@ class ReadMenu @JvmOverloads constructor(
         val composeNavigationBarBottom = (if (reserveSystemBars) WindowInsets.navigationBarsIgnoringVisibility else WindowInsets.navigationBars)
             .asPaddingValues()
             .calculateBottomPadding()
-        val platformNavigationBarBottom = with(LocalDensity.current) { platformStableBottomPx.toDp() }
-        val navigationBarBottom = maxOf(composeNavigationBarBottom,platformNavigationBarBottom)
+        val platformNavigationBarBottom = platformStableBottomPx?.let { with(LocalDensity.current) { it.toDp() } }
+        val navigationBarBottom = platformNavigationBarBottom ?: composeNavigationBarBottom
 
         BoxWithConstraints(Modifier.fillMaxWidth()
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))

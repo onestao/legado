@@ -323,11 +323,13 @@ class KnowledgeCastingUiDeviceTest {
             .map{it.second}.distinct()
     }
 
-    private fun physicalScroll(label:String,direction:Int,receipt:ScrollSwipe){
+    private fun physicalScroll(label:String,direction:Int,receipt:ScrollSwipe,found:()->Boolean):Boolean{
         val owned=checkNotNull(diagnosticCastingOwner)
         requireOwner();assertCastingOwner(owned.first,owned.second)
-        // Fresh exact candidate observation immediately before input.
-        assertTrue(scrollSwipeCandidates(label,direction).contains(receipt))
+        // The viewport can change while ownership is checked. Never inject a
+        // stale gesture or scroll an actionable target that has just appeared.
+        // A no-input rejection consumes the caller\'s existing bounded slot.
+        if(found()||!scrollSwipeCandidates(label,direction).contains(receipt))return false
         assertTrue(receipt.rootBounds.contains(receipt.viewport)&&receipt.viewport.contains(receipt.x,receipt.fromY)&&
             receipt.viewport.contains(receipt.x,receipt.toY))
         val down=SystemClock.uptimeMillis()
@@ -343,20 +345,28 @@ class KnowledgeCastingUiDeviceTest {
             inject(MotionEvent.ACTION_MOVE,receipt.fromY+(receipt.toY-receipt.fromY)*step/8)
         }
         inject(MotionEvent.ACTION_UP,receipt.toY)
+        return true
     }
 
     private fun revealScroll(label:String,found:()->Boolean){
         for(direction in listOf(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD,AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)){
             for(step in 0 until 8){
                 if(found())return
+                // A newly visible label may precede its matching checkbox/action
+                // semantics during a nested scroll. Wait briefly before moving it.
+                if(visibleNodes().singleOrNull{exact(it,label)}!=null){
+                    SystemClock.sleep(100)
+                    if(found())return
+                }
                 val choices=scrollSwipeCandidates(label,direction)
                 if(choices.isEmpty())break
                 val chosen=choices[step%choices.size]
                 SystemClock.sleep(100)
                 if(!scrollSwipeCandidates(label,direction).contains(chosen))continue
-                try{physicalScroll(label,direction,chosen)}
+                val injected=try{physicalScroll(label,direction,chosen,found)}
                 catch(t:Throwable){runCatching{captureOwnedPreActionFailure(label)};throw t}
-                SystemClock.sleep(350)
+                if(injected)SystemClock.sleep(350)
+                else if(found())return
             }
         }
     }

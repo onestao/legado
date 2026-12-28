@@ -243,7 +243,7 @@ except (AssertionError,OSError,ValueError,KeyError,TypeError,UnicodeError):
             m=re.fullmatch(r'\s*at '+re.escape(cls)+r'\.([A-Za-z0-9_]+)\(KnowledgeCastingUiDeviceTest\.kt:(\d{1,4})\)',line)
             allowed_methods={method,'requireOwner','offline','waitFor','text','click','groupCheck','explicitGroup','capture','assertCastingOwner','finishOwnedCasting','writeOwnedFailureReceipt','rememberFailure','runOwnedCasting','awaitGroupChecked','clickDialog','scrollFind','scrollClick','clickNode','poolCheck','visibleGroupCheck','visiblePrioritySwitch','prioritySwitch','enablePriority','refreshPoolAndWait','stablePoolCheckbox'}
             allowed_methods|={'labelTouchObservation','exactViewport','revealTouch','stableTouchReceipt','physicalTap','checkboxTouchObservation','priorityTouchObservation','stablePrioritySwitch','scrollSwipeCandidates','physicalScroll','revealScroll','scrollPoolCounter','poolCounters','verifySingleAutoPreview'}
-            if m and m.group(1) in allowed_methods and 1<=int(m.group(2))<=1024 and len(diag['fixtureFrames'])<8:
+            if m and m.group(1) in allowed_methods and 1<=int(m.group(2))<=1034 and len(diag['fixtureFrames'])<8:
                 diag['fixtureFrames'].append({'method':m.group(1),'line':int(m.group(2))})
     result.with_name('instrumentation-failure-classified.json').write_text(json.dumps(diag,indent=2)+'\n')
     sys.exit(1)
