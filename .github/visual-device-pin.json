@@ -1,27 +1,26 @@
 {
   "build_branch": "compose",
-  "build_run": 52337809245,
-  "build_head": "c85d20cf2b1177563a4a768355fdee870a1cef27",
+  "build_run": 52343220654,
+  "build_head": "4192bb0fe39f00ccd2c5784dc824aeef921ac4f8",
   "artifact_name": "legado-debug-apk-arm64-v8a",
-  "artifact_id": 18067254860,
-  "artifact_bytes": 60617649,
-  "artifact_digest": "sha256:4c323b0d1ac264bf1f719fbdba06ff4eb173a234b4907e6a667443c3ddedda17",
-  "apk_sha256": "0680b42e60ccad90b753b25e3623083698df8e0f3d4fe63006d4d401046bca34",
-  "apk_bytes": 66905252,
-  "version_code": 29974593,
-  "version_name": "3.26.12290033debug",
-  "device_suite": "scoped-speaking-remount-a12",
+  "artifact_id": 18071765705,
+  "artifact_bytes": 60617034,
+  "artifact_digest": "sha256:572233bb67d5cea843788f67bf6a50700776d63fc327f9cb18123ed14132b946",
+  "apk_sha256": "9b4c0e73699ca18a7ca76d92772413ab5cf23cf985338d561fd1e08a90be5a56",
+  "apk_bytes": 66905249,
+  "version_code": 29974623,
+  "version_name": "3.26.12290103debug",
+  "device_suite": "scoped-a12-fixture-repair",
   "instrumentation": {
     "artifact_name": "legado-device-tests-arm64-v8a",
-    "artifact_id": 18069335805,
-    "artifact_bytes": 3106994,
-    "artifact_digest": "sha256:17eb5513bb9863167007276b76b12504e0b05f9435cffd9fe2b60d5b5524630f",
-    "apk_sha256": "227e7c5b63511fcde965585aeaaf8f544e897ef2e2ace7eb587cf86388ee7e35",
-    "apk_bytes": 3219240,
+    "artifact_id": 18070483231,
+    "artifact_bytes": 3135056,
+    "artifact_digest": "sha256:ab9f800c60bbf0563a697c0341a5707d9c2a4111e0a16736c6eca5c73523f3dd",
+    "apk_sha256": "994782b8c3d1696004811c58c93b4ca275b6e827d9c07cc787d46a7276ade67c",
+    "apk_bytes": 3247177,
     "test_classes": {
-      "player-role-sheet-remount": "io.legado.app.ui.book.read.PlayerRoleSheetDeviceTest",
       "player-role-speaking": "io.legado.app.ui.book.read.PlayerRoleSpeakingDeviceTest",
-      "world-book-a12": "io.legado.app.ui.config.WorldBookBackDeviceTest"
+      "world-book-remainder-a12": "io.legado.app.ui.config.WorldBookBackDeviceTest"
     }
   }
 }
