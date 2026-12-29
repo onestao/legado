@@ -48,6 +48,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -333,9 +334,7 @@ fun ReadMenuActionBar(
         tonalElevation = 0.dp,
         shadowElevation = 0.dp
     ) {
-        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-            val sourceMaxWidth = (maxWidth / 3f).coerceIn(72.dp, 180.dp)
-
+        val rowContent: @Composable (Dp) -> Unit = { sourceMaxWidth ->
             Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -449,6 +448,16 @@ fun ReadMenuActionBar(
                 }
             }
         }
+        }
+        if (state.isLocalBook) {
+            // The source-width cap is never read by this branch. Compose the
+            // same row in a regular Box rather than subcomposing it in measure.
+            Box(modifier = Modifier.fillMaxWidth()) { rowContent(0.dp) }
+        } else {
+            // Source controls still use the exact actual viewport constraint.
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                rowContent((maxWidth / 3f).coerceIn(72.dp, 180.dp))
+            }
         }
     }
 }

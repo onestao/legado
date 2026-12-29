@@ -64,7 +64,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -118,8 +117,6 @@ import io.legado.app.lib.theme.primaryTextColor
 import io.legado.app.lib.theme.secondaryTextColor
 import io.legado.app.lib.theme.themeCardColorOrDefault
 import io.legado.app.lib.theme.rememberThemeUiPalette
-import io.legado.app.lib.theme.titleTypeface
-import io.legado.app.lib.theme.uiTypeface
 import io.legado.app.ui.book.read.config.rememberReaderMenuDialogStyle
 import io.legado.app.ui.book.read.config.ReaderSheetStyle
 import io.legado.app.ui.book.read.config.ReaderExactMemo
@@ -1151,7 +1148,8 @@ class ReadMenu @JvmOverloads constructor(
         val compositionColorTick = colorTick
         val compositionEpoch = presentationEpoch
         noteOpeningDetail("contentEnter", compositionEpoch)
-        val themeSignature = rememberThemeUiPalette().signature
+        // Preserve this composition's existing theme-palette observation.
+        rememberThemeUiPalette().signature
         val compositionBaseColor = menuBaseColor()
         val compositionThemeInputs = if (menuDrawWithheld) currentOpeningThemeInputs(compositionBaseColor) else null
         val originalStyle = rememberReadMenuStyle(compositionBaseColor)
@@ -1468,19 +1466,9 @@ class ReadMenu @JvmOverloads constructor(
                 !topMenuVisibility.targetState && !bottomMenuVisibility.targetState) post { finishMenuOut(token) }
         }
         noteOpeningDetail("fontStart", compositionEpoch)
-        val bodyFontFamily = remember(context, themeSignature) {
-            androidx.compose.ui.text.font.FontFamily(context.uiTypeface())
-        }
-        val titleFontFamily = remember(context, themeSignature) {
-            androidx.compose.ui.text.font.FontFamily(context.titleTypeface())
-        }
-
+        // LegadoComposeTheme already installs the reader's exact body font and typography.
         noteOpeningDetail("fontsReady", compositionEpoch)
 
-        CompositionLocalProvider(
-            androidx.compose.material3.LocalTextStyle provides
-                androidx.compose.material3.LocalTextStyle.current.copy(fontFamily = bodyFontFamily)
-        ) {
         Box(modifier = Modifier.fillMaxSize()) {
             ReaderMenuDismissLayer(topMenuVisibility.targetState || bottomMenuVisibility.targetState) { runMenuOut() }
 
@@ -1647,7 +1635,6 @@ class ReadMenu @JvmOverloads constructor(
                 })
             }
         }
-        } // CompositionLocalProvider
     }
 
     @OptIn(ExperimentalLayoutApi::class)

@@ -77,7 +77,9 @@ internal fun ReaderFloatingMenuSurface(
         shape=RoundedCornerShape(radius),
         color=if(backdrop==null) style.surface else Color.Transparent,
         contentColor=style.primaryText,
-        border=BorderStroke(if(eink) 1.dp else .75.dp,style.stroke),
+        // Glass already has a defined optical edge; retain the outline for
+        // no-backdrop solid mode and E-Ink only; do not toggle the rim on live readiness loss.
+        border=if(backdrop==null || eink) BorderStroke(if(eink) 1.dp else .75.dp,style.stroke) else null,
         tonalElevation=0.dp,
         shadowElevation=if(eink) 0.dp else 6.dp
     ) {
