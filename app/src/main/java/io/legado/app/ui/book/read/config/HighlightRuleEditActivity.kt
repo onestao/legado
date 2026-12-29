@@ -1,6 +1,9 @@
 package io.legado.app.ui.book.read.config
 
+import android.os.Build
 import android.os.Bundle
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.addCallback
 import android.content.Intent
 import android.view.View
 import androidx.viewbinding.ViewBinding
@@ -18,6 +21,7 @@ import io.legado.app.help.book.highlight.HighlightDocument
 import io.legado.app.help.book.highlight.HighlightMatcher
 import io.legado.app.help.book.highlight.HighlightRule
 import io.legado.app.help.book.highlight.HighlightRules
+import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.help.reader.ReaderAssetReferences
 import io.legado.app.help.reader.ReaderAssets
@@ -31,6 +35,13 @@ import kotlinx.coroutines.withContext
 import org.jsoup.nodes.Document
 
 class HighlightRuleEditActivity : BaseActivity<ViewBinding>() {
+    // Target-36 Android 16 defaults to real cross-activity Back. This editor
+    // has no explicit manifest opt-in, so keep older/e-ink roots unchanged.
+    private val nativeRootBack by lazy {
+        HighlightRuleEditorBackPolicy.usePlatformRoot(Build.VERSION.SDK_INT, AppConfig.isEInkMode)
+    }
+    override val usePlatformRootBack get() = nativeRootBack
+
     private lateinit var root: ComposeView
     override val binding: ViewBinding by lazy {
         root = ComposeView(this).apply {
@@ -52,6 +63,32 @@ class HighlightRuleEditActivity : BaseActivity<ViewBinding>() {
     private var assetLabelJob: Job? = null
     private var pendingFont: String? = null
     private var pendingImage: String? = null
+    private var openingRule: HighlightRule? = null
+    private var openingSample = ""
+    // A recreated dirty draft may not have its exact original baseline. Never
+    // label it clean; no duplicate draft data is placed in the state bundle.
+    private var restoredDirty = false
+    private var localBackGuard: OnBackPressedCallback? = null
+
+    private fun isDirty(): Boolean = HighlightRuleEditorBackPolicy.isDirty(
+        loaded, restoredDirty, rule == openingRule, sample == openingSample
+    )
+
+    private fun updateBackGuard() {
+        localBackGuard?.isEnabled = HighlightRuleEditorBackPolicy.interceptBack(
+            nativeRootBack, isDirty(), saving, selectingAsset
+        )
+    }
+
+    // Existing toolbar Back refuses while saving. Preserve lower API/e-ink
+    // root fallback; close the app-exit bypass for this native admission.
+    override fun finish() {
+        if (HighlightRuleEditorBackPolicy.canExit(nativeRootBack, saving)) super.finish()
+    }
+
+    override fun finishAfterTransition() {
+        if (HighlightRuleEditorBackPolicy.canExit(nativeRootBack, saving)) super.finishAfterTransition()
+    }
     private val fontPicker = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == RESULT_OK) {
             pendingFont = result.data?.getStringExtra("assetId")
@@ -71,6 +108,13 @@ class HighlightRuleEditActivity : BaseActivity<ViewBinding>() {
     private val colorLabels = listOf("阅读强调色", "红色", "橙色", "黄色", "绿色", "青色", "蓝色", "紫色", "粉色", "棕色", "灰色")
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
+        if (nativeRootBack) {
+            localBackGuard = onBackPressedDispatcher.addCallback(this, false) {
+                // Dirty committed Back keeps the existing discard/finish behavior.
+                finish()
+            }
+        }
+        updateBackGuard()
         if (pendingFont == null) pendingFont = savedInstanceState?.getString("pendingFont")
         if (pendingImage == null) pendingImage = savedInstanceState?.getString("pendingImage")
         root.setContent {
@@ -83,18 +127,19 @@ class HighlightRuleEditActivity : BaseActivity<ViewBinding>() {
                     if (ready) {
                         val changedCss = edited.styleCssText != rule.styleCssText
                         rule = edited
+                        updateBackGuard()
                         if (changedCss) updateAssetLabels()
                     }
                 },
-                onSampleChange = { if (ready) sample = it },
+                onSampleChange = { if (ready) { sample = it; updateBackGuard() } },
                 onType = {
                     if (ready) showComposeChoiceListDialog(getString(R.string.highlight_rule_type), typeLabels) {
-                        if (ready) rule = rule.copy(styleType = types[it])
+                        if (ready) { rule = rule.copy(styleType = types[it]); updateBackGuard() }
                     }
                 },
                 onColor = {
                     if (ready) showComposeChoiceListDialog(getString(R.string.highlight_rule_color), colorLabels) {
-                        if (ready) rule = rule.copy(styleColorType = colors[it])
+                        if (ready) { rule = rule.copy(styleColorType = colors[it]); updateBackGuard() }
                     }
                 },
                 onFont = {
@@ -123,7 +168,12 @@ class HighlightRuleEditActivity : BaseActivity<ViewBinding>() {
                     keyword = rule.keyword.take(16384), styleCssText = rule.styleCssText.take(32768)
                 )
                 sample = (savedInstanceState?.getString("sample") ?: getString(R.string.highlight_rule_sample_text)).take(4096)
+                openingRule = rule
+                openingSample = sample
+                restoredDirty = saved != null &&
+                    savedInstanceState?.getBoolean("predictiveBackDirty", true) == true
                 loaded = true
+                updateBackGuard()
                 updateAssetLabels()
                 applyAssetSelection()
                 preview(showError = false)
@@ -159,10 +209,12 @@ class HighlightRuleEditActivity : BaseActivity<ViewBinding>() {
         pendingFont?.let { id ->
             pendingFont = null
             rule = rule.copy(styleCssText = ReaderAssetReferences.withFont(rule.styleCssText, id.ifEmpty { null }).take(32768))
+            updateBackGuard()
             updateAssetLabels(); preview(showError = false)
         }
         pendingImage?.let { id ->
             selectingAsset = true
+            updateBackGuard()
             lifecycleScope.launch {
                 try {
                     val asset = withContext(Dispatchers.IO) { if (id.isEmpty()) null else
@@ -175,6 +227,7 @@ class HighlightRuleEditActivity : BaseActivity<ViewBinding>() {
                     toastOnUi(error.localizedMessage)
                 } finally {
                     selectingAsset = false
+                    updateBackGuard()
                     if (!isDestroyed) preview(showError = false)
                 }
             }
@@ -197,6 +250,7 @@ class HighlightRuleEditActivity : BaseActivity<ViewBinding>() {
             listOfNotNull(invalid?.let { "表达式不可用：" + it },
                 if (value.styleCssText.contains("reeden-font:", true)) "未附带 Reeden 字体，使用当前阅读字体" else null)
         saving = true
+        updateBackGuard()
         lifecycleScope.launch {
             try {
                 withContext(Dispatchers.IO) {
@@ -206,13 +260,14 @@ class HighlightRuleEditActivity : BaseActivity<ViewBinding>() {
                     else HighlightRules.store.update(id) { updated }
                 }
                 setResult(RESULT_OK)
-                finish()
+                super.finish() // this exact successful save owns the terminal exit
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 toastOnUi(error.localizedMessage)
             } finally {
                 saving = false
-                }
+                updateBackGuard()
+            }
         }
     }
 
@@ -258,6 +313,7 @@ class HighlightRuleEditActivity : BaseActivity<ViewBinding>() {
         if (loaded) {
             outState.putString("draft", Gson().toJson(draft()))
             outState.putString("sample", sample)
+            outState.putBoolean("predictiveBackDirty", isDirty())
         }
         super.onSaveInstanceState(outState)
     }

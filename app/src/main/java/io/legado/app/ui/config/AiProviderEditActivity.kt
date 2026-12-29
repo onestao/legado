@@ -1,10 +1,13 @@
 package io.legado.app.ui.config
 
 import io.legado.app.ui.widget.compose.setLegadoContent
+import android.os.Build
 import android.os.Bundle
 import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.addCallback
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -51,6 +54,11 @@ import kotlinx.coroutines.withContext
 
 class AiProviderEditActivity : BaseActivity<ViewBinding>() {
 
+    // The editor has no explicit older manifest opt-in; only the target-36
+    // default on Android 16 is admitted here, and only for a clean config tab.
+    override val usePlatformRootBack: Boolean
+        get() = AiProviderEditorBackPolicy.usePlatformRoot(Build.VERSION.SDK_INT, AppConfig.isEInkMode)
+
     // ── Compose state ────────────────────────────────────────────────────────
     private var currentTab by mutableStateOf(TAB_CONFIG)
     private var providerName by mutableStateOf("")
@@ -69,6 +77,35 @@ class AiProviderEditActivity : BaseActivity<ViewBinding>() {
     private var preset by mutableStateOf<AiProviderPreset?>(null)
     private var loadedProvider: AiProviderConfig? = null
     private var fetchingModels = false
+
+    // This is an in-memory opening form comparison, not persisted credentials
+    // or the saved-provider CAS/model scope. Never log these values.
+    private var openingBackForm: List<Any>? = null
+    private var localBackCallback: OnBackPressedCallback? = null
+
+    private fun backFormValues(): List<Any> = listOf(
+        providerName, providerBaseUrl, providerApiKey, providerHeaders, promptCache, apiMode
+    )
+
+    private fun updateBackGuard() {
+        localBackCallback?.isEnabled = AiProviderEditorBackPolicy.interceptBack(
+            opening = openingBackForm,
+            current = backFormValues(),
+            configTab = currentTab == TAB_CONFIG,
+            fetching = fetchingModels
+        )
+    }
+
+    private fun resetBackBaseline() {
+        if (localBackCallback == null) return
+        openingBackForm = backFormValues()
+        updateBackGuard()
+    }
+
+    private inline fun editProviderDraft(update: () -> Unit) {
+        update()
+        updateBackGuard()
+    }
 
     // Minimal ViewBinding shim: BaseActivity requires a ViewBinding.
     // We supply a plain LinearLayout that hosts the ComposeView.
@@ -113,6 +150,12 @@ class AiProviderEditActivity : BaseActivity<ViewBinding>() {
         if (providerId == null) preset?.let { selected ->
             providerName = selected.name
             providerBaseUrl = selected.baseUrl
+        }
+        if (usePlatformRootBack) {
+            // The model tab retains the ordinary root callback semantics;
+            // enabled child selection/dialog callbacks remain their own owners.
+            localBackCallback = onBackPressedDispatcher.addCallback(this, true) { finish() }
+            resetBackBaseline()
         }
         reloadModels()
     }
@@ -169,20 +212,20 @@ class AiProviderEditActivity : BaseActivity<ViewBinding>() {
                 if (providerId == null) preset?.let { AiProviderPresetHint(it) }
                 AiProviderConfigTab(
                     name = providerName,
-                    onNameChange = { providerName = it },
+                    onNameChange = { value -> editProviderDraft { providerName = value } },
                     baseUrl = providerBaseUrl,
-                    onBaseUrlChange = { providerBaseUrl = it },
+                    onBaseUrlChange = { value -> editProviderDraft { providerBaseUrl = value } },
                     apiKey = providerApiKey,
-                    onApiKeyChange = { providerApiKey = it },
+                    onApiKeyChange = { value -> editProviderDraft { providerApiKey = value } },
                     headers = providerHeaders,
-                    onHeadersChange = { providerHeaders = it },
+                    onHeadersChange = { value -> editProviderDraft { providerHeaders = value } },
                     apiModeLabel = "${stringResource(R.string.ai_api_mode)}: " + stringResource(
                         if (apiMode == AI_API_MODE_RESPONSES) R.string.ai_provider_mode_responses
                         else R.string.ai_provider_mode_chat
                     ),
                     onApiModeClick = { showApiModeSelector() },
                     promptCache = promptCache,
-                    onPromptCacheChange = { promptCache = it },
+                    onPromptCacheChange = { value -> editProviderDraft { promptCache = value } },
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -209,6 +252,7 @@ class AiProviderEditActivity : BaseActivity<ViewBinding>() {
     private fun switchTab(tab: String) {
         if (tab == TAB_MODEL && currentSavedProvider() == null) return
         currentTab = tab
+        updateBackGuard()
         if (tab == TAB_MODEL) reloadModels()
     }
 
@@ -237,7 +281,7 @@ class AiProviderEditActivity : BaseActivity<ViewBinding>() {
                 negativeText = getString(R.string.cancel),
                 onSelected = { index ->
                     modes.getOrNull(index)?.let { selectedMode ->
-                        apiMode = selectedMode
+                        editProviderDraft { apiMode = selectedMode }
                     }
                 }
             )
@@ -318,6 +362,8 @@ class AiProviderEditActivity : BaseActivity<ViewBinding>() {
             apiMode = normalizeApiMode(saved.apiMode)
             bindProvider(saved)
             preset = null
+            // Only the already successful save/rebind resets local Back admission.
+            resetBackBaseline()
             notifyAiConfigChanged()
             if (showToast) toastOnUi(R.string.ai_provider_saved)
             reloadModels()
@@ -525,6 +571,7 @@ class AiProviderEditActivity : BaseActivity<ViewBinding>() {
             toastOnUi(R.string.ai_preset_url_invalid); return
         }
         fetchingModels = true
+        updateBackGuard()
         waitDialog.setText(R.string.loading)
         waitDialog.show()
         lifecycleScope.launch {
@@ -536,6 +583,7 @@ class AiProviderEditActivity : BaseActivity<ViewBinding>() {
                 Result.failure(error)
             } finally {
                 fetchingModels = false
+                updateBackGuard()
                 waitDialog.dismiss()
             }
             if (!ownsModelScope(provider)) {

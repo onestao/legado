@@ -3,11 +3,13 @@ package io.legado.app.ui.book.read.config
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.text.InputType
 import android.text.TextWatcher
 import android.view.View
 import android.widget.EditText
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.addCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
@@ -27,6 +29,7 @@ import io.legado.app.data.entities.ParagraphRule
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.Book
 import io.legado.app.help.CacheManager
+import io.legado.app.help.config.AppConfig
 import io.legado.app.help.book.BookHelp
 import io.legado.app.help.book.ParagraphRuleProcessor
 import io.legado.app.lib.theme.view.ThemeEditText
@@ -55,6 +58,13 @@ import java.util.UUID
 
 /** Compose shell around the existing professional native editors. */
 class ParagraphRuleEditActivity : BaseActivity<ViewBinding>() {
+    // No explicit manifest opt-in for this editor. Target-36 Android 16
+    // supplies real cross-activity Back; retain the legacy/e-ink root.
+    private val nativeRootBack by lazy {
+        ParagraphRuleEditorBackPolicy.usePlatformRoot(Build.VERSION.SDK_INT, AppConfig.isEInkMode)
+    }
+    override val usePlatformRootBack get() = nativeRootBack
+
     private val composeRoot by lazy {
         ComposeView(this).apply {
             id = R.id.compose_root
@@ -71,6 +81,52 @@ class ParagraphRuleEditActivity : BaseActivity<ViewBinding>() {
     private var parsingPaste by mutableStateOf(false)
     private var bindToken = 0
     private var loadJob: Job? = null
+    private var nativeBackGuard: OnBackPressedCallback? = null
+    // Debug can invoke scripts/source work and asynchronously show dialogs.
+    // Conservatively keep its legacy Back owner for this editor session.
+    private var debugStarted = false
+
+    private fun hasDraftChanges(): Boolean {
+        val original = draft.original ?: return false
+        // Compare the actual editor fields (including raw timeout and whitespace),
+        // not snapshot() whose updateTime changes and whose name is trimmed.
+        return ParagraphRuleEditorBackPolicy.fieldsChanged(
+            listOf(
+                original.name, original.loginUrl, original.loginUi,
+                original.validTimeout().toString(), original.script, original.jsLib
+            ),
+            ParagraphEditField.entries.map(draft::text),
+            original.enabledCookieJar,
+            draft.cookie
+        )
+    }
+
+    private fun refreshNativeBack() {
+        val guard = nativeBackGuard ?: return
+        guard.isEnabled = ParagraphRuleEditorBackPolicy.interceptBack(
+            hasDraftChanges(), draft.pending != null, parsingPaste, draft.saving, draft.saved, debugStarted
+        )
+    }
+
+    // The native route must not let an ordinary finish overtake an actual save
+    // or the existing RESULT_OK delivery. Legacy routes retain their behavior.
+    private fun canExitHere(): Boolean = nativeBackGuard == null ||
+        ParagraphRuleEditorBackPolicy.canExit(draft.saving, draft.saved)
+
+    override fun finish() {
+        if (canExitHere()) super.finish()
+    }
+
+    override fun finishAfterTransition() {
+        if (canExitHere()) super.finishAfterTransition()
+    }
+
+    private fun finishSavedResult() {
+        if (draft.saved && !isFinishing) {
+            setResult(Activity.RESULT_OK)
+            super.finish() // only the existing successful result owns this exit
+        }
+    }
 
     private val textEditLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val request = draft.pending ?: return@registerForActivityResult
@@ -114,7 +170,16 @@ class ParagraphRuleEditActivity : BaseActivity<ViewBinding>() {
     }
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
-        onBackPressedDispatcher.addCallback(this) { if (!draft.saving) finish() }
+        debugStarted = savedInstanceState?.getBoolean("paragraphEditorDebugStarted", false) == true
+        if (nativeRootBack) {
+            nativeBackGuard = onBackPressedDispatcher.addCallback(this, false) {
+                // Dirty committed Back keeps the existing discard/finish behavior.
+                finish()
+            }
+            refreshNativeBack()
+        } else {
+            onBackPressedDispatcher.addCallback(this) { if (!draft.saving) finish() }
+        }
         if (savedInstanceState?.getBoolean("hadParagraphDraft") == true && draft.original == null) {
             toastOnUi(R.string.paragraph_editor_draft_lost)
             finish()
@@ -122,10 +187,12 @@ class ParagraphRuleEditActivity : BaseActivity<ViewBinding>() {
         }
         composeRoot.setLegadoContent {
             LaunchedEffect(draft.saved) {
-                if (draft.saved && !isFinishing) {
-                    setResult(Activity.RESULT_OK)
-                    finish()
-                }
+                finishSavedResult()
+            }
+            // Save admission is synchronous in save()/onActivityCreated; this
+            // effect only settles the retained model's asynchronous terminal state.
+            LaunchedEffect(draft.saving, draft.saved) {
+                refreshNativeBack()
             }
             LaunchedEffect(draft.saveError) {
                 draft.saveError?.let { error ->
@@ -138,7 +205,12 @@ class ParagraphRuleEditActivity : BaseActivity<ViewBinding>() {
                 ready = canInteract(), loading = loading || parsingPaste, saving = draft.saving,
                 cookie = draft.cookie, loadFailed = loadFailed,
                 onMount = ::createEditor, onRelease = ::releaseEditor,
-                onCookie = { if (canInteract()) draft.cookie = it },
+                onCookie = {
+                    if (canInteract()) {
+                        draft.cookie = it
+                        refreshNativeBack()
+                    }
+                },
                 onExpand = ::onFullEditClicked, onSave = ::save,
                 onDebug = ::debugRule, onCopy = ::copyRule, onPaste = ::pasteRule,
                 onHelp = { showHelp("paragraphRuleHelp") },
@@ -206,6 +278,7 @@ class ParagraphRuleEditActivity : BaseActivity<ViewBinding>() {
         listeners[view] = view.addTextChangedListener(afterTextChanged = { text ->
             if (canInteract() && editors[field] === view) {
                 draft.setText(field, text?.toString().orEmpty())
+                refreshNativeBack()
             }
         })
         view.setOnFocusChangeListener { v, hasFocus ->
@@ -229,6 +302,9 @@ class ParagraphRuleEditActivity : BaseActivity<ViewBinding>() {
     private fun allMounted() = editors.size == ParagraphEditField.entries.size
 
     private fun updateEditorEnabled() {
+        // All pending child, paste/rebind, and explicit save admissions reach
+        // this method on the UI thread before returning to the event loop.
+        refreshNativeBack()
         val enabled = canInteract()
         editors.values.forEach { it.isEnabled = enabled }
     }
@@ -310,6 +386,8 @@ class ParagraphRuleEditActivity : BaseActivity<ViewBinding>() {
 
     private fun debugRule() {
         if (!canInteract()) return
+        debugStarted = true
+        refreshNativeBack()
         val debugRule = draft.snapshot()
         lifecycleScope.launch {
             val pair = withContext(Dispatchers.IO) {
@@ -442,6 +520,7 @@ class ParagraphRuleEditActivity : BaseActivity<ViewBinding>() {
     override fun onSaveInstanceState(outState: Bundle) {
         captureCursors()
         outState.putBoolean("hadParagraphDraft", draft.original != null)
+        outState.putBoolean("paragraphEditorDebugStarted", debugStarted)
         super.onSaveInstanceState(outState)
     }
 

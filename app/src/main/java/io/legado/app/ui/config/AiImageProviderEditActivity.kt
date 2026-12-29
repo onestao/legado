@@ -4,8 +4,11 @@ import io.legado.app.ui.widget.compose.setLegadoContent
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.view.ViewGroup
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.addCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -26,6 +29,11 @@ import io.legado.app.utils.viewbindingdelegate.viewBinding
 
 class AiImageProviderEditActivity : BaseActivity<ActivityAiImageProviderEditBinding>() {
 
+    // The editor has no older per-activity manifest opt-in. Target 36's
+    // Android 16 default allows native cross-activity Back for clean drafts.
+    override val usePlatformRootBack: Boolean
+        get() = AiImageProviderEditorBackPolicy.usePlatformRoot(Build.VERSION.SDK_INT, AppConfig.isEInkMode)
+
     override val binding by viewBinding(ActivityAiImageProviderEditBinding::inflate)
     private var providerId: String? = null
 
@@ -44,14 +52,32 @@ class AiImageProviderEditActivity : BaseActivity<ActivityAiImageProviderEditBind
     private var jsLibText by mutableStateOf("")
     private var editingField: Field = Field.PARAMS
 
+    // Only in-memory opening form values; never persist or log credentials.
+    private var backPolicy: AiImageProviderEditorBackPolicy? = null
+    private var dirtyBackCallback: OnBackPressedCallback? = null
+
+    private fun formValues(): List<Any> = listOf(
+        nameText, baseUrlText, apiKeyText, modelText, headersText, timeoutText,
+        enabledState, providerType, paramsText, stylePromptText, scriptText, jsLibText
+    )
+
+    private inline fun editDraft(update: () -> Unit) {
+        update()
+        // Update ownership in the same main-thread event as the edit, not
+        // later via a Compose effect.
+        backPolicy?.let { dirtyBackCallback?.isEnabled = it.interceptBack(formValues()) }
+    }
+
     private val codeEditLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode != Activity.RESULT_OK) return@registerForActivityResult
         val text = result.data?.getStringExtra("text") ?: return@registerForActivityResult
-        when (editingField) {
-            Field.PARAMS -> paramsText = text
-            Field.STYLE_PROMPT -> stylePromptText = text
-            Field.SCRIPT -> scriptText = text
-            Field.JS_LIB -> jsLibText = text
+        editDraft {
+            when (editingField) {
+                Field.PARAMS -> paramsText = text
+                Field.STYLE_PROMPT -> stylePromptText = text
+                Field.SCRIPT -> scriptText = text
+                Field.JS_LIB -> jsLibText = text
+            }
         }
     }
 
@@ -61,6 +87,12 @@ class AiImageProviderEditActivity : BaseActivity<ActivityAiImageProviderEditBind
         val provider = currentProvider()
         if (provider != null) providerType = provider.type
         bind(provider)
+        if (usePlatformRootBack) {
+            backPolicy = AiImageProviderEditorBackPolicy(formValues())
+            // A committed ordinary Back still discards drafts, as before.
+            // Cancellation has no mutation; IME and modal windows own their Back.
+            dirtyBackCallback = onBackPressedDispatcher.addCallback(this, false) { finish() }
+        }
         initComposeContent()
     }
 
@@ -84,19 +116,19 @@ class AiImageProviderEditActivity : BaseActivity<ActivityAiImageProviderEditBind
                 val isOpenAi = providerType == AiImageProviderConfig.TYPE_OPENAI
                 AiImageProviderEditScreen(
                     name = nameText,
-                    onNameChange = { nameText = it },
+                    onNameChange = { value -> editDraft { nameText = value } },
                     baseUrl = baseUrlText,
-                    onBaseUrlChange = { baseUrlText = it },
+                    onBaseUrlChange = { value -> editDraft { baseUrlText = value } },
                     apiKey = apiKeyText,
-                    onApiKeyChange = { apiKeyText = it },
+                    onApiKeyChange = { value -> editDraft { apiKeyText = value } },
                     model = modelText,
-                    onModelChange = { modelText = it },
+                    onModelChange = { value -> editDraft { modelText = value } },
                     headers = headersText,
-                    onHeadersChange = { headersText = it },
+                    onHeadersChange = { value -> editDraft { headersText = value } },
                     timeout = timeoutText,
-                    onTimeoutChange = { timeoutText = it },
+                    onTimeoutChange = { value -> editDraft { timeoutText = value } },
                     enabled = enabledState,
-                    onEnabledChange = { enabledState = it },
+                    onEnabledChange = { value -> editDraft { enabledState = value } },
                     providerType = providerType,
                     isOpenAi = isOpenAi,
                     onTypeClick = { selectType() },
@@ -155,10 +187,12 @@ class AiImageProviderEditActivity : BaseActivity<ActivityAiImageProviderEditBind
                 getString(R.string.ai_image_provider_js)
             )
         ) { index ->
-            providerType = if (index == 0) {
-                AiImageProviderConfig.TYPE_OPENAI
-            } else {
-                AiImageProviderConfig.TYPE_JS
+            editDraft {
+                providerType = if (index == 0) {
+                    AiImageProviderConfig.TYPE_OPENAI
+                } else {
+                    AiImageProviderConfig.TYPE_JS
+                }
             }
         }
     }
