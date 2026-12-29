@@ -536,6 +536,7 @@ class ReadMenu @JvmOverloads constructor(
             return // hidden or otherwise non-admitted traversal
         }
         clearStagedEntranceCommitObservation()
+        val firstCommitReceipt = io.legado.app.BuildConfig.DEBUG && stagedEntranceCommitMs == null
         if (io.legado.app.BuildConfig.DEBUG) {
             stagedEntranceCommitMs = committedAt
             val observed = firstCommitObserverForTest
@@ -543,6 +544,10 @@ class ReadMenu @JvmOverloads constructor(
             if (observed?.first == ticket.epoch) observed.second(committedAt)
         }
         startStagedEntranceAfterCommit()
+        if (io.legado.app.BuildConfig.DEBUG && firstCommitReceipt &&
+            presentationStarted && presentationEpoch == ticket.epoch && closeEpoch == null)
+            android.util.Log.d("LegadoReaderMenuMotion",
+                "epoch=${ticket.epoch} frameCommit=$committedAt motionStart=${stagedEntranceStartedMs ?: -1L}")
     }
 
     private fun startStagedEntranceAfterCommit() {
@@ -751,11 +756,22 @@ class ReadMenu @JvmOverloads constructor(
     )
     private val openingAppearanceMemo = ReaderExactMemo<OpeningAppearanceKey, OpeningAppearanceValues?>()
 
-    private fun memoizedOpeningAppearance(style: AppDialogStyle, opacity: Int): ReaderMenuGlassAppearance? {
+    private fun memoizedOpeningAppearance(style: AppDialogStyle, opacity: Int,
+        slot: ReaderMenuGlassSlot, epoch: Long): ReaderMenuGlassAppearance? {
         val key = OpeningAppearanceKey(style.surface,style.fieldSurface,style.primaryText,
             style.secondaryText,style.accent,style.onAccent,opacity)
+        if (io.legado.app.BuildConfig.DEBUG)
+            noteOpeningExtraDetail(epoch,if (slot == ReaderMenuGlassSlot.TOP) 7 else 8)
         val values = openingAppearanceMemo.get(key) {
-            readerAdaptiveAppearance(style,opacity)?.let {
+            // The compute lambda runs only on a real exact-key miss. Do not
+            // include memo lookup or result mapping in the solver interval.
+            val entered = if (io.legado.app.BuildConfig.DEBUG)
+                noteOpeningExtraDetail(epoch,if (slot == ReaderMenuGlassSlot.TOP) 0 else 2)
+                else false
+            val solved = readerAdaptiveAppearance(style,opacity)
+            if (io.legado.app.BuildConfig.DEBUG && entered)
+                noteOpeningExtraDetail(epoch,if (slot == ReaderMenuGlassSlot.TOP) 1 else 3)
+            solved?.let {
                 OpeningAppearanceValues(it.style.primaryText,it.style.secondaryText,it.style.accent,
                     it.style.onAccent,it.tint,it.adjustedForeground)
             }
@@ -895,6 +911,34 @@ class ReadMenu @JvmOverloads constructor(
         val stageSummaryLogged: Boolean = false
     )
     private var openingStageTrace: OpeningStageTrace? = null
+    // DEBUG-only fixed slots: top solver entry/return (0/1), bottom
+    // solver entry/return (2/3), top viewport subcomposition (4),
+    // top native-host composition (5), first positive top size (6),
+    // top/bottom memo lookup (7/8). First observations, not CPU time.
+    // No style keys, book names, pixels, or mutable Compose state.
+    private var openingExtraDetail: LongArray? = null
+
+    private fun noteOpeningExtraDetail(epoch: Long, index: Int): Boolean {
+        if (!io.legado.app.BuildConfig.DEBUG || !presentationStarted ||
+            epoch != presentationEpoch || closeEpoch != null || firstVisibleFrame != null ||
+            openingPhase == ReaderMenuOpeningPhase.LEGACY_SOLID || index !in 0..8) return false
+        val marks = openingExtraDetail ?: return false
+        if (marks[index] >= 0L) return false
+        marks[index] = SystemClock.uptimeMillis()
+        return true
+    }
+
+    private fun logOpeningExtraDetail(epoch: Long) {
+        if (!io.legado.app.BuildConfig.DEBUG || !presentationStarted ||
+            epoch != presentationEpoch || closeEpoch != null || firstVisibleFrame == null ||
+            openingPhase == ReaderMenuOpeningPhase.LEGACY_SOLID) return
+        val m = openingExtraDetail ?: return
+        android.util.Log.d("LegadoReaderMenuDetail",
+            "epoch=$epoch topMemoLookup=${m[7]} bottomMemoLookup=${m[8]} " +
+                "topSolverEnter=${m[0]} topSolverReturn=${m[1]} " +
+                "bottomSolverEnter=${m[2]} bottomSolverReturn=${m[3]} " +
+                "topViewportEnter=${m[4]} topHostEnter=${m[5]} topFirstSize=${m[6]}")
+    }
     internal val openingStagesForTest: OpeningStageTrace?
         get() = if (io.legado.app.BuildConfig.DEBUG) openingStageTrace else null
 
@@ -1035,7 +1079,10 @@ class ReadMenu @JvmOverloads constructor(
             firstVisibleObserverForTest?.epoch != presentationEpoch)
             cancelFirstVisibleFrameForTest()
         presentationStartedMs = SystemClock.uptimeMillis()
-        if (io.legado.app.BuildConfig.DEBUG) openingStageTrace = OpeningStageTrace()
+        if (io.legado.app.BuildConfig.DEBUG) {
+            openingStageTrace = OpeningStageTrace()
+            openingExtraDetail = LongArray(9) { -1L }
+        }
         firstVisibleMs = null
         firstVisibleTopRevision = null
         firstVisibleBottomRevision = null
@@ -1111,6 +1158,7 @@ class ReadMenu @JvmOverloads constructor(
         if (io.legado.app.BuildConfig.DEBUG && visibility == VISIBLE && committedFrame != null) {
             visibleDraws++
             if (firstVisibleFrame == null) {
+                val firstVisibleEpoch = presentationEpoch
                 firstVisibleFrame = committedFrame
                 firstVisibleMs = SystemClock.uptimeMillis()
                 val observer = firstVisibleObserverForTest
@@ -1124,6 +1172,7 @@ class ReadMenu @JvmOverloads constructor(
                     "topReady=${firstVisibleFrame?.topReady} bottomReady=${firstVisibleFrame?.bottomReady} " +
                     "topRevision=$firstVisibleTopRevision bottomRevision=$firstVisibleBottomRevision " +
                     "fallback=$initialFallbackReason suppressedDraws=$suppressedDraws")
+                logOpeningExtraDetail(firstVisibleEpoch)
             }
         }
         noteStagedEntranceDraw(canvas.isHardwareAccelerated)
@@ -1216,7 +1265,7 @@ class ReadMenu @JvmOverloads constructor(
         }
         val topAppearance = if (unavailable == null && topSetting.strength != UiGlassBlurStrength.OFF)
             remember(style,topSetting.opacityPercent) {
-                memoizedOpeningAppearance(style,topSetting.opacityPercent)
+                memoizedOpeningAppearance(style,topSetting.opacityPercent,ReaderMenuGlassSlot.TOP,compositionEpoch)
             } else null
         val bottomAppearance = if (unavailable == null && bottomSetting.strength != UiGlassBlurStrength.OFF) {
             // Same exact appearance input is common for linked surfaces;
@@ -1224,7 +1273,7 @@ class ReadMenu @JvmOverloads constructor(
             if (topSetting.strength != UiGlassBlurStrength.OFF &&
                 topSetting.opacityPercent == bottomSetting.opacityPercent) topAppearance
             else remember(style,bottomSetting.opacityPercent) {
-                memoizedOpeningAppearance(style,bottomSetting.opacityPercent)
+                memoizedOpeningAppearance(style,bottomSetting.opacityPercent,ReaderMenuGlassSlot.BOTTOM,compositionEpoch)
             }
         } else null
         noteOpeningDetail("appearanceReady", compositionEpoch)
@@ -1522,6 +1571,8 @@ class ReadMenu @JvmOverloads constructor(
                     Spacer(Modifier.fillMaxWidth().height(statusBarHeight).background(style.surface))
                     BoxWithConstraints(Modifier.fillMaxWidth()
                         .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
+                        if (io.legado.app.BuildConfig.DEBUG)
+                            noteOpeningExtraDetail(compositionEpoch,4)
                         val sideInset = when {
                             AppConfig.isEInkMode || maxWidth < 320.dp -> 0.dp
                             maxWidth < 350.dp -> 4.dp
@@ -1536,10 +1587,16 @@ class ReadMenu @JvmOverloads constructor(
                                 topMenuCoordinatesForOpening = coordinates
                             }
                             .onSizeChanged {
-                                if (io.legado.app.BuildConfig.DEBUG) noteOpeningMeasure(ReaderMenuGlassSlot.TOP,it)
+                                if (io.legado.app.BuildConfig.DEBUG) {
+                                    noteOpeningMeasure(ReaderMenuGlassSlot.TOP,it)
+                                    if (it.width > 0 && it.height > 0)
+                                        noteOpeningExtraDetail(compositionEpoch,6)
+                                }
                                 if (measuredTop != it) measuredTop = it
                             }) {
                             if (mountTopHost && topAppearance != null) {
+                                if (io.legado.app.BuildConfig.DEBUG)
+                                    noteOpeningExtraDetail(compositionEpoch,5)
                                 ReaderMenuGlassLayer(controller, ReaderMenuGlassSlot.TOP, topStrength,
                                     style.surface, topAppearance.tint, topRadius,topTintPrepared,
                                     prepareUnboundChildForTest = prepareUnboundGlassChild,

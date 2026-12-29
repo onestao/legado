@@ -47,10 +47,12 @@ import top.yukonga.miuix.kmp.basic.TabRowWithContour as MiuixTabRowWithContour
 import top.yukonga.miuix.kmp.basic.TabRowDefaults as MiuixTabRowDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.neverEqualPolicy
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -98,6 +100,9 @@ import io.legado.app.ui.widget.compose.appSettingPanelBackground
 import io.legado.app.ui.widget.compose.rememberAppManagementPalette
 import io.legado.app.ui.book.read.epub.EpubTocNavigationPolicy
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.CancellationException
+import java.util.concurrent.Callable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -129,23 +134,65 @@ fun TocComposeScreen(
         var selectedPage by remember { mutableStateOf(TocPage.Chapters) }
         var searchQuery by remember { mutableStateOf("") }
         var refreshTick by remember { mutableIntStateOf(0) }
+        var intentTick by remember { mutableIntStateOf(0) }
+        var queryRevision by remember { mutableIntStateOf(0) }
+        var chapterQueryRevision by remember { mutableIntStateOf(-1) }
+        val gate = remember { TocSearchPublicationGate() }
+        var committedBookTicket by remember { mutableStateOf<TocSearchBookTicket?>(null) }
+        var committedProjection by remember { mutableStateOf<TocSearchRequest?>(null) }
+        val manualScroll = remember { TocManualScrollOwner() }
+        fun pageNow() = if (selectedPage == TocPage.Chapters) TocSearchPage.Chapters else TocSearchPage.Bookmarks
+        fun inputNow() = TocSearchBookInput(bookUrl, refreshTick, contentRefreshTick)
+        fun changeQuery(next: String) {
+            if (searchQuery == next) return
+            manualScroll.cancel()
+            gate.queryOrPageChanged()
+            searchQuery = next
+            queryRevision++
+            intentTick++
+        }
+        fun changePage(next: TocPage) {
+            if (selectedPage == next) return
+            manualScroll.cancel()
+            gate.queryOrPageChanged()
+            selectedPage = next
+            intentTick++
+        }
+        fun refreshBook() {
+            manualScroll.cancel()
+            gate.refresh()
+            refreshTick++
+        }
+        val observedInput = inputNow()
+        // Read only the last committed lease during composition. A speculative
+        // composition must never mutate the gate that owns currently shown rows.
+        val bookTicket = committedBookTicket?.takeIf { it.input == observedInput }
+        fun bookMatches() = bookTicket != null && gate.bookMatches(bookTicket, inputNow())
+        var chapterPublication by remember { mutableStateOf<TocSearchPublication?>(null) }
+        var bookmarkPublication by remember { mutableStateOf<TocSearchPublication?>(null) }
+        val renderedChapters = chapterPublication
+        val renderedBookmarks = bookmarkPublication
         // 字数仅是显示开关(值已在解析时入库到 chapter.wordCount)，用 Compose 状态即时切换，
         // 避免像替换/翻转那样触发整页 DB 重查 + 全量标题重建。
         var countWords by remember { mutableStateOf(AppConfig.tocCountWords) }
-        var bookLoaded by remember { mutableStateOf(false) }
-        var chaptersLoaded by remember { mutableStateOf(false) }
-        var bookmarksLoaded by remember { mutableStateOf(false) }
-        var chapterList by remember { mutableStateOf<List<BookChapter>>(emptyList()) }
-        var visibleChapters by remember { mutableStateOf<List<BookChapter>>(emptyList()) }
-        var bookmarks by remember { mutableStateOf<List<Bookmark>>(emptyList()) }
+        var chapterList by remember { mutableStateOf<List<BookChapter>>(emptyList(), neverEqualPolicy()) }
+        var visibleChapters by remember { mutableStateOf<List<BookChapter>>(emptyList(), neverEqualPolicy()) }
+        var bookmarks by remember { mutableStateOf<List<Bookmark>>(emptyList(), neverEqualPolicy()) }
         var titleContext by remember { mutableStateOf<TocTitleContext?>(null) }
         var chapterTitleMap by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
         var cacheFileNames by remember { mutableStateOf<Set<String>?>(null) }
         var chapterCacheMap by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
+        var bookLoadFailed by remember { mutableStateOf(false) }
+        var chapterLoadFailed by remember { mutableStateOf(false) }
+        var bookmarkLoadFailed by remember { mutableStateOf(false) }
         var collapsedVolumeIndexes by remember { mutableStateOf<Set<Int>>(emptySet()) }
         val chapterListState = rememberLazyListState()
         val bookmarkListState = rememberLazyListState()
         val scope = rememberCoroutineScope()
+        fun launchManualScroll(block: suspend () -> Unit) {
+            manualScroll.cancel()
+            manualScroll.job = scope.launch { block() }
+        }
         // 卷标题吸顶后会盖住其下章节，定位当前章时上移一个标题高度，让当前章露在标题下方。
         val volumeHeaderOffsetPx = with(LocalDensity.current) { -42.dp.roundToPx() }
         val hasVolumes by remember { derivedStateOf { chapterList.any { it.isVolume } } }
@@ -161,23 +208,70 @@ fun TocComposeScreen(
             log = logText
         )
 
-        val book by produceState<Book?>(initialValue = null, bookUrl, refreshTick, contentRefreshTick) {
-            bookLoaded = false
-            value = withContext(Dispatchers.IO) {
-                bookUrl.takeIf { it.isNotBlank() }?.let { appDb.bookDao.getBook(it) }
+        val bookSnapshot by produceState<TocSearchBookSnapshot?>(initialValue = null, bookTicket) {
+            val ticket = bookTicket ?: return@produceState
+            if (!bookMatches()) return@produceState
+            bookLoadFailed = false
+            try {
+                val loaded = withContext(Dispatchers.IO) {
+                    ticket.input.bookUrl.takeIf { it.isNotBlank() }?.let { appDb.bookDao.getBook(it) }
+                }
+                if (!bookMatches()) return@produceState
+                value = TocSearchBookSnapshot(ticket, loaded)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (!bookMatches()) return@produceState
+                value = TocSearchBookSnapshot(ticket, null)
+                bookLoadFailed = true
             }
-            bookLoaded = true
+        }
+        val snapshot = bookSnapshot?.takeIf { bookTicket != null && it.ticket === bookTicket }
+        val book = snapshot?.book
+        val observedQuery = searchQuery
+        val observedPage = pageNow()
+        val observedIntent = intentTick // even q→blank→q before recomposition has a new lease
+        val observedQueryRevision = queryRevision
+        val projection = committedProjection?.takeIf {
+            snapshot != null && gate.requestMatches(it, observedInput, snapshot, observedQuery, observedPage)
+        }
+        SideEffect {
+            // Commit-bound admission. State publication schedules the next
+            // composition/effect; handler revocation is still synchronous.
+            if (observedIntent == intentTick && observedInput == inputNow() &&
+                observedQuery == searchQuery && observedPage == pageNow()
+            ) {
+                val nextBook = gate.observeBook(observedInput)
+                if (committedBookTicket !== nextBook) {
+                    manualScroll.cancel()
+                    committedBookTicket = nextBook
+                }
+                val nextRequest = snapshot?.takeIf { it.ticket === nextBook && bookSnapshot === it }?.let {
+                    gate.observeRequest(nextBook, it, observedQuery, observedPage)
+                }
+                if (committedProjection !== nextRequest) {
+                    manualScroll.cancel()
+                    committedProjection = nextRequest
+                }
+            }
+        }
+        fun requestMatches(request: TocSearchRequest) = bookMatches() &&
+            gate.requestMatches(request, inputNow(), bookSnapshot, searchQuery, pageNow())
+        fun publicationMatches(publication: TocSearchPublication?) = bookMatches() &&
+            gate.publicationMatches(publication, inputNow(), bookSnapshot, searchQuery, pageNow())
+        fun chaptersCurrent() = pageNow() == TocSearchPage.Chapters && publicationMatches(renderedChapters)
+        fun chaptersSucceeded() = chaptersCurrent() && !chapterLoadFailed
+        fun bookmarksCurrent() = pageNow() == TocSearchPage.Bookmarks && publicationMatches(renderedBookmarks)
+
+        LaunchedEffect(snapshot) {
+            if (bookMatches() && bookSnapshot === snapshot) book?.let(onBookLoaded)
         }
 
-        LaunchedEffect(book) {
-            book?.let(onBookLoaded)
-        }
-
-        LaunchedEffect(book, refreshTick, contentRefreshTick) {
-            val currentBook = book
-            titleContext = if (currentBook == null) {
-                null
-            } else {
+        LaunchedEffect(snapshot) {
+            if (!bookMatches() || bookSnapshot !== snapshot) return@LaunchedEffect
+            titleContext = null
+            val currentBook = book ?: return@LaunchedEffect
+            val computed = try {
                 withContext(Dispatchers.IO) {
                     TocTitleContext(
                         replaceRules = ContentProcessor.get(
@@ -188,68 +282,137 @@ fun TocComposeScreen(
                         replaceBook = currentBook.toReplaceBook()
                     )
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
             }
+            if (bookMatches() && bookSnapshot === snapshot) titleContext = computed
         }
 
-        LaunchedEffect(book, searchQuery, refreshTick, contentRefreshTick) {
+        LaunchedEffect(projection, observedIntent) {
+            val request = projection ?: return@LaunchedEffect
+            if (request.page != TocSearchPage.Chapters || !requestMatches(request)) return@LaunchedEffect
             val currentBook = book ?: return@LaunchedEffect
-            if (searchQuery.isNotBlank()) {
-                delay(180)
-            }
-            chaptersLoaded = false
-            val end = currentBook.simulatedTotalChapterNum() - 1
-            val chapters = withContext(Dispatchers.IO) {
-                if (searchQuery.isBlank()) {
-                    appDb.bookChapterDao.getChapterList(currentBook.bookUrl, 0, end)
-                } else {
-                    appDb.bookChapterDao.search(currentBook.bookUrl, searchQuery, 0, end)
-                }
-            }
-            val (collapsedIndexes, nextVisibleChapters, nextHasVolumes) = withContext(Dispatchers.Default) {
-                val nextCollapsedIndexes = if (searchQuery.isBlank()) {
-                    collapsedVolumeIndexesFor(
-                        chapters = chapters,
-                        durChapterIndex = currentBook.durChapterIndex
-                    )
-                } else {
-                    collapsedVolumeIndexes
-                }
-                Triple(
-                    nextCollapsedIndexes,
-                    visibleChapters(chapters, searchQuery, nextCollapsedIndexes),
-                    chapters.any { it.isVolume }
+            val query = request.query
+            val collapseSnapshot = collapsedVolumeIndexes
+            // Original chapter state lived across ordinary tab switches. Re-admit its stable
+            // full/filter snapshot with a new row token, preserving fold and scroll position.
+            // A pending blank-query toggle may have changed desired collapse, so recompute from
+            // the retained full snapshot rather than reviving the old projection.
+            if (!chapterLoadFailed && tocSearchCanReuseChapters(
+                    chapterPublication, request, chapterQueryRevision, observedQueryRevision
                 )
+            ) {
+                val fullSnapshot = chapterList
+                val projected = try {
+                    if (query.isBlank()) withContext(Dispatchers.Default) {
+                        visibleChapters(fullSnapshot, query, collapseSnapshot)
+                    } else visibleChapters
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    if (requestMatches(request)) {
+                        val failed = gate.publish(request) ?: return@LaunchedEffect
+                        manualScroll.cancel()
+                        chapterList = emptyList()
+                        visibleChapters = emptyList()
+                        chapterLoadFailed = true
+                        chapterQueryRevision = -1
+                        chapterPublication = failed
+                    }
+                    return@LaunchedEffect
+                }
+                if (!requestMatches(request)) return@LaunchedEffect
+                val published = gate.publish(request) ?: return@LaunchedEffect
+                manualScroll.cancel()
+                visibleChapters = projected
+                chapterPublication = published
+                return@LaunchedEffect
             }
-            if (searchQuery.isBlank()) {
-                chapterList = chapters
-                collapsedVolumeIndexes = collapsedIndexes
+            if (query.isNotBlank()) delay(180)
+            if (!requestMatches(request)) return@LaunchedEffect
+            chapterLoadFailed = false
+            chapterQueryRevision = -1 // no success cache while a replacement load is pending
+            // Video navigation needs the full list from the same observed load as search rows.
+            val loaded = try {
+                val end = currentBook.simulatedTotalChapterNum() - 1
+                val (full, filtered) = withContext(Dispatchers.IO) {
+                    appDb.runInTransaction(Callable {
+                        val full = appDb.bookChapterDao.getChapterList(currentBook.bookUrl, 0, end)
+                        full to if (query.isBlank()) full else
+                            appDb.bookChapterDao.search(currentBook.bookUrl, query, 0, end)
+                    })
+                }
+                if (!requestMatches(request)) return@LaunchedEffect
+                withContext(Dispatchers.Default) {
+                    val nextCollapsedIndexes = if (query.isBlank()) {
+                        collapsedVolumeIndexesFor(filtered, currentBook.durChapterIndex)
+                    } else collapseSnapshot
+                    TocSearchLoadedChapters(
+                        full, visibleChapters(filtered, query, nextCollapsedIndexes),
+                        nextCollapsedIndexes, filtered.any { it.isVolume }
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (requestMatches(request)) {
+                    val failed = gate.publish(request) ?: return@LaunchedEffect
+                        manualScroll.cancel()
+                    chapterList = emptyList()
+                    visibleChapters = emptyList()
+                    chapterLoadFailed = true
+                    chapterQueryRevision = -1
+                    chapterPublication = failed
+                }
+                return@LaunchedEffect
             }
+            val (fullChapters, nextVisibleChapters, collapsedIndexes, nextHasVolumes) = loaded
+            if (!requestMatches(request)) return@LaunchedEffect
+            val published = gate.publish(request) ?: return@LaunchedEffect
+            manualScroll.cancel()
+            if (chapterPublication?.request?.snapshot !== request.snapshot) {
+                chapterTitleMap = emptyMap()
+                chapterCacheMap = emptyMap()
+            }
+            chapterList = fullChapters
+            if (query.isBlank()) collapsedVolumeIndexes = collapsedIndexes
             visibleChapters = nextVisibleChapters
-            chaptersLoaded = true
+            chapterQueryRevision = observedQueryRevision
+            chapterPublication = published
             if (
                 selectedPage == TocPage.Chapters &&
                 nextVisibleChapters.isNotEmpty() &&
                 !chapterListState.isScrollInProgress
             ) {
-                if (searchQuery.isBlank()) {
+                if (query.isBlank()) {
                     val pos = visiblePositionOf(nextVisibleChapters, currentBook.durChapterIndex)
+                    if (!publicationMatches(published)) return@LaunchedEffect
                     chapterListState.scrollToItem(
                         pos.coerceIn(0, nextVisibleChapters.lastIndex),
                         if (nextHasVolumes) volumeHeaderOffsetPx else 0
                     )
                 } else {
-                    chapterListState.scrollToItem(0)
+                    if (publicationMatches(published)) chapterListState.scrollToItem(0)
                 }
             }
         }
 
-        LaunchedEffect(book, cacheRefreshTick) {
+        LaunchedEffect(snapshot, cacheRefreshTick) {
+            if (!bookMatches() || bookSnapshot !== snapshot) return@LaunchedEffect
             val currentBook = book ?: return@LaunchedEffect
             cacheFileNames = null
-            cacheFileNames = withContext(Dispatchers.IO) { BookHelp.getChapterFiles(currentBook) }
+            val computed = try {
+                withContext(Dispatchers.IO) { BookHelp.getChapterFiles(currentBook) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) { null }
+            if (bookMatches() && bookSnapshot === snapshot) cacheFileNames = computed
         }
 
-        LaunchedEffect(book, visibleChapters, cacheFileNames, cacheRefreshTick) {
+        LaunchedEffect(snapshot, renderedChapters, cacheFileNames, cacheRefreshTick) {
+            if (!publicationMatches(renderedChapters)) return@LaunchedEffect
             val currentBook = book ?: return@LaunchedEffect
             val visibleSnapshot = visibleChapters
             val cacheSnapshot = cacheFileNames ?: return@LaunchedEffect
@@ -257,55 +420,80 @@ fun TocComposeScreen(
                 chapterCacheMap = emptyMap()
                 return@LaunchedEffect
             }
-            chapterCacheMap = withContext(Dispatchers.IO) {
-                visibleSnapshot.associate { chapter ->
-                    chapter.primaryStr() to isChapterCached(currentBook, chapter, cacheSnapshot)
+            val computed = try {
+                withContext(Dispatchers.IO) {
+                    visibleSnapshot.associate { chapter ->
+                        chapter.primaryStr() to isChapterCached(currentBook, chapter, cacheSnapshot)
+                    }
                 }
-            }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) { emptyMap() }
+            if (publicationMatches(renderedChapters)) chapterCacheMap = computed
         }
 
-        LaunchedEffect(visibleChapters, titleContext) {
+        LaunchedEffect(renderedChapters, titleContext) {
+            if (!publicationMatches(renderedChapters)) return@LaunchedEffect
             val visibleSnapshot = visibleChapters
             val titleSnapshot = titleContext
             if (visibleSnapshot.isEmpty() || titleSnapshot == null) {
                 chapterTitleMap = emptyMap()
                 return@LaunchedEffect
             }
-            chapterTitleMap = withContext(Dispatchers.Default) {
-                visibleSnapshot.associate { chapter ->
-                    chapter.primaryStr() to chapter.getDisplayTitle(
-                        replaceRules = titleSnapshot.replaceRules,
-                        useReplace = titleSnapshot.useReplace,
-                        replaceBook = titleSnapshot.replaceBook
-                    )
+            val computed = try {
+                withContext(Dispatchers.Default) {
+                    visibleSnapshot.associate { chapter ->
+                        chapter.primaryStr() to chapter.getDisplayTitle(
+                            replaceRules = titleSnapshot.replaceRules,
+                            useReplace = titleSnapshot.useReplace,
+                            replaceBook = titleSnapshot.replaceBook
+                        )
+                    }
                 }
-            }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) { emptyMap() }
+            if (publicationMatches(renderedChapters)) chapterTitleMap = computed
         }
 
-        LaunchedEffect(book, searchQuery, selectedPage, refreshTick, contentRefreshTick) {
+        LaunchedEffect(projection, observedIntent) {
+            val request = projection ?: return@LaunchedEffect
+            if (request.page != TocSearchPage.Bookmarks || !requestMatches(request)) return@LaunchedEffect
             val currentBook = book ?: return@LaunchedEffect
-            if (selectedPage != TocPage.Bookmarks) return@LaunchedEffect
-            if (searchQuery.isNotBlank()) {
-                delay(180)
-            }
-            bookmarksLoaded = false
-            val result = withContext(Dispatchers.IO) {
-                if (searchQuery.isBlank()) {
-                    appDb.bookmarkDao.getByBook(currentBook.name, currentBook.author)
-                } else {
-                    appDb.bookmarkDao.search(currentBook.name, currentBook.author, searchQuery)
+            val query = request.query
+            if (query.isNotBlank()) delay(180)
+            if (!requestMatches(request)) return@LaunchedEffect
+            bookmarkLoadFailed = false
+            val result = try {
+                withContext(Dispatchers.IO) {
+                    if (query.isBlank()) {
+                        appDb.bookmarkDao.getByBook(currentBook.name, currentBook.author)
+                    } else {
+                        appDb.bookmarkDao.search(currentBook.name, currentBook.author, query)
+                    }
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (requestMatches(request)) {
+                    val failed = gate.publish(request) ?: return@LaunchedEffect
+                        manualScroll.cancel()
+                    bookmarks = emptyList()
+                    bookmarkLoadFailed = true
+                    bookmarkPublication = failed
+                }
+                return@LaunchedEffect
             }
+            if (!requestMatches(request)) return@LaunchedEffect
+            val published = gate.publish(request) ?: return@LaunchedEffect
+            manualScroll.cancel()
             bookmarks = result
-            bookmarksLoaded = true
+            bookmarkPublication = published
             if (bookmarks.isNotEmpty()) {
-                val pos = if (searchQuery.isBlank()) {
-                    bookmarks.indexOfLast { it.chapterIndex < currentBook.durChapterIndex }
-                        .coerceAtLeast(0)
-                } else {
-                    0
-                }
-                bookmarkListState.scrollToItem(pos.coerceIn(0, bookmarks.lastIndex))
+                val pos = if (query.isBlank()) {
+                    bookmarks.indexOfLast { it.chapterIndex < currentBook.durChapterIndex }.coerceAtLeast(0)
+                } else 0
+                if (publicationMatches(published)) bookmarkListState.scrollToItem(pos.coerceIn(0, bookmarks.lastIndex))
             }
         }
 
@@ -316,37 +504,43 @@ fun TocComposeScreen(
             TocTopBar(
                 selectedPage = selectedPage,
                 searchQuery = searchQuery,
-                onSearchQueryChange = { searchQuery = it },
+                onSearchQueryChange = ::changeQuery,
                 onBack = onBack,
-                onSelectPage = { selectedPage = it },
+                onSelectPage = ::changePage,
                 chapterActions = {
                     buildChapterActions(
                         book = book,
                         labels = chapterActionLabels,
-                        onShowTocRule = { onShowTocRule(book) },
+                        onShowTocRule = { if (chaptersSucceeded()) onShowTocRule(book) },
                         onReverseToc = {
-                            viewModel.reverseToc {
-                                refreshTick++
+                            if (chaptersSucceeded()) viewModel.reverseToc {
+                                refreshBook()
                                 (context as? android.app.Activity)?.setResult(
                                     android.app.Activity.RESULT_OK,
                                     android.content.Intent()
                                         .putExtra("index", it.durChapterIndex)
                                         .putExtra("chapterPos", 0)
                                 )
-                                scope.launch {
-                                    chapterListState.scrollToItem(
-                                        visiblePositionOf(visibleChapters, it.durChapterIndex),
-                                        if (hasVolumes) volumeHeaderOffsetPx else 0
-                                    )
-                                }
                             }
                         },
-                        onToggleUseReplace = { refreshTick++ },
-                        onToggleWordCount = { countWords = AppConfig.tocCountWords },
+                        onToggleUseReplace = {
+                            if (chaptersCurrent()) {
+                                AppConfig.tocUiUseReplace = !AppConfig.tocUiUseReplace
+                                refreshBook()
+                            }
+                        },
+                        onToggleWordCount = {
+                            if (chaptersCurrent()) {
+                                AppConfig.tocCountWords = !AppConfig.tocCountWords
+                                countWords = AppConfig.tocCountWords
+                            }
+                        },
                         onToggleSplitLongChapter = { targetBook ->
-                            targetBook.setSplitLongChapter(!targetBook.getSplitLongChapter())
-                            onUpdateToc(targetBook)
-                            refreshTick++
+                            if (chaptersSucceeded()) {
+                                targetBook.setSplitLongChapter(!targetBook.getSplitLongChapter())
+                                onUpdateToc(targetBook)
+                                refreshBook()
+                            }
                         },
                         onShowLog = onShowLog
                     )
@@ -364,6 +558,11 @@ fun TocComposeScreen(
                 when (selectedPage) {
                     TocPage.Chapters -> {
                         when {
+                            snapshot == null -> TocLoadingState()
+                            bookLoadFailed -> TocEmptyState(stringResource(R.string.load_error_retry)) { if (bookMatches()) refreshBook() }
+                            book == null -> TocEmptyState(text = stringResource(R.string.empty))
+                            !chaptersCurrent() -> TocLoadingState()
+                            chapterLoadFailed -> TocEmptyState(stringResource(R.string.load_error_retry)) { if (chaptersCurrent()) refreshBook() }
                             visibleChapters.isNotEmpty() -> {
                                 TocChapterList(
                                     book = book,
@@ -375,41 +574,51 @@ fun TocComposeScreen(
                                     hasVolumes = hasVolumes,
                                     listState = chapterListState,
                                     onToggleVolume = { chapter ->
-                                        if (!chapter.isVolume || searchQuery.isNotBlank()) return@TocChapterList
+                                        if (!chaptersCurrent() || !chapter.isVolume || searchQuery.isNotBlank()) return@TocChapterList
+                                        val publication = renderedChapters ?: return@TocChapterList
+                                        val update = gate.beginUpdate(publication) ?: return@TocChapterList
                                         val nextCollapsedVolumeIndexes = if (chapter.index in collapsedVolumeIndexes) {
                                             collapsedVolumeIndexes - chapter.index
                                         } else {
                                             collapsedVolumeIndexes + chapter.index
                                         }
                                         collapsedVolumeIndexes = nextCollapsedVolumeIndexes
+                                        val fullSnapshot = chapterList
+                                        val query = publication.request.query
                                         scope.launch {
-                                            visibleChapters = withContext(Dispatchers.Default) {
-                                                visibleChapters(
-                                                    chapterList,
-                                                    searchQuery,
-                                                    nextCollapsedVolumeIndexes
-                                                )
+                                            val projected = withContext(Dispatchers.Default) {
+                                                visibleChapters(fullSnapshot, query, nextCollapsedVolumeIndexes)
+                                            }
+                                            if (publicationMatches(publication)) {
+                                                val next = gate.publishUpdate(update) ?: return@launch
+                                                manualScroll.cancel()
+                                                visibleChapters = projected
+                                                chapterPublication = next
                                             }
                                         }
                                     },
                                     onOpenChapter = { chapter ->
-                                        book?.let { onOpenChapter(it, chapterList, chapter) }
+                                        if (chaptersCurrent()) book?.let { onOpenChapter(it, chapterList, chapter) }
                                     }
                                 )
                             }
-                            bookLoaded && book == null -> TocEmptyState(text = stringResource(R.string.empty))
-                            chaptersLoaded -> TocEmptyState(text = stringResource(if (searchQuery.isNotBlank()) R.string.p4_toc_no_matches else R.string.empty))
-                            else -> TocLoadingState()
+                            else -> TocEmptyState(text = stringResource(if (searchQuery.isNotBlank()) R.string.p4_toc_no_matches else R.string.empty))
                         }
                     }
 
                     TocPage.Bookmarks -> {
                         when {
+                            snapshot == null -> TocLoadingState()
+                            bookLoadFailed -> TocEmptyState(stringResource(R.string.load_error_retry)) { if (bookMatches()) refreshBook() }
+                            book == null -> TocEmptyState(text = stringResource(R.string.empty))
+                            !bookmarksCurrent() -> TocLoadingState()
+                            bookmarkLoadFailed -> TocEmptyState(stringResource(R.string.load_error_retry)) { if (bookmarksCurrent()) refreshBook() }
                             bookmarks.isNotEmpty() -> {
                                 TocBookmarkList(
                                     bookmarks = bookmarks,
                                     listState = bookmarkListState,
                                     onClick = { bookmark ->
+                                        if (!bookmarksCurrent()) return@TocBookmarkList
                                         (context as? android.app.Activity)?.run {
                                             setResult(
                                                 android.app.Activity.RESULT_OK,
@@ -420,12 +629,10 @@ fun TocComposeScreen(
                                             finish()
                                         }
                                     },
-                                    onLongClick = onEditBookmark
+                                    onLongClick = { bookmark, index -> if (bookmarksCurrent()) onEditBookmark(bookmark, index) }
                                 )
                             }
-                            bookLoaded && book == null -> TocEmptyState(text = stringResource(R.string.empty))
-                            bookmarksLoaded -> TocEmptyState(text = stringResource(if (searchQuery.isNotBlank()) R.string.p4_toc_no_matches else R.string.p4_bookmarks_empty))
-                            else -> TocLoadingState()
+                            else -> TocEmptyState(text = stringResource(if (searchQuery.isNotBlank()) R.string.p4_toc_no_matches else R.string.p4_bookmarks_empty))
                         }
                     }
                 }
@@ -435,19 +642,28 @@ fun TocComposeScreen(
                 TocBottomBar(
                     book = book,
                     onCurrentClick = {
+                        if (!chaptersCurrent()) return@TocBottomBar
                         book?.let { currentBook ->
                             // Explicit current-chapter navigation clears a filter that hides the target.
                             if (searchQuery.isNotBlank() && visibleChapters.none { it.index == currentBook.durChapterIndex }) {
-                                searchQuery = "" // existing query effect reloads and positions at current chapter
-                            } else scope.launch {
+                                changeQuery("") // invalidates old filter immediately; latest load positions at current chapter
+                            } else launchManualScroll scroll@{
+                                var publication = renderedChapters ?: return@scroll
+                                if (!publicationMatches(publication)) return@scroll
                                 if (visibleChapters.none { it.index == currentBook.durChapterIndex } && searchQuery.isBlank()) {
                                     val enclosingVolume = BookSecondaryUiPolicy.enclosingVolume(chapterList.filter { it.isVolume }.map { it.index }, currentBook.durChapterIndex)
                                     if (enclosingVolume != null && enclosingVolume in collapsedVolumeIndexes) {
-                                        collapsedVolumeIndexes -= enclosingVolume
-                                        visibleChapters = visibleChapters(chapterList, "", collapsedVolumeIndexes)
+                                        val update = gate.beginUpdate(publication) ?: return@scroll
+                                        val desired = collapsedVolumeIndexes - enclosingVolume
+                                        val projected = visibleChapters(chapterList, "", desired)
+                                        val next = gate.publishUpdate(update) ?: return@scroll
+                                        collapsedVolumeIndexes = desired
+                                        visibleChapters = projected
+                                        chapterPublication = next
+                                        publication = next
                                     }
                                 }
-                                if (visibleChapters.isNotEmpty()) chapterListState.scrollToItem(
+                                if (publicationMatches(publication) && visibleChapters.isNotEmpty()) chapterListState.scrollToItem(
                                     visiblePositionOf(visibleChapters, currentBook.durChapterIndex),
                                     if (hasVolumes) volumeHeaderOffsetPx else 0
                                 )
@@ -455,11 +671,11 @@ fun TocComposeScreen(
                         }
                     },
                     onTopClick = {
-                        scope.launch { if (visibleChapters.isNotEmpty()) chapterListState.scrollToItem(0) }
+                        if (chaptersCurrent()) launchManualScroll { if (chaptersCurrent() && visibleChapters.isNotEmpty()) chapterListState.scrollToItem(0) }
                     },
                     onBottomClick = {
-                        scope.launch {
-                            if (visibleChapters.isNotEmpty()) {
+                        if (chaptersCurrent()) launchManualScroll {
+                            if (chaptersCurrent() && visibleChapters.isNotEmpty()) {
                                 chapterListState.scrollToItem(visibleChapters.lastIndex)
                             }
                         }
@@ -483,11 +699,12 @@ private fun TocLoadingState() {
 }
 
 @Composable
-private fun TocEmptyState(text: String) {
+private fun TocEmptyState(text: String, onRetry: (() -> Unit)? = null) {
     val palette = rememberAppManagementPalette()
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .then(if (onRetry != null) Modifier.clickable(onClick = onRetry) else Modifier)
             .padding(horizontal = 24.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -1062,20 +1279,14 @@ private fun buildChapterActions(
         AppManagementMenuAction(
             text = labels.useReplace,
             checked = AppConfig.tocUiUseReplace,
-            onClick = {
-                AppConfig.tocUiUseReplace = !AppConfig.tocUiUseReplace
-                onToggleUseReplace()
-            }
+            onClick = onToggleUseReplace
         )
     )
     actions.add(
         AppManagementMenuAction(
             text = labels.loadWordCount,
             checked = AppConfig.tocCountWords,
-            onClick = {
-                AppConfig.tocCountWords = !AppConfig.tocCountWords
-                onToggleWordCount()
-            }
+            onClick = onToggleWordCount
         )
     )
     actions.add(AppManagementMenuAction(text = labels.log, onClick = onShowLog))
@@ -1090,6 +1301,22 @@ private data class TocChapterActionLabels(
     val loadWordCount: String,
     val log: String
 )
+
+private data class TocSearchLoadedChapters(
+    val full: List<BookChapter>, val visible: List<BookChapter>,
+    val collapsed: Set<Int>, val hasVolumes: Boolean
+)
+
+private class TocSearchBookSnapshot(val ticket: TocSearchBookTicket, val book: Book?)
+
+/** UI-thread confined; only explicit manual scrolling, never the load effect. */
+private class TocManualScrollOwner {
+    var job: Job? = null
+    fun cancel() {
+        job?.cancel()
+        job = null
+    }
+}
 
 private data class TocTitleContext(
     val replaceRules: List<io.legado.app.data.entities.ReplaceRule>,
