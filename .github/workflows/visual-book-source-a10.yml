@@ -49,14 +49,17 @@ jobs:
         assert env["GITHUB_REPOSITORY"]=="onestao/legado" and env["GITHUB_EVENT_NAME"]=="push" and env["GITHUB_REF_NAME"]=="compose" and env["GITHUB_RUN_ATTEMPT"]=="1"
         scope=env["EXACT_TARGET_SCOPE"];mode=env["R8_PASSIVE_CHILD_DIAGNOSTIC_MODE"];assert scope=="reader-menu-performance" and mode == 'control-v1'
         event=json.loads(pathlib.Path(env["GITHUB_EVENT_PATH"]).read_text())
-        assert event["before"]=="bbd84744b97205ddf995b5de4419212818be7e80" and event["head_commit"]["id"]==env["GITHUB_SHA"]==git("rev-parse","HEAD")
+        assert event["before"]=="a728756445e5ba2d5c9a48b60efc826415c1eab9" and event["head_commit"]["id"]==env["GITHUB_SHA"]==git("rev-parse","HEAD")
         assert sorted(re.findall(r"\[[^\]\r\n]+\]",event["head_commit"]["message"]))==sorted(("[visual-smoke-only]","[legado-a10-book-source-device-v1]"))
-        assert git("rev-parse","HEAD^")=="bbd84744b97205ddf995b5de4419212818be7e80" and git("rev-parse",source+"^{tree}")==tree
-        assert git("rev-list","--parents","-n","1","HEAD").split()==[env["GITHUB_SHA"],"bbd84744b97205ddf995b5de4419212818be7e80"]
-        assert git("rev-parse","HEAD^^")==source and git("rev-parse","bbd84744b97205ddf995b5de4419212818be7e80^{tree}")=="09a3d8085334b97f3bc169b001f6e67e11aae3c6"
+        assert git("rev-parse","HEAD^")=="a728756445e5ba2d5c9a48b60efc826415c1eab9" and git("rev-parse",source+"^{tree}")==tree
+        assert git("rev-list","--parents","-n","1","HEAD").split()==[env["GITHUB_SHA"],"a728756445e5ba2d5c9a48b60efc826415c1eab9"]
+        assert git("rev-parse","HEAD^^")=="bbd84744b97205ddf995b5de4419212818be7e80" and git("rev-parse","HEAD^^^")==source
+        assert git("rev-parse","a728756445e5ba2d5c9a48b60efc826415c1eab9^{tree}")=="2dad15654610108518e29378f7e06dbf1741cf75" and git("rev-parse","bbd84744b97205ddf995b5de4419212818be7e80^{tree}")=="09a3d8085334b97f3bc169b001f6e67e11aae3c6"
         new=".github/workflows/visual-book-source-a10.yml";old=".github/workflows/visual-device-smoke.yml";pinpath=".github/visual-device-pin.json"
         assert set(git("diff","--name-status","--no-renames",source,"bbd84744b97205ddf995b5de4419212818be7e80").splitlines())=={"M\t"+new,"M\t"+pinpath}
-        assert set(git("diff","--name-status","--no-renames","bbd84744b97205ddf995b5de4419212818be7e80","HEAD").splitlines())=={"M\t"+new}
+        assert set(git("diff","--name-status","--no-renames","bbd84744b97205ddf995b5de4419212818be7e80","a728756445e5ba2d5c9a48b60efc826415c1eab9").splitlines())=={"M\t"+new}
+        assert set(git("diff","--name-status","--no-renames","a728756445e5ba2d5c9a48b60efc826415c1eab9","HEAD").splitlines())=={"M\t"+new}
+        assert git("rev-parse","a728756445e5ba2d5c9a48b60efc826415c1eab9:"+new)=="e3e20e8f8d801468c696f6bcb0b36edf9c5f7dd0" and git("rev-parse","a728756445e5ba2d5c9a48b60efc826415c1eab9:"+pinpath)==pinsha
         assert set(git("diff","--name-status","--no-renames",source,"HEAD").splitlines())=={"M\t"+new,"M\t"+pinpath}
         assert git("rev-parse","bbd84744b97205ddf995b5de4419212818be7e80:"+new)=="598a6acd6e4cb144a37e86d0c09846fdc0693f6f" and git("rev-parse","bbd84744b97205ddf995b5de4419212818be7e80:"+pinpath)==pinsha
         assert git("rev-parse",source+":"+new)=="cc272b49d5a333396998c3dc5898fdd0ca5b0777" and git("rev-parse",source+":"+pinpath)=="b1e9036b329558bc9acf35dc6d567f253d395551"
@@ -400,9 +403,9 @@ jobs:
           local stage=$1
           # Exact one-device gate (including its state), then the same boot + fingerprint.
           # Keep pipefail across adb and filtering, rather than accepting an errored list.
-          gate_exact "$stage" single-owned-device "$serial device" bash -o pipefail -c 'adb devices | awk '"'"'NR>1 && NF {print $1" "$2}'"'"''
-          gate_exact "$stage" boot-id "$boot" adb -s "$serial" shell cat /proc/sys/kernel/random/boot_id
-          gate_exact "$stage" fingerprint "$fingerprint" adb -s "$serial" shell getprop ro.build.fingerprint
+          gate_exact "$stage" single-owned-device "$serial device" bash -o pipefail -c 'adb devices | awk '"'"'NR>1 && NF {print $1" "$2}'"'"'' || return 1
+          gate_exact "$stage" boot-id "$boot" adb -s "$serial" shell cat /proc/sys/kernel/random/boot_id || return 1
+          gate_exact "$stage" fingerprint "$fingerprint" adb -s "$serial" shell getprop ro.build.fingerprint || return 1
         }
         fresh_guest before-offline
         # Fresh offline QA only; no account provisioning or real account reads.
@@ -414,6 +417,80 @@ jobs:
         gate_exact after-offline ipv4-default "" adb -s "$serial" shell ip -4 route show default
         gate_exact after-offline ipv6-default "" adb -s "$serial" shell ip -6 route show default
         gate_exact after-offline wifi-on 0 adb -s "$serial" shell settings get global wifi_on
+        # Only the observed opposite Boolean can admit one additional standard
+        # service disable. Never write the setting directly or infer subId.
+        # Keep the original 39 gate rows unchanged; this is a separate receipt.
+        mobile_data_recovery() (
+          local actual rc i
+          receipt=visual-device-results/mobile-data-recovery.tsv
+          printf 'stage\tgate\tstatus\tobserved_class\tcommand_rc\n' > "$receipt"
+          if actual="$(timeout 5 adb -s "$serial" shell settings get global mobile_data 2>/dev/null | tr -d '\r')"; then
+            case "$actual" in
+              0) gate_record recovery initial-mobile-data PASS ALREADY_ZERO 0; return 0 ;;
+              1) gate_record recovery initial-mobile-data PASS OPPOSITE_BOOLEAN 0 ;;
+              null) gate_record recovery initial-mobile-data FAIL NULL_SETTING 0; return 1 ;;
+              "") gate_record recovery initial-mobile-data FAIL EMPTY 0; return 1 ;;
+              *) gate_record recovery initial-mobile-data FAIL UNEXPECTED_NONEMPTY 0; return 1 ;;
+            esac
+          else
+            rc=$?
+            gate_record recovery initial-mobile-data FAIL COMMAND_ERROR "$rc"
+            return 1
+          fi
+          recovery_boundary() {
+            local stage=$1
+            fresh_guest "$stage" || return 1
+            gate_exact "$stage" current-user 0 adb -s "$serial" shell am get-current-user || return 1
+            gate_exact "$stage" started-user-state RUNNING_UNLOCKED adb -s "$serial" shell am get-started-user-state 0 || return 1
+            gate_exact "$stage" airplane 1 adb -s "$serial" shell settings get global airplane_mode_on || return 1
+            gate_exact "$stage" ipv4-default "" adb -s "$serial" shell ip -4 route show default || return 1
+            gate_exact "$stage" ipv6-default "" adb -s "$serial" shell ip -6 route show default || return 1
+            gate_exact "$stage" wifi-on 0 adb -s "$serial" shell settings get global wifi_on || return 1
+            gate_exact "$stage" app-and-test-absent "" adb -s "$serial" shell pm list packages "$PKG" || return 1
+            gate_exact "$stage" explicit-test-absent "" adb -s "$serial" shell pm list packages "$PKG.test" || return 1
+          }
+          recovery_boundary before-recovery || return 1
+          # The signed helper already uses this same standard operation.
+          # Exactly one call; no airplane/wifi changes, no setting writes.
+          if timeout 10 adb -s "$serial" shell svc data disable >/dev/null 2>&1; then
+            gate_record recovery svc-data-disable PASS REQUESTED 0
+          else
+            rc=$?
+            gate_record recovery svc-data-disable FAIL COMMAND_ERROR "$rc"
+            return 1
+          fi
+          # Maximum six bounded read-only polls plus at most
+          # five 1s pauses before the last read. No service retry.
+          for i in 1 2 3 4 5 6; do
+            if actual="$(timeout 5 adb -s "$serial" shell settings get global mobile_data 2>/dev/null | tr -d '\r')"; then
+              case "$actual" in
+                0)
+                  gate_record recovery "poll-$i" PASS EXACT 0
+                  recovery_boundary after-recovery || return 1
+                  return 0 ;;
+                1)
+                  if [[ "$i" == 6 ]]; then
+                    gate_record recovery "poll-$i" FAIL OPPOSITE_BOOLEAN 0
+                    return 1
+                  fi
+                  gate_record recovery "poll-$i" WAIT OPPOSITE_BOOLEAN 0
+                  sleep 1 ;;
+                null) gate_record recovery "poll-$i" FAIL NULL_SETTING 0; return 1 ;;
+                "") gate_record recovery "poll-$i" FAIL EMPTY 0; return 1 ;;
+                *) gate_record recovery "poll-$i" FAIL UNEXPECTED_NONEMPTY 0; return 1 ;;
+              esac
+            else
+              rc=$?
+              gate_record recovery "poll-$i" FAIL COMMAND_ERROR "$rc"
+              return 1
+            fi
+          done
+          return 1
+        )
+        if ! mobile_data_recovery; then
+          gate_record after-offline mobile-data FAIL RECOVERY_FAILED 0
+          exit 1
+        fi
         gate_exact after-offline mobile-data 0 adb -s "$serial" shell settings get global mobile_data
         gate_exact after-offline app-and-test-absent "" adb -s "$serial" shell pm list packages "$PKG"
         printf 'serial=%s\nboot_id=%s\nfingerprint=%s\navd=%s\nmode=%s\napp_absent=1\ntest_absent=1\nno_snapshot=1\n' "$serial" "$boot" "$fingerprint" "$AVD_NAME" "$R8_PASSIVE_CHILD_DIAGNOSTIC_MODE" > visual-device-results/fresh-guest-identity.txt
@@ -508,18 +585,49 @@ jobs:
             assert lines[0]=="stage\tgate\tstatus\tobserved_class\tcommand_rc"
             rows=[line.split("\t") for line in lines[1:]]
             assert len(rows)<=40 and all(len(row)==5 for row in rows)
-            allowed_classes={"EXACT","RUNNING_LOCKED","RUNNING_UNLOCKING","BOOTING","STOPPING","SHUTDOWN","OPPOSITE_BOOLEAN","NULL_SETTING","EMPTY","UNEXPECTED_NONEMPTY","COMMAND_ERROR","BOUNDED","SIZE_LIMIT","COUNT_MISMATCH","REQUESTED","NOT_REQUIRED"}
+            allowed_classes={"EXACT","RUNNING_LOCKED","RUNNING_UNLOCKING","BOOTING","STOPPING","SHUTDOWN","OPPOSITE_BOOLEAN","NULL_SETTING","EMPTY","UNEXPECTED_NONEMPTY","COMMAND_ERROR","BOUNDED","SIZE_LIMIT","COUNT_MISMATCH","REQUESTED","NOT_REQUIRED","RECOVERY_FAILED"}
             stages=("before-offline","after-offline","before-keyguard","post-keyguard","final-preinstall")
             identity=("single-owned-device","boot-id","fingerprint")
             offline=("current-user","started-user-state","airplane","ipv4-default","ipv6-default","wifi-on","mobile-data","app-and-test-absent")
             order=[(stage,gate) for stage,gates in ((stages[0],identity),(stages[1],identity+offline),(stages[2],("policy-read","secure-token","nonsecure","showing-token","nonsecure-unlock-request")),(stages[3],identity+("policy-read","secure-token","nonsecure","showing-token","not-showing")),(stages[4],identity+offline+("explicit-test-absent",))) for gate in gates]
             assert len(rows)<=len(order)
             assert all((r[0],r[1])==order[i] and r[2] in ("PASS","FAIL") and r[3] in allowed_classes and re.fullmatch(r"[0-9]{1,3}",r[4]) and (r[2]!="PASS" or r[4]=="0") for i,r in enumerate(rows))
+            # Recovery receipt is distinct from unchanged 39 gates. Only the
+            # two exact success paths can qualify the preinstall verdict.
+            recovery_pass=False
+            recovery=root/"mobile-data-recovery.tsv"
+            if recovery.exists():
+                assert recovery.stat().st_size<=8192
+                rlines=recovery.read_text(encoding="ascii").splitlines()
+                assert rlines[0]==lines[0]
+                rr=[r.split("\t") for r in rlines[1:]]
+                assert 1<=len(rr)<=30 and all(len(r)==5 for r in rr)
+                classes=allowed_classes|{"ALREADY_ZERO"}
+                assert all(r[2] in ("PASS","WAIT","FAIL") and r[3] in classes and re.fullmatch(r"[0-9]{1,3}",r[4]) and (r[2]=="FAIL" or r[4]=="0") for r in rr)
+                assert rr[0][:2]==["recovery","initial-mobile-data"]
+                rfail=[r for r in rr if r[2]=="FAIL"]
+                assert not rfail or (len(rfail)==1 and rfail[0]==rr[-1])
+                if rfail:
+                    r=rfail[0];out["mobileDataRecovery"]={"status":"FAIL","stage":r[0],"gate":r[1],"class":r[3],"commandRc":int(r[4])}
+                    assert r[0] in ("recovery","before-recovery","after-recovery") and r[1] in ("initial-mobile-data","svc-data-disable",*(f"poll-{i}" for i in range(1,7)),*identity,*offline,"explicit-test-absent")
+                elif rr==[["recovery","initial-mobile-data","PASS","ALREADY_ZERO","0"]]:
+                    recovery_pass=True;out["mobileDataRecovery"]={"status":"ALREADY_ZERO","serviceCalls":0}
+                else:
+                    boundary=identity+tuple(g for g in offline if g!="mobile-data")+("explicit-test-absent",)
+                    prefix=[["recovery","initial-mobile-data","PASS","OPPOSITE_BOOLEAN","0"]]+[["before-recovery",g,"PASS","EXACT","0"] for g in boundary]+[["recovery","svc-data-disable","PASS","REQUESTED","0"]]
+                    suffix=[["after-recovery",g,"PASS","EXACT","0"] for g in boundary]
+                    assert rr[:len(prefix)]==prefix and rr[-len(suffix):]==suffix
+                    polls=rr[len(prefix):-len(suffix)]
+                    assert 1<=len(polls)<=6
+                    assert polls[:-1]==[["recovery",f"poll-{i}","WAIT","OPPOSITE_BOOLEAN","0"] for i in range(1,len(polls))]
+                    assert polls[-1]==["recovery",f"poll-{len(polls)}","PASS","EXACT","0"]
+                    recovery_pass=True;out["mobileDataRecovery"]={"status":"EXACT_ZERO_AFTER_ONE_DISABLE","serviceCalls":1,"polls":len(polls)}
+            assert not recovery_pass or len(rows)>=12 and all(r[2]=="PASS" for r in rows[:12])
             failed=[r for r in rows if r[2]=="FAIL"]
             assert not failed or (len(failed)==1 and failed[0]==rows[-1])
             if failed:
                 r=failed[0];out["failedGate"]={"stage":r[0],"gate":r[1],"class":r[3],"commandRc":int(r[4])}
-            elif os.environ["PREFLIGHT_OUTCOME"]=="success" and len(rows)==len(order):
+            elif os.environ["PREFLIGHT_OUTCOME"]=="success" and len(rows)==len(order) and recovery_pass:
                 assert (root/"fresh-guest-identity.txt").is_file()
                 out["status"]="PREINSTALL_ONLY_NOT_ACTUAL"
             else:
@@ -551,7 +659,7 @@ jobs:
       uses: actions/upload-artifact@v4
       if: always()
       with:
-        name: reader-passive-child-control-v1-api36-preinstall-only
+        name: reader-passive-child-control-v1-api36-preinstall-recovery-only
         path: visual-device-results/
         if-no-files-found: error
         retention-days: 14
