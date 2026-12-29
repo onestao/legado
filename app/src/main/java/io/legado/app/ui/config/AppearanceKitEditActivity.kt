@@ -1,6 +1,9 @@
 package io.legado.app.ui.config
 
+import android.os.Build
 import android.os.Bundle
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.addCallback
 import android.view.View
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -19,7 +22,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -33,6 +35,7 @@ import androidx.lifecycle.lifecycleScope
 import io.legado.app.R
 import io.legado.app.base.BaseActivity
 import io.legado.app.databinding.ActivityThemeManageBinding
+import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.AppearanceKitEditOptions
 import io.legado.app.help.config.AppearanceKitManager
 import io.legado.app.help.config.ComponentRef
@@ -45,9 +48,15 @@ import io.legado.app.ui.widget.compose.rememberAppSettingPalette
 import io.legado.app.ui.widget.compose.showComposeChoiceListDialog
 import io.legado.app.ui.widget.compose.showComposeConfirmDialog
 import io.legado.app.utils.toastOnUi
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 class AppearanceKitEditActivity : BaseActivity<ActivityThemeManageBinding>() {
+    // This activity has no explicit manifest opt-in. Target 36 apps receive
+    // native cross-activity Back on Android 16; keep the legacy fallback on
+    // older devices and e-ink, rather than promising a preview there.
+    override val usePlatformRootBack: Boolean
+        get() = AppearanceKitEditorBackPolicy.usePlatformRoot(Build.VERSION.SDK_INT, AppConfig.isEInkMode)
 
     override val binding: ActivityThemeManageBinding by lazy {
         ActivityThemeManageBinding.inflate(layoutInflater)
@@ -56,8 +65,62 @@ class AppearanceKitEditActivity : BaseActivity<ActivityThemeManageBinding>() {
     private var kitState by mutableStateOf<StoredAppearanceKit?>(null)
     private var dayOptions by mutableStateOf(AppearanceKitEditOptions())
     private var nightOptions by mutableStateOf(AppearanceKitEditOptions())
+    private var openingKit: StoredAppearanceKit? = null
+    private var writeInProgress by mutableStateOf(false)
+    private var localBackGuard: OnBackPressedCallback? = null
+
+    private fun updateBackGuard() {
+        localBackGuard?.isEnabled = AppearanceKitEditorBackPolicy.interceptBack(
+            dirty = openingKit != null && kitState != openingKit,
+            writing = writeInProgress
+        )
+    }
+
+    // BaseActivity's toolbar Home uses supportFinishAfterTransition(). Both
+    // ordinary app exit entry points must respect the active leaf write.
+    override fun finish() {
+        if (AppearanceKitEditorBackPolicy.canExit(writeInProgress)) {
+            // Existing committed Back semantics: leave without saving a draft.
+            super.finish()
+        } else {
+            toastOnUi(R.string.loading)
+        }
+    }
+
+    override fun finishAfterTransition() {
+        if (AppearanceKitEditorBackPolicy.canExit(writeInProgress)) {
+            super.finishAfterTransition()
+        } else {
+            toastOnUi(R.string.loading)
+        }
+    }
+
+    private fun updateKit(kit: StoredAppearanceKit) {
+        if (writeInProgress) return
+        kitState = kit
+        // Set ownership synchronously, not in a later Compose frame.
+        updateBackGuard()
+    }
+
+    private fun beginWrite(): Boolean {
+        if (writeInProgress || isFinishing || isDestroyed) return false
+        writeInProgress = true
+        updateBackGuard()
+        return true
+    }
+
+    private fun endWrite() {
+        writeInProgress = false
+        updateBackGuard()
+    }
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
+        // Dirty drafts and active writes retain a local Back owner. The clean
+        // quiet root must have no enabled callback on the native route.
+        localBackGuard = onBackPressedDispatcher.addCallback(this, false) {
+            finish()
+        }
+        updateBackGuard()
         binding.titleBar.title = getString(R.string.edit)
         binding.tabBar.visibility = View.GONE
         binding.tvSummary.visibility = View.GONE
@@ -72,7 +135,8 @@ class AppearanceKitEditActivity : BaseActivity<ActivityThemeManageBinding>() {
                         kit = kit,
                         dayOptions = dayOptions,
                         nightOptions = nightOptions,
-                        onKitChange = { kitState = it },
+                        editingEnabled = !writeInProgress,
+                        onKitChange = ::updateKit,
                         onSave = ::saveKit,
                         onDelete = ::confirmDeleteKit,
                         onSelectPreset = ::showPresetSelector,
@@ -94,27 +158,34 @@ class AppearanceKitEditActivity : BaseActivity<ActivityThemeManageBinding>() {
                 finish()
                 return@launch
             }
-            kitState = kit
+            openingKit = kit.copy(binding = kit.binding.copy())
+            updateKit(kit)
             dayOptions = AppearanceKitManager.editableOptions(false)
             nightOptions = AppearanceKitManager.editableOptions(true)
         }
     }
 
     private fun saveKit() {
-        val kit = kitState ?: return
+        val kit = kitState?.let { it.copy(binding = it.binding.copy()) } ?: return
+        if (!beginWrite()) return
         lifecycleScope.launch {
-            runCatching {
-                AppearanceKitManager.saveImportedKit(kit, this@AppearanceKitEditActivity)
-            }.onSuccess {
-                toastOnUi(if (it) R.string.success else R.string.error)
-                if (it) finish()
-            }.onFailure {
-                toastOnUi(it.localizedMessage ?: getString(R.string.error))
+            try {
+                val saved = AppearanceKitManager.saveImportedKit(kit, this@AppearanceKitEditActivity)
+                toastOnUi(if (saved) R.string.success else R.string.error)
+                if (saved) super.finish() // exact successful write owns this terminal exit
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                toastOnUi(failure.localizedMessage ?: getString(R.string.error))
+            } finally {
+                // The repository still owns persistence; this is not a rollback.
+                endWrite()
             }
         }
     }
 
     private fun confirmDeleteKit() {
+        if (writeInProgress) return
         val kit = kitState ?: return
         showComposeConfirmDialog(
             title = getString(R.string.delete),
@@ -127,22 +198,27 @@ class AppearanceKitEditActivity : BaseActivity<ActivityThemeManageBinding>() {
     }
 
     private fun deleteKit(kit: StoredAppearanceKit) {
+        if (!beginWrite()) return
         lifecycleScope.launch {
-            runCatching {
-                AppearanceKitManager.deleteImportedTheme(
+            try {
+                val deleted = AppearanceKitManager.deleteImportedTheme(
                     this@AppearanceKitEditActivity,
                     kit.toAppearanceKit()
                 )
-            }.onSuccess { deleted ->
                 toastOnUi(if (deleted) R.string.delete_success else R.string.error)
-                if (deleted) finish()
-            }.onFailure {
-                toastOnUi(it.localizedMessage ?: getString(R.string.error))
+                if (deleted) super.finish() // exact successful write owns this terminal exit
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                toastOnUi(failure.localizedMessage ?: getString(R.string.error))
+            } finally {
+                endWrite()
             }
         }
     }
 
     private fun showPresetSelector(current: String?, onSelected: (String?) -> Unit) {
+        if (writeInProgress) return
         val values = listOf(
             null,
             MainLayoutPresetConfig.PRESET_DEFAULT,
@@ -165,6 +241,7 @@ class AppearanceKitEditActivity : BaseActivity<ActivityThemeManageBinding>() {
         defaultLabel: String,
         onSelected: (ComponentRef?) -> Unit
     ) {
+        if (writeInProgress) return
         val labels = listOf(defaultLabel) + options.map { it.name.ifBlank { it.dirName } }
         val currentIndex = current
             ?.let { value -> options.indexOfFirst { it.key() == value.key() } }
@@ -189,6 +266,7 @@ private fun AppearanceKitEditScreen(
     kit: StoredAppearanceKit,
     dayOptions: AppearanceKitEditOptions,
     nightOptions: AppearanceKitEditOptions,
+    editingEnabled: Boolean,
     onKitChange: (StoredAppearanceKit) -> Unit,
     onSave: () -> Unit,
     onDelete: () -> Unit,
@@ -202,7 +280,6 @@ private fun AppearanceKitEditScreen(
     ) -> Unit
 ) {
     val palette = rememberAppSettingPalette()
-    var name by remember(kit.id) { mutableStateOf(kit.name) }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp, 14.dp, 16.dp, 28.dp)
@@ -211,11 +288,9 @@ private fun AppearanceKitEditScreen(
             AppSettingSectionTitle(title = "应用主题", palette = palette)
             SettingPanel(palette = palette) {
                 OutlinedTextField(
-                    value = name,
-                    onValueChange = {
-                        name = it
-                        onKitChange(kit.copy(name = it))
-                    },
+                    value = kit.name,
+                    onValueChange = { onKitChange(kit.copy(name = it)) },
+                    enabled = editingEnabled,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(14.dp),
@@ -239,9 +314,9 @@ private fun AppearanceKitEditScreen(
                 onKitChange(kit.copy(binding = it))
             }, onSelect)
             Spacer(Modifier.height(18.dp))
-            SaveButton(palette, onSave)
+            SaveButton(palette, editingEnabled, onSave)
             Spacer(Modifier.height(10.dp))
-            DeleteButton(palette, onDelete)
+            DeleteButton(palette, editingEnabled, onDelete)
         }
     }
 }
@@ -282,14 +357,14 @@ private fun SettingPanel(
 }
 
 @Composable
-private fun SaveButton(palette: AppSettingPalette, onClick: () -> Unit) {
+private fun SaveButton(palette: AppSettingPalette, enabled: Boolean, onClick: () -> Unit) {
     Text(
         text = "保存",
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
             .background(palette.accent)
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(vertical = 13.dp),
         color = palette.onAccent,
         textAlign = TextAlign.Center
@@ -297,14 +372,14 @@ private fun SaveButton(palette: AppSettingPalette, onClick: () -> Unit) {
 }
 
 @Composable
-private fun DeleteButton(palette: AppSettingPalette, onClick: () -> Unit) {
+private fun DeleteButton(palette: AppSettingPalette, enabled: Boolean, onClick: () -> Unit) {
     Text(
         text = "删除",
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
             .background(androidx.compose.ui.graphics.Color(palette.row))
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(vertical = 13.dp),
         color = palette.danger,
         textAlign = TextAlign.Center

@@ -31,8 +31,15 @@ internal fun safeReaderGlassTint(
     } ?: listOf(Color.Black, Color.White)
     val initial = ceil(requestedOpacity * 255.0 / 100.0).toInt()
     val opaque = containerColor.copy(alpha = 1f)
-    fun worstContrast(foreground: Color, backgrounds: List<Color>): Float {
-        val backgroundLuma = backgrounds.map { it.luminance() }
+    // Equality is the exact encoded Color value, not a perceptual or rounded
+    // color match. A bare foreground which passes 4.5:1 also passes 3:1.
+    // Preserve first-occurrence order and keep layered controls separate.
+    val bareTexts = textForegrounds.distinct()
+    val bareControls = controlForegrounds.distinct().filterNot { it in bareTexts }
+    fun worstContrast(
+        foreground: Color, backgrounds: List<Color>,
+        backgroundLuma: List<Float> = backgrounds.map { it.luminance() }
+    ): Float {
         val foregroundLuma = backgrounds.map { foreground.compositeOver(it).luminance() }
         val bgMin = backgroundLuma.min()
         val bgMax = backgroundLuma.max()
@@ -43,8 +50,13 @@ internal fun safeReaderGlassTint(
     for (alpha in initial..254) {
         val color = opaque.copy(alpha = alpha / 255f)
         val visible = bounds.map { color.compositeOver(it) }
-        if (textForegrounds.all { worstContrast(it, visible) >= 4.5f } &&
-            controlForegrounds.all { worstContrast(it, visible) >= 3f } &&
+        // The bare visible backgrounds are identical for every text/control
+        // check at this exact alpha. Retain the original luminance values
+        // and reductions, but calculate the shared background list once.
+        val visibleLuma = if (bareTexts.isNotEmpty() || bareControls.isNotEmpty())
+            visible.map { it.luminance() } else emptyList()
+        if (bareTexts.all { worstContrast(it, visible, visibleLuma) >= 4.5f } &&
+            bareControls.all { worstContrast(it, visible, visibleLuma) >= 3f } &&
             layeredControls.all { control ->
                 worstContrast(control.foreground, visible.map { control.fill.compositeOver(it) }) >= 3f
             }) return color
