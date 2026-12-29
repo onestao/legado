@@ -47,13 +47,14 @@ jobs:
         assert env["GITHUB_REPOSITORY"]=="onestao/legado" and env["GITHUB_EVENT_NAME"]=="push" and env["GITHUB_REF_NAME"]=="compose" and env["GITHUB_RUN_ATTEMPT"]=="1"
         scope=env["EXACT_TARGET_SCOPE"];assert scope=="player-role-speaking"
         event=json.loads(pathlib.Path(env["GITHUB_EVENT_PATH"]).read_text())
-        assert event["before"]=="4963c8f5a08553ab6cda34c0e0b3e9cb3d90bc51" and event["head_commit"]["id"]==env["GITHUB_SHA"]==git("rev-parse","HEAD")
+        assert event["before"]=="0f30f6751b97146cbdd5f1c6d98e8c79734ef986" and event["head_commit"]["id"]==env["GITHUB_SHA"]==git("rev-parse","HEAD")
         assert sorted(re.findall(r"\[[^\]\r\n]+\]",event["head_commit"]["message"]))==sorted(("[visual-smoke-only]","[legado-a10-book-source-device-v1]"))
-        assert git("rev-parse","HEAD^")=="4963c8f5a08553ab6cda34c0e0b3e9cb3d90bc51" and git("rev-parse","4963c8f5a08553ab6cda34c0e0b3e9cb3d90bc51^{tree}")=="5c8f156b6ceb2d4564d6c8c25131c13e59c3475b" and git("rev-parse","4963c8f5a08553ab6cda34c0e0b3e9cb3d90bc51^")==source and git("rev-parse",source+"^{tree}")==tree
+        assert git("rev-parse","HEAD^")=="0f30f6751b97146cbdd5f1c6d98e8c79734ef986" and git("rev-parse","0f30f6751b97146cbdd5f1c6d98e8c79734ef986^{tree}")=="5558c5001dc77bdfd9ed503e78e481a2e6b1b15c" and git("rev-parse","0f30f6751b97146cbdd5f1c6d98e8c79734ef986^")=="4963c8f5a08553ab6cda34c0e0b3e9cb3d90bc51" and git("rev-parse","4963c8f5a08553ab6cda34c0e0b3e9cb3d90bc51^{tree}")=="5c8f156b6ceb2d4564d6c8c25131c13e59c3475b" and git("rev-parse","4963c8f5a08553ab6cda34c0e0b3e9cb3d90bc51^")==source and git("rev-parse",source+"^{tree}")==tree
         new=".github/workflows/visual-book-source-a10.yml";old=".github/workflows/visual-device-smoke.yml";pinpath=".github/visual-device-pin.json"
-        host_locks={".github/scripts/run-player-role-speaking-device.sh":"71439d83326ca11d5a08bc558cff4a2bda73e1b6"} # Only reviewed host diagnostic wrapper differs from signed source.
+        host_locks={".github/scripts/run-player-role-speaking-device.sh":"80b053db1f1f5ee4c21cf194ccb4e3438df79d27"} # Only reviewed host diagnostic wrapper differs from signed source.
         assert set(git("diff","--name-status","--no-renames",source,"4963c8f5a08553ab6cda34c0e0b3e9cb3d90bc51").splitlines())=={"M\t"+new,"M\t"+pinpath}
-        assert set(git("diff","--name-status","--no-renames","4963c8f5a08553ab6cda34c0e0b3e9cb3d90bc51","HEAD").splitlines())=={"M\t"+new,"M\t"+next(iter(host_locks))}
+        assert set(git("diff","--name-status","--no-renames","4963c8f5a08553ab6cda34c0e0b3e9cb3d90bc51","0f30f6751b97146cbdd5f1c6d98e8c79734ef986").splitlines())=={"M\t"+new,"M\t"+next(iter(host_locks))}
+        assert set(git("diff","--name-status","--no-renames","0f30f6751b97146cbdd5f1c6d98e8c79734ef986","HEAD").splitlines())=={"M\t"+new,"M\t"+next(iter(host_locks))}
         assert set(git("diff","--name-status","--no-renames",source,"HEAD").splitlines())=={"M\t"+new,"M\t"+pinpath,"M\t"+next(iter(host_locks))}
         base="579a2ac7bcae15199a5c02360a876901ec156d45";base_tree="cf68ca0c305572a9078b407f30d0103aa1b5c273";build_workflow=".github/workflows/compose-incremental-speaking-remount-a12-signed.yml"
         assert git("rev-parse",source+"^")==base and git("rev-parse",base+"^{tree}")==base_tree
@@ -69,7 +70,7 @@ jobs:
         for path,sha in locks.items():
             assert exact_hex(sha) and git("rev-parse",source+":"+path)==sha,path
             if path in host_locks:
-                assert git("rev-parse","4963c8f5a08553ab6cda34c0e0b3e9cb3d90bc51:"+path)==sha and git("rev-parse","HEAD:"+path)==git("hash-object",path)==host_locks[path]
+                assert git("rev-parse","4963c8f5a08553ab6cda34c0e0b3e9cb3d90bc51:"+path)==sha and git("rev-parse","0f30f6751b97146cbdd5f1c6d98e8c79734ef986:"+path)=="71439d83326ca11d5a08bc558cff4a2bda73e1b6" and git("rev-parse","HEAD:"+path)==git("hash-object",path)==host_locks[path]
             else:assert git("rev-parse","HEAD:"+path)==git("hash-object",path)==sha,path
             assert git("ls-tree","HEAD","--",path).split()[0]==git("ls-tree",source,"--",path).split()[0],path
         assert all(git("ls-tree",source,"--",p).split()[0]=="100644" for p in source_changes)
@@ -498,24 +499,29 @@ jobs:
         (cd "$out/$evidence" && sha256sum -c ../evidence-sha256.txt)
         printf '%s\n' 0 0 0 | cmp - "$out/instrumentation-$scope.txt.exit"
         python3 - "$out" "$evidence" "$scope" <<'PY_HOST_INVENTORY'
-        import pathlib,sys
+        import pathlib,re,sys
         p=pathlib.Path(sys.argv[1]);evidence,scope=sys.argv[2:]
         expected={"run-identity.txt","wakefulness-before.txt","wakefulness-after.txt","expected-guest-inventory.txt","actual-guest-inventory.txt","evidence-sha256.txt","host-cleanup.txt",f"instrumentation-{scope}.txt",f"instrumentation-{scope}.txt.exit",f"{scope}-gate.json",evidence}
         if scope=="player-role-speaking":
             expected.update({"service-permission-prerequisites.txt","service-permission-diagnostic.txt"})
             diagnosis=(p/"service-permission-diagnostic.txt").read_bytes()
             keys=["initial_owner","initial_keyguard","initial_wakefulness","initial_guest_absence","prior_owner","prior_keyguard","single_user","notification_read","notification_parse","battery_list_read","battery_direct_read","battery_direct_shape","battery_list_shape","battery_agreement","prior_state_policy","snapshot_owner","snapshot_keyguard","snapshot_single_user"]
-            assert diagnosis==("schema=R5_HOST_PERMISSION_PREREQUISITES_V2\n"+"".join(k+"=PASS\n" for k in keys)+"snapshot=VERIFIED\n").encode("ascii")
+            assert len(diagnosis)<=1024 and diagnosis.endswith(b"\n")
             raw=(p/"service-permission-prerequisites.txt").read_bytes()
             assert 0<len(raw)<=1024 and raw.endswith(b"\n") and b"\r" not in raw
             rows=[line.split("=",1) for line in raw.decode("ascii").splitlines()]
             exact_keys=["notification_before","battery_user_allowlist_before","notification_admitted","battery_user_allowlist_admitted","notification_mutation_armed","battery_mutation_armed","notification_after","battery_user_allowlist_after","restored"]
             assert all(len(x)==2 for x in rows) and [x[0] for x in rows]==exact_keys
             d=dict(rows)
-            assert d["notification_before"]=="false|" or re.fullmatch(r"true\|(?:[A-Z_]+(?:\|[A-Z_]+)*)?",d["notification_before"])
-            assert re.fullmatch(r"true\|(?:[A-Z_]+(?:\|[A-Z_]+)*)?",d["notification_admitted"])
+            neutral={"","USER_SENSITIVE_WHEN_GRANTED","USER_SENSITIVE_WHEN_DENIED","USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED","USER_SENSITIVE_WHEN_DENIED|USER_SENSITIVE_WHEN_GRANTED"}
+            state,sep,flags=d["notification_before"].partition("|")
+            assert sep and state in ("true","false") and flags in neutral
+            assert d["notification_admitted"]=="true|"+flags
+            klass="ALREADY_GRANTED" if state=="true" else ("DENIED_EMPTY" if not flags else "DENIED_SENSITIVITY_ONLY")
+            expected_diag="schema=R5_HOST_PERMISSION_PREREQUISITES_V3\n"+"".join(k+"=PASS\n" for k in keys[:14])+"notification_prior_class="+klass+"\n"+"".join(k+"=PASS\n" for k in keys[14:])+"snapshot=VERIFIED\n"
+            assert diagnosis==expected_diag.encode("ascii")
             assert d["battery_user_allowlist_before"] in ("true","false") and d["battery_user_allowlist_admitted"]=="true"
-            assert d["notification_mutation_armed"]==("1" if d["notification_before"]=="false|" else "0")
+            assert d["notification_mutation_armed"]==("1" if state=="false" else "0")
             assert d["battery_mutation_armed"]==("1" if d["battery_user_allowlist_before"]=="false" else "0")
             if d["notification_mutation_armed"]=="0":assert d["notification_admitted"]==d["notification_before"]
             assert d["notification_after"]==d["notification_before"] and d["battery_user_allowlist_after"]==d["battery_user_allowlist_before"] and d["restored"]=="1"

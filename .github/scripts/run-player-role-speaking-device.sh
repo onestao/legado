@@ -190,11 +190,29 @@ if not entries:
 else:
     j,row=entries[0]
     assert runtime and j>runtime[0] and all(x.startswith("        ") for x in block[runtime[0]+1:j+1])
-    m=re.fullmatch(r"        android\.permission\.POST_NOTIFICATIONS: granted=(true|false), flags=\[([A-Z_ |]*)\]",row)
+    m=re.fullmatch(r"        android\.permission\.POST_NOTIFICATIONS: granted=(true|false), flags=\[((?:[A-Z_]+(?: *\| *[A-Z_]+)*)?)\]",row)
     assert m
     flags="".join(m.group(2).split())
+    assert len(flags.split("|"))==len(set(flags.split("|")))
     print(m.group(1)+"|"+flags)
 ' "$PKG" 2>/dev/null || return 12
+}
+# Only the two AOSP informational PermissionController-managed sensitivity
+# metadata flags are compatible with a previously denied disposable fixture.
+# Any fixed, user-decision or unknown flag remains forbidden.
+notification_prior_class() {
+    case "$1" in
+        'true|'|'true|USER_SENSITIVE_WHEN_GRANTED'|'true|USER_SENSITIVE_WHEN_DENIED'|\
+        'true|USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED'|\
+        'true|USER_SENSITIVE_WHEN_DENIED|USER_SENSITIVE_WHEN_GRANTED')
+            printf '%s\n' ALREADY_GRANTED ;;
+        'false|') printf '%s\n' DENIED_EMPTY ;;
+        'false|USER_SENSITIVE_WHEN_GRANTED'|'false|USER_SENSITIVE_WHEN_DENIED'|\
+        'false|USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED'|\
+        'false|USER_SENSITIVE_WHEN_DENIED|USER_SENSITIVE_WHEN_GRANTED')
+            printf '%s\n' DENIED_SENSITIVITY_ONLY ;;
+        *) printf '%s\n' REJECTED_PROTECTED_OR_UNKNOWN ;;
+    esac
 }
 # Query exact *user* power whitelist membership, cross-check the full listing
 # only in memory. A test APK must not be in either system allowlist.
@@ -261,7 +279,7 @@ restore_service_permissions() {
         fi
         if [[ "$notify_mutation_armed" == 1 ]]; then
             current="$(notification_state)" || { current=UNAVAILABLE; failed=1; }
-            if [[ "$current" == true\|* ]]; then
+            if [[ "$current" == "true|${notify_before#*|}" ]]; then
                 if owned && one_user; then
                     shell pm revoke --user 0 "$PKG" android.permission.POST_NOTIFICATIONS >/dev/null || failed=1
                 else failed=1; fi
@@ -305,7 +323,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-printf 'schema=R5_HOST_PERMISSION_PREREQUISITES_V2\n' > "$PERMISSION_DIAGNOSTIC"
+printf 'schema=R5_HOST_PERMISSION_PREREQUISITES_V3\n' > "$PERMISSION_DIAGNOSTIC"
 diag_gate initial_owner owned || exit 1
 diag_gate initial_keyguard keyguard_clear || exit 1
 if [[ "$(wakefulness)" == Awake ]]; then diag initial_wakefulness PASS
@@ -329,7 +347,9 @@ else
     exit 1
 fi
 battery_before="$(battery_state prior)" || exit 1
-if [[ ( "$notify_before" == true\|* || "$notify_before" == 'false|' ) &&
+notify_class="$(notification_prior_class "$notify_before")"
+diag notification_prior_class "$notify_class"
+if [[ "$notify_class" != REJECTED_PROTECTED_OR_UNKNOWN &&
       ( "$battery_before" == false || "$battery_before" == true ) ]]; then
     diag prior_state_policy PASS
 else diag prior_state_policy REJECTED; exit 1; fi
@@ -341,10 +361,12 @@ diag_user_gate snapshot_single_user || exit 1
 printf 'notification_before=%s\nbattery_user_allowlist_before=%s\n' "$notify_before" "$battery_before" > "$PERMISSION_PROOF"
 permission_snapshot_ready=1
 diag snapshot VERIFIED
-if [[ "$notify_before" == 'false|' ]]; then
+if [[ "$notify_class" == DENIED_EMPTY || "$notify_class" == DENIED_SENSITIVITY_ONLY ]]; then
     owned && keyguard_clear && one_user || exit 1
+    [[ "$(notification_state)" == "$notify_before" ]] || exit 1
     notify_mutation_armed=1
     shell pm grant --user 0 "$PKG" android.permission.POST_NOTIFICATIONS >/dev/null
+    [[ "$(notification_state)" == "true|${notify_before#*|}" ]] || exit 1
 fi
 if [[ "$battery_before" == false ]]; then
     owned && keyguard_clear && one_user || exit 1
@@ -355,7 +377,7 @@ owned && keyguard_clear && one_user || exit 1
 notify_admitted="$(notification_state)"
 battery_admitted="$(battery_state)"
 printf 'notification_admitted=%s\nbattery_user_allowlist_admitted=%s\n' "$notify_admitted" "$battery_admitted" >> "$PERMISSION_PROOF"
-[[ "$notify_admitted" == true\|* && "$battery_admitted" == true ]]
+[[ "$notify_admitted" == "true|${notify_before#*|}" && "$battery_admitted" == true ]]
 METHOD='io.legado.app.ui.book.read.PlayerRoleSpeakingDeviceTest#actualLocalPcmRoleSpeakingReceiptAndPlayerMarker'
 set +e
 timeout --kill-after=15 480 "${ADB[@]}" shell -T am instrument -w -r \
