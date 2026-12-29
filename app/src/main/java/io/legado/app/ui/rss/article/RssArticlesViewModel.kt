@@ -14,6 +14,10 @@ import io.legado.app.help.webView.WebViewPool
 import io.legado.app.model.rss.Rss
 import io.legado.app.utils.stackTraceStr
 import kotlinx.coroutines.Dispatchers.IO
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 
 class RssArticlesViewModel(application: Application) : BaseViewModel(application) {
@@ -116,7 +120,100 @@ class RssArticlesViewModel(application: Application) : BaseViewModel(application
         }
     }
 
+    private var ownedOperation: RssOwnerLease? = null
+    private var ownedJob: Job? = null
+    private var ownedMode = false
+
+    internal fun markOwnedMode() { ownedMode = true }
+
+    /** Main-thread entry; all mutable pagination state is committed only on Main. */
+    internal fun loadOwned(
+        route: RssOwnedRoute, viewOwner: RssOwnerLease, more: Boolean,
+        completed: (Boolean, String?) -> Unit
+    ) {
+        if (!viewOwner.isChildOf(route.lease) || !viewOwner.valid() || !route.lease.valid()) return
+        val source = route.source() ?: return
+        ownedMode = true
+        ownedOperation?.revoke()
+        ownedJob?.cancel()
+        val operation = viewOwner.child()
+        ownedOperation = operation
+        val requestedPage = if (more) page + 1 else 1
+        val requestedUrl = if (more) nextPageUrl.orEmpty() else route.link
+        var localOrder = if (more) order else System.currentTimeMillis()
+        isLoading = true
+        if (!more) {
+            nextPageUrl = null
+            page = 1
+            order = localOrder
+        }
+        if (more && requestedUrl.isEmpty()) {
+            isLoading = false
+            completed(false, null)
+            return
+        }
+        ownedJob = viewModelScope.launch {
+            try {
+                val result = withContext(IO) {
+                    if (!operation.admit()) return@withContext null
+                    val (articles, next) = Rss.getArticlesAwait(
+                        route.label, requestedUrl, source, requestedPage, route.request.query,
+                        WebViewPool.Scope.RSS
+                    )
+                    if (!operation.valid()) return@withContext null
+                    val dao = appDb.rssArticleDao
+                    // Never admit writes for a foreign source or stale operation.
+                    if (articles.any { it.origin != source.sourceUrl || it.sort != route.label }) return@withContext null
+                    val hasMore = if (!more) {
+                        articles.forEach { it.order = localOrder-- }
+                        if (!operation.admit()) return@withContext null
+                        dao.insert(*articles.toTypedArray())
+                        if (!source.ruleNextPage.isNullOrEmpty()) {
+                            if (!operation.admit()) return@withContext null
+                            dao.clearOld(source.sourceUrl, route.label, localOrder)
+                        }
+                        articles.isNotEmpty() && !source.ruleNextPage.isNullOrEmpty()
+                    } else if (articles.isEmpty()) false else {
+                        val first = articles.first()
+                        val last = articles.last()
+                        if (!operation.admit()) return@withContext null
+                        val dbFirst = dao.get(first.origin, first.link, first.sort)
+                        if (!operation.admit()) return@withContext null
+                        val dbLast = dao.get(last.origin, last.link, last.sort)
+                        if (dbFirst != null && dbLast != null) false else {
+                            articles.forEach { it.order = localOrder-- }
+                            if (!operation.admit()) return@withContext null
+                            dao.append(*articles.toTypedArray())
+                            true
+                        }
+                    }
+                    Triple(next, localOrder, hasMore)
+                }
+                if (!operation.valid() || ownedOperation !== operation) return@launch
+                isLoading = false
+                if (result == null) {
+                    completed(false, null)
+                    return@launch
+                }
+                nextPageUrl = result.first
+                order = result.second
+                page = requestedPage
+                completed(result.third, null)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                if (!operation.valid() || ownedOperation !== operation) return@launch
+                isLoading = false
+                completed(false, error.stackTraceStr)
+            }
+        }
+    }
+
     fun cancelLoading() {
+        ownedOperation?.revoke()
+        ownedOperation = null
+        ownedJob?.cancel()
+        ownedJob = null
         loadJob?.cancel()
         loadJob = null
         isLoading = false
@@ -124,7 +221,7 @@ class RssArticlesViewModel(application: Application) : BaseViewModel(application
 
     override fun onCleared() {
         cancelLoading()
-        WebViewPool.destroyScope(WebViewPool.Scope.RSS)
+        if (!ownedMode) WebViewPool.destroyScope(WebViewPool.Scope.RSS)
         super.onCleared()
     }
 

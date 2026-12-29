@@ -61,6 +61,10 @@ internal class ReaderMenuRenderNodeRenderer(
     private var captureInProgress = false
     private var captureCharge = 0
     private var captures = 0
+    private var firstRecordStartedNs = 0L
+    private var firstRecordDurationNs = 0L
+    private var lastRecordStartedNs = 0L
+    private var lastRecordDurationNs = 0L
     private val wake = Runnable { wakeFrame() }
     private val damage = Runnable { scheduleDamage() }
     private fun wakeFrame() {
@@ -108,7 +112,9 @@ internal class ReaderMenuRenderNodeRenderer(
     // Charge all four logical planes incl halo; not measured driver memory.
     override val capturePixels get() = captureCharge
     override val captureDiagnostics get() = NativeGlassCaptureDiagnostics(
-        (source as? GlassContentRevisionSource)?.glassContentRevision, revision, 0, 0, 0)
+        (source as? GlassContentRevisionSource)?.glassContentRevision, revision, 0, 0, 0,
+        if (BuildConfig.DEBUG && captures > 0 && lastRecordStartedNs > 0L) ReaderNativeRecordTiming(
+            firstRecordStartedNs,firstRecordDurationNs,lastRecordStartedNs,lastRecordDurationNs,captures) else null)
     /** A readiness bit/revision alone is insufficient: drawCached also rejects
      * a moved target or absent node. Check its exact current placed rectangle,
      * blur, attached hardware/source and actual recorded layer before the
@@ -280,6 +286,7 @@ internal class ReaderMenuRenderNodeRenderer(
                 val sy=h.toFloat()/crop.height()
                 var stage = "RAW"
                 captureInProgress = true
+                val recordStartedNs = if (BuildConfig.DEBUG) System.nanoTime() else 0L
                 val result=try { runCatching {
                     raw.setPosition(0,0,w,h)
                     val record=raw.beginRecording(w,h)
@@ -337,6 +344,14 @@ internal class ReaderMenuRenderNodeRenderer(
                 surface.removeCallbacks(wake); pending=false
                 resetFailure()
                 captureCharge=charge.toInt()
+                if (BuildConfig.DEBUG) {
+                    lastRecordStartedNs = recordStartedNs
+                    lastRecordDurationNs = (System.nanoTime()-recordStartedNs).coerceAtLeast(0L)
+                    if (captures == 0) {
+                        firstRecordStartedNs = lastRecordStartedNs
+                        firstRecordDurationNs = lastRecordDurationNs
+                    }
+                }
                 captures++
                 bounds=target
                 sample=crop

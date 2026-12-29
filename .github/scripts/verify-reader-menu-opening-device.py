@@ -9,8 +9,9 @@ from pathlib import Path
 
 validate_png=runpy.run_path(str(Path(__file__).with_name("compose-qa-verify.py")))["validate_png"]
 DIAGNOSTIC_METHOD="io.legado.app.ui.book.read.ReaderMenuOpeningDeviceTest#actualNormalReaderGlassFirstOpenAndReopenNoWhiteFlash"
-def verify_instrumentation(path):
-    cls,method=DIAGNOSTIC_METHOD.split("#")
+def verify_instrumentation(path, *, performance_only=False):
+    selected=DIAGNOSTIC_METHOD if not performance_only else DIAGNOSTIC_METHOD.split("#")[0]+"#actualNormalReaderPopupPerformanceTwoOpenings"
+    cls,method=selected.split("#")
     current={};events=[]
     for line in Path(path).read_text(errors="strict").splitlines():
         if line.startswith("INSTRUMENTATION_STATUS: "):
@@ -95,10 +96,10 @@ def motion_receipt(m,scale,pending,running):
 def unstarted_motion(m,scale=1.0,pending=False):
     motion_receipt(m,scale,pending,False)
     assert m["committedMs"] is None and m["startedMs"] is None and m["finishedMs"] is None and m["intermediateUpdates"]==0
-def verify(path):
+def verify(path, *, performance_only=False, emit=True):
     root=Path(path)
     stages={f"open{i}-{s}.png" for i in (1,2) for s in ("closed","first","settled")}
-    assert {f.name for f in root.iterdir()}==stages|{"opening.json","cleanup.txt"},"missing or extra evidence"
+    assert {f.name for f in root.iterdir()}==stages|{"opening.json","cleanup.txt"}|({"performance.json"} if performance_only else set()),"missing or extra evidence"
     assert (root/"cleanup.txt").read_text()=="READER_OPENING_OFFLINE_SCOPED_CLEANUP=PASS\n"
     for s in stages:validate_png(root/s,True,(1440,3168))
     all_receipts=json.loads((root/"opening.json").read_text(),object_pairs_hook=unique_dict)
@@ -262,17 +263,22 @@ def verify(path):
                        "firstVisibleTopRevision":first["firstVisibleTopRevision"],"firstVisibleBottomRevision":first["firstVisibleBottomRevision"]})
     assert epochs[0]<epochs[1]
     c=all_receipts["pendingCancellation"]
-    assert set(c)=={"before","after","touchConsumed","focusAndAccessRestored","unmounted","sameReaderPage",
-                    "motionAfterCancel","reducedMotionPending","reducedMotionAfterCancel"}
-    for key in ("motionAfterCancel","reducedMotionPending","reducedMotionAfterCancel"):unstarted_motion(c[key])
-    for k in ("touchConsumed","focusAndAccessRestored","unmounted","sameReaderPage"):assert c[k] is True
-    r=receipt(c["before"]);a=receipt(c["after"],r["epoch"])
-    assert r["epoch"]>epochs[-1] and r["phase"]=="WAITING" and r["withheld"] is True
-    assert r["visibleDraws"]==0 and r["firstVisible"] is None and r["fallbackReason"] is None
-    assert a["phase"]=="LEGACY_SOLID" and a["withheld"] is False and a["visibleDraws"]==0 and a["firstVisible"] is None
-    print(json.dumps({"opening_receipt":"PASS","full_optical_acceptance":"NOT_EVALUATED",
+    if performance_only:
+        assert c is None,"performance fixture must not claim auxiliary cancellation"
+    else:
+        assert set(c)=={"before","after","touchConsumed","focusAndAccessRestored","unmounted","sameReaderPage",
+                        "motionAfterCancel","reducedMotionPending","reducedMotionAfterCancel"}
+        for key in ("motionAfterCancel","reducedMotionPending","reducedMotionAfterCancel"):unstarted_motion(c[key])
+        for k in ("touchConsumed","focusAndAccessRestored","unmounted","sameReaderPage"):assert c[k] is True
+        r=receipt(c["before"]);a=receipt(c["after"],r["epoch"])
+        assert r["epoch"]>epochs[-1] and r["phase"]=="WAITING" and r["withheld"] is True
+        assert r["visibleDraws"]==0 and r["firstVisible"] is None and r["fallbackReason"] is None
+        assert a["phase"]=="LEGACY_SOLID" and a["withheld"] is False and a["visibleDraws"]==0 and a["firstVisible"] is None
+    output={"opening_receipt":"PASS","full_optical_acceptance":"NOT_EVALUATED",
         "whole_display_visual_review":"REQUIRED","foreground_motion_display_review":"REQUIRED",
-        "foreground_motion_state":"PASS","pending_owner_cancellation":"PASS","opens":result,"fixture_cleanup":"PASS"},indent=2))
+        "foreground_motion_state":"PASS","pending_owner_cancellation":"NOT_EVALUATED" if performance_only else "PASS","opens":result,"fixture_cleanup":"PASS"}
+    if emit:print(json.dumps(output,indent=2))
+    return output
 if __name__=="__main__":
     if len(sys.argv)!=3:sys.exit("usage: verify-reader-menu-opening-device.py EVIDENCE_DIR INSTRUMENTATION_LOG")
     try:

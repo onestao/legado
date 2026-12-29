@@ -8,10 +8,13 @@ import android.graphics.Rect
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.view.InputDevice
+import android.view.FrameMetrics
+import android.view.Window
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -200,9 +203,10 @@ class ReaderMenuOpeningDeviceTest {
         assertEquals("Both actual lenses sample the same first source generation",r.firstVisibleTopRevision,r.firstVisibleBottomRevision)
         assertTrue("Bounded healthy opening first draw",checkNotNull(r.firstVisibleMs)-r.startedMs in 0L..1500L)
     }
-    private fun tap(x:Int,y:Int){
+    private fun tap(x:Int,y:Int,beforeDown:((Long,Long)->Unit)?=null){
         bounded("actual touch"){
             val down=SystemClock.uptimeMillis()
+            if(beforeDown!=null)beforeDown(down,System.nanoTime())
             for(action in intArrayOf(MotionEvent.ACTION_DOWN,MotionEvent.ACTION_UP)){
                 val e=MotionEvent.obtain(down,SystemClock.uptimeMillis(),action,x.toFloat(),y.toFloat(),0)
                 e.source=InputDevice.SOURCE_TOUCHSCREEN
@@ -330,18 +334,82 @@ class ReaderMenuOpeningDeviceTest {
             .put("samples",n).put("backgroundLuma70",background).put("darkSamples",dark)
     }
 
-    @Test fun actualNormalReaderGlassFirstOpenAndReopenNoWhiteFlash(){
+    // Bounded raw Window frame measurements. The listener is attached to the
+    // real reader Window only, on a dedicated HandlerThread. No UI-thread JSON,
+    // screenshots, content or provider values enter the metric callback.
+    private class OpeningFrameProbe(private val window: Window) {
+        private data class Sample(val vsync:Long,val actualVsync:Long,val firstDraw:Long,val total:Long,val layout:Long,val draw:Long,
+            val sync:Long,val command:Long,val swap:Long,val gpu:Long,val deadline:Long)
+        private val thread=HandlerThread("reader-opening-frame-metrics").apply{start()}
+        private val handler=Handler(thread.looper)
+        private val lock=Any()
+        private val samples=ArrayList<Sample>(120)
+        private var dropped=0L
+        private var overflow=0L
+        private var running=true
+        private val listener=Window.OnFrameMetricsAvailableListener{ observed, metrics, lost ->
+            if(observed===window) synchronized(lock){
+                if(running){
+                    dropped+=lost.coerceAtLeast(0).toLong()
+                    if(samples.size>=120) overflow++ else samples+=Sample(
+                        metrics.getMetric(FrameMetrics.INTENDED_VSYNC_TIMESTAMP),metrics.getMetric(FrameMetrics.VSYNC_TIMESTAMP),
+                        metrics.getMetric(FrameMetrics.FIRST_DRAW_FRAME),metrics.getMetric(FrameMetrics.TOTAL_DURATION),metrics.getMetric(FrameMetrics.LAYOUT_MEASURE_DURATION),
+                        metrics.getMetric(FrameMetrics.DRAW_DURATION),metrics.getMetric(FrameMetrics.SYNC_DURATION),
+                        metrics.getMetric(FrameMetrics.COMMAND_ISSUE_DURATION),metrics.getMetric(FrameMetrics.SWAP_BUFFERS_DURATION),
+                        metrics.getMetric(FrameMetrics.GPU_DURATION),metrics.getMetric(FrameMetrics.DEADLINE))
+                }
+            }
+        }
+        // Called on main, before the real tap. Only the exact Window is accepted.
+        fun attach(){ window.addOnFrameMetricsAvailableListener(listener,handler) }
+        // Called on main after the scoped visible/animation interval only.
+        fun detach(){window.removeOnFrameMetricsAvailableListener(listener)}
+        fun finish():JSONObject {
+            val barrier=CountDownLatch(1)
+            val drained=handler.post{barrier.countDown()}&&barrier.await(3,TimeUnit.SECONDS)
+            val snapshot=synchronized(lock){running=false;Triple(samples.toList(),dropped,overflow)}
+            thread.quitSafely();thread.join(1000)
+            return JSONObject().put("drained",drained&&!thread.isAlive).put("dropped",snapshot.second).put("overflow",snapshot.third)
+                .put("frames",JSONArray(snapshot.first.map{r->JSONObject().put("vsyncNs",r.vsync).put("actualVsyncNs",r.actualVsync)
+                    .put("firstDrawFrame",r.firstDraw).put("totalNs",r.total)
+                    .put("layoutNs",r.layout).put("drawNs",r.draw).put("syncNs",r.sync).put("commandNs",r.command)
+                    .put("swapNs",r.swap).put("gpuNs",r.gpu).put("deadlineNs",r.deadline)}))
+        }
+    }
+    private fun perfNative(r:ReaderMenuOpeningRecording?):Any=r?.let{record->record.debugTiming?.let{t->JSONObject()
+        .put("firstStartedNs",t.firstStartedNs).put("firstDurationNs",t.firstDurationNs)
+        .put("admittedStartedNs",t.admittedStartedNs).put("admittedDurationNs",t.admittedDurationNs)
+        .put("successfulCaptures",t.successfulCaptures).put("admittedCaptureCount",record.captures)}}?:JSONObject.NULL
+
+    @Test fun actualNormalReaderGlassFirstOpenAndReopenNoWhiteFlash()=runOpening(false)
+    @Test fun actualNormalReaderPopupPerformanceTwoOpenings()=runOpening(true)
+    private fun runOpening(performanceOnly:Boolean){
         require(ctx.packageName=="io.legado.app.tts.test"&&ctx.applicationInfo.uid==android.os.Process.myUid())
         require(InstrumentationRegistry.getArguments().getString("reader_opening_fixture")=="disposable-emulator-only")
         require(Build.VERSION.SDK_INT==36&&(Build.FINGERPRINT.lowercase().contains("generic")||Build.MODEL.lowercase().contains("sdk")))
         check(offline()&&ReadBook.book==null&&!BaseReadAloudService.isRun&&!AudioPlayService.isRun)
         assertTrue(ValueAnimator.areAnimatorsEnabled())
         assertEquals(560,ctx.resources.displayMetrics.densityDpi)
-        val out=File(ctx.filesDir,"visual-device-instrumentation/reader-menu-opening")
-        check(!out.exists()&&out.mkdirs())
+        fun requirePerformanceOwner(){
+            if(!performanceOnly)return
+            val owner=checkNotNull(InstrumentationRegistry.getArguments().getString("reader_performance_owner"))
+            val marker=File(ctx.dataDir,"reader-menu-performance-owner")
+            check(owner.matches(Regex("[a-f0-9]{48}"))&&ctx.applicationInfo.uid in 10000..19999&&
+                marker.isFile&&!java.nio.file.Files.isSymbolicLink(marker.toPath())&&marker.length()==48L&&
+                marker.canonicalFile.parentFile==ctx.dataDir.canonicalFile&&marker.readText(Charsets.US_ASCII)==owner)
+        }
+        requirePerformanceOwner()
+        val parent=File(ctx.filesDir.canonicalFile,"visual-device-instrumentation")
+        if(performanceOnly)check(!java.nio.file.Files.isSymbolicLink(parent.toPath())&&parent.canonicalFile.parentFile==ctx.filesDir.canonicalFile)
+        val out=if(performanceOnly)File(parent,"reader-menu-performance") else File(ctx.filesDir,"visual-device-instrumentation/reader-menu-opening")
+        check(!out.exists()&&!java.nio.file.Files.isSymbolicLink(out.toPath())&&out.mkdirs())
         val trace=JSONArray()
         val records=JSONArray()
         val diagnostics=JSONArray()
+        val performance=JSONArray()
+        fun persistPerf(){if(performanceOnly)File(out,"performance.json").writeText(JSONObject()
+            .put("scope","ACTUAL_TWO_OPENING_WINDOW_FRAME_METRICS_DIAGNOSTIC_ONLY")
+            .put("opens",performance).toString(2))}
         var cancelled:Any=JSONObject.NULL
         fun persist(){File(out,"opening.json").writeText(JSONObject().put("frames",trace).put("opens",records)
             .put("pendingCancellation",cancelled).put("diagnostics",diagnostics).toString(2))}
@@ -400,6 +468,7 @@ class ReaderMenuOpeningDeviceTest {
                 for(index in 1..2){
                     val prefix="open"+index
                     stillReader()
+                    requirePerformanceOwner()
                     val before=closedTextScreenshot(out,prefix+"-closed")
                     val closedSample=DisplaySample.from(before)
                     val firstSample=AtomicReference<DisplaySample>()
@@ -454,7 +523,49 @@ class ReaderMenuOpeningDeviceTest {
                         Unit
                     })
                     Thread(captureTask,"reader-menu-first-capture-"+index).apply{isDaemon=true;start()}
+                    val probe=if(performanceOnly)OpeningFrameProbe(reader.window) else null
+                    var probeAttached=false
+                    val perf=if(performanceOnly)JSONObject().put("open",index) else null
+                    if(perf!=null)performance.put(perf)
+                    var perfFinished=false
+                    var perfOpeningComplete=false
+                    fun recordPerfPartial(observed:ReadMenu.FirstVisibleObservation?,
+                        lastStage:ReadMenu.OpeningStageTrace?=null,
+                        lastReceipt:ReaderMenuOpeningReceipt?=null,
+                        lastMotion:ReadMenu.StagedEntranceObservation?=null){
+                        if(perf==null||perfOpeningComplete)return
+                        val stage=observed?.stages ?: lastStage
+                        val actual=observed?.receipt ?: lastReceipt
+                        // This is a failure-only typed supplemental receipt, not
+                        // a substitute for the strict first optical observation.
+                        perf.put("partialStageSource",if(observed?.stages!=null)"FIRST_OBSERVATION"
+                            else if(lastStage!=null)"LAST_AVAILABLE_STAGE" else "UNAVAILABLE")
+                            .put("openingStartedMs",actual?.startedMs ?: JSONObject.NULL)
+                            .put("firstDrawMs",actual?.firstVisibleMs ?: JSONObject.NULL)
+                            .put("firstCommitMs",firstCommitted.get() ?: JSONObject.NULL)
+                            .put("motionStartedMs",lastMotion?.startedMs ?: JSONObject.NULL)
+                            .put("motionFinishedMs",lastMotion?.finishedMs ?: JSONObject.NULL)
+                            .put("mountStartMs",stage?.mountStartMs ?: JSONObject.NULL)
+                            .put("mountFinishedMs",stage?.mountFinishedMs ?: JSONObject.NULL)
+                            .put("firstComposeCommitMs",stage?.firstComposeCommitMs ?: JSONObject.NULL)
+                            .put("topMeasureMs",stage?.topMeasure?.atMs ?: JSONObject.NULL)
+                            .put("bottomMeasureMs",stage?.bottomMeasure?.atMs ?: JSONObject.NULL)
+                            .put("positivePlanMs",stage?.positivePlanMs ?: JSONObject.NULL)
+                            .put("topNative",perfNative(stage?.drawProof?.top))
+                            .put("bottomNative",perfNative(stage?.drawProof?.bottom))
+                            .put("settledObservedMs",JSONObject.NULL)
+                            .put("observedThroughNs",System.nanoTime())
+                    }
+                    fun stopPerf(){
+                        if(probe==null||perfFinished)return
+                        perfFinished=true
+                        // Never let diagnostic teardown turn a failed opening into a pass.
+                        try{if(probeAttached)main("detach actual Window metrics"){probe.detach()}}
+                        finally{perf?.put("windowMetrics",probe.finish());persistPerf()}
+                    }
                     val opened=SystemClock.uptimeMillis()
+                    val openedNs=if(performanceOnly)System.nanoTime() else 0L
+                    perf?.put("tapAnchorUptimeMs",opened)?.put("tapAnchorNs",openedNs)
                     val diagnostic=JSONObject().put("open",index).put("tapMs",opened)
                         .put("firstCaptureStartMs",JSONObject.NULL).put("firstCaptureEndMs",JSONObject.NULL)
                         .put("first",JSONObject.NULL).put("stagesAtFirst",JSONObject.NULL)
@@ -466,8 +577,15 @@ class ReaderMenuOpeningDeviceTest {
                         .put("firstDisplayChange",JSONObject.NULL)
                     diagnostics.put(diagnostic)
                     try{
+                        if(probe!=null){main("attach exact reader Window metrics"){probe.attach()};probeAttached=true}
                         val point=main("touch center"){rect(native).let{it.centerX() to it.centerY()}}
-                        tap(point.first,point.second)
+                        if(perf!=null){
+                            val actualDown=AtomicReference<Pair<Long,Long>>()
+                            perf.put("tapDispatchUptimeMs",SystemClock.uptimeMillis()).put("tapDispatchNs",System.nanoTime())
+                            tap(point.first,point.second){ms,ns->actualDown.set(ms to ns)}
+                            val down=checkNotNull(actualDown.get())
+                            perf.put("actualDownUptimeMs",down.first).put("actualDownNs",down.second)
+                        }else tap(point.first,point.second)
                         try{captureTask.get(26,TimeUnit.SECONDS)}
                         catch(f:ExecutionException){throw(f.cause?:f)}
                         catch(_:TimeoutException){throw AssertionError("Reader first capture deadline")}
@@ -479,6 +597,7 @@ class ReaderMenuOpeningDeviceTest {
                                 .put("first",receipt(observed?.receipt)).put("stagesAtFirst",stages(observed?.stages))
                                 .put("motionAtFirst",motion(observed?.motion))
                                 .put("exactMotionCommitMs",firstCommitted.get() ?: JSONObject.NULL)
+                            if(performanceOnly)runCatching{recordPerfPartial(observed)}
                             persist()
                         }
                         val observation=checkNotNull(firstObservation.get())
@@ -511,6 +630,21 @@ class ReaderMenuOpeningDeviceTest {
                         // Retain the actual settled display even on motion assertion failure.
                         screenshot(out,prefix+"-settled").recycle()
                         val settledStages=checkNotNull(settledTriple.second)
+                        if(perf!=null){
+                            val firstStage=checkNotNull(observation.stages)
+                            perf.put("firstDrawMs",first.firstVisibleMs).put("firstCommitMs",exactMotionCommit)
+                                .put("openingStartedMs",first.startedMs).put("motionStartedMs",settledMotion.startedMs)
+                                .put("motionFinishedMs",settledMotion.finishedMs)
+                                .put("mountStartMs",firstStage.mountStartMs).put("mountFinishedMs",firstStage.mountFinishedMs)
+                                .put("firstComposeCommitMs",firstStage.firstComposeCommitMs)
+                                .put("topMeasureMs",firstStage.topMeasure?.atMs).put("bottomMeasureMs",firstStage.bottomMeasure?.atMs)
+                                .put("positivePlanMs",firstStage.positivePlanMs)
+                                .put("topNative",perfNative(firstStage.drawProof?.top)).put("bottomNative",perfNative(firstStage.drawProof?.bottom))
+                                .put("settledObservedMs",settledTriple.third).put("observedThroughNs",System.nanoTime())
+                            perf.remove("partialStageSource")
+                            perfOpeningComplete=true
+                            stopPerf()
+                        }
                         assertNotNull("Actual top native callback received by settled",settledStages.topReadyCallbackMs)
                         assertNotNull("Actual bottom native callback received by settled",settledStages.bottomReadyCallbackMs)
                         val insetProof = checkNotNull(observation.stages?.drawProof).insets
@@ -601,6 +735,16 @@ class ReaderMenuOpeningDeviceTest {
                         records.getJSONObject(records.length()-1).put("closedAndUnmounted",true).put("sameReaderPage",true)
                         persist()
                     }finally{
+                        // Collect the actual last stage before the independent
+                        // metrics listener is stopped. On failure its typed
+                        // partial record survives even if the visual gate did not.
+                        if(performanceOnly&&!perfOpeningComplete){
+                            val last=runCatching{main("partial exact opening performance stage"){
+                                Triple(menu.openingStagesForTest,menu.openingPresentationForTest,menu.stagedEntranceForTest)
+                            }}.getOrNull()
+                            runCatching{recordPerfPartial(firstObservation.get(),last?.first,last?.second,last?.third)}
+                        }
+                        if(performanceOnly)runCatching{stopPerf()}
                         captureLease.cancel()
                         captureTask.cancel(true)
                         val partialObservation=main("remove trace listener"){
@@ -625,6 +769,7 @@ class ReaderMenuOpeningDeviceTest {
                     }
                 }
                 stillReader()
+                if(!performanceOnly){
                 // Separate deterministic pending-host cancellation AFTER the two
                 // actual touch openings. This exercises the real owner before
                 // its first frame without injecting a fake readiness event.
@@ -693,8 +838,10 @@ class ReaderMenuOpeningDeviceTest {
                     .put("touchConsumed",true).put("focusAndAccessRestored",true)
                     .put("unmounted",true).put("sameReaderPage",true)
                 persist()
+                }
             }
-            assertEquals(2,records.length());assertEquals(2,trace.length());check(cancelled is JSONObject);check(offline())
+            assertEquals(2,records.length());assertEquals(2,trace.length());check(if(performanceOnly)cancelled===JSONObject.NULL else cancelled is JSONObject);check(offline())
+            if(performanceOnly){assertEquals(2,performance.length());persistPerf()}
         }finally{
             main("restore reader fixture"){
                 AppConfig.textReadEngine=oldEngine;AppConfig.isEInkMode=oldEink;AppConfig.themeMode=oldTheme
@@ -715,7 +862,7 @@ class ReaderMenuOpeningDeviceTest {
             check(appDb.bookDao.getBook(book.bookUrl)==null)
             check(!file.exists()||file.delete())
         }
-        check(offline())
+        check(offline());requirePerformanceOwner()
         File(out,"cleanup.txt").writeText("READER_OPENING_OFFLINE_SCOPED_CLEANUP=PASS\n")
     }
 }

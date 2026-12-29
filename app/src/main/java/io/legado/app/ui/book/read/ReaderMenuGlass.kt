@@ -23,12 +23,14 @@ import io.legado.app.lib.theme.UiGlassBlurStrength
 import io.legado.app.lib.theme.safeReaderGlassTint
 import io.legado.app.ui.book.read.config.ReaderSheetStyle
 import io.legado.app.ui.widget.StableLiquidGlassView
+import io.legado.app.ui.widget.ReaderNativeRecordTiming
 import io.legado.app.ui.widget.compose.AppDialogStyle
 import io.legado.app.ui.widget.compose.safeBackdropTint
 
 internal enum class ReaderMenuGlassSlot { TOP, BOTTOM }
 
-internal data class ReaderMenuOpeningRecording(val revision: Long,val pixels: Int,val captures: Int)
+internal data class ReaderMenuOpeningRecording(val revision: Long,val pixels: Int,val captures: Int,
+    val debugTiming: ReaderNativeRecordTiming? = null)
 
 internal enum class ReaderMenuGlassReason {
     DISABLED, SOLID_OPACITY, UNSUPPORTED, NO_SOURCE, TRANSITION, CONTRAST, NOT_MEASURED,
@@ -285,7 +287,8 @@ internal class ReaderMenuGlassController {
         val pixels = view.nativeCapturePixels
         val captures = view.nativeCaptureCount
         if (revision < 0 || pixels <= 0 || pixels > plan.pixels(slot) || captures <= 0) return null
-        return ReaderMenuOpeningRecording(revision,pixels,captures)
+        return ReaderMenuOpeningRecording(revision,pixels,captures,
+            if (BuildConfig.DEBUG) view.nativeCaptureDiagnostics?.readerRecordTiming else null)
     }
 
     fun clear() {

@@ -49,29 +49,69 @@ class RssArticlesFragment() : VMBaseFragment<RssArticlesViewModel>(R.layout.frag
         }
     }
     private var isResumed = false
+    private var ownedRoute: RssOwnedRoute? = null
+    private var viewLease: RssOwnerLease? = null
+    private var ownedViewActive = false
+    private var ownedNeedsInitialLoad = true
+    private val optedIn get() = arguments?.getBoolean("rss_owned_route") == true
+    private val posts = mutableListOf<Pair<View, Runnable>>()
+
+    internal fun bindOwnedRoute(route: RssOwnedRoute) {
+        require(arguments?.getBoolean("rss_owned_route") != true)
+        arguments?.putBoolean("rss_owned_route", true)
+        ownedRoute = route
+    }
+
+    private fun valid(owner: RssOwnerLease?) =
+        if (optedIn) ownedViewActive && owner != null && owner === viewLease && owner.valid() else true
+
+    private fun currentSource() = if (optedIn) ownedRoute?.source() else activityViewModel.rssSource
+    private fun style() = if (optedIn) ownedRoute?.source()?.articleStyle else activityViewModel.articleStyle
+
+    private fun postOwned(target: View, owner: RssOwnerLease?, block: () -> Unit) {
+        if (!optedIn) { target.post(block); return }
+        val action = object : Runnable {
+            override fun run() {
+                posts.remove(target to this)
+                if (valid(owner)) block()
+            }
+        }
+        posts.add(target to action)
+        target.post(action)
+    }
 
     private val binding by viewBinding(FragmentRssArticlesBinding::bind)
     private val activityViewModel by lazy(LazyThreadSafetyMode.NONE) {
         ViewModelProvider(parentFragment ?: requireActivity())[RssSortViewModel::class.java]
     }
     override val viewModel by viewModels<RssArticlesViewModel>()
-    private val isPreload by lazy { activityViewModel.rssSource?.preload ?: false }
+    private val legacyPreload by lazy { activityViewModel.rssSource?.preload ?: false }
+    private val isPreload get() = if (optedIn) ownedRoute?.source()?.preload ?: false else legacyPreload
     private val orientation by lazy { resources.configuration.orientation }
-    private val adapter: BaseRssArticlesAdapter<*> by lazy {
-        when (activityViewModel.articleStyle) {
-            1 -> RssArticlesAdapter1(requireContext(), this@RssArticlesFragment)
-            2 -> RssArticlesAdapter2(requireContext(), this@RssArticlesFragment)
-            4 -> RssArticlesAdapter4(requireContext(), this@RssArticlesFragment)
-            3 -> RssArticlesAdapter3(requireContext(), this@RssArticlesFragment)
-            else -> RssArticlesAdapter(requireContext(), this@RssArticlesFragment)
+    private fun createAdapter(owner: RssOwnerLease?): BaseRssArticlesAdapter<*> {
+        val callback = if (!optedIn) this else object : BaseRssArticlesAdapter.CallBack {
+            override val isGridLayout get() = style() == 2
+            override fun readRss(rssArticle: RssArticle) {
+                if (valid(owner)) this@RssArticlesFragment.readRss(rssArticle)
+            }
+        }
+        return when (style()) {
+            1 -> RssArticlesAdapter1(requireContext(), callback)
+            2 -> RssArticlesAdapter2(requireContext(), callback)
+            4 -> RssArticlesAdapter4(requireContext(), callback)
+            3 -> RssArticlesAdapter3(requireContext(), callback)
+            else -> RssArticlesAdapter(requireContext(), callback)
         }
     }
-    private val loadMoreView: LoadMoreView by lazy {
-        LoadMoreView(requireContext())
-    }
+    private val legacyAdapter by lazy { createAdapter(null) }
+    private var ownedAdapter: BaseRssArticlesAdapter<*>? = null
+    private val adapter get() = if (optedIn) checkNotNull(ownedAdapter) else legacyAdapter
+    private val legacyLoadMoreView by lazy { LoadMoreView(requireContext()) }
+    private var ownedLoadMoreView: LoadMoreView? = null
+    private val loadMoreView get() = if (optedIn) checkNotNull(ownedLoadMoreView) else legacyLoadMoreView
     private var articlesFlowJob: Job? = null
     override val isGridLayout: Boolean
-        get() = activityViewModel.articleStyle == 2
+        get() = style() == 2
     private var fullRefresh = true
     private var topOverlaySpace = 0
     private var topOverlayEnabled = false
@@ -80,6 +120,17 @@ class RssArticlesFragment() : VMBaseFragment<RssArticlesViewModel>(R.layout.frag
         get() = parentFragment is io.legado.app.ui.main.rss.RssFragment
 
     override fun onFragmentCreated(view: View, savedInstanceState: Bundle?) {
+        if (optedIn) {
+            viewModel.markOwnedMode()
+            val route = ownedRoute ?: return
+            if (!route.lease.valid()) return
+            viewLease = route.lease.child()
+            ownedViewActive = true
+            ownedNeedsInitialLoad = true
+            viewModel.cancelLoading()
+            ownedAdapter = createAdapter(viewLease)
+            ownedLoadMoreView = LoadMoreView(requireContext())
+        }
         viewModel.init(arguments)
         initView()
         initData()
@@ -87,19 +138,20 @@ class RssArticlesFragment() : VMBaseFragment<RssArticlesViewModel>(R.layout.frag
 
     /** No new article query or image synthesis/load for attached rows; keep scroll and selection. */
     internal fun refreshThemeChrome() {
-        if (view == null || !isAdded) return
+        if (view == null || !isAdded || !valid(viewLease)) return
         binding.refreshLayout.setColorSchemeColors(accentColor)
         binding.recyclerView.setEdgeEffectColor(primaryColor)
         val recycler = binding.recyclerView
         val adapter = recycler.adapter as? BaseRssArticlesAdapter<*>
         if (adapter != null) {
-            if (recycler.isComputingLayout) recycler.post {
+            if (recycler.isComputingLayout) postOwned(recycler, viewLease) {
                 if (recycler.adapter === adapter) adapter.refreshThemeChrome()
             } else adapter.refreshThemeChrome()
         }
     }
 
     private fun initView() = binding.run {
+        val owner = viewLease
         refreshLayout.setColorSchemeColors(accentColor)
         if (embeddedInModernRss) {
             refreshLayout.isEnabled = false
@@ -107,11 +159,11 @@ class RssArticlesFragment() : VMBaseFragment<RssArticlesViewModel>(R.layout.frag
         recyclerView.setEdgeEffectColor(primaryColor)
         recyclerView.applyMainBottomBarPadding(withInitialPadding = true)
         loadMoreView.setOnClickListener {
-            if (!loadMoreView.isLoading) {
+            if (valid(owner) && !loadMoreView.isLoading) {
                 scrollToBottom(true)
             }
         }
-        val layoutManager = when (activityViewModel.articleStyle) {
+        val layoutManager = when (style()) {
             3 -> {
                 recyclerView.setPadding(0, 0, 0, 0)
                 recyclerView.addItemDecoration(object : RecyclerView.ItemDecoration() {
@@ -148,15 +200,17 @@ class RssArticlesFragment() : VMBaseFragment<RssArticlesViewModel>(R.layout.frag
         recyclerView.layoutManager = layoutManager
         recyclerView.adapter = adapter
         applyTopOverlaySpace()
+        val footer = loadMoreView
         adapter.addFooterView {
-            ViewLoadMoreBinding.bind(loadMoreView)
+            ViewLoadMoreBinding.bind(footer)
         }
         refreshLayout.setOnRefreshListener {
-            loadArticles()
+            if (valid(owner)) loadArticles()
         }
         recyclerView.addOnScrollListener(object : RecyclerView.OnScrollListener() {
             override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
                 super.onScrolled(recyclerView, dx, dy)
+                if (!valid(owner)) return
                 if (!recyclerView.canScrollVertically(1)) {
                     scrollToBottom()
                     return
@@ -172,14 +226,19 @@ class RssArticlesFragment() : VMBaseFragment<RssArticlesViewModel>(R.layout.frag
             }
         })
         if (isPreload) {
-            refreshLayout.post {
+            postOwned(refreshLayout, owner) {
+                if (optedIn && (!ownedNeedsInitialLoad || viewModel.isLoading)) return@postOwned
                 refreshLayout.isRefreshing = !embeddedInModernRss
                 loadArticles()
             }
             return@run
         }
+        // Owned non-preload has a single onResume entry. Legacy retains
+        // its original repeatOnLifecycle behavior.
+        if (optedIn) return@run
         viewLifecycleOwner.lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                if (!valid(owner)) return@repeatOnLifecycle
                 refreshLayout.isRefreshing = !embeddedInModernRss
                 loadArticles()
                 this@launch.cancel()
@@ -190,9 +249,7 @@ class RssArticlesFragment() : VMBaseFragment<RssArticlesViewModel>(R.layout.frag
     fun setTopOverlaySpace(space: Int, overlay: Boolean) {
         topOverlaySpace = space
         topOverlayEnabled = overlay
-        view?.post {
-            applyTopOverlaySpace()
-        }
+        view?.let { postOwned(it, viewLease) { applyTopOverlaySpace() } }
     }
 
     private fun applyTopOverlaySpace() {
@@ -212,14 +269,20 @@ class RssArticlesFragment() : VMBaseFragment<RssArticlesViewModel>(R.layout.frag
     }
 
     private fun initData() {
-        val rssUrl = activityViewModel.url ?: return
+        val owner = viewLease
+        if (!valid(owner)) return
+        val rssUrl = (if (optedIn) ownedRoute?.request?.source else activityViewModel.url) ?: return
         articlesFlowJob?.cancel()
         articlesFlowJob = viewLifecycleOwner.lifecycleScope.launch {
+            if (!valid(owner)) return@launch
             appDb.rssArticleDao.flowByOriginSort(rssUrl, viewModel.sortName)
                 .catch {
-                    AppLog.put("订阅文章界面获取数据失败\n${it.localizedMessage}", it)
+                    if (valid(owner)) AppLog.put("订阅文章界面获取数据失败\n${it.localizedMessage}", it)
                 }.flowOn(IO).collect { newList ->
-                    if (!isResumed || fullRefresh || newList.isEmpty()) {
+                    if (!valid(owner)) return@collect
+                    // Owned publication is synchronous on Main. The shared adapter's
+                    // asynchronous diff handler has no lease check after dispatch.
+                    if (optedIn || !isResumed || fullRefresh || newList.isEmpty()) {
                         adapter.setItems(newList)
                     } else {
                         //用DiffUtil只对差异数据进行更新
@@ -251,38 +314,95 @@ class RssArticlesFragment() : VMBaseFragment<RssArticlesViewModel>(R.layout.frag
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        if (optedIn && viewLease?.valid() == true && !ownedViewActive) {
+            ownedViewActive = true
+            initData()
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         isResumed = true
-        adapter.upResumed(isResumed)
+        if (valid(viewLease)) {
+            adapter.upResumed(isResumed)
+            if (optedIn && ownedNeedsInitialLoad && !viewModel.isLoading) {
+                loadArticles()
+            }
+        }
     }
 
     override fun onPause() {
         isResumed = false
-        adapter.upResumed(isResumed)
+        if (valid(viewLease)) adapter.upResumed(isResumed)
         viewModel.cancelLoading()
-        WebViewPool.scheduleDestroyScope(WebViewPool.Scope.RSS)
+        if (optedIn) removeOwnedPosts()
+        if (!optedIn) WebViewPool.scheduleDestroyScope(WebViewPool.Scope.RSS)
         super.onPause()
     }
 
+    override fun onStop() {
+        if (optedIn) {
+            ownedViewActive = false
+            removeOwnedPosts()
+            articlesFlowJob?.cancel()
+            articlesFlowJob = null
+            viewModel.cancelLoading()
+        }
+        super.onStop()
+    }
+
+    private fun removeOwnedPosts() {
+        posts.forEach { (target, action) -> target.removeCallbacks(action) }
+        posts.clear()
+    }
+
+    internal fun invalidateOwnedRoute() {
+        if (!optedIn) return
+        ownedRoute?.lease?.revoke()
+        viewLease?.revoke()
+        removeOwnedPosts()
+        articlesFlowJob?.cancel()
+        viewModel.cancelLoading()
+    }
+
     override fun onDestroyView() {
+        viewLease?.revoke()
+        viewLease = null
+        ownedViewActive = false
+        removeOwnedPosts()
         articlesFlowJob?.cancel()
         articlesFlowJob = null
         viewModel.cancelLoading()
-        externalRefreshFinish?.invoke()
+        if (!optedIn) externalRefreshFinish?.invoke()
         externalRefreshFinish = null
-        WebViewPool.destroyScope(WebViewPool.Scope.RSS)
+        if (!optedIn) WebViewPool.destroyScope(WebViewPool.Scope.RSS)
+        ownedAdapter = null
+        ownedLoadMoreView = null
         super.onDestroyView()
     }
 
     private fun loadArticles(useDiff: Boolean = false) {
+        val owner = viewLease
+        if (!valid(owner)) return
         fullRefresh = !useDiff
-        activityViewModel.rssSource?.let {
+        if (optedIn) {
+            val route = ownedRoute ?: return
+            ownedNeedsInitialLoad = true
+            viewModel.loadOwned(route, owner ?: return, false) { more, error ->
+                if (valid(owner)) {
+                    ownedNeedsInitialLoad = false
+                    presentOwnedResult(more, error)
+                }
+            }
+        } else currentSource()?.let {
             viewModel.loadArticles(it)
         } ?: finishExternalRefresh()
     }
 
     fun refreshFromParent(onFinished: () -> Unit) {
+        if (!valid(viewLease)) return
         externalRefreshFinish = onFinished
         loadArticles(useDiff = true)
     }
@@ -290,21 +410,33 @@ class RssArticlesFragment() : VMBaseFragment<RssArticlesViewModel>(R.layout.frag
     private fun finishExternalRefresh() {
         val onFinished = externalRefreshFinish ?: return
         externalRefreshFinish = null
-        binding.recyclerView.post(onFinished)
+        postOwned(binding.recyclerView, viewLease, onFinished)
     }
 
     private fun scrollToBottom(forceLoad: Boolean = false) {
-        if (viewModel.isLoading) return
+        val owner = viewLease
+        if (!valid(owner) || viewModel.isLoading || (optedIn && ownedNeedsInitialLoad)) return
         fullRefresh = false
         if ((loadMoreView.hasMore && adapter.getActualItemCount() > 0) || forceLoad) {
             loadMoreView.hasMore()
-            activityViewModel.rssSource?.let {
-                viewModel.loadMore(it)
-            }
+            if (optedIn) {
+                val route = ownedRoute ?: return
+                viewModel.loadOwned(route, owner ?: return, true) { more, error ->
+                    if (valid(owner)) presentOwnedResult(more, error)
+                }
+            } else currentSource()?.let { viewModel.loadMore(it) }
         }
     }
 
+    private fun presentOwnedResult(hasMore: Boolean, error: String?) {
+        binding.refreshLayout.isRefreshing = false
+        finishExternalRefresh()
+        if (error != null) loadMoreView.error(error)
+        else if (!hasMore) loadMoreView.noMore()
+    }
+
     override fun observeLiveBus() {
+        if (optedIn) return
         viewModel.loadErrorLiveData.observe(viewLifecycleOwner) {
             loadMoreView.error(it)
         }
@@ -318,7 +450,9 @@ class RssArticlesFragment() : VMBaseFragment<RssArticlesViewModel>(R.layout.frag
     }
 
     override fun readRss(rssArticle: RssArticle) {
+        if (!valid(viewLease)) return
+        if (optedIn && (rssArticle.origin != ownedRoute?.request?.source || rssArticle.sort != ownedRoute?.label)) return
         fullRefresh = false //read会触发数据库更新,此时进行差异化更新
-        ReadRss.readRss(this, rssArticle, activityViewModel.rssSource)
+        ReadRss.readRss(this, rssArticle, currentSource())
     }
 }

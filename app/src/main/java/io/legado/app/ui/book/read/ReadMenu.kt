@@ -255,6 +255,10 @@ class ReadMenu @JvmOverloads constructor(
             }
         }
         menuComposition.mount()
+        if (io.legado.app.BuildConfig.DEBUG) openingStageTrace?.let { stage ->
+            if (stage.mountFinishedMs == null && stage.mountStartMs != null)
+                openingStageTrace = stage.copy(mountFinishedMs = SystemClock.uptimeMillis())
+        }
         // The fresh Compose child must be attached when insets are requested.
         // Its first layout already has the measured stable platform fallback below.
         ViewCompat.requestApplyInsets(this)
@@ -870,7 +874,8 @@ class ReadMenu @JvmOverloads constructor(
         val topReadyCallbackMs: Long? = null, val bottomReadyCallbackMs: Long? = null,
         val topAdmittedReadyMs: Long? = null, val bottomAdmittedReadyMs: Long? = null,
         val drawProof: OpeningDrawProof? = null,
-        val mountStartMs: Long? = null, val firstComposeCommitMs: Long? = null
+        val mountStartMs: Long? = null, val firstComposeCommitMs: Long? = null,
+        val mountFinishedMs: Long? = null
     )
     private var openingStageTrace: OpeningStageTrace? = null
     internal val openingStagesForTest: OpeningStageTrace?

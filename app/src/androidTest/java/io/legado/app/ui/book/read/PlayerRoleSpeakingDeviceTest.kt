@@ -28,6 +28,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.legado.app.R
 import io.legado.app.constant.PreferKey
+import io.legado.app.constant.BookType
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.AiReadAloudRoleCache
 import io.legado.app.data.entities.Book
@@ -38,6 +39,7 @@ import io.legado.app.help.ai.AiReadAloudRoleService
 import io.legado.app.help.ai.AiTaskKeepAlive
 import io.legado.app.help.book.BookHelp
 import io.legado.app.help.book.characterBookKey
+import io.legado.app.help.book.isLocal
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.LocalConfig
 import io.legado.app.help.config.TextReadEnginePolicy
@@ -483,6 +485,7 @@ class PlayerRoleSpeakingDeviceTest {
         var firstFailurePhase:String?=null
         var firstCleanupFailurePhase:String?=null
         var failurePanel:JSONObject?=null
+        var readerReadyFailure:JSONObject?=null
         val stages=JSONArray()
         fun persist(){File(out,"receipt.json").writeText(JSONObject().put("scope","ACTUAL_LOCAL_PCM_ROLE_SPEAKING_ONLY")
             .put("stages",stages).put("requests",JSONArray(server.rows()))
@@ -490,6 +493,7 @@ class PlayerRoleSpeakingDeviceTest {
                 firstFailurePhase?.let{put("diagnosticPrimaryFailurePhase",it)}
                 firstCleanupFailurePhase?.let{put("diagnosticCleanupFailurePhase",it)}
                 failurePanel?.let{put("diagnosticPanel",it)}
+                readerReadyFailure?.let{put("diagnosticReaderReady",it)}
             }.toString(2))}
         fun record(name:String,s:Actual,marker:Boolean?){
             val r=s.receipt
@@ -553,17 +557,11 @@ class PlayerRoleSpeakingDeviceTest {
                     .putString(PreferKey.ttsEngine,primary.id.toString()).commit()
                 AppConfig.textReadEngine=TextReadEnginePolicy.NATIVE
                 LocalConfig.edit().putInt("readHelpVersion",1).putInt("readMenuHelpVersion",1).commit()
-                AppConfig.aiProviderList=listOf(dummy);AppConfig.aiModelConfigList=listOf(model)
-                AppConfig.aiReadAloudRoleMode=AppConfig.AI_READ_ALOUD_ROLE_MODE_FULL
-                AppConfig.aiReadAloudRoleFirstResponseTimeoutSeconds=90
-                AppConfig.aiReadAloudRoleModelId=model.id;AppConfig.aiReadAloudRoleBackupModelId=null
-                // Provider-only sync with zero models clears the role flag.
-                // Set it only after the complete exact model owner exists.
-                AppConfig.aiReadAloudRoleEnabled=true
+                // Reader admission precedes role service configuration.
+                AppConfig.aiReadAloudRoleEnabled=false
             }
-            check(AppConfig.aiProviderList==listOf(dummy)&&AppConfig.aiModelConfigList==listOf(model)&&
-                AppConfig.aiReadAloudRoleModelConfig==model&&AppConfig.aiReadAloudRoleBackupModelConfig==null&&
-                AppConfig.aiReadAloudRoleEnabled&&pref.getBoolean(PreferKey.aiReadAloudRoleEnabled,false)&&
+            check(AppConfig.aiProviderList.isEmpty()&&AppConfig.aiModelConfigList.isEmpty()&&
+                !AppConfig.aiReadAloudRoleEnabled&&!pref.getBoolean(PreferKey.aiReadAloudRoleEnabled,false)&&
                 AppConfig.ttsEngine==primary.id.toString())
             phase="import_local_txt"
             val imported=LocalBook.importFile(uri).also{book=it}
@@ -577,12 +575,88 @@ class PlayerRoleSpeakingDeviceTest {
                 .putExtra("inBookshelf",true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             check(fixtureOwner())
             phase="open_exact_reader"
-            val ownedReader=bounded("exact local reader"){inst.startActivitySync(entry) as ReadBookActivity}
-            reader=ownedReader
-            await("exact native local chapter ready"){main("reader ready"){
-                ownedReader.hasWindowFocus()&&!ownedReader.isDestroyed&&!ownedReader.isFinishing&&
-                    ReadBook.callBack===ownedReader&&ReadBook.book?.bookUrl==bookUrl&&ReadBook.inBookshelf&&
-                    ReadBook.durChapterIndex==0&&ReadBook.curTextChapter?.isCompleted==true&&ReadBook.chapterSize==1}}
+            // Observe only the exact synthetic file/DAO row, never book text,
+            // titles, URI contents, paths, activity names or foreign rows.
+            fun ownedMetadata():JSONObject = bounded("redacted exact fixture metadata"){
+                val stored=appDb.bookDao.getBook(bookUrl)
+                val storedChapters=appDb.bookChapterDao.getChapterList(bookUrl)
+                JSONObject().put("fileExists",file.exists()).put("fileRegular",file.isFile)
+                    .put("fileSymlink",java.nio.file.Files.isSymbolicLink(file.toPath()))
+                    .put("fileBytes",file.length())
+                    .put("fileParentExact",file.canonicalFile.parentFile==ctx.cacheDir.canonicalFile)
+                    .put("daoBookPresent",stored!=null).put("daoBookUrlExact",stored?.bookUrl==bookUrl)
+                    .put("daoBookLocal",stored?.isLocal?:JSONObject.NULL)
+                    .put("daoBookType",stored?.type?:JSONObject.NULL)
+                    .put("daoNotShelfFlag",stored?.type?.let{(it and BookType.notShelf)!=0}?:JSONObject.NULL)
+                    .put("daoDurChapterIndex",stored?.durChapterIndex?:JSONObject.NULL)
+                    .put("daoTotalChapterNum",stored?.totalChapterNum?:JSONObject.NULL)
+                    .put("daoChapterCount",storedChapters.size)
+                    .put("daoCharsetExact",stored?.charset=="UTF-8")
+                    .put("daoTocMatcherExact",stored?.tocUrl==imported.tocUrl)
+            }
+            // At most a first and last UI snapshot, irrespective of poll count.
+            val readyStart=SystemClock.elapsedRealtime()
+            val readyDiagnostic=JSONObject()
+            runCatching{ownedMetadata()}.onSuccess{readyDiagnostic.put("beforeOpen",it)}
+                .onFailure{readyDiagnostic.put("beforeOpenUnavailable",true)}
+            var readySamples=0
+            var readyFirst:JSONObject?=null
+            var readyLast:JSONObject?=null
+            val ownedReader:ReadBookActivity
+            try {
+                ownedReader=bounded("exact local reader"){inst.startActivitySync(entry) as ReadBookActivity}
+                reader=ownedReader
+                await("exact native local chapter ready"){main("reader ready"){
+                    val focused=ownedReader.hasWindowFocus()
+                    val destroyed=ownedReader.isDestroyed
+                    val finishing=ownedReader.isFinishing
+                    val callback=ReadBook.callBack
+                    val currentBook=ReadBook.book
+                    val callbackExact=callback===ownedReader
+                    val bookExact=currentBook?.bookUrl==bookUrl
+                    val shelved=ReadBook.inBookshelf
+                    val index=ReadBook.durChapterIndex
+                    val textChapter=ReadBook.curTextChapter
+                    val complete=textChapter?.isCompleted==true
+                    val chapterSize=ReadBook.chapterSize
+                    val ready=focused&&!destroyed&&!finishing&&callbackExact&&bookExact&&shelved&&
+                        index==0&&complete&&chapterSize==1
+                    val sample=JSONObject().put("elapsedMs",SystemClock.elapsedRealtime()-readyStart)
+                        .put("windowFocused",focused).put("destroyed",destroyed).put("finishing",finishing)
+                        .put("lifecycle",ownedReader.lifecycle.currentState.name)
+                        .put("callbackPresent",callback!=null).put("callbackExact",callbackExact)
+                        .put("bookPresent",currentBook!=null).put("bookUrlExact",bookExact)
+                        .put("inBookshelf",shelved).put("chapterIndex",index)
+                        .put("textChapterPresent",textChapter!=null).put("textChapterCompleted",complete)
+                        .put("chapterSize",chapterSize).put("allConditionsReady",ready)
+                    readySamples++
+                    if(readyFirst==null)readyFirst=sample
+                    readyLast=sample
+                    ready
+                }}
+            } catch(t:Throwable) {
+                // Keep the observed primary exception; diagnostics are optional.
+                readerReadyFailure=readyDiagnostic.put("sampleCount",readySamples)
+                    .put("elapsedMs",SystemClock.elapsedRealtime()-readyStart)
+                    .put("first",readyFirst?:JSONObject.NULL).put("last",readyLast?:JSONObject.NULL)
+                runCatching{ownedMetadata()}.onSuccess{readerReadyFailure?.put("afterFailure",it)}
+                    .onFailure{readerReadyFailure?.put("afterFailureUnavailable",true)}
+                throw t
+            }
+            phase="local_role_settings_after_reader_ready"
+            main("exact role cache owner settings"){
+                AppConfig.aiProviderList=listOf(dummy);AppConfig.aiModelConfigList=listOf(model)
+                AppConfig.aiReadAloudRoleMode=AppConfig.AI_READ_ALOUD_ROLE_MODE_FULL
+                AppConfig.aiReadAloudRoleFirstResponseTimeoutSeconds=90
+                AppConfig.aiReadAloudRoleModelId=model.id;AppConfig.aiReadAloudRoleBackupModelId=null
+                // Provider-only sync with zero models clears the role flag.
+                // Set it only after the complete exact model owner exists.
+                AppConfig.aiReadAloudRoleEnabled=true
+            }
+            check(AppConfig.aiProviderList==listOf(dummy)&&AppConfig.aiModelConfigList==listOf(model)&&
+                AppConfig.aiReadAloudRoleModelConfig==model&&AppConfig.aiReadAloudRoleBackupModelConfig==null&&
+                AppConfig.aiReadAloudRoleEnabled&&pref.getBoolean(PreferKey.aiReadAloudRoleEnabled,false)&&
+                AppConfig.ttsEngine==primary.id.toString())
             val key=imported.characterBookKey()
             check(appDb.bookCharacterDao.characters(key).isEmpty()&&appDb.bookCharacterDao.relations(key).isEmpty())
             val who=BookCharacter(bookUrl=key,name="Role marker actor",gender=BookCharacter.GENDER_MALE,
