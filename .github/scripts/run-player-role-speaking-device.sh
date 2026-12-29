@@ -132,18 +132,38 @@ notify_mutation_armed=0
 battery_mutation_armed=0
 permission_snapshot_ready=0
 PERMISSION_PROOF="$OUT/service-permission-prerequisites.txt"
+PERMISSION_DIAGNOSTIC="$OUT/service-permission-diagnostic.txt"
+# Fixed, typed stage/status values only. Never log raw user listings, dumps,
+# package lists, ownership tokens or unrestricted exception strings.
+diag() { printf '%s=%s\n' "$1" "$2" >> "$PERMISSION_DIAGNOSTIC"; }
 one_user() {
     local listing rows
-    listing="$(shell pm list users)" || return 1
+    listing="$(shell pm list users 2>/dev/null)" || return 11
     rows="$(printf '%s\n' "$listing" | grep -E '^[[:space:]]*UserInfo\{' || true)"
-    [[ "$(printf '%s\n' "$rows"|wc -l)" == 1 && "$rows" =~ ^[[:space:]]*UserInfo\{0: ]]
+    [[ "$(printf '%s\n' "$rows"|wc -l)" == 1 && "$rows" =~ ^[[:space:]]*UserInfo\{0: ]] || return 12
+}
+diag_gate() {
+    local phase="$1"
+    shift
+    if "$@"; then diag "$phase" PASS
+    else diag "$phase" REJECTED; return 1; fi
+}
+diag_user_gate() {
+    local phase="$1" rc
+    if one_user; then diag "$phase" PASS
+    else
+        rc=$?
+        if [[ "$rc" == 11 ]]; then diag "$phase" READ_FAILED
+        else diag "$phase" NOT_EXACT_USER0; fi
+        return 1
+    fi
 }
 # Read only the exact package's user-0 POST_NOTIFICATIONS state. A missing
 # runtime row on a fresh target-36 package is normalized to denied/no flags;
 # any unexpected section/shape fails closed. Never emit the package dump.
 notification_state() {
     local dump
-    dump="$(shell dumpsys package "$PKG")" || return 1
+    dump="$(shell dumpsys package "$PKG" 2>/dev/null)" || return 11
     printf '%s\n' "$dump" | python3 -c '
 import re,sys
 pkg=sys.argv[1]
@@ -174,26 +194,57 @@ else:
     assert m
     flags="".join(m.group(2).split())
     print(m.group(1)+"|"+flags)
-' "$PKG"
+' "$PKG" 2>/dev/null || return 12
 }
 # Query exact *user* power whitelist membership, cross-check the full listing
 # only in memory. A test APK must not be in either system allowlist.
 battery_state() {
-    local listing direct from_list
-    listing="$(shell cmd deviceidle whitelist)" || return 1
-    direct="$(shell cmd deviceidle whitelist "=$PKG")" || return 1
-    [[ "$direct" == true || "$direct" == false ]] || return 1
-    from_list="$(printf '%s\n' "$listing" | awk -F, -v pkg="$PKG" '
-        BEGIN { rows=0; users=0; bad=0 }
+    local listing direct from_list rc
+    local tracing="${1:-silent}"
+    battery_diag() {
+        if [[ "$tracing" == prior ]]; then diag "$1" "$2"; fi
+    }
+    if listing="$(shell cmd deviceidle whitelist 2>/dev/null)"; then
+        battery_diag battery_list_read PASS || return 16
+    else battery_diag battery_list_read READ_FAILED; return 11; fi
+    if direct="$(shell cmd deviceidle whitelist "=$PKG" 2>/dev/null)"; then
+        battery_diag battery_direct_read PASS || return 16
+    else battery_diag battery_direct_read READ_FAILED; return 12; fi
+    if [[ "$direct" == true || "$direct" == false ]]; then
+        battery_diag battery_direct_shape PASS || return 16
+    else battery_diag battery_direct_shape REJECTED; return 13; fi
+    if [[ -z "$listing" ]]; then battery_diag battery_list_shape EMPTY_LIST; return 14; fi
+    if from_list="$(printf '%s\n' "$listing" | awk -F, -v pkg="$PKG" '
+        BEGIN { rows=0; users=0; bad=0; system_target=0 }
         NF==3 && $1 ~ /^(system-excidle|system|user)$/ && $2 ~ /^[A-Za-z0-9_.]+$/ && $3 ~ /^[0-9]+$/ {
             rows++
-            if($2==pkg){ if($1=="user") users++; else bad=1 }
+            if($2==pkg){ if($1=="user") users++; else system_target=1 }
             next
         }
         {bad=1}
-        END {if(bad || rows==0 || users>1) exit 1; print users==1?"true":"false"}
-    ')" || return 1
-    [[ "$direct" == "$from_list" ]] || return 1
+        END {
+            if(system_target) exit 21
+            if(bad) exit 22
+            if(rows==0) exit 23
+            if(users>1) exit 24
+            print users==1?"true":"false"
+        }
+    ' 2>/dev/null)"; then
+        battery_diag battery_list_shape PASS || return 16
+    else
+        rc=$?
+        case "$rc" in
+            21) battery_diag battery_list_shape SYSTEM_TARGET_PRESENT ;;
+            22) battery_diag battery_list_shape MALFORMED_ROWS ;;
+            23) battery_diag battery_list_shape EMPTY_LIST ;;
+            24) battery_diag battery_list_shape DUPLICATE_TARGET ;;
+            *) battery_diag battery_list_shape REJECTED ;;
+        esac
+        return 14
+    fi
+    if [[ "$direct" == "$from_list" ]]; then
+        battery_diag battery_agreement PASS || return 16
+    else battery_diag battery_agreement MISMATCH; return 15; fi
     printf '%s\n' "$direct"
 }
 restore_service_permissions() {
@@ -254,20 +305,42 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-owned && keyguard_clear || exit 1
-[[ "$(wakefulness)" == Awake ]]
-shell run-as "$PKG" test ! -e "$GUEST"
-shell run-as "$PKG" test ! -L "$GUEST"
+printf 'schema=R5_HOST_PERMISSION_PREREQUISITES_V2\n' > "$PERMISSION_DIAGNOSTIC"
+diag_gate initial_owner owned || exit 1
+diag_gate initial_keyguard keyguard_clear || exit 1
+if [[ "$(wakefulness)" == Awake ]]; then diag initial_wakefulness PASS
+else diag initial_wakefulness REJECTED; exit 1; fi
+if shell run-as "$PKG" test ! -e "$GUEST" && shell run-as "$PKG" test ! -L "$GUEST"; then
+    diag initial_guest_absence PASS
+else diag initial_guest_absence REJECTED; exit 1; fi
 # BaseService asks notification and battery permissions on every creation.
 # Admit only the documented fixture prerequisites after identity and owner
 # proof; leave all other permissions, app ops, and system settings untouched.
-owned && keyguard_clear && one_user || exit 1
-notify_before="$(notification_state)"
-battery_before="$(battery_state)"
-[[ "$notify_before" == true\|* || "$notify_before" == 'false|' ]]
-[[ "$battery_before" == false || "$battery_before" == true ]]
+diag_gate prior_owner owned || exit 1
+diag_gate prior_keyguard keyguard_clear || exit 1
+diag_user_gate single_user || exit 1
+if notify_before="$(notification_state)"; then
+    diag notification_read PASS
+    diag notification_parse PASS
+else
+    rc=$?
+    if [[ "$rc" == 11 ]]; then diag notification_read READ_FAILED
+    else diag notification_read PASS; diag notification_parse SHAPE_REJECTED; fi
+    exit 1
+fi
+battery_before="$(battery_state prior)" || exit 1
+if [[ ( "$notify_before" == true\|* || "$notify_before" == 'false|' ) &&
+      ( "$battery_before" == false || "$battery_before" == true ) ]]; then
+    diag prior_state_policy PASS
+else diag prior_state_policy REJECTED; exit 1; fi
+# Revalidate owner, guest and user after both reads and before writing any
+# prior snapshot or arming mutation. No unknown state can reach a grant.
+diag_gate snapshot_owner owned || exit 1
+diag_gate snapshot_keyguard keyguard_clear || exit 1
+diag_user_gate snapshot_single_user || exit 1
 printf 'notification_before=%s\nbattery_user_allowlist_before=%s\n' "$notify_before" "$battery_before" > "$PERMISSION_PROOF"
 permission_snapshot_ready=1
+diag snapshot VERIFIED
 if [[ "$notify_before" == 'false|' ]]; then
     owned && keyguard_clear && one_user || exit 1
     notify_mutation_armed=1
