@@ -5,11 +5,33 @@ from pathlib import Path
 BASE=Path(__file__).with_name('verify-reader-menu-opening-device.py')
 M='io.legado.app.ui.book.read.ReaderMenuOpeningDeviceTest#actualNormalReaderPopupPerformanceTwoOpenings'
 FIELDS={'vsyncNs','actualVsyncNs','firstDrawFrame','totalNs','layoutNs','drawNs','syncNs','commandNs','swapNs','gpuNs','deadlineNs'}
-KEYS={'open','tapAnchorUptimeMs','tapAnchorNs','tapDispatchUptimeMs','tapDispatchNs','actualDownUptimeMs','actualDownNs','openingStartedMs','firstDrawMs','firstCommitMs','motionStartedMs','motionFinishedMs','mountStartMs','mountFinishedMs','firstComposeCommitMs','topMeasureMs','bottomMeasureMs','positivePlanMs','topNative','bottomNative','settledObservedMs','observedThroughNs','windowMetrics'}
+KEYS={'open','tapAnchorUptimeMs','tapAnchorNs','tapDispatchUptimeMs','tapDispatchNs','actualDownUptimeMs','actualDownNs','openingStartedMs','firstDrawMs','firstCommitMs','motionStartedMs','motionFinishedMs','mountStartMs','mountFinishedMs','firstComposeCommitMs','mountDetail','topMeasureMs','bottomMeasureMs','positivePlanMs','topNative','bottomNative','settledObservedMs','observedThroughNs','windowMetrics'}
 NATIVE={'firstStartedNs','firstDurationNs','admittedStartedNs','admittedDurationNs','successfulCaptures','admittedCaptureCount'}
 def number(x,lo=0,hi=None):
     assert type(x) is int and x>=lo and (hi is None or x<=hi)
     return x
+def mount_attribution(detail,mount,mount_end,compose):
+    # Independent attribution only. No optical, first draw or animation gate is changed.
+    host=('constructStart','constructEnd','setContentStart','setContentEnd','attachStart','attachEnd')
+    body=('themeEnter','contentEnter','styleInputsReady','appearanceReady','fontStart','fontsReady')
+    assert isinstance(detail,dict) and set(detail)==set(host+body)
+    def ordered(keys,lo,hi):
+        values=[number(detail[k],lo,hi) for k in keys]
+        assert values==sorted(values)
+    ordered(host,mount,mount_end)
+    ordered(body,mount,compose)
+    assert detail['themeEnter']>=detail['setContentStart']
+    def delta(a,b):return detail[b]-detail[a]
+    return {'constructionMs':delta('constructStart','constructEnd'),
+            'setContentWallMs':delta('setContentStart','setContentEnd'),
+            'attachWallMs':delta('attachStart','attachEnd'),
+            'themeEnterToContentEnterMs':delta('themeEnter','contentEnter'),
+            'contentEnterToStyleInputsMs':delta('contentEnter','styleInputsReady'),
+            'styleInputsToAppearanceMs':delta('styleInputsReady','appearanceReady'),
+            'fontCallsWallMs':delta('fontStart','fontsReady'),
+            'fontsReadyToFirstCommitMs':compose-detail['fontsReady'],
+            'raw':detail,
+            'scope':'FIRST_OBSERVED_STAGE_SPANS_OVERLAP_NOT_EXCLUSIVE_CPU'}
 def distribution(values):
     if not values:return {'status':'UNAVAILABLE','count':0,'p50Ns':None,'p95Ns':None}
     a=sorted(values)
@@ -42,7 +64,7 @@ def native(r,old,lo,hi,masked_effect=False):
     return r
 
 def analyze(perf,opening,masked_effect=False):
-    assert set(perf)=={'scope','opens'} and perf['scope']=='ACTUAL_TWO_OPENING_WINDOW_FRAME_METRICS_DIAGNOSTIC_ONLY'
+    assert set(perf)=={'scope','opens'} and perf['scope']=='ACTUAL_TWO_OPENING_WINDOW_FRAME_METRICS_MOUNT_ATTRIBUTION_V1_DIAGNOSTIC_ONLY'
     assert len(perf['opens'])==len(opening['opens'])==len(opening['diagnostics'])==2
     results=[]
     for index,(o,b,d) in enumerate(zip(perf['opens'],opening['opens'],opening['diagnostics']),1):
@@ -88,7 +110,7 @@ def analyze(perf,opening,masked_effect=False):
         results.append({'open':index,'kind':'COLD_FIRST' if index==1 else 'REOPEN_AFTER_UNMOUNT',
             'actualDownToFirstDrawMs':first-down,'actualDownToFirstCommitMs':commit-down,
             'dispatchToActualDownMs':down-dispatch,'actualDownToOpeningStartMs':start-down,'mountReturnMs':mount_end-mount,
-            'mountToComposeMs':compose-mount,'mountToTopMeasureMs':o['topMeasureMs']-mount,
+            'mountToComposeMs':compose-mount,'mountAttribution':mount_attribution(o['mountDetail'],mount,mount_end,compose),'mountToTopMeasureMs':o['topMeasureMs']-mount,
             'mountToBottomMeasureMs':o['bottomMeasureMs']-mount,'positivePlanLatencyMs':plan-start,
             'commitToMotionStartMs':motion_start-commit,'motionDurationMs':motion_end-motion_start,
             'topNativeSuccessfulCpuRecord':nt,'bottomNativeSuccessfulCpuRecord':nb,
@@ -115,7 +137,7 @@ def verify(root,transcript,masked_effect=False):
     return {'status':status,'scope':'reader-menu-performance','method':M,'test_count':1,
         **({'masked_effect_status':'OBSERVED' if effect_observed else 'NOT_OBSERVED',
             'masked_effect_precision':'BOUNDED_IDEAL_NOT_PIXEL_IDENTICAL'} if masked_effect else {}),
-        'diagnosticOnly':True,'frame_pacing_status':'OBSERVED' if available else 'UNAVAILABLE_OR_PARTIAL',
+        'diagnosticOnly':True,'mount_attribution_version':1,'frame_pacing_status':'OBSERVED' if available else 'UNAVAILABLE_OR_PARTIAL',
         'measurementBoundary':'API36 disposable fixture; actual Window FrameMetrics, not physical handset; screenshot/trace observation overhead included',
         'clockBoundaryUncertaintyNs':2000000,'full_release_acceptance':'NOT_EVALUATED','physical_predictive_acceptance':'NOT_EVALUATED',
         'provider_acceptance':'NOT_EVALUATED','release_ready':False,'whole_display_visual_review':'REQUIRED',

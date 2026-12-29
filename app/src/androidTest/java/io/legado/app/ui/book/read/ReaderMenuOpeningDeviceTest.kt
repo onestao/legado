@@ -420,7 +420,7 @@ class ReaderMenuOpeningDeviceTest {
         val diagnostics=JSONArray()
         val performance=JSONArray()
         fun persistPerf(){if(performanceOnly)File(out,"performance.json").writeText(JSONObject()
-            .put("scope","ACTUAL_TWO_OPENING_WINDOW_FRAME_METRICS_DIAGNOSTIC_ONLY")
+            .put("scope","ACTUAL_TWO_OPENING_WINDOW_FRAME_METRICS_MOUNT_ATTRIBUTION_V1_DIAGNOSTIC_ONLY")
             .put("opens",performance).toString(2))}
         var cancelled:Any=JSONObject.NULL
         fun persist(){File(out,"opening.json").writeText(JSONObject().put("frames",trace).put("opens",records)
@@ -563,6 +563,7 @@ class ReaderMenuOpeningDeviceTest {
                             .put("mountStartMs",stage?.mountStartMs ?: JSONObject.NULL)
                             .put("mountFinishedMs",stage?.mountFinishedMs ?: JSONObject.NULL)
                             .put("firstComposeCommitMs",stage?.firstComposeCommitMs ?: JSONObject.NULL)
+                            .put("mountDetail",stage?.let { JSONObject(it.mountDetail) } ?: JSONObject.NULL)
                             .put("topMeasureMs",stage?.topMeasure?.atMs ?: JSONObject.NULL)
                             .put("bottomMeasureMs",stage?.bottomMeasure?.atMs ?: JSONObject.NULL)
                             .put("positivePlanMs",stage?.positivePlanMs ?: JSONObject.NULL)
@@ -652,6 +653,7 @@ class ReaderMenuOpeningDeviceTest {
                                 .put("motionFinishedMs",settledMotion.finishedMs)
                                 .put("mountStartMs",firstStage.mountStartMs).put("mountFinishedMs",firstStage.mountFinishedMs)
                                 .put("firstComposeCommitMs",firstStage.firstComposeCommitMs)
+                                .put("mountDetail",JSONObject(firstStage.mountDetail))
                                 .put("topMeasureMs",firstStage.topMeasure?.atMs).put("bottomMeasureMs",firstStage.bottomMeasure?.atMs)
                                 .put("positivePlanMs",firstStage.positivePlanMs)
                                 .put("topNative",perfNative(firstStage.drawProof?.top)).put("bottomNative",perfNative(firstStage.drawProof?.bottom))

@@ -15,12 +15,20 @@ internal class ReaderMenuComposition(
 ) {
     private var child: ReaderTransientComposition? = null
 
-    fun mount() {
+    fun mount() = mount(null)
+
+    fun mount(onStage: ((String) -> Unit)?) {
         if (child != null) return
+        onStage?.invoke("constructStart")
         val mounted = ReaderTransientComposition(host.context, host)
+        onStage?.invoke("constructEnd")
+        onStage?.invoke("setContentStart")
         val view = mounted.view.apply { setContent(content) }
+        onStage?.invoke("setContentEnd")
         child = mounted
+        onStage?.invoke("attachStart")
         host.addView(view, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, contentHeight))
+        onStage?.invoke("attachEnd")
     }
 
     fun unmount() {

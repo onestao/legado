@@ -254,7 +254,10 @@ class ReadMenu @JvmOverloads constructor(
                     openingStageTrace = stage.copy(mountStartMs = SystemClock.uptimeMillis())
             }
         }
-        menuComposition.mount()
+        val mountEpoch = presentationEpoch
+        menuComposition.mount(if (io.legado.app.BuildConfig.DEBUG) { stage ->
+            noteOpeningDetail(stage, mountEpoch, composition = false)
+        } else null)
         if (io.legado.app.BuildConfig.DEBUG) openingStageTrace?.let { stage ->
             if (stage.mountFinishedMs == null && stage.mountStartMs != null)
                 openingStageTrace = stage.copy(mountFinishedMs = SystemClock.uptimeMillis())
@@ -392,7 +395,11 @@ class ReadMenu @JvmOverloads constructor(
 
     // region Private state
     private val callBack: CallBack get() = activity as CallBack
-    private val menuComposition = ReaderMenuComposition(this) { LegadoComposeTheme { ReadMenuContent() } }
+    private val menuComposition = ReaderMenuComposition(this) {
+        val epoch = presentationEpoch
+        noteOpeningDetail("themeEnter", epoch)
+        LegadoComposeTheme { ReadMenuContent() }
+    }
     private var confirmSkipToChapter: Boolean = false
     private val menuEpoch = ReaderPresentationEpoch()
     private var closeEpoch by mutableStateOf<Long?>(null)
@@ -875,11 +882,22 @@ class ReadMenu @JvmOverloads constructor(
         val topAdmittedReadyMs: Long? = null, val bottomAdmittedReadyMs: Long? = null,
         val drawProof: OpeningDrawProof? = null,
         val mountStartMs: Long? = null, val firstComposeCommitMs: Long? = null,
-        val mountFinishedMs: Long? = null
+        val mountFinishedMs: Long? = null,
+        val mountDetail: Map<String, Long> = emptyMap()
     )
     private var openingStageTrace: OpeningStageTrace? = null
     internal val openingStagesForTest: OpeningStageTrace?
         get() = if (io.legado.app.BuildConfig.DEBUG) openingStageTrace else null
+
+    // First observed stage entries only; never Compose state, no trace allocations in release.
+    // They describe first attempts, not exclusive CPU time or a guaranteed committed pass.
+    private fun noteOpeningDetail(key: String, epoch: Long, composition: Boolean = true) {
+        if (!io.legado.app.BuildConfig.DEBUG || !presentationStarted ||
+            epoch != presentationEpoch) return
+        val old = openingStageTrace ?: return
+        if (key in old.mountDetail || (composition && old.firstComposeCommitMs != null)) return
+        openingStageTrace = old.copy(mountDetail = old.mountDetail + (key to SystemClock.uptimeMillis()))
+    }
 
     private fun noteOpeningMeasure(slot: ReaderMenuGlassSlot, size: IntSize) {
         val old = openingStageTrace ?: return
@@ -1126,6 +1144,7 @@ class ReadMenu @JvmOverloads constructor(
     private fun ReadMenuContent() {
         val compositionColorTick = colorTick
         val compositionEpoch = presentationEpoch
+        noteOpeningDetail("contentEnter", compositionEpoch)
         val themeSignature = rememberThemeUiPalette().signature
         val compositionBaseColor = menuBaseColor()
         val compositionThemeInputs = if (menuDrawWithheld) currentOpeningThemeInputs(compositionBaseColor) else null
@@ -1134,6 +1153,7 @@ class ReadMenu @JvmOverloads constructor(
         val bottomSetting = rememberUiGlassSurface(UiGlassSurface.READER_BOTTOM)
         val style = remember(originalStyle) { originalStyle.copy(surface = originalStyle.surface.copy(alpha = 1f)) }
         val settings = rememberUiDesignSettings()
+        noteOpeningDetail("styleInputsReady", compositionEpoch)
         val controller = remember { ReaderMenuGlassController() }
         var measuredTop by remember { mutableStateOf(IntSize.Zero) }
         var measuredBottom by remember { mutableStateOf(IntSize.Zero) }
@@ -1171,6 +1191,7 @@ class ReadMenu @JvmOverloads constructor(
                 memoizedOpeningAppearance(style,bottomSetting.opacityPercent)
             }
         } else null
+        noteOpeningDetail("appearanceReady", compositionEpoch)
         val topStrength = if(topAppearance != null) topSetting.strength else UiGlassBlurStrength.OFF
         val bottomStrength = if(bottomAppearance != null) bottomSetting.strength else UiGlassBlurStrength.OFF
         val strength = if(topStrength.capturePixels >= bottomStrength.capturePixels) topStrength else bottomStrength
@@ -1437,12 +1458,15 @@ class ReadMenu @JvmOverloads constructor(
                 !topMenuVisibility.currentState && !bottomMenuVisibility.currentState &&
                 !topMenuVisibility.targetState && !bottomMenuVisibility.targetState) post { finishMenuOut(token) }
         }
+        noteOpeningDetail("fontStart", compositionEpoch)
         val bodyFontFamily = remember(context, themeSignature) {
             androidx.compose.ui.text.font.FontFamily(context.uiTypeface())
         }
         val titleFontFamily = remember(context, themeSignature) {
             androidx.compose.ui.text.font.FontFamily(context.titleTypeface())
         }
+
+        noteOpeningDetail("fontsReady", compositionEpoch)
 
         CompositionLocalProvider(
             androidx.compose.material3.LocalTextStyle provides
