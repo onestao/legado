@@ -1,26 +1,26 @@
 {
   "build_branch": "compose",
-  "build_run": 52343220654,
-  "build_head": "4192bb0fe39f00ccd2c5784dc824aeef921ac4f8",
+  "build_run": 52348984514,
+  "build_head": "61c74197e0d4cccd0027486a8d0b51046afb079c",
   "artifact_name": "legado-debug-apk-arm64-v8a",
-  "artifact_id": 18071765705,
-  "artifact_bytes": 60617034,
-  "artifact_digest": "sha256:572233bb67d5cea843788f67bf6a50700776d63fc327f9cb18123ed14132b946",
-  "apk_sha256": "9b4c0e73699ca18a7ca76d92772413ab5cf23cf985338d561fd1e08a90be5a56",
-  "apk_bytes": 66905249,
-  "version_code": 29974623,
-  "version_name": "3.26.12290103debug",
-  "device_suite": "scoped-a12-fixture-repair",
+  "artifact_id": 18073481299,
+  "artifact_bytes": 60640661,
+  "artifact_digest": "sha256:ff5d0d42c505766bde4d7a6af619a2306eeaff77f4cf6abd070737d113ae615a",
+  "apk_sha256": "6f9da9cc32e28d88ec66224c000492b900f042943c1380cfd5b37ceb83c1af06",
+  "apk_bytes": 66941590,
+  "version_code": 29974655,
+  "version_name": "3.26.12290135debug",
+  "device_suite": "scoped-readmenu-speaking-r3",
   "instrumentation": {
     "artifact_name": "legado-device-tests-arm64-v8a",
-    "artifact_id": 18070483231,
-    "artifact_bytes": 3135056,
-    "artifact_digest": "sha256:ab9f800c60bbf0563a697c0341a5707d9c2a4111e0a16736c6eca5c73523f3dd",
-    "apk_sha256": "994782b8c3d1696004811c58c93b4ca275b6e827d9c07cc787d46a7276ade67c",
-    "apk_bytes": 3247177,
+    "artifact_id": 18073685933,
+    "artifact_bytes": 3150081,
+    "artifact_digest": "sha256:d21486a351cdef6a6c4d1db120a4476e9057b66a527d01239f66c4f14412280d",
+    "apk_sha256": "ddd7c0bd7259d8e6b2cdae97d65f89716bde9ec6ddf22da6e2dd08a9809d31e0",
+    "apk_bytes": 3262635,
     "test_classes": {
       "player-role-speaking": "io.legado.app.ui.book.read.PlayerRoleSpeakingDeviceTest",
-      "world-book-remainder-a12": "io.legado.app.ui.config.WorldBookBackDeviceTest"
+      "read-menu-protected-r2": "io.legado.app.ui.book.read.config.ReadMenuProtectedReturnDeviceTest"
     }
   }
 }
