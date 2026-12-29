@@ -19,7 +19,6 @@ jobs:
       matrix:
         mode:
         - control-v1
-        - prepared-v1
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -48,14 +47,18 @@ jobs:
         assert all(map(exact_hex,(source,tree,pinsha)))
         assert env["GITHUB_ACTIONS"]=="true" and env["RUNNER_ENVIRONMENT"]=="github-hosted"
         assert env["GITHUB_REPOSITORY"]=="onestao/legado" and env["GITHUB_EVENT_NAME"]=="push" and env["GITHUB_REF_NAME"]=="compose" and env["GITHUB_RUN_ATTEMPT"]=="1"
-        scope=env["EXACT_TARGET_SCOPE"];mode=env["R8_PASSIVE_CHILD_DIAGNOSTIC_MODE"];assert scope=="reader-menu-performance" and mode in ['control-v1', 'prepared-v1']
+        scope=env["EXACT_TARGET_SCOPE"];mode=env["R8_PASSIVE_CHILD_DIAGNOSTIC_MODE"];assert scope=="reader-menu-performance" and mode == 'control-v1'
         event=json.loads(pathlib.Path(env["GITHUB_EVENT_PATH"]).read_text())
-        assert event["before"]==source and event["head_commit"]["id"]==env["GITHUB_SHA"]==git("rev-parse","HEAD")
+        assert event["before"]=="bbd84744b97205ddf995b5de4419212818be7e80" and event["head_commit"]["id"]==env["GITHUB_SHA"]==git("rev-parse","HEAD")
         assert sorted(re.findall(r"\[[^\]\r\n]+\]",event["head_commit"]["message"]))==sorted(("[visual-smoke-only]","[legado-a10-book-source-device-v1]"))
-        assert git("rev-parse","HEAD^")==source and git("rev-parse",source+"^{tree}")==tree
-        assert git("rev-list","--parents","-n","1","HEAD").split()==[env["GITHUB_SHA"],source]
+        assert git("rev-parse","HEAD^")=="bbd84744b97205ddf995b5de4419212818be7e80" and git("rev-parse",source+"^{tree}")==tree
+        assert git("rev-list","--parents","-n","1","HEAD").split()==[env["GITHUB_SHA"],"bbd84744b97205ddf995b5de4419212818be7e80"]
+        assert git("rev-parse","HEAD^^")==source and git("rev-parse","bbd84744b97205ddf995b5de4419212818be7e80^{tree}")=="09a3d8085334b97f3bc169b001f6e67e11aae3c6"
         new=".github/workflows/visual-book-source-a10.yml";old=".github/workflows/visual-device-smoke.yml";pinpath=".github/visual-device-pin.json"
+        assert set(git("diff","--name-status","--no-renames",source,"bbd84744b97205ddf995b5de4419212818be7e80").splitlines())=={"M\t"+new,"M\t"+pinpath}
+        assert set(git("diff","--name-status","--no-renames","bbd84744b97205ddf995b5de4419212818be7e80","HEAD").splitlines())=={"M\t"+new}
         assert set(git("diff","--name-status","--no-renames",source,"HEAD").splitlines())=={"M\t"+new,"M\t"+pinpath}
+        assert git("rev-parse","bbd84744b97205ddf995b5de4419212818be7e80:"+new)=="598a6acd6e4cb144a37e86d0c09846fdc0693f6f" and git("rev-parse","bbd84744b97205ddf995b5de4419212818be7e80:"+pinpath)==pinsha
         assert git("rev-parse",source+":"+new)=="cc272b49d5a333396998c3dc5898fdd0ca5b0777" and git("rev-parse",source+":"+pinpath)=="b1e9036b329558bc9acf35dc6d567f253d395551"
         base="35172ec278c754a545f1fbb8fa9c2f31c373a755";base_tree="b0481ab92a6a794dafbea3410b11e77000255312";host="a2846919915c1c2ce073452abdb2293edcb07a38";host_tree="2b27f3192dbf8e66c7eab35ba576fd8d49d26805";build_workflow=".github/workflows/compose-incremental-speaking-remount-a12-signed.yml"
         assert git("rev-parse",source+"^")==base and git("rev-parse",base+"^{tree}")==base_tree
@@ -93,7 +96,7 @@ jobs:
             f.write(f"EXPECTED_SOURCE_TREE={tree}\n")
             f.write(f"DEVICE_TEST_CLASS={inst['test_classes'][scope]}\n")
         pathlib.Path("visual-device-results/device-pin.json").write_text(json.dumps(pin,sort_keys=True)+"\n")
-        proof={"scope":scope,"mode":mode,"fusedMask":False,"source":source,"sourceTree":tree,"sourceRun":run,"sourceAttempt":1,"sourceFullAcceptance":"NOT_EVALUATED_CURRENT_SCOPED_BUILD","historicalFullAcceptance":"FAILED_PRIOR_NORMAL_RUN","releaseEligible":False,"workflowHead":env["GITHUB_SHA"],"workflowTree":git("rev-parse","HEAD^{tree}"),"pinBlob":pinsha,"hostWorkflowBlob":git("rev-parse","HEAD:"+new),"hostWorkflowSha256":hashlib.sha256(pathlib.Path(new).read_bytes()).hexdigest(),"sourceLocks":locks,"currentActualLane":"NOT_EVALUATED","physicalPhone":"NOT_EVALUATED","paidProvider":"NOT_EVALUATED"}
+        proof={"scope":scope,"mode":mode,"fusedMask":False,"source":source,"sourceTree":tree,"sourceRun":run,"sourceAttempt":1,"sourceFullAcceptance":"NOT_EVALUATED_CURRENT_SCOPED_BUILD","historicalFullAcceptance":"FAILED_PRIOR_NORMAL_RUN","releaseEligible":False,"workflowHead":env["GITHUB_SHA"],"workflowTree":git("rev-parse","HEAD^{tree}"),"pinBlob":pinsha,"hostWorkflowBlob":git("rev-parse","HEAD:"+new),"hostWorkflowSha256":hashlib.sha256(pathlib.Path(new).read_bytes()).hexdigest(),"sourceLocks":locks,"currentActualLane":"NOT_EVALUATED","diagnosticScope":"PREINSTALL_ONLY","physicalPhone":"NOT_EVALUATED","paidProvider":"NOT_EVALUATED"}
         pathlib.Path("visual-device-results/lane-provenance.json").write_text(json.dumps(proof,sort_keys=True)+"\n")
         PY_PIN
     - name: Verify exact current scoped signed pair and only current new JVM methods
@@ -268,11 +271,12 @@ jobs:
           echo "VISUAL_TEST_APK=$TEST_APK" >> "$GITHUB_ENV"
         fi
     - name: Start official Android 16 standard emulator (explicit software ANGLE)
+      id: preflight_guest
       shell: bash
       run: |
         set -euo pipefail
         test "$GITHUB_ACTIONS" = true && test "$RUNNER_ENVIRONMENT" = github-hosted
-        [[ "$R8_PASSIVE_CHILD_DIAGNOSTIC_MODE" == control-v1 || "$R8_PASSIVE_CHILD_DIAGNOSTIC_MODE" == prepared-v1 ]]
+        [[ "$R8_PASSIVE_CHILD_DIAGNOSTIC_MODE" == control-v1 ]]
         test -c /dev/kvm
         # Standard ephemeral GitHub runner; no self-hosted machine or paid GPU.
         if ! test -r /dev/kvm || ! test -w /dev/kvm; then sudo setfacl -m "u:$(id -un):rw" /dev/kvm; fi
@@ -356,42 +360,111 @@ jobs:
         test "$fingerprint" = "google/sdk_gphone64_x86_64/emu64xa:16/BE2A.250530.026.F3/13894323:userdebug/dev-keys"
         boot="$(adb -s "$serial" shell cat /proc/sys/kernel/random/boot_id | tr -d '\r')"
         [[ "$boot" =~ ^[a-f0-9-]{36}$ ]]
-        fresh_guest() {
-          mapfile -t current_rows < <(adb devices | awk 'NR>1 && NF {print $1" "$2}')
-          [[ "${#current_rows[@]}" == 1 && "${current_rows[0]}" == "$serial device" ]] &&
-          [[ "$(adb -s "$serial" shell cat /proc/sys/kernel/random/boot_id | tr -d '\r')" == "$boot" &&
-             "$(adb -s "$serial" shell getprop ro.build.fingerprint | tr -d '\r')" == "$fingerprint" ]]
+        # Bounded typed receipts: the prior run stopped here without naming a gate.
+        # Never retain raw adb output, routes, unexpected user IDs, or package lists.
+        receipt=visual-device-results/fresh-guest-gates.tsv
+        printf 'stage\tgate\tstatus\tobserved_class\tcommand_rc\n' > "$receipt"
+        gate_record() {
+          printf '%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" "$5" >> "$receipt"
+          printf 'R8 fresh guest gate %s/%s: %s (%s; rc=%s)\n' "$1" "$2" "$3" "$4" "$5"
         }
-        fresh_guest
+        # Caller-supplied stage/gate/expected are fixed workflow literals or pinned
+        # exact identity. Unexpected output is classified, not printed or persisted.
+        gate_exact() {
+          local stage=$1 gate=$2 expected=$3 actual rc=0 observed
+          shift 3
+          if actual="$(timeout 15 "$@" 2>/dev/null | tr -d '\r')"; then
+            if [[ "$actual" == "$expected" ]]; then
+              gate_record "$stage" "$gate" PASS EXACT 0
+              return 0
+            fi
+            case "$gate/$actual" in
+              started-user-state/RUNNING_LOCKED) observed=RUNNING_LOCKED ;;
+              started-user-state/RUNNING_UNLOCKING) observed=RUNNING_UNLOCKING ;;
+              started-user-state/BOOTING) observed=BOOTING ;;
+              started-user-state/STOPPING) observed=STOPPING ;;
+              started-user-state/SHUTDOWN) observed=SHUTDOWN ;;
+              wifi-on/1|mobile-data/1|airplane/0) observed=OPPOSITE_BOOLEAN ;;
+              wifi-on/null|mobile-data/null|airplane/null) observed=NULL_SETTING ;;
+              */) observed=EMPTY ;;
+              *) observed=UNEXPECTED_NONEMPTY ;;
+            esac
+            gate_record "$stage" "$gate" FAIL "$observed" 0
+          else
+            rc=$?
+            gate_record "$stage" "$gate" FAIL COMMAND_ERROR "$rc"
+          fi
+          return 1
+        }
+        fresh_guest() {
+          local stage=$1
+          # Exact one-device gate (including its state), then the same boot + fingerprint.
+          # Keep pipefail across adb and filtering, rather than accepting an errored list.
+          gate_exact "$stage" single-owned-device "$serial device" bash -o pipefail -c 'adb devices | awk '"'"'NR>1 && NF {print $1" "$2}'"'"''
+          gate_exact "$stage" boot-id "$boot" adb -s "$serial" shell cat /proc/sys/kernel/random/boot_id
+          gate_exact "$stage" fingerprint "$fingerprint" adb -s "$serial" shell getprop ro.build.fingerprint
+        }
+        fresh_guest before-offline
         # Fresh offline QA only; no account provisioning or real account reads.
         timeout 240 bash .github/scripts/prepare-offline-guest.sh "$EMULATOR_PID" "$RUNNER_TEMP/visual-emulator.log"
-        fresh_guest
-        test "$(adb -s "$serial" shell am get-current-user | tr -d '\r')" = 0
-        test "$(adb -s "$serial" shell am get-started-user-state 0 | tr -d '\r')" = RUNNING_UNLOCKED
-        test "$(adb -s "$serial" shell settings get global airplane_mode_on | tr -d '\r')" = 1
-        route4="$(adb -s "$serial" shell ip -4 route show default | tr -d '\r')"
-        route6="$(adb -s "$serial" shell ip -6 route show default | tr -d '\r')"
-        test -z "$route4" && test -z "$route6"
-        test "$(adb -s "$serial" shell settings get global wifi_on | tr -d '\r')" = 0
-        test "$(adb -s "$serial" shell settings get global mobile_data | tr -d '\r')" = 0
-        absent="$(adb -s "$serial" shell pm list packages "$PKG" | tr -d '\r')"
-        test -z "$absent"
+        fresh_guest after-offline
+        gate_exact after-offline current-user 0 adb -s "$serial" shell am get-current-user
+        gate_exact after-offline started-user-state RUNNING_UNLOCKED adb -s "$serial" shell am get-started-user-state 0
+        gate_exact after-offline airplane 1 adb -s "$serial" shell settings get global airplane_mode_on
+        gate_exact after-offline ipv4-default "" adb -s "$serial" shell ip -4 route show default
+        gate_exact after-offline ipv6-default "" adb -s "$serial" shell ip -6 route show default
+        gate_exact after-offline wifi-on 0 adb -s "$serial" shell settings get global wifi_on
+        gate_exact after-offline mobile-data 0 adb -s "$serial" shell settings get global mobile_data
+        gate_exact after-offline app-and-test-absent "" adb -s "$serial" shell pm list packages "$PKG"
         printf 'serial=%s\nboot_id=%s\nfingerprint=%s\navd=%s\nmode=%s\napp_absent=1\ntest_absent=1\nno_snapshot=1\n' "$serial" "$boot" "$fingerprint" "$AVD_NAME" "$R8_PASSIVE_CHILD_DIAGNOSTIC_MODE" > visual-device-results/fresh-guest-identity.txt
         printf 'ANDROID_SERIAL=%s\nR8_FRESH_BOOT=%s\nR8_FRESH_FINGERPRINT=%s\n' "$serial" "$boot" "$fingerprint" >> "$GITHUB_ENV"
         # Fresh nonsecure boot provisioning only, before either APK is installed.
-        policy="$(timeout 10 adb -s "$serial" shell dumpsys window policy | head -c 262145 | tr -d '\r')"
-        (( ${#policy} <= 262144 ))
-        test "$(grep -Ec '^[[:space:]]*secure=(true|false)$' <<< "$policy")" = 1
-        test "$(grep -Ec '^[[:space:]]*secure=false$' <<< "$policy")" = 1
-        test "$(grep -Ec '^[[:space:]]*showing=(true|false)$' <<< "$policy")" = 1
-        if grep -Eq '^[[:space:]]*showing=true$' <<< "$policy"; then adb -s "$serial" shell input keyevent 82; fi
-        fresh_guest
-        policy="$(timeout 10 adb -s "$serial" shell dumpsys window policy | head -c 262145 | tr -d '\r')"
-        (( ${#policy} <= 262144 ))
-        test "$(grep -Ec '^[[:space:]]*secure=(true|false)$' <<< "$policy")" = 1
-        test "$(grep -Ec '^[[:space:]]*secure=false$' <<< "$policy")" = 1
-        test "$(grep -Ec '^[[:space:]]*showing=(true|false)$' <<< "$policy")" = 1
-        test "$(grep -Ec '^[[:space:]]*showing=false$' <<< "$policy")" = 1
+        # Same exact policy gates, bounded and only typed status retained.
+        policy_read() {
+          local stage=$1 rc=0
+          if policy="$(timeout 10 adb -s "$serial" shell dumpsys window policy 2>/dev/null | head -c 262145 | tr -d '\r')"; then
+            if (( ${#policy} <= 262144 )); then
+              gate_record "$stage" policy-read PASS BOUNDED 0
+            else
+              gate_record "$stage" policy-read FAIL SIZE_LIMIT 0
+              return 1
+            fi
+          else
+            rc=$?
+            gate_record "$stage" policy-read FAIL COMMAND_ERROR "$rc"
+            return 1
+          fi
+        }
+        policy_count() {
+          local stage=$1 gate=$2 pattern=$3
+          if [[ "$(grep -Ec "$pattern" <<< "$policy")" == 1 ]]; then
+            gate_record "$stage" "$gate" PASS EXACT 0
+          else
+            gate_record "$stage" "$gate" FAIL COUNT_MISMATCH 0
+            return 1
+          fi
+        }
+        policy_read before-keyguard
+        policy_count before-keyguard secure-token '^[[:space:]]*secure=(true|false)$'
+        policy_count before-keyguard nonsecure '^[[:space:]]*secure=false$'
+        policy_count before-keyguard showing-token '^[[:space:]]*showing=(true|false)$'
+        if grep -Eq '^[[:space:]]*showing=true$' <<< "$policy"; then
+          if adb -s "$serial" shell input keyevent 82 >/dev/null 2>&1; then
+            gate_record before-keyguard nonsecure-unlock-request PASS REQUESTED 0
+          else
+            rc=$?
+            gate_record before-keyguard nonsecure-unlock-request FAIL COMMAND_ERROR "$rc"
+            exit 1
+          fi
+        else
+          gate_record before-keyguard nonsecure-unlock-request PASS NOT_REQUIRED 0
+        fi
+        fresh_guest post-keyguard
+        policy_read post-keyguard
+        policy_count post-keyguard secure-token '^[[:space:]]*secure=(true|false)$'
+        policy_count post-keyguard nonsecure '^[[:space:]]*secure=false$'
+        policy_count post-keyguard showing-token '^[[:space:]]*showing=(true|false)$'
+        policy_count post-keyguard not-showing '^[[:space:]]*showing=false$'
         unset policy
         adb shell getprop ro.build.version.sdk | tr -d '\r' | grep -Fx 36
         for prop in ro.product.cpu.abilist ro.product.cpu.abilist64 ro.dalvik.vm.native.bridge ro.hardware.egl; do
@@ -405,191 +478,58 @@ jobs:
           echo 'UNSUPPORTED_GUEST_ARM64: unchanged ARM64 APK cannot be honestly tested on this guest.' | tee visual-device-results/device-status.txt
           exit 1
         fi
-    - name: Install exact app artifact
+        # Re-check the exact former pre-install boundary, without executing an install.
+        fresh_guest final-preinstall
+        gate_exact final-preinstall current-user 0 adb -s "$serial" shell am get-current-user
+        gate_exact final-preinstall started-user-state RUNNING_UNLOCKED adb -s "$serial" shell am get-started-user-state 0
+        gate_exact final-preinstall airplane 1 adb -s "$serial" shell settings get global airplane_mode_on
+        gate_exact final-preinstall ipv4-default "" adb -s "$serial" shell ip -4 route show default
+        gate_exact final-preinstall ipv6-default "" adb -s "$serial" shell ip -6 route show default
+        gate_exact final-preinstall wifi-on 0 adb -s "$serial" shell settings get global wifi_on
+        gate_exact final-preinstall mobile-data 0 adb -s "$serial" shell settings get global mobile_data
+        gate_exact final-preinstall app-and-test-absent "" adb -s "$serial" shell pm list packages "$PKG"
+        gate_exact final-preinstall explicit-test-absent "" adb -s "$serial" shell pm list packages "$PKG.test"
+    - name: Final preinstall-only typed diagnostic verdict
+      if: always()
       shell: bash
+      env:
+        PREFLIGHT_OUTCOME: ${{ steps.preflight_guest.outcome }}
       run: |
         set -euo pipefail
-        # Enforce disposable, offline QA before the app (including the runner) can start.
-        test "$GITHUB_ACTIONS" = true && test "$PKG" = io.legado.app.tts.test
-        mapfile -t rows < <(adb devices | awk 'NR>1 && NF {print $1" "$2}')
-        [[ "${#rows[@]}" == 1 && "${rows[0]}" == "$ANDROID_SERIAL device" ]]
-        test "$(adb -s "$ANDROID_SERIAL" shell cat /proc/sys/kernel/random/boot_id | tr -d '\r')" = "$R8_FRESH_BOOT"
-        test "$(adb -s "$ANDROID_SERIAL" shell getprop ro.build.fingerprint | tr -d '\r')" = "$R8_FRESH_FINGERPRINT"
-        test "$(adb -s "$ANDROID_SERIAL" shell am get-current-user | tr -d '\r')" = 0
-        test "$(adb -s "$ANDROID_SERIAL" shell am get-started-user-state 0 | tr -d '\r')" = RUNNING_UNLOCKED
-        test "$(adb -s "$ANDROID_SERIAL" shell settings get global airplane_mode_on | tr -d '\r')" = 1
-        route4="$(adb -s "$ANDROID_SERIAL" shell ip -4 route show default | tr -d '\r')"
-        route6="$(adb -s "$ANDROID_SERIAL" shell ip -6 route show default | tr -d '\r')"
-        test -z "$route4" && test -z "$route6"
-        test "$(adb -s "$ANDROID_SERIAL" shell settings get global wifi_on | tr -d '\r')" = 0
-        test "$(adb -s "$ANDROID_SERIAL" shell settings get global mobile_data | tr -d '\r')" = 0
-        absent="$(adb -s "$ANDROID_SERIAL" shell pm list packages "$PKG" | tr -d '\r')"
-        test -z "$absent"
-        adb -s "$ANDROID_SERIAL" install "$VISUAL_APK" | tee visual-device-results/install.txt
-        grep -Fx Success visual-device-results/install.txt
-        adb -s "$ANDROID_SERIAL" shell dumpsys package "$PKG" > visual-device-results/installed-package.txt
-        grep -F 'primaryCpuAbi=arm64-v8a' visual-device-results/installed-package.txt
-        echo VISUAL_APP_INSTALLED=true >> "$GITHUB_ENV"
-    - name: Exact paired install and typed no-input API36 preflight
-      shell: bash
-      run: |-
-        set -euo pipefail
-        mapfile -t rows < <(adb devices | awk 'NR>1 && NF {print $1" "$2}')
-        test "$GITHUB_ACTIONS" = true && test "$PKG" = io.legado.app.tts.test && test "${#rows[@]}" -eq 1
-        [[ "${rows[0]}" =~ ^emulator-[0-9]+\ device$ ]]
-        serial="${rows[0]% device}"
-        test "$serial" = "$ANDROID_SERIAL"
-        test "$(adb -s "$serial" shell cat /proc/sys/kernel/random/boot_id | tr -d '\r')" = "$R8_FRESH_BOOT"
-        test "$(adb -s "$serial" shell getprop ro.build.fingerprint | tr -d '\r')" = "$R8_FRESH_FINGERPRINT"
-        test "$(adb -s "$serial" shell am get-current-user | tr -d '\r')" = 0
-        test "$(adb -s "$serial" shell am get-started-user-state 0 | tr -d '\r')" = RUNNING_UNLOCKED
-        test "$(adb -s "$serial" shell settings get global airplane_mode_on | tr -d '\r')" = 1
-        route4="$(adb -s "$serial" shell ip -4 route show default | tr -d '\r')"
-        route6="$(adb -s "$serial" shell ip -6 route show default | tr -d '\r')"
-        test -z "$route4" && test -z "$route6"
-        p="$(adb -s "$serial" shell pm path "$PKG" | tr -d '\r')";[[ "$p" =~ ^package:/data/app/[A-Za-z0-9_./=+~-]+/base\.apk$ ]]
-        test "$(adb -s "$serial" shell sha256sum "${p#package:}" | tr -d '\r' | cut -d' ' -f1)" = "$EXPECTED_APK_SHA256"
-        test "$(adb -s "$serial" shell settings get global wifi_on | tr -d '\r')" = 0
-        test "$(adb -s "$serial" shell settings get global mobile_data | tr -d '\r')" = 0
-        absent="$(adb -s "$serial" shell pm list packages "$PKG.test" | tr -d '\r')"
-        test -z "$absent"
-        adb -s "$serial" install "$VISUAL_TEST_APK" | tee visual-device-results/instrumentation-install.txt
-        grep -Fx Success visual-device-results/instrumentation-install.txt
-        cat > "$RUNNER_TEMP/scoped-reader-passive-r8-preflight.py" <<'PY_PREFLIGHT'
-        import hashlib,json,os,pathlib,re,runpy,selectors,subprocess,sys,time
-        serial=sys.argv[1];stage=sys.argv[2];env=os.environ
-        assert stage in ("initial","preroute","postroute")
-        assert re.fullmatch(r"emulator-\d+",serial) and env["EXACT_TARGET_SCOPE"]=="reader-menu-performance"
-        def cap(args,limit,seconds=5):
-            p=None
-            try:
-                p=subprocess.Popen(args,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL);buf=bytearray();deadline=time.monotonic()+seconds
-                with selectors.DefaultSelector() as sel:
-                    sel.register(p.stdout,selectors.EVENT_READ)
-                    while True:
-                        remaining=deadline-time.monotonic()
-                        if remaining<=0 or not sel.select(remaining):return None
-                        chunk=os.read(p.stdout.fileno(),min(8192,limit+1-len(buf)))
-                        if not chunk:break
-                        buf.extend(chunk)
-                        if len(buf)>limit:return None
-                return bytes(buf) if p.wait(timeout=max(.1,deadline-time.monotonic()))==0 else None
-            except (OSError,subprocess.SubprocessError):return None
-            finally:
-                if p is not None:
-                    if p.poll() is None:
-                        p.terminate()
-                        try:p.wait(timeout=1)
-                        except subprocess.TimeoutExpired:p.kill();p.wait(timeout=1)
-                    p.stdout.close()
-        def sh(*args,limit=8192):
-            raw=cap(["adb","-s",serial,"shell",*args],limit)
-            assert raw is not None
-            return raw.decode("utf8","strict").replace("\r","").strip()
-        devices=cap(["adb","devices"],4096);assert devices is not None
-        rows=[line.split() for line in devices.decode("utf8","strict").splitlines()[1:] if line.strip()]
-        assert rows==[[serial,"device"]]
-        assert sh("getprop","ro.kernel.qemu")=="1" and sh("getprop","ro.build.version.sdk")=="36" and sh("am","get-current-user")=="0"
-        assert sh("cat","/proc/sys/kernel/random/boot_id")==env["R8_FRESH_BOOT"] and sh("getprop","ro.build.fingerprint")==env["R8_FRESH_FINGERPRINT"]
-        assert sh("am","get-started-user-state","0")=="RUNNING_UNLOCKED"
-        assert sh("settings","get","global","airplane_mode_on")=="1" and sh("settings","get","global","wifi_on")=="0" and sh("settings","get","global","mobile_data")=="0" and sh("ip","-4","route","show","default")==sh("ip","-6","route","show","default")==""
-        policy=sh("dumpsys","window","policy",limit=262144)
-        assert re.findall(r"(?m)^\s*secure=(true|false)$",policy)==["false"] and re.findall(r"(?m)^\s*showing=(true|false)$",policy)==["false"]
-        parser=runpy.run_path(".github/scripts/a7-api36-preflight.py")
-        proto=parser["power_proto"](cap(["adb","-s",serial,"exec-out","dumpsys","power","--proto"],1048576))
-        txt=parser["text_power"](cap(["adb","-s",serial,"shell","dumpsys","power"],262144))
-        ok,reason=parser["wake_agreement"](proto,txt);assert ok
-        boot=sh("cat","/proc/sys/kernel/random/boot_id");fingerprint=sh("getprop","ro.build.fingerprint")
-        assert re.fullmatch(r"[a-f0-9-]{36}",boot) and boot==env["R8_FRESH_BOOT"] and fingerprint==env["R8_FRESH_FINGERPRINT"]=="google/sdk_gphone64_x86_64/emu64xa:16/BE2A.250530.026.F3/13894323:userdebug/dev-keys"
-        for pkg,key in ((env["PKG"],"EXPECTED_APK_SHA256"),(env["PKG"]+".test","DEVICE_TEST_APK_SHA256")):
-            path=sh("pm","path",pkg);assert re.fullmatch(r"package:/data/app/[A-Za-z0-9_./=+~-]+/base\.apk",path)
-            actual=sh("sha256sum",path.removeprefix("package:"))
-            assert re.fullmatch(r"[a-f0-9]{64}\s+"+re.escape(path.removeprefix("package:")),actual) and actual.split()[0]==env[key]
-        assert sh("cat","/proc/sys/kernel/random/boot_id")==boot and sh("getprop","ro.build.fingerprint")==fingerprint
-        receipt={"scope":env["EXACT_TARGET_SCOPE"],"mode":env["R8_PASSIVE_CHILD_DIAGNOSTIC_MODE"],"status":"PASS","interaction":"NONE","serial":serial,"boot_id":boot,"fingerprint":fingerprint,"wake":{"proto":proto,"text":txt,"agreement":reason},"app":env["EXPECTED_APK_SHA256"],"test":env["DEVICE_TEST_APK_SHA256"]}
-        out=pathlib.Path("visual-device-results")
-        if stage!="initial":
-            initial=json.loads((out/"typed-preflight-initial.json").read_text())
-            assert all(initial[k]==receipt[k] for k in ("serial","boot_id","fingerprint","app","test","scope","mode"))
-        (out/("typed-preflight-"+stage+".json")).write_text(json.dumps(receipt,sort_keys=True)+"\n")
-        PY_PREFLIGHT
-        python3 "$RUNNER_TEMP/scoped-reader-passive-r8-preflight.py" "$serial" initial
-        printf 'ANDROID_SERIAL=%s\n' "$serial" >> "$GITHUB_ENV"
-        printf 'PREDICTIVE_SOURCE_COMMIT=%s\nPREDICTIVE_SOURCE_TREE=%s\nPREDICTIVE_SOURCE_CI_RUN_ID=%s\nPREDICTIVE_APP_ARTIFACT_ID=%s\nPREDICTIVE_TEST_ARTIFACT_ID=%s\nPREDICTIVE_APP_SHA256=%s\nPREDICTIVE_TEST_SHA256=%s\n' "$BUILD_HEAD" "$EXPECTED_SOURCE_TREE" "$BUILD_RUN" "$BUILD_ARTIFACT_ID" "$DEVICE_TEST_ARTIFACT_ID" "$EXPECTED_APK_SHA256" "$DEVICE_TEST_APK_SHA256" >> "$GITHUB_ENV"
-    - name: Actual exact R8 passive-child reader diagnostic only
-      shell: bash
-      run: |-
-        set -euo pipefail
-        test -z "${PYTHONOPTIMIZE:-}"
-        scope="$EXACT_TARGET_SCOPE"
-        mode="$R8_PASSIVE_CHILD_DIAGNOSTIC_MODE"
-        test "$scope" = reader-menu-performance
-        [[ "$mode" == control-v1 || "$mode" == prepared-v1 ]]
-        test "$DEVICE_TEST_CLASS" = io.legado.app.ui.book.read.ReaderMenuOpeningDeviceTest
-        out="visual-device-results/$scope-target"
-        test ! -e "$out" && test ! -L "$out"
-        python3 "$RUNNER_TEMP/scoped-reader-passive-r8-preflight.py" "$ANDROID_SERIAL" preroute
-        rc=0
-        bash .github/scripts/run-reader-passive-child-diagnostic.sh "$ANDROID_SERIAL" "$out" || rc=$?
-        # External workflow-produced exit receipt (not app/inner verifier).
-        printf '%s\n' "$rc" > "visual-device-results/$scope-wrapper.exit"
-        # Same exact guest, signed pair, radio-off/default-route-free/awake
-        # proof after wrapper without input or state mutation.
-        post_rc=0
-        python3 "$RUNNER_TEMP/scoped-reader-passive-r8-preflight.py" "$ANDROID_SERIAL" postroute || post_rc=$?
-        printf '%s\n' "$post_rc" > "visual-device-results/typed-postroute.exit"
-        review_rc=0
-        python3 - "$out" <<'PY_R8_OUTER' || review_rc=$?
-        import json,os,pathlib,re,runpy,sys
-        out=pathlib.Path(sys.argv[1]);parent=out.parent;env=os.environ;scope=env["EXACT_TARGET_SCOPE"];mode=env["R8_PASSIVE_CHILD_DIAGNOSTIC_MODE"]
-        def text(p,max_bytes):
-            assert p.is_file() and not p.is_symlink() and 0<p.stat().st_size<=max_bytes
-            return p.read_text()
-        def pairs(path):
-            raw=text(path,8192).splitlines();rows=[x.split("=",1) for x in raw]
-            assert all(len(x)==2 and x[0] and x[1] for x in rows);result=dict(rows);assert len(result)==len(rows)
-            return result
-        def jsonfile(path):
-            return json.loads(text(path,2097152))
-        summary={"scope":scope,"mode":mode,"fusedMask":False,"status":"INCOMPLETE_OR_UNKNOWN",
-                 "sourceNormalFullAcceptance":"NOT_EVALUATED_CURRENT_SCOPED_BUILD","historicalFullAcceptance":"FAILED_PRIOR_NORMAL_RUN",
-                 "currentJvmMethods":1,"releaseEligible":False,"physicalPhone":"NOT_EVALUATED","paidProvider":"NOT_EVALUATED"}
+        mkdir -p visual-device-results
+        python3 - <<'PY_PREINSTALL_VERDICT'
+        import json, os, pathlib, re, sys
+        root=pathlib.Path("visual-device-results")
+        out={"status":"PREINSTALL_FAILED_OR_INCOMPLETE","actual":"NOT_EVALUATED","mode":"control-v1","appInstallPerformed":False,"instrumentationPerformed":False,"pairAcceptancePerformed":False}
         try:
-            assert scope=="reader-menu-performance" and mode in ("control-v1","prepared-v1")
-            pre=jsonfile(parent/"typed-preflight-preroute.json");initial=jsonfile(parent/"typed-preflight-initial.json")
-            fresh=pairs(parent/"fresh-guest-identity.txt")
-            post=jsonfile(parent/"typed-preflight-postroute.json")
-            assert text(parent/"typed-postroute.exit",16)=="0\n"
-            for v in (pre,initial,post):
-                assert v["status"]=="PASS" and v["interaction"]=="NONE" and v["scope"]==scope and v["mode"]==mode
-                assert v["wake"]["agreement"]=="AGREE" and v["wake"]["proto"]["globalWake"]==v["wake"]["text"]["globalWake"]=="Awake"
-            assert all(pre[k]==initial[k]==post[k] for k in ("serial","boot_id","fingerprint","app","test","scope","mode"))
-            assert pre["fingerprint"]==env["R8_FRESH_FINGERPRINT"] and pre["boot_id"]==env["R8_FRESH_BOOT"] and pre["serial"]==env["ANDROID_SERIAL"]
-            assert fresh=={"serial":pre["serial"],"boot_id":pre["boot_id"],"fingerprint":pre["fingerprint"],"avd":env["AVD_NAME"],"mode":mode,"app_absent":"1","test_absent":"1","no_snapshot":"1"}
-            identity=pairs(out/"run-identity.txt")
-            expected={"source_commit":env["BUILD_HEAD"],"source_tree":env["EXPECTED_SOURCE_TREE"],"source_ci_run":env["BUILD_RUN"],"app_artifact_id":env["BUILD_ARTIFACT_ID"],"test_artifact_id":env["DEVICE_TEST_ARTIFACT_ID"],"app_apk_sha256":env["EXPECTED_APK_SHA256"],"test_apk_sha256":env["DEVICE_TEST_APK_SHA256"],"installed_app_sha256":env["EXPECTED_APK_SHA256"],"installed_test_sha256":env["DEVICE_TEST_APK_SHA256"],"visual_run_id":env["GITHUB_RUN_ID"],"visual_run_attempt":"1","serial":pre["serial"],"build_fingerprint":pre["fingerprint"],"boot_id":pre["boot_id"],"diagnostic_mode":mode,"masked_effect":"OFF"}
-            assert identity==expected
-            expected_files={"run-identity.txt","wakefulness-before.txt","wakefulness-after.txt","expected-guest-inventory.txt","actual-guest-inventory.txt","evidence-sha256.txt","host-cleanup.txt",f"instrumentation-{scope}.txt",f"instrumentation-{scope}.txt.exit",f"{scope}-r8-diagnostic.json",scope,"config-restoration.txt","wm-size-before.txt","wm-density-before.txt","wm-size-target.txt","wm-density-target.txt","wm-size-restored.txt","wm-density-restored.txt"}
-            assert out.is_dir() and not out.is_symlink() and {x.name for x in out.iterdir()}==expected_files
-            assert all(not x.is_symlink() and (x.is_dir() if x.name==scope else x.is_file()) for x in out.iterdir())
-            verify=runpy.run_path(".github/scripts/verify-reader-passive-child-diagnostic.py")["verify"]
-            diagnostic=jsonfile(out/f"{scope}-r8-diagnostic.json")
-            recomputed,ok=verify(out/scope,out/f"instrumentation-{scope}.txt",mode)
-            assert diagnostic==recomputed
-            boundary=runpy.run_path(".github/scripts/compare-reader-passive-child-diagnostic.py")["host_boundary"](out,diagnostic,ok)
-            summary.update({"status":boundary["status"],"guestIdentity":identity,"hostBoundary":boundary,
-                "strictDiagnosticStatus":diagnostic["status"],"wholeDisplayReview":"REQUIRED",
-                "structuralStatus":[r["structureStatus"] for r in diagnostic["rows"]]})
-            (parent/"lane-final.json").write_text(json.dumps(summary,sort_keys=True)+"\n")
-            sys.exit(0 if boundary["scopedPass"] else 2)
-        except (AssertionError,OSError,ValueError,TypeError,KeyError,IndexError,AttributeError):
-            (parent/"lane-final.json").write_text(json.dumps(summary,sort_keys=True)+"\n")
-            sys.exit(2)
-        PY_R8_OUTER
-        # Neither inner diagnostic nor outer review can turn a failed wrapper into a pass.
-        if [[ "$rc" != 0 ]]; then exit "$rc"; fi
-        if [[ "$post_rc" != 0 ]]; then exit "$post_rc"; fi
-        exit "$review_rc"
+            p=root/"fresh-guest-gates.tsv"
+            assert p.stat().st_size<=8192
+            lines=p.read_text(encoding="ascii").splitlines()
+            assert lines[0]=="stage\tgate\tstatus\tobserved_class\tcommand_rc"
+            rows=[line.split("\t") for line in lines[1:]]
+            assert len(rows)<=40 and all(len(row)==5 for row in rows)
+            allowed_classes={"EXACT","RUNNING_LOCKED","RUNNING_UNLOCKING","BOOTING","STOPPING","SHUTDOWN","OPPOSITE_BOOLEAN","NULL_SETTING","EMPTY","UNEXPECTED_NONEMPTY","COMMAND_ERROR","BOUNDED","SIZE_LIMIT","COUNT_MISMATCH","REQUESTED","NOT_REQUIRED"}
+            stages=("before-offline","after-offline","before-keyguard","post-keyguard","final-preinstall")
+            identity=("single-owned-device","boot-id","fingerprint")
+            offline=("current-user","started-user-state","airplane","ipv4-default","ipv6-default","wifi-on","mobile-data","app-and-test-absent")
+            order=[(stage,gate) for stage,gates in ((stages[0],identity),(stages[1],identity+offline),(stages[2],("policy-read","secure-token","nonsecure","showing-token","nonsecure-unlock-request")),(stages[3],identity+("policy-read","secure-token","nonsecure","showing-token","not-showing")),(stages[4],identity+offline+("explicit-test-absent",))) for gate in gates]
+            assert len(rows)<=len(order)
+            assert all((r[0],r[1])==order[i] and r[2] in ("PASS","FAIL") and r[3] in allowed_classes and re.fullmatch(r"[0-9]{1,3}",r[4]) and (r[2]!="PASS" or r[4]=="0") for i,r in enumerate(rows))
+            failed=[r for r in rows if r[2]=="FAIL"]
+            assert not failed or (len(failed)==1 and failed[0]==rows[-1])
+            if failed:
+                r=failed[0];out["failedGate"]={"stage":r[0],"gate":r[1],"class":r[3],"commandRc":int(r[4])}
+            elif os.environ["PREFLIGHT_OUTCOME"]=="success" and len(rows)==len(order):
+                assert (root/"fresh-guest-identity.txt").is_file()
+                out["status"]="PREINSTALL_ONLY_NOT_ACTUAL"
+            else:
+                out["lastPassedGate"]=list(rows[-1][:2]) if rows else None
+        except (AssertionError,OSError,ValueError,IndexError,KeyError):
+            out["receipt"]="MISSING_OR_INVALID"
+        (root/"preinstall-only-verdict.json").write_text(json.dumps(out,sort_keys=True)+"\n")
+        print(json.dumps(out,sort_keys=True))
+        sys.exit(0 if out["status"]=="PREINSTALL_ONLY_NOT_ACTUAL" else 1)
+        PY_PREINSTALL_VERDICT
     - name: Stop isolated fixture guest without app-wide captures
       if: always()
       shell: bash
@@ -611,133 +551,8 @@ jobs:
       uses: actions/upload-artifact@v4
       if: always()
       with:
-        name: reader-passive-child-${{ matrix.mode }}-api36
+        name: reader-passive-child-control-v1-api36-preinstall-only
         path: visual-device-results/
         if-no-files-found: error
         retention-days: 14
 
-  pair:
-    name: R8 exact signed-pair boundary diagnostic (NOT ACCEPTANCE)
-    needs: device
-    if: ${{ always() && github.repository == 'onestao/legado' && github.event_name == 'push' && github.ref_name == 'compose' && contains(github.event.head_commit.message, '[visual-smoke-only]') && contains(github.event.head_commit.message, '[legado-a10-book-source-device-v1]') }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-    - uses: actions/checkout@v4
-      with:
-        persist-credentials: false
-        fetch-depth: 0
-    - name: Prepare private exact comparison receipt
-      shell: bash
-      run: |
-        set -euo pipefail
-        test -z "${PYTHONOPTIMIZE:-}"
-        test "$GITHUB_ACTIONS" = true && test "$RUNNER_ENVIRONMENT" = github-hosted && test "$GITHUB_RUN_ATTEMPT" = 1
-        test "$(git rev-parse HEAD^)" = eb9d760de79d46f365e7cd6e95f725c5563615c5
-        test "$(git rev-parse 'HEAD^^{tree}')" = 1d7218c16dfd20c3442dd88804f0665cb1a6b1d7
-        test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-        python3 - <<'PY_PAIR_PIN'
-        import json,os,pathlib,re,subprocess
-        def git(*a):return subprocess.check_output(["git",*a],text=True).strip()
-        source="eb9d760de79d46f365e7cd6e95f725c5563615c5";env=os.environ
-        event=json.loads(pathlib.Path(env["GITHUB_EVENT_PATH"]).read_text())
-        assert event["before"]==source and event["head_commit"]["id"]==env["GITHUB_SHA"]
-        assert sorted(re.findall(r"\[[^\]\r\n]+\]",event["head_commit"]["message"]))==sorted(("[visual-smoke-only]","[legado-a10-book-source-device-v1]"))
-        assert set(git("diff","--name-status","--no-renames",source,"HEAD").splitlines())=={"M\t.github/workflows/visual-book-source-a10.yml","M\t.github/visual-device-pin.json"}
-        assert git("rev-parse","HEAD:.github/visual-device-pin.json")==git("hash-object",".github/visual-device-pin.json")=="e15653a4fc7deecc85af58dae784a1c690392e56"
-        assert git("rev-parse","HEAD:.github/workflows/visual-book-source-a10.yml")==git("hash-object",".github/workflows/visual-book-source-a10.yml")
-        locks={".github/scripts/compare-reader-passive-child-diagnostic.py":"d155d1e7767cca97ddd78d990cec41d93b76e564",".github/scripts/verify-reader-passive-child-diagnostic.py":"01c3211d443113e1fd090b2005531d8c4bdcf75e",".github/scripts/verify-reader-menu-performance-device.py":"93bdf0f6d21653ba131bd1804754725a94e17adc",".github/scripts/verify-reader-menu-opening-device.py":"33e6ca4a93c1afb8c5e8051bbe57f8428cf9dd12",".github/scripts/compose-qa-verify.py":"7444d52590008424e21c22dc421b57885e396f38"}
-        for path,sha in locks.items():
-            assert git("rev-parse",source+":"+path)==git("rev-parse","HEAD:"+path)==git("hash-object",path)==sha
-        pathlib.Path("visual-pair-results").mkdir()
-        PY_PAIR_PIN
-    - name: Download only exact control mode artifact of this run
-      uses: actions/download-artifact@v4
-      continue-on-error: true
-      with:
-        name: reader-passive-child-control-v1-api36
-        path: pair-control
-    - name: Download only exact prepared mode artifact of this run
-      uses: actions/download-artifact@v4
-      continue-on-error: true
-      with:
-        name: reader-passive-child-prepared-v1-api36
-        path: pair-prepared
-    - name: Verify distinct fresh boots, identical exact signed source, and compare typed diagnostic only
-      shell: bash
-      run: |-
-        set -euo pipefail
-        test -z "${PYTHONOPTIMIZE:-}"
-        python3 - <<'PY_PAIR_COMPARE'
-        import hashlib,json,os,pathlib,re,runpy,subprocess,sys
-        env=os.environ;result=pathlib.Path("visual-pair-results/pair-diagnostic.json")
-        def git(*a):return subprocess.check_output(["git",*a],text=True).strip()
-        def read(p,limit):
-            assert p.is_file() and not p.is_symlink() and 0<p.stat().st_size<=limit
-            return p.read_bytes()
-        def jsonfile(p):return json.loads(read(p,2097152))
-        try:
-            roots=[pathlib.Path("pair-control"),pathlib.Path("pair-prepared")]
-            modes=["control-v1","prepared-v1"]
-            source="eb9d760de79d46f365e7cd6e95f725c5563615c5";tree="1d7218c16dfd20c3442dd88804f0665cb1a6b1d7"
-            app="6d0bb82ae2e6d7d0007845c3e5b0e2dd9b337acf46761d74a290713ab51929fe";test="6448b48099469c45a96542e4209bebd7f31a97248de022f73389e5b2e4b9e116"
-            boots=[];configs=[];provenance=[];laneBoundaries={}
-            for root,mode in zip(roots,modes):
-                assert root.is_dir() and not root.is_symlink()
-                lane=jsonfile(root/"lane-final.json");prov=jsonfile(root/"lane-provenance.json")
-                assert lane["scope"]=="reader-menu-performance" and lane["mode"]==mode and lane["fusedMask"] is False
-                assert lane["status"] in ("SCOPED_HOST_CLEANUP_PASS","EXPECTED_LATE_DIAGNOSTIC_FAILURE_RETAINED_EVIDENCE") and lane["releaseEligible"] is False
-                assert (prov["source"],prov["sourceTree"],prov["sourceRun"],prov["sourceAttempt"],prov["mode"],prov["fusedMask"])==(source,tree,52508109670,1,mode,False)
-                assert prov["workflowHead"]==env["GITHUB_SHA"] and prov["workflowTree"]==git("rev-parse","HEAD^{tree}") and prov["pinBlob"]==git("rev-parse","HEAD:.github/visual-device-pin.json")
-                assert prov["hostWorkflowBlob"]==git("rev-parse","HEAD:.github/workflows/visual-book-source-a10.yml")
-                assert prov["hostWorkflowSha256"]==hashlib.sha256(pathlib.Path(".github/workflows/visual-book-source-a10.yml").read_bytes()).hexdigest()
-                assert len(prov["sourceLocks"])==127 and hashlib.sha256(json.dumps(prov["sourceLocks"],sort_keys=True,separators=(",",":")).encode()).hexdigest()=="f1a2da33e6b6902772344e8a32121475b53f53c90ede0a76c05f4c1cb1e924d9"
-                assert all(git("rev-parse",source+":"+path)==expected for path,expected in prov["sourceLocks"].items())
-                assert jsonfile(root/"device-pin.json")==json.loads(pathlib.Path(".github/visual-device-pin.json").read_text())
-                provenance.append(prov["sourceLocks"])
-                identity=lane["guestIdentity"]
-                target_identity_lines=read(root/"reader-menu-performance-target/run-identity.txt",8192).decode("ascii").splitlines()
-                target_identity_parts=[l.split("=",1) for l in target_identity_lines];assert all(len(x)==2 for x in target_identity_parts)
-                target_identity=dict(target_identity_parts);assert len(target_identity)==len(target_identity_parts) and target_identity==identity
-                key="control" if mode=="control-v1" else "prepared"
-                assert lane["hostBoundary"]["status"]==lane["status"]
-                laneBoundaries[key]=lane["hostBoundary"]
-                assert (identity["source_commit"],identity["source_tree"],identity["source_ci_run"],identity["app_artifact_id"],identity["test_artifact_id"],identity["visual_run_id"],identity["visual_run_attempt"],identity["diagnostic_mode"],identity["masked_effect"])==(source,tree,"52508109670","18139871155","18138533656",env["GITHUB_RUN_ID"],"1",mode,"OFF")
-                assert identity["app_apk_sha256"]==identity["installed_app_sha256"]==app and identity["test_apk_sha256"]==identity["installed_test_sha256"]==test
-                assert re.fullmatch(r"emulator-\d+",identity["serial"]) and re.fullmatch(r"[a-f0-9-]{36}",identity["boot_id"])
-                assert identity["build_fingerprint"]=="google/sdk_gphone64_x86_64/emu64xa:16/BE2A.250530.026.F3/13894323:userdebug/dev-keys"
-                pre=jsonfile(root/"typed-preflight-preroute.json");initial=jsonfile(root/"typed-preflight-initial.json");post=jsonfile(root/"typed-preflight-postroute.json")
-                assert read(root/"typed-postroute.exit",16)==b"0\n"
-                for v in (pre,initial,post):
-                    assert v["status"]=="PASS" and v["interaction"]=="NONE" and v["scope"]=="reader-menu-performance" and v["mode"]==mode
-                    assert v["wake"]["agreement"]=="AGREE" and v["wake"]["proto"]["globalWake"]==v["wake"]["text"]["globalWake"]=="Awake"
-                assert all(pre[k]==initial[k]==post[k] for k in ("serial","boot_id","fingerprint","app","test","scope","mode"))
-                assert pre["boot_id"]==identity["boot_id"] and pre["serial"]==identity["serial"] and pre["fingerprint"]==identity["build_fingerprint"] and pre["app"]==app and pre["test"]==test
-                lines=read(root/"fresh-guest-identity.txt",8192).decode("ascii").splitlines()
-                parts=[l.split("=",1) for l in lines];assert all(len(x)==2 for x in parts)
-                fresh=dict(parts);assert len(fresh)==len(parts)
-                assert fresh=={"serial":identity["serial"],"boot_id":identity["boot_id"],"fingerprint":identity["build_fingerprint"],"avd":"legado_visual_reader_r8_"+mode+"_api36","mode":mode,"app_absent":"1","test_absent":"1","no_snapshot":"1"}
-                boots.append(identity["boot_id"])
-                configs.append([read(root/n,65536) for n in ("runner-os.txt","emulator-version.txt","gpu-mode-requested.txt","guest-abi.txt","animation-scale.txt","source-scoped-receipt.json","source-plan.json","source-build-proof.json")])
-            assert boots[0]!=boots[1] and configs[0]==configs[1] and provenance[0]==provenance[1]
-            assert configs[0][2]==b"swangle (SwiftShader software drivers with ANGLE backend)\n"
-            compare=runpy.run_path(".github/scripts/compare-reader-passive-child-diagnostic.py")["compare"]
-            d=compare(roots[0]/"reader-menu-performance-target",roots[1]/"reader-menu-performance-target")
-            assert d["sameSignedPair"] is True and d["releaseReady"] is False and d["causalPerformanceImprovement"]=="NOT_ESTABLISHED"
-            assert d["hostBoundary"]==laneBoundaries
-            assert d.get("bootIdsEqual") is False or d["status"]=="PAIR_HOST_BOUNDARY_FAILED_OR_UNKNOWN"
-            d["distinctBootsVerified"]=True;d["sameObservedRunnerEmulatorConfig"]=True
-            result.write_text(json.dumps(d,sort_keys=True)+"\n")
-            sys.exit(0 if d["bothScopedReceiptsPassed"] else 2)
-        except (AssertionError,OSError,ValueError,TypeError,KeyError,IndexError,AttributeError):
-            result.write_text(json.dumps({"scope":"R8_PASSIVE_CHILD_AB_V1_DIAGNOSTIC_ONLY","status":"PAIR_INCOMPLETE_OR_IDENTITY_UNKNOWN","releaseReady":False,"bothScopedReceiptsPassed":False})+"\n")
-            sys.exit(2)
-        PY_PAIR_COMPARE
-    - name: Retain only exact current pair diagnostic
-      uses: actions/upload-artifact@v4
-      if: always()
-      with:
-        name: reader-passive-child-r8-pair-diagnostic
-        path: visual-pair-results/
-        if-no-files-found: error
-        retention-days: 14
