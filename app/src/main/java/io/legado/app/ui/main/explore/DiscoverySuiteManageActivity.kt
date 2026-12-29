@@ -16,6 +16,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.addCallback
+import androidx.activity.viewModels
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -35,10 +36,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
@@ -67,12 +70,13 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.core.widget.NestedScrollView
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.lifecycleScope
 import com.google.android.flexbox.FlexboxLayout
 import io.legado.app.R
 import io.legado.app.base.BaseActivity
 import io.legado.app.data.appDb
-import io.legado.app.data.entities.BookSourcePart
+import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.rule.ExploreKind
 import io.legado.app.databinding.ActivityThemeManageBinding
 import io.legado.app.databinding.ItemFilletCompleteTextBinding
@@ -93,12 +97,15 @@ import io.legado.app.ui.widget.compose.appSettingPanelBackground
 import io.legado.app.ui.widget.compose.rememberAppManagementPalette
 import io.legado.app.ui.widget.compose.showComposeConfirmDialog
 import io.legado.app.ui.widget.compose.showComposeTextInputDialog
+import io.legado.app.utils.GSON
 import io.legado.app.utils.dpToPx
 import io.legado.app.utils.toastOnUi
 import io.legado.app.utils.viewbindingdelegate.viewBinding
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.security.MessageDigest
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
 
@@ -112,9 +119,19 @@ class DiscoverySuiteManageActivity : BaseActivity<ActivityThemeManageBinding>() 
     private var loadingTagsState by mutableStateOf(false)
     private var loadingSourceTagUrlsState by mutableStateOf<Set<String>>(emptySet())
     private var loadedSourceTagUrlsState by mutableStateOf<Set<String>>(emptySet())
-    private var screenModeState by mutableStateOf<DiscoverySuiteManageMode>(DiscoverySuiteManageMode.List)
+    private val navigation by viewModels<DiscoverySuiteManageNavigation>()
+    private var screenModeState: DiscoverySuiteManageMode
+        get() = navigation.mode
+        set(value) { navigation.mode = value }
+    private var tagsEpoch = DiscoverySuiteTagEpoch()
+    private var sourceOptionsEpoch by mutableStateOf(Any())
+    private val activityOwner = Any()
+    private var sourceFingerprints = emptyMap<String, String>()
+    private var saving by mutableStateOf(false)
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
+        navigation.activityOwner = activityOwner
+        navigation.discardRequest = null
         binding.titleBar.setNavigationOnClickListener { handleBackNavigation() }
         onBackPressedDispatcher.addCallback(this) {
             handleBackNavigation()
@@ -122,6 +139,11 @@ class DiscoverySuiteManageActivity : BaseActivity<ActivityThemeManageBinding>() 
         initComposeContent()
         refreshConfig()
         updateTitleBar()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshConfig()
         loadSourceOptions()
     }
 
@@ -149,7 +171,7 @@ class DiscoverySuiteManageActivity : BaseActivity<ActivityThemeManageBinding>() 
     override fun onCompatOptionsItemSelected(item: MenuItem): Boolean {
         when (item.itemId) {
             MENU_CREATE_SUITE -> {
-                showCreateSuiteDialog()
+                if (screenModeState == DiscoverySuiteManageMode.List) showCreateSuiteDialog()
                 return true
             }
             MENU_ADD_WIDGET -> {
@@ -181,26 +203,93 @@ class DiscoverySuiteManageActivity : BaseActivity<ActivityThemeManageBinding>() 
                 LegadoComposeTheme {
                     when (val mode = screenModeState) {
                         is DiscoverySuiteManageMode.WidgetEditor -> {
-                            val suite = configState.suites.firstOrNull { it.id == mode.suiteId }
-                            val widget = suite?.widgets?.firstOrNull { it.id == mode.widgetId }
-                            DiscoverySuiteWidgetEditorScreen(
-                                suite = suite,
-                                widget = widget,
-                                sourceOptions = sourceTagOptionsState,
-                                loadingOptions = loadingTagsState,
-                                loadingSourceUrls = loadingSourceTagUrlsState,
-                                loadedSourceUrls = loadedSourceTagUrlsState,
-                                onLoadSourceTags = ::loadSourceTags,
-                                onSave = { title, type, targets ->
-                                    saveWidget(mode.suiteId, widget, title, type, targets)
-                                },
-                                onCancel = { closeWidgetEditor(mode.suiteId) }
-                            )
+                            val session = navigation.editor
+                            if (session != null && session.owner == mode.owner) {
+                                val optionsEpoch = sourceOptionsEpoch
+                                DiscoverySuiteWidgetEditorScreen(
+                                    session = session,
+                                    valid = session.matches(configState.suites.firstOrNull { it.id == mode.suiteId }),
+                                    listState = navigation.editorScroll,
+                                    sourceOptions = sourceTagOptionsState,
+                                    refreshToken = sourceOptionsEpoch,
+                                    canEdit = navigation.discardRequest == null && !saving,
+                                    loadingOptions = loadingTagsState,
+                                    loadingSourceUrls = loadingSourceTagUrlsState,
+                                    loadedSourceUrls = loadedSourceTagUrlsState,
+                                    onLoadSourceTags = { source ->
+                                        if (ownsEditor(session.owner) && sourceTagOptionsState.any { it === source } &&
+                                            navigation.editor?.selectedSourceUrl == source.sourceUrl &&
+                                            navigation.discardRequest == null && !saving
+                                        ) loadSourceTags(source.sourceUrl)
+                                    },
+                                    onRetrySourceTags = { source ->
+                                        if (ownsEditor(session.owner) && sourceTagOptionsState.any { it === source } &&
+                                            navigation.editor?.selectedSourceUrl == source.sourceUrl &&
+                                            navigation.discardRequest == null && !saving
+                                        ) loadSourceTags(source.sourceUrl, retryFailed = true)
+                                    },
+                                    onEdit = { transform -> edit(session.owner, transform) },
+                                    onSelectSource = { source -> selectSource(session.owner, source) },
+                                    onEnsureSource = {
+                                        if (sourceOptionsEpoch === optionsEpoch && ownsEditor(session.owner)) {
+                                            val current = navigation.editor
+                                            val fallback = current?.fallbackSource(sourceTagOptionsState.map { it.sourceUrl })
+                                            sourceTagOptionsState.firstOrNull { it.sourceUrl == fallback }?.let {
+                                                selectSource(session.owner, it)
+                                            }
+                                        }
+                                    },
+                                    onClearSource = { source ->
+                                        if (sourceTagOptionsState.any { it === source }) {
+                                            edit(session.owner) { draft ->
+                                                if (draft.selectedSourceUrl != source.sourceUrl) draft
+                                                else draft.copy(targets = draft.targets.filterNot { it.sourceUrl == source.sourceUrl })
+                                            }
+                                        }
+                                    },
+                                    onToggle = { source, option ->
+                                        if (sourceTagOptionsState.any { it === source } &&
+                                            source.tags.any { it === option } &&
+                                            navigation.editor?.selectedSourceUrl == source.sourceUrl
+                                        ) sourceFingerprints[source.sourceUrl]?.let { fingerprint ->
+                                            edit(session.owner) { draft ->
+                                                val updated = draft.toggleResolved(option.kind, option.toTarget(), fingerprint)
+                                                if (updated == draft) toastOnUi("已达当前控件的 Tag 数量上限")
+                                                updated
+                                            }
+                                        }
+                                    },
+                                    onSave = { saveWidget(session.owner) },
+                                    onCancel = { if (ownsEditor(session.owner)) handleBackNavigation() }
+                                )
+                                val discardRequest = navigation.discardRequest?.takeIf { it.owner == session.owner }
+                                if (discardRequest != null) {
+                                    AlertDialog(
+                                        onDismissRequest = { dismissDiscard(session.owner, discardRequest) },
+                                        title = { Text("放弃未保存的修改？") },
+                                        text = { Text("继续编辑将保留已填写内容。") },
+                                        confirmButton = {
+                                            TextButton(onClick = {
+                                                if (ownsEditor(session.owner) &&
+                                                    session.canResolveDiscard((screenModeState as? DiscoverySuiteManageMode.WidgetEditor)?.owner,
+                                                        navigation.discardRequest, discardRequest)
+                                                ) {
+                                                    closeWidgetEditor(session.owner)
+                                                }
+                                            }) { Text("放弃修改") }
+                                        },
+                                        dismissButton = {
+                                            TextButton(onClick = { dismissDiscard(session.owner, discardRequest) }) { Text("继续编辑") }
+                                        }
+                                    )
+                                }
+                            }
                         }
                         is DiscoverySuiteManageMode.Detail -> {
                             val suite = configState.suites.firstOrNull { it.id == mode.suiteId }
                             DiscoverySuiteDetailScreen(
                                 suite = suite,
+                                listState = navigation.detailScroll,
                                 loadingOptions = loadingTagsState,
                                 sourceCount = sourceTagOptionsState.size,
                                 tagOptionCount = sourceTagOptionsState.sumOf { it.tags.size },
@@ -215,6 +304,7 @@ class DiscoverySuiteManageActivity : BaseActivity<ActivityThemeManageBinding>() 
                         DiscoverySuiteManageMode.List -> {
                             DiscoverySuiteListScreen(
                                 config = configState,
+                                listState = navigation.listScroll,
                                 selectedSuiteId = selectedSuiteIdState,
                                 loadingOptions = loadingTagsState,
                                 sourceCount = sourceTagOptionsState.size,
@@ -234,9 +324,15 @@ class DiscoverySuiteManageActivity : BaseActivity<ActivityThemeManageBinding>() 
     }
 
     private fun handleBackNavigation() {
+        if (!ownsActivity()) return
         when (val mode = screenModeState) {
             is DiscoverySuiteManageMode.WidgetEditor -> {
-                setScreenMode(DiscoverySuiteManageMode.Detail(mode.suiteId))
+                val session = navigation.editor ?: return
+                when (session.backDecision(mode.owner, navigation.discardRequest, saving)) {
+                    DiscoveryEditorBackDecision.Ignore -> Unit
+                    DiscoveryEditorBackDecision.Confirm -> navigation.discardRequest = DiscoveryEditorDiscardRequest(session.owner)
+                    DiscoveryEditorBackDecision.Close -> closeWidgetEditor(session.owner)
+                }
             }
             is DiscoverySuiteManageMode.Detail -> {
                 setScreenMode(DiscoverySuiteManageMode.List)
@@ -246,6 +342,8 @@ class DiscoverySuiteManageActivity : BaseActivity<ActivityThemeManageBinding>() 
     }
 
     private fun openSuiteDetail(suite: DiscoverySuite) {
+        if (!ownsActivity() || screenModeState != DiscoverySuiteManageMode.List) return
+        navigation.detailScroll = LazyListState()
         setScreenMode(DiscoverySuiteManageMode.Detail(suite.id))
     }
 
@@ -260,9 +358,7 @@ class DiscoverySuiteManageActivity : BaseActivity<ActivityThemeManageBinding>() 
             DiscoverySuiteManageMode.List -> getString(R.string.discovery_suite_manage_title)
             is DiscoverySuiteManageMode.Detail -> getString(R.string.discovery_suite_manage)
             is DiscoverySuiteManageMode.WidgetEditor -> {
-                val suite = configState.suites.firstOrNull { it.id == mode.suiteId }
-                val widget = suite?.widgets?.firstOrNull { it.id == mode.widgetId }
-                if (widget == null) {
+                if (mode.widgetId == null) {
                     getString(R.string.discovery_suite_add_widget)
                 } else {
                     getString(R.string.edit)
@@ -287,74 +383,104 @@ class DiscoverySuiteManageActivity : BaseActivity<ActivityThemeManageBinding>() 
     }
 
     private fun loadSourceOptions() {
+        val epoch = Any()
+        sourceOptionsEpoch = epoch
+        tagsEpoch = DiscoverySuiteTagEpoch()
+        sourceFingerprints = emptyMap()
+        sourceTagOptionsState = emptyList()
+        loadedSourceTagUrlsState = emptySet()
+        loadingSourceTagUrlsState = emptySet()
         loadingTagsState = true
         lifecycleScope.launch {
-            val options = withContext(IO) {
-                appDb.bookSourceDao.allEnabledPart
-                    .filter { it.enabledExplore && it.hasExploreUrl }
-                    .take(MAX_MANAGER_SOURCES)
-                    .map { source ->
-                        DiscoverySuiteSourceTagOptions(
-                            sourceName = source.bookSourceName,
-                            sourceUrl = source.bookSourceUrl,
-                            kinds = emptyList(),
-                            tags = emptyList()
-                        )
-                    }
+            try {
+                val options = withContext(IO) {
+                    appDb.bookSourceDao.allEnabledPart
+                        .filter { it.enabledExplore && it.hasExploreUrl }
+                        .take(MAX_MANAGER_SOURCES)
+                        .map { source ->
+                            DiscoverySuiteSourceTagOptions(
+                                sourceName = source.bookSourceName,
+                                sourceUrl = source.bookSourceUrl,
+                                kinds = emptyList(),
+                                tags = emptyList()
+                            )
+                        }
+                }
+                if (ownsActivity() && sourceOptionsEpoch === epoch) sourceTagOptionsState = options
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                // Leave the list empty; never retain a stale catalog after a failed refresh.
+            } finally {
+                if (ownsActivity() && sourceOptionsEpoch === epoch) loadingTagsState = false
             }
-            val loadedByUrl = sourceTagOptionsState.associateBy { it.sourceUrl }
-            sourceTagOptionsState = options.map { option ->
-                loadedByUrl[option.sourceUrl]?.takeIf { it.kinds.isNotEmpty() || it.tags.isNotEmpty() }
-                    ?: option
-            }
-            loadingTagsState = false
         }
     }
 
-    private fun loadSourceTags(sourceUrl: String) {
-        if (sourceUrl.isBlank()) return
+    private fun loadSourceTags(sourceUrl: String, retryFailed: Boolean = false) {
+        val owner = navigation.editor?.owner ?: return
+        if (!ownsEditor(owner) || sourceUrl.isBlank()) return
         if (sourceUrl in loadingSourceTagUrlsState || sourceUrl in loadedSourceTagUrlsState) return
-        val sourceName = sourceTagOptionsState.firstOrNull { it.sourceUrl == sourceUrl }?.sourceName
-            ?: return
+        val previous = sourceTagOptionsState.firstOrNull { it.sourceUrl == sourceUrl } ?: return
+        if (previous.resolverFailed && !retryFailed) return
+        val epoch = tagsEpoch
+        val token = epoch.begin(sourceUrl) ?: return
         loadingSourceTagUrlsState = loadingSourceTagUrlsState + sourceUrl
         lifecycleScope.launch {
-            val option = withContext(IO) {
-                appDb.bookSourceDao.allEnabledPart
-                    .firstOrNull { it.bookSourceUrl == sourceUrl }
-                    ?.takeIf { it.enabledExplore && it.hasExploreUrl }
-                    ?.toSourceTagOptions()
-                    ?: DiscoverySuiteSourceTagOptions(
-                        sourceName = sourceName,
-                        sourceUrl = sourceUrl,
-                        kinds = emptyList(),
-                        tags = emptyList()
-                    )
+            try {
+                val result = withContext(IO) {
+                    val source = currentExploreSource(sourceUrl) ?: return@withContext null
+                    val fingerprint = sourceFingerprint(source)
+                    val option = source.buildSourceTagOptions()
+                    val current = currentExploreSource(sourceUrl) ?: return@withContext null
+                    if (sourceFingerprint(current) != fingerprint) null else option to fingerprint
+                }
+                if (tagsEpoch === epoch && epoch.owns(sourceUrl, token) && ownsEditor(owner) &&
+                    sourceTagOptionsState.any { it === previous } && result != null
+                ) {
+                    sourceTagOptionsState = sourceTagOptionsState.map {
+                        if (it === previous) result.first else it
+                    }
+                    if (!admitsDiscoveryTagCatalog(result.first.resolverFailed, result.first.tags.isNotEmpty())) {
+                        // The resolver returned a cached diagnostic, not a successful catalog.
+                        sourceFingerprints = sourceFingerprints - sourceUrl
+                        loadedSourceTagUrlsState = loadedSourceTagUrlsState - sourceUrl
+                    } else {
+                        sourceFingerprints = sourceFingerprints + (sourceUrl to result.second)
+                        loadedSourceTagUrlsState = loadedSourceTagUrlsState + sourceUrl
+                    }
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                // Failed or superseded requests remain retryable.
+            } finally {
+                if (ownsActivity() && tagsEpoch === epoch && epoch.finish(sourceUrl, token)) {
+                    loadingSourceTagUrlsState = loadingSourceTagUrlsState - sourceUrl
+                }
             }
-            sourceTagOptionsState = sourceTagOptionsState.map {
-                if (it.sourceUrl == sourceUrl) option else it
-            }
-            loadedSourceTagUrlsState = loadedSourceTagUrlsState + sourceUrl
-            loadingSourceTagUrlsState = loadingSourceTagUrlsState - sourceUrl
         }
     }
 
-    private suspend fun BookSourcePart.toSourceTagOptions(): DiscoverySuiteSourceTagOptions {
-        return runCatching {
-            buildSourceTagOptions()
-        }.getOrElse {
-            DiscoverySuiteSourceTagOptions(
-                sourceName = bookSourceName,
-                sourceUrl = bookSourceUrl,
-                kinds = emptyList(),
-                tags = emptyList()
-            )
+    private fun currentExploreSource(url: String): BookSource? =
+        appDb.bookSourceDao.getBookSource(url)?.takeIf {
+            it.enabled && it.enabledExplore && !it.exploreUrl.isNullOrBlank()
         }
-    }
 
-    private suspend fun BookSourcePart.buildSourceTagOptions(): DiscoverySuiteSourceTagOptions {
+    // BookSource.equals compares only its URL; compare persisted fields and discovery cache inputs.
+    private fun sourceFingerprint(source: BookSource): String =
+        MessageDigest.getInstance("SHA-256").digest(
+            GSON.toJson(listOf(
+                GSON.toJson(source), source.getVariable(), source.get("type"), source.get("order"),
+                source.get("hostIndex"), source.get("host")
+            )).toByteArray(Charsets.UTF_8)
+        ).joinToString("") { "%02x".format(it.toInt() and 0xff) }
+
+    private suspend fun BookSource.buildSourceTagOptions(): DiscoverySuiteSourceTagOptions {
         val result = ArrayList<DiscoverySuiteTagOption>()
         var currentGroup = ""
-        val kinds = exploreKinds()
+        val resolved = exploreKinds().withoutDiscoveryResolverDiagnostics()
+        val kinds = resolved.kinds
         kinds.forEachIndexed { index, kind ->
             if (index == 0 && kind.isSuiteLeadingBlankPlaceholder()) {
                 return@forEachIndexed
@@ -365,13 +491,15 @@ class DiscoverySuiteManageActivity : BaseActivity<ActivityThemeManageBinding>() 
                 currentGroup = kind.suiteDiscoverGroupTitle()
                 return@forEachIndexed
             }
-            if (!url.isNullOrBlank()) {
+            val selectableUrl = kind.discoverySelectableUrl()
+            if (selectableUrl != null) {
                 result += DiscoverySuiteTagOption(
                     sourceName = bookSourceName,
                     sourceUrl = bookSourceUrl,
                     tagTitle = kind.suiteDiscoverTagText(),
-                    tagUrl = url,
-                    group = currentGroup
+                    tagUrl = selectableUrl,
+                    group = currentGroup,
+                    kind = kind
                 )
             }
         }
@@ -386,7 +514,8 @@ class DiscoverySuiteManageActivity : BaseActivity<ActivityThemeManageBinding>() 
             sourceName = bookSourceName,
             sourceUrl = bookSourceUrl,
             kinds = kinds,
-            tags = tags.distinctBy { it.key }
+            tags = tags.distinctBy { it.key },
+            resolverFailed = resolved.failed
         )
     }
 
@@ -396,6 +525,7 @@ class DiscoverySuiteManageActivity : BaseActivity<ActivityThemeManageBinding>() 
     }
 
     private fun selectSuite(suite: DiscoverySuite) {
+        if (!ownsActivity() || screenModeState != DiscoverySuiteManageMode.List) return
         DiscoverySuiteStore.setSelectedSuiteId(suite.id)
         refreshConfig()
     }
@@ -406,7 +536,9 @@ class DiscoverySuiteManageActivity : BaseActivity<ActivityThemeManageBinding>() 
             hint = getString(R.string.discovery_suite_name),
             validateInput = { it.trim().isNotEmpty() },
             onPositive = { name ->
+                if (!ownsActivity() || screenModeState != DiscoverySuiteManageMode.List) return@showComposeTextInputDialog
                 val suite = DiscoverySuiteStore.newSuite(name)
+                navigation.detailScroll = LazyListState()
                 DiscoverySuiteStore.setSelectedSuiteId(suite.id)
                 saveConfig { config -> config.copy(suites = config.suites + suite) }
                 setScreenMode(DiscoverySuiteManageMode.Detail(suite.id))
@@ -421,6 +553,7 @@ class DiscoverySuiteManageActivity : BaseActivity<ActivityThemeManageBinding>() 
             initialValue = suite.name,
             validateInput = { it.trim().isNotEmpty() },
             onPositive = { name ->
+                if (!ownsActivity() || screenModeState != DiscoverySuiteManageMode.List) return@showComposeTextInputDialog
                 updateSuite(suite.id) { it.copy(name = name.trim()) }
             }
         )
@@ -432,6 +565,7 @@ class DiscoverySuiteManageActivity : BaseActivity<ActivityThemeManageBinding>() 
             hint = getString(R.string.discovery_suite_alias),
             initialValue = suite.alias,
             onPositive = { alias ->
+                if (!ownsActivity() || screenModeState != DiscoverySuiteManageMode.List) return@showComposeTextInputDialog
                 updateSuite(suite.id) { it.copy(alias = alias.trim()) }
             }
         )
@@ -443,9 +577,7 @@ class DiscoverySuiteManageActivity : BaseActivity<ActivityThemeManageBinding>() 
             message = suite.displayName,
             dangerPositive = true,
             onPositive = {
-                if (screenModeState.belongsToSuite(suite.id)) {
-                    setScreenMode(DiscoverySuiteManageMode.List)
-                }
+                if (!ownsActivity() || screenModeState != DiscoverySuiteManageMode.List) return@showComposeConfirmDialog
                 saveConfig { config ->
                     val suites = config.suites.filterNot { it.id == suite.id }
                     if (selectedSuiteIdState == suite.id) {
@@ -457,21 +589,118 @@ class DiscoverySuiteManageActivity : BaseActivity<ActivityThemeManageBinding>() 
         )
     }
 
+    private fun ownsActivity(): Boolean =
+        !isDestroyed && !isFinishing && navigation.activityOwner === activityOwner
+
+    private fun ownsEditor(owner: Long): Boolean =
+        ownsActivity() && (screenModeState as? DiscoverySuiteManageMode.WidgetEditor)?.owner == owner &&
+            navigation.editor?.owner == owner
+
+    private fun selectSource(owner: Long, source: DiscoverySuiteSourceTagOptions) {
+        if (!ownsEditor(owner) || sourceTagOptionsState.none { it === source }) return
+        edit(owner) { it.copy(selectedSourceUrl = source.sourceUrl) }
+        if (navigation.editor?.selectedSourceUrl == source.sourceUrl &&
+            navigation.discardRequest == null && !saving
+        ) loadSourceTags(source.sourceUrl)
+    }
+
+    private fun dismissDiscard(owner: Long, request: DiscoveryEditorDiscardRequest) {
+        if (ownsEditor(owner) && navigation.editor?.canResolveDiscard(
+                (screenModeState as? DiscoverySuiteManageMode.WidgetEditor)?.owner, navigation.discardRequest, request
+            ) == true
+        ) navigation.discardRequest = null
+    }
+
+    private fun edit(owner: Long, transform: (DiscoverySuiteEditorSession) -> DiscoverySuiteEditorSession) {
+        if (!ownsEditor(owner) || saving || navigation.discardRequest != null) return
+        navigation.editor = navigation.editor?.let(transform)?.let { draft ->
+            draft.copy(selectedEvidence = draft.selectedEvidence.filterKeys { it in draft.targets })
+        }
+    }
+
     private fun openWidgetEditor(suite: DiscoverySuite, widget: DiscoverySuiteWidget?) {
-        setScreenMode(DiscoverySuiteManageMode.WidgetEditor(suite.id, widget?.id))
+        if (!ownsActivity() || screenModeState != DiscoverySuiteManageMode.Detail(suite.id)) return
+        val current = DiscoverySuiteStore.load().suites.firstOrNull { it.id == suite.id } ?: return
+        if (widget != null && current.widgets.firstOrNull { it.id == widget.id } != widget) {
+            refreshConfig()
+            return
+        }
+        val type = widget?.type?.let(DiscoverySuiteWidgetType::sanitize) ?: DiscoverySuiteWidgetType.RandomBooks.value
+        val title = widget?.title.orEmpty().ifBlank {
+            when (type) {
+                DiscoverySuiteWidgetType.TagBar.value -> "Tag 导航"
+                DiscoverySuiteWidgetType.RankButtons.value -> "排行榜按钮"
+                DiscoverySuiteWidgetType.RankedList.value -> "排行榜列表"
+                DiscoverySuiteWidgetType.WaterfallBooks.value -> "瀑布流"
+                DiscoverySuiteWidgetType.HorizontalBooks.value -> "横排滑动"
+                else -> "随机推荐"
+            }
+        }
+        val owner = ++navigation.nextOwner
+        val creationId = if (widget == null) DiscoverySuiteStore.newBookWidget(title, type).id else null
+        navigation.editor = DiscoverySuiteEditorSession(owner, current, widget, title, type, creationId)
+        navigation.editorScroll = LazyListState()
+        navigation.discardRequest = null
+        setScreenMode(DiscoverySuiteManageMode.WidgetEditor(suite.id, widget?.id, owner))
+        loadSourceOptions()
     }
 
-    private fun closeWidgetEditor(suiteId: String) {
+    private fun closeWidgetEditor(owner: Long) {
+        if (!ownsEditor(owner)) return
+        val suiteId = navigation.editor?.suiteId ?: return
+        navigation.editor = null
+        navigation.discardRequest = null
         setScreenMode(DiscoverySuiteManageMode.Detail(suiteId))
+        loadSourceOptions()
     }
 
-    private fun saveWidget(
-        suiteId: String,
-        oldWidget: DiscoverySuiteWidget?,
-        title: String,
-        type: String,
-        targets: List<DiscoverySuiteWidgetTarget>
-    ) {
+    private fun saveWidget(owner: Long) {
+        val session = navigation.editor ?: return
+        if (!ownsEditor(owner) || saving || navigation.discardRequest != null) return
+        val fingerprints = session.newSourceFingerprints()
+        if (fingerprints.values.any { it == null }) {
+            toastOnUi("书源 Tag 已变化，请重新选择后保存")
+            return
+        }
+        saving = true
+        val epoch = sourceOptionsEpoch
+        lifecycleScope.launch {
+            try {
+                val valid = withContext(IO) {
+                    fingerprints.all { (url, fingerprint) ->
+                        currentExploreSource(url)?.let(::sourceFingerprint) == fingerprint
+                    }
+                }
+                if (!ownsEditor(owner) || sourceOptionsEpoch !== epoch || navigation.editor !== session) return@launch
+                if (!valid) {
+                    toastOnUi("书源配置已变化，请重新加载 Tag")
+                    loadSourceOptions()
+                    return@launch
+                }
+                persistWidget(session)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                toastOnUi("保存失败，修改仍保留")
+            } finally {
+                saving = false
+            }
+        }
+    }
+
+    private fun persistWidget(session: DiscoverySuiteEditorSession) {
+        val suiteId = session.suiteId
+        val oldWidget = session.original
+        val title = session.title
+        val type = session.type
+        val targets = session.targets
+        val latest = DiscoverySuiteStore.load()
+        val current = latest.suites.firstOrNull { it.id == suiteId }
+        if (!session.matches(current)) {
+            refreshConfig()
+            toastOnUi("控件已被修改或删除，无法保存旧草稿")
+            return
+        }
         if (targets.isEmpty()) {
             toastOnUi(R.string.find_empty)
             return
@@ -485,11 +714,19 @@ class DiscoverySuiteManageActivity : BaseActivity<ActivityThemeManageBinding>() 
             DiscoverySuiteWidgetType.HorizontalBooks.value -> getString(R.string.discovery_suite_widget_type_horizontal_books)
             else -> getString(R.string.discovery_suite_default_random_title)
         }
-        val cleanTargets = when (cleanType) {
-            DiscoverySuiteWidgetType.HorizontalBooks.value -> targets.take(1)
-            DiscoverySuiteWidgetType.RankButtons.value,
-            DiscoverySuiteWidgetType.RankedList.value -> targets.take(9)
-            else -> targets
+        val cleanTargets = targets
+        if (cleanTargets.size > 30 || cleanTargets.any {
+                it.sourceUrl.isBlank() || it.tagUrl.isBlank() || it.sourceUrl != it.sourceUrl.trim() ||
+                    it.tagUrl != it.tagUrl.trim() || it.title != it.title.trim().take(60)
+            } || cleanTargets.distinctBy { it.selectionKey() }.size != cleanTargets.size ||
+            (cleanType == DiscoverySuiteWidgetType.HorizontalBooks.value && cleanTargets.size != 1)
+        ) {
+            toastOnUi("Tag 数量或内容不符合保存要求，请调整后重试")
+            return
+        }
+        if (oldWidget == null && current!!.widgets.size >= 50) {
+            toastOnUi("套件控件数量已达上限，修改仍保留")
+            return
         }
         if (cleanType in setOf(
                 DiscoverySuiteWidgetType.RankButtons.value,
@@ -508,7 +745,9 @@ class DiscoverySuiteManageActivity : BaseActivity<ActivityThemeManageBinding>() 
                 submittedTitle == getString(R.string.discovery_suite_default_random_title)) -> defaultTitle
             else -> submittedTitle.ifBlank { defaultTitle }
         }
-        val widget = (oldWidget ?: DiscoverySuiteStore.newBookWidget(defaultTitle, cleanType)).copy(
+        val baseWidget = oldWidget ?: DiscoverySuiteStore.newBookWidget(defaultTitle, cleanType)
+            .copy(id = session.creationId ?: return)
+        val widget = baseWidget.copy(
             title = finalTitle,
             type = cleanType,
             targets = cleanTargets,
@@ -521,18 +760,30 @@ class DiscoverySuiteManageActivity : BaseActivity<ActivityThemeManageBinding>() 
                 else -> DEFAULT_RANDOM_WIDGET_POOL_LIMIT
             }
         )
-        updateSuite(suiteId) { suite ->
-            val widgets = if (oldWidget == null) {
+        val updated = latest.copy(suites = latest.suites.map { suite ->
+            if (suite.id != suiteId) suite else suite.copy(widgets = if (oldWidget == null) {
                 suite.widgets + widget
             } else {
                 suite.widgets.map { if (it.id == oldWidget.id) widget else it }
-            }
-            suite.copy(widgets = widgets)
+            })
+        })
+        if (GSON.toJson(updated).length > 96 * 1024) {
+            toastOnUi("套件配置已超过存储上限，修改仍保留")
+            return
         }
-        closeWidgetEditor(suiteId)
+        DiscoverySuiteStore.save(updated)
+        val stored = DiscoverySuiteStore.load().suites.firstOrNull { it.id == suiteId }
+            ?.widgets?.firstOrNull { it.id == widget.id }
+        refreshConfig()
+        if (stored == null || stored.copy(order = widget.order) != widget) {
+            toastOnUi("未完整保存，修改仍保留")
+            return
+        }
+        closeWidgetEditor(session.owner)
     }
 
     private fun reorderWidgets(suite: DiscoverySuite, orderedWidgets: List<DiscoverySuiteWidget>) {
+        if (!ownsActivity() || screenModeState != DiscoverySuiteManageMode.Detail(suite.id)) return
         val normalizedWidgets = orderedWidgets.keepWaterfallWidgetsAtBottom()
         val orderById = normalizedWidgets.mapIndexed { index, widget -> widget.id to index }.toMap()
         updateSuite(suite.id) { current ->
@@ -552,6 +803,7 @@ class DiscoverySuiteManageActivity : BaseActivity<ActivityThemeManageBinding>() 
             message = widget.title.ifBlank { getString(R.string.discovery_suite_add_widget) },
             dangerPositive = true,
             onPositive = {
+                if (!ownsActivity() || screenModeState != DiscoverySuiteManageMode.Detail(suite.id)) return@showComposeConfirmDialog
                 updateSuite(suite.id) { current ->
                     current.copy(widgets = current.widgets.filterNot { it.id == widget.id })
                 }
@@ -560,6 +812,7 @@ class DiscoverySuiteManageActivity : BaseActivity<ActivityThemeManageBinding>() 
     }
 
     private fun updateSuiteOpacityMultiplier(suite: DiscoverySuite, value: Float) {
+        if (!ownsActivity() || screenModeState != DiscoverySuiteManageMode.Detail(suite.id)) return
         updateSuite(suite.id) { current ->
             current.copy(opacityMultiplier = value.coerceIn(1f, 4f))
         }
@@ -585,18 +838,10 @@ class DiscoverySuiteManageActivity : BaseActivity<ActivityThemeManageBinding>() 
     }
 }
 
-private sealed class DiscoverySuiteManageMode {
+internal sealed class DiscoverySuiteManageMode {
     object List : DiscoverySuiteManageMode()
     data class Detail(val suiteId: String) : DiscoverySuiteManageMode()
-    data class WidgetEditor(val suiteId: String, val widgetId: String?) : DiscoverySuiteManageMode()
-}
-
-private fun DiscoverySuiteManageMode.belongsToSuite(suiteId: String): Boolean {
-    return when (this) {
-        is DiscoverySuiteManageMode.Detail -> this.suiteId == suiteId
-        is DiscoverySuiteManageMode.WidgetEditor -> this.suiteId == suiteId
-        DiscoverySuiteManageMode.List -> false
-    }
+    data class WidgetEditor(val suiteId: String, val widgetId: String?, val owner: Long) : DiscoverySuiteManageMode()
 }
 
 private fun DiscoverySuiteManageMode.validatedAgainst(
@@ -606,24 +851,29 @@ private fun DiscoverySuiteManageMode.validatedAgainst(
         is DiscoverySuiteManageMode.Detail -> {
             if (config.suites.any { it.id == suiteId }) this else DiscoverySuiteManageMode.List
         }
-        is DiscoverySuiteManageMode.WidgetEditor -> {
-            val suite = config.suites.firstOrNull { it.id == suiteId }
-                ?: return DiscoverySuiteManageMode.List
-            if (widgetId == null || suite.widgets.any { it.id == widgetId }) {
-                this
-            } else {
-                DiscoverySuiteManageMode.Detail(suiteId)
-            }
-        }
+        // Keep invalidated editor drafts visible until the user explicitly leaves.
+        is DiscoverySuiteManageMode.WidgetEditor -> this
         DiscoverySuiteManageMode.List -> this
     }
+}
+
+internal class DiscoverySuiteManageNavigation : ViewModel() {
+    var mode by mutableStateOf<DiscoverySuiteManageMode>(DiscoverySuiteManageMode.List)
+    var editor by mutableStateOf<DiscoverySuiteEditorSession?>(null)
+    var discardRequest by mutableStateOf<DiscoveryEditorDiscardRequest?>(null)
+    var nextOwner = 0L
+    var activityOwner: Any? = null
+    val listScroll = LazyListState()
+    var detailScroll = LazyListState()
+    var editorScroll = LazyListState()
 }
 
 private data class DiscoverySuiteSourceTagOptions(
     val sourceName: String,
     val sourceUrl: String,
     val kinds: List<ExploreKind>,
-    val tags: List<DiscoverySuiteTagOption>
+    val tags: List<DiscoverySuiteTagOption>,
+    val resolverFailed: Boolean = false
 )
 
 private data class DiscoverySuiteTagOption(
@@ -631,16 +881,17 @@ private data class DiscoverySuiteTagOption(
     val sourceUrl: String,
     val tagTitle: String,
     val tagUrl: String,
-    val group: String = ""
+    val group: String = "",
+    val kind: ExploreKind
 ) {
     val key: String
-        get() = "$sourceUrl\n$tagUrl"
+        get() = "${sourceUrl.trim()}\n${tagUrl.trim()}"
 
     fun toTarget(): DiscoverySuiteWidgetTarget {
         return DiscoverySuiteWidgetTarget(
-            sourceUrl = sourceUrl,
-            tagUrl = tagUrl,
-            title = "$sourceName - $tagTitle"
+            sourceUrl = sourceUrl.trim(),
+            tagUrl = tagUrl.trim(),
+            title = "$sourceName - $tagTitle".trim().take(60).trim()
         )
     }
 }
@@ -648,6 +899,7 @@ private data class DiscoverySuiteTagOption(
 @Composable
 private fun DiscoverySuiteListScreen(
     config: DiscoverySuiteConfig,
+    listState: LazyListState,
     selectedSuiteId: String,
     loadingOptions: Boolean,
     sourceCount: Int,
@@ -662,6 +914,7 @@ private fun DiscoverySuiteListScreen(
     val managementPalette = rememberAppManagementPalette()
     val palette = renderConfig.palette
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .navigationBarsPadding(),
@@ -673,7 +926,7 @@ private fun DiscoverySuiteListScreen(
                 text = if (loadingOptions) {
                     "Tag 加载中..."
                 } else {
-                    "${sourceCount} 个书源 / ${tagOptionCount} 个 Tag"
+                    "${sourceCount} 个书源 / 已加载 ${tagOptionCount} 个 Tag"
                 },
                 modifier = Modifier
                     .fillMaxWidth()
@@ -722,6 +975,7 @@ private fun DiscoverySuiteListScreen(
 @Composable
 private fun DiscoverySuiteDetailScreen(
     suite: DiscoverySuite?,
+    listState: LazyListState,
     loadingOptions: Boolean,
     sourceCount: Int,
     tagOptionCount: Int,
@@ -732,13 +986,9 @@ private fun DiscoverySuiteDetailScreen(
 ) {
     val renderConfig = rememberBookshelfListRenderConfig()
     val palette = renderConfig.palette
-    val listState = rememberLazyListState()
     val widgetSnapshot = suite?.widgets.orEmpty()
-    val widgetSignature = widgetSnapshot.joinToString(separator = "\u001F") {
-        listOf(it.id, it.type, it.title, it.order, it.targets.size).joinToString(separator = "\u001E")
-    }
-    var orderedWidgets by remember { mutableStateOf(widgetSnapshot, referentialEqualityPolicy()) }
-    LaunchedEffect(suite?.id, widgetSignature) {
+    var orderedWidgets by remember(suite?.id) { mutableStateOf(widgetSnapshot, referentialEqualityPolicy()) }
+    LaunchedEffect(suite?.id, widgetSnapshot) {
         orderedWidgets = widgetSnapshot
     }
     val reorderState = rememberReorderableLazyListState(listState) { from, to ->
@@ -759,7 +1009,7 @@ private fun DiscoverySuiteDetailScreen(
             text = if (loadingOptions) {
                 "Tag 加载中..."
             } else {
-                "${sourceCount} 个书源 / ${tagOptionCount} 个 Tag"
+                "${sourceCount} 个书源 / 已加载 ${tagOptionCount} 个 Tag"
             },
             modifier = Modifier
                 .fillMaxWidth()
@@ -890,75 +1140,44 @@ private fun SuiteOpacityMultiplierRow(
 
 @Composable
 private fun DiscoverySuiteWidgetEditorScreen(
-    suite: DiscoverySuite?,
-    widget: DiscoverySuiteWidget?,
+    session: DiscoverySuiteEditorSession,
+    valid: Boolean,
+    listState: LazyListState,
     sourceOptions: List<DiscoverySuiteSourceTagOptions>,
+    refreshToken: Any,
+    canEdit: Boolean,
     loadingOptions: Boolean,
     loadingSourceUrls: Set<String>,
     loadedSourceUrls: Set<String>,
-    onLoadSourceTags: (String) -> Unit,
-    onSave: (String, String, List<DiscoverySuiteWidgetTarget>) -> Unit,
+    onLoadSourceTags: (DiscoverySuiteSourceTagOptions) -> Unit,
+    onRetrySourceTags: (DiscoverySuiteSourceTagOptions) -> Unit,
+    onEdit: ((DiscoverySuiteEditorSession) -> DiscoverySuiteEditorSession) -> Unit,
+    onSelectSource: (DiscoverySuiteSourceTagOptions) -> Unit,
+    onEnsureSource: () -> Unit,
+    onClearSource: (DiscoverySuiteSourceTagOptions) -> Unit,
+    onToggle: (DiscoverySuiteSourceTagOptions, DiscoverySuiteTagOption) -> Unit,
+    onSave: () -> Unit,
     onCancel: () -> Unit
 ) {
     val renderConfig = rememberBookshelfListRenderConfig()
     val palette = renderConfig.palette
-    val initialType = widget?.type?.let(DiscoverySuiteWidgetType::sanitize)
-        ?: DiscoverySuiteWidgetType.RandomBooks.value
-    var title by remember(widget?.id) {
-        mutableStateOf(
-            widget?.title.orEmpty().ifBlank {
-                when (initialType) {
-                    DiscoverySuiteWidgetType.TagBar.value -> "Tag 导航"
-                    DiscoverySuiteWidgetType.RankButtons.value -> "排行榜按钮"
-                    DiscoverySuiteWidgetType.RankedList.value -> "排行榜列表"
-                    DiscoverySuiteWidgetType.WaterfallBooks.value -> "瀑布流"
-                    DiscoverySuiteWidgetType.HorizontalBooks.value -> "横排滑动"
-                    else -> "随机推荐"
-                }
-            }
-        )
-    }
-    var type by remember(widget?.id) { mutableStateOf(initialType) }
-    var selectedKeys by remember(widget?.id) {
-        mutableStateOf(widget?.targets.orEmpty().map { "${it.sourceUrl}\n${it.tagUrl}" }.toSet())
-    }
-    val allOptions = remember(sourceOptions) {
-        sourceOptions.flatMap { it.tags }
-    }
-    val targetByKey = remember(sourceOptions, widget?.id) {
-        linkedMapOf<String, DiscoverySuiteWidgetTarget>().apply {
-            allOptions.forEach { option ->
-                put(option.key, option.toTarget())
-            }
-            widget?.targets.orEmpty().forEach { target ->
-                val key = "${target.sourceUrl}\n${target.tagUrl}"
-                putIfAbsent(key, target)
-            }
-        }
-    }
-    var selectedSourceUrl by remember(widget?.id) {
-        mutableStateOf(widget?.targets?.firstOrNull()?.sourceUrl.orEmpty())
-    }
-    LaunchedEffect(sourceOptions, widget?.id) {
-        if (sourceOptions.isEmpty()) return@LaunchedEffect
-        if (sourceOptions.none { it.sourceUrl == selectedSourceUrl }) {
-            selectedSourceUrl = widget?.targets
-                ?.firstOrNull()
-                ?.sourceUrl
-                ?.takeIf { sourceUrl -> sourceOptions.any { it.sourceUrl == sourceUrl } }
-                ?: sourceOptions.first().sourceUrl
-        }
+    val widget = session.original
+    val title = session.title
+    val type = session.type
+    val selectedKeys = session.targets.map { "${it.sourceUrl}\n${it.tagUrl}" }.toSet()
+    val selectedSourceUrl = session.selectedSourceUrl
+    LaunchedEffect(session.owner, refreshToken, canEdit, sourceOptions, selectedSourceUrl) {
+        if (canEdit) onEnsureSource()
     }
     val selectedSource = sourceOptions.firstOrNull { it.sourceUrl == selectedSourceUrl }
-        ?: sourceOptions.firstOrNull()
     val selectedSourceIsLoading = selectedSource?.sourceUrl in loadingSourceUrls
     val selectedSourceLoaded = selectedSource?.sourceUrl in loadedSourceUrls
-    LaunchedEffect(selectedSource?.sourceUrl) {
-        selectedSource?.sourceUrl
-            ?.takeIf { it.isNotBlank() && it !in loadingSourceUrls && it !in loadedSourceUrls }
+    LaunchedEffect(session.owner, refreshToken, canEdit, selectedSource?.sourceUrl) {
+        if (canEdit) selectedSource
+            ?.takeIf { it.sourceUrl.isNotBlank() && it.sourceUrl !in loadingSourceUrls && it.sourceUrl !in loadedSourceUrls }
             ?.let(onLoadSourceTags)
     }
-    var sourceQuery by remember(widget?.id) { mutableStateOf("") }
+    val sourceQuery = session.sourceQuery
     val filteredSources = remember(sourceOptions, sourceQuery) {
         val query = sourceQuery.trim()
         if (query.isBlank()) {
@@ -976,6 +1195,7 @@ private fun DiscoverySuiteWidgetEditorScreen(
             .navigationBarsPadding()
     ) {
         LazyColumn(
+            state = listState,
             modifier = Modifier.weight(1f),
             contentPadding = PaddingValues(bottom = 10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -1007,7 +1227,7 @@ private fun DiscoverySuiteWidgetEditorScreen(
                     )
                     SuiteEditorTextField(
                         value = title,
-                        onValueChange = { title = it.take(40) },
+                        onValueChange = { value -> onEdit { it.copy(title = value.take(40)) } },
                         label = "控件标题",
                         renderConfig = renderConfig
                     )
@@ -1022,45 +1242,42 @@ private fun DiscoverySuiteWidgetEditorScreen(
                             selected = type == DiscoverySuiteWidgetType.RandomBooks.value,
                             renderConfig = renderConfig
                         ) {
-                            type = DiscoverySuiteWidgetType.RandomBooks.value
+                            onEdit { it.withType(DiscoverySuiteWidgetType.RandomBooks.value) }
                         }
                         WidgetTypeChip(
                             text = "Tag 按键栏",
                             selected = type == DiscoverySuiteWidgetType.TagBar.value,
                             renderConfig = renderConfig
                         ) {
-                            type = DiscoverySuiteWidgetType.TagBar.value
+                            onEdit { it.withType(DiscoverySuiteWidgetType.TagBar.value) }
                         }
                         WidgetTypeChip(
                             text = "排行榜按钮",
                             selected = type == DiscoverySuiteWidgetType.RankButtons.value,
                             renderConfig = renderConfig
                         ) {
-                            type = DiscoverySuiteWidgetType.RankButtons.value
-                            selectedKeys = selectedKeys.take(9).toSet()
+                            onEdit { it.withType(DiscoverySuiteWidgetType.RankButtons.value) }
                         }
                         WidgetTypeChip(
                             text = "排行榜列表",
                             selected = type == DiscoverySuiteWidgetType.RankedList.value,
                             renderConfig = renderConfig
                         ) {
-                            type = DiscoverySuiteWidgetType.RankedList.value
-                            selectedKeys = selectedKeys.take(9).toSet()
+                            onEdit { it.withType(DiscoverySuiteWidgetType.RankedList.value) }
                         }
                         WidgetTypeChip(
                             text = "瀑布流",
                             selected = type == DiscoverySuiteWidgetType.WaterfallBooks.value,
                             renderConfig = renderConfig
                         ) {
-                            type = DiscoverySuiteWidgetType.WaterfallBooks.value
+                            onEdit { it.withType(DiscoverySuiteWidgetType.WaterfallBooks.value) }
                         }
                         WidgetTypeChip(
                             text = "横排滑动",
                             selected = type == DiscoverySuiteWidgetType.HorizontalBooks.value,
                             renderConfig = renderConfig
                         ) {
-                            type = DiscoverySuiteWidgetType.HorizontalBooks.value
-                            selectedKeys = selectedKeys.take(1).toSet()
+                            onEdit { it.withType(DiscoverySuiteWidgetType.HorizontalBooks.value) }
                         }
                     }
                     Text(
@@ -1082,7 +1299,7 @@ private fun DiscoverySuiteWidgetEditorScreen(
                     if (sourceOptions.isNotEmpty()) {
                         SuiteEditorTextField(
                             value = sourceQuery,
-                            onValueChange = { sourceQuery = it.take(40) },
+                            onValueChange = { value -> onEdit { it.copy(sourceQuery = value.take(40)) } },
                             label = "搜索书源",
                             renderConfig = renderConfig
                         )
@@ -1095,8 +1312,7 @@ private fun DiscoverySuiteWidgetEditorScreen(
                                     loaded = source.sourceUrl in loadedSourceUrls,
                                     renderConfig = renderConfig
                                 ) {
-                                    selectedSourceUrl = source.sourceUrl
-                                    onLoadSourceTags(source.sourceUrl)
+                                    onSelectSource(source)
                                 }
                             }
                         }
@@ -1114,11 +1330,10 @@ private fun DiscoverySuiteWidgetEditorScreen(
                                 )
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     CompactAction(text = "清空当前源", renderConfig = renderConfig) {
-                                        val currentKeys = selectedSource?.tags.orEmpty().map { it.key }.toSet()
-                                        selectedKeys = selectedKeys - currentKeys
+                                        selectedSource?.let(onClearSource)
                                     }
                                     CompactAction(text = "清空全部", renderConfig = renderConfig, danger = true) {
-                                        selectedKeys = emptySet()
+                                        onEdit { it.copy(targets = emptyList()) }
                                     }
                                 }
                             }
@@ -1131,12 +1346,20 @@ private fun DiscoverySuiteWidgetEditorScreen(
                                         renderConfig = renderConfig
                                     )
                                 }
+                                source.resolverFailed && source.tags.isEmpty() -> {
+                                    SourceTagsStatePanel(
+                                        text = "当前书源 Tag 加载失败，没有可选 Tag",
+                                        renderConfig = renderConfig,
+                                        actionText = "重新加载",
+                                        onAction = { onRetrySourceTags(source) }
+                                    )
+                                }
                                 source.sourceUrl !in loadedSourceUrls -> {
                                     SourceTagsStatePanel(
                                         text = "${source.sourceName} 尚未加载 Tag",
                                         renderConfig = renderConfig,
                                         actionText = "加载",
-                                        onAction = { onLoadSourceTags(source.sourceUrl) }
+                                        onAction = { onLoadSourceTags(source) }
                                     )
                                 }
                                 source.tags.isEmpty() -> {
@@ -1149,17 +1372,8 @@ private fun DiscoverySuiteWidgetEditorScreen(
                                     ClassicDiscoverPreview(
                                         source = source,
                                         selectedKeys = selectedKeys,
-                                        singleSelection = type == DiscoverySuiteWidgetType.HorizontalBooks.value,
                                         renderConfig = renderConfig,
-                                        onSelectedKeysChange = {
-                                            selectedKeys = if (type == DiscoverySuiteWidgetType.RankButtons.value ||
-                                                type == DiscoverySuiteWidgetType.RankedList.value
-                                            ) {
-                                                it.take(9).toSet()
-                                            } else {
-                                                it
-                                            }
-                                        }
+                                        onToggle = { option -> onToggle(source, option) }
                                     )
                                 }
                             }
@@ -1168,14 +1382,14 @@ private fun DiscoverySuiteWidgetEditorScreen(
                 }
             }
         }
+        if (!valid) {
+            Text("原控件或套件已变更。旧修改仍保留，无法保存到已失效的目标。",
+                color = palette.primaryText, modifier = Modifier.padding(horizontal = 18.dp))
+        }
         EditorBottomBar(
             renderConfig = renderConfig,
             onCancel = onCancel,
-            onSave = {
-                val targets = selectedKeys
-                    .mapNotNull { targetByKey[it] }
-                onSave(title, type, targets)
-            }
+            onSave = onSave
         )
     }
 }
@@ -1270,9 +1484,8 @@ private fun SourceOptionChip(
 private fun ClassicDiscoverPreview(
     source: DiscoverySuiteSourceTagOptions,
     selectedKeys: Set<String>,
-    singleSelection: Boolean,
     renderConfig: BookshelfListRenderConfig,
-    onSelectedKeysChange: (Set<String>) -> Unit
+    onToggle: (DiscoverySuiteTagOption) -> Unit
 ) {
     val palette = renderConfig.palette
     Column(
@@ -1297,6 +1510,14 @@ private fun ClassicDiscoverPreview(
             fontFamily = palette.bodyFontFamily,
             color = palette.primaryText
         )
+        if (source.resolverFailed) {
+            Text(
+                text = "部分 Tag 加载失败，仅展示可选项",
+                fontSize = 13.sp,
+                fontFamily = palette.bodyFontFamily,
+                color = palette.secondaryText
+            )
+        }
         AndroidView(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1307,8 +1528,7 @@ private fun ClassicDiscoverPreview(
                     container = container,
                     source = source,
                     selectedKeys = selectedKeys,
-                    singleSelection = singleSelection,
-                    onSelectedKeysChange = onSelectedKeysChange
+                    onToggle = onToggle
                 )
             }
         )
@@ -1319,8 +1539,7 @@ private fun renderClassicDiscoverPreview(
     container: FrameLayout,
     source: DiscoverySuiteSourceTagOptions,
     selectedKeys: Set<String>,
-    singleSelection: Boolean,
-    onSelectedKeysChange: (Set<String>) -> Unit
+    onToggle: (DiscoverySuiteTagOption) -> Unit
 ) {
     val context = container.context
     val inflater = LayoutInflater.from(context)
@@ -1335,21 +1554,17 @@ private fun renderClassicDiscoverPreview(
     flexbox.removeAllViews()
     val tagsByUrl = source.tags.associateBy { it.tagUrl }
     source.kinds.forEachIndexed { index, kind ->
+        if (kind.isDiscoveryResolverError()) return@forEachIndexed
         if (index == 0 && kind.isSuiteLeadingBlankPlaceholder()) {
             return@forEachIndexed
         }
         when (kind.type) {
             ExploreKind.Type.url -> {
                 val url = kind.normalizedSuiteDiscoverUrl()
-                if (url.isNullOrBlank()) {
+                val option = url?.let(tagsByUrl::get)
+                if (option == null) {
                     addClassicTextPreview(inflater, flexbox, kind, selected = false, enabled = false)
                 } else {
-                    val option = tagsByUrl[url] ?: DiscoverySuiteTagOption(
-                        sourceName = source.sourceName,
-                        sourceUrl = source.sourceUrl,
-                        tagTitle = kind.suiteDiscoverTagText(),
-                        tagUrl = url
-                    )
                     addClassicUrlTagPreview(
                         inflater = inflater,
                         flexbox = flexbox,
@@ -1357,15 +1572,7 @@ private fun renderClassicDiscoverPreview(
                         option = option,
                         selected = option.key in selectedKeys,
                         onClick = {
-                            onSelectedKeysChange(
-                                if (option.key in selectedKeys) {
-                                    selectedKeys - option.key
-                                } else if (singleSelection) {
-                                    setOf(option.key)
-                                } else {
-                                    selectedKeys + option.key
-                                }
-                            )
+                            onToggle(option)
                         }
                     )
                 }
@@ -1878,6 +2085,7 @@ private fun List<DiscoverySuiteWidget>.keepWaterfallWidgetsAtBottom(): List<Disc
 }
 
 private fun ExploreKind.normalizedSuiteDiscoverUrl(): String? {
+    if (isDiscoveryResolverError()) return null
     return url?.trim()?.takeIf {
         it.isNotBlank() && !it.equals("null", ignoreCase = true)
     }
