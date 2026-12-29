@@ -40,6 +40,7 @@ import io.legado.app.model.localBook.LocalBook
 import io.legado.app.service.AudioPlayService
 import io.legado.app.service.BaseReadAloudService
 import io.legado.app.ui.widget.StableLiquidGlassView
+import io.legado.app.ui.widget.ReaderMenuPassiveSurface
 import io.legado.app.ui.widget.ReaderMenuMaskedStrongEffectExperiment
 import io.legado.app.utils.FileDoc
 import io.legado.app.utils.defaultSharedPreferences
@@ -124,6 +125,111 @@ class ReaderMenuOpeningDeviceTest {
                 .put("pixels",it.nativeCapturePixels).put("captures",it.nativeCaptureCount)
                 .put("revision",it.nativeCaptureDiagnostics?.recordedRevision ?: JSONObject.NULL)
         }.sortedBy{it.getString("region")})
+    }
+    // Test-only scoped observation. Keep view references on main through this
+    // opening, compare identity without emitting hashes/addresses, then clear.
+    // No renderer callback or source mutation; missed prebind is UNKNOWN.
+    private data class PassivePrepared(val host:StableLiquidGlassView,val child:ReaderMenuPassiveSurface,
+        val atMs:Long,val width:Int,val height:Int,val windowTop:Int)
+    private data class PassiveFirst(val atMs:Long,val width:Int,val height:Int,val windowTop:Int,
+        val passive:Boolean,val sameHost:Boolean,val sameChild:Boolean,val exact:Boolean,
+        val current:Boolean,val pixels:Int,val captures:Int,val revision:Long?)
+    private inner class PassiveChildProbe(private val menu:ReadMenu,private val source:View) {
+        var epoch=-1L
+        var calls=0
+        private var ambiguous=false
+        private var planAt:Long?=null
+        private val prepared=mutableMapOf<String,PassivePrepared>()
+        private val first=mutableMapOf<String,PassiveFirst>()
+        private fun observedHosts():List<StableLiquidGlassView>?{
+            val pending=java.util.ArrayDeque<View>();pending.add(menu)
+            val result=mutableListOf<StableLiquidGlassView>();var seen=0
+            while(pending.isNotEmpty()){
+                if(++seen>128){ambiguous=true;return null}
+                val v=pending.removeFirst()
+                if(v is StableLiquidGlassView){result+=v;if(result.size>2){ambiguous=true;return null}}
+                else if(v is ViewGroup){
+                    if(v.childCount>128||pending.size+v.childCount>128){ambiguous=true;return null}
+                    for(i in 0 until v.childCount)pending.add(v.getChildAt(i))
+                }
+            }
+            return result
+        }
+        private fun slot(v:View):String=if(rect(v).centerY()<rect(menu).centerY())"top" else "bottom"
+        private fun y(v:View):Int=IntArray(2).also{v.getLocationInWindow(it)}[1]
+        private fun exact(host:StableLiquidGlassView,child:View?):Boolean =
+            child!=null&&host.childCount==1&&child.parent===host&&host.isAttachedToWindow&&child.isAttachedToWindow&&
+                host.isShown&&child.isShown&&host.isLaidOut&&child.isLaidOut&&host.windowToken==child.windowToken&&
+                host.width>0&&host.height>0&&child.measuredWidth==host.width&&child.measuredHeight==host.height&&
+                child.left==0&&child.top==0&&child.right==host.width&&child.bottom==host.height
+        val listener=ViewTreeObserver.OnGlobalLayoutListener{
+            val receipt=menu.openingPresentationForTest
+            if(receipt!=null&&receipt.epoch==epoch&&receipt.withheld&&receipt.phase==ReaderMenuOpeningPhase.WAITING&&calls<8){
+                calls++
+                val views=observedHosts()
+                if(views!=null&&views.map(::slot).toSet().size!=views.size)ambiguous=true
+                else for(host in views.orEmpty()){
+                    val child=host.getChildAt(0) as? ReaderMenuPassiveSurface ?: continue
+                    // Actual adaptive renderer diagnostics are nonnull even
+                    // before successful capture. Null here proves no bound renderer.
+                    if(exact(host,child)&&!host.isLayoutRequested&&!child.isLayoutRequested&&!host.glassReady&&host.nativeCaptureCount==0&&host.nativeCapturePixels==0&&
+                        host.nativeCaptureDiagnostics==null){
+                        val key=slot(host);val previous=prepared[key]
+                        if(previous==null)prepared[key]=PassivePrepared(host,child,SystemClock.uptimeMillis(),host.width,host.height,y(host))
+                        else if(previous.host!==host||previous.child!==child)ambiguous=true
+                    }
+                }
+            }
+        }
+        fun onFirst(observation:ReadMenu.FirstVisibleObservation){
+            try{observeFirst(observation)}catch(_:Exception){ambiguous=true}
+        }
+        private fun observeFirst(observation:ReadMenu.FirstVisibleObservation){
+            if(observation.receipt.epoch!=epoch){ambiguous=true;return}
+            val proof=observation.stages?.drawProof ?: return
+            planAt=observation.stages?.positivePlanMs
+            val sourceGroup=source as? ViewGroup ?: return
+            val views=observedHosts() ?: return
+            if(views.size!=2||views.map(::slot).toSet()!=setOf("top","bottom")){ambiguous=true;return}
+            for(host in views){
+                val key=slot(host);val child=host.getChildAt(0)
+                val p=prepared[key];val actual=host.nativeCaptureDiagnostics
+                val rec=if(key=="top")proof.top else proof.bottom
+                val sz=if(key=="top")proof.topSize else proof.bottomSize
+                val top=if(key=="top")proof.insets.topTop else proof.insets.bottomTop
+                val bottom=if(key=="top")proof.insets.topBottom else proof.insets.bottomBottom
+                val current=rec!=null&&actual!=null&&actual.producerRevision==rec.revision&&actual.recordedRevision==rec.revision&&
+                    host.glassReady&&host.nativeCapturePixels==rec.pixels&&host.nativeCaptureCount==rec.captures&&
+                    host.width==sz.width&&host.height==sz.height&&y(host).toFloat()==top&&(y(host)+host.height).toFloat()==bottom&&
+                    host.hasCurrentReaderOpeningRecording(sourceGroup)
+                first[key]=PassiveFirst(SystemClock.uptimeMillis(),host.width,host.height,y(host),
+                    child is ReaderMenuPassiveSurface,p!=null&&p.host===host,p!=null&&p.child===child,exact(host,child),current,
+                    host.nativeCapturePixels,host.nativeCaptureCount,actual?.recordedRevision)
+            }
+        }
+        fun record(mode:String):JSONObject{
+            val rows=JSONObject()
+            for(key in listOf("top","bottom")){
+                val p=prepared[key];val f=first[key]
+                rows.put(key,JSONObject().put("prepared",p?.let{JSONObject().put("atMs",it.atMs)
+                    .put("width",it.width).put("height",it.height).put("windowTop",it.windowTop)} ?: JSONObject.NULL)
+                    .put("first",f?.let{JSONObject().put("atMs",it.atMs).put("width",it.width)
+                        .put("height",it.height).put("windowTop",it.windowTop).put("passiveChild",it.passive)
+                        .put("samePreparedHost",it.sameHost).put("samePreparedChild",it.sameChild)
+                        .put("exactPlaced",it.exact).put("currentRecording",it.current)
+                        .put("pixels",it.pixels).put("captures",it.captures).put("revision",it.revision ?: JSONObject.NULL)} ?: JSONObject.NULL))
+            }
+            val known=!ambiguous&&first.size==2&&first.values.all{it.exact&&it.current&&it.pixels>0&&it.captures>0}
+            val plan=planAt
+            val status=when{
+                mode=="control-v1"&&known&&prepared.isEmpty()&&first.values.none{it.passive}->"CONTROL_NO_PASSIVE"
+                mode=="prepared-v1"&&known&&plan!=null&&prepared.size==2&&first.all{(key,f)->val p=checkNotNull(prepared[key])
+                    f.passive&&f.sameHost&&f.sameChild&&p.atMs<=plan&&plan<=f.atMs&&p.width==f.width&&p.height==f.height&&p.windowTop==f.windowTop}->"BOTH_PREPARED_REUSED"
+                else->"UNOBSERVED_OR_AMBIGUOUS"
+            }
+            prepared.clear();first.clear()
+            return JSONObject().put("layoutCalls",calls).put("ambiguous",ambiguous).put("slots",rows).put("structureStatus",status)
+        }
     }
     private fun frame(value:ReaderMenuVisibleFrame?):Any = value?.let{
         JSONObject().put("phase",it.phase.name).put("topReady",it.topReady).put("bottomReady",it.bottomReady)
@@ -391,7 +497,8 @@ class ReaderMenuOpeningDeviceTest {
 
     @Test fun actualNormalReaderGlassFirstOpenAndReopenNoWhiteFlash()=runOpening(false)
     @Test fun actualNormalReaderPopupPerformanceTwoOpenings()=runOpening(true)
-    private fun runOpening(performanceOnly:Boolean){
+    @Test fun actualNormalReaderPopupPassiveChildDiagnosticTwoOpenings()=runOpening(true,passiveDiagnostic=true)
+    private fun runOpening(performanceOnly:Boolean,passiveDiagnostic:Boolean=false){
         require(ctx.packageName=="io.legado.app.tts.test"&&ctx.applicationInfo.uid==android.os.Process.myUid())
         require(InstrumentationRegistry.getArguments().getString("reader_opening_fixture")=="disposable-emulator-only")
         require(Build.VERSION.SDK_INT==36&&(Build.FINGERPRINT.lowercase().contains("generic")||Build.MODEL.lowercase().contains("sdk")))
@@ -409,6 +516,9 @@ class ReaderMenuOpeningDeviceTest {
         requirePerformanceOwner()
         val maskExperimentArg=InstrumentationRegistry.getArguments().getString("reader_performance_masked_effect")
         require(maskExperimentArg==null || (io.legado.app.BuildConfig.DEBUG && performanceOnly && maskExperimentArg=="fused-v1"))
+        val passiveMode=InstrumentationRegistry.getArguments().getString("reader_performance_passive_child")
+        require(if(passiveDiagnostic)io.legado.app.BuildConfig.DEBUG&&performanceOnly&&
+            maskExperimentArg==null&&passiveMode!=null&&passiveMode in setOf("control-v1","prepared-v1") else passiveMode==null)
         val maskExperiment=maskExperimentArg=="fused-v1"
         check(!ReaderMenuMaskedStrongEffectExperiment.enabled)
         val parent=File(ctx.filesDir.canonicalFile,"visual-device-instrumentation")
@@ -419,8 +529,16 @@ class ReaderMenuOpeningDeviceTest {
         val records=JSONArray()
         val diagnostics=JSONArray()
         val performance=JSONArray()
+        val passiveRows=JSONArray()
+        var passiveComplete=false
+        var lateRejected=0
+        var structuralUnobserved=false
+        fun persistPassive(){if(passiveDiagnostic)File(out,"passive-child-diagnostic.json").writeText(JSONObject()
+            .put("scope","R8_PASSIVE_CHILD_AB_V1_DIAGNOSTIC_ONLY").put("mode",passiveMode)
+            .put("fusedMask",false).put("fixtureComplete",passiveComplete).put("opens",passiveRows).toString(2))}
         fun persistPerf(){if(performanceOnly)File(out,"performance.json").writeText(JSONObject()
-            .put("scope","ACTUAL_TWO_OPENING_WINDOW_FRAME_METRICS_MOUNT_ATTRIBUTION_V1_DIAGNOSTIC_ONLY")
+            .put("scope",if(passiveDiagnostic)"R8_PASSIVE_CHILD_AB_V1_WINDOW_METRICS_DIAGNOSTIC_ONLY"
+                else "ACTUAL_TWO_OPENING_WINDOW_FRAME_METRICS_MOUNT_ATTRIBUTION_V1_DIAGNOSTIC_ONLY")
             .put("opens",performance).toString(2))}
         var cancelled:Any=JSONObject.NULL
         fun persist(){File(out,"opening.json").writeText(JSONObject().put("frames",trace).put("opens",records)
@@ -484,6 +602,23 @@ class ReaderMenuOpeningDeviceTest {
                     val prefix="open"+index
                     stillReader()
                     requirePerformanceOwner()
+                    val passiveProbe=if(passiveDiagnostic)PassiveChildProbe(menu,source) else null
+                    val lateFailures=mutableListOf<String>()
+                    fun lateGate(code:String,block:()->Unit){
+                        if(!passiveDiagnostic){block();return}
+                        try{block()}catch(e:AssertionError){lateFailures+=code}
+                    }
+                    val passiveRow=if(passiveDiagnostic)JSONObject().put("open",index)
+                        .put("epoch",JSONObject.NULL).put("structure",JSONObject.NULL)
+                        .put("strictLateFailures",JSONArray()).put("strictOpeningRecorded",false)
+                        .put("closedAndUnmounted",false).put("sameReaderPage",false) else null
+                    if(passiveRow!=null){
+                        passiveRows.put(passiveRow)
+                        main("R8 exact preopen opt-in"){
+                            check(!menu.isShown&&menu.childCount==0&&!ReaderMenuMaskedStrongEffectExperiment.enabled)
+                            menu.readerPassiveChildExperimentForTest=passiveMode=="prepared-v1"
+                        }
+                    }
                     val before=closedTextScreenshot(out,prefix+"-closed")
                     val closedSample=DisplaySample.from(before)
                     val firstSample=AtomicReference<DisplaySample>()
@@ -517,12 +652,15 @@ class ReaderMenuOpeningDeviceTest {
                         val epoch=menu.armFirstVisibleFrameForTest(commit={ whenMs->
                             firstCommitted.set(whenMs);commitSignal.countDown()
                         }) { observation ->
+                            passiveProbe?.onFirst(observation)
                             firstObservation.set(observation)
                             firstSignal.countDown()
                         }
                         root.viewTreeObserver.addOnPreDrawListener(listener)
+                        passiveProbe?.let{it.epoch=epoch;root.viewTreeObserver.addOnGlobalLayoutListener(it.listener)}
                         epoch
                     }
+                    passiveRow?.put("epoch",armedEpoch)
                     // Pre-start the independent receiver: synchronous input injection can
                     // itself wait on main, so don't wait for tap() to return before capture.
                     val captureTask=FutureTask(Callable {
@@ -692,7 +830,9 @@ class ReaderMenuOpeningDeviceTest {
                         for(region in listOf("top","bottom")){
                             val change=displayChanges.getJSONObject(region)
                             val n=change.getInt("samples");val changed=change.getInt("changed")
-                            assertTrue("Actual first display changes in $region",n>100&&changed*10>=n)
+                            lateGate(if(region=="top")"FIRST_DISPLAY_TOP" else "FIRST_DISPLAY_BOTTOM"){
+                                assertTrue("Actual first display changes in $region",n>100&&changed*10>=n)
+                            }
                         }
                         requireMotionReset(settledMotion)
                         val motionStarted=checkNotNull(settledMotion.startedMs)
@@ -701,9 +841,11 @@ class ReaderMenuOpeningDeviceTest {
                         assertTrue("Motion starts only after exact admitted hardware frame commit",
                             exactMotionCommit>=checkNotNull(first.firstVisibleMs)&&motionStarted>=exactMotionCommit)
                         assertTrue("First physical capture starts only after committed frame",captureStart>=exactMotionCommit)
-                        assertTrue("Actual intermediate animation updates before settled",
-                            settledMotion.intermediateUpdates>0 && motionFinished>motionStarted &&
-                                motionFinished<=settledTriple.third && motionFinished-motionStarted<=1000L)
+                        lateGate("MOTION_INTERMEDIATES"){
+                            assertTrue("Actual intermediate animation updates before settled",
+                                settledMotion.intermediateUpdates>0 && motionFinished>motionStarted &&
+                                    motionFinished<=settledTriple.third && motionFinished-motionStarted<=1000L)
+                        }
                         val committedFrames=main("stop early trace"){
                             active=false;root.viewTreeObserver.removeOnPreDrawListener(listener);frames.toList()
                         }.map(::traceRow)
@@ -715,7 +857,11 @@ class ReaderMenuOpeningDeviceTest {
                         assertTrue("First visible draw independently frame-committed",visible.isNotEmpty())
                         val firstCommit=visible.first().getLong("commitMs")
                         val firstDraw=checkNotNull(first.firstVisibleMs)
-                        assertTrue("Early capture near first committed display",firstCommit>=firstDraw&&captureStart<=firstDraw+500&&captureEnd>=firstCommit)
+                        if(passiveDiagnostic)assertTrue("Joined first capture frame interval",
+                            firstCommit>=firstDraw&&captureEnd>=firstCommit)
+                        lateGate("EARLY_CAPTURE"){
+                            assertTrue("Early capture near first committed display",firstCommit>=firstDraw&&captureStart<=firstDraw+500&&captureEnd>=firstCommit)
+                        }
                         for(row in committedFrames){
                             for(key in listOf("pre","post")){
                                 val r=row.opt(key) as? JSONObject ?: continue
@@ -737,7 +883,8 @@ class ReaderMenuOpeningDeviceTest {
                             }
                         }
                         trace.put(JSONObject().put("open",index).put("rows",JSONArray(committedFrames)))
-                        records.put(JSONObject().put("open",index).put("tapMs",opened).put("firstCaptureStartMs",captureStart)
+                        val strictRecorded=lateFailures.isEmpty()
+                        if(strictRecorded)records.put(JSONObject().put("open",index).put("tapMs",opened).put("firstCaptureStartMs",captureStart)
                             .put("firstCaptureEndMs",captureEnd).put("firstCommitMs",firstCommit)
                             .put("first",receipt(first)).put("settled",receipt(settled)).put("lenses",nativeEvidence).put("glyphs",glyphs))
                         persist()
@@ -749,7 +896,9 @@ class ReaderMenuOpeningDeviceTest {
                         diagnostic.put("motionAfterClose",motion(closedMotion))
                         requireMotionReset(closedMotion)
                         stillReader()
-                        records.getJSONObject(records.length()-1).put("closedAndUnmounted",true).put("sameReaderPage",true)
+                        if(strictRecorded)records.getJSONObject(records.length()-1).put("closedAndUnmounted",true).put("sameReaderPage",true)
+                        passiveRow?.put("strictOpeningRecorded",strictRecorded)?.put("closedAndUnmounted",true)?.put("sameReaderPage",true)
+                        if(!strictRecorded)lateRejected++
                         persist()
                     }finally{
                         // Collect the actual last stage before the independent
@@ -767,6 +916,7 @@ class ReaderMenuOpeningDeviceTest {
                         val partialObservation=main("remove trace listener"){
                             menu.cancelFirstVisibleFrameForTest(armedEpoch)
                             active=false;root.viewTreeObserver.removeOnPreDrawListener(listener)
+                            passiveProbe?.let{root.viewTreeObserver.removeOnGlobalLayoutListener(it.listener)}
                             frames.toList() to menu.openingStagesForTest
                         }
                         val observed=firstObservation.get()
@@ -781,11 +931,23 @@ class ReaderMenuOpeningDeviceTest {
                         if(trace.length()<index){
                             trace.put(JSONObject().put("open",index).put("rows",JSONArray(partialObservation.first.map(::traceRow))))
                         }
+                        if(passiveRow!=null&&passiveProbe!=null){
+                            val structural=main("R8 bounded typed passive observation"){
+                                passiveProbe.record(checkNotNull(passiveMode))
+                            }
+                            passiveRow.put("structure",structural).put("strictLateFailures",JSONArray(lateFailures))
+                            if(structural.getString("structureStatus")=="UNOBSERVED_OR_AMBIGUOUS")structuralUnobserved=true
+                            persistPassive()
+                        }
                         persist()
                         before.recycle()
                     }
                 }
                 stillReader()
+                if(passiveDiagnostic)main("R8 reset exact closed opt-in"){
+                    check(!menu.isShown&&menu.childCount==0&&!ReaderMenuMaskedStrongEffectExperiment.enabled)
+                    menu.readerPassiveChildExperimentForTest=false
+                }
                 if(!performanceOnly){
                 // Separate deterministic pending-host cancellation AFTER the two
                 // actual touch openings. This exercises the real owner before
@@ -857,7 +1019,13 @@ class ReaderMenuOpeningDeviceTest {
                 persist()
                 }
             }
-            assertEquals(2,records.length());assertEquals(2,trace.length());check(if(performanceOnly)cancelled===JSONObject.NULL else cancelled is JSONObject);check(offline())
+            assertEquals(if(passiveDiagnostic)2-lateRejected else 2,records.length())
+            assertEquals(2,trace.length());check(if(performanceOnly)cancelled===JSONObject.NULL else cancelled is JSONObject);check(offline())
+            if(passiveDiagnostic){
+                assertEquals(2,passiveRows.length())
+                for(i in 0..1)check(passiveRows.getJSONObject(i).getBoolean("closedAndUnmounted")&&
+                    passiveRows.getJSONObject(i).getBoolean("sameReaderPage"))
+            }
             if(performanceOnly){assertEquals(2,performance.length());persistPerf()}
         }finally{
             // Clear experiment even when strict optical/timing assertion or
@@ -884,5 +1052,13 @@ class ReaderMenuOpeningDeviceTest {
         }
         check(offline());requirePerformanceOwner()
         File(out,"cleanup.txt").writeText("READER_OPENING_OFFLINE_SCOPED_CLEANUP=PASS\n")
+        if(passiveDiagnostic){
+            passiveComplete=true
+            persistPassive()
+            // Late diagnostic failure survives both actual openings and cleanup.
+            // Never label the strict opening accepted or return a false JUnit pass.
+            if(lateRejected>0)fail("R8_PASSIVE_CHILD_STRICT_LATE_GATE_FAILURE")
+            if(structuralUnobserved)fail("R8_PASSIVE_CHILD_STRUCTURE_UNOBSERVED")
+        }
     }
 }

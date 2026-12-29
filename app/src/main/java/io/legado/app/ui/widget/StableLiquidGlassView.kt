@@ -465,6 +465,11 @@ class StableLiquidGlassView @JvmOverloads constructor(
     private var capturePixelBudget = DEFAULT_NATIVE_CAPTURE_CAP
     private var readerMenuAllocation = false
     private var readerAdaptiveCapture = false
+    // DEBUG reader-only one-shot plain child. Never holds a source or RenderNode
+    // until the exact positive allocation invokes the ordinary renderer factory.
+    private var readerPassivePreparationAllowed = false
+    private var readerPassiveSlotForTest: String? = null
+    private var preparedReaderSurface: ReaderMenuPassiveSurface? = null
     private var reportedReady = false
     private var observedSource: ViewGroup? = null
     private var sourceObserver: ViewTreeObserver? = null
@@ -514,6 +519,7 @@ class StableLiquidGlassView @JvmOverloads constructor(
     fun setCapturePolicy(intervalMs: Long, pixelBudget: Int) {
         readerMenuAllocation = false
         readerAdaptiveCapture = false
+        revokeReaderPassivePreparation()
         configureCapturePolicy(intervalMs, pixelBudget, DEFAULT_NATIVE_CAPTURE_CAP)
     }
 
@@ -527,10 +533,40 @@ class StableLiquidGlassView @JvmOverloads constructor(
     /** Reader menu opt-in only. Renderer records bounded reduced-resolution
      * nodes, not a consumer-sized third-party texture. The generic path and
      * legacy controller seam remain unchanged. */
-    internal fun enableReaderMenuAdaptiveRenderer(edgeFromTop: Boolean) {
-        check(sampleSource == null && glass == null)
+    internal fun enableReaderMenuAdaptiveRenderer(edgeFromTop: Boolean,
+        prepareUnboundChildForTest: Boolean = false) {
+        check(sampleSource == null && glass == null && preparedReaderSurface == null)
         readerAdaptiveCapture = true
-        rendererFactory = { ctx, _ -> ReaderMenuRenderNodeRenderer(ctx, this, edgeFromTop) { blurRadius } }
+        if (BuildConfig.DEBUG && prepareUnboundChildForTest) {
+            readerPassivePreparationAllowed = true
+            readerPassiveSlotForTest = if (edgeFromTop) "BOTTOM" else "TOP"
+            val child = ReaderMenuPassiveSurface(context)
+            preparedReaderSurface = child
+            addView(child, 0, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+            Log.d("LegadoReaderMenuGlass", "passiveChildExperiment=PREPARED slot=$readerPassiveSlotForTest")
+        }
+        rendererFactory = { ctx, _ ->
+            ReaderMenuRenderNodeRenderer(ctx, this, edgeFromTop, exactPreparedReaderSurface()) { blurRadius }
+        }
+    }
+
+    private fun exactPreparedReaderSurface(): ReaderMenuPassiveSurface? =
+        preparedReaderSurface?.takeIf {
+            BuildConfig.DEBUG && readerPassivePreparationAllowed && readerMenuAllocation &&
+                capturePixelBudget >= 4 && readerAdaptiveCapture && sampleSource != null && glass == null &&
+                it.parent === this && isAttachedToWindow && it.isAttachedToWindow &&
+                isShown && it.isShown && isLaidOut && it.isLaidOut &&
+                !isLayoutRequested && !it.isLayoutRequested && windowToken == it.windowToken &&
+                width > 0 && height > 0 && it.measuredWidth == width && it.measuredHeight == height &&
+                it.left == 0 && it.top == 0 && it.right == width && it.bottom == height
+        }
+
+    internal fun revokeReaderPassivePreparation() {
+        readerPassivePreparationAllowed = false
+        val child = preparedReaderSurface ?: return
+        preparedReaderSurface = null
+        if (child.parent === this) removeView(child)
+        if (BuildConfig.DEBUG) Log.d("LegadoReaderMenuGlass", "passiveChildExperiment=DISCARDED slot=$readerPassiveSlotForTest")
     }
 
     private fun fitsReaderMenuAllocation(w: Int = width, h: Int = height): Boolean =
@@ -613,15 +649,20 @@ class StableLiquidGlassView @JvmOverloads constructor(
     }
 
     fun bind(source: ViewGroup?) {
+        // Controller deliberately unbinds all slots before applying a new
+        // plan. Retain only the never-bound, ownerless first-layout child
+        // through the initial zero plan / null -> exact positive bind.
+        val preservePrepared = readerPassivePreparationAllowed &&
+            preparedReaderSurface != null && sampleSource == null && glass == null
         if (sampleSource !== source) {
             stopObservingSource()
-            removeGlass()
+            removeGlass(preservePreparedReaderSurface = preservePrepared && source != null)
             sampleSource = source
             failedForSource = false
             observeSource()
         }
         if (source == null) {
-            removeGlass()
+            if (!preservePrepared) removeGlass()
             return
         }
         ensureGlass()
@@ -728,7 +769,7 @@ class StableLiquidGlassView @JvmOverloads constructor(
         super.onVisibilityChanged(changedView, visibility)
         if (!isShown) {
             stopObservingSource()
-            if (glass != null) removeGlass()
+            if (glass != null || preparedReaderSurface != null) removeGlass()
         } else if (sampleSource != null) {
             if (changedView === this && visibility == View.VISIBLE) failedForSource = false
             observeSource()
@@ -741,7 +782,7 @@ class StableLiquidGlassView @JvmOverloads constructor(
         hostWindowVisible = visibility == View.VISIBLE
         if (!hostWindowVisible) {
             stopObservingSource()
-            if (glass != null) removeGlass()
+            if (glass != null || preparedReaderSurface != null) removeGlass()
         } else if (sampleSource != null) {
             failedForSource = false
             observeSource()
@@ -840,10 +881,25 @@ class StableLiquidGlassView @JvmOverloads constructor(
             if (glass != null) removeGlass()
             return
         }
-        if (creating || failedForSource || !validSource(source) || width <= 0 || height <= 0) return
-        if (glass != null && boundSource === source) {
-            layoutAdaptiveReaderChild()
+        if (creating) return
+        if (failedForSource || !validSource(source) || width <= 0 || height <= 0) {
+            revokeReaderPassivePreparation()
             return
+        }
+        if (glass != null && boundSource === source) {
+            val current = glass
+            val passive = current?.view as? ReaderMenuPassiveSurface
+            if (passive != null && current is ReaderMenuRenderNodeRenderer &&
+                (passive.parent !== this || !passive.isAttachedToWindow || !passive.ownedBy(current))) {
+                // An independently detached/reparented experimental child is
+                // unreusable. Remove it and take the original late-child path.
+                removeGlass()
+                if (sampleSource !== source || !validSource(source) ||
+                    width <= 0 || height <= 0) return
+            } else {
+                layoutAdaptiveReaderChild()
+                return
+            }
         }
         creating = true
         val created = runCatching {
@@ -851,6 +907,12 @@ class StableLiquidGlassView @JvmOverloads constructor(
             val nextGlass = rendererFactory(context, nextConfig)
             config = nextConfig
             glass = nextGlass
+            val reusedPrepared = preparedReaderSurface === nextGlass.view
+            if (reusedPrepared) {
+                // Ownership transfers exactly once before any callback/effect.
+                preparedReaderSurface = null
+                readerPassivePreparationAllowed = false
+            } else revokeReaderPassivePreparation()
             nextGlass.configureCapture(captureIntervalMs, capturePixelBudget)
             nextGlass.onReadyChanged { actualReady ->
                 if (glass === nextGlass && boundSource === sampleSource) {
@@ -858,10 +920,14 @@ class StableLiquidGlassView @JvmOverloads constructor(
                     reportReady()
                 }
             }
-            addView(nextGlass.view, 0, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-            layoutAdaptiveReaderChild()
+            if (!reusedPrepared) {
+                addView(nextGlass.view, 0, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+                layoutAdaptiveReaderChild()
+            }
             nextGlass.init(source)
             boundSource = source
+            if (reusedPrepared && BuildConfig.DEBUG)
+                Log.d("LegadoReaderMenuGlass", "passiveChildExperiment=REUSED slot=$readerPassiveSlotForTest")
         }.isSuccess
         creating = false
         if (!created) {
@@ -904,7 +970,7 @@ class StableLiquidGlassView @JvmOverloads constructor(
         }
     }
 
-    private fun removeGlass() {
+    private fun removeGlass(preservePreparedReaderSurface: Boolean = false) {
         removeCallbacks(configureFrame)
         configScheduled = false
         val child = glass
@@ -912,8 +978,17 @@ class StableLiquidGlassView @JvmOverloads constructor(
         config = null
         boundSource = null
         child?.let {
-            runCatching { it.onReadyChanged(null); it.release(); removeView(it.view) }
+            val passive = it.view as? ReaderMenuPassiveSurface
+            if (passive != null && it is ReaderMenuRenderNodeRenderer) {
+                // Independent cleanup: a failed native release cannot preserve
+                // a transferred delegate or leave its child attached.
+                passive.detach(it)
+                runCatching { it.onReadyChanged(null) }
+                runCatching { it.release() }
+                if (passive.parent === this) removeView(passive)
+            } else runCatching { it.onReadyChanged(null); it.release(); removeView(it.view) }
         }
+        if (!preservePreparedReaderSurface) revokeReaderPassivePreparation()
         reportReady()
     }
 

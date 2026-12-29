@@ -59,6 +59,13 @@ internal fun dispatchSettingSearchTarget(item: SettingItemSpec, autoOpen: Boolea
     return mayOpen
 }
 
+internal fun shouldReportMissingSettingTarget(
+    optedIn: Boolean,
+    fromSettingsSearch: Boolean,
+    hasPendingTarget: Boolean,
+    ownerResumed: Boolean
+): Boolean = optedIn && fromSettingsSearch && hasPendingTarget && ownerResumed
+
 abstract class ComposeSettingFragment : Fragment(),
     SharedPreferences.OnSharedPreferenceChangeListener {
 
@@ -68,6 +75,11 @@ abstract class ComposeSettingFragment : Fragment(),
     protected open val applyActivityTitle: Boolean = true
 
     protected open val autoOpenTargetItem: Boolean = true
+
+    /** Opt-in non-interactive feedback for a missing explicit Settings Search result. */
+    protected open val reportMissingSearchTarget: Boolean = false
+
+    protected open fun onSearchTargetUnavailable() = Unit
 
     protected open val drawPanelImage: Boolean = true
 
@@ -232,10 +244,17 @@ abstract class ComposeSettingFragment : Fragment(),
 
     private fun consumeMissingTarget() {
         if (targetKeyHandled) return
+        val notify = reportMissingSearchTarget && shouldReportMissingSettingTarget(
+            optedIn = true,
+            fromSettingsSearch = activity?.intent?.getBooleanExtra(SETTINGS_SEARCH_ORIGIN_EXTRA, false) == true,
+            hasPendingTarget = !scrollTargetKey.value.isNullOrBlank(),
+            ownerResumed = isAdded && view != null && isResumed
+        )
         targetKeyHandled = true
         scrollTargetKey.value = null
         activity?.intent?.removeExtra("targetKey")
         activity?.intent?.removeExtra(SETTINGS_SEARCH_ORIGIN_EXTRA)
+        if (notify) onSearchTargetUnavailable()
     }
 
     private fun findItem(targetKey: String): SettingItemSpec? {

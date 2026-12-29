@@ -421,6 +421,7 @@ internal fun BoxScope.ReaderMenuGlassLayer(
     radius: Dp,
     ready: Boolean,
     onNativeReadyNotificationForTest: ((Boolean) -> Unit)? = null,
+    prepareUnboundChildForTest: Boolean = false,
     onReadyChanged: (Boolean) -> Unit
 ) {
     val density = LocalDensity.current
@@ -467,7 +468,8 @@ internal fun BoxScope.ReaderMenuGlassLayer(
                 setDraggableEnabled(false)
                 setElasticEnabled(false)
                 setTouchEffectEnabled(false)
-                enableReaderMenuAdaptiveRenderer(slot == ReaderMenuGlassSlot.BOTTOM)
+                enableReaderMenuAdaptiveRenderer(slot == ReaderMenuGlassSlot.BOTTOM,
+                    prepareUnboundChildForTest)
                 styleView(this)
                 onGlassReadyChanged = { onReadyChanged(it); report(this) }
                 if (BuildConfig.DEBUG) {
@@ -479,11 +481,13 @@ internal fun BoxScope.ReaderMenuGlassLayer(
             }
         },
         update = { view ->
+            if (!prepareUnboundChildForTest) view.revokeReaderPassivePreparation()
             styleView(view)
             onReadyChanged(view.glassReady)
             report(view)
         },
         onRelease = { view ->
+            view.revokeReaderPassivePreparation()
             if (BuildConfig.DEBUG) {
                 view.removeOnLayoutChangeListener(layoutReporter)
                 view.onReaderNativeReadyNotificationForTest = null

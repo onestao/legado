@@ -404,6 +404,12 @@ class ReadMenu @JvmOverloads constructor(
     private val menuEpoch = ReaderPresentationEpoch()
     private var closeEpoch by mutableStateOf<Long?>(null)
     private var menuAnimationEnabled by mutableStateOf(!AppConfig.isEInkMode)
+    // A/B experiment only; no production preference or persistent hidden view.
+    internal var readerPassiveChildExperimentForTest = false
+        set(value) {
+            check(io.legado.app.BuildConfig.DEBUG && !presentationStarted)
+            field = value
+        }
     // A staged glass menu needs final native sample coordinates from its first
     // layout. Move only the independent Compose foreground visually, leaving
     // both native glass layers, status inset, panel bounds and contrast fixed.
@@ -1160,6 +1166,9 @@ class ReadMenu @JvmOverloads constructor(
         var topNativeReady by remember { mutableStateOf(false) }
         var bottomNativeReady by remember { mutableStateOf(false) }
         val phase = openingPhase
+        val prepareUnboundGlassChild = io.legado.app.BuildConfig.DEBUG &&
+            readerPassiveChildExperimentForTest && menuDrawWithheld && closeEpoch == null &&
+            (phase == ReaderMenuOpeningPhase.WAITING || phase == ReaderMenuOpeningPhase.GLASS)
         val staged = phase != ReaderMenuOpeningPhase.LEGACY_SOLID
         val stableBars = if (staged) stableBarsDuringOpening() else null
         val foregroundMotion = if (staged && menuAnimationEnabled) Modifier.stagedEntranceForeground() else Modifier
@@ -1515,6 +1524,7 @@ class ReadMenu @JvmOverloads constructor(
                             if (mountTopHost && topAppearance != null) {
                                 ReaderMenuGlassLayer(controller, ReaderMenuGlassSlot.TOP, topStrength,
                                     style.surface, topAppearance.tint, topRadius,topTintPrepared,
+                                    prepareUnboundChildForTest = prepareUnboundGlassChild,
                                     onNativeReadyNotificationForTest = if (io.legado.app.BuildConfig.DEBUG) {
                                         { ready: Boolean -> if (ready) noteOpeningNativeReady(ReaderMenuGlassSlot.TOP) }
                                     } else null) {
@@ -1621,6 +1631,7 @@ class ReadMenu @JvmOverloads constructor(
                             val radius = style.panelRadius.coerceIn(24.dp, 32.dp)
                             ReaderMenuGlassLayer(controller, ReaderMenuGlassSlot.BOTTOM, bottomStrength,
                                 style.surface, bottomAppearance.tint, radius,bottomTintPrepared,
+                                prepareUnboundChildForTest = prepareUnboundGlassChild,
                                 onNativeReadyNotificationForTest = if (io.legado.app.BuildConfig.DEBUG) {
                                     { ready: Boolean -> if (ready) noteOpeningNativeReady(ReaderMenuGlassSlot.BOTTOM) }
                                 } else null) {

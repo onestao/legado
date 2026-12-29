@@ -25,6 +25,42 @@ internal object ReaderMenuMaskedStrongEffectExperiment {
     // disposable performance instrumentation fixture may opt in.
     @Volatile internal var enabled = false
 }
+/** Detached from all capture work until a positive exact native host allocation.
+ * Ownerless View is ordinary measured MATCH_PARENT glass child, not a renderer.
+ * Its only owner is installed at init and removed independently at release. */
+internal class ReaderMenuPassiveSurface(context: Context) : View(context) {
+    private var owner: ReaderMenuRenderNodeRenderer? = null
+    init {
+        isClickable = false
+        isFocusable = false
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+    fun install(renderer: ReaderMenuRenderNodeRenderer) {
+        check(owner == null)
+        owner = renderer
+    }
+    fun detach(renderer: ReaderMenuRenderNodeRenderer) {
+        if (owner === renderer) owner = null
+    }
+    fun ownedBy(renderer: ReaderMenuRenderNodeRenderer): Boolean = owner === renderer
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        owner?.drawPassiveSurface(canvas)
+    }
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        owner?.attachPassiveSurface()
+    }
+    override fun onDetachedFromWindow() {
+        // A detached experimental surface is never eligible to retain or
+        // reacquire the transferred renderer. Fail closed even if release fails.
+        val previous = owner
+        owner = null
+        runCatching { previous?.release() }
+        super.onDetachedFromWindow()
+    }
+}
+
 /** Opt-in reader menu renderer. Record real sibling content once, then blend
  * weak and strong blur on the same bounded reduced-resolution nodes. Four
  * logical pixel planes (raw, weak, strong, mask blend) incl halo are charged;
@@ -33,8 +69,14 @@ internal class ReaderMenuRenderNodeRenderer(
     context: Context,
     private val host: View,
     private val edgeFromTop: Boolean,
+    private val preparedSurface: ReaderMenuPassiveSurface?,
     private val blurRadius: () -> Float
 ) : StableGlassRenderer {
+    constructor(context: Context, host: View, edgeFromTop: Boolean, blurRadius: () -> Float) :
+        this(context, host, edgeFromTop, null, blurRadius)
+    private var passiveReleased = false
+    private fun ownsSurface(): Boolean = preparedSurface == null ||
+        (!passiveReleased && preparedSurface.ownedBy(this))
     private var source: ViewGroup? = null
     private var observed: GlassContentRevisionSource? = null
     private var frameObserver: ViewTreeObserver? = null
@@ -78,11 +120,13 @@ internal class ReaderMenuRenderNodeRenderer(
     private val damage = Runnable { scheduleDamage() }
     private fun wakeFrame() {
         pending = false
+        if (!ownsSurface()) return
         // A single source-damage/interval wake; actual recording is pre-draw,
         // even while the Compose opaque readiness cover occludes the child.
         host.invalidate()
     }
     private fun scheduleDamage() {
+        if (!ownsSurface()) return
         // Proxy traversal can trigger synchronous descendant damage. Do not
         // let a capture wake itself; actual source invalidations already
         // schedule their own source frame. A failed geometry gets one retry
@@ -94,7 +138,7 @@ internal class ReaderMenuRenderNodeRenderer(
             surface.postDelayed(wake, (interval - (SystemClock.uptimeMillis() - lastMs)).coerceAtLeast(0))
         }
     }
-    private val surface = object : View(context) {
+    private val surface = preparedSurface ?: object : View(context) {
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
             drawCached(canvas)
@@ -116,7 +160,7 @@ internal class ReaderMenuRenderNodeRenderer(
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
     }
     override val view: View get() = surface
-    override val isReady get() = ready
+    override val isReady get() = ownsSurface() && ready
     override val captureCount get() = captures
     // Charge all four logical planes incl halo; not measured driver memory.
     override val capturePixels get() = captureCharge
@@ -130,6 +174,7 @@ internal class ReaderMenuRenderNodeRenderer(
      * blur, attached hardware/source and actual recorded layer before the
      * withheld parent can release. No re-record, allocation or invalidation. */
     override fun hasCurrentReaderOpeningRecording(expectedSource: ViewGroup): Boolean {
+        if (!ownsSurface()) return false
         val content = source ?: return false
         val target = bounds ?: return false
         val producer = content as? GlassContentRevisionSource ?: return false
@@ -150,8 +195,16 @@ internal class ReaderMenuRenderNodeRenderer(
         return x>=0 && y>=0 && x.toLong()+host.width<=content.width && y.toLong()+host.height<=content.height &&
             target.left==x && target.top==y && target.right==x+host.width && target.bottom==y+host.height
     }
+    internal fun drawPassiveSurface(canvas: Canvas) = drawCached(canvas)
+    internal fun attachPassiveSurface() {
+        resetFailure()
+        observe()
+        surface.invalidate()
+    }
     override fun onReadyChanged(listener: ((Boolean) -> Unit)?) { readyListener = listener }
     override fun init(source: ViewGroup) {
+        check(!passiveReleased)
+        preparedSurface?.install(this)
         this.source = source
         resetFailure()
         observe()
@@ -171,12 +224,15 @@ internal class ReaderMenuRenderNodeRenderer(
         surface.invalidate()
     }
     override fun release() {
+        if (preparedSurface != null) passiveReleased = true
+        preparedSurface?.detach(this)
         unobserve()
         clear()
         source = null
         readyListener = null
     }
     private fun observe() {
+        if (!ownsSurface()) return
         val producer = source as? GlassContentRevisionSource ?: return
         if (!surface.isAttachedToWindow) return
         val tree = surface.viewTreeObserver
@@ -198,7 +254,10 @@ internal class ReaderMenuRenderNodeRenderer(
     private fun markReady(value: Boolean) {
         if (ready == value) return
         ready = value
-        surface.post { if (ready == value && surface.isAttachedToWindow) readyListener?.invoke(value) }
+        surface.post {
+            if (ownsSurface() && ready == value && surface.isAttachedToWindow)
+                readyListener?.invoke(value)
+        }
     }
     private fun clear() {
         surface.removeCallbacks(wake)
@@ -241,6 +300,7 @@ internal class ReaderMenuRenderNodeRenderer(
      * when the child is occluded. It never posts itself or requests a frame
      * at idle. Only a successful fresh recording or one pending damage does. */
     private fun captureActual() {
+        if (!ownsSurface()) return
         val content = source ?: run { state("NO_SOURCE"); return }
         val producer = content as? GlassContentRevisionSource
             ?: run { state("NO_REVISION_SOURCE"); if (ready) clear(); return }
@@ -417,6 +477,7 @@ internal class ReaderMenuRenderNodeRenderer(
     }
 
     private fun drawCached(canvas: Canvas) {
+        if (!ownsSurface()) return
         if (!canvas.isHardwareAccelerated || !host.isShown) return
         val content = source ?: return
         val crop=sample ?: return

@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import android.os.Bundle
 import android.view.View
+import android.widget.Toast
 import androidx.compose.runtime.Composable
 import io.legado.app.ui.config.compose.SettingItemSpec
 import com.jaredrummler.android.colorpicker.ColorPickerDialog
@@ -62,6 +63,17 @@ class ThemeConfigFragment : ComposeSettingFragment(), ColorPickerDialogListener 
     override fun buildPageSpec(): SettingPageSpec = destinationPageSpec(selectedSection)
 
     override fun normalizeTargetKey(rawKey: String): String = AppearanceSettingsRoutes.canonicalKey(rawKey)
+
+    override val reportMissingSearchTarget: Boolean = true
+
+    override fun onSearchTargetUnavailable() {
+        // The resolved appearance category stays open. No settings action, focus
+        // transfer, or secondary dialog is triggered by a missing search result.
+        val owner = context ?: return
+        if (!isResumed || view == null) return
+        Toast.makeText(owner, getString(R.string.appearance_search_target_unavailable, getString(titleRes)),
+            Toast.LENGTH_LONG).show()
+    }
 
     /** Canonical catalog remains complete. Root and child pages are projections of the
      * same callbacks, not cloned settings or a second preference store. */

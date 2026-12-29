@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="appearance_search_target_unavailable">此设置在当前外观配置下不可用。请在“%1$s”中查看相关设置。</string>
+</resources>

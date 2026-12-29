@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="appearance_search_target_unavailable">This setting is not available with the current appearance options. See related settings in %1$s.</string>
+</resources>
