@@ -40,7 +40,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Column
@@ -79,6 +78,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -1665,13 +1665,27 @@ class ReadMenu @JvmOverloads constructor(
         val platformNavigationBarBottom = platformStableBottomPx?.let { with(LocalDensity.current) { it.toDp() } }
         val navigationBarBottom = platformNavigationBarBottom ?: composeNavigationBarBottom
 
-        BoxWithConstraints(Modifier.fillMaxWidth()
+        // Constraints affect only the maximum measured height, not the content tree.
+        // Use Box to avoid a separate cold bottom-panel subcomposition in layout.
+        Box(Modifier.fillMaxWidth()
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
             .padding(start = 16.dp, end = 16.dp, bottom = 12.dp + navigationBarBottom),
             contentAlignment = Alignment.BottomCenter) {
         ReaderFloatingMenuSurface(
             style = style,
-            modifier = Modifier.heightIn(max = maxHeight * 0.66f).onSizeChanged(onSize),
+            modifier = Modifier.layout { measurable, constraints ->
+                // Same post-insets maximum and dp rounding as BoxWithConstraints
+                // maxHeight * 0.66f + heightIn; still respect incoming minima.
+                val constrained = if (constraints.hasBoundedHeight) {
+                    val cap = (constraints.maxHeight.toDp() * 0.66f).roundToPx()
+                        .coerceIn(constraints.minHeight, constraints.maxHeight)
+                    constraints.copy(maxHeight = cap)
+                } else constraints
+                val placeable = measurable.measure(constrained)
+                layout(placeable.width, placeable.height) {
+                    placeable.placeRelative(0, 0)
+                }
+            }.onSizeChanged(onSize),
             backdrop = backdrop,
             foregroundModifier = foregroundModifier,
             onBounds = { coordinates ->
@@ -1769,7 +1783,7 @@ class ReadMenu @JvmOverloads constructor(
                 }
             }
         }
-        } // BoxWithConstraints: compact-height screens can scroll all actions.
+        } // The capped surface still scrolls on compact-height screens.
     }
 
     private fun menuBaseColor(): Int = if (immersiveMenu && !ReadBook.usesPageTemplate()) {
