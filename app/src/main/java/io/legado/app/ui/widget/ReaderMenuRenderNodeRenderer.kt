@@ -20,6 +20,11 @@ import kotlin.math.floor
 import kotlin.math.min
 import kotlin.math.sqrt
 
+internal object ReaderMenuMaskedStrongEffectExperiment {
+    // Never a user preference or release behavior. Only the owned, offline
+    // disposable performance instrumentation fixture may opt in.
+    @Volatile internal var enabled = false
+}
 /** Opt-in reader menu renderer. Record real sibling content once, then blend
  * weak and strong blur on the same bounded reduced-resolution nodes. Four
  * logical pixel planes (raw, weak, strong, mask blend) incl halo are charged;
@@ -65,6 +70,10 @@ internal class ReaderMenuRenderNodeRenderer(
     private var firstRecordDurationNs = 0L
     private var lastRecordStartedNs = 0L
     private var lastRecordDurationNs = 0L
+    private var firstMaskMode: String? = null
+    private var firstMaskExtentPx: Float? = null
+    private var lastMaskMode: String? = null
+    private var lastMaskExtentPx: Float? = null
     private val wake = Runnable { wakeFrame() }
     private val damage = Runnable { scheduleDamage() }
     private fun wakeFrame() {
@@ -114,7 +123,8 @@ internal class ReaderMenuRenderNodeRenderer(
     override val captureDiagnostics get() = NativeGlassCaptureDiagnostics(
         (source as? GlassContentRevisionSource)?.glassContentRevision, revision, 0, 0, 0,
         if (BuildConfig.DEBUG && captures > 0 && lastRecordStartedNs > 0L) ReaderNativeRecordTiming(
-            firstRecordStartedNs,firstRecordDurationNs,lastRecordStartedNs,lastRecordDurationNs,captures) else null)
+            firstRecordStartedNs,firstRecordDurationNs,lastRecordStartedNs,lastRecordDurationNs,captures,
+            firstMaskMode,firstMaskExtentPx,lastMaskMode,lastMaskExtentPx) else null)
     /** A readiness bit/revision alone is insufficient: drawCached also rejects
      * a moved target or absent node. Check its exact current placed rectangle,
      * blur, attached hardware/source and actual recorded layer before the
@@ -285,6 +295,8 @@ internal class ReaderMenuRenderNodeRenderer(
                 val sx=w.toFloat()/crop.width()
                 val sy=h.toFloat()/crop.height()
                 var stage = "RAW"
+                var maskMode: String? = null
+                var maskExtentPx: Float? = null
                 captureInProgress = true
                 val recordStartedNs = if (BuildConfig.DEBUG) System.nanoTime() else 0L
                 val result=try { runCatching {
@@ -297,18 +309,18 @@ internal class ReaderMenuRenderNodeRenderer(
                         producer.withGlassProxyRecord { content.draw(record) }
                     } finally { raw.endRecording() }
 
-                    fun effect(targetNode: RenderNode, factor: Float) {
+                    fun effect(targetNode: RenderNode, factor: Float): RenderEffect {
                         targetNode.setPosition(0,0,w,h)
                         val layer = targetNode.beginRecording(w,h)
                         try { layer.drawRenderNode(raw) } finally { targetNode.endRecording() }
-                        targetNode.setRenderEffect(RenderEffect.createBlurEffect(
+                        return RenderEffect.createBlurEffect(
                             (blur*sx*factor).coerceAtLeast(.01f),
-                            (blur*sy*factor).coerceAtLeast(.01f),Shader.TileMode.CLAMP))
+                            (blur*sy*factor).coerceAtLeast(.01f),Shader.TileMode.CLAMP)
                     }
                     stage = "WEAK"
-                    effect(weak,.26f)
+                    weak.setRenderEffect(effect(weak,.26f))
                     stage = "STRONG"
-                    effect(strong,1f)
+                    val strongBlur = effect(strong,1f)
                     stage = "BLEND"
 
                     // In reduced-resolution coordinates only. No full-size
@@ -319,19 +331,49 @@ internal class ReaderMenuRenderNodeRenderer(
                     val extent = (span*sy).coerceAtLeast(1f)
                     val y0 = if(edgeFromTop) edge else edge-extent
                     val y1 = y0+extent
-                    maskPaint.shader = LinearGradient(0f,y0,0f,y1,
+                    val mask = LinearGradient(0f,y0,0f,y1,
                         if(edgeFromTop) 0x00000000 else 0xff000000.toInt(),
                         if(edgeFromTop) 0xff000000.toInt() else 0x00000000,
                         Shader.TileMode.CLAMP)
+                    // Same local gradient and blur halo, but mask before
+                    // layer upsampling. This changes finite sampling order
+                    // and is a diagnostic candidate, not pixel identity.
+                    val experiment = BuildConfig.DEBUG && ReaderMenuMaskedStrongEffectExperiment.enabled
+                    val fused = if (experiment && extent.isFinite() && extent >= 32f) {
+                        runCatching {
+                            strong.setRenderEffect(RenderEffect.createBlendModeEffect(strongBlur,
+                                RenderEffect.createShaderEffect(mask), BlendMode.DST_IN))
+                        }.isSuccess
+                    } else false
+                    if (experiment) {
+                        maskExtentPx = extent
+                        maskMode = when {
+                            fused -> "FUSED"
+                            extent < 32f -> "ORIGINAL_SHORT_SPAN"
+                            else -> "ORIGINAL_CREATION_FAILED"
+                        }
+                    }
+                    if (!fused) strong.setRenderEffect(strongBlur)
+                    maskPaint.shader = if (fused) null else mask
                     node.setPosition(0,0,w,h)
                     val blend = node.beginRecording(w,h)
                     try {
                         blend.drawRenderNode(weak)
-                        val layer = blend.saveLayer(0f,0f,w.toFloat(),h.toFloat(),null)
-                        try {
-                            blend.drawRenderNode(strong)
-                            blend.drawRect(0f,0f,w.toFloat(),h.toFloat(),maskPaint)
-                        } finally { blend.restoreToCount(layer) }
+                        if (fused) {
+                            // Single strong draw, exact full crop; no split
+                            // clip or duplicate filter ROI/cache eviction.
+                            val cropClip = blend.save()
+                            try {
+                                blend.clipRect(0,0,w,h)
+                                blend.drawRenderNode(strong)
+                            } finally { blend.restoreToCount(cropClip) }
+                        } else {
+                            val layer = blend.saveLayer(0f,0f,w.toFloat(),h.toFloat(),null)
+                            try {
+                                blend.drawRenderNode(strong)
+                                blend.drawRect(0f,0f,w.toFloat(),h.toFloat(),maskPaint)
+                            } finally { blend.restoreToCount(layer) }
+                        }
                     } finally { node.endRecording() }
                     if (BuildConfig.DEBUG && changedGeometry) Log.d("LegadoReaderMenuGlass",
                         "gradientNode=${w}x$h planes=$planeCount charge=$charge budget=$budget " +
@@ -347,7 +389,11 @@ internal class ReaderMenuRenderNodeRenderer(
                 if (BuildConfig.DEBUG) {
                     lastRecordStartedNs = recordStartedNs
                     lastRecordDurationNs = (System.nanoTime()-recordStartedNs).coerceAtLeast(0L)
+                    lastMaskMode = maskMode
+                    lastMaskExtentPx = maskExtentPx
                     if (captures == 0) {
+                        firstMaskMode = lastMaskMode
+                        firstMaskExtentPx = lastMaskExtentPx
                         firstRecordStartedNs = lastRecordStartedNs
                         firstRecordDurationNs = lastRecordDurationNs
                     }

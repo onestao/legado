@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Exact offline synthetic role-sheet UI/Room fixture only, never real service/audio.
+# Exact offline synthetic in-reader PCM/role receipt fixture only, no real provider or device.
 # Unified host has already verified and installed the exact signed app/test pair.
 set -euo pipefail
 [[ "$#" == 2 && -z "${PYTHONOPTIMIZE:-}" ]]
@@ -58,7 +58,8 @@ installed_test="$(installed_sha "$PKG.test")"
 } > "$OUT/run-identity.txt"
 shell pm list instrumentation | grep -Fx "instrumentation:$PKG.test/androidx.test.runner.AndroidJUnitRunner (target=$PKG)"
 # Verify the same disposable guest/pair around owned evidence and cleanup
-# batches. No settings mutation or screen-unlock operation in this wrapper.
+# batches. Only scoped notification/battery prerequisites may change on a
+# positively identified single-user disposable emulator; no overlay grant or unlock.
 identity() {
     single_guest && [[ "$(shell getprop ro.build.fingerprint)" == "$fingerprint" &&
         "$(shell cat /proc/sys/kernel/random/boot_id)" == "$boot" ]] &&
@@ -125,6 +126,106 @@ shell "run-as $PKG sh -c 'umask 077; set -C; printf %s $token > $OWNER'"
 owned() { identity && offline && shell run-as "$PKG" test -f "$OWNER" &&
     shell run-as "$PKG" test ! -L "$OWNER" && [[ "$(shell run-as "$PKG" cat "$OWNER")" == "$token" ]]; }
 evidence_removed=0
+notify_before=
+battery_before=
+notify_mutation_armed=0
+battery_mutation_armed=0
+permission_snapshot_ready=0
+PERMISSION_PROOF="$OUT/service-permission-prerequisites.txt"
+one_user() {
+    local listing rows
+    listing="$(shell pm list users)" || return 1
+    rows="$(printf '%s\n' "$listing" | grep -E '^[[:space:]]*UserInfo\{' || true)"
+    [[ "$(printf '%s\n' "$rows"|wc -l)" == 1 && "$rows" =~ ^[[:space:]]*UserInfo\{0: ]]
+}
+# Read only the exact package's user-0 POST_NOTIFICATIONS state. A missing
+# runtime row on a fresh target-36 package is normalized to denied/no flags;
+# any unexpected section/shape fails closed. Never emit the package dump.
+notification_state() {
+    local dump
+    dump="$(shell dumpsys package "$PKG")" || return 1
+    printf '%s\n' "$dump" | python3 -c '
+import re,sys
+pkg=sys.argv[1]
+text=sys.stdin.read()
+assert 0 < len(text) <= 1048576
+lines=text.splitlines()
+headers=[i for i,x in enumerate(lines) if re.fullmatch(r"  Package \["+re.escape(pkg)+r"\] \([0-9a-f]+\):",x)]
+assert len(headers)==1
+i=headers[0]+1
+block=[]
+while i<len(lines) and lines[i].startswith("    "):
+    block.append(lines[i]); i+=1
+assert block.count("    requested permissions:")==1
+assert block.count("      android.permission.POST_NOTIFICATIONS")==1
+assert block.count("      android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS")==1
+users=[x for x in block if re.match(r"^    User \d+:",x)]
+assert len(users)==1 and re.match(r"^    User 0: .*\binstalled=true\b",users[0])
+runtime=[i for i,x in enumerate(block) if x=="      runtime permissions:"]
+assert len(runtime)<=1
+entries=[(i,x) for i,x in enumerate(block) if re.match(r"^\s+android\.permission\.POST_NOTIFICATIONS:",x)]
+assert len(entries)<=1
+if not entries:
+    print("false|")
+else:
+    j,row=entries[0]
+    assert runtime and j>runtime[0] and all(x.startswith("        ") for x in block[runtime[0]+1:j+1])
+    m=re.fullmatch(r"        android\.permission\.POST_NOTIFICATIONS: granted=(true|false), flags=\[([A-Z_ |]*)\]",row)
+    assert m
+    flags="".join(m.group(2).split())
+    print(m.group(1)+"|"+flags)
+' "$PKG"
+}
+# Query exact *user* power whitelist membership, cross-check the full listing
+# only in memory. A test APK must not be in either system allowlist.
+battery_state() {
+    local listing direct from_list
+    listing="$(shell cmd deviceidle whitelist)" || return 1
+    direct="$(shell cmd deviceidle whitelist "=$PKG")" || return 1
+    [[ "$direct" == true || "$direct" == false ]] || return 1
+    from_list="$(printf '%s\n' "$listing" | awk -F, -v pkg="$PKG" '
+        BEGIN { rows=0; users=0; bad=0 }
+        NF==3 && $1 ~ /^(system-excidle|system|user)$/ && $2 ~ /^[A-Za-z0-9_.]+$/ && $3 ~ /^[0-9]+$/ {
+            rows++
+            if($2==pkg){ if($1=="user") users++; else bad=1 }
+            next
+        }
+        {bad=1}
+        END {if(bad || rows==0 || users>1) exit 1; print users==1?"true":"false"}
+    ')" || return 1
+    [[ "$direct" == "$from_list" ]] || return 1
+    printf '%s\n' "$direct"
+}
+restore_service_permissions() {
+    local failed=0 current after_n=UNAVAILABLE after_b=UNAVAILABLE
+    [[ "$permission_snapshot_ready" == 1 ]] || return 1
+    if owned && one_user; then
+        if [[ "$battery_mutation_armed" == 1 ]]; then
+            current="$(battery_state)" || { current=UNAVAILABLE; failed=1; }
+            if [[ "$current" == true ]]; then
+                if owned && one_user; then
+                    shell cmd deviceidle whitelist "-$PKG" >/dev/null || failed=1
+                else failed=1; fi
+            elif [[ "$current" != false ]]; then failed=1; fi
+        fi
+        if [[ "$notify_mutation_armed" == 1 ]]; then
+            current="$(notification_state)" || { current=UNAVAILABLE; failed=1; }
+            if [[ "$current" == true\|* ]]; then
+                if owned && one_user; then
+                    shell pm revoke --user 0 "$PKG" android.permission.POST_NOTIFICATIONS >/dev/null || failed=1
+                else failed=1; fi
+            elif [[ "$current" != "$notify_before" ]]; then failed=1; fi
+        fi
+        if owned && one_user; then
+            after_n="$(notification_state)" || { after_n=UNAVAILABLE; failed=1; }
+            after_b="$(battery_state)" || { after_b=UNAVAILABLE; failed=1; }
+        else failed=1; fi
+    else failed=1; fi
+    [[ "$after_n" == "$notify_before" && "$after_b" == "$battery_before" ]] || failed=1
+    printf 'notification_mutation_armed=%s\nbattery_mutation_armed=%s\nnotification_after=%s\nbattery_user_allowlist_after=%s\nrestored=%s\n' \
+        "$notify_mutation_armed" "$battery_mutation_armed" "$after_n" "$after_b" "$((1-failed))" >> "$PERMISSION_PROOF"
+    [[ "$failed" == 0 ]]
+}
 cleanup() {
     local rc=$? failed=0 removed=0 same=0 off=0
     trap - EXIT INT TERM
@@ -136,6 +237,7 @@ cleanup() {
         keyguard_clear || failed=1
         wakefulness > "$OUT/wakefulness-after.txt" || failed=1
         [[ "$(cat "$OUT/wakefulness-after.txt")" == Awake ]] || failed=1
+        restore_service_permissions || failed=1
         if owned; then
             shell run-as "$PKG" rm "$OWNER" && shell run-as "$PKG" test ! -e "$OWNER" && removed=1
             [[ "$removed" == 1 ]] || failed=1
@@ -156,6 +258,31 @@ owned && keyguard_clear || exit 1
 [[ "$(wakefulness)" == Awake ]]
 shell run-as "$PKG" test ! -e "$GUEST"
 shell run-as "$PKG" test ! -L "$GUEST"
+# BaseService asks notification and battery permissions on every creation.
+# Admit only the documented fixture prerequisites after identity and owner
+# proof; leave all other permissions, app ops, and system settings untouched.
+owned && keyguard_clear && one_user || exit 1
+notify_before="$(notification_state)"
+battery_before="$(battery_state)"
+[[ "$notify_before" == true\|* || "$notify_before" == 'false|' ]]
+[[ "$battery_before" == false || "$battery_before" == true ]]
+printf 'notification_before=%s\nbattery_user_allowlist_before=%s\n' "$notify_before" "$battery_before" > "$PERMISSION_PROOF"
+permission_snapshot_ready=1
+if [[ "$notify_before" == 'false|' ]]; then
+    owned && keyguard_clear && one_user || exit 1
+    notify_mutation_armed=1
+    shell pm grant --user 0 "$PKG" android.permission.POST_NOTIFICATIONS >/dev/null
+fi
+if [[ "$battery_before" == false ]]; then
+    owned && keyguard_clear && one_user || exit 1
+    battery_mutation_armed=1
+    shell cmd deviceidle whitelist "+$PKG" >/dev/null
+fi
+owned && keyguard_clear && one_user || exit 1
+notify_admitted="$(notification_state)"
+battery_admitted="$(battery_state)"
+printf 'notification_admitted=%s\nbattery_user_allowlist_admitted=%s\n' "$notify_admitted" "$battery_admitted" >> "$PERMISSION_PROOF"
+[[ "$notify_admitted" == true\|* && "$battery_admitted" == true ]]
 METHOD='io.legado.app.ui.book.read.PlayerRoleSpeakingDeviceTest#actualLocalPcmRoleSpeakingReceiptAndPlayerMarker'
 set +e
 timeout --kill-after=15 480 "${ADB[@]}" shell -T am instrument -w -r \

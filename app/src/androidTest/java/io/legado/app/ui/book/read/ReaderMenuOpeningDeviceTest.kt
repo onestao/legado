@@ -40,6 +40,7 @@ import io.legado.app.model.localBook.LocalBook
 import io.legado.app.service.AudioPlayService
 import io.legado.app.service.BaseReadAloudService
 import io.legado.app.ui.widget.StableLiquidGlassView
+import io.legado.app.ui.widget.ReaderMenuMaskedStrongEffectExperiment
 import io.legado.app.utils.FileDoc
 import io.legado.app.utils.defaultSharedPreferences
 import org.json.JSONArray
@@ -379,7 +380,14 @@ class ReaderMenuOpeningDeviceTest {
     private fun perfNative(r:ReaderMenuOpeningRecording?):Any=r?.let{record->record.debugTiming?.let{t->JSONObject()
         .put("firstStartedNs",t.firstStartedNs).put("firstDurationNs",t.firstDurationNs)
         .put("admittedStartedNs",t.admittedStartedNs).put("admittedDurationNs",t.admittedDurationNs)
-        .put("successfulCaptures",t.successfulCaptures).put("admittedCaptureCount",record.captures)}}?:JSONObject.NULL
+        .put("successfulCaptures",t.successfulCaptures).put("admittedCaptureCount",record.captures).apply {
+            if (t.firstMaskMode != null || t.admittedMaskMode != null) {
+                put("firstMaskMode",t.firstMaskMode ?: JSONObject.NULL)
+                put("firstMaskExtentPx",t.firstMaskExtentPx ?: JSONObject.NULL)
+                put("admittedMaskMode",t.admittedMaskMode ?: JSONObject.NULL)
+                put("admittedMaskExtentPx",t.admittedMaskExtentPx ?: JSONObject.NULL)
+            }
+        }}}?:JSONObject.NULL
 
     @Test fun actualNormalReaderGlassFirstOpenAndReopenNoWhiteFlash()=runOpening(false)
     @Test fun actualNormalReaderPopupPerformanceTwoOpenings()=runOpening(true)
@@ -399,6 +407,10 @@ class ReaderMenuOpeningDeviceTest {
                 marker.canonicalFile.parentFile==ctx.dataDir.canonicalFile&&marker.readText(Charsets.US_ASCII)==owner)
         }
         requirePerformanceOwner()
+        val maskExperimentArg=InstrumentationRegistry.getArguments().getString("reader_performance_masked_effect")
+        require(maskExperimentArg==null || (io.legado.app.BuildConfig.DEBUG && performanceOnly && maskExperimentArg=="fused-v1"))
+        val maskExperiment=maskExperimentArg=="fused-v1"
+        check(!ReaderMenuMaskedStrongEffectExperiment.enabled)
         val parent=File(ctx.filesDir.canonicalFile,"visual-device-instrumentation")
         if(performanceOnly)check(!java.nio.file.Files.isSymbolicLink(parent.toPath())&&parent.canonicalFile.parentFile==ctx.filesDir.canonicalFile)
         val out=if(performanceOnly)File(parent,"reader-menu-performance") else File(ctx.filesDir,"visual-device-instrumentation/reader-menu-opening")
@@ -444,6 +456,9 @@ class ReaderMenuOpeningDeviceTest {
             for(surface in listOf(UiGlassSurface.READER_TOP,UiGlassSurface.READER_BOTTOM)){
                 assertEquals(UiGlassSurfaceSettings(UiGlassBlurStrength.HIGH,39),UiDesignPreferences.readGlassSurface(ctx,surface))
             }
+            requirePerformanceOwner()
+            check(!ReaderMenuMaskedStrongEffectExperiment.enabled)
+            ReaderMenuMaskedStrongEffectExperiment.enabled=maskExperiment
             val entry=Intent(ctx,ReadBookActivity::class.java).putExtra("bookUrl",book.bookUrl)
                 .putExtra("inBookshelf",true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             ActivityScenario.launch<ReadBookActivity>(entry).use{scenario->
@@ -843,6 +858,9 @@ class ReaderMenuOpeningDeviceTest {
             assertEquals(2,records.length());assertEquals(2,trace.length());check(if(performanceOnly)cancelled===JSONObject.NULL else cancelled is JSONObject);check(offline())
             if(performanceOnly){assertEquals(2,performance.length());persistPerf()}
         }finally{
+            // Clear experiment even when strict optical/timing assertion or
+            // subsequent cleanup fails; ordinary reader remains baseline.
+            ReaderMenuMaskedStrongEffectExperiment.enabled=false
             main("restore reader fixture"){
                 AppConfig.textReadEngine=oldEngine;AppConfig.isEInkMode=oldEink;AppConfig.themeMode=oldTheme
                 UiDesignPreferences.write(ctx,oldDesign);UiDesignPreferences.writeGlassBlur(ctx,oldBlur)

@@ -1,6 +1,8 @@
 package io.legado.app.ui.book.read
 
 import android.app.KeyguardManager
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Rect
@@ -12,12 +14,14 @@ import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
 import android.os.SystemClock
+import android.provider.Settings
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inspector.WindowInspector
 import androidx.compose.ui.platform.ViewRootForTest
+import androidx.core.app.NotificationManagerCompat
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getAllSemanticsNodes
@@ -53,6 +57,7 @@ import io.legado.app.help.readaloud.speech.SpeechVoiceCatalogRepository
 import io.legado.app.help.readaloud.speech.SpeechVoiceGroupRepository
 import io.legado.app.help.readaloud.speech.TtsEngineMetadataStore
 import io.legado.app.help.readaloud.speech.SpeechRoute
+import io.legado.app.lib.permission.PermissionActivity
 import io.legado.app.model.ReadAloud
 import io.legado.app.model.ReadBook
 import io.legado.app.model.localBook.LocalBook
@@ -373,11 +378,31 @@ class PlayerRoleSpeakingDeviceTest {
         val visible=visibleTarget(reader,"player-feature-characters",true)!=null
         return main("bounded owned role panel diagnostics") {
             val focused=WindowInspector.getGlobalWindowViews().filter{it.hasWindowFocus()&&it.isShown&&it.isAttachedToWindow}
+            // Classify only known, exact app-owned window types. No raw view,
+            // activity name, bounds, displayed text or external app identity.
+            fun focusedKind():String {
+                val window=focused.singleOrNull()?:return "NONE_OR_MULTIPLE"
+                if(window===panel.rootView)return "OWNED_READER"
+                var current:Context?=window.context
+                repeat(8){
+                    val candidate=current?:return "OTHER_OR_UNRESOLVED"
+                    if(candidate is PermissionActivity)return "APP_PERMISSION_ACTIVITY"
+                    if(candidate===reader)return "OTHER_READER_WINDOW"
+                    current=(candidate as? ContextWrapper)?.baseContext?.takeUnless{it===candidate}
+                }
+                return "OTHER_OR_UNRESOLVED"
+            }
             val panelRoots=roots(panel)
             val nodes=panelRoots.flatMap{it.semanticsOwner.getAllSemanticsNodes(false)}
             val feature=nodes.filter{it.config.getOrNull(SemanticsProperties.TestTag)=="player-feature-characters"}
             JSONObject().put("ownedReader",ReadBook.callBack===reader).put("readerFocused",reader.hasWindowFocus())
                 .put("focusedWindows",focused.size).put("panelOwnsFocusedWindow",focused.singleOrNull()===panel.rootView)
+                .put("focusedWindowKind",focusedKind()).put("readerLifecycle",reader.lifecycle.currentState.name)
+                .put("drawOverlaysAllowed",Settings.canDrawOverlays(ctx))
+                .put("notificationsEnabled",NotificationManagerCompat.from(ctx).areNotificationsEnabled())
+                .put("batteryOptimizationExempt",power.isIgnoringBatteryOptimizations(ctx.packageName))
+                .put("floatingBallEnabled",AppConfig.showReadAloudFloatingBall)
+                .put("floatingBallRawEnabled",ctx.defaultSharedPreferences.getBoolean(PreferKey.showReadAloudFloatingBall,true))
                 .put("panelAttached",panel.isAttachedToWindow).put("panelShown",panel.isShown)
                 .put("panelExpanded",state.expanded).put("panelForeground",state.foregroundActive)
                 .put("panelPhase",state.panelPhase.name).put("panelRoleEnabled",state.multiRoleEnabled)
@@ -417,6 +442,17 @@ class PlayerRoleSpeakingDeviceTest {
         require(Build.VERSION.SDK_INT==36&&(Build.FINGERPRINT.lowercase().contains("generic")||Build.MODEL.lowercase().contains("sdk")))
         check(fixtureOwner()&&!AiTaskKeepAlive.hasActiveTasksForRestore()&&ReadBook.book==null&&ReadBook.callBack==null&&
             !BaseReadAloudService.isRun&&!AudioPlayService.isRun&&!audio.isMusicActive)
+        // BaseService checks these on creation. Host must admit only this
+        // disposable test package, not interact with a permission Activity.
+        fun servicePermissionsReady() {
+            check(NotificationManagerCompat.from(ctx).areNotificationsEnabled()) {
+                "Exact fixture notifications not admitted"
+            }
+            check(power.isIgnoringBatteryOptimizations(ctx.packageName)) {
+                "Exact fixture battery exemption not admitted"
+            }
+        }
+        servicePermissionsReady()
         check(AppConfig.aiProviderList.isEmpty()&&AppConfig.aiModelConfigList.isEmpty()&&
             TtsPluginManager.allProviders(includeDisabled=true).isEmpty()) { "non-fresh provider admission" }
         check(!out.exists()&&out.mkdirs())
@@ -457,7 +493,8 @@ class PlayerRoleSpeakingDeviceTest {
             PreferKey.aiReadAloudAudioModelId,PreferKey.aiReadAloudAudioBackupModelId,PreferKey.aiAssistantEnabled,
             PreferKey.aiReadAloudRoleEnabled,PreferKey.aiReadAloudNextPreanalysis,PreferKey.aiReadAloudBgmEnabled,
             PreferKey.aiReadAloudRoleMode,PreferKey.aiReadAloudRoleFirstResponseTimeoutSeconds,
-            PreferKey.aiReadAloudAutoCreateCharacters,PreferKey.aiReadAloudAutoCreateAvatar,PreferKey.readAloudAutoExpandPlayer)
+            PreferKey.aiReadAloudAutoCreateCharacters,PreferKey.aiReadAloudAutoCreateAvatar,PreferKey.readAloudAutoExpandPlayer,
+            PreferKey.showReadAloudFloatingBall)
         val saved=pref.all.filterKeys{it in keys}
         val archiveBefore=bundled.associate{it.id to TtsEngineMetadataStore.isHttpArchived(it.id)}
         val oldEngine=AppConfig.textReadEngine;val oldHttp=ReadAloud.httpTTS
@@ -554,6 +591,9 @@ class PlayerRoleSpeakingDeviceTest {
                     .putBoolean(PreferKey.aiReadAloudNextPreanalysis,false).putBoolean(PreferKey.aiReadAloudBgmEnabled,false)
                     .putBoolean(PreferKey.aiReadAloudAutoCreateCharacters,false).putBoolean(PreferKey.aiReadAloudAutoCreateAvatar,false)
                     .putBoolean(PreferKey.readAloudAutoExpandPlayer,false)
+                    // This lane tests the in-reader panel, not the optional
+                    // system floating ball or its permission Activity.
+                    .putBoolean(PreferKey.showReadAloudFloatingBall,false)
                     .putString(PreferKey.ttsEngine,primary.id.toString()).commit()
                 AppConfig.textReadEngine=TextReadEnginePolicy.NATIVE
                 LocalConfig.edit().putInt("readHelpVersion",1).putInt("readMenuHelpVersion",1).commit()
@@ -683,7 +723,10 @@ class PlayerRoleSpeakingDeviceTest {
             check(server.rows().isEmpty()&&!audio.isMusicActive&&fixtureOwner())
             phase="start_exact_local_service"
             exactLocalRoutes()
+            check(!AppConfig.showReadAloudFloatingBall&&!pref.getBoolean(PreferKey.showReadAloudFloatingBall,true))
             main("start real explicit local service"){
+                servicePermissionsReady()
+                check(!AppConfig.showReadAloudFloatingBall&&!pref.getBoolean(PreferKey.showReadAloudFloatingBall,true))
                 check(ReadAloud.refreshReadAloudClass()==HttpReadAloudService::class.java&&ReadAloud.httpTTS?.id==primary.id&&ReadAloud.httpTTS?.url==primary.url)
                 ReadAloud.play(ownedReader,play=true,pageIndex=0,startPos=0)
             }

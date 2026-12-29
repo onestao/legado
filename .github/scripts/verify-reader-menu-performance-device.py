@@ -22,17 +22,26 @@ def pacing(rows,complete):
             'firstDrawFrameCount':sum(r['firstDrawFrame']==1 for r in rows),
             'vsyncDelayNs':distribution([r['actualVsyncNs']-r['vsyncNs'] for r in rows if r['vsyncNs']>=0 and r['actualVsyncNs']>=r['vsyncNs']]),
             **{k:distribution([r[k] for r in rows if r[k]>=0]) for k in ('totalNs','layoutNs','drawNs','syncNs','commandNs','swapNs','gpuNs','deadlineNs') }}
-def native(r,old,lo,hi):
-    assert isinstance(r,dict) and set(r)==NATIVE
+MASK_FIELDS={'firstMaskMode','firstMaskExtentPx','admittedMaskMode','admittedMaskExtentPx'}
+def native(r,old,lo,hi,masked_effect=False):
+    assert isinstance(r,dict) and set(r)==(NATIVE|MASK_FIELDS if masked_effect else NATIVE)
     first=number(r['firstStartedNs'],lo,hi);fd=number(r['firstDurationNs'],0,hi-lo)
     last=number(r['admittedStartedNs'],first,hi);ld=number(r['admittedDurationNs'],0,hi-lo)
     assert first+fd<=hi and last+ld<=hi
     assert number(r['successfulCaptures'],1)==r['admittedCaptureCount']==old['captures']
     if r['successfulCaptures']==1:assert first==last and fd==ld
     else:assert first+fd<=last
+    if masked_effect:
+        for prefix in ('first','admitted'):
+            mode=r[prefix+'MaskMode'];extent=r[prefix+'MaskExtentPx']
+            assert type(extent) in (int,float) and math.isfinite(extent) and 1<=extent<=1000
+            assert mode in {'FUSED','ORIGINAL_SHORT_SPAN','ORIGINAL_CREATION_FAILED'}
+            assert (mode=='ORIGINAL_SHORT_SPAN')==(extent<32)
+        if r['successfulCaptures']==1:
+            assert r['firstMaskMode']==r['admittedMaskMode'] and r['firstMaskExtentPx']==r['admittedMaskExtentPx']
     return r
 
-def analyze(perf,opening):
+def analyze(perf,opening,masked_effect=False):
     assert set(perf)=={'scope','opens'} and perf['scope']=='ACTUAL_TWO_OPENING_WINDOW_FRAME_METRICS_DIAGNOSTIC_ONLY'
     assert len(perf['opens'])==len(opening['opens'])==len(opening['diagnostics'])==2
     results=[]
@@ -59,8 +68,8 @@ def analyze(perf,opening):
         plan=number(o['positivePlanMs'],max(o['topMeasureMs'],o['bottomMeasureMs']),first)
         stage=d['stagesAtFirst'];assert o['topMeasureMs']==stage['topMeasure']['atMs'] and o['bottomMeasureMs']==stage['bottomMeasure']['atMs'] and plan==stage['positivePlanMs']
         proof=stage['drawProof'];upper=ns(first)+2_000_000
-        nt=native(o['topNative'],proof['top'],max(0,ns(start)-2_000_000),upper)
-        nb=native(o['bottomNative'],proof['bottom'],max(0,ns(start)-2_000_000),upper)
+        nt=native(o['topNative'],proof['top'],max(0,ns(start)-2_000_000),upper,masked_effect)
+        nb=native(o['bottomNative'],proof['bottom'],max(0,ns(start)-2_000_000),upper,masked_effect)
         through=number(o['observedThroughNs'],ns(settled)-2_000_000)
         wm=o['windowMetrics'];assert set(wm)=={'drained','dropped','overflow','frames'} and type(wm['drained']) is bool
         dropped=number(wm['dropped']);overflow=number(wm['overflow']);rows=wm['frames'];assert isinstance(rows,list) and len(rows)<=120
@@ -87,7 +96,7 @@ def analyze(perf,opening):
             'beforeFirstCommit':pacing(pre,complete),'animationWindow':pacing(anim,complete)})
     return results
 
-def verify(root,transcript):
+def verify(root,transcript,masked_effect=False):
     root=Path(root);transcript=Path(transcript)
     assert not root.is_symlink() and root.is_dir() and not transcript.is_symlink() and 0<transcript.stat().st_size<=65536
     for p in root.iterdir():assert p.is_file() and not p.is_symlink() and 0<p.stat().st_size<=25165824
@@ -95,9 +104,17 @@ def verify(root,transcript):
     gate=optical['verify'](root,performance_only=True,emit=False)
     perf=json.loads((root/'performance.json').read_text(),object_pairs_hook=optical['unique_dict'])
     opening=json.loads((root/'opening.json').read_text(),object_pairs_hook=optical['unique_dict'])
-    samples=analyze(perf,opening)
+    samples=analyze(perf,opening,masked_effect)
     available=all(r[p]['status']=='OBSERVED' for r in samples for p in ('beforeFirstCommit','animationWindow'))
-    return {'status':'SCOPED_CURRENT_DEVICE_GATE_PASS' if available else 'SCOPED_OPTICAL_PASS_PERFORMANCE_UNAVAILABLE','scope':'reader-menu-performance','method':M,'test_count':1,
+    # No FUSED claim unless both actual openings admitted a fused slot. A
+    # creation fallback can still pass optical baseline but not the experiment.
+    effect_observed=masked_effect and all(any(o[k]['admittedMaskMode']=='FUSED' for k in
+        ('topNativeSuccessfulCpuRecord','bottomNativeSuccessfulCpuRecord')) for o in samples)
+    status=('SCOPED_MASKED_EFFECT_NOT_OBSERVED' if masked_effect and not effect_observed else
+        'SCOPED_CURRENT_DEVICE_GATE_PASS' if available else 'SCOPED_OPTICAL_PASS_PERFORMANCE_UNAVAILABLE')
+    return {'status':status,'scope':'reader-menu-performance','method':M,'test_count':1,
+        **({'masked_effect_status':'OBSERVED' if effect_observed else 'NOT_OBSERVED',
+            'masked_effect_precision':'BOUNDED_IDEAL_NOT_PIXEL_IDENTICAL'} if masked_effect else {}),
         'diagnosticOnly':True,'frame_pacing_status':'OBSERVED' if available else 'UNAVAILABLE_OR_PARTIAL',
         'measurementBoundary':'API36 disposable fixture; actual Window FrameMetrics, not physical handset; screenshot/trace observation overhead included',
         'clockBoundaryUncertaintyNs':2000000,'full_release_acceptance':'NOT_EVALUATED','physical_predictive_acceptance':'NOT_EVALUATED',
@@ -105,5 +122,5 @@ def verify(root,transcript):
         'optical_existing_scope':gate,'performance':samples,'evidence_sha256':{p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(root.iterdir())},
         'instrumentation_sha256':hashlib.sha256(transcript.read_bytes()).hexdigest()}
 if __name__=='__main__':
-    assert len(sys.argv)==3
-    print(json.dumps(verify(sys.argv[1],sys.argv[2]),indent=2))
+    assert len(sys.argv)==3 or (len(sys.argv)==4 and sys.argv[3]=='--masked-effect-v1')
+    print(json.dumps(verify(sys.argv[1],sys.argv[2],len(sys.argv)==4),indent=2))

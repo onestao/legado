@@ -1,4 +1,4 @@
-# Scoped signed pair: reader performance instrumentation + speaking R4; only newly admitted scoped tests, no repeated prior device or full gate.
+# Scoped signed pair: only exact approved reader optimization/speaking R5 and optional new RSS device fixture. No JVM reruns, remount, full or device acceptance.
 name: Compose Incremental Signed Speaking Remount A12 (NOT FULL ACCEPTANCE)
 on:
   push:
@@ -44,15 +44,17 @@ jobs:
           import hashlib, json, os, pathlib, re, subprocess, zipfile
           def git(*args): return subprocess.check_output(["git",*args], text=True).strip()
           baseline="24b44b13be055dbe0c7117b4959b1f05f22a3a09"
-          before="55052eec9d6e4c28fdbcb04ce4157133be28372e"
+          before="579a2ac7bcae15199a5c02360a876901ec156d45"
           workflow=".github/workflows/compose-incremental-speaking-remount-a12-signed.yml"
-          expected={"app/src/main/java/io/legado/app/ui/book/read/ReadMenu.kt":["M","9404a9c4dce9d4601a0057b6bf87f08d23854e27"],"app/src/main/java/io/legado/app/ui/book/read/ReaderMenuGlass.kt":["M","5f6c77cd38b11fb51d3eb34b7d195dc905fa1970"],"app/src/main/java/io/legado/app/ui/widget/StableLiquidGlassView.kt":["M","34264ff7b46791e026cd1e245d3ae985e3b111ec"],"app/src/main/java/io/legado/app/ui/widget/ReaderMenuRenderNodeRenderer.kt":["M","f348df35bfa8eb9435b6fd853bcc495b0e82013b"],"app/src/androidTest/java/io/legado/app/ui/book/read/ReaderMenuOpeningDeviceTest.kt":["M","974adf85a2e43c94612d77a4b53037653c406c00"],"app/src/androidTest/java/io/legado/app/ui/book/read/PlayerRoleSpeakingDeviceTest.kt":["M","e97f5df6144b882e1c0527473af8a19811098ab9"],".github/scripts/verify-reader-menu-opening-device.py":["M","33e6ca4a93c1afb8c5e8051bbe57f8428cf9dd12"],".github/scripts/verify-reader-menu-performance-device.py":["A","1949999fd5e68fe3ff5c5b0a4786c95409cdc211"],".github/scripts/run-reader-menu-performance-device.sh":["A","25c5e390de5066a6f966fed377917693d2570876"],"app/src/main/java/io/legado/app/ui/rss/article/ReadRecordDialog.kt":["M","29a625659767f927f96f7ccf68df63018f7fd9c3"],"app/src/main/java/io/legado/app/ui/rss/article/RssArticlesFragment.kt":["M","7cdb96552b16dec179a6ee7736fc5ab8a7b3ee39"],"app/src/main/java/io/legado/app/ui/rss/article/RssArticlesViewModel.kt":["M","bd5c1dd14f98e5f0c0d2607d415b6a91da037d3d"],"app/src/main/java/io/legado/app/ui/rss/article/RssOwnedRoute.kt":["A","3d1b4f136bd80f1253de2d1b0c5c712e37441097"],"app/src/main/java/io/legado/app/ui/rss/article/RssOwnerLease.kt":["A","f97806885b8c089387fff0030235282b4915354d"],"app/src/main/java/io/legado/app/ui/rss/article/RssSortActivity.kt":["M","5cb2c79c5cdcd368c8212b3470fdd9399f5fc37b"],"app/src/main/java/io/legado/app/ui/rss/article/RssSortBackState.kt":["A","581ff492562cf4d6284e168af3a3db7e3b1df5c8"],"app/src/test/java/io/legado/app/ui/rss/article/RssOwnerLeaseTest.kt":["A","0f80f56a433b7660e907af6dd542dd2c45f108a4"],"app/src/test/java/io/legado/app/ui/rss/article/RssSortBackStateTest.kt":["A","8214553bffb3915f22788df19a6def423b0d8012"],"app/src/main/java/io/legado/app/ui/main/rss/RssFragment.kt":["M","4adb747a583be5ae7680743eed2dcaee76d8783e"]}
+          expected={".github/scripts/run-player-role-speaking-device.sh":["M","fefc390f2293d73a116a76a924a12a42559dc07b"],".github/scripts/run-reader-menu-performance-device.sh":["M","1cc25b31eca2519dc0c438c612c936968805563d"],".github/scripts/verify-reader-menu-performance-device.py":["M","22a63fd881c06273b27c1cd5e6906e99292f2ac5"],"app/src/androidTest/java/io/legado/app/ui/book/read/PlayerRoleSpeakingDeviceTest.kt":["M","152979027dcdba48ada1da02f4d1e3bf97850d10"],"app/src/androidTest/java/io/legado/app/ui/book/read/ReaderMenuOpeningDeviceTest.kt":["M","0dd64b1ef59e7b2df58a28a3fc6bfe6007fbf62c"],"app/src/main/java/io/legado/app/ui/widget/ReaderMenuRenderNodeRenderer.kt":["M","90b2147a3dcd96395397740f5c4d07562129cb69"],"app/src/main/java/io/legado/app/ui/widget/StableLiquidGlassView.kt":["M","1b6211f47b5b54cc302e136535892157ee2006f5"]}
           head=os.environ["GITHUB_SHA"]; tree=git("rev-parse","HEAD^{tree}")
           assert git("rev-parse","HEAD")==head
           assert git("rev-parse",baseline+"^{tree}")=="cf56ea149597d66497c459ed10d48af859e3341c"
-          assert git("rev-parse",before+"^{tree}")=="e23e1ad34b3a66d5417f51ec1a931367e227b870"
-          assert git("rev-parse",before+"^")=="61c74197e0d4cccd0027486a8d0b51046afb079c"
-          assert git("diff","--name-only","61c74197e0d4cccd0027486a8d0b51046afb079c",before,"--","app").strip()==""
+          assert git("rev-parse",before+"^{tree}")=="cf68ca0c305572a9078b407f30d0103aa1b5c273"
+          assert git("rev-parse",before+"^")=="b9e196f76f578642ba24c6806b018fa9181270a1"
+          assert git("rev-parse","b9e196f76f578642ba24c6806b018fa9181270a1^{tree}")=="289a0514ced00062b8fa99694a4e6cab8f93ab23"
+          assert set(git("diff","--name-only","b9e196f76f578642ba24c6806b018fa9181270a1",before).splitlines())=={".github/visual-device-pin.json",".github/workflows/visual-book-source-a10.yml"}
+          assert git("rev-parse",before+":"+workflow)=="e9036e500cbb69ca91585841c95cc3dc6e9d140f"
           assert subprocess.run(["git","merge-base","--is-ancestor",baseline,before],check=False).returncode==0
           event=json.loads(pathlib.Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
           assert event["before"]==before and event["head_commit"]["id"]==head
@@ -64,7 +66,7 @@ jobs:
               assert re.fullmatch("[0-9a-f]{40}",sha) and git("rev-parse",head+":"+path)==git("hash-object",path)==sha
               assert git("ls-tree",head,"--",path).split()[0]=="100644"
           assert git("ls-tree",head,"--",workflow).split()[0]=="100644"
-          assert git("rev-parse",before+":app/src/main/AndroidManifest.xml")==git("rev-parse",head+":app/src/main/AndroidManifest.xml")
+          assert git("rev-parse",before+":app/src/main/AndroidManifest.xml")==git("rev-parse",head+":app/src/main/AndroidManifest.xml")=="51fe8ba4764c18e54d8eec914a17893101045358"
           assert "private const val ENABLE_REVIEWED_NATIVE_BACK = false" in pathlib.Path("app/src/main/java/io/legado/app/ui/book/read/config/ReadMenuButtonManageActivity.kt").read_text()
           assert "override val usePlatformRootBack: Boolean get() = false" in pathlib.Path("app/src/main/java/io/legado/app/ui/rss/article/RssSortActivity.kt").read_text()
           root=pathlib.Path("incremental-admission")
@@ -88,19 +90,19 @@ jobs:
           assert hashlib.sha256(schema_bytes).hexdigest()=="21dcf5b73f4bc50584438b1174c8d973a2efe99cbd3987ec69f5de508b95a50e"
           assert json.loads(schema_bytes)["database"]["version"]==119
           (root/"baseline-schema119.json").write_bytes(schema_bytes)
-          methods={"io.legado.app.ui.rss.article.RssOwnerLeaseTest":["abaRouteCannotUseNewRoute","viewRecreationRejectsOldRunnableAndCallback","refreshSupersedesOldPageOperationButNotView","ancestorRevocationBlocksEveryRemainingAdmission","confirmationIsOneUseAndSiblingIsIndependent","explicitGlobalAndOriginScopes","unknownMalformedScopeNeverMeansGlobal","oldConfirmCannotDeleteAfterModalStopOrNewView","viewCannotBorrowAnotherRouteCapability","acceptedIoIsNotPromisedRollback"],"io.legado.app.ui.rss.article.RssSortBackStateTest":["quietNonPureSearchClearsRatherThanExits","pureSearchNeverClearsToCategories","modalOverflowImeDraftAndOperationPrecedeSearch","pureSearchAlsoHonorsDraftAndIme","selectedCategoryRetainedAcrossMultipleLocalSearches","differentSourceOrExplicitSortCannotInheritSelection","duplicateRouteRetainsExactIndexAndMissingRouteStartsSafely","generationRejectsOutOfOrderResultAndAbaRequest","externalAndLocalRequestHaveDifferentRetentionRules"]}
-          assert sum(map(len,methods.values()))==19
+          methods={}
+          assert len(methods)==0
           for cls,names in methods.items():
               test="app/src/test/java/"+cls.replace(".","/")+".kt"
               assert re.findall(r"@Test\s+fun\s+(\w+)\(",pathlib.Path(test).read_text())==names
           fqn=[f"{cls}.{name}" for cls,names in methods.items() for name in names]
           # Avoid retaining unrelated historical job metadata in the scope receipt.
           (root/"baseline-jobs.json").unlink()
-          (root/"plan.json").write_text(json.dumps({"scope":"SIGNED_INCREMENTAL_READER_PERF_SPEAKING_R4__RSS_R2","source":head,"tree":tree,"baseline":baseline,"baselineRun":52270397955,"baselineFullStatus":"FAILED","baselineBuildJob":161645784587,"baselineSchemaArtifact":18039997869,"baselineSchemaDigest":schema_digest,"changed":expected,"coreMethods":fqn,"testMethodsByClass":methods,"nativeMethods":0,"devicePending":["player-role-speaking","reader-menu-performance"],"productionSourceUnchanged":False,"fullAcceptance":"NOT_EVALUATED","releaseEligible":False},sort_keys=True)+"\n")
+          (root/"plan.json").write_text(json.dumps({"scope":"SIGNED_INCREMENTAL_READER_PERF_OPT_SPEAKING_R5","source":head,"tree":tree,"baseline":baseline,"baselineRun":52270397955,"baselineFullStatus":"FAILED","baselineBuildJob":161645784587,"baselineSchemaArtifact":18039997869,"baselineSchemaDigest":schema_digest,"changed":expected,"coreMethods":fqn,"testMethodsByClass":methods,"nativeMethods":0,"devicePending":["player-role-speaking","reader-menu-performance"],"productionSourceUnchanged":False,"fullAcceptance":"NOT_EVALUATED","releaseEligible":False},sort_keys=True)+"\n")
           PY_PLAN
           version_name="3.$(TZ=Asia/Shanghai date +%y.%m%d%H%M)"
           version_code=$(($(date -u +%s) / 60))
-          [[ "$version_code" =~ ^[0-9]+$ ]] && [ "$version_code" -gt 29974655 ]
+          [[ "$version_code" =~ ^[0-9]+$ ]] && [ "$version_code" -gt 29975134 ]
           printf 'tree=%s\nversion_name=%s\nversion_code=%s\n' "$(git rev-parse HEAD^{tree})" "$version_name" "$version_code" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:
@@ -207,9 +209,10 @@ jobs:
             rm -rf dist-device-test app/build/outputs/apk/androidTest
             mkdir -p dist-device-test
             # Same Gradle invocation, package variant, version, ABI and signing parameters as the app.
-            GRADLE_TASKS+=(":app:assembleAppDebugAndroidTest" ":app:testAppDebugUnitTest")
+            GRADLE_TASKS+=(":app:assembleAppDebugAndroidTest")
+            FILTERS=()
+            # No previous unit tests or native tests are repeated in this scope.
             rm -rf app/build/test-results/testAppDebugUnitTest
-            FILTERS=(--tests io.legado.app.ui.rss.article.RssOwnerLeaseTest.abaRouteCannotUseNewRoute --tests io.legado.app.ui.rss.article.RssOwnerLeaseTest.viewRecreationRejectsOldRunnableAndCallback --tests io.legado.app.ui.rss.article.RssOwnerLeaseTest.refreshSupersedesOldPageOperationButNotView --tests io.legado.app.ui.rss.article.RssOwnerLeaseTest.ancestorRevocationBlocksEveryRemainingAdmission --tests io.legado.app.ui.rss.article.RssOwnerLeaseTest.confirmationIsOneUseAndSiblingIsIndependent --tests io.legado.app.ui.rss.article.RssOwnerLeaseTest.explicitGlobalAndOriginScopes --tests io.legado.app.ui.rss.article.RssOwnerLeaseTest.unknownMalformedScopeNeverMeansGlobal --tests io.legado.app.ui.rss.article.RssOwnerLeaseTest.oldConfirmCannotDeleteAfterModalStopOrNewView --tests io.legado.app.ui.rss.article.RssOwnerLeaseTest.viewCannotBorrowAnotherRouteCapability --tests io.legado.app.ui.rss.article.RssOwnerLeaseTest.acceptedIoIsNotPromisedRollback --tests io.legado.app.ui.rss.article.RssSortBackStateTest.quietNonPureSearchClearsRatherThanExits --tests io.legado.app.ui.rss.article.RssSortBackStateTest.pureSearchNeverClearsToCategories --tests io.legado.app.ui.rss.article.RssSortBackStateTest.modalOverflowImeDraftAndOperationPrecedeSearch --tests io.legado.app.ui.rss.article.RssSortBackStateTest.pureSearchAlsoHonorsDraftAndIme --tests io.legado.app.ui.rss.article.RssSortBackStateTest.selectedCategoryRetainedAcrossMultipleLocalSearches --tests io.legado.app.ui.rss.article.RssSortBackStateTest.differentSourceOrExplicitSortCannotInheritSelection --tests io.legado.app.ui.rss.article.RssSortBackStateTest.duplicateRouteRetainsExactIndexAndMissingRouteStartsSafely --tests io.legado.app.ui.rss.article.RssSortBackStateTest.generationRejectsOutOfOrderResultAndAbaRequest --tests io.legado.app.ui.rss.article.RssSortBackStateTest.externalAndLocalRequestHaveDifferentRetentionRules)
           fi
 
           GRADLE_ARGS=("${GRADLE_TASKS[@]}" "${FILTERS[@]}" \
@@ -350,7 +353,7 @@ jobs:
           test "$CERT_DIGESTS" = "d6441f18d3413a81c0e82e51f550c558c5d79213e921b02dec30bd3473d4f2b6"
           cp "$TEST_APK" dist-device-test/
           sha256sum dist-device-test/*.apk
-      - name: Record exact same-invocation pair (only newly admitted RSS JVM tests)
+      - name: Record exact same-invocation pair (scoped candidate build, no repeated JVM tests)
         shell: bash
         run: |
           set -euo pipefail
@@ -360,8 +363,8 @@ jobs:
           python3 - <<'PY_ROLE'
           import hashlib,json,pathlib,runpy,shutil,xml.etree.ElementTree as ET
           root=pathlib.Path("app/build/test-results/testAppDebugUnitTest")
-          expected={"io.legado.app.ui.rss.article.RssOwnerLeaseTest":["abaRouteCannotUseNewRoute","viewRecreationRejectsOldRunnableAndCallback","refreshSupersedesOldPageOperationButNotView","ancestorRevocationBlocksEveryRemainingAdmission","confirmationIsOneUseAndSiblingIsIndependent","explicitGlobalAndOriginScopes","unknownMalformedScopeNeverMeansGlobal","oldConfirmCannotDeleteAfterModalStopOrNewView","viewCannotBorrowAnotherRouteCapability","acceptedIoIsNotPromisedRollback"],"io.legado.app.ui.rss.article.RssSortBackStateTest":["quietNonPureSearchClearsRatherThanExits","pureSearchNeverClearsToCategories","modalOverflowImeDraftAndOperationPrecedeSearch","pureSearchAlsoHonorsDraftAndIme","selectedCategoryRetainedAcrossMultipleLocalSearches","differentSourceOrExplicitSortCannotInheritSelection","duplicateRouteRetainsExactIndexAndMissingRouteStartsSafely","generationRejectsOutOfOrderResultAndAbaRequest","externalAndLocalRequestHaveDifferentRetentionRules"]}
-          assert sum(map(len,expected.values()))==19
+          expected={}
+          assert not expected
           files={root/f"TEST-{cls}.xml" for cls in expected}
           assert set(root.glob("TEST-*.xml"))==files
           proof=pathlib.Path("incremental-role-proof"); proof.mkdir()
@@ -445,14 +448,14 @@ jobs:
           identity=G["current_identity"]()
           plan=json.loads((root/"plan/plan.json").read_text())
           assert plan["source"]==identity["head"] and plan["tree"]==identity["tree"]
-          assert plan["scope"]=="SIGNED_INCREMENTAL_READER_PERF_SPEAKING_R4__RSS_R2" and plan["fullAcceptance"]=="NOT_EVALUATED" and not plan["releaseEligible"]
+          assert plan["scope"]=="SIGNED_INCREMENTAL_READER_PERF_OPT_SPEAKING_R5" and plan["fullAcceptance"]=="NOT_EVALUATED" and not plan["releaseEligible"]
           assert plan["baselineFullStatus"]=="FAILED" and plan["baselineRun"]==52270397955 and plan["baselineBuildJob"]==161645784587
-          expected={"io.legado.app.ui.rss.article.RssOwnerLeaseTest":["abaRouteCannotUseNewRoute","viewRecreationRejectsOldRunnableAndCallback","refreshSupersedesOldPageOperationButNotView","ancestorRevocationBlocksEveryRemainingAdmission","confirmationIsOneUseAndSiblingIsIndependent","explicitGlobalAndOriginScopes","unknownMalformedScopeNeverMeansGlobal","oldConfirmCannotDeleteAfterModalStopOrNewView","viewCannotBorrowAnotherRouteCapability","acceptedIoIsNotPromisedRollback"],"io.legado.app.ui.rss.article.RssSortBackStateTest":["quietNonPureSearchClearsRatherThanExits","pureSearchNeverClearsToCategories","modalOverflowImeDraftAndOperationPrecedeSearch","pureSearchAlsoHonorsDraftAndIme","selectedCategoryRetainedAcrossMultipleLocalSearches","differentSourceOrExplicitSortCannotInheritSelection","duplicateRouteRetainsExactIndexAndMissingRouteStartsSafely","generationRejectsOutOfOrderResultAndAbaRequest","externalAndLocalRequestHaveDifferentRetentionRules"]}
-          assert sum(map(len,expected.values()))==19
+          expected={}
+          assert not expected
           fqn=[f"{cls}.{name}" for cls,names in expected.items() for name in names]
           assert plan["coreMethods"]==fqn and plan["testMethodsByClass"]==expected and plan["nativeMethods"]==0
           assert plan["devicePending"]==["player-role-speaking","reader-menu-performance"] and plan["productionSourceUnchanged"] is False
-          assert plan["changed"]=={"app/src/main/java/io/legado/app/ui/book/read/ReadMenu.kt":["M","9404a9c4dce9d4601a0057b6bf87f08d23854e27"],"app/src/main/java/io/legado/app/ui/book/read/ReaderMenuGlass.kt":["M","5f6c77cd38b11fb51d3eb34b7d195dc905fa1970"],"app/src/main/java/io/legado/app/ui/widget/StableLiquidGlassView.kt":["M","34264ff7b46791e026cd1e245d3ae985e3b111ec"],"app/src/main/java/io/legado/app/ui/widget/ReaderMenuRenderNodeRenderer.kt":["M","f348df35bfa8eb9435b6fd853bcc495b0e82013b"],"app/src/androidTest/java/io/legado/app/ui/book/read/ReaderMenuOpeningDeviceTest.kt":["M","974adf85a2e43c94612d77a4b53037653c406c00"],"app/src/androidTest/java/io/legado/app/ui/book/read/PlayerRoleSpeakingDeviceTest.kt":["M","e97f5df6144b882e1c0527473af8a19811098ab9"],".github/scripts/verify-reader-menu-opening-device.py":["M","33e6ca4a93c1afb8c5e8051bbe57f8428cf9dd12"],".github/scripts/verify-reader-menu-performance-device.py":["A","1949999fd5e68fe3ff5c5b0a4786c95409cdc211"],".github/scripts/run-reader-menu-performance-device.sh":["A","25c5e390de5066a6f966fed377917693d2570876"],"app/src/main/java/io/legado/app/ui/rss/article/ReadRecordDialog.kt":["M","29a625659767f927f96f7ccf68df63018f7fd9c3"],"app/src/main/java/io/legado/app/ui/rss/article/RssArticlesFragment.kt":["M","7cdb96552b16dec179a6ee7736fc5ab8a7b3ee39"],"app/src/main/java/io/legado/app/ui/rss/article/RssArticlesViewModel.kt":["M","bd5c1dd14f98e5f0c0d2607d415b6a91da037d3d"],"app/src/main/java/io/legado/app/ui/rss/article/RssOwnedRoute.kt":["A","3d1b4f136bd80f1253de2d1b0c5c712e37441097"],"app/src/main/java/io/legado/app/ui/rss/article/RssOwnerLease.kt":["A","f97806885b8c089387fff0030235282b4915354d"],"app/src/main/java/io/legado/app/ui/rss/article/RssSortActivity.kt":["M","5cb2c79c5cdcd368c8212b3470fdd9399f5fc37b"],"app/src/main/java/io/legado/app/ui/rss/article/RssSortBackState.kt":["A","581ff492562cf4d6284e168af3a3db7e3b1df5c8"],"app/src/test/java/io/legado/app/ui/rss/article/RssOwnerLeaseTest.kt":["A","0f80f56a433b7660e907af6dd542dd2c45f108a4"],"app/src/test/java/io/legado/app/ui/rss/article/RssSortBackStateTest.kt":["A","8214553bffb3915f22788df19a6def423b0d8012"],"app/src/main/java/io/legado/app/ui/main/rss/RssFragment.kt":["M","4adb747a583be5ae7680743eed2dcaee76d8783e"]}
+          assert plan["changed"]=={".github/scripts/run-player-role-speaking-device.sh":["M","fefc390f2293d73a116a76a924a12a42559dc07b"],".github/scripts/run-reader-menu-performance-device.sh":["M","1cc25b31eca2519dc0c438c612c936968805563d"],".github/scripts/verify-reader-menu-performance-device.py":["M","22a63fd881c06273b27c1cd5e6906e99292f2ac5"],"app/src/androidTest/java/io/legado/app/ui/book/read/PlayerRoleSpeakingDeviceTest.kt":["M","152979027dcdba48ada1da02f4d1e3bf97850d10"],"app/src/androidTest/java/io/legado/app/ui/book/read/ReaderMenuOpeningDeviceTest.kt":["M","0dd64b1ef59e7b2df58a28a3fc6bfe6007fbf62c"],"app/src/main/java/io/legado/app/ui/widget/ReaderMenuRenderNodeRenderer.kt":["M","90b2147a3dcd96395397740f5c4d07562129cb69"],"app/src/main/java/io/legado/app/ui/widget/StableLiquidGlassView.kt":["M","1b6211f47b5b54cc302e136535892157ee2006f5"]}
           pair=json.loads((root/"proof/incremental-build-proof.json").read_text())
           assert pair=={"identity":identity,"app":G["apk_entry"](root/"app"),"instrumentation":G["apk_entry"](root/"instrumentation")}
           schema=root/"proof/app/schemas/io.legado.app.data.AppDatabase/119.json"
@@ -477,7 +480,7 @@ jobs:
               assert not p.is_symlink()
               if p.is_file():
                   with p.open("rb") as f: inventory[str(p.relative_to(root))]=hashlib.file_digest(f,"sha256").hexdigest()
-          receipt={"status":"SCOPED_SIGNED_PAIR_READER_PERF_SPEAKING_R4_RSS_R2_CORE_PASS","scope":plan["scope"],"fullAcceptance":"NOT_EVALUATED","releaseEligible":False,"baselineFullStatus":"FAILED","deviceRemount":"PRIOR_SCOPED_PASS_NOT_REEVALUATED","deviceSpeakingMarker":"NOT_EVALUATED","deviceWorldBookRemainderA12":"PRIOR_SCOPED_PASS_NOT_REEVALUATED","deviceReadMenuGuard":"PRIOR_SCOPED_PASS_NOT_REEVALUATED","deviceReaderPerformance":"NOT_EVALUATED","physicalOrProviderAcceptance":"NOT_EVALUATED","productionSourceUnchanged":False,"identity":identity,"pair":pair,"baselineHistoricalOnly":plan["baseline"],"baselineRun":plan["baselineRun"],"baselineSchemaDigest":plan["baselineSchemaDigest"],"executedCore":fqn,"executedNative":[],"roleTests":role,"artifactInventory":inventory}
+          receipt={"status":"SCOPED_SIGNED_PAIR_READER_PERF_OPT_SPEAKING_R5_BUILD_PASS","scope":plan["scope"],"fullAcceptance":"NOT_EVALUATED","releaseEligible":False,"baselineFullStatus":"FAILED","deviceRemount":"PRIOR_SCOPED_PASS_NOT_REEVALUATED","deviceSpeakingMarker":"NOT_EVALUATED","deviceWorldBookRemainderA12":"PRIOR_SCOPED_PASS_NOT_REEVALUATED","deviceReadMenuGuard":"PRIOR_SCOPED_PASS_NOT_REEVALUATED","deviceReaderPerformance":"NOT_EVALUATED","deviceRssR3":"NOT_EVALUATED","physicalOrProviderAcceptance":"NOT_EVALUATED","productionSourceUnchanged":False,"identity":identity,"pair":pair,"baselineHistoricalOnly":plan["baseline"],"baselineRun":plan["baselineRun"],"baselineSchemaDigest":plan["baselineSchemaDigest"],"executedCore":fqn,"executedNative":[],"roleTests":role,"artifactInventory":inventory}
           pathlib.Path("incremental-scope.json").write_text(json.dumps(receipt,sort_keys=True)+"\n")
           PY_RECEIPT
       - uses: actions/upload-artifact@v4

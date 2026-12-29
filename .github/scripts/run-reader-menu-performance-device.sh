@@ -212,7 +212,7 @@ owned && keyguard_clear || exit 1
 
 set +e
 timeout --kill-after=15 480 "${ADB[@]}" shell -T am instrument -w -r \
-    -e class "$METHOD" -e reader_opening_fixture disposable-emulator-only -e reader_performance_owner "$token" \
+    -e class "$METHOD" -e reader_opening_fixture disposable-emulator-only -e reader_performance_owner "$token" -e reader_performance_masked_effect fused-v1 \
     "$PKG.test/androidx.test.runner.AndroidJUnitRunner" </dev/null | tr -d '\r' | tee "$OUT/instrumentation-$SCOPE.txt"
 status=("${PIPESTATUS[@]}")
 set -e
@@ -269,7 +269,7 @@ done
 owned || exit 1
 [[ "${status[0]}" == 0 && "${status[1]}" == 0 && "${status[2]}" == 0 && "$missing" == 0 ]]
 cmp "$OUT/expected-guest-inventory.txt" "$OUT/actual-guest-inventory.txt"
-python3 .github/scripts/verify-reader-menu-performance-device.py "$OUT/$EVIDENCE" "$OUT/instrumentation-$SCOPE.txt" > "$OUT/$SCOPE-gate.json"
+python3 .github/scripts/verify-reader-menu-performance-device.py "$OUT/$EVIDENCE" "$OUT/instrumentation-$SCOPE.txt" --masked-effect-v1 > "$OUT/$SCOPE-gate.json"
 [[ "$(wc -l < "$OUT/evidence-sha256.txt")" == "$EXPECTED" ]]
 (cd "$OUT/$EVIDENCE" && sha256sum -c ../evidence-sha256.txt)
 # Exact owned guest inventory deletion on PASS only, no recursive removal.

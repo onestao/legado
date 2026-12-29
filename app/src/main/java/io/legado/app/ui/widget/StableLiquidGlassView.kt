@@ -53,7 +53,9 @@ internal data class NativeGlassCaptureDiagnostics(
 /** Debug-only actual successful CPU recording durations, never driver/GPU timing. */
 internal data class ReaderNativeRecordTiming(
     val firstStartedNs: Long, val firstDurationNs: Long,
-    val admittedStartedNs: Long, val admittedDurationNs: Long, val successfulCaptures: Int
+    val admittedStartedNs: Long, val admittedDurationNs: Long, val successfulCaptures: Int,
+    val firstMaskMode: String? = null, val firstMaskExtentPx: Float? = null,
+    val admittedMaskMode: String? = null, val admittedMaskExtentPx: Float? = null
 )
 
 internal interface StableGlassRenderer {
