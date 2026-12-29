@@ -255,9 +255,14 @@ class ReadMenu @JvmOverloads constructor(
         menuComposition.mount(if (io.legado.app.BuildConfig.DEBUG) { stage ->
             noteOpeningDetail(stage, mountEpoch, composition = false)
         } else null)
-        if (io.legado.app.BuildConfig.DEBUG) openingStageTrace?.let { stage ->
-            if (stage.mountFinishedMs == null && stage.mountStartMs != null)
-                openingStageTrace = stage.copy(mountFinishedMs = SystemClock.uptimeMillis())
+        if (io.legado.app.BuildConfig.DEBUG && presentationStarted &&
+            mountEpoch == presentationEpoch) {
+            openingStageTrace?.let { stage ->
+                if (stage.mountFinishedMs == null && stage.mountStartMs != null)
+                    openingStageTrace = stage.copy(mountFinishedMs = SystemClock.uptimeMillis())
+            }
+            // First commit may run synchronously inside addView, or after mount.
+            tryLogOpeningStageSummary(mountEpoch)
         }
         // The fresh Compose child must be attached when insets are requested.
         // Its first layout already has the measured stable platform fallback below.
@@ -886,7 +891,8 @@ class ReadMenu @JvmOverloads constructor(
         val drawProof: OpeningDrawProof? = null,
         val mountStartMs: Long? = null, val firstComposeCommitMs: Long? = null,
         val mountFinishedMs: Long? = null,
-        val mountDetail: Map<String, Long> = emptyMap()
+        val mountDetail: Map<String, Long> = emptyMap(),
+        val stageSummaryLogged: Boolean = false
     )
     private var openingStageTrace: OpeningStageTrace? = null
     internal val openingStagesForTest: OpeningStageTrace?
@@ -900,6 +906,29 @@ class ReadMenu @JvmOverloads constructor(
         val old = openingStageTrace ?: return
         if (key in old.mountDetail || (composition && old.firstComposeCommitMs != null)) return
         openingStageTrace = old.copy(mountDetail = old.mountDetail + (key to SystemClock.uptimeMillis()))
+    }
+
+    // DEBUG only; no scheduling, waiting, state observation or additional Compose tree.
+    private fun tryLogOpeningStageSummary(epoch: Long) {
+        if (!io.legado.app.BuildConfig.DEBUG) return
+        val stage = openingStageTrace ?: return
+        val summary = readerMenuOpeningStageSummary(
+            epoch = epoch,
+            currentEpoch = presentationEpoch,
+            presentationActive = presentationStarted,
+            closing = closeEpoch != null,
+            legacySolid = openingPhase == ReaderMenuOpeningPhase.LEGACY_SOLID,
+            startedMs = presentationStartedMs,
+            mountStartMs = stage.mountStartMs,
+            mountFinishedMs = stage.mountFinishedMs,
+            firstComposeCommitMs = stage.firstComposeCommitMs,
+            mountDetail = stage.mountDetail,
+            alreadyLogged = stage.stageSummaryLogged
+        ) ?: return
+        // Mark before emission so neither a later SideEffect nor a close reversal
+        // can print this epoch again.
+        openingStageTrace = stage.copy(stageSummaryLogged = true)
+        android.util.Log.d("LegadoReaderMenuStages", summary)
     }
 
     private fun noteOpeningMeasure(slot: ReaderMenuGlassSlot, size: IntSize) {
@@ -1345,6 +1374,7 @@ class ReadMenu @JvmOverloads constructor(
                         val now = SystemClock.uptimeMillis()
                         openingStageTrace = stage.copy(firstComposeCommitMs = now)
                         android.util.Log.d("LegadoReaderMenuTiming", "epoch=$compositionEpoch start=$presentationStartedMs mount=${stage.mountStartMs} firstComposeCommit=$now")
+                        tryLogOpeningStageSummary(compositionEpoch)
                     }
                 }
             }

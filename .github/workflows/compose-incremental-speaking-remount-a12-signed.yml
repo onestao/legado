@@ -1,4 +1,4 @@
-# R9 reader surface and first-composition cleanup; exact scope signed app/test compile only, no old tests or device acceptance.
+# R10 DEBUG reader timing; exact incremental signed pair and only new unit tests, not full acceptance.
 name: Compose Incremental Signed Speaking Remount A12 (NOT FULL ACCEPTANCE)
 on:
   push:
@@ -44,18 +44,18 @@ jobs:
           import hashlib, json, os, pathlib, re, subprocess, zipfile
           def git(*args): return subprocess.check_output(["git",*args], text=True).strip()
           baseline="24b44b13be055dbe0c7117b4959b1f05f22a3a09"
-          before="210b496cb83c8903d5be9df3693aa10d0d3f7723"
+          before="bea1d0c6fe78c3f5426a50f06f24944c2a868f84"
           workflow=".github/workflows/compose-incremental-speaking-remount-a12-signed.yml"
-          expected={"app/src/main/java/io/legado/app/ui/book/read/ReadMenu.kt":["M","f01494ae7ff6b87d345fc9b2a947855dbaf8c986"],"app/src/main/java/io/legado/app/ui/book/read/ReadMenuComposeComponents.kt":["M","ae6047f1050c934780cc47a9dadb7a7bc96b2261"],"app/src/main/java/io/legado/app/ui/book/read/ReaderFloatingMenuChrome.kt":["M","97f0db088280136e4c43c237966288020184a2bb"]}
+          expected={"app/src/main/java/io/legado/app/ui/book/read/ReadMenu.kt":["M","545e81171c11b299a1b9d7791b7acd3b65b24052"],"app/src/main/java/io/legado/app/ui/book/read/ReaderMenuOpeningStageSummary.kt":["A","a6e4c5181df4ab323fff76cc1163de5ae7de406e"],"app/src/test/java/io/legado/app/ui/book/read/ReaderMenuOpeningStageSummaryTest.kt":["A","5392239866366200075f72fddf51d2db7840fc29"]}
           head=os.environ["GITHUB_SHA"]; tree=git("rev-parse","HEAD^{tree}")
           assert git("rev-parse","HEAD")==head
           assert git("rev-parse",baseline+"^{tree}")=="cf56ea149597d66497c459ed10d48af859e3341c"
-          assert git("rev-parse",before+"^{tree}")=="6cabfd46f13db6eb0823df32c8e7716c3266ad84"
-          assert git("rev-parse",before+"^")=="a728756445e5ba2d5c9a48b60efc826415c1eab9"
-          assert git("rev-parse","a728756445e5ba2d5c9a48b60efc826415c1eab9^{tree}")=="2dad15654610108518e29378f7e06dbf1741cf75"
-          assert subprocess.run(["git","merge-base","--is-ancestor","a728756445e5ba2d5c9a48b60efc826415c1eab9",before],check=False).returncode==0
-          assert set(git("diff","--name-only","a728756445e5ba2d5c9a48b60efc826415c1eab9",before).splitlines())=={".github/workflows/visual-book-source-a10.yml"}
-          assert git("rev-parse",before+":"+workflow)=="0b8e81303b4eeaaf00397b83d65f20c1ef8c175f"
+          assert git("rev-parse",before+"^{tree}")=="451cee2e54fbf0ae1ddca3c8d50e60565f82d2ef"
+          assert git("rev-parse",before+"^")=="210b496cb83c8903d5be9df3693aa10d0d3f7723"
+          assert git("rev-parse","210b496cb83c8903d5be9df3693aa10d0d3f7723^{tree}")=="6cabfd46f13db6eb0823df32c8e7716c3266ad84"
+          assert subprocess.run(["git","merge-base","--is-ancestor","210b496cb83c8903d5be9df3693aa10d0d3f7723",before],check=False).returncode==0
+          assert set(git("diff","--name-only","210b496cb83c8903d5be9df3693aa10d0d3f7723",before).splitlines())=={".github/workflows/compose-incremental-speaking-remount-a12-signed.yml","app/src/main/java/io/legado/app/ui/book/read/ReadMenu.kt","app/src/main/java/io/legado/app/ui/book/read/ReadMenuComposeComponents.kt","app/src/main/java/io/legado/app/ui/book/read/ReaderFloatingMenuChrome.kt"}
+          assert git("rev-parse",before+":"+workflow)=="c9b7f747dd79c97f7efa53ef3edcad48de3aff41"
           assert subprocess.run(["git","merge-base","--is-ancestor",baseline,before],check=False).returncode==0
           event=json.loads(pathlib.Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
           assert event["before"]==before and event["head_commit"]["id"]==head
@@ -65,7 +65,7 @@ jobs:
           assert rows==({path:v[0] for path,v in expected.items()}|{workflow:"M"})
           for path,(status,sha) in expected.items():
               assert re.fullmatch("[0-9a-f]{40}",sha) and git("rev-parse",head+":"+path)==git("hash-object",path)==sha
-              assert git("ls-tree",head,"--",path).split()[0]=={"app/src/main/java/io/legado/app/ui/book/read/ReadMenu.kt":"100644","app/src/main/java/io/legado/app/ui/book/read/ReadMenuComposeComponents.kt":"100644","app/src/main/java/io/legado/app/ui/book/read/ReaderFloatingMenuChrome.kt":"100644"}[path]
+              assert git("ls-tree",head,"--",path).split()[0]=={"app/src/main/java/io/legado/app/ui/book/read/ReadMenu.kt":"100644","app/src/main/java/io/legado/app/ui/book/read/ReaderMenuOpeningStageSummary.kt":"100644","app/src/test/java/io/legado/app/ui/book/read/ReaderMenuOpeningStageSummaryTest.kt":"100644"}[path]
           assert git("ls-tree",head,"--",workflow).split()[0]=="100644"
           assert git("rev-parse",before+":app/src/main/AndroidManifest.xml")==git("rev-parse",head+":app/src/main/AndroidManifest.xml")=="51fe8ba4764c18e54d8eec914a17893101045358"
           assert "private const val ENABLE_REVIEWED_NATIVE_BACK = false" in pathlib.Path("app/src/main/java/io/legado/app/ui/book/read/config/ReadMenuButtonManageActivity.kt").read_text()
@@ -91,19 +91,19 @@ jobs:
           assert hashlib.sha256(schema_bytes).hexdigest()=="21dcf5b73f4bc50584438b1174c8d973a2efe99cbd3987ec69f5de508b95a50e"
           assert json.loads(schema_bytes)["database"]["version"]==119
           (root/"baseline-schema119.json").write_bytes(schema_bytes)
-          methods={}
-          assert len(methods)==0
+          methods={"io.legado.app.ui.book.read.ReaderMenuOpeningStageSummaryTest":["mountFirstWaitsForCommit","synchronousCommitWaitsForMountReturn","alreadyLoggedAndMissingMountDoNotEmit","inactiveClosingStaleAndLegacyOpeningsDoNotEmit","reversingCloseRetainsSameEpochDedupAndNewEpochMayEmit","logsFixedNumericFieldsAndOmitsUnknownOrMissingDetails"]}
+          assert len(methods)==1
           for cls,names in methods.items():
               test="app/src/test/java/"+cls.replace(".","/")+".kt"
               assert re.findall(r"@Test\s+fun\s+(\w+)\(",pathlib.Path(test).read_text())==names
           fqn=[f"{cls}.{name}" for cls,names in methods.items() for name in names]
           # Avoid retaining unrelated historical job metadata in the scope receipt.
           (root/"baseline-jobs.json").unlink()
-          (root/"plan.json").write_text(json.dumps({"scope":"SIGNED_INCREMENTAL_READER_R9_LAYOUT_RIM","source":head,"tree":tree,"baseline":baseline,"baselineRun":52270397955,"baselineFullStatus":"FAILED","baselineBuildJob":161645784587,"baselineSchemaArtifact":18039997869,"baselineSchemaDigest":schema_digest,"changed":expected,"coreMethods":fqn,"testMethodsByClass":methods,"nativeMethods":0,"devicePending":["mumu-api35-reader-exploratory","reader-menu-performance-api36-HOLD"],"productionSourceUnchanged":False,"fullAcceptance":"NOT_EVALUATED","releaseEligible":False},sort_keys=True)+"\n")
+          (root/"plan.json").write_text(json.dumps({"scope":"SIGNED_INCREMENTAL_READER_R10_STAGE","source":head,"tree":tree,"baseline":baseline,"baselineRun":52270397955,"baselineFullStatus":"FAILED","baselineBuildJob":161645784587,"baselineSchemaArtifact":18039997869,"baselineSchemaDigest":schema_digest,"changed":expected,"coreMethods":fqn,"testMethodsByClass":methods,"nativeMethods":0,"devicePending":["mumu-api35-reader-stage-exploratory","reader-menu-performance-api36-HOLD"],"productionSourceUnchanged":False,"fullAcceptance":"NOT_EVALUATED","releaseEligible":False},sort_keys=True)+"\n")
           PY_PLAN
           version_name="3.$(TZ=Asia/Shanghai date +%y.%m%d%H%M)"
           version_code=$(($(date -u +%s) / 60))
-          [[ "$version_code" =~ ^[0-9]+$ ]] && [ "$version_code" -gt 29975711 ]
+          [[ "$version_code" =~ ^[0-9]+$ ]] && [ "$version_code" -gt 29975987 ]
           printf 'tree=%s\nversion_name=%s\nversion_code=%s\n' "$(git rev-parse HEAD^{tree})" "$version_name" "$version_code" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:
@@ -210,8 +210,9 @@ jobs:
             mkdir -p dist-device-test
             # Same Gradle invocation, package variant, version, ABI and signing parameters as the app.
             GRADLE_TASKS+=(":app:assembleAppDebugAndroidTest")
-            FILTERS=()
-            # No previous unit tests or native tests are repeated in this scope.
+            GRADLE_TASKS+=(":app:testAppDebugUnitTest")
+            FILTERS=(--tests io.legado.app.ui.book.read.ReaderMenuOpeningStageSummaryTest.mountFirstWaitsForCommit --tests io.legado.app.ui.book.read.ReaderMenuOpeningStageSummaryTest.synchronousCommitWaitsForMountReturn --tests io.legado.app.ui.book.read.ReaderMenuOpeningStageSummaryTest.alreadyLoggedAndMissingMountDoNotEmit --tests io.legado.app.ui.book.read.ReaderMenuOpeningStageSummaryTest.inactiveClosingStaleAndLegacyOpeningsDoNotEmit --tests io.legado.app.ui.book.read.ReaderMenuOpeningStageSummaryTest.reversingCloseRetainsSameEpochDedupAndNewEpochMayEmit --tests io.legado.app.ui.book.read.ReaderMenuOpeningStageSummaryTest.logsFixedNumericFieldsAndOmitsUnknownOrMissingDetails)
+            # Only new exact scoped methods; no old native or device tests.
             rm -rf app/build/test-results/testAppDebugUnitTest
           fi
 
@@ -353,7 +354,7 @@ jobs:
           test "$CERT_DIGESTS" = "d6441f18d3413a81c0e82e51f550c558c5d79213e921b02dec30bd3473d4f2b6"
           cp "$TEST_APK" dist-device-test/
           sha256sum dist-device-test/*.apk
-      - name: Record exact same-invocation pair (scoped candidate build, no repeated JVM tests)
+      - name: Record exact same-invocation pair (scoped candidate build, only new exact unit methods)
         shell: bash
         run: |
           set -euo pipefail
@@ -363,8 +364,8 @@ jobs:
           python3 - <<'PY_ROLE'
           import hashlib,json,pathlib,runpy,shutil,xml.etree.ElementTree as ET
           root=pathlib.Path("app/build/test-results/testAppDebugUnitTest")
-          expected={}
-          assert not expected
+          expected={"io.legado.app.ui.book.read.ReaderMenuOpeningStageSummaryTest":["mountFirstWaitsForCommit","synchronousCommitWaitsForMountReturn","alreadyLoggedAndMissingMountDoNotEmit","inactiveClosingStaleAndLegacyOpeningsDoNotEmit","reversingCloseRetainsSameEpochDedupAndNewEpochMayEmit","logsFixedNumericFieldsAndOmitsUnknownOrMissingDetails"]}
+          assert len(expected)==1
           files={root/f"TEST-{cls}.xml" for cls in expected}
           assert set(root.glob("TEST-*.xml"))==files
           proof=pathlib.Path("incremental-role-proof"); proof.mkdir()
@@ -448,14 +449,14 @@ jobs:
           identity=G["current_identity"]()
           plan=json.loads((root/"plan/plan.json").read_text())
           assert plan["source"]==identity["head"] and plan["tree"]==identity["tree"]
-          assert plan["scope"]=="SIGNED_INCREMENTAL_READER_R9_LAYOUT_RIM" and plan["fullAcceptance"]=="NOT_EVALUATED" and not plan["releaseEligible"]
+          assert plan["scope"]=="SIGNED_INCREMENTAL_READER_R10_STAGE" and plan["fullAcceptance"]=="NOT_EVALUATED" and not plan["releaseEligible"]
           assert plan["baselineFullStatus"]=="FAILED" and plan["baselineRun"]==52270397955 and plan["baselineBuildJob"]==161645784587
-          expected={}
-          assert not expected
+          expected={"io.legado.app.ui.book.read.ReaderMenuOpeningStageSummaryTest":["mountFirstWaitsForCommit","synchronousCommitWaitsForMountReturn","alreadyLoggedAndMissingMountDoNotEmit","inactiveClosingStaleAndLegacyOpeningsDoNotEmit","reversingCloseRetainsSameEpochDedupAndNewEpochMayEmit","logsFixedNumericFieldsAndOmitsUnknownOrMissingDetails"]}
+          assert len(expected)==1
           fqn=[f"{cls}.{name}" for cls,names in expected.items() for name in names]
           assert plan["coreMethods"]==fqn and plan["testMethodsByClass"]==expected and plan["nativeMethods"]==0
-          assert plan["devicePending"]==["mumu-api35-reader-exploratory","reader-menu-performance-api36-HOLD"] and plan["productionSourceUnchanged"] is False
-          assert plan["changed"]=={"app/src/main/java/io/legado/app/ui/book/read/ReadMenu.kt":["M","f01494ae7ff6b87d345fc9b2a947855dbaf8c986"],"app/src/main/java/io/legado/app/ui/book/read/ReadMenuComposeComponents.kt":["M","ae6047f1050c934780cc47a9dadb7a7bc96b2261"],"app/src/main/java/io/legado/app/ui/book/read/ReaderFloatingMenuChrome.kt":["M","97f0db088280136e4c43c237966288020184a2bb"]}
+          assert plan["devicePending"]==["mumu-api35-reader-stage-exploratory","reader-menu-performance-api36-HOLD"] and plan["productionSourceUnchanged"] is False
+          assert plan["changed"]=={"app/src/main/java/io/legado/app/ui/book/read/ReadMenu.kt":["M","545e81171c11b299a1b9d7791b7acd3b65b24052"],"app/src/main/java/io/legado/app/ui/book/read/ReaderMenuOpeningStageSummary.kt":["A","a6e4c5181df4ab323fff76cc1163de5ae7de406e"],"app/src/test/java/io/legado/app/ui/book/read/ReaderMenuOpeningStageSummaryTest.kt":["A","5392239866366200075f72fddf51d2db7840fc29"]}
           pair=json.loads((root/"proof/incremental-build-proof.json").read_text())
           assert pair=={"identity":identity,"app":G["apk_entry"](root/"app"),"instrumentation":G["apk_entry"](root/"instrumentation")}
           schema=root/"proof/app/schemas/io.legado.app.data.AppDatabase/119.json"
@@ -480,7 +481,7 @@ jobs:
               assert not p.is_symlink()
               if p.is_file():
                   with p.open("rb") as f: inventory[str(p.relative_to(root))]=hashlib.file_digest(f,"sha256").hexdigest()
-          receipt={"status":"SCOPED_SIGNED_PAIR_READER_R9_LAYOUT_RIM_BUILD_PASS","scope":plan["scope"],"fullAcceptance":"NOT_EVALUATED","releaseEligible":False,"baselineFullStatus":"FAILED","deviceRemount":"PRIOR_SCOPED_PASS_NOT_REEVALUATED","deviceSpeakingMarker":"NOT_EVALUATED","deviceWorldBookRemainderA12":"PRIOR_SCOPED_PASS_NOT_REEVALUATED","deviceReadMenuGuard":"PRIOR_SCOPED_PASS_NOT_REEVALUATED","deviceReaderPerformance":"NOT_EVALUATED","deviceRssR3":"NOT_EVALUATED","physicalOrProviderAcceptance":"NOT_EVALUATED","productionSourceUnchanged":False,"identity":identity,"pair":pair,"baselineHistoricalOnly":plan["baseline"],"baselineRun":plan["baselineRun"],"baselineSchemaDigest":plan["baselineSchemaDigest"],"executedCore":fqn,"executedNative":[],"roleTests":role,"artifactInventory":inventory}
+          receipt={"status":"SCOPED_SIGNED_PAIR_READER_R10_STAGE_BUILD_PASS","scope":plan["scope"],"fullAcceptance":"NOT_EVALUATED","releaseEligible":False,"baselineFullStatus":"FAILED","deviceRemount":"PRIOR_SCOPED_PASS_NOT_REEVALUATED","deviceSpeakingMarker":"NOT_EVALUATED","deviceWorldBookRemainderA12":"PRIOR_SCOPED_PASS_NOT_REEVALUATED","deviceReadMenuGuard":"PRIOR_SCOPED_PASS_NOT_REEVALUATED","deviceReaderPerformance":"NOT_EVALUATED","deviceRssR3":"NOT_EVALUATED","physicalOrProviderAcceptance":"NOT_EVALUATED","productionSourceUnchanged":False,"identity":identity,"pair":pair,"baselineHistoricalOnly":plan["baseline"],"baselineRun":plan["baselineRun"],"baselineSchemaDigest":plan["baselineSchemaDigest"],"executedCore":fqn,"executedNative":[],"roleTests":role,"artifactInventory":inventory}
           pathlib.Path("incremental-scope.json").write_text(json.dumps(receipt,sort_keys=True)+"\n")
           PY_RECEIPT
       - uses: actions/upload-artifact@v4
