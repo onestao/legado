@@ -55,6 +55,9 @@ import io.legado.app.ui.widget.compose.rememberLegadoBackdrop
 import io.legado.app.ui.widget.compose.useMiuixChrome
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
+// Debug observer identifies logical slots, never positional capture counters.
+internal enum class HomeMaterialSlot { TOP, DOCK, SEARCH }
+
 /**
  * One route, one real body producer, material consumers are its later siblings.
  * The owner supplies the real business screen (not a duplicate Compose tree or
@@ -94,7 +97,7 @@ internal fun MainHomeRouteChrome(
     floatingDockHeight: Dp = 63.dp,
     floatingSearchSize: Dp = 56.dp,
     // Debug-only owner can observe actual handles, never supply a recorded image.
-    onMaterialHandles: ((List<LegadoBackdrop>) -> Unit)? = null,
+    onMaterialHandles: ((Map<HomeMaterialSlot, LegadoBackdrop>) -> Unit)? = null,
 ) {
     val reduced = reducedChromeMotion() || !navSnapshot.animate
     val miuix = useMiuixChrome()
@@ -121,8 +124,14 @@ internal fun MainHomeRouteChrome(
     val searchHandle = if (navGlass && useSearch) rememberHomeMaterial(navProfile,
         LegadoBackdropRegion.BOTTOM, homeMaterialDivisor(topGlass, navGlass, navGlass && useSearch)) else null
     val handles = listOfNotNull(topHandle, navHandle, searchHandle)
-    SideEffect { onMaterialHandles?.invoke(handles) }
-    DisposableEffect(onMaterialHandles) { onDispose { onMaterialHandles?.invoke(emptyList()) } }
+    SideEffect {
+        onMaterialHandles?.invoke(buildMap {
+            topHandle?.let { put(HomeMaterialSlot.TOP, it) }
+            navHandle?.let { put(HomeMaterialSlot.DOCK, it) }
+            searchHandle?.let { put(HomeMaterialSlot.SEARCH, it) }
+        })
+    }
+    DisposableEffect(onMaterialHandles) { onDispose { onMaterialHandles?.invoke(emptyMap()) } }
     val enterTop = if (reduced) EnterTransition.None else slideInVertically(tween(220)) { -it }
     val exitTop = if (reduced) ExitTransition.None else slideOutVertically(tween(180)) { -it }
     val enterBottom = if (reduced) EnterTransition.None else slideInVertically(tween(220)) { it }

@@ -2830,16 +2830,40 @@ class MainChromeInteractiveDeviceTest {
         val oldEink = AppConfig.isEInkMode
         val live = io.legado.app.lib.theme.UiGlassSurfaceSettings(UiGlassBlurStrength.LOW, 35)
         val off = live.copy(strength = UiGlassBlurStrength.OFF, opacityPercent = 100)
-        fun ready(a: MainActivity, count: Int) = a.mainHomeMaterialHandlesForTest.size == count &&
-            a.mainHomeMaterialHandlesForTest.all { it.captureCount > 0 && it.renderedThisPass &&
-                it.consumerCoordinates?.isAttached == true }
-        fun regions(a: MainActivity): List<Rect> =
-            a.mainHomeMaterialHandlesForTest.map { handle ->
+        val bothSlots = setOf(HomeMaterialSlot.TOP, HomeMaterialSlot.DOCK)
+        fun ready(a: MainActivity, expected: Set<HomeMaterialSlot>) =
+            a.mainHomeMaterialHandlesForTest.keys == expected &&
+                a.mainHomeMaterialHandlesForTest.values.all { it.captureCount > 0 && it.renderedThisPass &&
+                    it.consumerCoordinates?.isAttached == true && it.sourceCoordinates?.isAttached == true &&
+                    it.hasFreshRecordedSource() }
+        fun regions(a: MainActivity): Map<HomeMaterialSlot, Rect> =
+            a.mainHomeMaterialHandlesForTest.mapValues { (_, handle) ->
                 val c = checkNotNull(handle.consumerCoordinates)
                 val p = c.localToWindow(androidx.compose.ui.geometry.Offset.Zero)
                 Rect(p.x.roundToInt(), p.y.roundToInt(), (p.x+c.size.width).roundToInt(),
                     (p.y+c.size.height).roundToInt())
-            }.sortedBy { it.top }
+            }
+        fun diagnostics(a: MainActivity): String =
+            "producerDamage=${a.mainHomeSourceDamageForTest} slots=" +
+                a.mainHomeMaterialHandlesForTest.entries.joinToString { (slot, h) ->
+                    "$slot(id=${System.identityHashCode(h)} count=${h.captureCount} " +
+                        "rendered=${h.renderedThisPass} sourceAttached=${h.sourceCoordinates?.isAttached} " +
+                        "consumerAttached=${h.consumerCoordinates?.isAttached} budget=${h.capturePixelBudget} " +
+                        "state=${h.captureStateForTest()})"
+                }
+        fun waitHome(scenario: MainSession, label: String, evidenceName: String,
+            condition: (MainActivity) -> Boolean) {
+            try {
+                waitFor(scenario, label, condition)
+            } catch (failure: Throwable) {
+                // Preserve real last state and native frame BEFORE MainSession
+                // tears down. Evidence collection must not hide the failure.
+                runCatching { scenario.onActivity { checkpoint("FAILURE $label ${diagnostics(it)}") } }
+                runCatching { snapshot(scenario, "native-common-home-failure-$evidenceName.png").recycle() }
+                    .onFailure { checkpoint("failure screenshot unavailable: ${it.javaClass.simpleName}") }
+                throw failure
+            }
+        }
         fun sample(b: Bitmap, x: Int, y: Int): Float {
             val radius = (2*d).roundToInt().coerceAtLeast(2)
             assertTrue(x-radius >= 0 && y-radius >= 0 && x+radius < b.width && y+radius < b.height)
@@ -2867,8 +2891,8 @@ class MainChromeInteractiveDeviceTest {
                 scenario.launch(Intent(app, MainActivity::class.java)
                     .putExtra("legado_test_common_home_material", true)
                     .putExtra("legado_test_common_home_native_fixture", true))
-                waitFor(scenario, "both real bounded consumers and actual native body") { a ->
-                    ready(a, 2) && a.findViewById<View>(R.id.content_container)?.isShown == true
+                waitHome(scenario, "both real bounded consumers and actual native body", "initial") { a ->
+                    ready(a, bothSlots) && a.findViewById<View>(R.id.content_container)?.isShown == true
                 }
                 var top = Rect()
                 var dock = Rect()
@@ -2881,7 +2905,7 @@ class MainChromeInteractiveDeviceTest {
                     while (p != null && p !== materialHost) p = p.parent
                     assertSame("Real pager producer mounted in the same route composition", materialHost, p)
                     val bounds = regions(a)
-                    top = bounds.first(); dock = bounds.last()
+                    top = bounds.getValue(HomeMaterialSlot.TOP); dock = bounds.getValue(HomeMaterialSlot.DOCK)
                     assertTrue(top.bottom < dock.top)
                 }
                 // Points are safely inside actual aperture geometry, not the
@@ -2891,24 +2915,46 @@ class MainChromeInteractiveDeviceTest {
                 fun bodySignal(b: Bitmap) = sample(b, dock.centerX(), (top.bottom+dock.top)/2)
                 fun pair(name: String, topProfile: io.legado.app.lib.theme.UiGlassSurfaceSettings,
                     dockProfile: io.legado.app.lib.theme.UiGlassSurfaceSettings,
-                    expected: Int): Triple<Float,Float,Float> {
-                    scenario.onActivity { a ->
-                        a.setMainHomeFixtureProfilesForTest(topProfile, dockProfile)
+                    expected: Set<HomeMaterialSlot>): Triple<Float,Float,Float> {
+                    val previous = scenario.run {
+                        var slots = emptyMap<HomeMaterialSlot, io.legado.app.ui.widget.compose.LegadoBackdrop>()
+                        onActivity { a ->
+                            slots = a.mainHomeMaterialHandlesForTest.toMap()
+                            checkpoint("$name before profile change expected=$expected ${diagnostics(a)}")
+                            a.setMainHomeFixtureProfilesForTest(topProfile, dockProfile)
+                        }
+                        slots
                     }
-                    waitFor(scenario, "$name material configuration") { ready(it, expected) }
+                    // Count alone admits a stale dock when switching {dock} ->
+                    // {top}. Require the exact new slot set and retain surviving
+                    // handles, so a retired handle's counter cannot be compared
+                    // with a newly admitted slot's capture generation.
+                    waitHome(scenario, "$name material configuration", "$name-config") { a ->
+                        ready(a, expected) && previous.keys.intersect(expected).all { slot ->
+                            a.mainHomeMaterialHandlesForTest[slot] === previous[slot]
+                        }
+                    }
+                    scenario.onActivity { checkpoint("$name after profile change ${diagnostics(it)}") }
                     fun field(color: Int, suffix: String): Triple<Float,Float,Float> {
                         var oldRevision = 0
-                        var oldCounts = emptyList<Int>()
+                        var oldSlots = emptyMap<HomeMaterialSlot,
+                            Pair<io.legado.app.ui.widget.compose.LegadoBackdrop, Int>>()
                         scenario.onActivity { a ->
+                            assertTrue("Expected slots ready before native field change", ready(a, expected))
                             oldRevision = a.mainHomeSourceDamageForTest
-                            oldCounts = a.mainHomeMaterialHandlesForTest.map { it.captureCount }
+                            oldSlots = a.mainHomeMaterialHandlesForTest.mapValues { (_, h) -> h to h.captureCount }
+                            checkpoint("$name $suffix before native change ${diagnostics(a)}")
                             a.setMainHomeFixtureColorForTest(color)
                         }
-                        waitFor(scenario, "$name $suffix actual native damage and rerecord") { a ->
+                        waitHome(scenario, "$name $suffix actual native damage and rerecord", "$name-$suffix") { a ->
                             a.mainHomeSourceDamageForTest > oldRevision && ready(a, expected) &&
-                                a.mainHomeMaterialHandlesForTest.map { it.captureCount }
-                                    .zip(oldCounts).all { (now, old) -> now > old }
+                                expected.all { slot ->
+                                    val (oldHandle, oldCount) = oldSlots.getValue(slot)
+                                    val now = a.mainHomeMaterialHandlesForTest.getValue(slot)
+                                    now === oldHandle && now.captureCount > oldCount
+                                }
                         }
+                        scenario.onActivity { checkpoint("$name $suffix after native rerecord ${diagnostics(it)}") }
                         return snapshot(scenario, "native-common-home-$name-$suffix.png").let { bmp ->
                             try {
                                 Triple(bodySignal(bmp), topSignal(bmp), dockSignal(bmp))
@@ -2930,12 +2976,12 @@ class MainChromeInteractiveDeviceTest {
                         "Dock materially tints actual native signal", diff.third in 15f..480f)
                     return diff
                 }
-                val both = pair("both", live, live, 2)
+                val both = pair("both", live, live, bothSlots)
                 assertTrue(both.second > 15f && both.third > 15f)
-                val topOff = pair("top-off", off, live, 1)
+                val topOff = pair("top-off", off, live, setOf(HomeMaterialSlot.DOCK))
                 assertTrue("Top OFF changes no pixels with native field", abs(topOff.second) < 5f)
                 assertTrue("Dock still tracks actual field independently", topOff.third > 15f)
-                val dockOff = pair("dock-off", live, off, 1)
+                val dockOff = pair("dock-off", live, off, setOf(HomeMaterialSlot.TOP))
                 assertTrue("Top still tracks actual field independently", dockOff.second > 15f)
                 assertTrue("Dock OFF changes no pixels with native field", abs(dockOff.third) < 5f)
             }

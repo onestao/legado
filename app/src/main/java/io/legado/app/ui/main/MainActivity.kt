@@ -280,7 +280,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     private var mainHomeFixtureNativeView: View? = null
     private var mainHomeFixtureTop by mutableStateOf(UiGlassSurfaceSettings(UiGlassBlurStrength.LOW, 35))
     private var mainHomeFixtureDock by mutableStateOf(UiGlassSurfaceSettings(UiGlassBlurStrength.LOW, 35))
-    internal var mainHomeMaterialHandlesForTest: List<LegadoBackdrop> = emptyList()
+    internal var mainHomeMaterialHandlesForTest: Map<HomeMaterialSlot, LegadoBackdrop> = emptyMap()
         private set
     internal val mainHomeSourceDamageForTest get() = mainHomeSourceDamage
 
@@ -3014,7 +3014,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     override fun onDestroy() {
         if (mainHomeMaterialCandidate) {
             binding.contentContainer.setRouteSourceDamageObserver(null)
-            mainHomeMaterialHandlesForTest = emptyList()
+            mainHomeMaterialHandlesForTest = emptyMap()
             mainHomeFixtureNativeView = null
         }
         resetFloatingGlassLight()
