@@ -534,8 +534,10 @@ class StableLiquidGlassView @JvmOverloads constructor(
      * nodes, not a consumer-sized third-party texture. The generic path and
      * legacy controller seam remain unchanged. */
     internal fun enableReaderMenuAdaptiveRenderer(edgeFromTop: Boolean,
-        prepareUnboundChildForTest: Boolean = false) {
+        prepareUnboundChildForTest: Boolean = false,
+        directionalMotion: ReaderMenuDirectionalMotion? = null) {
         check(sampleSource == null && glass == null && preparedReaderSurface == null)
+        check(directionalMotion == null || (BuildConfig.DEBUG && !prepareUnboundChildForTest))
         readerAdaptiveCapture = true
         if (BuildConfig.DEBUG && prepareUnboundChildForTest) {
             readerPassivePreparationAllowed = true
@@ -547,6 +549,7 @@ class StableLiquidGlassView @JvmOverloads constructor(
         }
         rendererFactory = { ctx, _ ->
             ReaderMenuRenderNodeRenderer(ctx, this, edgeFromTop, exactPreparedReaderSurface()) { blurRadius }
+                .also { if (directionalMotion != null) it.useDirectionalMotion(directionalMotion) }
         }
     }
 

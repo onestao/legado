@@ -44,6 +44,9 @@ import io.legado.app.ui.widget.ReaderMenuPassiveSurface
 import io.legado.app.ui.widget.ReaderMenuMaskedStrongEffectExperiment
 import io.legado.app.utils.FileDoc
 import io.legado.app.utils.defaultSharedPreferences
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.flow.first
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -99,6 +102,23 @@ class ReaderMenuOpeningDeviceTest {
                 val b=ByteArray(48);var n=0
                 while(n<b.size){val count=it.read(b,n,b.size-n);if(count<0)break;if(count>0)n+=count}
                 n<b.size&&String(b,0,n,Charsets.UTF_8)=="READER_OPENING_OFFLINE_OK\n"
+            }
+        }}finally{pipes.forEach{runCatching{it.close()}}}
+    }
+    // Separate owned Android15 diagnostic, not a replacement for API36 preflight.
+    // Host must independently verify dedicated emulator identity and no uplink.
+    private fun directionalMumuOffline() : Boolean {
+        if(!offline())return false
+        val pipes=inst.uiAutomation.executeShellCommandRw("/system/bin/sh")
+        try{return bounded("directional-mumu-offline"){
+            val script="set -eu\n"+"test \"\$(settings get global wifi_on)\" = 0\n"+
+                "test \"\$(settings get global mobile_data)\" = 0\n"+
+                "printf 'DIRECTIONAL_MUMU_OFFLINE_OK\\n'\n"
+            ParcelFileDescriptor.AutoCloseOutputStream(pipes[1]).use{it.write(script.toByteArray(Charsets.UTF_8))}
+            ParcelFileDescriptor.AutoCloseInputStream(pipes[0]).use{
+                val b=ByteArray(48);var n=0
+                while(n<b.size){val count=it.read(b,n,b.size-n);if(count<0)break;if(count>0)n+=count}
+                n<b.size&&String(b,0,n,Charsets.UTF_8)=="DIRECTIONAL_MUMU_OFFLINE_OK\n"
             }
         }}finally{pipes.forEach{runCatching{it.close()}}}
     }
@@ -498,13 +518,39 @@ class ReaderMenuOpeningDeviceTest {
     @Test fun actualNormalReaderGlassFirstOpenAndReopenNoWhiteFlash()=runOpening(false)
     @Test fun actualNormalReaderPopupPerformanceTwoOpenings()=runOpening(true)
     @Test fun actualNormalReaderPopupPassiveChildDiagnosticTwoOpenings()=runOpening(true,passiveDiagnostic=true)
-    private fun runOpening(performanceOnly:Boolean,passiveDiagnostic:Boolean=false){
+    @Test fun actualReaderDirectionalOpticsTwoOpenings()=runOpening(true,directionalDiagnostic=true)
+    private fun runOpening(performanceOnly:Boolean,passiveDiagnostic:Boolean=false,directionalDiagnostic:Boolean=false){
         require(ctx.packageName=="io.legado.app.tts.test"&&ctx.applicationInfo.uid==android.os.Process.myUid())
-        require(InstrumentationRegistry.getArguments().getString("reader_opening_fixture")=="disposable-emulator-only")
-        require(Build.VERSION.SDK_INT==36&&(Build.FINGERPRINT.lowercase().contains("generic")||Build.MODEL.lowercase().contains("sdk")))
+        val args=InstrumentationRegistry.getArguments()
+        val directionalMode=args.getString("reader_directional_motion")
+        require(if(directionalDiagnostic)io.legado.app.BuildConfig.DEBUG&&performanceOnly&&!passiveDiagnostic&&
+            directionalMode in setOf("control-v1","moving-v1") else directionalMode==null)
+        val movingDirectional=directionalMode=="moving-v1"
+        val directionalFixture=args.getString("reader_directional_fixture")
+        val directionalMumu=directionalDiagnostic&&directionalFixture=="legado-test-api35"
+        require(directionalFixture==null||directionalMumu)
+        if(directionalMumu){
+            require(args.getString("reader_opening_fixture")=="dedicated-legado-test-only")
+            require(Build.VERSION.SDK_INT==35&&Build.FINGERPRINT==checkNotNull(args.getString("reader_directional_guest_fingerprint")))
+            assertEquals(280,ctx.resources.displayMetrics.densityDpi)
+            val owner=checkNotNull(args.getString("reader_directional_owner"))
+            val marker=File(ctx.dataDir,"reader-menu-directional-owner")
+            check(owner.matches(Regex("[a-f0-9]{48}"))&&ctx.applicationInfo.uid in 10000..19999&&
+                marker.isFile&&!java.nio.file.Files.isSymbolicLink(marker.toPath())&&marker.length()==48L&&
+                marker.canonicalFile.parentFile==ctx.dataDir.canonicalFile&&marker.readText(Charsets.US_ASCII)==owner)
+            check(directionalMumuOffline())
+            // Only known synthetic URL is permitted. The host must verify exact
+            // /sdcard/Download/Legado-Test.txt SHA before providing this arg.
+            val knownUrl=FileDoc.fromUri(Uri.fromFile(File("/sdcard/Download/Legado-Test.txt")),false).toString()
+            val bookUrls=runBlocking { withTimeout(5000) { appDb.bookDao.flowAll().first() } }.map { it.bookUrl }
+            check(bookUrls.isEmpty() || (bookUrls==listOf(knownUrl)&&args.getString("reader_directional_existing_synthetic")==knownUrl))
+        } else {
+            require(args.getString("reader_opening_fixture")=="disposable-emulator-only")
+            require(Build.VERSION.SDK_INT==36&&(Build.FINGERPRINT.lowercase().contains("generic")||Build.MODEL.lowercase().contains("sdk")))
+            assertEquals(560,ctx.resources.displayMetrics.densityDpi)
+        }
         check(offline()&&ReadBook.book==null&&!BaseReadAloudService.isRun&&!AudioPlayService.isRun)
         assertTrue(ValueAnimator.areAnimatorsEnabled())
-        assertEquals(560,ctx.resources.displayMetrics.densityDpi)
         fun requirePerformanceOwner(){
             if(!performanceOnly)return
             val owner=checkNotNull(InstrumentationRegistry.getArguments().getString("reader_performance_owner"))
@@ -519,17 +565,27 @@ class ReaderMenuOpeningDeviceTest {
         val passiveMode=InstrumentationRegistry.getArguments().getString("reader_performance_passive_child")
         require(if(passiveDiagnostic)io.legado.app.BuildConfig.DEBUG&&performanceOnly&&
             maskExperimentArg==null&&passiveMode!=null&&passiveMode in setOf("control-v1","prepared-v1") else passiveMode==null)
+        require(!directionalDiagnostic || (maskExperimentArg==null && passiveMode==null))
         val maskExperiment=maskExperimentArg=="fused-v1"
         check(!ReaderMenuMaskedStrongEffectExperiment.enabled)
         val parent=File(ctx.filesDir.canonicalFile,"visual-device-instrumentation")
         if(performanceOnly)check(!java.nio.file.Files.isSymbolicLink(parent.toPath())&&parent.canonicalFile.parentFile==ctx.filesDir.canonicalFile)
-        val out=if(performanceOnly)File(parent,"reader-menu-performance") else File(ctx.filesDir,"visual-device-instrumentation/reader-menu-opening")
+        val out=if(directionalDiagnostic)File(parent,"reader-menu-directional") else if(performanceOnly)File(parent,"reader-menu-performance") else File(ctx.filesDir,"visual-device-instrumentation/reader-menu-opening")
         check(!out.exists()&&!java.nio.file.Files.isSymbolicLink(out.toPath())&&out.mkdirs())
         val trace=JSONArray()
         val records=JSONArray()
         val diagnostics=JSONArray()
         val performance=JSONArray()
         val passiveRows=JSONArray()
+        val directionalRows=JSONArray()
+        var directionalComplete=false
+        fun persistDirectional(){if(directionalDiagnostic)File(out,"directional-draw-intent.json").writeText(JSONObject()
+            .put("scope","R13_DIRECTIONAL_DRAW_INTENT_NOT_PHYSICAL_DISPLAY").put("mode",directionalMode)
+            .put("mumuApi35",directionalMumu).put("fixtureComplete",directionalComplete).put("opens",directionalRows).toString(2))}
+        fun drawIntents(rows:List<ReadMenu.DirectionalDraw>)=JSONArray(rows.map{v->JSONObject()
+            .put("epoch",v.epoch).put("atMs",v.atMs).put("fraction",v.fraction.toDouble())
+            .put("topHeight",v.topHeight).put("topOffset",v.topOffset)
+            .put("bottomHeight",v.bottomHeight).put("bottomOffset",v.bottomOffset).put("closing",v.closing)})
         var passiveComplete=false
         var lateRejected=0
         var structuralUnobserved=false
@@ -537,7 +593,8 @@ class ReaderMenuOpeningDeviceTest {
             .put("scope","R8_PASSIVE_CHILD_AB_V1_DIAGNOSTIC_ONLY").put("mode",passiveMode)
             .put("fusedMask",false).put("fixtureComplete",passiveComplete).put("opens",passiveRows).toString(2))}
         fun persistPerf(){if(performanceOnly)File(out,"performance.json").writeText(JSONObject()
-            .put("scope",if(passiveDiagnostic)"R8_PASSIVE_CHILD_AB_V1_WINDOW_METRICS_DIAGNOSTIC_ONLY"
+            .put("scope",if(directionalDiagnostic)"R13_DIRECTIONAL_WINDOW_METRICS_DIAGNOSTIC_ONLY"
+                else if(passiveDiagnostic)"R8_PASSIVE_CHILD_AB_V1_WINDOW_METRICS_DIAGNOSTIC_ONLY"
                 else "ACTUAL_TWO_OPENING_WINDOW_FRAME_METRICS_MOUNT_ATTRIBUTION_V1_DIAGNOSTIC_ONLY")
             .put("opens",performance).toString(2))}
         var cancelled:Any=JSONObject.NULL
@@ -552,13 +609,19 @@ class ReaderMenuOpeningDeviceTest {
         val oldEngine=AppConfig.textReadEngine;val oldEink=AppConfig.isEInkMode;val oldTheme=AppConfig.themeMode
         val oldDesign=UiDesignPreferences.read(ctx);val oldBlur=UiDesignPreferences.readGlassBlur(ctx)
         val oldOpacity=UiDesignPreferences.readReaderGlassOpacity(ctx)
-        val file=File.createTempFile("reader-menu-opening-fixture-",".txt",ctx.cacheDir)
+        val directionalCache=if(directionalDiagnostic)java.nio.file.Files.createTempDirectory(
+            ctx.cacheDir.toPath(),"reader-directional-").toFile() else null
+        val file=if(directionalCache!=null)File(directionalCache,"Legado-Directional-Test.txt") else
+            File.createTempFile("reader-menu-opening-fixture-",".txt",ctx.cacheDir)
         val marker="Synthetic opening reader"
-        file.writeText("Chapter 1\n"+(marker+" 雨后山间薄雾渐散，林中落叶轻响。灰瓦石桥连着街角，灯影在水中摇曳。\n"+
+        if(directionalDiagnostic)file.writeText("Chapter 1\n"+(1..120).joinToString(""){n->
+            "$marker $n 雨后山间薄雾渐散，林中落叶轻响。灰瓦石桥连着街角，灯影在水中摇曳。\n"+
+            "巷口旧木门缓缓开启，纸上墨色深浅交错。湖边芦苇随风起伏，远处白鹭掠过平静水面。\n"})
+        else file.writeText("Chapter 1\n"+(marker+" 雨后山间薄雾渐散，林中落叶轻响。灰瓦石桥连着街角，灯影在水中摇曳。\n"+
             "巷口旧木门缓缓开启，纸上墨色深浅交错。湖边芦苇随风起伏，远处白鹭掠过平静水面。\n").repeat(120))
         val uri=Uri.fromFile(file);val expectedUrl=FileDoc.fromUri(uri,false).toString()
         val book=try{check(appDb.bookDao.getBook(expectedUrl)==null);LocalBook.importFile(uri).also{check(it.bookUrl==expectedUrl)}}
-        catch(t:Throwable){file.delete();throw t}
+        catch(t:Throwable){file.delete();directionalCache?.delete();throw t}
         try{
             main("configure normal text reader"){
                 pref.edit().putBoolean(PreferKey.syncBookProgress,false).putBoolean(PreferKey.syncBookProgressPlus,false)
@@ -619,9 +682,24 @@ class ReaderMenuOpeningDeviceTest {
                             menu.readerPassiveChildExperimentForTest=passiveMode=="prepared-v1"
                         }
                     }
+                    val directionalRow=if(directionalDiagnostic)JSONObject().put("open",index)
+                        .put("epoch",JSONObject.NULL).put("drawIntent",JSONArray()) else null
+                    if(directionalRow!=null){
+                        directionalRows.put(directionalRow);persistDirectional()
+                        if(directionalMumu)check(directionalMumuOffline())
+                        main("directional exact closed preopen"){
+                            check(!menu.isShown&&menu.childCount==0&&!ReaderMenuMaskedStrongEffectExperiment.enabled)
+                            check(!menu.readerPassiveChildExperimentForTest)
+                            menu.readerDirectionalOpticsForTest=movingDirectional
+                        }
+                    }
                     val before=closedTextScreenshot(out,prefix+"-closed")
                     val closedSample=DisplaySample.from(before)
                     val firstSample=AtomicReference<DisplaySample>()
+                    val firstSignal=CountDownLatch(1)
+                    val commitSignal=CountDownLatch(1)
+                    val firstCommitted=AtomicReference<Long>()
+                    val firstObservation=AtomicReference<ReadMenu.FirstVisibleObservation>()
                     val frames=mutableListOf<OpeningTraceRow>()
                     var active=true
                     val listener=ViewTreeObserver.OnPreDrawListener{
@@ -634,7 +712,17 @@ class ReaderMenuOpeningDeviceTest {
                                 val deliver={
                                     if(active&&frames.size<180){
 
-                                        frames+=OpeningTraceRow(time,commit,SystemClock.uptimeMillis(),shown,pre,menu.openingPresentationForTest)
+                                        val post=menu.openingPresentationForTest
+                                        frames+=OpeningTraceRow(time,commit,SystemClock.uptimeMillis(),shown,pre,post)
+                                        // Independent hardware commit associated with an exposed draw attempt,
+                                        // not a claim of physical scanout or complete moving-card pixels.
+                                        if(movingDirectional){
+                                            val receipt=firstObservation.get()?.receipt
+                                            val at=receipt?.firstVisibleMs
+                                            if(receipt!=null&&at!=null&&post!=null&&receipt.epoch==post.epoch&&
+                                                post.visibleDraws>0&&at in time..commit&&firstCommitted.compareAndSet(null,commit))
+                                                commitSignal.countDown()
+                                        }
                                     }
                                     Unit
                                 }
@@ -643,15 +731,12 @@ class ReaderMenuOpeningDeviceTest {
                         }
                         true
                     }
-                    val firstSignal=CountDownLatch(1)
-                    val commitSignal=CountDownLatch(1)
-                    val firstCommitted=AtomicReference<Long>()
-                    val firstObservation=AtomicReference<ReadMenu.FirstVisibleObservation>()
                     val captureLease=CaptureLease()
                     val armedEpoch=main("trace and first actual dispatch pre-registration"){
-                        val epoch=menu.armFirstVisibleFrameForTest(commit={ whenMs->
+                        val legacyCommit:((Long)->Unit)?=if(movingDirectional)null else {whenMs->
                             firstCommitted.set(whenMs);commitSignal.countDown()
-                        }) { observation ->
+                        }
+                        val epoch=menu.armFirstVisibleFrameForTest(commit=legacyCommit) { observation ->
                             passiveProbe?.onFirst(observation)
                             firstObservation.set(observation)
                             firstSignal.countDown()
@@ -661,6 +746,7 @@ class ReaderMenuOpeningDeviceTest {
                         epoch
                     }
                     passiveRow?.put("epoch",armedEpoch)
+                    directionalRow?.put("epoch",armedEpoch);persistDirectional()
                     // Pre-start the independent receiver: synchronous input injection can
                     // itself wait on main, so don't wait for tap() to return before capture.
                     val captureTask=FutureTask(Callable {
@@ -763,13 +849,16 @@ class ReaderMenuOpeningDeviceTest {
                         assertTrue("New actual opening epoch",first.epoch!=priorEpoch)
                         // Retain the earliest actual display even if the gate fails.
                         requireGlass(first)
-                        requireMotionArmed(observation.motion)
+                        if(!movingDirectional)requireMotionArmed(observation.motion)
                         // This pause captures the actual settled presentation, not
                         // a readiness synchronization or a substitute for early evidence.
                         SystemClock.sleep(350)
                         await("both live native lenses"){main("ready lenses"){lenses(menu).let{
                             it.size==2&&it.all{v->v.glassReady&&v.nativeCapturePixels>0&&v.nativeCaptureCount>0}
                         }}}
+                        if(movingDirectional)await("directional settled draw intent"){main("directional settled"){
+                            menu.directionalFractionForTest==1f && menu.directionalDrawsForTest.any{it.fraction==1f&&!it.closing}
+                        }}
                         val settledObservation=main("settled receipt"){Pair(Triple(
                             checkNotNull(menu.openingPresentationForTest),menu.openingStagesForTest,SystemClock.uptimeMillis()),
                             checkNotNull(menu.stagedEntranceForTest))}
@@ -827,7 +916,7 @@ class ReaderMenuOpeningDeviceTest {
                         }
                         assertEquals(setOf("top","bottom"),glyphs.keys().asSequence().toSet())
                         diagnostic.put("firstDisplayChange",displayChanges);persist()
-                        for(region in listOf("top","bottom")){
+                        if(!movingDirectional)for(region in listOf("top","bottom")){
                             val change=displayChanges.getJSONObject(region)
                             val n=change.getInt("samples");val changed=change.getInt("changed")
                             lateGate(if(region=="top")"FIRST_DISPLAY_TOP" else "FIRST_DISPLAY_BOTTOM"){
@@ -835,6 +924,7 @@ class ReaderMenuOpeningDeviceTest {
                             }
                         }
                         requireMotionReset(settledMotion)
+                        if(!movingDirectional){
                         val motionStarted=checkNotNull(settledMotion.startedMs)
                         val motionFinished=checkNotNull(settledMotion.finishedMs)
                         assertEquals(exactMotionCommit,checkNotNull(settledMotion.committedMs))
@@ -846,6 +936,7 @@ class ReaderMenuOpeningDeviceTest {
                                 settledMotion.intermediateUpdates>0 && motionFinished>motionStarted &&
                                     motionFinished<=settledTriple.third && motionFinished-motionStarted<=1000L)
                         }
+                        } else assertTrue("First capture after independently associated frame commit",captureStart>=exactMotionCommit)
                         val committedFrames=main("stop early trace"){
                             active=false;root.viewTreeObserver.removeOnPreDrawListener(listener);frames.toList()
                         }.map(::traceRow)
@@ -891,7 +982,45 @@ class ReaderMenuOpeningDeviceTest {
                         priorEpoch=settled.epoch
                         val close=main("dismiss point"){rect(native).let{it.centerX() to it.centerY()}}
                         tap(close.first,close.second)
+                        if(movingDirectional&&index==2){
+                            // Exercise actual owner reversal during the exit without injecting fake readiness.
+                            await("directional middle exit"){main("directional exit progress"){
+                                menu.isShown&&menu.directionalFractionForTest in 0.05f..0.95f &&
+                                    menu.directionalDrawsForTest.lastOrNull()?.closing==true
+                            }}
+                            main("reverse actual menu owner"){menu.runMenuIn(anim=true)}
+                            await("directional reversal settles"){main("reopened same epoch"){
+                                menu.isShown&&menu.openingPresentationForTest?.epoch==armedEpoch&&
+                                    menu.directionalFractionForTest==1f&&menu.directionalDrawsForTest.lastOrNull()?.closing==false
+                            }}
+                            tap(close.first,close.second)
+                        }
                         await("fully closed and unmounted"){main("actual closed menu"){!menu.isShown&&menu.childCount==0&&lenses(menu).isEmpty()}}
+                        if(directionalRow!=null){
+                            val ds=main("actual directional drawn intents"){menu.directionalDrawsForTest}
+                            val suppressed=main("directional suppression count"){menu.directionalSuppressedDrawsForTest}
+                            val finalFraction=main("directional closed fraction"){menu.directionalFractionForTest}
+                            directionalRow.put("drawIntent",drawIntents(ds)).put("suppressions",suppressed).put("finalFraction",finalFraction.toDouble())
+                            persistDirectional()
+                            if(movingDirectional){
+                                assertTrue(ds.isNotEmpty()&&ds.size<96&&ds.all{it.epoch==armedEpoch&&it.topHeight>0&&it.bottomHeight>0})
+                                assertTrue(ds.map{it.topHeight}.distinct().size==1&&ds.map{it.bottomHeight}.distinct().size==1)
+                                assertTrue(ds.all{it.topOffset in -it.topHeight..0&&it.bottomOffset in 0..it.bottomHeight})
+                                assertTrue(ds.any{!it.closing&&it.topOffset<0&&it.topOffset> -it.topHeight}&&
+                                    ds.any{!it.closing&&it.bottomOffset>0&&it.bottomOffset<it.bottomHeight})
+                                assertTrue(ds.any{it.closing&&it.topOffset<0&&it.topOffset> -it.topHeight}&&
+                                    ds.any{it.closing&&it.bottomOffset>0&&it.bottomOffset<it.bottomHeight})
+                                assertTrue(ds.any{!it.closing&&it.topOffset==0&&it.bottomOffset==0})
+                                ds.zipWithNext().filter{(a,b)->a.closing==b.closing}.forEach{(a,b)->
+                                    if(a.closing)assertTrue(b.topOffset<=a.topOffset&&b.bottomOffset>=a.bottomOffset)
+                                    else assertTrue(b.topOffset>=a.topOffset&&b.bottomOffset<=a.bottomOffset)
+                                }
+                                val firstExposed=ds.first{it.topOffset> -it.topHeight||it.bottomOffset<it.bottomHeight}
+                                assertTrue(checkNotNull(first.firstVisibleMs)>=firstExposed.atMs)
+                                assertEquals(0f,finalFraction,0f);assertEquals(0,suppressed)
+                                if(index==2)assertTrue(ds.zipWithNext().any{(a,b)->a.closing&&!b.closing&&a.epoch==b.epoch})
+                            } else assertTrue(ds.isEmpty())
+                        }
                         val closedMotion=main("closed foreground motion"){checkNotNull(menu.stagedEntranceForTest)}
                         diagnostic.put("motionAfterClose",motion(closedMotion))
                         requireMotionReset(closedMotion)
@@ -901,6 +1030,10 @@ class ReaderMenuOpeningDeviceTest {
                         if(!strictRecorded)lateRejected++
                         persist()
                     }finally{
+                        if(directionalRow!=null){
+                            val partial=runCatching{main("partial directional draw intents"){menu.directionalDrawsForTest}}.getOrNull()
+                            directionalRow.put("partialLast",partial?.let(::drawIntents)?:JSONObject.NULL);persistDirectional()
+                        }
                         // Collect the actual last stage before the independent
                         // metrics listener is stopped. On failure its typed
                         // partial record survives even if the visual gate did not.
@@ -947,6 +1080,10 @@ class ReaderMenuOpeningDeviceTest {
                 if(passiveDiagnostic)main("R8 reset exact closed opt-in"){
                     check(!menu.isShown&&menu.childCount==0&&!ReaderMenuMaskedStrongEffectExperiment.enabled)
                     menu.readerPassiveChildExperimentForTest=false
+                }
+                if(directionalDiagnostic)main("directional reset closed flag"){
+                    check(!menu.isShown&&menu.childCount==0)
+                    menu.readerDirectionalOpticsForTest=false
                 }
                 if(!performanceOnly){
                 // Separate deterministic pending-host cancellation AFTER the two
@@ -1049,9 +1186,14 @@ class ReaderMenuOpeningDeviceTest {
             appDb.bookDao.getBook(book.bookUrl)?.let{check(it.bookUrl==expectedUrl);appDb.bookDao.delete(it)}
             check(appDb.bookDao.getBook(book.bookUrl)==null)
             check(!file.exists()||file.delete())
+            if(directionalCache!=null)check(directionalCache.delete())
         }
         check(offline());requirePerformanceOwner()
+        if(directionalMumu)check(directionalMumuOffline())
         File(out,"cleanup.txt").writeText("READER_OPENING_OFFLINE_SCOPED_CLEANUP=PASS\n")
+        if(directionalDiagnostic){
+            assertEquals(2,directionalRows.length());directionalComplete=true;persistDirectional()
+        }
         if(passiveDiagnostic){
             passiveComplete=true
             persistPassive()

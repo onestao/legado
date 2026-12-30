@@ -81,7 +81,7 @@ internal class ReaderMenuRenderNodeRenderer(
     private var observed: GlassContentRevisionSource? = null
     private var frameObserver: ViewTreeObserver? = null
     private var lastState: String? = null
-    private val preDraw = ViewTreeObserver.OnPreDrawListener { captureActual(); true }
+    private val preDraw = ViewTreeObserver.OnPreDrawListener { captureActual(); if(directional != null) prepareDirectionalBlend(); true }
     private var readyListener: ((Boolean) -> Unit)? = null
     private val raw = RenderNode("ReaderMenuBoundedSource")
     private val weak = RenderNode("ReaderMenuWeakBlur")
@@ -89,6 +89,19 @@ internal class ReaderMenuRenderNodeRenderer(
     private val node = RenderNode("ReaderMenuGradientBlur")
     private val maskPaint = Paint().apply { blendMode = BlendMode.DST_IN }
     private val planeCount = 4
+    private var directional: ReaderMenuDirectionalMotion? = null
+    private val directionalSlot = if(edgeFromTop) ReaderMenuDirectionalMotion.Slot.BOTTOM else ReaderMenuDirectionalMotion.Slot.TOP
+    private var directionalBlendOffset: Int? = null
+    internal fun useDirectionalMotion(value: ReaderMenuDirectionalMotion?) {
+        check(BuildConfig.DEBUG && source == null && (value == null || !ReaderMenuMaskedStrongEffectExperiment.enabled))
+        directional = value
+    }
+    private fun currentOffset(): Int = directional?.offset(directionalSlot,host.height) ?: 0
+    private fun directionalRecordingCurrent(content: ViewGroup): Boolean {
+        val offset = currentOffset()
+        return hasCurrentReaderOpeningRecording(content) &&
+            (kotlin.math.abs(offset) == host.height || directionalBlendOffset == offset)
+    }
     private val sourcePos = IntArray(2)
     private val hostPos = IntArray(2)
     private var bounds: Rect? = null
@@ -206,6 +219,8 @@ internal class ReaderMenuRenderNodeRenderer(
         check(!passiveReleased)
         preparedSurface?.install(this)
         this.source = source
+        check(directional?.register(directionalSlot,this,{ surface.invalidate(); host.invalidate() },
+            { this.source?.let { directionalRecordingCurrent(it) } == true },{ revision }) != false)
         resetFailure()
         observe()
         surface.invalidate()
@@ -228,6 +243,7 @@ internal class ReaderMenuRenderNodeRenderer(
         preparedSurface?.detach(this)
         unobserve()
         clear()
+        directional?.unregister(directionalSlot,this)
         source = null
         readyListener = null
     }
@@ -266,6 +282,7 @@ internal class ReaderMenuRenderNodeRenderer(
             it.discardDisplayList()
             it.setRenderEffect(null)
         }
+        directionalBlendOffset = null
         maskPaint.shader = null
         bounds = null
         sample = null
@@ -464,6 +481,7 @@ internal class ReaderMenuRenderNodeRenderer(
                 outputScaleX=1f/sx
                 outputScaleY=1f/sy
                 revision=generation
+                if(directional != null) directionalBlendOffset = 0
                 lastBlur=blur
                 lastMs=now
                 markReady(true)
@@ -474,6 +492,45 @@ internal class ReaderMenuRenderNodeRenderer(
                 // normal frame will observe the new generation at pre-draw.
             } else damage.run()
         }
+    }
+
+    /** Reblend only the existing reduced-resolution node, using actual moving edge. No content.draw, blur rebuild or fifth plane.
+     * Physical display, GPU cost and replay identity still require actual fixture evidence. */
+    private fun prepareDirectionalBlend() {
+        if (directional == null || !ready || !ownsSurface()) return
+        val offset = currentOffset()
+        if (kotlin.math.abs(offset) == host.height || directionalBlendOffset == offset) return
+        val target = bounds ?: return
+        val crop = sample ?: return
+        if (!node.hasDisplayList() || !weak.hasDisplayList() || !strong.hasDisplayList()) return
+        val w = node.width
+        val h = node.height
+        if (w <= 0 || h <= 0 || crop.height() <= 0 || ReaderMenuMaskedStrongEffectExperiment.enabled) return
+        val sy = h.toFloat()/crop.height()
+        val span = min(56f*host.resources.displayMetrics.density, target.height()*.36f)
+        val edge = (if(edgeFromTop) target.top + offset - crop.top else target.bottom + offset - crop.top)*sy
+        val extent = (span*sy).coerceAtLeast(1f)
+        val y0 = if(edgeFromTop) edge else edge-extent
+        val y1 = y0+extent
+        directionalBlendOffset = null
+        val done = runCatching {
+            maskPaint.shader = LinearGradient(0f,y0,0f,y1,
+                if(edgeFromTop) 0x00000000 else 0xff000000.toInt(),
+                if(edgeFromTop) 0xff000000.toInt() else 0x00000000,
+                Shader.TileMode.CLAMP)
+            val blend = node.beginRecording(w,h)
+            try {
+                blend.drawRenderNode(weak)
+                val layer = blend.saveLayer(0f,0f,w.toFloat(),h.toFloat(),null)
+                try {
+                    blend.drawRenderNode(strong)
+                    blend.drawRect(0f,0f,w.toFloat(),h.toFloat(),maskPaint)
+                } finally { blend.restoreToCount(layer) }
+            } finally { node.endRecording() }
+            check(node.hasDisplayList())
+        }.isSuccess
+        if (done) { directionalBlendOffset = offset; surface.invalidate() }
+        else state("DIRECTIONAL_BLEND_FAILED")
     }
 
     private fun drawCached(canvas: Canvas) {
@@ -490,10 +547,20 @@ internal class ReaderMenuRenderNodeRenderer(
         val target=Rect(x,y,x+host.width,y+host.height)
         // Never paint a previous location while layout is being re-bound.
         if (bounds != target) return
+        val offset=currentOffset()
+        if (directional != null && (kotlin.math.abs(offset)==host.height || directionalBlendOffset!=offset ||
+                (directional?.motionProofRequired == true && !directionalRecordingCurrent(content)))) return
         val saved=canvas.save()
         try {
-            canvas.clipRect(0,0,host.width,host.height)
-            canvas.translate((crop.left-target.left).toFloat(),(crop.top-target.top).toFloat())
+            if(directional==null) {
+                canvas.clipRect(0,0,host.width,host.height)
+                canvas.translate((crop.left-target.left).toFloat(),(crop.top-target.top).toFloat())
+            } else {
+                canvas.clipRect(0,ReaderMenuDirectionalMotion.visibleLocalTop(host.height,offset),host.width,
+                    ReaderMenuDirectionalMotion.visibleLocalBottom(host.height,offset))
+                canvas.translate((crop.left-target.left).toFloat(),
+                    ReaderMenuDirectionalMotion.sampleOffsetY(crop.top,target.top,offset).toFloat())
+            }
             canvas.scale(outputScaleX,outputScaleY)
             canvas.drawRenderNode(node)
         } finally { canvas.restoreToCount(saved) }

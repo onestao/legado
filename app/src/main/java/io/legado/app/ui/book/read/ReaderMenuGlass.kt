@@ -23,6 +23,7 @@ import io.legado.app.lib.theme.UiGlassBlurStrength
 import io.legado.app.lib.theme.safeReaderGlassTint
 import io.legado.app.ui.book.read.config.ReaderSheetStyle
 import io.legado.app.ui.widget.StableLiquidGlassView
+import io.legado.app.ui.widget.ReaderMenuDirectionalMotion
 import io.legado.app.ui.widget.ReaderNativeRecordTiming
 import io.legado.app.ui.widget.compose.AppDialogStyle
 import io.legado.app.ui.widget.compose.safeBackdropTint
@@ -200,7 +201,7 @@ internal data class ReaderMenuGlassPlan(
  * The plan is reconfigured atomically on the UI thread: release both old
  * allocations before binding either new allocation. Each renderer rejects
  * any actual layout area larger than its assigned budget. No active ticker. */
-internal class ReaderMenuGlassController {
+internal class ReaderMenuGlassController(private val directionalMotion: ReaderMenuDirectionalMotion? = null) {
     private val views = mutableMapOf<ReaderMenuGlassSlot, StableLiquidGlassView>()
     private var source: ViewGroup? = null
     private var strength = UiGlassBlurStrength.OFF
@@ -222,6 +223,7 @@ internal class ReaderMenuGlassController {
         strength = newStrength
         secondaryStrength = newBottomStrength
         plan = accepted
+        directionalMotion?.configure(plan.topPixels > 0, plan.bottomPixels > 0)
         if (BuildConfig.DEBUG) Log.d("LegadoReaderMenuGlass",
             "admission=${plan.reason} strength=$strength requested=${plan.topRequested}+${plan.bottomRequested} " +
                 "allocated=${plan.topPixels}+${plan.bottomPixels} budget=${strength.capturePixels}")
@@ -298,6 +300,7 @@ internal class ReaderMenuGlassController {
         strength = UiGlassBlurStrength.OFF
         secondaryStrength = UiGlassBlurStrength.OFF
         plan = ReaderMenuGlassPlan()
+        directionalMotion?.configure(false, false)
     }
 
     private fun bind(slot: ReaderMenuGlassSlot, view: StableLiquidGlassView) {
@@ -422,6 +425,7 @@ internal fun BoxScope.ReaderMenuGlassLayer(
     ready: Boolean,
     onNativeReadyNotificationForTest: ((Boolean) -> Unit)? = null,
     prepareUnboundChildForTest: Boolean = false,
+    directionalMotion: ReaderMenuDirectionalMotion? = null,
     onReadyChanged: (Boolean) -> Unit
 ) {
     val density = LocalDensity.current
@@ -469,7 +473,7 @@ internal fun BoxScope.ReaderMenuGlassLayer(
                 setElasticEnabled(false)
                 setTouchEffectEnabled(false)
                 enableReaderMenuAdaptiveRenderer(slot == ReaderMenuGlassSlot.BOTTOM,
-                    prepareUnboundChildForTest)
+                    prepareUnboundChildForTest, directionalMotion)
                 styleView(this)
                 onGlassReadyChanged = { onReadyChanged(it); report(this) }
                 if (BuildConfig.DEBUG) {
