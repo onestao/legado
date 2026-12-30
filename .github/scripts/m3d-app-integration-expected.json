@@ -1,5 +1,5 @@
 {
-  ".github/workflows/m3d-app-integration-candidate.yml": "d8968500fa6867b135b426f465cbaeabec85407e",
+  ".github/workflows/m3d-app-integration-candidate.yml": "6bf3da8d686a5a75a58e6aaa5b21617269e2d19c",
   "app/build.gradle": "d62e2756a4fbcac353c302ec6c320a58d4859b67",
   "app/src/androidTest/java/io/legado/app/ui/main/MainChromeInteractiveDeviceTest.kt": "1bce28d103bf15862fb2123a4f068f08ada2f5dc",
   "app/src/main/java/io/legado/app/help/config/ThemePackageManager.kt": "1327b4d6cdc824e4b73d57f8e6d1c990e74b861f",

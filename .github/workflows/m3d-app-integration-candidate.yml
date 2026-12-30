@@ -16,18 +16,19 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
       - name: Verify immutable candidate scope
         shell: bash
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = 548e7b213eaafba3d8d924ccf526be1c80b84590
+          test "$(git rev-parse HEAD^)" = 01093773cb32dd9c259f3d735e0e2bf408342960
+          test "$(git rev-parse HEAD^^)" = 548e7b213eaafba3d8d924ccf526be1c80b84590
           mkdir -p m3d-integration-results
           git rev-parse HEAD HEAD^{tree} > m3d-integration-results/identity.txt
-          git diff --name-status HEAD^ HEAD > m3d-integration-results/scope.txt
-          git diff --check HEAD^ HEAD
+          git diff --name-status 548e7b213eaafba3d8d924ccf526be1c80b84590 HEAD > m3d-integration-results/scope.txt
+          git diff --check 548e7b213eaafba3d8d924ccf526be1c80b84590 HEAD
           # Before publishing candidate, root replaces this marker with exact reviewed
           # path + blob identities. Fail closed until the scope is fully sealed.
           test -f .github/scripts/m3d-app-integration-expected.json
@@ -35,7 +36,7 @@ jobs:
           import json, subprocess, pathlib
           path = pathlib.Path('.github/scripts/m3d-app-integration-expected.json')
           expected = json.loads(path.read_text())
-          actual = subprocess.check_output(['git','diff','--name-only','HEAD^','HEAD'],text=True).splitlines()
+          actual = subprocess.check_output(['git','diff','--name-only','548e7b213eaafba3d8d924ccf526be1c80b84590','HEAD'],text=True).splitlines()
           assert set(actual) == set(expected) | {str(path)}
           for f, sha in expected.items():
               got = subprocess.check_output(['git','rev-parse','HEAD:'+f],text=True).strip()
@@ -75,7 +76,7 @@ jobs:
           # Candidate pure compile and existing plugin API tests, no release/signing keys.
           # Include actual migrated-path unit tests in the same Gradle invocation.
           # Additional theme tests are added after peer source review.
-          bash ./gradlew :app:checkAppDebugAarMetadata :app:checkAppDebugDuplicateClasses :app:processAppDebugMainManifest :app:compileAppDebugKotlin :app:compileAppDebugJavaWithJavac :app:compileAppDebugAndroidTestKotlin :app:compileAppDebugAndroidTestJavaWithJavac :modules:tts-plugin-api:testReleaseUnitTest :app:testAppDebugUnitTest --tests "*ReaderRouteChromeStateTest" --tests "*ReaderMenuRouteMaterialPolicyTest" --tests "*PlayerMaterialRoutePresenceTest" --tests "*LegacyThemeAdapterTest" --tests "*LegacyThemeRuntimeTest" --tests "*ThemePackageManifestPreservationTest" --tests "*UiDesignColorSchemeTest" --tests "*GeneratedNeutralSurfaceRolesTest" --tests "*LegadoBackdropPolicyTest" --tests "*UiGlassPolicyTest" --tests "*ReaderGlassOpacityEquivalenceTest" --tests "*ReaderMenuDirectionalMotionTest" --continue --console=plain --no-daemon --max-workers=2 --stacktrace -Dorg.gradle.jvmargs="-XX:+UseParallelGC -Xmx4g -Xms256m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" 2>&1 | tee m3d-integration-results/compile.log
+          bash ./gradlew :app:checkAppDebugAarMetadata :app:checkAppDebugDuplicateClasses :app:processAppDebugMainManifest :app:compileAppDebugKotlin :app:compileAppDebugJavaWithJavac :app:compileAppDebugAndroidTestKotlin :app:compileAppDebugAndroidTestJavaWithJavac :modules:tts-plugin-api:testDebugUnitTest :app:testAppDebugUnitTest --tests "*ReaderRouteChromeStateTest" --tests "*ReaderMenuRouteMaterialPolicyTest" --tests "*PlayerMaterialRoutePresenceTest" --tests "*LegacyThemeAdapterTest" --tests "*LegacyThemeRuntimeTest" --tests "*ThemePackageManifestPreservationTest" --tests "*UiDesignColorSchemeTest" --tests "*GeneratedNeutralSurfaceRolesTest" --tests "*LegadoBackdropPolicyTest" --tests "*UiGlassPolicyTest" --tests "*ReaderGlassOpacityEquivalenceTest" --tests "*ReaderMenuDirectionalMotionTest" --continue --console=plain --no-daemon --max-workers=2 --stacktrace -Dorg.gradle.jvmargs="-XX:+UseParallelGC -Xmx4g -Xms256m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" 2>&1 | tee m3d-integration-results/compile.log
           printf '%s\n' 'ACTUAL_APP_COMPILE_AND_TARGETED_UNIT_ONLY_NOT_DEVICE_OR_RELEASE' > m3d-integration-results/compile-status.txt
       - if: always()
         uses: actions/upload-artifact@v4
