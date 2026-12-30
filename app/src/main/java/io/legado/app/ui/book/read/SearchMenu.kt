@@ -70,8 +70,11 @@ class SearchMenu @JvmOverloads constructor(context: Context, attrs: AttributeSet
     private var material by mutableStateOf<Material?>(null)
     private var admissionTimeout:Runnable?=null
     private var waitingToOpen=false
-    private var pendingCommittedMaterial=false
-    private var materialAttemptSerial=0L
+    private val materialAdmission=ReaderSearchMaterialAdmission()
+    private var pendingAdmission:Runnable?=null
+    private var lastAdmissionSettings:Triple<Boolean,UiGlassBlurStrength,Int>?=null
+    private var lastMaterialStatus="not-requested"
+    private var lastNativeMaterialDiagnostic="no-native-session"
     private val menuComposition=ReaderRouteChromeComposition(this) {
         LegadoComposeTheme {
             if(chrome.snapshot.phase!=ReaderRouteChromePhase.HIDDEN) {
@@ -127,6 +130,8 @@ class SearchMenu @JvmOverloads constructor(context: Context, attrs: AttributeSet
         }
         cancelMotion()
         chrome.open();completion=null
+        materialAdmission.open(presentationId)
+        materialAdmission.hostChanged(callBack.searchMaterialHostReady())
         animate=readerMotionEnabled(context,true)
         callBack.onMenuShow()
         visibility=VISIBLE
@@ -137,11 +142,16 @@ class SearchMenu @JvmOverloads constructor(context: Context, attrs: AttributeSet
         menuComposition.mount()
         if(oldPhase==ReaderRouteChromePhase.HIDDEN) {
             waitingToOpen=animate
-            acquireMaterial()
+            // Preserve the current immediate optical admission when the
+            // exact route already exists. A missing lease here is NOT a
+            // terminal result: resume/focus and settled events reconcile.
+            materialAdmission.pending(visible=true,settled=true)?.let { ticket ->
+                if(acquireMaterial(ticket))materialAdmission.spend(ticket)
+            }
             if(material==null || !animate) finishOpeningAdmission()
         } else {
+            if(material!=null)materialAdmission.pending(true,true)?.let(materialAdmission::spend)
             finishOpeningAdmission()
-            if(material==null)onSearchPageCommitted()
         }
     }
     fun runMenuOut(onMenuOutEnd: (() -> Unit)? = null) {
@@ -155,8 +165,8 @@ class SearchMenu @JvmOverloads constructor(context: Context, attrs: AttributeSet
         completion=onMenuOutEnd
         cancelAdmission()
         waitingToOpen=false
-        pendingCommittedMaterial=false
-        materialAttemptSerial++
+        cancelPendingAdmission()
+        materialAdmission.close()
         // An unadmitted recording must not become visible during exit.
         if(material?.verified!=true)releaseMaterial()
         animate=readerMotionEnabled(context,true)
@@ -190,7 +200,7 @@ class SearchMenu @JvmOverloads constructor(context: Context, attrs: AttributeSet
         if(!animate || m.fraction==target) {
             m.update(target);invalidate()
             if(token!=null) post { finishClose(token) }
-            else if(target==1f&&pendingCommittedMaterial)onSearchPageCommitted()
+            else if(target==1f)requestSettledAdmission()
             return
         }
         val a=ValueAnimator.ofFloat(m.fraction,target)
@@ -206,7 +216,7 @@ class SearchMenu @JvmOverloads constructor(context: Context, attrs: AttributeSet
                 if(animator!==a||motion!==m||presentationId!=presentation||closing!=token)return
                 animator=null;m.update(target);invalidate()
                 if(token!=null)post { finishClose(token) }
-                else if(target==1f&&pendingCommittedMaterial)onSearchPageCommitted()
+                else if(target==1f)requestSettledAdmission()
             }
         })
         animator=a;a.start()
@@ -218,75 +228,123 @@ class SearchMenu @JvmOverloads constructor(context: Context, attrs: AttributeSet
     private fun finishOpeningAdmission() {
         cancelAdmission()
         waitingToOpen=false
-        if(chrome.snapshot.phase==ReaderRouteChromePhase.VISIBLE&&motion?.fraction!=1f)
-            driveMotion(1f,null)
+        if(chrome.snapshot.phase==ReaderRouteChromePhase.VISIBLE) {
+            if(motion?.fraction!=1f)driveMotion(1f,null)
+            else requestSettledAdmission()
+        }
     }
     private fun releaseMaterial() {
         cancelAdmission()
         val old=material
         material=null
         old?.verified=false
+        if(old!=null&&io.legado.app.BuildConfig.DEBUG)
+            lastNativeMaterialDiagnostic=old.controller.searchDiagnostic()
         // Binding must stop synchronously, before asynchronous Compose removal.
         old?.controller?.clear()
     }
-    internal fun revokeSearchMaterial() {
-        materialAttemptSerial++
-        pendingCommittedMaterial=false
+    private fun cancelPendingAdmission() {
+        pendingAdmission?.let(::removeCallbacks)
+        pendingAdmission=null
+    }
+    /** Visual failure is not a new navigation. Do not clear the committed
+     * selection ticket or repeatedly restart the same failed admission. */
+    private fun rejectMaterial(reason:String) {
+        lastMaterialStatus=reason
         releaseMaterial()
         if(waitingToOpen)finishOpeningAdmission()
         invalidate()
     }
-    internal fun onSearchPageCommitted() {
-        if(chrome.snapshot.phase!=ReaderRouteChromePhase.VISIBLE)return
-        // Do not switch an already visible opaque entrance midway through
-        // its slide. The genuine committed page may first admit a new
-        // material owner once the same chrome settles.
-        if(!waitingToOpen&&motion?.fraction!=1f) {
-            pendingCommittedMaterial=true
-            return
-        }
-        pendingCommittedMaterial=false
-        val id=presentationId
-        val attemptSerial=++materialAttemptSerial
-        // A navigation commit may run before the final page layout. Retry
-        // only within a bounded interval for this exact committed page.
-        fun attempt(remaining:Int) {
-            if(id!=presentationId||attemptSerial!=materialAttemptSerial||
-                chrome.snapshot.phase!=ReaderRouteChromePhase.VISIBLE||material!=null)return
-            acquireMaterial()
-            if(material==null && remaining>0) postOnAnimation { attempt(remaining-1) }
-        }
-        post { attempt(3) }
+    internal fun revokeSearchMaterial() {
+        cancelPendingAdmission()
+        materialAdmission.revokeSelection()
+        rejectMaterial("selection-revoked")
     }
-    private fun acquireMaterial() {
-        if(chrome.snapshot.phase!=ReaderRouteChromePhase.VISIBLE||material!=null)return
-        val m=motion ?: return
+    internal fun onSearchPageCommitted(token:Long) {
+        if(callBack.searchMaterialSelectionToken()!=token)return
+        if(materialAdmission.commit(token))cancelPendingAdmission()
+        requestSettledAdmission()
+    }
+    /** Actual Activity resume and window focus callbacks. Hidden chrome
+     * records readiness only; no work is posted while hidden. */
+    internal fun onSearchMaterialHostChanged(ready:Boolean=callBack.searchMaterialHostReady()) {
+        if(materialAdmission.hostChanged(ready&&callBack.searchMaterialHostReady())) {
+            cancelPendingAdmission()
+            if(material!=null)rejectMaterial("host-unavailable")
+        }
+        requestSettledAdmission()
+    }
+    private fun isOpticalRequested():Boolean {
         val setting=UiDesignPreferences.readGlassSurface(context,UiGlassSurface.READER_BOTTOM)
-        if(Build.VERSION.SDK_INT<33 || AppConfig.isEInkMode || !UiDesignPreferences.read(context).glass ||
-            setting.strength==UiGlassBlurStrength.OFF || setting.opacityPercent>=100 ||
-            !UiDesignPreferences.isGlassHardwareAllowed(context))return
-        val (source,check)=callBack.searchMaterialRoute() ?: return
+        return Build.VERSION.SDK_INT>=33&&!AppConfig.isEInkMode&&UiDesignPreferences.read(context).glass&&
+            setting.strength!=UiGlassBlurStrength.OFF&&setting.opacityPercent<100&&
+            UiDesignPreferences.isGlassHardwareAllowed(context)
+    }
+    private fun currentTicket(ticket:ReaderSearchMaterialAdmission.Ticket):Boolean =
+        materialAdmission.current(ticket)&&callBack.searchMaterialHostReady()&&
+        callBack.searchMaterialSelectionToken()==ticket.selection&&
+        chrome.snapshot.phase==ReaderRouteChromePhase.VISIBLE&&closing==null
+    private fun requestSettledAdmission() {
+        if(chrome.snapshot.phase!=ReaderRouteChromePhase.VISIBLE||material!=null||
+            pendingAdmission!=null||!isOpticalRequested())return
+        val ticket=materialAdmission.pending(chrome.snapshot.phase==ReaderRouteChromePhase.VISIBLE,
+            !waitingToOpen&&motion?.fraction==1f)?:return
+        if(!currentTicket(ticket)||!materialAdmission.spend(ticket))return
+        // Same preceding budget: one posted attempt plus at most three
+        // real animation-frame retries for this exact selection, not a poll.
+        fun schedule(remaining:Int,first:Boolean) {
+            val callback=object:Runnable {
+                override fun run() {
+                    if(pendingAdmission!==this)return
+                    pendingAdmission=null
+                    if(!currentTicket(ticket)||motion?.fraction!=1f||material!=null)return
+                    if(!acquireMaterial(ticket)&&remaining>0&&isOpticalRequested())
+                        schedule(remaining-1,false)
+                }
+            }
+            pendingAdmission=callback
+            if(first)post(callback) else postOnAnimation(callback)
+        }
+        schedule(3,true)
+    }
+    private fun acquireMaterial(ticket:ReaderSearchMaterialAdmission.Ticket):Boolean {
+        if(!currentTicket(ticket)||material!=null)return false
+        val m=motion ?: return false
+        if(!isOpticalRequested()){lastMaterialStatus="policy-disabled";return false}
+        val (source,check)=callBack.searchMaterialRoute() ?:run{lastMaterialStatus="no-route-lease";return false}
         val lease=ReaderPreviewRouteLease(source,check)
-        if(!lease.current(source))return
+        if(!lease.current(source)){lastMaterialStatus="lease-not-current";return false}
         val session=Material(source,lease,ReaderMenuGlassController(m))
+        lastMaterialStatus="native-session-created"
         material=session
         val timeout=Runnable {
-            if(material===session&&!session.verified)revokeSearchMaterial()
+            if(material===session&&!session.verified)rejectMaterial("initial-native-timeout")
         }
         cancelAdmission();admissionTimeout=timeout
         postDelayed(timeout,200L)
         invalidate()
+        return true
+    }
+    /** Synthetic device diagnostics: actual state only, no capture/force bind. */
+    internal fun searchMaterialAdmissionDiagnostic():String {
+        val session=material
+        return materialAdmission.snapshot()+" phase="+chrome.snapshot.phase+" fraction="+motion?.fraction+
+            " waiting="+waitingToOpen+" pending="+(pendingAdmission!=null)+" material="+(session!=null)+
+            " verified="+session?.verified+" ready="+session?.ready+" status="+lastMaterialStatus+
+            " proof="+(session?.let{it.lease.current(it.source)}==true)+" "+motion?.sharedLiveSource?.diagnosticSummary()+
+            " native="+(session?.controller?.searchDiagnostic()?:lastNativeMaterialDiagnostic)
     }
 
     override fun dispatchDraw(canvas:Canvas) {
         val session=material
         val m=motion
         if(canvas.isHardwareAccelerated && session!=null && m!=null) {
-            if(!session.lease.current(session.source))revokeSearchMaterial()
+            if(!session.lease.current(session.source))rejectMaterial("lease-lost-at-draw")
             else if(session.ready && m.allCurrent() && (session.verified ||
                     session.controller.currentOpeningRecording(ReaderMenuGlassSlot.BOTTOM,session.source)!=null)) {
                 if(!session.verified) {
                     session.verified=true
+                    lastMaterialStatus="verified"
                     cancelAdmission()
                     if(waitingToOpen) {
                         val id=presentationId
@@ -296,7 +354,7 @@ class SearchMenu @JvmOverloads constructor(context: Context, attrs: AttributeSet
             } else if(session.verified) {
                 // No old native recording can cross a revoked source/frame.
                 // Keep the same chrome movement and commands in opaque mode.
-                revokeSearchMaterial()
+                rejectMaterial("native-currentness-lost-at-draw")
             }
         }
         super.dispatchDraw(canvas)
@@ -310,7 +368,8 @@ class SearchMenu @JvmOverloads constructor(context: Context, attrs: AttributeSet
         visibility=INVISIBLE
         cancelMotion()
         waitingToOpen=false
-        pendingCommittedMaterial=false
+        cancelPendingAdmission()
+        materialAdmission.detach()
         releaseMaterial()
         motion?.sharedLiveSource?.close()
         motion=null
@@ -348,13 +407,22 @@ class SearchMenu @JvmOverloads constructor(context: Context, attrs: AttributeSet
             if(contentId!=presentationId||chrome.snapshot.phase==ReaderRouteChromePhase.HIDDEN||material!==session)
                 return@SideEffect
             if(session!=null) {
-                if(appearance==null||!session.lease.current(session.source))revokeSearchMaterial()
+                if(appearance==null||!session.lease.current(session.source))rejectMaterial(
+                    if(appearance==null)"appearance-unavailable" else "lease-lost-at-layout")
                 else session.controller.configure(session.source,UiGlassBlurStrength.OFF,allocation,setting.strength)
             }
         }
         LaunchedEffect(contentId,requested,setting.strength,setting.opacityPercent) {
-            if(contentId==presentationId&&requested&&material==null &&
-                (waitingToOpen||m?.fraction==1f))acquireMaterial()
+            if(contentId!=presentationId)return@LaunchedEffect
+            val settings=Triple(requested,setting.strength,setting.opacityPercent)
+            val previous=lastAdmissionSettings
+            lastAdmissionSettings=settings
+            if(previous!=null&&previous!=settings) {
+                cancelPendingAdmission()
+                materialAdmission.settingsChanged()
+                if(material!=null)materialAdmission.pending(true,true)?.let(materialAdmission::spend)
+            }
+            requestSettledAdmission()
         }
         val interactive by remember(m) { derivedStateOf { closing==null&&m?.fraction==1f } }
         val enabled=interactive&&searchResultList.isNotEmpty()
@@ -438,6 +506,8 @@ class SearchMenu @JvmOverloads constructor(context: Context, attrs: AttributeSet
         fun navigateToSearch(searchResult: SearchResult, index: Int)
         /** Actual Activity-owned page/selection proof. No inference by chrome. */
         fun searchMaterialRoute():Pair<ViewGroup,()->Boolean>?=null
+        fun searchMaterialSelectionToken():Long?=null
+        fun searchMaterialHostReady():Boolean=false
         fun onMenuShow()
         fun onMenuHide()
         /** Called after the exit animation has made the complete menu invisible. */

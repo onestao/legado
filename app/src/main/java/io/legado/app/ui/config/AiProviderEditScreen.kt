@@ -292,7 +292,9 @@ fun AiModelManageTab(
     onModelClick: (AiModelConfig) -> Unit,
     onBatchDelete: (List<AiModelConfig>, () -> Unit) -> Unit,
     onAddModel: () -> Unit,
-    onFetchModels: () -> Unit
+    onFetchModels: () -> Unit,
+    actionPermit: () -> Boolean = { true },
+    onSelectionState: ((Boolean, () -> Unit) -> Unit)? = null
 ) {
     val style = rememberAppDialogStyle()
     val palette = style.toMiuixPalette()
@@ -301,14 +303,26 @@ fun AiModelManageTab(
     // happen to be unchanged. No provider snapshot goes into saved state.
     var selectedModels by remember(providerScope) { mutableStateOf<List<AiModelConfig>>(emptyList()) }
     val selectionMode = selectedModels.isNotEmpty()
-    fun clearSelection() { selectedModels = emptyList() }
+    fun clearSelection() {
+        if (!actionPermit()) return
+        selectedModels = emptyList()
+        onSelectionState?.invoke(false) {}
+    }
     fun toggle(model: AiModelConfig) {
+        if (!actionPermit()) return
         selectedModels = if (selectedModels.any { it.id == model.id })
             selectedModels.filterNot { it.id == model.id } else selectedModels + model
+        onSelectionState?.invoke(selectedModels.isNotEmpty(), ::clearSelection)
     }
-    AppChromeBackHandler(enabled = selectionMode) { clearSelection() }
+    androidx.compose.runtime.SideEffect {
+        onSelectionState?.invoke(selectionMode, ::clearSelection)
+    }
+    AppChromeBackHandler(enabled = selectionMode && actionPermit()) { clearSelection() }
     LaunchedEffect(models) {
-        if (selectedModels.any { it !in models }) clearSelection()
+        if (selectedModels.any { it !in models }) {
+            selectedModels = emptyList()
+            onSelectionState?.invoke(false) {}
+        }
     }
     val shownModels = remember(models, query) {
         models.filter { model -> query.isBlank() ||
@@ -330,7 +344,7 @@ fun AiModelManageTab(
             overflow = TextOverflow.Ellipsis
         )
         io.legado.app.ui.book.character.compose.KnowledgeField(
-            query, { query = it }, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+            query, { if (actionPermit()) query = it }, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
             singleLine = true, label = "搜索模型 ID"
         )
         Text(if (selectionMode) stringResource(R.string.ai_batch_selected_count, selectedModels.size)
@@ -361,7 +375,12 @@ fun AiModelManageTab(
         }
         // Action bar
         if (selectionMode) AiBatchSelectionBar(palette,
-            onSelectVisible = { selectedModels = (selectedModels + shownModels).distinctBy { it.id } },
+            onSelectVisible = {
+                if (actionPermit()) {
+                    selectedModels = (selectedModels + shownModels).distinctBy { it.id }
+                    onSelectionState?.invoke(selectedModels.isNotEmpty(), ::clearSelection)
+                }
+            },
             onCancel = ::clearSelection,
             onDelete = { onBatchDelete(selectedModels.toList(), ::clearSelection) })
         else Row(

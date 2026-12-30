@@ -73,8 +73,10 @@ class ComposeChoiceListDialog : ComposeDialogFragment() {
                                     showSelectedMark = selectedIndex >= 0,
                                     palette = palette,
                                     onClick = {
-                                        dismissAllowingStateLoss()
-                                        onSelected?.invoke(index)
+                                        if (claimTerminalAction()) {
+                                            dismissAllowingStateLoss()
+                                            onSelected?.invoke(index)
+                                        }
                                     },
                                     description = descriptions.getOrNull(index),
                                     minHeight = 42.dp,

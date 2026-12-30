@@ -111,6 +111,14 @@ class NativeAiProviderPresetTest {
         fun modalText(text: String) = modalView()?.let { view ->
             nodes(view).any { it.config.getOrNull(SemanticsProperties.Text)?.any { t -> t.text == text } == true }
         } == true
+        fun pageText(text: String) = nodes(root).any {
+            it.boundsInRoot.width > 0 && it.boundsInRoot.height > 0 &&
+                it.config.getOrNull(SemanticsProperties.Text)?.any { t -> t.text == text } == true
+        }
+        fun awaitEditor() = await("same-host editor active") {
+            pageText(activity.getString(R.string.ai_provider_config)) &&
+                pageText(activity.getString(R.string.action_save))
+        }
 
         private fun pump() {
             Snapshot.sendApplyNotifications()
@@ -253,6 +261,21 @@ class NativeAiProviderPresetTest {
         assertNull(key("https://user:secret@fixture.invalid/v1"))
         assertNull(key("https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"))
         Host(Robolectric.buildActivity(AiProviderManageActivity::class.java).setup()).use { manage ->
+            // The original provider opens inside the same host; search remains
+            // the same real NavEntry when the clean editor returns.
+            manage.setField(0, existing.name)
+            manage.clickTag(false, "ai-provider-row-${existing.id}")
+            manage.awaitEditor()
+            assertNull(shadowOf(manage.activity).nextStartedActivity)
+            assertEquals(existing.name, manage.field(0))
+            assertEquals(existing.baseUrl, manage.field(1))
+            manage.activity.onBackPressedDispatcher.onBackPressed()
+            manage.await("existing editor returned to searchable list") {
+                manage.hasTag(false, "ai-provider-row-${existing.id}")
+            }
+            assertEquals(existing.name, manage.field(0))
+            assertFalse(manage.activity.isFinishing)
+            manage.setField(0, "")
             fun open() {
                 manage.clickText(false, app.getString(R.string.ai_add_provider), opensModal = true)
                 manage.await("real grouped selector") { manage.hasTag(true, "ai-provider-preset-picker") }
@@ -270,67 +293,72 @@ class NativeAiProviderPresetTest {
             manage.await("filtered preset") { manage.hasTag(true, "ai-provider-preset:${preset.id}") }
             manage.clickTag(true, "ai-provider-preset:${preset.id}")
             manage.await("preset selected") { !manage.modalShowing() }
-            val draft = checkNotNull(shadowOf(manage.activity).nextStartedActivity)
-            assertEquals(AiProviderEditActivity::class.java.name, draft.component?.className)
-            assertEquals(preset.id, draft.getStringExtra(AiProviderEditActivity.EXTRA_PRESET_ID))
-            assertNull(draft.getStringExtra(AiProviderEditActivity.EXTRA_PROVIDER_ID))
+            manage.awaitEditor()
+            assertNull("Preset must open in the same Nav3 host", shadowOf(manage.activity).nextStartedActivity)
             assertEquals(listOf(existing), AppConfig.aiProviderList)
-            Host(Robolectric.buildActivity(AiProviderEditActivity::class.java, draft).setup()).use { edit ->
-                assertEquals(preset.name, edit.field(0))
-                assertEquals(preset.baseUrl, edit.field(1))
-                assertEquals("", edit.field(2))
-                edit.capture("ai-provider-preset-edit-${engine.name}")
-                // Switching to the models tab must not silently save this draft.
-                edit.clickText(false, app.getString(R.string.ai_model_manage))
-                assertEquals(listOf(existing), AppConfig.aiProviderList)
-                if (AiProviderPresets.isWorkspaceTemplate(preset.baseUrl)) {
-                    edit.clickText(false, app.getString(R.string.action_save))
-                    assertEquals("Unresolved Workspace ID cannot be persisted", listOf(existing), AppConfig.aiProviderList)
-                }
-                val finalName = "${preset.name} fixture"
-                val finalBase = if (AiProviderPresets.isWorkspaceTemplate(preset.baseUrl))
-                    preset.baseUrl.replace("{WorkspaceId}", "fixture-workspace")
-                else "https://editable.invalid/v1"
-                edit.setField(0, finalName)
-                edit.setField(1, finalBase)
-                edit.setField(2, "synthetic-preset-key")
-                assertEquals(listOf(existing), AppConfig.aiProviderList)
-                edit.clickText(false, app.getString(R.string.action_save))
-                edit.await("explicit preset save") { AppConfig.aiProviderList.size == 2 }
-                val saved = AppConfig.aiProviderList.single { it.id != existing.id }
-                assertEquals(finalName, saved.name)
-                assertEquals(finalBase, saved.baseUrl)
-                assertEquals(preset.apiMode, saved.apiMode)
-                assertEquals("synthetic-preset-key", saved.apiKey)
-                assertEquals(listOf(oldModel), AppConfig.aiModelConfigList)
-                // A second save in the same editor must update this ID, not add another.
-                edit.clickText(false, app.getString(R.string.action_save))
-                assertEquals(listOf(existing, saved), AppConfig.aiProviderList)
+            assertEquals(preset.name, manage.field(0))
+            assertEquals(preset.baseUrl, manage.field(1))
+            assertEquals("", manage.field(2))
+            manage.capture("ai-provider-preset-edit-${engine.name}")
+            // Switching to the models tab must not silently save this draft.
+            manage.clickText(false, app.getString(R.string.ai_model_manage))
+            assertEquals(listOf(existing), AppConfig.aiProviderList)
+            if (AiProviderPresets.isWorkspaceTemplate(preset.baseUrl)) {
+                manage.clickText(false, app.getString(R.string.action_save))
+                assertEquals("Unresolved Workspace ID cannot be persisted", listOf(existing), AppConfig.aiProviderList)
             }
+            val finalName = "${preset.name} fixture"
+            val finalBase = if (AiProviderPresets.isWorkspaceTemplate(preset.baseUrl))
+                preset.baseUrl.replace("{WorkspaceId}", "fixture-workspace")
+            else "https://editable.invalid/v1"
+            manage.setField(0, finalName)
+            manage.setField(1, finalBase)
+            manage.setField(2, "synthetic-preset-key")
+            assertEquals(listOf(existing), AppConfig.aiProviderList)
+            manage.clickText(false, app.getString(R.string.action_save))
+            manage.await("explicit preset save") { AppConfig.aiProviderList.size == 2 }
+            val saved = AppConfig.aiProviderList.single { it.id != existing.id }
+            assertEquals(finalName, saved.name)
+            assertEquals(finalBase, saved.baseUrl)
+            assertEquals(preset.apiMode, saved.apiMode)
+            assertEquals("synthetic-preset-key", saved.apiKey)
+            assertEquals(listOf(oldModel), AppConfig.aiModelConfigList)
+            // A second save in the same editor must update this ID, not add another.
+            manage.clickText(false, app.getString(R.string.action_save))
+            assertEquals(listOf(existing, saved), AppConfig.aiProviderList)
+            manage.activity.onBackPressedDispatcher.onBackPressed()
+            manage.await("saved editor returned to the same provider list") {
+                manage.hasTag(false, "ai-provider-row-${existing.id}")
+            }
+            assertFalse(manage.activity.isFinishing)
             val savedProviders = AppConfig.aiProviderList
             open()
             manage.clickTag(true, "ai-provider-preset-custom")
             manage.await("custom draft selected") { !manage.modalShowing() }
-            val custom = checkNotNull(shadowOf(manage.activity).nextStartedActivity)
-            assertEquals(AiProviderEditActivity::class.java.name, custom.component?.className)
-            assertNull(custom.getStringExtra(AiProviderEditActivity.EXTRA_PROVIDER_ID))
-            assertNull(custom.getStringExtra(AiProviderEditActivity.EXTRA_PRESET_ID))
-            Host(Robolectric.buildActivity(AiProviderEditActivity::class.java, custom).setup()).use { edit ->
-                assertEquals("", edit.field(0)); assertEquals("", edit.field(1)); assertEquals("", edit.field(2))
-                // Exact duplicate connection+credentials must not create a new
-                // account; then a distinct unsaved custom draft is cancelled.
-                edit.setField(0, "Uncommitted custom fixture")
-                // A versionless base resolves to the same /v1 inference route.
-                // The actual Save must refuse this aliased duplicate too.
-                edit.setField(1, existing.baseUrl.removeSuffix("/v1"))
-                edit.setField(2, existing.apiKey)
-                edit.clickText(false, app.getString(R.string.action_save))
-                assertEquals(savedProviders, AppConfig.aiProviderList)
-                edit.setField(1, "https://custom.invalid/v1")
-                edit.setField(2, "synthetic-custom-key")
-                edit.activity.onBackPressedDispatcher.onBackPressed()
-                edit.await("custom edit cancelled") { edit.activity.isFinishing }
-            }
+            manage.awaitEditor()
+            assertNull("Custom draft must open in the same Nav3 host", shadowOf(manage.activity).nextStartedActivity)
+            assertEquals("", manage.field(0)); assertEquals("", manage.field(1)); assertEquals("", manage.field(2))
+            // Exact duplicate connection+credentials must not create a new
+            // account; then a distinct unsaved custom draft is cancelled.
+            manage.setField(0, "Uncommitted custom fixture")
+            // A versionless base resolves to the same /v1 inference route.
+            // The actual Save must refuse this aliased duplicate too.
+            manage.setField(1, existing.baseUrl.removeSuffix("/v1"))
+            manage.setField(2, existing.apiKey)
+            manage.clickText(false, app.getString(R.string.action_save))
+            assertEquals(savedProviders, AppConfig.aiProviderList)
+            manage.setField(1, "https://custom.invalid/v1")
+            manage.setField(2, "synthetic-custom-key")
+            manage.activity.onBackPressedDispatcher.onBackPressed()
+            manage.await("discard confirmation") { manage.modalText(app.getString(R.string.ai_editor_discard_title)) }
+            manage.clickText(true, app.getString(R.string.cancel))
+            manage.await("discard cancelled") { !manage.modalShowing() }
+            assertEquals("Uncommitted custom fixture", manage.field(0))
+            manage.activity.onBackPressedDispatcher.onBackPressed()
+            manage.await("discard confirmation again") { manage.modalText(app.getString(R.string.ai_editor_discard_title)) }
+            manage.clickText(true, app.getString(R.string.ai_editor_discard))
+            manage.await("custom editor returned to same list") { manage.hasTag(false, "ai-provider-row-${existing.id}") }
+            assertFalse(manage.activity.isFinishing)
             assertEquals(savedProviders, AppConfig.aiProviderList)
             assertEquals(listOf(oldModel), AppConfig.aiModelConfigList)
             assertEquals(oldModel.id, AppConfig.aiCurrentModelId)

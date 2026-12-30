@@ -68,6 +68,8 @@ internal class AiProviderEditorSession : ViewModel() {
         initialized = false
     }
 
+    internal fun disposeRetainedDraft() = clearDraft()
+
     override fun onCleared() {
         clearDraft()
         super.onCleared()

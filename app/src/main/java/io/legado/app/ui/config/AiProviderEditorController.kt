@@ -6,8 +6,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -44,20 +46,25 @@ internal class AiProviderEditorController(
     private val platformRootBack: Boolean,
     private val onClose: () -> Unit,
     private val onSaved: (String) -> Unit,
-    private val entryActive: () -> Boolean = { true }
+    private val entryActive: () -> Boolean = { true },
+    private val interactionAllowed: () -> Boolean = { true },
+    private val registerRootBack: Boolean = true
 ) {
     private val lease = session.attach()
     private var detached = false
-    private fun active(): Boolean = !detached && session.owns(lease) && entryActive() &&
+    private fun ownerActive(): Boolean = !detached && session.owns(lease) && entryActive() &&
         !host.isFinishing && !host.isDestroyed && !host.isChangingConfigurations &&
         !host.supportFragmentManager.isStateSaved &&
         host.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+    private fun active(): Boolean = ownerActive() && interactionAllowed()
     private var waitDialog: WaitDialog? = null
-    private var fetchingModels = false
+    private var fetchingModels by mutableStateOf(false)
+    private var modelSelectionActive by mutableStateOf(false)
+    private var clearModelSelection: (() -> Unit)? = null
     private var fetchJob: kotlinx.coroutines.Job? = null
     private var localBackCallback: OnBackPressedCallback? = null
     private var modalGeneration = 0L
-    private var ownedDialog: io.legado.app.ui.widget.compose.ComposeDialogFragment? = null
+    private var ownedDialog by mutableStateOf<io.legado.app.ui.widget.compose.ComposeDialogFragment?>(null)
     private val ownedTag: String get() = OWNED_TAG_PREFIX + session.provisionalId
     private fun beginModal(): Long {
         ++modalGeneration
@@ -95,6 +102,7 @@ internal class AiProviderEditorController(
     private var modelList by session::modelList
     private var modelSummary by session::modelSummary
     private var modelScope by session::modelScope
+    private var renderedCurrentModelId by mutableStateOf<String?>(null)
     private var providerId by session::providerId
     private var preset by session::preset
     private var loadedProvider by session::loadedProvider
@@ -142,7 +150,7 @@ internal class AiProviderEditorController(
         // draft. Drop them instead of reconstructing a stale destructive callback.
         (host.supportFragmentManager.findFragmentByTag(ownedTag) as? androidx.fragment.app.DialogFragment)
             ?.dismissAllowingStateLoss()
-        localBackCallback = host.onBackPressedDispatcher.addCallback(host, true) { requestBack() }
+        if (registerRootBack) localBackCallback = host.onBackPressedDispatcher.addCallback(host, true) { requestBackFromHost() }
         updateBackGuard()
         reloadModels()
     }
@@ -150,6 +158,8 @@ internal class AiProviderEditorController(
     fun detach() {
         if (detached) return
         detached = true
+        clearModelSelection = null
+        modelSelectionActive = false
         ++modalGeneration
         ownedDialog?.dismissAllowingStateLoss()
         ownedDialog = null
@@ -166,16 +176,24 @@ internal class AiProviderEditorController(
 
     private fun closeEditor() {
         // Terminal explicit close revokes this logical session before host navigation.
-        if (!active()) return
+        if (!ownerActive()) return
         session.close(lease)
         detach()
         onClose()
     }
 
-    private fun requestBack() {
-        if (!active() || fetchingModels) return
-        if (ownedDialog?.dialog?.isShowing == true) return
+    fun canPredictivePop(): Boolean = !session.isDirty() && !fetchingModels &&
+        !modelSelectionActive && ownedDialog == null
+
+    fun requestBackFromHost() {
+        if (!ownerActive() || fetchingModels) return
+        if (ownedDialog != null) return
+        if (modelSelectionActive) {
+            if (active()) clearModelSelection?.invoke()
+            return
+        }
         if (!session.isDirty()) { closeEditor(); return }
+        if (!active()) return
         val token = beginModal()
         val opening = session.formValues()
         val dialog = ComposeConfirmDialog.create(
@@ -194,18 +212,23 @@ internal class AiProviderEditorController(
     // ── Root Composable ──────────────────────────────────────────────────────
 
     @Composable
-    fun Render() {
+    fun Render(nested: Boolean = false) {
         val tabLabels = listOf(
             stringResource(R.string.ai_provider_config),
             stringResource(R.string.ai_model_manage)
         )
         val isModelTab = currentTab == TAB_MODEL
 
-        Column(modifier = Modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxSize().then(if (nested) Modifier.statusBarsPadding() else Modifier)) {
             // Title bar
-            AppDialogTitleBar(
-                title = stringResource(if (providerId == null) R.string.ai_add_provider else R.string.ai_edit_provider)
-            )
+            val title = stringResource(if (providerId == null) R.string.ai_add_provider else R.string.ai_edit_provider)
+            if (nested) {
+                val palette = io.legado.app.ui.widget.compose.rememberAppManagementPalette()
+                io.legado.app.ui.widget.compose.AppChromeTopBar(
+                    title = title, color = palette.settings.page, contentColor = palette.settings.primaryText,
+                    palette = palette, onBack = { if (active()) requestBackFromHost() }
+                ) {}
+            } else AppDialogTitleBar(title = title)
             // Tab bar
             AiProviderTabBar(
                 tabs = tabLabels,
@@ -216,16 +239,22 @@ internal class AiProviderEditorController(
             )
             // Content
             if (isModelTab) {
-                val provider = currentProvider()
                 AiModelManageTab(
                     models = modelList,
-                    currentModelId = AppConfig.aiCurrentModelId,
+                    currentModelId = renderedCurrentModelId,
                     providerName = modelSummary,
                     providerScope = modelScope,
                     onModelClick = { showModelActions(it) },
                     onBatchDelete = ::confirmBatchRemoveModels,
                     onAddModel = { showEditModelDialog() },
-                    onFetchModels = { fetchModels() }
+                    onFetchModels = { fetchModels() },
+                    actionPermit = { !nested || active() },
+                    onSelectionState = if (nested) { selected, clear ->
+                        if (ownerActive() && currentTab == TAB_MODEL) {
+                            modelSelectionActive = selected
+                            clearModelSelection = clear.takeIf { selected }
+                        }
+                    } else null
                 )
             } else {
                 if (providerId == null) preset?.let { AiProviderPresetHint(it) }
@@ -269,8 +298,12 @@ internal class AiProviderEditorController(
     // ── Tab switching ────────────────────────────────────────────────────────
 
     private fun switchTab(tab: String) {
-        if (!active() || fetchingModels) return
-        if (tab != currentTab) ++modalGeneration
+        if (!active() || fetchingModels || ownedDialog != null) return
+        if (tab != currentTab) {
+            ++modalGeneration
+            modelSelectionActive = false
+            clearModelSelection = null
+        }
         if (tab == TAB_MODEL && currentSavedProvider() == null) return
         currentTab = tab
         updateBackGuard()
@@ -424,6 +457,7 @@ internal class AiProviderEditorController(
     }
 
     private fun reloadModels() {
+        renderedCurrentModelId = AppConfig.aiCurrentModelId
         val provider = currentProvider()
         modelScope = provider
         val models = provider?.let { p ->

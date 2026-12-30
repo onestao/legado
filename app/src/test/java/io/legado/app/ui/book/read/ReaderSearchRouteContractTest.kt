@@ -7,6 +7,71 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ReaderSearchRouteContractTest {
+    @Test fun hiddenCommitThenFocusReturnDuringSlideStartsExactlyOneSettledEpisode() {
+        val admission=ReaderSearchMaterialAdmission()
+        admission.commit(8)
+        assertNull(admission.pending(false,true))
+        admission.open(42)
+        admission.hostChanged(false)
+        assertNull(admission.pending(true,true))
+        admission.hostChanged(true)
+        assertNull(admission.pending(true,false))
+        val ticket=checkNotNull(admission.pending(true,true))
+        assertEquals(8L,ticket.selection)
+        assertEquals(42L,ticket.presentation)
+        assertTrue(admission.spend(ticket))
+        assertTrue(admission.current(ticket))
+        assertNull(admission.pending(true,true))
+        assertFalse(admission.spend(ticket))
+        // Redundant resumed/focus notification cannot restart.
+        assertFalse(admission.hostChanged(true))
+        assertNull(admission.pending(true,true))
+    }
+    @Test fun closeReopenAndNewSelectionRejectEveryOldTicket() {
+        val admission=ReaderSearchMaterialAdmission()
+        admission.hostChanged(true);admission.open(1);admission.commit(1)
+        val old=checkNotNull(admission.pending(true,true))
+        admission.spend(old)
+        admission.close()
+        assertFalse(admission.current(old))
+        assertNull(admission.pending(false,true))
+        admission.open(1) // reversed close, same outer composition identity
+        val reopened=checkNotNull(admission.pending(true,true))
+        assertFalse(admission.current(old))
+        assertTrue(admission.current(reopened))
+        admission.revokeSelection();admission.commit(2)
+        assertFalse(admission.current(reopened))
+        val next=checkNotNull(admission.pending(true,true))
+        assertEquals(2L,next.selection)
+        admission.detach()
+        assertFalse(admission.current(next))
+        assertNull(admission.pending(true,true))
+    }
+    @Test fun alreadyAdmittedInitialNativeSessionIsNotReacquiredAtSettle() {
+        val admission=ReaderSearchMaterialAdmission()
+        admission.hostChanged(true);admission.commit(9);admission.open(4)
+        val initial=checkNotNull(admission.pending(true,true))
+        assertTrue(admission.spend(initial))
+        assertNull(admission.pending(true,false))
+        assertNull(admission.pending(true,true))
+        assertTrue(admission.current(initial))
+        assertFalse(admission.commit(9))
+        assertNull(admission.pending(true,true))
+    }
+    @Test fun actualHostLossCancelsOldAttemptAndOnlyOneNewEpisodeCanStart() {
+        val admission=ReaderSearchMaterialAdmission()
+        admission.hostChanged(true);admission.open(1);admission.commit(7)
+        val old=checkNotNull(admission.pending(true,true))
+        assertTrue(admission.spend(old))
+        assertTrue(admission.hostChanged(false))
+        assertFalse(admission.current(old))
+        assertNull(admission.pending(true,true))
+        admission.hostChanged(true)
+        val fresh=checkNotNull(admission.pending(true,true))
+        assertTrue(admission.spend(fresh))
+        assertFalse(admission.current(old))
+        assertNull(admission.pending(true,true))
+    }
     @Test fun onlyNewestSearchRequestMayCommitEvenForSameResult() {
         val s=ReaderSearchNavigationState<String,Any>()
         val a=s.begin("first")

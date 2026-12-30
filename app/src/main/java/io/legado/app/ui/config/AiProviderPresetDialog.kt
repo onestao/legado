@@ -102,10 +102,11 @@ class AiProviderPresetDialog : ComposeDialogFragment() {
                     configuredIds = remember { arguments?.getStringArrayList(ARG_CONFIGURED).orEmpty().toSet() },
                     onChoose = { id ->
                         // A stale/double click must not launch another edit Activity.
-                        if (!delivered && isAdded && !parentFragmentManager.isStateSaved) {
+                        if (!delivered && isAdded && !parentFragmentManager.isStateSaved && claimTerminalAction()) {
                             delivered = true
                             parentFragmentManager.setFragmentResult(RESULT_KEY, Bundle().apply {
                                 putString(RESULT_PRESET, id)
+                                putString(RESULT_OWNER, arguments?.getString(ARG_OWNER))
                             })
                             dismissAllowingStateLoss()
                         }
@@ -119,11 +120,13 @@ class AiProviderPresetDialog : ComposeDialogFragment() {
         const val TAG = "AiProviderPresetDialog"
         const val RESULT_KEY = "aiProviderPresetResult"
         const val RESULT_PRESET = "presetId"
+        internal const val RESULT_OWNER = "presetOwner"
+        private const val ARG_OWNER = "presetOwner"
         const val CUSTOM = "custom"
         private const val ARG_CONFIGURED = "configuredPresetIds"
 
-        fun create(configuredIds: Set<String>) = AiProviderPresetDialog().apply {
-            arguments = Bundle().apply { putStringArrayList(ARG_CONFIGURED, ArrayList(configuredIds)) }
+        fun create(configuredIds: Set<String>, owner: String? = null) = AiProviderPresetDialog().apply {
+            arguments = Bundle().apply { putStringArrayList(ARG_CONFIGURED, ArrayList(configuredIds)); putString(ARG_OWNER, owner) }
         }
     }
 }
