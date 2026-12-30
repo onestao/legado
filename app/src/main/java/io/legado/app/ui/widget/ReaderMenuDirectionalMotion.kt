@@ -6,7 +6,8 @@ import androidx.compose.runtime.setValue
 import kotlin.math.roundToInt
 
 /** UI-thread-only animation source for whole-card draw transforms and native optical gradients. */
-internal class ReaderMenuDirectionalMotion(val regularRecovery:Boolean=false) {
+internal class ReaderMenuDirectionalMotion(val regularRecovery:Boolean=false,
+    val sharedLiveSource:ReaderMenuSharedLiveSourceOwner?=null) {
     enum class Slot { TOP, BOTTOM }
     private class Participant(val identity: Any, val invalidate: () -> Unit,
         val current: () -> Boolean, val recordedRevision: () -> Long?, val recoverStatic:()->Boolean, val disablePair:()->Unit)
@@ -21,6 +22,7 @@ internal class ReaderMenuDirectionalMotion(val regularRecovery:Boolean=false) {
         private set
     fun configure(top: Boolean, bottom: Boolean) {
         required = if(pairLatched) emptySet() else buildSet { if (top) add(Slot.TOP); if (bottom) add(Slot.BOTTOM) }
+        sharedLiveSource?.configure(required)
     }
     fun register(slot: Slot, identity: Any, invalidate: () -> Unit, current: () -> Boolean,
         recordedRevision: () -> Long?, recoverStatic:()->Boolean={true}, disablePair:()->Unit={}): Boolean {
@@ -37,7 +39,11 @@ internal class ReaderMenuDirectionalMotion(val regularRecovery:Boolean=false) {
         val v = value.coerceIn(0f,1f)
         if (fraction == v) return
         fraction = v
-        participants.values.toList().forEach { it.invalidate() }
+        // The shared root schedules actual preparation once. Each native
+        // surface still invalidates after its new gradient recording; do not
+        // duplicate both host+surface invalidations before that preparation.
+        if(sharedLiveSource?.requestMotionFrame(required)!=true)
+            participants.values.toList().forEach { it.invalidate() }
     }
     fun offset(slot: Slot, height: Int): Int {
         if (height <= 0) return 0
@@ -45,6 +51,7 @@ internal class ReaderMenuDirectionalMotion(val regularRecovery:Boolean=false) {
         return if(slot == Slot.TOP) -px else px
     }
     fun allCurrent(): Boolean = !pairLatched && required.isNotEmpty() &&
+        (sharedLiveSource?.currentReceipt(required) != false) &&
         required.all { participants[it]?.current?.invoke() == true } &&
         required.map { participants[it]?.recordedRevision?.invoke() }.let {
             it.none { v -> v == null } && it.distinct().size == 1
@@ -76,7 +83,7 @@ internal class ReaderMenuDirectionalMotion(val regularRecovery:Boolean=false) {
         var current=moved&&required.size==2&&required.all{participants[it]!=null}
         participants.values.toList().forEach { if(!runCatching{it.recoverStatic()}.getOrDefault(false))current=false }
         motionProofRequired=false
-        val restored=current&&runCatching{allCurrent()}.getOrDefault(false)
+        val restored=current&&runCatching{sharedLiveSource?.confirmRecoveredCurrent(required)!=false&&allCurrent()}.getOrDefault(false)
         if(!restored)latchSolidPair()
         return restored
     }
@@ -86,6 +93,7 @@ internal class ReaderMenuDirectionalMotion(val regularRecovery:Boolean=false) {
         if(pairLatched)return
         pairLatched=true
         required=emptySet()
+        sharedLiveSource?.configure(required)
         participants.values.toList().forEach{runCatching{it.disablePair()}}
     }
     fun canResetAfterExplicitChange(explicit:Boolean):Boolean = pairLatched&&explicit&&participants.isEmpty()

@@ -1,4 +1,4 @@
-# R15 DEBUG receipt lifecycle + equivalent reader menu icon/tint compute; 5 exact new JUnits; no default directional or prewarm/native/physical/full acceptance.
+# R16 shared live source owner and player026 mathematical-equivalence visuals; 11 exact new tests; no default directional, native/physical/full acceptance.
 name: Compose Incremental Signed Speaking Remount A12 (NOT FULL ACCEPTANCE)
 on:
   push:
@@ -44,18 +44,18 @@ jobs:
           import hashlib, json, os, pathlib, re, subprocess, zipfile
           def git(*args): return subprocess.check_output(["git",*args], text=True).strip()
           baseline="24b44b13be055dbe0c7117b4959b1f05f22a3a09"
-          before="3d8e552440ebe55ce0bfc114e627d463a603b89c"
+          before="da3fb5934d6bc1136e7c010f19a3700c7081e3db"
           workflow=".github/workflows/compose-incremental-speaking-remount-a12-signed.yml"
-          expected={"app/src/main/java/io/legado/app/ui/book/read/ReadMenu.kt":["M","e7a469706a6797103d60c993ed33d7d1b09815bf"],"app/src/main/java/io/legado/app/ui/book/read/ReadMenuComposeComponents.kt":["M","44ba51d23cdb6a0ac2d8d04916031c2564c57150"],"app/src/main/java/io/legado/app/ui/book/read/ReaderMenuBareGlassTint.kt":["A","f442d68b1f059497e8d8a7f96e18736251b0f0a9"],"app/src/main/java/io/legado/app/ui/book/read/ReaderMenuGlass.kt":["M","b679076953ee03616e45974bf46c43de49a386f7"],"app/src/test/java/io/legado/app/ui/book/read/ReaderMenuBareGlassTintTest.kt":["A","0068717568ee8aafc1d071f676b32c6e4e0c1fe4"]}
+          expected={"app/src/main/java/io/legado/app/ui/book/read/ReadAloudPlayerPanel.kt":["M","c7d9edf599a5a1277ffa297819678e19998b45ca"],"app/src/main/java/io/legado/app/ui/book/read/ReadMenu.kt":["M","f3b19a617d87672e09a222836996da181aae081f"],"app/src/main/java/io/legado/app/ui/book/read/ReaderManualOpticsGate.kt":["M","2656b2bfa084449a28d2e1c5ca8095ca58fa717c"],"app/src/main/java/io/legado/app/ui/widget/ReaderMenuDirectionalMotion.kt":["M","ad0aba7b5c8a5bd2974eb81bd911ee0abe17e5a6"],"app/src/main/java/io/legado/app/ui/widget/ReaderMenuRenderNodeRenderer.kt":["M","16fc98d2b4f85e304abbb29fbefe84bbfc418065"],"app/src/main/java/io/legado/app/ui/widget/ReaderMenuSharedLiveSourceOwner.kt":["A","3be84830fb5f17b28edf01055053495e19021f7b"],"app/src/test/java/io/legado/app/ui/book/read/PlayerVisualAllocationTest.kt":["A","2c2e3967bb0862c92ceb8454a01cb6ad05339a27"],"app/src/test/java/io/legado/app/ui/widget/ReaderMenuSharedLiveSourcePolicyTest.kt":["A","f4409d18452b2d853ecdf9eaddaee07386cc3409"]}
           head=os.environ["GITHUB_SHA"]; tree=git("rev-parse","HEAD^{tree}")
           assert git("rev-parse","HEAD")==head
           assert git("rev-parse",baseline+"^{tree}")=="cf56ea149597d66497c459ed10d48af859e3341c"
-          assert git("rev-parse",before+"^{tree}")=="62f6dbd9354dd883029622d8a123c84d923a6a2e"
-          assert git("rev-parse",before+"^")=="644c62d3ec860ff480c34181dec1a76b7d0300cb"
-          assert git("rev-parse","644c62d3ec860ff480c34181dec1a76b7d0300cb^{tree}")=="1f63aecc6833d64abd04b07345189bb57cec81a5"
-          assert subprocess.run(["git","merge-base","--is-ancestor","644c62d3ec860ff480c34181dec1a76b7d0300cb",before],check=False).returncode==0
-          assert set(git("diff","--name-only","644c62d3ec860ff480c34181dec1a76b7d0300cb",before).splitlines())=={'app/src/main/java/io/legado/app/ui/book/read/ReadMenu.kt', 'app/src/main/java/io/legado/app/ui/book/read/ReadBookActivity.kt', 'app/src/main/java/io/legado/app/ui/book/read/ReaderManualOpticsGate.kt', 'app/src/main/java/io/legado/app/ui/book/read/ReaderMenuGlass.kt', 'app/src/main/java/io/legado/app/ui/widget/ReaderMenuRenderNodeRenderer.kt', 'app/src/test/java/io/legado/app/ui/widget/ReaderMenuDirectionalRegularPolicyTest.kt', 'app/src/main/java/io/legado/app/ui/book/read/ReaderColdComposeProbe.kt', 'app/src/test/java/io/legado/app/ui/book/read/ReaderColdProbeAdmissionTest.kt', '.github/workflows/compose-incremental-speaking-remount-a12-signed.yml', 'app/src/main/java/io/legado/app/ui/widget/ReaderMenuDirectionalMotion.kt', 'app/src/main/java/io/legado/app/ui/book/read/ReaderColdProbeAdmission.kt'}
-          assert git("rev-parse",before+":"+workflow)=="4151087b614657281448d7e402ca0930c6398d99"
+          assert git("rev-parse",before+"^{tree}")=="0693774c76da5a9d80d8b63eb1de29a9ba54b7a5"
+          assert git("rev-parse",before+"^")=="3d8e552440ebe55ce0bfc114e627d463a603b89c"
+          assert git("rev-parse","3d8e552440ebe55ce0bfc114e627d463a603b89c^{tree}")=="62f6dbd9354dd883029622d8a123c84d923a6a2e"
+          assert subprocess.run(["git","merge-base","--is-ancestor","3d8e552440ebe55ce0bfc114e627d463a603b89c",before],check=False).returncode==0
+          assert set(git("diff","--name-only","3d8e552440ebe55ce0bfc114e627d463a603b89c",before).splitlines())=={'app/src/main/java/io/legado/app/ui/book/read/ReaderMenuBareGlassTint.kt', 'app/src/test/java/io/legado/app/ui/book/read/ReaderMenuBareGlassTintTest.kt', 'app/src/main/java/io/legado/app/ui/book/read/ReadMenu.kt', 'app/src/main/java/io/legado/app/ui/book/read/ReaderMenuGlass.kt', '.github/workflows/compose-incremental-speaking-remount-a12-signed.yml', 'app/src/main/java/io/legado/app/ui/book/read/ReadMenuComposeComponents.kt'}
+          assert git("rev-parse",before+":"+workflow)=="6b525bf61d071bb8ba8e1518cd76bcd7d452dae7"
           assert subprocess.run(["git","merge-base","--is-ancestor",baseline,before],check=False).returncode==0
           event=json.loads(pathlib.Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
           assert event["before"]==before and event["head_commit"]["id"]==head
@@ -94,19 +94,19 @@ jobs:
           assert hashlib.sha256(schema_bytes).hexdigest()=="21dcf5b73f4bc50584438b1174c8d973a2efe99cbd3987ec69f5de508b95a50e"
           assert json.loads(schema_bytes)["database"]["version"]==119
           (root/"baseline-schema119.json").write_bytes(schema_bytes)
-          methods={"io.legado.app.ui.book.read.ReaderMenuBareGlassTintTest":["allOpacityStepsBothChromePolesAndContrastingInks","emptyAndControlsOnlyNullAndDuplicateRoles","translucentAndUnspecifiedColoursPreserveBaseline","exactEncodedWideGamutAndExtendedSrgb","seededExactParityOverSyntheticColorTuples"]}
-          assert len(methods)==1
+          methods={"io.legado.app.ui.widget.ReaderMenuSharedLiveSourcePolicyTest":["bothActualPreparationCallbacksShareOneRevisionAndCurrentProof","sourceDamageDuringFirstPreparationNeverStartsSecondStaleCapture","peerFailureOrLateRevisionCannotPublishCoherentReceipt","runtimeFailureRejectsWholeReceiptAndDoesNotSwallowErrors","perRailDueTimesCoalesceWithoutExtendingExistingInterval","clearAndRebindNeverWakeAnOldSlot","sharedModeUsesSamePrivateSyntheticOfflineGateAndOldModesRemainDistinct"],"io.legado.app.ui.book.read.PlayerVisualAllocationTest":["exactEncodedCornersForSeededOpaquePalettes","exactEncodedCornersForNeutralAndSaturatedEdges","exactEncodedCornersForWideGamutAndTranslucentInputs","fluidStopsPreserveExactEncodedColorsAndOrderAcrossPaletteChanges"]}
+          assert len(methods)==2
           for cls,names in methods.items():
               test="app/src/test/java/"+cls.replace(".","/")+".kt"
               assert re.findall(r"@Test(?:\([^)]*\))?\s+fun\s+(\w+)\(",pathlib.Path(test).read_text())==names
           fqn=[f"{cls}.{name}" for cls,names in methods.items() for name in names]
           # Avoid retaining unrelated historical job metadata in the scope receipt.
           (root/"baseline-jobs.json").unlink()
-          (root/"plan.json").write_text(json.dumps({"scope":"SIGNED_INCREMENTAL_READER_R15_RECEIPT_AND_BODY_PARITY","source":head,"tree":tree,"baseline":baseline,"baselineRun":52270397955,"baselineFullStatus":"FAILED","baselineBuildJob":161645784587,"baselineSchemaArtifact":18039997869,"baselineSchemaDigest":schema_digest,"changed":expected,"coreMethods":fqn,"testMethodsByClass":methods,"nativeMethods":0,"devicePending":["reader-r15-actual-receipt-recovery-not-evaluated","reader-r15-body-equivalence-native-not-evaluated","reader-r15-regular-path-handset-not-evaluated","settings016-017-api36-native-back-unverified","settings015-api36-native-back-unverified","reader-menu-performance-api36-HOLD","toc014-native-race-unverified"],"productionSourceUnchanged":False,"fullAcceptance":"NOT_EVALUATED","releaseEligible":False},sort_keys=True)+"\n")
+          (root/"plan.json").write_text(json.dumps({"scope":"SIGNED_INCREMENTAL_R16_READER_AND_PLAYER_VISUAL","source":head,"tree":tree,"baseline":baseline,"baselineRun":52270397955,"baselineFullStatus":"FAILED","baselineBuildJob":161645784587,"baselineSchemaArtifact":18039997869,"baselineSchemaDigest":schema_digest,"changed":expected,"coreMethods":fqn,"testMethodsByClass":methods,"nativeMethods":0,"devicePending":["reader-r16-shared-motion-native-not-evaluated","reader-r16-shared-source-parity-native-not-evaluated","player-026-visual-equivalence-native-not-evaluated","reader-r16-regular-path-handset-not-evaluated","settings016-017-api36-native-back-unverified","settings015-api36-native-back-unverified","reader-menu-performance-api36-HOLD","toc014-native-race-unverified"],"productionSourceUnchanged":False,"fullAcceptance":"NOT_EVALUATED","releaseEligible":False},sort_keys=True)+"\n")
           PY_PLAN
           version_name="3.$(TZ=Asia/Shanghai date +%y.%m%d%H%M)"
           version_code=$(($(date -u +%s) / 60))
-          [[ "$version_code" =~ ^[0-9]+$ ]] && [ "$version_code" -gt 29976851 ]
+          [[ "$version_code" =~ ^[0-9]+$ ]] && [ "$version_code" -gt 29976888 ]
           printf 'tree=%s\nversion_name=%s\nversion_code=%s\n' "$(git rev-parse HEAD^{tree})" "$version_name" "$version_code" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:
@@ -214,7 +214,7 @@ jobs:
             # Same Gradle invocation, package variant, version, ABI and signing parameters as the app.
             GRADLE_TASKS+=(":app:assembleAppDebugAndroidTest")
             GRADLE_TASKS+=(":app:testAppDebugUnitTest")
-            FILTERS=(--tests io.legado.app.ui.book.read.ReaderMenuBareGlassTintTest.allOpacityStepsBothChromePolesAndContrastingInks --tests io.legado.app.ui.book.read.ReaderMenuBareGlassTintTest.emptyAndControlsOnlyNullAndDuplicateRoles --tests io.legado.app.ui.book.read.ReaderMenuBareGlassTintTest.translucentAndUnspecifiedColoursPreserveBaseline --tests io.legado.app.ui.book.read.ReaderMenuBareGlassTintTest.exactEncodedWideGamutAndExtendedSrgb --tests io.legado.app.ui.book.read.ReaderMenuBareGlassTintTest.seededExactParityOverSyntheticColorTuples)
+            FILTERS=(--tests io.legado.app.ui.widget.ReaderMenuSharedLiveSourcePolicyTest.bothActualPreparationCallbacksShareOneRevisionAndCurrentProof --tests io.legado.app.ui.widget.ReaderMenuSharedLiveSourcePolicyTest.sourceDamageDuringFirstPreparationNeverStartsSecondStaleCapture --tests io.legado.app.ui.widget.ReaderMenuSharedLiveSourcePolicyTest.peerFailureOrLateRevisionCannotPublishCoherentReceipt --tests io.legado.app.ui.widget.ReaderMenuSharedLiveSourcePolicyTest.runtimeFailureRejectsWholeReceiptAndDoesNotSwallowErrors --tests io.legado.app.ui.widget.ReaderMenuSharedLiveSourcePolicyTest.perRailDueTimesCoalesceWithoutExtendingExistingInterval --tests io.legado.app.ui.widget.ReaderMenuSharedLiveSourcePolicyTest.clearAndRebindNeverWakeAnOldSlot --tests io.legado.app.ui.widget.ReaderMenuSharedLiveSourcePolicyTest.sharedModeUsesSamePrivateSyntheticOfflineGateAndOldModesRemainDistinct --tests io.legado.app.ui.book.read.PlayerVisualAllocationTest.exactEncodedCornersForSeededOpaquePalettes --tests io.legado.app.ui.book.read.PlayerVisualAllocationTest.exactEncodedCornersForNeutralAndSaturatedEdges --tests io.legado.app.ui.book.read.PlayerVisualAllocationTest.exactEncodedCornersForWideGamutAndTranslucentInputs --tests io.legado.app.ui.book.read.PlayerVisualAllocationTest.fluidStopsPreserveExactEncodedColorsAndOrderAcrossPaletteChanges)
             # Only new exact scoped methods; no old native or device tests.
             rm -rf app/build/test-results/testAppDebugUnitTest
           fi
@@ -367,8 +367,8 @@ jobs:
           python3 - <<'PY_ROLE'
           import hashlib,json,pathlib,runpy,shutil,xml.etree.ElementTree as ET
           root=pathlib.Path("app/build/test-results/testAppDebugUnitTest")
-          expected={"io.legado.app.ui.book.read.ReaderMenuBareGlassTintTest":["allOpacityStepsBothChromePolesAndContrastingInks","emptyAndControlsOnlyNullAndDuplicateRoles","translucentAndUnspecifiedColoursPreserveBaseline","exactEncodedWideGamutAndExtendedSrgb","seededExactParityOverSyntheticColorTuples"]}
-          assert len(expected)==1
+          expected={"io.legado.app.ui.widget.ReaderMenuSharedLiveSourcePolicyTest":["bothActualPreparationCallbacksShareOneRevisionAndCurrentProof","sourceDamageDuringFirstPreparationNeverStartsSecondStaleCapture","peerFailureOrLateRevisionCannotPublishCoherentReceipt","runtimeFailureRejectsWholeReceiptAndDoesNotSwallowErrors","perRailDueTimesCoalesceWithoutExtendingExistingInterval","clearAndRebindNeverWakeAnOldSlot","sharedModeUsesSamePrivateSyntheticOfflineGateAndOldModesRemainDistinct"],"io.legado.app.ui.book.read.PlayerVisualAllocationTest":["exactEncodedCornersForSeededOpaquePalettes","exactEncodedCornersForNeutralAndSaturatedEdges","exactEncodedCornersForWideGamutAndTranslucentInputs","fluidStopsPreserveExactEncodedColorsAndOrderAcrossPaletteChanges"]}
+          assert len(expected)==2
           files={root/f"TEST-{cls}.xml" for cls in expected}
           assert set(root.glob("TEST-*.xml"))==files
           proof=pathlib.Path("incremental-role-proof"); proof.mkdir()
@@ -452,14 +452,14 @@ jobs:
           identity=G["current_identity"]()
           plan=json.loads((root/"plan/plan.json").read_text())
           assert plan["source"]==identity["head"] and plan["tree"]==identity["tree"]
-          assert plan["scope"]=="SIGNED_INCREMENTAL_READER_R15_RECEIPT_AND_BODY_PARITY" and plan["fullAcceptance"]=="NOT_EVALUATED" and not plan["releaseEligible"]
+          assert plan["scope"]=="SIGNED_INCREMENTAL_R16_READER_AND_PLAYER_VISUAL" and plan["fullAcceptance"]=="NOT_EVALUATED" and not plan["releaseEligible"]
           assert plan["baselineFullStatus"]=="FAILED" and plan["baselineRun"]==52270397955 and plan["baselineBuildJob"]==161645784587
-          expected={"io.legado.app.ui.book.read.ReaderMenuBareGlassTintTest":["allOpacityStepsBothChromePolesAndContrastingInks","emptyAndControlsOnlyNullAndDuplicateRoles","translucentAndUnspecifiedColoursPreserveBaseline","exactEncodedWideGamutAndExtendedSrgb","seededExactParityOverSyntheticColorTuples"]}
-          assert len(expected)==1
+          expected={"io.legado.app.ui.widget.ReaderMenuSharedLiveSourcePolicyTest":["bothActualPreparationCallbacksShareOneRevisionAndCurrentProof","sourceDamageDuringFirstPreparationNeverStartsSecondStaleCapture","peerFailureOrLateRevisionCannotPublishCoherentReceipt","runtimeFailureRejectsWholeReceiptAndDoesNotSwallowErrors","perRailDueTimesCoalesceWithoutExtendingExistingInterval","clearAndRebindNeverWakeAnOldSlot","sharedModeUsesSamePrivateSyntheticOfflineGateAndOldModesRemainDistinct"],"io.legado.app.ui.book.read.PlayerVisualAllocationTest":["exactEncodedCornersForSeededOpaquePalettes","exactEncodedCornersForNeutralAndSaturatedEdges","exactEncodedCornersForWideGamutAndTranslucentInputs","fluidStopsPreserveExactEncodedColorsAndOrderAcrossPaletteChanges"]}
+          assert len(expected)==2
           fqn=[f"{cls}.{name}" for cls,names in expected.items() for name in names]
           assert plan["coreMethods"]==fqn and plan["testMethodsByClass"]==expected and plan["nativeMethods"]==0
-          assert plan["devicePending"]==["reader-r15-actual-receipt-recovery-not-evaluated","reader-r15-body-equivalence-native-not-evaluated","reader-r15-regular-path-handset-not-evaluated","settings016-017-api36-native-back-unverified","settings015-api36-native-back-unverified","reader-menu-performance-api36-HOLD","toc014-native-race-unverified"] and plan["productionSourceUnchanged"] is False
-          assert plan["changed"]=={"app/src/main/java/io/legado/app/ui/book/read/ReadMenu.kt":["M","e7a469706a6797103d60c993ed33d7d1b09815bf"],"app/src/main/java/io/legado/app/ui/book/read/ReadMenuComposeComponents.kt":["M","44ba51d23cdb6a0ac2d8d04916031c2564c57150"],"app/src/main/java/io/legado/app/ui/book/read/ReaderMenuBareGlassTint.kt":["A","f442d68b1f059497e8d8a7f96e18736251b0f0a9"],"app/src/main/java/io/legado/app/ui/book/read/ReaderMenuGlass.kt":["M","b679076953ee03616e45974bf46c43de49a386f7"],"app/src/test/java/io/legado/app/ui/book/read/ReaderMenuBareGlassTintTest.kt":["A","0068717568ee8aafc1d071f676b32c6e4e0c1fe4"]}
+          assert plan["devicePending"]==["reader-r16-shared-motion-native-not-evaluated","reader-r16-shared-source-parity-native-not-evaluated","player-026-visual-equivalence-native-not-evaluated","reader-r16-regular-path-handset-not-evaluated","settings016-017-api36-native-back-unverified","settings015-api36-native-back-unverified","reader-menu-performance-api36-HOLD","toc014-native-race-unverified"] and plan["productionSourceUnchanged"] is False
+          assert plan["changed"]=={"app/src/main/java/io/legado/app/ui/book/read/ReadAloudPlayerPanel.kt":["M","c7d9edf599a5a1277ffa297819678e19998b45ca"],"app/src/main/java/io/legado/app/ui/book/read/ReadMenu.kt":["M","f3b19a617d87672e09a222836996da181aae081f"],"app/src/main/java/io/legado/app/ui/book/read/ReaderManualOpticsGate.kt":["M","2656b2bfa084449a28d2e1c5ca8095ca58fa717c"],"app/src/main/java/io/legado/app/ui/widget/ReaderMenuDirectionalMotion.kt":["M","ad0aba7b5c8a5bd2974eb81bd911ee0abe17e5a6"],"app/src/main/java/io/legado/app/ui/widget/ReaderMenuRenderNodeRenderer.kt":["M","16fc98d2b4f85e304abbb29fbefe84bbfc418065"],"app/src/main/java/io/legado/app/ui/widget/ReaderMenuSharedLiveSourceOwner.kt":["A","3be84830fb5f17b28edf01055053495e19021f7b"],"app/src/test/java/io/legado/app/ui/book/read/PlayerVisualAllocationTest.kt":["A","2c2e3967bb0862c92ceb8454a01cb6ad05339a27"],"app/src/test/java/io/legado/app/ui/widget/ReaderMenuSharedLiveSourcePolicyTest.kt":["A","f4409d18452b2d853ecdf9eaddaee07386cc3409"]}
           pair=json.loads((root/"proof/incremental-build-proof.json").read_text())
           assert pair=={"identity":identity,"app":G["apk_entry"](root/"app"),"instrumentation":G["apk_entry"](root/"instrumentation")}
           schema=root/"proof/app/schemas/io.legado.app.data.AppDatabase/119.json"
@@ -484,7 +484,7 @@ jobs:
               assert not p.is_symlink()
               if p.is_file():
                   with p.open("rb") as f: inventory[str(p.relative_to(root))]=hashlib.file_digest(f,"sha256").hexdigest()
-          receipt={"status":"SCOPED_SIGNED_PAIR_READER_R15_RECEIPT_AND_BODY_PARITY_BUILD_PASS","scope":plan["scope"],"fullAcceptance":"NOT_EVALUATED","releaseEligible":False,"baselineFullStatus":"FAILED","deviceRemount":"PRIOR_SCOPED_PASS_NOT_REEVALUATED","deviceSpeakingMarker":"NOT_EVALUATED","deviceWorldBookRemainderA12":"PRIOR_SCOPED_PASS_NOT_REEVALUATED","deviceReadMenuGuard":"PRIOR_SCOPED_PASS_NOT_REEVALUATED","deviceReaderPerformance":"NOT_EVALUATED","deviceRssR3":"NOT_EVALUATED","physicalOrProviderAcceptance":"NOT_EVALUATED","productionSourceUnchanged":False,"identity":identity,"pair":pair,"baselineHistoricalOnly":plan["baseline"],"baselineRun":plan["baselineRun"],"baselineSchemaDigest":plan["baselineSchemaDigest"],"executedCore":fqn,"executedNative":[],"roleTests":role,"artifactInventory":inventory}
+          receipt={"status":"SCOPED_SIGNED_PAIR_R16_READER_AND_PLAYER_VISUAL_BUILD_PASS","scope":plan["scope"],"fullAcceptance":"NOT_EVALUATED","releaseEligible":False,"baselineFullStatus":"FAILED","deviceRemount":"PRIOR_SCOPED_PASS_NOT_REEVALUATED","deviceSpeakingMarker":"NOT_EVALUATED","deviceWorldBookRemainderA12":"PRIOR_SCOPED_PASS_NOT_REEVALUATED","deviceReadMenuGuard":"PRIOR_SCOPED_PASS_NOT_REEVALUATED","deviceReaderPerformance":"NOT_EVALUATED","deviceRssR3":"NOT_EVALUATED","physicalOrProviderAcceptance":"NOT_EVALUATED","productionSourceUnchanged":False,"identity":identity,"pair":pair,"baselineHistoricalOnly":plan["baseline"],"baselineRun":plan["baselineRun"],"baselineSchemaDigest":plan["baselineSchemaDigest"],"executedCore":fqn,"executedNative":[],"roleTests":role,"artifactInventory":inventory}
           pathlib.Path("incremental-scope.json").write_text(json.dumps(receipt,sort_keys=True)+"\n")
           PY_RECEIPT
       - uses: actions/upload-artifact@v4

@@ -2972,7 +2972,9 @@ private fun ReadAloudPlayerContent(
                         // consumer is attached; its outgoing frame remains ordinary.
                         backdrop = settledSheet.takeIf { !transition.isRunning },
                         state = state,
-                        colors = if (sheetHandle != null) playerRealGlassControlColors(colors, sheetGlass.opacityPercent) else colors,
+                        colors = if (sheetHandle != null) remember(colors, sheetGlass.opacityPercent) {
+                            playerRealGlassControlColors(colors, sheetGlass.opacityPercent)
+                        } else colors,
                         readerOpacityPercent = sheetGlass.opacityPercent,
                         onOpenChapterList = { if (!backActionBlocked) onOpenChapterList() },
                         chapterOpenToken = chapterSheetOpenToken,
@@ -3237,7 +3239,7 @@ private fun playerBackdropBaseColor(palette: ReaderSheetStyle.Palette): Int {
 
 @Composable
 internal fun rememberPlayerColors(palette: ReaderSheetStyle.Palette): PlayerColors =
-    playerColorsForPalette(palette)
+    remember(palette) { playerColorsForPalette(palette) }
 
 internal fun playerColorsForPalette(palette: ReaderSheetStyle.Palette): PlayerColors {
     val accent = Color(palette.accentColor)
@@ -3300,36 +3302,63 @@ internal fun playerAtmosphereSourceBounds(colors: PlayerColors, includeTop: Bool
     exposedDock:Boolean = false): List<Color> {
     val a = PlayerAtmosphereAlpha
     val base = colors.background
-    var samples = listOf(base, Color.Black.copy(alpha = a.cover).compositeOver(base),
-        Color.White.copy(alpha = a.cover).compositeOver(base))
-    samples = samples.flatMap { bg ->
-        listOf(bg, colors.fluidC.copy(alpha = a.gradientC).compositeOver(bg),
-            colors.fluidB.copy(alpha = a.gradientB).compositeOver(bg))
-    }
-    for ((fluid, alpha) in listOf(colors.fluidA to a.circleA, colors.fluidB to a.circleB, colors.fluidC to a.circleC)) {
-        samples = samples.flatMap { bg -> listOf(bg, fluid.copy(alpha = alpha).compositeOver(bg)) }
-    }
     val scrim = playerReadabilityScrim(colors)
     val stops = buildList {
         if (includeTop) add(scrim[0])
         add(scrim[1])
         if (includeBottom) add(scrim[2])
     }
-    // Local dock can expose the real unscrimmed cover/fluid. Bound both the
-    // original scrim and every intermediate alpha, not a preferred cover.
-    val unflattened = samples
-    samples = samples.flatMap { bg -> stops.map { it.compositeOver(bg) } }
-    if(exposedDock)samples=samples+unflattened
-    // Local safe-area tint is always a blend toward base. Including the base
-    // itself bounds it at ANY allowed alpha, including its smooth falloff.
-    if (includeSafetyTint) samples = samples + base
-    val rounding = 2f / 255f
-    fun range(component: (Color) -> Float): List<Float> =
-        listOf((samples.minOf(component) - rounding).coerceAtLeast(0f),
-            (samples.maxOf(component) + rounding).coerceAtMost(1f))
-    return range { it.red }.flatMap { r ->
-        range { it.green }.flatMap { g -> range { it.blue }.map { b -> Color(r,g,b) } }
+    // Enumerate exactly the same source samples, but reduce each into RGB
+    // extrema once. No intermediate expanded lists or repeated component scans.
+    var minR = Float.POSITIVE_INFINITY
+    var minG = Float.POSITIVE_INFINITY
+    var minB = Float.POSITIVE_INFINITY
+    var maxR = Float.NEGATIVE_INFINITY
+    var maxG = Float.NEGATIVE_INFINITY
+    var maxB = Float.NEGATIVE_INFINITY
+    fun include(sample: Color) {
+        minR = minOf(minR, sample.red)
+        minG = minOf(minG, sample.green)
+        minB = minOf(minB, sample.blue)
+        maxR = maxOf(maxR, sample.red)
+        maxG = maxOf(maxG, sample.green)
+        maxB = maxOf(maxB, sample.blue)
     }
+    val gradientC = colors.fluidC.copy(alpha = a.gradientC)
+    val gradientB = colors.fluidB.copy(alpha = a.gradientB)
+    val circleA = colors.fluidA.copy(alpha = a.circleA)
+    val circleB = colors.fluidB.copy(alpha = a.circleB)
+    val circleC = colors.fluidC.copy(alpha = a.circleC)
+    fun finish(sample: Color) {
+        for (stop in stops) include(stop.compositeOver(sample))
+        if (exposedDock) include(sample)
+    }
+    fun third(sample: Color) {
+        finish(sample)
+        finish(circleC.compositeOver(sample))
+    }
+    fun second(sample: Color) {
+        third(sample)
+        third(circleB.compositeOver(sample))
+    }
+    fun first(sample: Color) {
+        second(sample)
+        second(circleA.compositeOver(sample))
+    }
+    fun gradient(sample: Color) {
+        first(sample)
+        first(gradientC.compositeOver(sample))
+        first(gradientB.compositeOver(sample))
+    }
+    gradient(base)
+    gradient(Color.Black.copy(alpha = a.cover).compositeOver(base))
+    gradient(Color.White.copy(alpha = a.cover).compositeOver(base))
+    if (includeSafetyTint) include(base)
+    val rounding = 2f / 255f
+    val red = listOf((minR - rounding).coerceAtLeast(0f), (maxR + rounding).coerceAtMost(1f))
+    val green = listOf((minG - rounding).coerceAtLeast(0f), (maxG + rounding).coerceAtMost(1f))
+    val blue = listOf((minB - rounding).coerceAtLeast(0f), (maxB + rounding).coerceAtMost(1f))
+    return red.flatMap { r -> green.flatMap { g -> blue.map { b -> Color(r,g,b) } } }
 }
 
 /** Minimal localized tint; no full-width opaque forehead. */
@@ -3772,6 +3801,15 @@ internal fun ReadAloudCapsuleSurface(
     }
 }
 
+/** Immutable stop lists belong to the palette, not to an animation frame. */
+internal class PlayerFluidColorStops(fluidA: Color, fluidB: Color, fluidC: Color) {
+    val gradient = listOf(fluidC.copy(alpha = PlayerAtmosphereAlpha.gradientC),
+        Color.Transparent, fluidB.copy(alpha = PlayerAtmosphereAlpha.gradientB))
+    val circleA = listOf(fluidA.copy(alpha = PlayerAtmosphereAlpha.circleA), Color.Transparent)
+    val circleB = listOf(fluidB.copy(alpha = PlayerAtmosphereAlpha.circleB), Color.Transparent)
+    val circleC = listOf(fluidC.copy(alpha = PlayerAtmosphereAlpha.circleC), Color.Transparent)
+}
+
 @Composable
 private fun FluidBackdropLayer(
     state: PlayerAtmosphereInput,
@@ -3795,6 +3833,9 @@ private fun FluidBackdropLayer(
     } else {
         null
     }
+    val stops = remember(colors.fluidA, colors.fluidB, colors.fluidC) {
+        PlayerFluidColorStops(colors.fluidA, colors.fluidB, colors.fluidC)
+    }
     Canvas(modifier = Modifier.fillMaxSize()
         .testTag(if (visualActive) "player-fluid-backdrop:animated" else "player-fluid-backdrop:static")) {
         // Observe animation state at draw time, not during composition. Each
@@ -3802,18 +3843,14 @@ private fun FluidBackdropLayer(
         val shift = shiftState?.value ?: 0f
         drawRect(
             brush = Brush.linearGradient(
-                colors = listOf(
-                    colors.fluidC.copy(alpha = PlayerAtmosphereAlpha.gradientC),
-                    Color.Transparent,
-                    colors.fluidB.copy(alpha = PlayerAtmosphereAlpha.gradientB)
-                ),
+                colors = stops.gradient,
                 start = Offset(size.width * (0.05f + shift), 0f),
                 end = Offset(size.width, size.height)
             )
         )
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(colors.fluidA.copy(alpha = PlayerAtmosphereAlpha.circleA), Color.Transparent),
+                colors = stops.circleA,
                 center = Offset(size.width * (0.20f + shift), size.height * 0.06f),
                 radius = size.maxDimension * 0.70f
             ),
@@ -3822,7 +3859,7 @@ private fun FluidBackdropLayer(
         )
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(colors.fluidB.copy(alpha = PlayerAtmosphereAlpha.circleB), Color.Transparent),
+                colors = stops.circleB,
                 center = Offset(size.width * (0.78f - shift), size.height * 0.50f),
                 radius = size.maxDimension * 0.58f
             ),
@@ -3831,7 +3868,7 @@ private fun FluidBackdropLayer(
         )
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(colors.fluidC.copy(alpha = PlayerAtmosphereAlpha.circleC), Color.Transparent),
+                colors = stops.circleC,
                 center = Offset(size.width * (0.34f + shift * 0.5f), size.height * 0.98f),
                 radius = size.maxDimension * 0.62f
             ),

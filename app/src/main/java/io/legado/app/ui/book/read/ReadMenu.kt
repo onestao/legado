@@ -753,6 +753,9 @@ class ReadMenu @JvmOverloads constructor(
             "held=$regularMotionHeldTraversals recoveries=$regularMotionRecoveries recoveryKind=$regularLastRecovery " +
             "recoveryStaticCurrent=${if(regularRecoveryStaticCurrent)1 else 0} pairLatched=${if(directional?.pairLatched==true)1 else 0} " +
             "drawOrigin=${if(recoveryDrawOrigin)1 else 0} retention=$solidRetentionResult retentionHeld=$solidRetentionHeld fault=$faultStatus")
+        if(mode==ReaderManualOpticsGate.Mode.SHARED) directionalMotionForPresentation?.sharedLiveSource?.let {
+            android.util.Log.d("LegadoManualOptics","scope=13 stage=$stage mode=${mode.code} epoch=$presentationEpoch ${it.diagnosticSummary()}")
+        }
         if(includeTrace) directionalDraws.chunked(24).forEachIndexed { index,rows ->
             val data=rows.joinToString(";"){r->"${r.atMs-presentationStartedMs},${(r.fraction*1000f).roundToInt()},${r.topHeight},${r.topOffset},${r.bottomHeight},${r.bottomOffset},${if(r.closing)1 else 0}"}
             android.util.Log.d("LegadoManualOptics", "scope=13 stage=$stage mode=${mode.code} epoch=$presentationEpoch chunk=$index intent=$data")
@@ -1554,10 +1557,13 @@ class ReadMenu @JvmOverloads constructor(
                 if(firstVisibleObserverForTest!=null||firstCommitObserverForTest!=null)false else null
         } else null
         val incompatible=readerPassiveChildExperimentForTest||io.legado.app.ui.widget.ReaderMenuMaskedStrongEffectExperiment.enabled
-        val scopeEligible=manualOpticsMode!=ReaderManualOpticsGate.Mode.FAULT||regularDirectionalScope(chosen)
+        val sharedMode=manualOpticsMode==ReaderManualOpticsGate.Mode.SHARED
+        val regularMode=manualOpticsMode==ReaderManualOpticsGate.Mode.FAULT||sharedMode||manualOpticsMode==ReaderManualOpticsGate.Mode.REGULAR
+        val scopeEligible=!regularMode||regularDirectionalScope(chosen)
         directionalMotionForPresentation = if(ReaderMenuDirectionalMotion.enabled(eligible&&scopeEligible,menuAnimationEnabled,
                 Build.VERSION.SDK_INT,debug,selection,incompatible))
-            ReaderMenuDirectionalMotion(regularRecovery=manualOpticsMode==ReaderManualOpticsGate.Mode.FAULT)
+            ReaderMenuDirectionalMotion(regularRecovery=regularMode,
+                sharedLiveSource=if(sharedMode)io.legado.app.ui.widget.ReaderMenuSharedLiveSourceOwner(this) else null)
             else null
         setDirectionalInputBlocked(activeDirectionalMotion != null)
         if (eligible) startOpeningBarsObservation() else stopOpeningBarsObservation()
@@ -1570,6 +1576,7 @@ class ReadMenu @JvmOverloads constructor(
         clearSolidRetention(4)
         cancelFaultCommit()
         logManualOptics(3,includeTrace=true)
+        val sharedManual=manualOpticsMode==ReaderManualOpticsGate.Mode.SHARED
         manualOpticsMode=null
         manualOpticsSettledLogged=false
         cancelOpeningLayoutAdmission()
@@ -1579,6 +1586,11 @@ class ReadMenu @JvmOverloads constructor(
         stopDirectionalAnimator()
         directionalLastSuppressionsForTest=activeDirectionalMotion?.suppressedDraws ?: 0
         directionalLastFractionForTest=activeDirectionalMotion?.fraction ?: 0f
+        directionalMotionForPresentation?.sharedLiveSource?.let { owner ->
+            owner.close()
+            if(sharedManual && io.legado.app.BuildConfig.DEBUG)
+                android.util.Log.d("LegadoManualOptics","scope=13 stage=7 mode=6 epoch=$presentationEpoch ${owner.diagnosticSummary()}")
+        }
         directionalMotionForPresentation=null
         directionalDisabledBeforeAdmission=false
         directionalHideDeferred=false

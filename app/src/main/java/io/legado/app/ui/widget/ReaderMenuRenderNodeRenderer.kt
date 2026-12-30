@@ -94,6 +94,7 @@ internal class ReaderMenuRenderNodeRenderer(
     private var directionalBlendOffset: Int? = null
     private var urgentDirectionalRefreshUsed=false
     private var directionalEpochDisabled=false
+    private val sharedLiveSource get()=directional?.sharedLiveSource
     internal fun useDirectionalMotion(value: ReaderMenuDirectionalMotion?) {
         check(BuildConfig.DEBUG && source == null && (value == null || !ReaderMenuMaskedStrongEffectExperiment.enabled))
         directional = value
@@ -149,6 +150,11 @@ internal class ReaderMenuRenderNodeRenderer(
         // after a genuinely different producer generation, never an idle loop.
         if (captureInProgress || (failedTarget != null &&
             (failureAttempts >= 2 || sourceRevision() == failedGeneration))) return
+        val shared=sharedLiveSource
+        if(shared!=null) {
+            shared.requestWake(directionalSlot,this,(interval-(SystemClock.uptimeMillis()-lastMs)).coerceAtLeast(0L))
+            return
+        }
         if (surface.isAttachedToWindow && !pending) {
             pending = true
             surface.postDelayed(wake, (interval - (SystemClock.uptimeMillis() - lastMs)).coerceAtLeast(0))
@@ -252,8 +258,20 @@ internal class ReaderMenuRenderNodeRenderer(
     }
     private fun observe() {
         if (!ownsSurface()||directionalEpochDisabled) return
-        val producer = source as? GlassContentRevisionSource ?: return
+        val content=source ?:return
+        val producer = content as? GlassContentRevisionSource ?: return
         if (!surface.isAttachedToWindow) return
+        val shared=sharedLiveSource
+        if(shared!=null) {
+            // One real source/one root preDraw owner. Never silently fall
+            // back to independent watchers within this diagnostic epoch.
+            val accepted=shared.observe(directionalSlot,this,content,surface,{expected->
+                captureActual(expected)
+                if(sourceRevision()==expected)prepareDirectionalBlend()
+            },{source?.let{directionalRecordingCurrent(it)}==true},{revision},{scheduleDamage()})
+            if(!accepted){state("SHARED_OBSERVE_REJECTED");if(ready)clear()}
+            return
+        }
         val tree = surface.viewTreeObserver
         if (observed === producer && frameObserver === tree && tree.isAlive) return
         unobserve()
@@ -263,6 +281,7 @@ internal class ReaderMenuRenderNodeRenderer(
         host.invalidate()
     }
     private fun unobserve() {
+        sharedLiveSource?.unobserve(directionalSlot,this)
         observed?.removeUnobservedDrawListener(damage)
         observed = null
         frameObserver?.takeIf { it.isAlive }?.removeOnPreDrawListener(preDraw)
@@ -279,6 +298,7 @@ internal class ReaderMenuRenderNodeRenderer(
         }
     }
     private fun clear() {
+        sharedLiveSource?.cancelWake(directionalSlot,this)
         surface.removeCallbacks(wake)
         pending = false
         listOf(node, strong, weak, raw).forEach {
@@ -319,12 +339,13 @@ internal class ReaderMenuRenderNodeRenderer(
     /** A pre-draw observes actual laid-out geometry and source damage even
      * when the child is occluded. It never posts itself or requests a frame
      * at idle. Only a successful fresh recording or one pending damage does. */
-    private fun captureActual() {
+    private fun captureActual(expectedGeneration:Long?=null) {
         if (directionalEpochDisabled || !ownsSurface()) return
         val content = source ?: run { state("NO_SOURCE"); return }
         val producer = content as? GlassContentRevisionSource
             ?: run { state("NO_REVISION_SOURCE"); if (ready) clear(); return }
         val generation = producer.glassContentRevision
+        if(expectedGeneration!=null&&generation!=expectedGeneration)return
         val blocked = when {
             !surface.isAttachedToWindow || !host.isAttachedToWindow ||
                 !content.isAttachedToWindow || !content.isShown || !host.isShown -> "NOT_ATTACHED_OR_VISIBLE"
@@ -466,6 +487,12 @@ internal class ReaderMenuRenderNodeRenderer(
                     state("RECORD_FAILED_$stage ${result.exceptionOrNull()?.javaClass?.simpleName}")
                     recordFailure(target, producer.glassContentRevision ?: generation, true); return
                 }
+                if(expectedGeneration!=null&&producer.glassContentRevision!=expectedGeneration) {
+                    // The overwritten native recording is no longer a current
+                    // member of this pair. Do not publish a stale ready bit.
+                    state("SHARED_REVISION_CHANGED_DURING_RECORD");clear();return
+                }
+                sharedLiveSource?.cancelWake(directionalSlot,this)
                 surface.removeCallbacks(wake); pending=false
                 resetFailure()
                 captureCharge=charge.toInt()

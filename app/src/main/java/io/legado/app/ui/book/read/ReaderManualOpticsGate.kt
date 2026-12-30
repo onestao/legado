@@ -23,15 +23,15 @@ internal object ReaderManualOpticsGate {
     private const val BOOK_SHA = "50c39a168dea4df43025ccf5ce94e3da29f9be268d94a82da174e157ee2648ab"
     internal const val MARKER_NAME = "reader-manual-optics-r13"
     private const val MAX_BOOK_BYTES = 1_048_576L
-    enum class Mode(val code:Int) { CONTROL(1), MOVING(2), FAULT(3), PREWARM(4), CONTEXT_ONLY(5) }
+    enum class Mode(val code:Int) { CONTROL(1), MOVING(2), FAULT(3), PREWARM(4), CONTEXT_ONLY(5), SHARED(6), REGULAR(7) }
     data class Result(val mode:Mode?, val code:Int)
     data class Evidence(val debug:Boolean,val packageName:String,val sdk:Int,val density:Int,val sameUid:Boolean,
         val exactBook:Boolean,val offline:Boolean,val markerSafe:Boolean,val hashMatches:Boolean,val servicesIdle:Boolean)
-    private val pattern=Regex("LEGADO-R13-MANUAL-V1\\n(control-v1|moving-v1|faults-v1|prewarm-v1|context-v1)\\n[a-f0-9]{48}\\n")
+    private val pattern=Regex("LEGADO-R13-MANUAL-V1\\n(control-v1|moving-v1|faults-v1|prewarm-v1|context-v1|shared-v1|regular-v1)\\n[a-f0-9]{48}\\n")
     internal fun parseMarker(bytes:ByteArray?):Mode? {
         if(bytes==null || bytes.size !in 80..81 || bytes.any { (it.toInt() and 0xff)>127 })return null
         val m=pattern.matchEntire(bytes.toString(Charsets.US_ASCII)) ?: return null
-        return when(m.groupValues[1]){"control-v1"->Mode.CONTROL;"moving-v1"->Mode.MOVING;"faults-v1"->Mode.FAULT;"prewarm-v1"->Mode.PREWARM;else->Mode.CONTEXT_ONLY}
+        return when(m.groupValues[1]){"control-v1"->Mode.CONTROL;"moving-v1"->Mode.MOVING;"faults-v1"->Mode.FAULT;"prewarm-v1"->Mode.PREWARM;"context-v1"->Mode.CONTEXT_ONLY;"shared-v1"->Mode.SHARED;else->Mode.REGULAR}
     }
     internal fun markerStatSafe(mode:Int,uid:Int,expectedUid:Int,nlink:Long,size:Long):Boolean =
         (mode and 0xf000)==0x8000 && (mode and 0xfff)==0x180 && uid==expectedUid && nlink==1L && size in 80L..81L
