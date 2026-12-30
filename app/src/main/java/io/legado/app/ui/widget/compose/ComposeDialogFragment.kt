@@ -12,6 +12,7 @@ import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import kotlin.math.abs
 import android.app.Dialog
+import android.content.DialogInterface
 import androidx.activity.BackEventCompat
 import androidx.activity.ComponentDialog
 import androidx.activity.OnBackPressedCallback
@@ -24,6 +25,31 @@ import io.legado.app.utils.setBackgroundKeepPadding
 import io.legado.app.utils.setLayout
 import io.legado.app.utils.windowSize
 import splitties.systemservices.windowManager
+
+/** One main-thread terminal decision. No permission is granted by preview or dismissal. */
+internal class DialogTerminalActionGate(private var onRevoked: (() -> Unit)?) {
+    private enum class State { OPEN, ACTION, REVOKED }
+    private var state = State.OPEN
+
+    fun claimAction(exactWindowShowing: Boolean = true): Boolean {
+        if (!exactWindowShowing) {
+            revoke()
+            return false
+        }
+        if (state != State.OPEN) return false
+        state = State.ACTION
+        onRevoked = null
+        return true
+    }
+
+    fun revoke() {
+        if (state != State.OPEN) return
+        state = State.REVOKED
+        val notify = onRevoked
+        onRevoked = null
+        notify?.invoke()
+    }
+}
 
 abstract class ComposeDialogFragment : DialogFragment() {
 
@@ -42,6 +68,53 @@ abstract class ComposeDialogFragment : DialogFragment() {
     private var dismissPreview: DialogDismissPreview? = null
     private var dismissGesture: PredictiveBackGestureSession? = null
 
+    // Deliberately not retained or serialized: a restored instance has no
+    // old action authority, and only opted-in callers change terminal policy.
+    private var terminalGate: DialogTerminalActionGate? = null
+    private var terminalDialog: Dialog? = null
+
+    internal fun installTerminalActionGate(onRevoked: () -> Unit) {
+        check(terminalGate == null) { "Dialog terminal gate already installed" }
+        terminalGate = DialogTerminalActionGate(onRevoked)
+    }
+
+    protected fun claimTerminalAction(): Boolean {
+        val gate = terminalGate ?: return true
+        val owner = terminalDialog
+        // Android Dialog.cancel()/dismiss() may post listener messages; the
+        // exact window is already hidden before those callbacks run.
+        return gate.claimAction(owner != null && dialog === owner && owner.isShowing)
+    }
+
+    // Opt-in dialogs approve only explicitly claimed positive actions.
+    protected fun allowsLegacyTerminalCallback(): Boolean = terminalGate == null
+
+    override fun dismiss() {
+        terminalGate?.revoke()
+        super.dismiss()
+    }
+
+    override fun dismissNow() {
+        terminalGate?.revoke()
+        super.dismissNow()
+    }
+
+    override fun dismissAllowingStateLoss() {
+        terminalGate?.revoke()
+        super.dismissAllowingStateLoss()
+    }
+
+    override fun onCancel(dialog: DialogInterface) {
+        terminalGate?.revoke()
+        super.onCancel(dialog)
+    }
+
+    override fun onDismiss(dialog: DialogInterface) {
+        terminalGate?.revoke()
+        super.onDismiss(dialog)
+    }
+
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setStyle(STYLE_NO_TITLE, if (AppConfig.isEInkMode) 0 else dialogTheme)
@@ -50,6 +123,7 @@ abstract class ComposeDialogFragment : DialogFragment() {
     override fun onCreateDialog(savedInstanceState: Bundle?): Dialog {
         return super.onCreateDialog(savedInstanceState).apply {
             val owner = this
+            if (terminalGate != null) terminalDialog = owner
             val session = PredictiveBackGestureSession()
             dismissGesture = session
             fun eligible() = dialog === owner && dismissGesture === session && owner.isShowing && isCancelable
@@ -174,6 +248,8 @@ abstract class ComposeDialogFragment : DialogFragment() {
     }
 
     override fun onDestroyView() {
+        terminalGate?.revoke()
+        terminalDialog = null
         dismissGesture?.invalidate()
         dismissGesture = null
         dismissPreview?.restore()

@@ -706,7 +706,17 @@ class ReadBookActivity : BaseReadBookActivity(),
         binding.readAiPanel.attach(this)
         binding.readAiSummaryPanel.attach(this)
         binding.readAloudPlayerPanel.attach(this, this)
+        (binding.readContentContainer.parent as? ReaderGlassRootLayout)?.configureReaderRouteFixture {
+            BuildConfig.DEBUG&&intent.getBooleanExtra("readerRoutePillMaterialFixture",false)&&isNativeCapsuleMaterialRoute()
+        }
         binding.readAloudPlayerPanel.setGlassSampleSource(binding.readContentContainer)
+        binding.readAloudPlayerPanel.setReaderLocalMaterialHost(
+            io.legado.app.ui.widget.ReaderLocalMaterialHost(binding.readAloudPlayerPanel,binding.readContentContainer,
+                // Explicit synthetic-device fixture opt-in only; production pill rendering
+                // retains its current complete behavior until physical equivalence.
+                eligibleRoute={(binding.readContentContainer.parent as? ReaderGlassRootLayout)
+                    ?.readerRouteFixtureRequested()==true},
+                acquireCurrentPage={currentNativeChromeRoute(binding.readContentContainer,null,capsule=true)}))
         binding.readMenu.setGlassSampleSource(binding.readContentContainer)
         binding.readAloudPlayerPanel.setIsEpubModeProvider { isEpubCoreMode() }
         ReadAloudAppCapsuleHost.updateReadBookPanelActive(
@@ -972,8 +982,14 @@ class ReadBookActivity : BaseReadBookActivity(),
         return source to proof
     }
 
+    private fun isNativeCapsuleMaterialRoute():Boolean {
+        val book=ReadBook.book?:return false
+        return !book.isEpub&&!book.isAudio&&!book.isVideo&&!book.isImage&&!book.isPdf&&
+            !book.usesDirectReader&&!ReadBook.usesPageTemplate()&&!binding.readView.isScroll&&!ChapterProvider.doublePage
+    }
+
     private fun currentNativeChromeRoute(source: android.view.ViewGroup,
-        searchSelection:SearchSelectionCommit?): (() -> Boolean)? {
+        searchSelection:SearchSelectionCommit?,capsule:Boolean=false): (() -> Boolean)? {
         val book = ReadBook.book ?: return null
         val chapter = ReadBook.curTextChapter ?: return null
         val reader = binding.readView
@@ -984,7 +1000,7 @@ class ReadBookActivity : BaseReadBookActivity(),
         val pageIndex = ReadBook.durPageIndex
         val root = binding.root
         val search = searchSelection != null
-        val chrome = if (search) binding.searchMenu else binding.readMenu
+        val chrome = if(capsule)binding.readAloudPlayerPanel else if(search)binding.searchMenu else binding.readMenu
         // The captured route is the actually displayed native page, not
         // merely a book record or a completed chapter in the chapter cache.
         fun current(): Boolean {
@@ -1010,9 +1026,15 @@ class ReadBookActivity : BaseReadBookActivity(),
                 reader.pageDelegate !== delegate || delegate.isRunning || delegate.isStarted ||
                 delegate.isMoved || isAutoPage || bottomDialog > 0 ||
                 commentBrowserOpening || commentBrowserShowing ||
-                binding.readAiPanel.isShown || binding.readAiSummaryPanel.isShown ||
-                binding.readAloudPlayerPanel.isAnyOverlayActive() ||
-                BaseReadAloudService.isRun || io.legado.app.service.AudioPlayService.isRun) return false
+                binding.readAiPanel.isShown || binding.readAiSummaryPanel.isShown) return false
+            if(capsule) {
+                // Only its own route-local collapsed visual shell is allowed.
+                // Ordinary/search proof continues excluding playback; known
+                // menu siblings never enter this content-only source.
+                if(!isNativeCapsuleMaterialRoute()||
+                    !binding.readAloudPlayerPanel.isReaderLocalCapsuleMaterialActive())return false
+            } else if(binding.readAloudPlayerPanel.isAnyOverlayActive()||
+                BaseReadAloudService.isRun||io.legado.app.service.AudioPlayService.isRun)return false
             if (searchSelection != null) {
                 // Only the committed search-owned selection may opt in.
                 // An unrelated selection, stale result, or different page is
@@ -1025,7 +1047,7 @@ class ReadBookActivity : BaseReadBookActivity(),
                     pageView.selectedStartPage() !== page ||
                     pageView.selectStartPos != searchSelection.selectedStart ||
                     pageView.selectedText != searchSelection.selectedText) return false
-            } else if (reader.isTextSelected || binding.searchMenu.isShown || isShowingSearchResult) return false
+            } else if (!capsule&&(reader.isTextSelected||binding.searchMenu.isShown||isShowingSearchResult))return false
             if (!chapter.isCompleted || chapter.chapter.bookUrl != book.bookUrl ||
                 chapter.chapter.index != chapterIndex || pageView.textPage !== page ||
                 page.textChapter !== chapter || page.index != pageIndex ||

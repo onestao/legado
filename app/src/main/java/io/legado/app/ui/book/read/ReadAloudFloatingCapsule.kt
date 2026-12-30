@@ -105,6 +105,8 @@ import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.lib.theme.ThemeStore
 import io.legado.app.ui.book.read.config.ReaderSheetStyle
 import io.legado.app.ui.widget.StableLiquidGlassView
+import io.legado.app.ui.widget.ReaderLocalMaterialHost
+import io.legado.app.ui.widget.ReaderRouteMaterialRegion
 import io.legado.app.ui.widget.compose.BookCoverImage
 import io.legado.app.ui.widget.image.CoverImageView
 import io.legado.app.utils.ColorUtils
@@ -781,6 +783,8 @@ private fun CapsuleGlassShell(
     positionKey: Int,
     modifier: Modifier = Modifier,
     shadowElevation: Dp = 10.dp,
+    readerLocalMaterialHost:ReaderLocalMaterialHost?=null,
+    readerRegion:ReaderRouteMaterialRegion=ReaderRouteMaterialRegion.CAPSULE,
     content: @Composable BoxScope.() -> Unit
 ) {
     val effectMode = AppConfig.bottomBarEffectMode
@@ -844,14 +848,19 @@ private fun CapsuleGlassShell(
                         setElasticEnabled(false)
                         setTouchEffectEnabled(false)
                         onGlassReadyChanged = { rendererReady = it }
-                        setCapturePolicy(blurStrength.intervalMs, blurStrength.capturePixels)
+                        if(readerLocalMaterialHost!=null) {
+                            enableReaderRoutePillRenderer(readerLocalMaterialHost,readerRegion)
+                            setReaderRoutePillCapturePolicy(blurStrength.intervalMs,blurStrength.capturePixels)
+                        } else setCapturePolicy(blurStrength.intervalMs, blurStrength.capturePixels)
                         bind(glassSampleSource)
                     }
                 },
                 update = { view ->
                     positionKey
                     view.onGlassReadyChanged = { rendererReady = it }
-                    view.setCapturePolicy(blurStrength.intervalMs, blurStrength.capturePixels)
+                    if(readerLocalMaterialHost!=null)
+                        view.setReaderRoutePillCapturePolicy(blurStrength.intervalMs,blurStrength.capturePixels)
+                    else view.setCapturePolicy(blurStrength.intervalMs, blurStrength.capturePixels)
                     view.bind(glassSampleSource)
                     rendererReady = view.glassReady
                     val radiusPx = cornerRadius.value.dpToPx()
@@ -887,7 +896,7 @@ private fun CapsuleGlassShell(
                     // Explicit opacity has one contrast-guarded tint layer.
                     // On readiness loss the native underlay is solid, even
                     // before the Compose readiness callback is delivered.
-                    if (readerOpacity != null) {
+                    if (readerOpacity != null || readerLocalMaterialHost!=null) {
                         val solid = palette.surfaceSolid.copy(alpha = 1f).toArgb()
                         if ((view.background as? ColorDrawable)?.color != solid) view.setBackgroundColor(solid)
                     } else if (view.background is ColorDrawable) {
@@ -1331,7 +1340,8 @@ internal fun ReadAloudQuickControlPopover(
     onOpenSettings: () -> Unit,
     onStepSpeechRate: (Int) -> Unit,
     onCycleTimer: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    readerLocalMaterialHost:ReaderLocalMaterialHost?=null
 ) {
     val effectiveRate = if (followSystemSpeechRate) AppConfig.defaultSpeechRatePercent else speechRate
     val chipShape = RoundedCornerShape(14.dp)
@@ -1345,6 +1355,8 @@ internal fun ReadAloudQuickControlPopover(
         isEpubMode = isEpubMode,
         positionKey = positionKey,
         shadowElevation = 12.dp,
+        readerLocalMaterialHost = readerLocalMaterialHost,
+        readerRegion = ReaderRouteMaterialRegion.POPOVER,
         modifier = modifier
             .width(ReadAloudCapsuleLogic.POPOVER_WIDTH_DP.dp)
             .wrapContentHeight()
@@ -1666,8 +1678,14 @@ internal fun ReadAloudInReaderCapsuleOverlay(
     onOpenSettings: () -> Unit,
     onStepSpeechRate: (Int) -> Unit,
     onCycleTimer: () -> Unit,
-    bottomMarginDp: Dp = 26.dp
+    bottomMarginDp: Dp = 26.dp,
+    readerLocalMaterialHost:ReaderLocalMaterialHost?=null
 ) {
+    // The entire local overlay chooses one source path at entry. A later
+    // temporary page change cannot start a generic second capture engine.
+    val routeMaterialHost=remember(readerLocalMaterialHost,glassSampleSource) {
+        readerLocalMaterialHost?.takeIf{it.source===glassSampleSource&&it.eligibleRoute()}
+    }
     val effectMode = AppConfig.bottomBarEffectMode
     val glassActive = capsuleLiveGlassAllowed(
         designEnabled = rememberUiDesignSettings().glass,
@@ -1952,6 +1970,7 @@ internal fun ReadAloudInReaderCapsuleOverlay(
                 glassSampleSource = glassSampleSource,
                 isEpubMode = isEpubMode,
                 positionKey = popoverPositionKey,
+                readerLocalMaterialHost = routeMaterialHost,
                 onPrevParagraph = {
                     onInteraction()
                     onPrevParagraph()
@@ -2021,6 +2040,8 @@ internal fun ReadAloudInReaderCapsuleOverlay(
             glassSampleSource = glassSampleSource,
             isEpubMode = isEpubMode,
             positionKey = positionKey,
+            readerLocalMaterialHost = routeMaterialHost,
+            readerRegion = ReaderRouteMaterialRegion.CAPSULE,
             modifier = Modifier
                 .offset { IntOffset(renderedX.roundToInt(), renderedY.roundToInt()) }
                 .width(shellWidth)

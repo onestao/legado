@@ -16,15 +16,15 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 8
+          fetch-depth: 9
           persist-credentials: false
       - name: Verify immutable candidate scope
         shell: bash
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = b09161c5423298ae61f46da5bf645c2998bac681
-          test "$(git rev-parse HEAD^^^^^^^)" = 548e7b213eaafba3d8d924ccf526be1c80b84590
+          test "$(git rev-parse HEAD^)" = dfe77e551afe52a1547a81ceaea1e0dd655ad2af
+          test "$(git rev-parse HEAD^^^^^^^^)" = 548e7b213eaafba3d8d924ccf526be1c80b84590
           mkdir -p m3d-integration-results
           git rev-parse HEAD HEAD^{tree} > m3d-integration-results/identity.txt
           git diff --name-status 548e7b213eaafba3d8d924ccf526be1c80b84590 HEAD > m3d-integration-results/scope.txt
@@ -70,7 +70,7 @@ jobs:
           set -euo pipefail
           bash ./gradlew :app:dependencies --configuration appDebugRuntimeClasspath --console=plain > m3d-integration-results/runtime-graph.txt
           ! grep -q 'FAILED' m3d-integration-results/runtime-graph.txt
-      - name: Compile actual home observer and exact updated device pair
+      - name: Compile coordinated reader fixture, AI terminal owner and original V3 test
         shell: bash
         env:
           NATIVE_QA_JAVA_HOME: ${{ steps.native_qa_java.outputs.path }}
@@ -83,7 +83,7 @@ jobs:
           IDENTITY=(-Pabi=x86_64 -PRELEASE_STORE_FILE=ci-debug.keystore -PRELEASE_STORE_PASSWORD=legado-ci-debug -PRELEASE_KEY_ALIAS=legado-ci-debug -PRELEASE_KEY_PASSWORD=legado-ci-debug)
           NATIVE=(-PnativeQaResources=true "-Porg.gradle.java.installations.paths=$NATIVE_QA_JAVA_HOME")
           COMMON=(--continue --console=plain --no-daemon --max-workers=2 --build-cache --stacktrace '-Dorg.gradle.jvmargs=-XX:+UseParallelGC -Xmx4g -Xms256m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8')
-          FILTERS=(--tests "*MainHomeRouteChromePolicyTest" --tests "*LegadoBackdropPolicyTest" --tests "*MainHomeDockVisualPolicyTest")
+          FILTERS=(--tests "*AiProviderEditorSessionTest" --tests "*DialogTerminalActionGateTest" --tests "*AiProviderEditorBackPolicyTest" --tests "*ReaderRouteMaterialHubPolicyTest" --tests "*ReaderMenuRouteMaterialPolicyTest" --tests "*ReaderMenuSharedLiveSourcePolicyTest" --tests "*ReaderMenuDirectionalMotionTest" --tests "*ReaderMenuCompositionLifecycleTest" --tests "*ReaderMenuGlassControllerTest")
           set +e
           bash ./gradlew :app:checkAppDebugAarMetadata :app:checkAppDebugDuplicateClasses :app:processAppDebugMainManifest :app:compileAppDebugKotlin :app:compileAppDebugJavaWithJavac :app:compileAppDebugAndroidTestKotlin :app:compileAppDebugAndroidTestJavaWithJavac :app:assembleAppDebug :app:assembleAppDebugAndroidTest :app:testAppDebugUnitTest "${FILTERS[@]}" "${IDENTITY[@]}" "${NATIVE[@]}" "${COMMON[@]}" 2>&1 | tee m3d-integration-results/compile.log
           status=${PIPESTATUS[0]}
@@ -95,7 +95,7 @@ jobs:
           elif (( status != 0 )); then
             exit "$status"
           fi
-          printf '%s\n' 'KEYED_HOME_OBSERVER_AND_ACTUAL_TEST_PAIR_COMPILED_NOT_DEVICE_OR_RELEASE' > m3d-integration-results/compile-status.txt
+          printf '%s\n' 'READER_FIXTURE_AI_TERMINAL_V3_TEST_COMPILED_NOT_DEVICE_OR_RELEASE' > m3d-integration-results/compile-status.txt
       - name: Retain signed test pair and exact identity
         if: always()
         shell: bash

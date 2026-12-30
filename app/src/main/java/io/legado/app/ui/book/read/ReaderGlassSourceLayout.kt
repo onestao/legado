@@ -9,11 +9,39 @@ import android.widget.FrameLayout
 import androidx.annotation.RequiresApi
 import io.legado.app.R
 import io.legado.app.ui.widget.GlassContentRevisionSource
+import io.legado.app.ui.widget.ReaderRouteLiveSourceHub
+import io.legado.app.ui.widget.ReaderRouteFixtureDecision
 
 /** Observe only hardware damage from the real reader source sibling. */
 class ReaderGlassRootLayout @JvmOverloads constructor(
     context: Context, attrs: AttributeSet? = null, defStyleAttr: Int = 0
 ) : FrameLayout(context, attrs, defStyleAttr) {
+    private var liveSourceHub:ReaderRouteLiveSourceHub?=null
+    private var fixtureRequested:(()->Boolean)?=null
+    private val fixtureDecision=ReaderRouteFixtureDecision()
+    private var detaching=false
+    internal fun configureReaderRouteFixture(request:()->Boolean) { fixtureRequested=request }
+    internal fun readerRouteFixtureRequested():Boolean =
+        fixtureDecision.choose(io.legado.app.BuildConfig.DEBUG){fixtureRequested?.invoke()==true}
+
+    /** The exact content-only direct sibling, once for this attached route. */
+    internal fun readerLiveSourceHub():ReaderRouteLiveSourceHub? {
+        if(detaching||!isAttachedToWindow||!readerRouteFixtureRequested())return null
+        val content=findViewById<ReaderGlassContentLayout>(R.id.read_content_container)?:return null
+        if(content.parent!==this)return null
+        liveSourceHub?.takeIf{!it.closed&&it.source===content}?.let{return it}
+        liveSourceHub?.close()
+        return ReaderRouteLiveSourceHub(this,content).also{liveSourceHub=it}
+    }
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow();detaching=false
+    }
+    override fun onDetachedFromWindow() {
+        detaching=true
+        val previous=liveSourceHub;liveSourceHub=null;previous?.close()
+        super.onDetachedFromWindow()
+    }
+
     @RequiresApi(26)
     override fun onDescendantInvalidated(child: View, target: View) {
         if (child.id == R.id.read_content_container) {

@@ -23,6 +23,8 @@ import io.legado.app.lib.theme.UiGlassBlurStrength
 import io.legado.app.ui.book.read.config.ReaderSheetStyle
 import io.legado.app.ui.widget.StableLiquidGlassView
 import io.legado.app.ui.widget.ReaderMenuDirectionalMotion
+import io.legado.app.ui.widget.ReaderRouteCaptureCharge
+import io.legado.app.ui.widget.ReaderRouteMaterialRegion
 import io.legado.app.ui.widget.ReaderNativeRecordTiming
 import io.legado.app.ui.widget.compose.AppDialogStyle
 import io.legado.app.ui.widget.compose.safeBackdropTint
@@ -228,8 +230,21 @@ internal class ReaderMenuGlassController(private val directionalMotion: ReaderMe
         source = newSource
         strength = newStrength
         secondaryStrength = newBottomStrength
-        plan = accepted
-        directionalMotion?.configure(plan.topPixels > 0, plan.bottomPixels > 0)
+        if(directionalMotion?.sharedLiveSource?.usesRouteFixture()!=true) {
+            plan=accepted
+            directionalMotion?.configure(plan.topPixels > 0, plan.bottomPixels > 0)
+        } else {
+        directionalMotion?.configure(accepted.topPixels > 0, accepted.bottomPixels > 0)
+        val routeCap=maxOf(newStrength.capturePixels,newBottomStrength.capturePixels)
+        val requests=buildMap {
+            if(accepted.topPixels>0)put(ReaderRouteMaterialRegion.TOP,ReaderRouteCaptureCharge(accepted.topPixels,routeCap))
+            if(accepted.bottomPixels>0)put(ReaderRouteMaterialRegion.BOTTOM,ReaderRouteCaptureCharge(accepted.bottomPixels,routeCap))
+        }
+        val routeAdmitted=directionalMotion?.sharedLiveSource?.configureAllocations(requests)!=false
+        plan=if(routeAdmitted)accepted else accepted.copy(topPixels=0,bottomPixels=0,
+            reason=ReaderMenuGlassReason.OVER_BUDGET)
+        if(!routeAdmitted)directionalMotion?.configure(false,false)
+        }
         if (BuildConfig.DEBUG) Log.d("LegadoReaderMenuGlass",
             "admission=${plan.reason} strength=$strength requested=${plan.topRequested}+${plan.bottomRequested} " +
                 "allocated=${plan.topPixels}+${plan.bottomPixels} budget=${strength.capturePixels}")

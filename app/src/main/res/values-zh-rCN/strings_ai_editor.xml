@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ai_editor_discard_title">放弃修改？</string>
+    <string name="ai_editor_discard_message">尚未保存的供应商修改将丢失。</string>
+    <string name="ai_editor_discard">放弃修改</string>
+</resources>

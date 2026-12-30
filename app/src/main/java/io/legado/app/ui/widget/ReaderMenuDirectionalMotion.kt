@@ -13,6 +13,7 @@ internal class ReaderMenuDirectionalMotion(val regularRecovery:Boolean=false,
         val current: () -> Boolean, val recordedRevision: () -> Long?, val recoverStatic:()->Boolean, val disablePair:()->Unit)
     private val participants = mutableMapOf<Slot, Participant>()
     private var required = emptySet<Slot>()
+    private var requiredRegions = emptySet<ReaderRouteMaterialRegion>()
     var pairLatched=false
         private set
     var fraction by mutableFloatStateOf(0f)
@@ -22,7 +23,8 @@ internal class ReaderMenuDirectionalMotion(val regularRecovery:Boolean=false,
         private set
     fun configure(top: Boolean, bottom: Boolean) {
         required = if(pairLatched) emptySet() else buildSet { if (top) add(Slot.TOP); if (bottom) add(Slot.BOTTOM) }
-        sharedLiveSource?.configure(required)
+        requiredRegions=required.map{it.routeRegion()}.toSet()
+        sharedLiveSource?.configure(requiredRegions)
     }
     fun register(slot: Slot, identity: Any, invalidate: () -> Unit, current: () -> Boolean,
         recordedRevision: () -> Long?, recoverStatic:()->Boolean={true}, disablePair:()->Unit={}): Boolean {
@@ -42,7 +44,7 @@ internal class ReaderMenuDirectionalMotion(val regularRecovery:Boolean=false,
         // The shared root schedules actual preparation once. Each native
         // surface still invalidates after its new gradient recording; do not
         // duplicate both host+surface invalidations before that preparation.
-        if(sharedLiveSource?.requestMotionFrame(required)!=true)
+        if(sharedLiveSource?.requestMotionFrame(requiredRegions)!=true)
             participants.values.toList().forEach { it.invalidate() }
     }
     fun offset(slot: Slot, height: Int): Int {
@@ -51,7 +53,7 @@ internal class ReaderMenuDirectionalMotion(val regularRecovery:Boolean=false,
         return if(slot == Slot.TOP) -px else px
     }
     fun allCurrent(): Boolean = !pairLatched && required.isNotEmpty() &&
-        (sharedLiveSource?.currentReceipt(required) != false) &&
+        (sharedLiveSource?.currentReceipt(requiredRegions) != false) &&
         required.all { participants[it]?.current?.invoke() == true } &&
         required.map { participants[it]?.recordedRevision?.invoke() }.let {
             it.none { v -> v == null } && it.distinct().size == 1
@@ -89,7 +91,7 @@ internal class ReaderMenuDirectionalMotion(val regularRecovery:Boolean=false,
         }
         motionProofRequired=false
         val restored=current&&required==requiredAtStart&&routeCurrent()&&
-            runCatching{sharedLiveSource?.confirmRecoveredCurrent(required)!=false&&allCurrent()}.getOrDefault(false)&&
+            runCatching{sharedLiveSource?.confirmRecoveredCurrent(requiredRegions)!=false&&allCurrent()}.getOrDefault(false)&&
             routeCurrent()
         if(!restored)latchSolidPair()
         return restored
@@ -119,8 +121,14 @@ internal class ReaderMenuDirectionalMotion(val regularRecovery:Boolean=false,
         if(pairLatched)return
         pairLatched=true
         required=emptySet()
-        sharedLiveSource?.configure(required)
-        participants.values.toList().forEach{runCatching{it.disablePair()}}
+        requiredRegions=required.map{it.routeRegion()}.toSet()
+        if(sharedLiveSource?.usesRouteFixture()==true) {
+            participants.values.toList().forEach{runCatching{it.disablePair()}}
+            sharedLiveSource.configure(requiredRegions)
+        } else {
+            sharedLiveSource?.configure(requiredRegions)
+            participants.values.toList().forEach{runCatching{it.disablePair()}}
+        }
     }
     fun canResetAfterExplicitChange(explicit:Boolean):Boolean = pairLatched&&explicit&&participants.isEmpty()
     fun resetAfterExplicitChange(explicit:Boolean):Boolean {

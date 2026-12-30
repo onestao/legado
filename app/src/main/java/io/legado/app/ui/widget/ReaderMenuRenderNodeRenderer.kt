@@ -154,7 +154,7 @@ internal class ReaderMenuRenderNodeRenderer(
             (failureAttempts >= 2 || sourceRevision() == failedGeneration))) return
         val shared=sharedLiveSource
         if(shared!=null) {
-            shared.requestWake(directionalSlot,this,(interval-(SystemClock.uptimeMillis()-lastMs)).coerceAtLeast(0L))
+            shared.requestWake(directionalSlot.routeRegion(),this,(interval-(SystemClock.uptimeMillis()-lastMs)).coerceAtLeast(0L))
             return
         }
         if (surface.isAttachedToWindow && !pending) {
@@ -267,7 +267,7 @@ internal class ReaderMenuRenderNodeRenderer(
         if(shared!=null) {
             // One real source/one root preDraw owner. Never silently fall
             // back to independent watchers within this diagnostic epoch.
-            val accepted=shared.observe(directionalSlot,this,content,surface,{expected->
+            val accepted=shared.observe(directionalSlot.routeRegion(),this,content,surface,{expected->
                 captureActual(expected)
                 if(sourceRevision()==expected)prepareDirectionalBlend()
             },{source?.let{directionalRecordingCurrent(it)}==true},{revision},{scheduleDamage()})
@@ -283,7 +283,7 @@ internal class ReaderMenuRenderNodeRenderer(
         host.invalidate()
     }
     private fun unobserve() {
-        sharedLiveSource?.unobserve(directionalSlot,this)
+        sharedLiveSource?.unobserve(directionalSlot.routeRegion(),this)
         observed?.removeUnobservedDrawListener(damage)
         observed = null
         frameObserver?.takeIf { it.isAlive }?.removeOnPreDrawListener(preDraw)
@@ -300,7 +300,7 @@ internal class ReaderMenuRenderNodeRenderer(
         }
     }
     private fun clear() {
-        sharedLiveSource?.cancelWake(directionalSlot,this)
+        sharedLiveSource?.cancelWake(directionalSlot.routeRegion(),this)
         surface.removeCallbacks(wake)
         pending = false
         listOf(node, strong, weak, raw).forEach {
@@ -494,7 +494,7 @@ internal class ReaderMenuRenderNodeRenderer(
                     // member of this pair. Do not publish a stale ready bit.
                     state("SHARED_REVISION_CHANGED_DURING_RECORD");clear();return
                 }
-                sharedLiveSource?.cancelWake(directionalSlot,this)
+                sharedLiveSource?.cancelWake(directionalSlot.routeRegion(),this)
                 surface.removeCallbacks(wake); pending=false
                 resetFailure()
                 captureCharge=charge.toInt()

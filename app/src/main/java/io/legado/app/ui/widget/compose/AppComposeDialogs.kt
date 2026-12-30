@@ -454,7 +454,7 @@ class ComposeTextInputDialog : ComposeDialogFragment() {
                                 palette = palette,
                                 onClick = {
                                     dismissAllowingStateLoss()
-                                    neutralCallback.invoke()
+                                    if (allowsLegacyTerminalCallback()) neutralCallback.invoke()
                                 },
                                 cornerRadius = style.actionRadius
                             )
@@ -473,7 +473,7 @@ class ComposeTextInputDialog : ComposeDialogFragment() {
                                 palette = palette,
                                 onClick = {
                                     val current = text
-                                    if (validateInput?.invoke(current) != false) {
+                                    if (validateInput?.invoke(current) != false && claimTerminalAction()) {
                                         dismissAllowingStateLoss()
                                         positiveCallback.invoke(current)
                                     }
@@ -1507,7 +1507,7 @@ class ComposeConfirmDialog : ComposeDialogFragment() {
 
     override fun onDismiss(dialog: DialogInterface) {
         super.onDismiss(dialog)
-        if (!handledAction) onDismissAction?.invoke()
+        if (!handledAction && allowsLegacyTerminalCallback()) onDismissAction?.invoke()
     }
 
     override fun onCreateView(
@@ -1553,7 +1553,7 @@ class ComposeConfirmDialog : ComposeDialogFragment() {
                                 onClick = {
                                     handledAction = true
                                     dismissAllowingStateLoss()
-                                    neutralCallback.invoke()
+                                    if (allowsLegacyTerminalCallback()) neutralCallback.invoke()
                                 },
                                 cornerRadius = style.actionRadius
                             )
@@ -1570,7 +1570,7 @@ class ComposeConfirmDialog : ComposeDialogFragment() {
                                 onClick = {
                                     if (negativeCallback != null) handledAction = true
                                     dismissAllowingStateLoss()
-                                    negativeCallback?.invoke()
+                                    if (allowsLegacyTerminalCallback()) negativeCallback?.invoke()
                                 },
                                 cornerRadius = style.actionRadius
                             )
@@ -1585,9 +1585,11 @@ class ComposeConfirmDialog : ComposeDialogFragment() {
                                 text = positiveText,
                                 palette = palette,
                                 onClick = {
-                                    handledAction = true
-                                    dismissAllowingStateLoss()
-                                    positiveCallback?.invoke()
+                                    if (claimTerminalAction()) {
+                                        handledAction = true
+                                        dismissAllowingStateLoss()
+                                        positiveCallback?.invoke()
+                                    }
                                 },
                                 primary = !dangerPositive,
                                 danger = dangerPositive,
@@ -1830,8 +1832,10 @@ class ComposeActionListDialog : ComposeDialogFragment() {
                                         text = label,
                                         palette = palette,
                                         onClick = {
-                                            dismissAllowingStateLoss()
-                                            onSelected?.invoke(index)
+                                            if (claimTerminalAction()) {
+                                                dismissAllowingStateLoss()
+                                                onSelected?.invoke(index)
+                                            }
                                         },
                                         description = itemDescriptions.getOrNull(index),
                                         danger = index in dangerIndices,
@@ -2135,16 +2139,22 @@ class ComposeFetchedModelDialog : ComposeDialogFragment() {
                     modelIds = modelIds,
                     existingIds = existingIds,
                     onAddSingle = { modelId ->
-                        dismissAllowingStateLoss()
-                        onAddSingle?.invoke(modelId)
+                        if (claimTerminalAction()) {
+                            dismissAllowingStateLoss()
+                            onAddSingle?.invoke(modelId)
+                        }
                     },
                     onAddSelected = { selectedIds ->
-                        dismissAllowingStateLoss()
-                        onAddSelected?.invoke(selectedIds)
+                        if (claimTerminalAction()) {
+                            dismissAllowingStateLoss()
+                            onAddSelected?.invoke(selectedIds)
+                        }
                     },
                     onAddAll = { allIds ->
-                        dismissAllowingStateLoss()
-                        onAddAll?.invoke(allIds)
+                        if (claimTerminalAction()) {
+                            dismissAllowingStateLoss()
+                            onAddAll?.invoke(allIds)
+                        }
                     },
                     onDismiss = { dismissAllowingStateLoss() }
                 )

@@ -463,6 +463,7 @@ class StableLiquidGlassView @JvmOverloads constructor(
     }
     private var captureIntervalMs = 67L
     private var capturePixelBudget = DEFAULT_NATIVE_CAPTURE_CAP
+    private var readerPillStrengthCap=0
     private var readerMenuAllocation = false
     private var readerAdaptiveCapture = false
     // DEBUG reader-only one-shot plain child. Never holds a source or RenderNode
@@ -521,6 +522,24 @@ class StableLiquidGlassView @JvmOverloads constructor(
         readerAdaptiveCapture = false
         revokeReaderPassivePreparation()
         configureCapturePolicy(intervalMs, pixelBudget, DEFAULT_NATIVE_CAPTURE_CAP)
+    }
+
+    /** Reader-local replacement of the generic proxy/observer path. The real
+     * optical shader still uses the same Config and app MIT AGSL. */
+    internal fun enableReaderRoutePillRenderer(route:ReaderLocalMaterialHost,region:ReaderRouteMaterialRegion) {
+        check(sampleSource==null&&glass==null)
+        readerMenuAllocation=true
+        readerAdaptiveCapture=true
+        rendererFactory={ctx,cfg->ReaderRoutePillRenderer(ctx,this,cfg,route,region){readerPillStrengthCap}}
+    }
+
+    internal fun setReaderRoutePillCapturePolicy(intervalMs:Long,strengthCap:Int) {
+        val changed=readerPillStrengthCap!=strengthCap
+        readerPillStrengthCap=strengthCap
+        readerMenuAllocation=true
+        readerAdaptiveCapture=true
+        configureCapturePolicy(intervalMs,strengthCap,DEFAULT_NATIVE_CAPTURE_CAP)
+        if(changed)glass?.configureCapture(captureIntervalMs,capturePixelBudget)
     }
 
     /** Only the reading-menu controller may allocate from its shared measured

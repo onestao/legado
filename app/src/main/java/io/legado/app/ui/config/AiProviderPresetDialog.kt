@@ -270,6 +270,7 @@ class AiProviderSuggestedModelsDialog : ComposeDialogFragment() {
                                 LegadoMiuixActionButton(stringResource(R.string.ai_preset_add_examples, selected.size), palette,
                                     onClick = {
                                         val callback = onAdd ?: return@LegadoMiuixActionButton
+                                        if (!claimTerminalAction()) return@LegadoMiuixActionButton
                                         onAdd = null
                                         dismissAllowingStateLoss()
                                         callback(models.filter { it in selected })

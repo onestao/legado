@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ai_editor_discard_title">Discard changes?</string>
+    <string name="ai_editor_discard_message">Your unsaved provider changes will be lost.</string>
+    <string name="ai_editor_discard">Discard</string>
+</resources>

@@ -533,6 +533,7 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
     private var inReaderYPercent by mutableStateOf(AppConfig.readAloudInReaderYPercent)
     private var readerBgColor by mutableStateOf(resolveReaderBackgroundColor(false))
     private var glassSampleSourceState by mutableStateOf<ViewGroup?>(null)
+    private var readerLocalMaterialHost by mutableStateOf<io.legado.app.ui.widget.ReaderLocalMaterialHost?>(null)
     private var isEpubModeProvider: () -> Boolean = { false }
     private var isEpubMode by mutableStateOf(false)
     private var switchingTtsEngine = false
@@ -608,6 +609,7 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
                     readerBgColor = readerBgColor,
                     quickPopoverVisible = quickPopoverVisible,
                     glassSampleSource = glassSampleSourceState,
+                    readerLocalMaterialHost = readerLocalMaterialHost,
                     isEpubMode = isEpubMode,
                     fullBackPreview = fullBackPreview,
                     onFullBackPresentation = ::publishFullBackPresentation,
@@ -660,6 +662,13 @@ class ReadAloudPlayerPanel @JvmOverloads constructor(
         super.onDetachedFromWindow()
     }
 
+
+    internal fun setReaderLocalMaterialHost(host:io.legado.app.ui.widget.ReaderLocalMaterialHost) {
+        readerLocalMaterialHost=host
+    }
+
+    internal fun isReaderLocalCapsuleMaterialActive():Boolean =
+        foregroundActive&&isShown&&panelPhase==PanelPhase.Collapsed&&!uiState.roleStatusVisible&&!uiState.roleDetailVisible
 
     fun setGlassSampleSource(source: ViewGroup?) {
         glassSampleSourceState = source
@@ -2453,6 +2462,7 @@ private fun ReadAloudPlayerContent(
     readerBgColor: Int,
     quickPopoverVisible: Boolean,
     glassSampleSource: ViewGroup?,
+    readerLocalMaterialHost:io.legado.app.ui.widget.ReaderLocalMaterialHost?,
     isEpubMode: Boolean,
     fullBackPreview: PredictiveBackPreview,
     onFullBackPresentation: (Boolean, Boolean) -> Unit,
@@ -3075,6 +3085,7 @@ private fun ReadAloudPlayerContent(
                 interactionVersion = capsuleInteractionVersion,
                 quickPopoverVisible = quickPopoverVisible,
                 glassSampleSource = glassSampleSource,
+                readerLocalMaterialHost = readerLocalMaterialHost,
                 isEpubMode = isEpubMode,
                 onFoldedChange = onCapsuleFoldedChange,
                 onInteraction = onCapsuleInteraction,
