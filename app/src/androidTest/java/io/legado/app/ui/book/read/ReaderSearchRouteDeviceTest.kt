@@ -485,9 +485,62 @@ class ReaderSearchRouteDeviceTest {
                     currentPage(reader,menu,native,result)&&menu.isShown
                 }
                 fun lens(result:SearchResult):StableLiquidGlassView {
-                    page(result)
-                    await("one actual current bottom native lens"){
-                        currentPage(reader,menu,native,result)&&interactive(menu)&&live(reader,menu,ordinary,source)!=null
+                    try {
+                        page(result)
+                        await("one actual current bottom native lens"){
+                            currentPage(reader,menu,native,result)&&interactive(menu)&&live(reader,menu,ordinary,source)!=null
+                        }
+                    } catch(failure:AssertionError) {
+                        // Collect BEFORE teardown and before changing any
+                        // preference. No force bind, capture, or relaxed gate.
+                        runCatching {
+                            val evidence=main {
+                                val lease=reader.searchMaterialRoute()
+                                val policy=UiDesignPreferences.readGlassSurface(ctx,UiGlassSurface.READER_BOTTOM)
+                                val activityManager=ctx.getSystemService(android.app.ActivityManager::class.java)
+                                val lensRows=JSONArray()
+                                fun captureLens(view:StableLiquidGlassView) {
+                                    val d=view.nativeCaptureDiagnostics
+                                    lensRows.put(JSONObject()
+                                        .put("shown",view.isShown).put("attached",view.isAttachedToWindow)
+                                        .put("hw",view.isHardwareAccelerated).put("bounds",screenRect(view).toShortString())
+                                        .put("status",view.readerMenuCaptureStatus()).put("ready",view.glassReady)
+                                        .put("pixels",view.nativeCapturePixels).put("captures",view.nativeCaptureCount)
+                                        .put("producerRevision",d?.producerRevision?:JSONObject.NULL)
+                                        .put("recordedRevision",d?.recordedRevision?:JSONObject.NULL)
+                                        .put("actualCurrent",view.hasCurrentReaderOpeningRecording(source)))
+                                }
+                                lenses(menu).forEach(::captureLens)
+                                JSONObject().put("currentPage",currentPage(reader,menu,native,result))
+                                    .put("interactive",interactive(menu)).put("menuShown",menu.isShown)
+                                    .put("ordinaryShown",ordinary.isShown)
+                                    .put("ordinaryNativePixels",lenses(ordinary).sumOf{it.nativeCapturePixels})
+                                    .put("hostReady",reader.searchMaterialHostReady())
+                                    .put("lifecycle",reader.lifecycle.currentState.name)
+                                    .put("focus",reader.hasWindowFocus())
+                                    .put("selectionToken",reader.searchMaterialSelectionToken()?:JSONObject.NULL)
+                                    .put("selectedExact",native.curPage.selectedText==query)
+                                    .put("selectedStartActual",native.curPage.selectedStartPage()===native.curPage.textPage)
+                                    .put("selectedChapter",ReadBook.durChapterIndex).put("selectedPage",ReadBook.durPageIndex)
+                                    .put("leaseExists",lease!=null).put("leaseSourceMatches",lease?.first===source)
+                                    .put("leaseCurrent",lease?.second?.invoke()==true)
+                                    .put("sourceProof",reader.searchMaterialProofDiagnostic())
+                                    .put("sourceBounds",screenRect(source).toShortString())
+                                    .put("sourceAttached",source.isAttachedToWindow).put("sourceShown",source.isShown)
+                                    .put("sourceHardware",source.isHardwareAccelerated)
+                                    .put("sourceRevision",source.glassContentRevision?:JSONObject.NULL)
+                                    .put("glassEnabled",UiDesignPreferences.read(ctx).glass)
+                                    .put("hardwareAllowed",UiDesignPreferences.isGlassHardwareAllowed(ctx))
+                                    .put("lowRam",activityManager?.isLowRamDevice?:JSONObject.NULL)
+                                    .put("eInk",AppConfig.isEInkMode).put("strength",policy.strength.name)
+                                    .put("opacity",policy.opacityPercent)
+                                    .put("session",menu.searchMaterialAdmissionDiagnostic())
+                                    .put("lenses",lensRows)
+                            }
+                            File(out,"lens-hold.json").writeText(evidence.toString(2))
+                        }
+                        runCatching { screenshot(out,"lens-hold") }
+                        throw failure
                     }
                     return main{checkNotNull(live(reader,menu,ordinary,source))}
                 }

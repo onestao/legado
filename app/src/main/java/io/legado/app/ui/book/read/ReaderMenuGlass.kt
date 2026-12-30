@@ -290,6 +290,17 @@ internal class ReaderMenuGlassController(private val directionalMotion: ReaderMe
             }
         }
 
+    internal fun searchDiagnostic():String {
+        val expectedSource=source
+        return "plan="+plan+" source="+(expectedSource!=null)+" views="+views.entries.joinToString(";"){(slot,view)->
+            slot.name+":"+view.readerMenuCaptureStatus()+" shown="+view.isShown+
+                " attached="+view.isAttachedToWindow+" geometry="+view.width+"x"+view.height+
+                " ready="+view.glassReady+" pixels="+view.nativeCapturePixels+
+                " captures="+view.nativeCaptureCount+" recorded="+view.nativeCaptureDiagnostics?.recordedRevision+
+                " current="+(expectedSource!=null&&view.hasCurrentReaderOpeningRecording(expectedSource))
+        }
+    }
+
     fun isReady(slot: ReaderMenuGlassSlot): Boolean =
         plan.pixels(slot) > 0 && views[slot]?.glassReady == true
 

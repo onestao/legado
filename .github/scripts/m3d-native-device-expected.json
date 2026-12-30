@@ -1,0 +1,11 @@
+{
+  ".github/workflows/m3d-native-device-integration.yml": "21a95f567868fe4c47b144238a51b223fccf0761",
+  "app/src/androidTest/java/io/legado/app/SpeakerCastingMigrationTest.kt": "1db3bc9b8a15986d7d152b39c6b5d2abe4641028",
+  "app/src/androidTest/java/io/legado/app/ui/book/read/NativeReaderPlayerLeaseDeviceTest.kt": "1254593dd3be7a0962c17a79a7dcf6aa48437958",
+  "app/src/androidTest/java/io/legado/app/ui/book/read/ReaderSearchRouteDeviceTest.kt": "4d13f0b6eee41f163b7128c8751252d3f0809fa7",
+  "app/src/main/java/io/legado/app/ui/book/read/ReadBookActivity.kt": "2d969914fc0d7ba442d24f5680212853a2230c1c",
+  "app/src/main/java/io/legado/app/ui/book/read/ReaderMenuGlass.kt": "15d06c8e18a8b12a4166d067f17f885c0b64061c",
+  "app/src/main/java/io/legado/app/ui/book/read/ReaderSearchMaterialAdmission.kt": "fb6ec6a10f9cd992fa2cae1d42262600c4dc2415",
+  "app/src/main/java/io/legado/app/ui/book/read/SearchMenu.kt": "f93082eba6ab9bf800b78316321bdf5f5866703a",
+  "app/src/test/java/io/legado/app/ui/book/read/ReaderSearchRouteContractTest.kt": "a2dd0c3ae8657c4514c71e528f6d6efa9f54c2f7"
+}

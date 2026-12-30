@@ -426,6 +426,15 @@ class ReadBookActivity : BaseReadBookActivity(),
         val page:TextPage,val selectedStart:io.legado.app.ui.book.read.page.entities.TextPos,
         val selectedText:String)
     private val searchNavigation=ReaderSearchNavigationState<SearchTarget,SearchSelectionCommit>()
+    private var searchMaterialLastDenied="not-observed"
+    private var searchMaterialProofStatus="not-observed"
+    private fun recordSearchMaterialProof(reason:String) {
+        if(!BuildConfig.DEBUG)return
+        searchMaterialProofStatus=reason
+        if(reason!="current")searchMaterialLastDenied=reason
+    }
+    internal fun searchMaterialProofDiagnostic():String =
+        "status="+searchMaterialProofStatus+" lastDenied="+searchMaterialLastDenied
     override var isShowingSearchResult = false
     override var isSelectingSearchResult = false
         set(value) {
@@ -975,8 +984,14 @@ class ReadBookActivity : BaseReadBookActivity(),
     override fun directionalPreviewRoute(source: android.view.ViewGroup): (() -> Boolean)? =
         currentNativeChromeRoute(source, null)
 
+    override fun searchMaterialSelectionToken():Long? =
+        searchNavigation.committed?.request?.takeIf(::isCurrentSearchRequest)?.token
+
+    override fun searchMaterialHostReady():Boolean =
+        !isFinishing&&!isDestroyed&&lifecycle.currentState==Lifecycle.State.RESUMED&&hasWindowFocus()
+
     override fun searchMaterialRoute(): Pair<android.view.ViewGroup, () -> Boolean>? {
-        val selection = searchNavigation.committed ?: return null
+        val selection = searchNavigation.committed ?:run{recordSearchMaterialProof("no-committed-selection");return null}
         val source = binding.readContentContainer
         val proof = currentNativeChromeRoute(source, selection) ?: return null
         return source to proof
@@ -990,12 +1005,16 @@ class ReadBookActivity : BaseReadBookActivity(),
 
     private fun currentNativeChromeRoute(source: android.view.ViewGroup,
         searchSelection:SearchSelectionCommit?,capsule:Boolean=false): (() -> Boolean)? {
-        val book = ReadBook.book ?: return null
-        val chapter = ReadBook.curTextChapter ?: return null
+        fun deny(reason:String):Boolean {
+            if(searchSelection!=null)recordSearchMaterialProof(reason)
+            return false
+        }
+        val book = ReadBook.book ?:run{deny("no-book");return null}
+        val chapter = ReadBook.curTextChapter ?:run{deny("no-chapter");return null}
         val reader = binding.readView
         val pageView = reader.curPage
         val page = pageView.textPage
-        val delegate = reader.pageDelegate ?: return null
+        val delegate = reader.pageDelegate ?:run{deny("no-delegate");return null}
         val chapterIndex = ReadBook.durChapterIndex
         val pageIndex = ReadBook.durPageIndex
         val root = binding.root
@@ -1007,11 +1026,11 @@ class ReadBookActivity : BaseReadBookActivity(),
             if (isFinishing || isDestroyed || lifecycle.currentState != Lifecycle.State.RESUMED ||
                 !hasWindowFocus() || !isInitFinish || ReadBook.book !== book ||
                 ReadBook.curTextChapter !== chapter || ReadBook.durChapterIndex != chapterIndex ||
-                ReadBook.durPageIndex != pageIndex || !ReadBook.msg.isNullOrBlank()) return false
+                ReadBook.durPageIndex != pageIndex || !ReadBook.msg.isNullOrBlank()) return deny("lifecycle-focus-page-or-message")
             if (book.isEpub || book.isAudio || book.isVideo || book.isImage || book.isPdf ||
                 book.usesDirectReader || ReadBook.usesPageTemplate() ||
                 epubCoreActive || epubCoreLoading || isEpubCoreMode() ||
-                binding.epubReadView.isDirectMode || binding.epubReadView.isShown) return false
+                binding.epubReadView.isDirectMode || binding.epubReadView.isShown) return deny("unsupported-reader")
             if (source !== binding.readContentContainer || source.parent !== root ||
                 chrome.parent !== root || reader.parent !== source ||
                 source !is io.legado.app.ui.widget.GlassContentRevisionSource ||
@@ -1021,12 +1040,12 @@ class ReadBookActivity : BaseReadBookActivity(),
                 source.windowToken == null || source.windowToken != root.windowToken ||
                 !reader.isAttachedToWindow || !reader.isShown || reader.width <= 0 || reader.height <= 0 ||
                 pageView.parent !== reader || !pageView.isAttachedToWindow || !pageView.isShown ||
-                pageView.width <= 0 || pageView.height <= 0) return false
+                pageView.width <= 0 || pageView.height <= 0) return deny("topology-attachment-hardware-or-size")
             if (reader.isScroll || ChapterProvider.doublePage || page.doublePage ||
                 reader.pageDelegate !== delegate || delegate.isRunning || delegate.isStarted ||
                 delegate.isMoved || isAutoPage || bottomDialog > 0 ||
                 commentBrowserOpening || commentBrowserShowing ||
-                binding.readAiPanel.isShown || binding.readAiSummaryPanel.isShown) return false
+                binding.readAiPanel.isShown || binding.readAiSummaryPanel.isShown) return deny("motion-scroll-or-other-overlay")
             if(capsule) {
                 // Only its own route-local collapsed visual shell is allowed.
                 // Ordinary/search proof continues excluding playback; known
@@ -1034,7 +1053,7 @@ class ReadBookActivity : BaseReadBookActivity(),
                 if(!isNativeCapsuleMaterialRoute()||
                     !binding.readAloudPlayerPanel.isReaderLocalCapsuleMaterialActive())return false
             } else if(binding.readAloudPlayerPanel.isAnyOverlayActive()||
-                BaseReadAloudService.isRun||io.legado.app.service.AudioPlayService.isRun)return false
+                BaseReadAloudService.isRun||io.legado.app.service.AudioPlayService.isRun)return deny("readaloud-or-audio-overlay")
             if (searchSelection != null) {
                 // Only the committed search-owned selection may opt in.
                 // An unrelated selection, stale result, or different page is
@@ -1046,19 +1065,22 @@ class ReadBookActivity : BaseReadBookActivity(),
                     pageView.hasNativeSelection() || !pageView.hasSelection() ||
                     pageView.selectedStartPage() !== page ||
                     pageView.selectStartPos != searchSelection.selectedStart ||
-                    pageView.selectedText != searchSelection.selectedText) return false
+                    pageView.selectedText != searchSelection.selectedText) return deny("selection-ticket-or-current-range")
             } else if (!capsule&&(reader.isTextSelected||binding.searchMenu.isShown||isShowingSearchResult))return false
             if (!chapter.isCompleted || chapter.chapter.bookUrl != book.bookUrl ||
                 chapter.chapter.index != chapterIndex || pageView.textPage !== page ||
                 page.textChapter !== chapter || page.index != pageIndex ||
                 chapter.pages.getOrNull(pageIndex) !== page || !page.isCompleted ||
-                page.isMsgPage || page.hasEpubContent() || page.hasImageOrEmpty()) return false
+                page.isMsgPage || page.hasEpubContent() || page.hasImageOrEmpty()) return deny("chapter-page-layout-or-content")
             // Inline image columns can occur on an otherwise textual line.
-            return page.lines.none { line ->
+            val clean=page.lines.none { line ->
                 line.columns.any { it is io.legado.app.ui.book.read.page.entities.column.ImageColumn }
             }
+            if(!clean)return deny("inline-image")
+            if(searchSelection!=null)recordSearchMaterialProof("current")
+            return true
         }
-        return try { if (current()) ::current else null } catch (_: RuntimeException) { null }
+        return try { if (current()) ::current else null } catch (_: RuntimeException) { deny("runtime-check-failure");null }
     }
 
     private fun canPreviewFullPlayerBack(destination: PlayerFullBackDestination): Boolean {
@@ -1189,6 +1211,7 @@ class ReadBookActivity : BaseReadBookActivity(),
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         upSystemUiVisibility()
+        binding.searchMenu.onSearchMaterialHostChanged(hasFocus)
         if (hasFocus) {
             binding.readMenu.upBrightnessState()
             if (coldProbeFresh) maybeScheduleColdProbe()
@@ -1231,6 +1254,9 @@ class ReadBookActivity : BaseReadBookActivity(),
     @SuppressLint("UnspecifiedRegisterReceiverFlag")
     override fun onResume() {
         super.onResume()
+        // Lifecycle dispatch can still be STARTED inside onResume. A
+        // single posted readiness event complements real window focus.
+        binding.searchMenu.post { binding.searchMenu.onSearchMaterialHostChanged() }
         val highlightBookUrl = ReadBook.book?.bookUrl
         lifecycleScope.launch {
             val revision = withContext(IO) { HighlightRules.store.revision() }
@@ -1298,6 +1324,7 @@ class ReadBookActivity : BaseReadBookActivity(),
         if (coldProbeFresh) cancelColdProbe()
         readerTemplateActiveClock.pause()
         super.onPause()
+        binding.searchMenu.onSearchMaterialHostChanged(false)
         binding.epubReadView.onDirectHostPause()
         binding.readAloudPlayerPanel.setForegroundActive(false)
         autoPageStop()
@@ -6328,7 +6355,7 @@ class ReadBookActivity : BaseReadBookActivity(),
                     else selected==searchResult.query)
                 if (exactMatch && searchNavigation.commit(request,
                         SearchSelectionCommit(request,page,pageView.selectStartPos.copy(),selected))) {
-                    binding.searchMenu.onSearchPageCommitted()
+                    binding.searchMenu.onSearchPageCommitted(request.token)
                 }
             }
         }
