@@ -6,6 +6,10 @@ import android.content.pm.Signature
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.Looper
+import android.os.SystemClock
+import androidx.lifecycle.Lifecycle
+import org.robolectric.shadows.ShadowSystemClock
+import io.legado.app.constant.PreferKey
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -43,6 +47,95 @@ import java.time.Duration
 import java.io.File
 import splitties.init.injectAsAppCtx
 
+/** Common fail-closed semantics adapter for the three actual Robolectric UI fixtures.
+ * Only measured, settled route descendants or the explicitly selected real window.
+ * Never log editable values or arbitrary SemanticsConfiguration. */
+internal object NativeAiRealSemantics {
+    private val routes = setOf("ai-provider-list-active", "ai-provider-editor-active")
+    private fun roots(view: View): List<ViewRootForTest> =
+        if (view is ViewRootForTest) listOf(view)
+        else if (view is ViewGroup) (0 until view.childCount).flatMap { roots(view.getChildAt(it)) }
+        else emptyList()
+    fun window(view: View, merged: Boolean = false): List<SemanticsNode> =
+        if (!view.isAttachedToWindow) emptyList() else roots(view).flatMap { owner ->
+            val size = owner as? View ?: view
+            owner.semanticsOwner.getAllSemanticsNodes(merged).filter { node ->
+                val r = node.boundsInRoot
+                r.width > 0f && r.height > 0f && r.right > 0f && r.bottom > 0f &&
+                    r.left < size.width && r.top < size.height
+            }
+        }
+    fun hostReady(a: AppCompatActivity): Boolean =
+        a.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && !a.isFinishing &&
+            !a.isDestroyed && !a.isChangingConfigurations && !a.supportFragmentManager.isStateSaved &&
+            a.resources.configuration.locales[0].language ==
+                a.defaultSharedPreferences.getString(PreferKey.language, null)
+    fun active(a: AppCompatActivity): String? = window(a.window.decorView)
+        .mapNotNull { it.config.getOrNull(SemanticsProperties.TestTag) }
+        .filter { it in routes }.singleOrNull()
+    fun ready(a: AppCompatActivity): Boolean = hostReady(a) &&
+        (a !is AiProviderManageActivity || active(a) != null)
+    fun root(a: AppCompatActivity, merged: Boolean = false): List<SemanticsNode> {
+        if (!ready(a)) return emptyList()
+        val n = window(a.window.decorView, merged)
+        if (a !is AiProviderManageActivity) return n
+        val tag = active(a) ?: return emptyList()
+        return n.filter { node -> generateSequence(node) { it.parent }.any {
+            it.config.getOrNull(SemanticsProperties.TestTag) == tag
+        } }
+    }
+    fun tag(n: List<SemanticsNode>, tag: String): SemanticsNode? =
+        n.singleOrNull { it.config.getOrNull(SemanticsProperties.TestTag) == tag }
+    private fun inside(outer: androidx.compose.ui.geometry.Rect, n: SemanticsNode): Boolean {
+        val b = n.boundsInRoot
+        return b.width > 0f && b.height > 0f && b.left >= outer.left - 1f &&
+            b.right <= outer.right + 1f && b.top >= outer.top - 1f && b.bottom <= outer.bottom + 1f
+    }
+    fun action(unmerged: List<SemanticsNode>, merged: List<SemanticsNode>,
+        label: String? = null, tagged: String? = null, long: Boolean = false,
+        description: String? = null): (() -> Boolean)? {
+        val anchor = if (tagged == null) null else (tag(unmerged, tagged) ?: return null)
+        val bounds = anchor?.boundsInRoot
+        val key = if (long) SemanticsActions.OnLongClick else SemanticsActions.OnClick
+        val matching = (unmerged + merged).filter { n ->
+            (bounds == null || inside(bounds, n)) &&
+                (label == null || n.config.getOrNull(SemanticsProperties.Text)?.any { it.text == label } == true) &&
+                (description == null ||
+                    n.config.getOrNull(SemanticsProperties.ContentDescription)?.any { it == description } == true) &&
+                (label != null || description != null || n.config.getOrNull(SemanticsProperties.TestTag) == tagged)
+        }
+        return matching.mapNotNull { node -> generateSequence(node) { it.parent }.firstOrNull {
+            (bounds == null || inside(bounds, it)) && it.config.getOrNull(key)?.action != null
+        } }.distinctBy { it.id }.singleOrNull()?.config?.getOrNull(key)?.action
+    }
+    fun selected(a: AppCompatActivity, tag: String): Boolean =
+        tag(root(a), tag)?.config?.let {
+            it.getOrNull(SemanticsProperties.Selected) == true && SemanticsActions.OnClick in it
+        } == true
+    fun diagnostics(a: AppCompatActivity): String {
+        val nodes = window(a.window.decorView)
+        val known = routes + setOf("ai-provider-config-pane", "ai-provider-model-pane",
+            "ai-provider-save-action", "ai-provider-model-tab", "ai-provider-config-tab", "ai-provider-fetch-action")
+        return "active=${active(a)} hostReady=${hostReady(a)} lifecycle=${a.lifecycle.currentState} " +
+            known.joinToString(",") { id ->
+                val b = tag(nodes, id)?.boundsInRoot
+                "$id=${b?.width ?: 0f}x${b?.height ?: 0f}"
+            } + ";nodes=${nodes.size};clicks=${nodes.count { SemanticsActions.OnClick in it.config }};" +
+            "editable=${nodes.count { SemanticsActions.SetText in it.config }}"
+    }
+    /** Preserve the bounded frame pump: advance the real paused clock even if
+     * a modal has recurring immediate tasks. Never force an owner or skip a guard. */
+    fun tick(modal: Boolean) {
+        val looper = shadowOf(Looper.getMainLooper())
+        if (modal) {
+            val start = SystemClock.uptimeMillis()
+            looper.runOneTask()
+            val elapsed = (SystemClock.uptimeMillis() - start).coerceAtLeast(0L)
+            if (elapsed < 16L) ShadowSystemClock.advanceBy(Duration.ofMillis(16L - elapsed))
+        } else looper.idleFor(Duration.ofMillis(16))
+    }
+}
+
 /** Actual Activities and accessibility long-click/tap/confirmation actions.
  * Synthetic .invalid endpoints only; never fetch, request or use user data. */
 @RunWith(RobolectricTestRunner::class)
@@ -60,7 +153,7 @@ class NativeAiBatchDeleteTest {
         val info = checkNotNull(shadowOf(app.packageManager).getInternalMutablePackageInfo(app.packageName))
         @Suppress("DEPRECATION")
         if (info.signatures.isNullOrEmpty()) info.signatures = arrayOf(Signature(byteArrayOf(10, 11, 12)))
-        app.defaultSharedPreferences.edit().clear().commit()
+        app.defaultSharedPreferences.edit().clear().putString(PreferKey.language, "en").commit()
         AppConfig.isEInkMode = false
         AppConfig.themeMode = if (engine == UiDesignEngine.MIUIX) "2" else "1"
         UiDesignPreferences.write(app, UiDesignSettings(engine = engine, colorMode = UiDesignColorMode.SEED,
@@ -72,12 +165,11 @@ class NativeAiBatchDeleteTest {
         private val root get() = activity.window.decorView
         private val frame = Bitmap.createBitmap(390, 844, Bitmap.Config.ARGB_8888)
         private var transition = false
-        private fun roots(v: View): List<ViewRootForTest> =
-            if (v is ViewRootForTest) listOf(v)
-            else if (v is ViewGroup) (0 until v.childCount).flatMap { roots(v.getChildAt(it)) }
-            else emptyList()
-        private fun nodes(view: View, merged: Boolean = true) =
-            roots(view).flatMap { it.semanticsOwner.getAllSemanticsNodes(merged) }
+        private fun nodes(view: View, merged: Boolean = true) = if (view === root)
+            NativeAiRealSemantics.root(activity, merged) else NativeAiRealSemantics.window(view, merged)
+        fun ready() = NativeAiRealSemantics.ready(activity)
+        fun rootText(id: Int, vararg format: Any) = activity.getString(id, *format)
+        fun modalText(id: Int, vararg format: Any) = dialogs().lastOrNull()?.dialog?.context?.getString(id, *format)
         private fun dialogs() = activity.supportFragmentManager.fragments.filterIsInstance<DialogFragment>()
             .filter { it.dialog?.isShowing == true }
         private fun dialogView() = dialogs().lastOrNull()?.dialog?.window?.decorView
@@ -90,8 +182,7 @@ class NativeAiBatchDeleteTest {
 
         private fun pump() {
             Snapshot.sendApplyNotifications()
-            val looper = shadowOf(Looper.getMainLooper())
-            if (transition || modalShowing()) looper.runOneTask() else looper.idleFor(Duration.ofMillis(16))
+            NativeAiRealSemantics.tick(transition || modalShowing())
             activity.supportFragmentManager.executePendingTransactions()
             root.measure(View.MeasureSpec.makeMeasureSpec(390, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(844, View.MeasureSpec.EXACTLY))
@@ -115,8 +206,7 @@ class NativeAiBatchDeleteTest {
                 if (condition()) { transition = false; return }
                 Thread.sleep(8)
             }
-            fail("Missing actual $label: root=${nodes(root,false).map { it.config }}; " +
-                "dialog=${dialogView()?.let { nodes(it).map { n -> n.config } }}")
+            fail("Missing actual $label: ${NativeAiRealSemantics.diagnostics(activity)}; modal=${modalShowing()}")
         }
 
         private fun tag(tag: String): SemanticsNode? = nodes(root, false).firstOrNull {
@@ -163,21 +253,17 @@ class NativeAiBatchDeleteTest {
             }
         }
         private fun action(tag: String, long: Boolean): (() -> Boolean)? {
-            val anchor = tag(tag) ?: return null
-            val outer = anchor.boundsInRoot
-            val key = if (long) SemanticsActions.OnLongClick else SemanticsActions.OnClick
-            anchor.config.getOrNull(key)?.action?.let { return it }
-            // Material card may expose its click on the actual content child.
-            // Require its bounds to lie within the exact tagged row, never
-            // invoke an unrelated row, overflow or synthetic callback.
-            val candidates = nodes(root, false).filter {
-                val r = it.boundsInRoot
-                it.config.getOrNull(key)?.action != null && r.width > 0f && r.height > 0f &&
-                    r.left >= outer.left - 1f && r.right <= outer.right + 1f &&
-                    r.top >= outer.top - 1f && r.bottom <= outer.bottom + 1f
+            val label = when {
+                tag.startsWith("ai-provider-row-") -> AppConfig.aiProviderList.singleOrNull {
+                    it.id == tag.removePrefix("ai-provider-row-")
+                }?.name ?: return null
+                tag.startsWith("ai-model-row-") -> AppConfig.aiModelConfigList.singleOrNull {
+                    it.id == tag.removePrefix("ai-model-row-")
+                }?.modelId ?: return null
+                else -> null
             }
-            return candidates.maxByOrNull { it.boundsInRoot.width * it.boundsInRoot.height }
-                ?.config?.getOrNull(key)?.action
+            return NativeAiRealSemantics.action(nodes(root, false), nodes(root, true),
+                label = label, tagged = tag, long = long)
         }
 
         fun click(tag: String, opensModal: Boolean = false) {
@@ -193,20 +279,19 @@ class NativeAiBatchDeleteTest {
         fun clickText(text: String, modal: Boolean = false) {
             fun action(): (() -> Boolean)? {
                 val view = if (modal) dialogView() ?: return null else root
-                return nodes(view, true).firstOrNull { n ->
-                    n.config.getOrNull(SemanticsProperties.Text)?.any { it.text == text } == true &&
-                        n.config.getOrNull(SemanticsActions.OnClick)?.action != null &&
-                        n.boundsInRoot.width > 0f && n.boundsInRoot.height > 0f
-                }?.config?.getOrNull(SemanticsActions.OnClick)?.action
+                return NativeAiRealSemantics.action(nodes(view, false), nodes(view, true), label = text)
             }
-            await("actual action $text") { action() != null }
+            await("actual text action") { action() != null }
             transition = modal
             assertTrue(checkNotNull(action())())
         }
-        fun confirm(text: String) {
-            clickText(text, modal = true)
+        fun confirm(res: Int) {
+            await("actual confirmation dialog") { modalText(res) != null }
+            clickText(checkNotNull(modalText(res)), modal = true)
             await("confirmation dismissed") { !modalShowing() }
         }
+        fun modelReady() = ready() && NativeAiRealSemantics.selected(activity, "ai-provider-model-tab") &&
+            shown("ai-provider-model-pane") && !shown("ai-provider-config-pane") && shown("ai-provider-fetch-action")
         fun recreate() {
             transition = true
             owner.recreate()
@@ -231,28 +316,29 @@ class NativeAiBatchDeleteTest {
             AiModelConfig("b1", "b", "same"), AiModelConfig("c1", "c", "other"))
         assertTrue(AppConfig.setDefaultAiProvider("a", "a1"))
         Host(Robolectric.buildActivity(AiProviderManageActivity::class.java).setup()).use { host ->
+            host.await("settled provider list before selection") { host.shown("ai-provider-list-active") }
             fun selectBC() {
                 host.longClick("ai-provider-row-b")
                 host.click("ai-provider-row-c")
                 assertFalse(host.shown("ai-provider-drag-b"))
             }
             selectBC()
-            host.awaitSelected(app.getString(R.string.ai_batch_selected_count, 2),
+            host.awaitSelected(host.rootText(R.string.ai_batch_selected_count, 2),
                 listOf("ai-provider-row-b", "ai-provider-row-c"), "ai-provider-row-a")
             host.capture("ai-batch-provider-selection-${engine.name}")
             host.click("ai-batch-delete", opensModal = true)
             host.await("explicit provider confirmation") {
-                host.dialogText(app.getString(R.string.ai_batch_provider_title, 2)) &&
-                    host.dialogText(app.getString(R.string.ai_batch_provider_message, "FixtureB · FixtureC", 2))
+                host.modalText(R.string.ai_batch_provider_title, 2)?.let(host::dialogText) == true &&
+                    host.modalText(R.string.ai_batch_provider_message, "FixtureB · FixtureC", 2)?.let(host::dialogText) == true
             }
             host.capture("ai-batch-provider-confirmation-${engine.name}", confirmation = true)
-            host.confirm(app.getString(R.string.cancel))
+            host.confirm(R.string.cancel)
             assertEquals(listOf("a", "b", "c"), AppConfig.aiProviderList.map { it.id })
             host.click("ai-batch-delete", opensModal = true)
             host.await("same selected scope") { host.modalShowing() }
             AppConfig.aiProviderList = listOf(a, b.copy(name = "FixtureB revised"), c)
-            host.confirm(app.getString(R.string.delete))
-            host.await("stale selection released") { !host.shown("ai-batch-delete") }
+            host.confirm(R.string.delete)
+            host.await("stale selection released") { host.ready() && !host.shown("ai-batch-delete") }
             assertEquals(listOf("a", "b", "c"), AppConfig.aiProviderList.map { it.id })
             assertEquals(3, AppConfig.aiModelConfigList.size)
             host.longClick("ai-provider-row-a")
@@ -260,18 +346,18 @@ class NativeAiBatchDeleteTest {
             assertFalse(host.modalShowing())
             assertEquals("a1", AppConfig.aiCurrentModelId)
             host.click("ai-batch-cancel")
-            host.await("selection cleared") { !host.shown("ai-batch-delete") }
+            host.await("selection cleared") { host.ready() && !host.shown("ai-batch-delete") }
             selectBC()
             host.click("ai-batch-delete", opensModal = true)
             host.await("old dialog") { host.modalShowing() }
             host.recreate()
-            host.await("selection not restored") { !host.shown("ai-batch-delete") && host.shown("ai-provider-row-b") }
+            host.await("selection not restored") { host.ready() && !host.shown("ai-batch-delete") && host.shown("ai-provider-row-b") }
             assertEquals(3, AppConfig.aiProviderList.size)
             selectBC()
             host.click("ai-batch-delete", opensModal = true)
             host.await("new exact confirmation") { host.modalShowing() }
-            host.confirm(app.getString(R.string.delete))
-            host.await("selected providers gone") { !host.shown("ai-provider-row-b") && !host.shown("ai-provider-row-c") }
+            host.confirm(R.string.delete)
+            host.await("selected providers gone") { host.ready() && !host.shown("ai-provider-row-b") && !host.shown("ai-provider-row-c") }
             assertEquals(listOf(a), AppConfig.aiProviderList)
             assertEquals(listOf(AiModelConfig("a1", "a", "same")), AppConfig.aiModelConfigList)
             assertEquals("a1", AppConfig.aiCurrentModelId)
@@ -295,8 +381,8 @@ class NativeAiBatchDeleteTest {
         val intent = Intent(app, AiProviderEditActivity::class.java).putExtra(AiProviderEditActivity.EXTRA_PROVIDER_ID, "a")
         Host(Robolectric.buildActivity(AiProviderEditActivity::class.java, intent).setup()).use { host ->
             fun enterModels() {
-                host.clickText(app.getString(R.string.ai_model_manage))
-                host.await("actual model tab") { host.shown("ai-model-row-m2") }
+                host.click("ai-provider-model-tab")
+                host.await("actual selected model tab and row") { host.modelReady() && host.shown("ai-model-row-m2") }
             }
             fun select23() {
                 host.longClick("ai-model-row-m2")
@@ -304,22 +390,22 @@ class NativeAiBatchDeleteTest {
             }
             enterModels()
             select23()
-            host.awaitSelected(app.getString(R.string.ai_batch_selected_count, 2),
+            host.awaitSelected(host.rootText(R.string.ai_batch_selected_count, 2),
                 listOf("ai-model-row-m2", "ai-model-row-m3"), "ai-model-row-m1")
             host.capture("ai-batch-model-selection-${engine.name}")
             host.click("ai-batch-delete", opensModal = true)
             host.await("explicit model confirmation") {
-                host.dialogText(app.getString(R.string.ai_batch_model_title, 2)) &&
-                    host.dialogText(app.getString(R.string.ai_batch_model_message, "FixtureA", "same · spare"))
+                host.modalText(R.string.ai_batch_model_title, 2)?.let(host::dialogText) == true &&
+                    host.modalText(R.string.ai_batch_model_message, "FixtureA", "same · spare")?.let(host::dialogText) == true
             }
             host.capture("ai-batch-model-confirmation-${engine.name}", confirmation = true)
-            host.confirm(app.getString(R.string.cancel))
+            host.confirm(R.string.cancel)
             assertEquals(4, AppConfig.aiModelConfigList.size)
             host.click("ai-batch-delete", opensModal = true)
             host.await("model scope") { host.modalShowing() }
             AppConfig.aiModelConfigList = listOf(m1, m2.copy(modelId = "revised"), m3, z)
-            host.confirm(app.getString(R.string.delete))
-            host.await("stale model selection released") { !host.shown("ai-batch-delete") }
+            host.confirm(R.string.delete)
+            host.await("stale model selection released") { host.ready() && !host.shown("ai-batch-delete") }
             assertEquals(4, AppConfig.aiModelConfigList.size)
             // The selection was valid when the dialog opened. Assign a selected
             // model to the default route while it is open, then prove no deletion.
@@ -328,8 +414,8 @@ class NativeAiBatchDeleteTest {
             host.await("valid model confirmation before default change") { host.modalShowing() }
             assertTrue(AppConfig.setDefaultAiProvider("a", "m2"))
             val beforeReferenceChangeConfirmation = app.defaultSharedPreferences.all.toMap()
-            host.confirm(app.getString(R.string.delete))
-            host.await("newly referenced batch released") { !host.shown("ai-batch-delete") }
+            host.confirm(R.string.delete)
+            host.await("newly referenced batch released") { host.ready() && !host.shown("ai-batch-delete") }
             assertEquals(beforeReferenceChangeConfirmation, app.defaultSharedPreferences.all)
             assertEquals(4, AppConfig.aiModelConfigList.size)
             assertEquals("m2", AppConfig.aiCurrentModelId)
@@ -339,7 +425,7 @@ class NativeAiBatchDeleteTest {
             assertFalse(host.modalShowing())
             assertEquals("m1", AppConfig.aiCurrentModelId)
             host.click("ai-batch-cancel")
-            host.await("selection cleared") { !host.shown("ai-batch-delete") }
+            host.await("selection cleared") { host.ready() && !host.shown("ai-batch-delete") }
             select23()
             host.click("ai-batch-delete", opensModal = true)
             host.await("old model confirmation") { host.modalShowing() }
@@ -350,8 +436,8 @@ class NativeAiBatchDeleteTest {
             select23()
             host.click("ai-batch-delete", opensModal = true)
             host.await("new exact model confirmation") { host.modalShowing() }
-            host.confirm(app.getString(R.string.delete))
-            host.await("only selected models removed") { !host.shown("ai-model-row-m2") && !host.shown("ai-model-row-m3") }
+            host.confirm(R.string.delete)
+            host.await("only selected models removed") { host.ready() && !host.shown("ai-model-row-m2") && !host.shown("ai-model-row-m3") }
             assertEquals(listOf(m1, z), AppConfig.aiModelConfigList)
             assertEquals(listOf(a, outside), AppConfig.aiProviderList)
             assertEquals("m1", AppConfig.aiCurrentModelId)

@@ -38,7 +38,6 @@ import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.scene.SinglePaneSceneStrategy
 import androidx.navigation3.scene.rememberSceneState
 import androidx.navigation3.scene.rememberNavigationEventState
-import androidx.navigation3.ui.LocalNavAnimatedContentScope
 import androidx.navigation3.ui.NavDisplay
 import androidx.navigationevent.NavigationEventTransitionState.InProgress
 import androidx.navigationevent.compose.NavigationBackHandler
@@ -125,9 +124,10 @@ class AiProviderManageActivity : BaseActivity<ActivityAiProviderManageBinding>()
     private var editorController by mutableStateOf<AiProviderEditorController?>(null)
     private var navigationGeneration by mutableLongStateOf(0L)
     private var settledRoute by mutableStateOf<AiProviderNavKey?>(null)
-    private var currentEntryPermit: (() -> Boolean)? = null
-    private var predictiveEventInProgress: () -> Boolean = { false }
-    private var fallbackGestureGeneration: Long? = null
+    private var currentEntryPermit by mutableStateOf<(() -> Boolean)?>(null)
+    private var predictiveEventInProgress by mutableStateOf<() -> Boolean>({ false })
+    private var fallbackGestureGeneration by mutableStateOf<Long?>(null)
+    private var hostReadinessRevision by mutableLongStateOf(0L)
     private var listModalToken = 0L
     private var listDialog: ComposeDialogFragment? = null
     private var presetOwner: String? = null
@@ -182,6 +182,13 @@ class AiProviderManageActivity : BaseActivity<ActivityAiProviderManageBinding>()
         outState.putString(STATE_PRESET, key?.presetId)
         outState.putString(STATE_SAVED, navigation.savedProviderId)
         super.onSaveInstanceState(outState)
+        ++hostReadinessRevision
+    }
+
+    override fun onPostResume() {
+        super.onPostResume()
+        // FragmentActivity clears state-saved independently of Compose lifecycle.
+        ++hostReadinessRevision
     }
 
     override fun onDestroy() {
@@ -263,7 +270,8 @@ class AiProviderManageActivity : BaseActivity<ActivityAiProviderManageBinding>()
         val scenes = rememberSceneState(entries, sceneStrategies = listOf(SinglePaneSceneStrategy()),
             onBack = { if (child != null) requestChildBack(child, generation) })
         val eventState = key(child?.nonce, generation) { rememberNavigationEventState(scenes) }
-        SideEffect { predictiveEventInProgress = { eventState.transitionState is InProgress } }
+        val gestureInProgress = remember(eventState) { { eventState.transitionState is InProgress } }
+        SideEffect { predictiveEventInProgress = gestureInProgress }
         // Register exactly one Nav3 predictive owner. The convenience NavDisplay
         // overload would install an unconditional second handler.
         key(child?.nonce, generation) {
@@ -290,14 +298,37 @@ class AiProviderManageActivity : BaseActivity<ActivityAiProviderManageBinding>()
         val generation = navigationGeneration
         val entryLifecycle = LocalLifecycleOwner.current.lifecycle
         val lifecycleState by entryLifecycle.currentStateAsState()
-        val transition = LocalNavAnimatedContentScope.current.transition
-        val permit = {
-            hostActive() && fallbackGestureGeneration == null && !predictiveEventInProgress() && generation == navigationGeneration &&
-                navigation.stack.lastOrNull() == route &&
-                entryLifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
-                !transition.isRunning && transition.currentState == transition.targetState
+        val hostLifecycleState by this@AiProviderManageActivity.lifecycle.currentStateAsState()
+        // NavDisplay 1.2 caps each scene/entry lifecycle at STARTED while the
+        // scene transition is unsettled or overlaid. Use that actual owner,
+        // rather than a second AnimatedContent child clock.
+        fun blockedReason(): String? = when {
+            generation != navigationGeneration -> "generation"
+            navigation.stack.lastOrNull() != route -> "route"
+            !hostActive() -> "host"
+            fallbackGestureGeneration != null -> "fallback-gesture"
+            predictiveEventInProgress() -> "predictive-gesture"
+            !entryLifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) -> "scene"
+            else -> null
         }
-        val interactive = lifecycleState.isAtLeast(Lifecycle.State.RESUMED) && permit()
+        val permit = remember(route, generation, entryLifecycle) { { blockedReason() == null } }
+        // Subscribe to both currentState flows and the host state-saved boundary;
+        // callbacks still consult live owner state rather than these render values.
+        val revision = hostReadinessRevision
+        val reason = when {
+            !hostLifecycleState.isAtLeast(Lifecycle.State.RESUMED) -> "host-lifecycle"
+            !lifecycleState.isAtLeast(Lifecycle.State.RESUMED) -> "scene-lifecycle"
+            else -> blockedReason()
+        }
+        val interactive = reason == null
+        LaunchedEffect(reason, revision, generation) {
+            val kind = if (route == AiProviderNavKey.Providers) "list" else "editor"
+            android.util.Log.d("AiProviderOwner",
+                "scene=" + kind + " gate=" + (reason ?: "open") +
+                    " host=" + hostLifecycleState + " entry=" + lifecycleState +
+                    " saved=" + supportFragmentManager.isStateSaved + " finishing=" + isFinishing +
+                    " destroyed=" + isDestroyed + " changing=" + isChangingConfigurations)
+        }
         SideEffect {
             if (generation == navigationGeneration && navigation.stack.lastOrNull() == route) {
                 currentEntryPermit = permit
@@ -336,7 +367,7 @@ class AiProviderManageActivity : BaseActivity<ActivityAiProviderManageBinding>()
                     // No nested widget state (including future secret fields)
                     // can be serialized through the parent's entry decorator.
                     CompositionLocalProvider(LocalSaveableStateRegistry provides null) {
-                        editorController?.Render(nested = true)
+                        editorController?.Render(nested = true, entryInteractive = interactive)
                     }
                 }
             }

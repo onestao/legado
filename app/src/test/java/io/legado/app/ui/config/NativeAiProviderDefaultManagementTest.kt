@@ -66,7 +66,7 @@ class NativeAiProviderDefaultManagementTest {
         @Suppress("DEPRECATION")
         assertTrue(!app.packageManager.getPackageInfo(app.packageName, PackageManager.GET_SIGNATURES).signatures.isNullOrEmpty())
         val prefs = app.defaultSharedPreferences
-        prefs.edit().clear().commit()
+        prefs.edit().clear().putString(io.legado.app.constant.PreferKey.language, "en").commit()
         AppConfig.isEInkMode = false
         AppConfig.themeMode = if (engine == UiDesignEngine.MIUIX) "2" else "1"
         UiDesignPreferences.write(app, UiDesignSettings(engine=engine,colorMode=UiDesignColorMode.SEED,
@@ -115,7 +115,7 @@ class NativeAiProviderDefaultManagementTest {
             val modal = windowTransitionPending || manager.fragments.any { it is DialogFragment && it.dialog?.isShowing == true } ||
                 windows().any { it.javaClass.name == "androidx.compose.ui.window.PopupLayout" }
             step(if(modal) "modal single task" else "normal frame") {
-                if(modal) looper.runOneTask() else looper.idleFor(Duration.ofMillis(16))
+                NativeAiRealSemantics.tick(modal)
             }
             step("fragment transactions") { manager.executePendingTransactions() }
             val rootRequested = root.isLayoutRequested
@@ -144,18 +144,25 @@ class NativeAiProviderDefaultManagementTest {
             }
             step("final snapshot") { Snapshot.sendApplyNotifications() }
         }
-        fun roots(v: View): List<ViewRootForTest> = if (v is ViewRootForTest) listOf(v)
-            else if (v is ViewGroup) (0 until v.childCount).flatMap { roots(v.getChildAt(it)) } else emptyList()
-        fun nodes(merged: Boolean = true) = (roots(root) + windows().flatMap(::roots) +
-            owner.get().supportFragmentManager.fragments.filterIsInstance<DialogFragment>()
-                .mapNotNull { it.dialog?.window?.decorView?.takeIf(View::isAttachedToWindow) }.flatMap(::roots)).distinct()
-            .flatMap { it.semanticsOwner.getAllSemanticsNodes(merged) }
-        fun tagged(tag: String) = nodes(false).firstOrNull { it.config.getOrNull(SemanticsProperties.TestTag) == tag }
+        fun rootNodes(merged: Boolean = false) = NativeAiRealSemantics.root(owner.get(), merged)
+        fun popupView() = windows().filter { it.javaClass.name == "androidx.compose.ui.window.PopupLayout" &&
+            it.isAttachedToWindow }.singleOrNull()
+        fun modalDialog() = owner.get().supportFragmentManager.fragments.filterIsInstance<DialogFragment>()
+            .filter { it.dialog?.isShowing == true }.singleOrNull()?.dialog
+        fun popupNodes(merged: Boolean = false) = popupView()?.let {
+            NativeAiRealSemantics.window(it, merged)
+        }.orEmpty()
+        fun modalNodes(merged: Boolean = false) = modalDialog()?.window?.decorView?.let {
+            NativeAiRealSemantics.window(it, merged)
+        }.orEmpty()
+        fun popupAction(label: String) = NativeAiRealSemantics.action(popupNodes(), popupNodes(true), label = label)
+        fun modalAction(label: String) = NativeAiRealSemantics.action(modalNodes(), modalNodes(true), label = label)
+        fun tagged(tag: String) = NativeAiRealSemantics.tag(rootNodes(), tag)
         fun orderOnScreen(): List<String> = listOf("a","b","c").mapNotNull { id ->
             tagged("ai-provider-row-$id")?.let { id to it.boundsInRoot.top }
         }.sortedBy { it.second }.map { it.first }
         fun search(query: String) {
-            val field = checkNotNull(nodes().firstOrNull { SemanticsActions.SetText in it.config })
+            val field = checkNotNull(rootNodes().filter { SemanticsActions.SetText in it.config }.singleOrNull())
             assertTrue(checkNotNull(field.config.getOrNull(SemanticsActions.SetText)?.action)(AnnotatedString(query)))
         }
         fun realDragUp(fromId: String, toId: String) {
@@ -191,28 +198,28 @@ class NativeAiProviderDefaultManagementTest {
                 }
                 Thread.sleep(3)
             }
-            fail("Missing actual $label; ${nodes().map { it.config.toString() }}")
+            fail("Missing actual $label; ${NativeAiRealSemantics.diagnostics(owner.get())}; " +
+                "popupNodes=${popupNodes().size};modalNodes=${modalNodes().size}")
         }
         fun clickMore(name: String) {
-            fun action() = nodes().firstOrNull { SemanticsActions.OnClick in it.config &&
-                it.config.getOrNull(SemanticsProperties.ContentDescription)?.any { desc -> desc.startsWith("$name ·") } == true }
-            await("fixture more anchor") { action() != null }
+            fun action() = NativeAiRealSemantics.action(rootNodes(), rootNodes(true),
+                description = "$name · ${owner.get().getString(R.string.more)}")
+            await("fixture more anchor on settled list") {
+                NativeAiRealSemantics.active(owner.get()) == "ai-provider-list-active" && action() != null
+            }
             windowTransitionPending = true
             checkpoint("click more begin")
-            assertTrue(checkNotNull(action()!!.config.getOrNull(SemanticsActions.OnClick)?.action)())
+            assertTrue(checkNotNull(action())())
             checkpoint("click more end")
         }
         fun choose(res: Int, opensDialog: Boolean = false) {
-            val label = app.getString(res)
-            fun action() = nodes().firstOrNull { SemanticsActions.OnClick in it.config &&
-                it.config.getOrNull(SemanticsProperties.Text)?.any { t -> t.text == label } == true }
-            // The resource IDs and labels are fixed fixture actions, not account data.
-            await("menu item",finishTransition=false) { action() != null }
+            fun action() = popupView()?.let { popupAction(it.context.getString(res)) }
+            await("actual popup menu item",finishTransition=false) { action() != null }
             windowTransitionPending = true
             checkpoint("choose menu begin")
-            assertTrue(checkNotNull(action()!!.config.getOrNull(SemanticsActions.OnClick)?.action)())
+            assertTrue(checkNotNull(action())())
             checkpoint("choose menu end")
-            await("closed menu",finishTransition=!opensDialog) { windows().none { it.javaClass.name == "androidx.compose.ui.window.PopupLayout" } }
+            await("closed menu",finishTransition=!opensDialog) { popupView() == null }
         }
         fun dialogsShowing() = owner.get().supportFragmentManager.fragments.any { it is DialogFragment && it.dialog?.isShowing == true }
         fun capture(label: String) {
@@ -226,13 +233,12 @@ class NativeAiProviderDefaultManagementTest {
         try {
             clickMore("FixtureB"); choose(R.string.ai_set_default_provider,opensDialog=multiModel)
             if (multiModel) {
-                fun choice() = nodes().firstOrNull { SemanticsActions.OnClick in it.config &&
-                    it.config.getOrNull(SemanticsProperties.Text)?.any { t -> t.text == "beta-2" } == true }
+                fun choice() = modalAction("beta-2")
                 await("actual B model choice") { choice() != null }
                 assertEquals("a1", AppConfig.aiCurrentModelId)
                 windowTransitionPending = true
                 checkpoint("choose actual model begin")
-                assertTrue(checkNotNull(choice()!!.config.getOrNull(SemanticsActions.OnClick)?.action)())
+                assertTrue(checkNotNull(choice())())
                 checkpoint("choose actual model end")
             }
             await("default B") { AppConfig.aiCurrentModelId == wantedModel && !dialogsShowing() }
@@ -248,12 +254,14 @@ class NativeAiProviderDefaultManagementTest {
             search("FixtureB")
             await("only B matching") { orderOnScreen() == listOf("b") && tagged("ai-provider-drag-b") == null }
             clickMore("FixtureB")
-            val edit = app.getString(R.string.edit)
-            await("filtered menu") { nodes().any { it.config.getOrNull(SemanticsProperties.Text)?.any { t -> t.text == edit } == true } }
-            val moveLabels = setOf(app.getString(R.string.move_up), app.getString(R.string.move_down))
-            assertFalse(nodes().any { it.config.getOrNull(SemanticsProperties.Text)?.any { t -> t.text in moveLabels } == true })
+            await("filtered menu") {
+                popupView()?.let { popupAction(it.context.getString(R.string.edit)) != null } == true
+            }
+            val popupContext = checkNotNull(popupView()).context
+            val moveLabels = setOf(popupContext.getString(R.string.move_up), popupContext.getString(R.string.move_down))
+            assertFalse(popupNodes().any { it.config.getOrNull(SemanticsProperties.Text)?.any { t -> t.text in moveLabels } == true })
             // Actual Back dismissal before clearing search; no data mutation.
-            val popup = checkNotNull(windows().firstOrNull { it.javaClass.name == "androidx.compose.ui.window.PopupLayout" })
+            val popup = checkNotNull(popupView())
             windowTransitionPending = true
             checkpoint("popup Back begin")
             val down = android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_BACK)
@@ -277,18 +285,16 @@ class NativeAiProviderDefaultManagementTest {
             val beforeModels = AppConfig.aiModelConfigList
             val beforePrefs = prefs.all.toMap()
             clickMore("FixtureA"); choose(R.string.delete,opensDialog=true)
-            val warning = aiModelDeletionMessage(app, listOf(io.legado.app.constant.PreferKey.aiAskModelId)).trim()
+            val warning = aiModelDeletionMessage(owner.get(), listOf(io.legado.app.constant.PreferKey.aiAskModelId)).trim()
             assertTrue(warning.isNotBlank())
-            await("affected route warning") { dialogsShowing() && nodes(false).any { node ->
+            await("affected route warning") { dialogsShowing() && modalNodes().any { node ->
                 node.config.getOrNull(SemanticsProperties.Text)?.any { t -> t.text.contains(warning) } == true
             } }
-            val cancelLabel = app.getString(R.string.cancel)
-            fun cancel() = nodes().firstOrNull { SemanticsActions.OnClick in it.config &&
-                it.config.getOrNull(SemanticsProperties.Text)?.any { t -> t.text == cancelLabel } == true }
+            fun cancel() = modalDialog()?.let { modalAction(it.context.getString(R.string.cancel)) }
             await("cancel destructive dialog") { cancel() != null }
             windowTransitionPending = true
             checkpoint("cancel delete begin")
-            assertTrue(checkNotNull(cancel()!!.config.getOrNull(SemanticsActions.OnClick)?.action)())
+            assertTrue(checkNotNull(cancel())())
             checkpoint("cancel delete end")
             await("delete dialog dismissed") { !dialogsShowing() }
             assertEquals(beforeProviders,AppConfig.aiProviderList)
@@ -296,16 +302,14 @@ class NativeAiProviderDefaultManagementTest {
             // Only AI route/persistence keys, independent of unrelated Activity state.
             assertEquals(beforePrefs.filterKeys { it.startsWith("ai") },prefs.all.filterKeys { it.startsWith("ai") })
             clickMore("FixtureA"); choose(R.string.delete,opensDialog=true)
-            await("confirmed route warning") { dialogsShowing() && nodes(false).any { node ->
+            await("confirmed route warning") { dialogsShowing() && modalNodes().any { node ->
                 node.config.getOrNull(SemanticsProperties.Text)?.any { t -> t.text.contains(warning) } == true
             } }
-            val deleteLabel = app.getString(R.string.delete)
-            fun confirm() = nodes().firstOrNull { SemanticsActions.OnClick in it.config &&
-                it.config.getOrNull(SemanticsProperties.Text)?.any { t -> t.text == deleteLabel } == true }
+            fun confirm() = modalDialog()?.let { modalAction(it.context.getString(R.string.delete)) }
             await("confirm destructive dialog") { confirm() != null }
             windowTransitionPending = true
             checkpoint("confirm delete begin")
-            assertTrue(checkNotNull(confirm()!!.config.getOrNull(SemanticsActions.OnClick)?.action)())
+            assertTrue(checkNotNull(confirm())())
             checkpoint("confirm delete end")
             await("confirmed removal") { !dialogsShowing() && AppConfig.aiProviderList.none { it.id == "a" } }
             assertEquals(beforeProviders.filterNot { it.id == "a" },AppConfig.aiProviderList)

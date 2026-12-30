@@ -168,7 +168,6 @@ class AiProviderNav3DeviceTest {
         check(File(owned, "started").createNewFile()) { "Fixture already used" }
     }
 
-    private fun text(id: Int) = app.getString(id)
     private fun checkpoint(label: String) {
         // Fixed step names only, never provider objects, editable values or raw semantics.
         inst.sendStatus(2, android.os.Bundle().apply { putString("ai_nav3_step", label) })
@@ -225,14 +224,21 @@ class AiProviderNav3DeviceTest {
         private fun activeRoute(activity: T): String? = rawNodes(activity, false)
             .mapNotNull { it.config.getOrNull(SemanticsProperties.TestTag) }
             .filter { it in routeTags }.singleOrNull()
+        private fun hostReady(activity: T): Boolean =
+            activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+                !activity.isFinishing && !activity.isDestroyed && !activity.isChangingConfigurations &&
+                !activity.supportFragmentManager.isStateSaved &&
+                activity.resources.configuration.locales[0].language == "en"
         private fun routeReady(activity: T, tag: String): Boolean =
-            activity is AiProviderManageActivity && activeRoute(activity) == tag
+            activity is AiProviderManageActivity && hostReady(activity) && activeRoute(activity) == tag
         private fun nodes(activity: T, modal: Boolean, merged: Boolean = false): List<SemanticsNode> {
             val raw = rawNodes(activity, modal, merged)
             // Retained Nav3 entries may still have unmerged descendants. Only
             // the settled route's tagged ancestor grants interaction authority.
             // Standalone editor and actual modal are separate window owners.
-            if (modal || activity !is AiProviderManageActivity) return raw
+            if (modal) return raw
+            if (!hostReady(activity)) return emptyList()
+            if (activity !is AiProviderManageActivity) return raw
             val route = activeRoute(activity) ?: return emptyList()
             return raw.filter { node ->
                 generateSequence(node) { it.parent }.any {
@@ -278,13 +284,25 @@ class AiProviderNav3DeviceTest {
                 } }.distinctBy { it.id }
             return owners.singleOrNull()?.config?.getOrNull(SemanticsActions.OnClick)?.action
         }
-        fun captureTag(tag: String, modal: Boolean = false): () -> Boolean {
-            await("clickable tagged control") { clickAction(tagNode(it, tag, modal)) != null }
-            return main { checkNotNull(clickAction(tagNode(it, tag, modal))) }
+        private fun tagAction(activity: T, tag: String, modal: Boolean): (() -> Boolean)? {
+            val outer = tagNode(activity, tag, modal)?.boundsInRoot ?: return null
+            return (nodes(activity, modal, false) + nodes(activity, modal, true))
+                .filter { inside(outer, it) && it.config.getOrNull(SemanticsProperties.TestTag) == tag }
+                .mapNotNull { n -> generateSequence(n) { it.parent }.firstOrNull {
+                    inside(outer, it) && it.config.getOrNull(SemanticsActions.OnClick)?.action != null
+                } }.distinctBy { it.id }.singleOrNull()?.config?.getOrNull(SemanticsActions.OnClick)?.action
         }
-        fun captureText(label: String, modal: Boolean = false): () -> Boolean {
-            await("clickable button") { textAction(it, label, modal) != null }
-            return main { checkNotNull(textAction(it, label, modal)) }
+        fun captureTag(tag: String, modal: Boolean = false): () -> Boolean {
+            await("clickable exact tagged control") { tagAction(it, tag, modal) != null }
+            return main { checkNotNull(tagAction(it, tag, modal)) }
+        }
+        fun captureResource(id: Int, modal: Boolean = false): () -> Boolean {
+            fun actual(activity: T): (() -> Boolean)? {
+                val context = if (modal) dialog(activity)?.dialog?.context ?: return null else activity
+                return textAction(activity, context.getString(id), modal)
+            }
+            await("clickable localized button") { actual(it) != null }
+            return main { checkNotNull(actual(it)) }
         }
         fun captureTaggedText(tag: String, label: String): () -> Boolean {
             await("actual exact tagged label action") { textAction(it, label, false, tag) != null }
@@ -299,12 +317,12 @@ class AiProviderNav3DeviceTest {
             main { check(action()) }
         }
         fun clickText(id: Int, modal: Boolean = false) {
-            val action = captureText(text(id), modal)
+            val action = captureResource(id, modal)
             main { check(action()) }
         }
         fun toolbarBack() {
             fun action(activity: T) = clickAction(nodes(activity, false).firstOrNull {
-                it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(text(R.string.back)) == true
+                it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(activity.getString(R.string.back)) == true
             })
             await("actual toolbar Back") { action(it) != null }
             main { check(checkNotNull(action(it))()) }
@@ -322,33 +340,31 @@ class AiProviderNav3DeviceTest {
             }
         }
         fun editorReady() = await("settled active editor and measured config pane") {
-            (it !is AiProviderManageActivity || routeReady(it, "ai-provider-editor-active")) &&
+            hostReady(it) && (it !is AiProviderManageActivity || routeReady(it, "ai-provider-editor-active")) &&
                 hasTag(it, "ai-provider-config-pane") && !hasTag(it, "ai-provider-model-pane") &&
-                hasText(it, text(R.string.ai_provider_config)) && hasText(it, text(R.string.action_save))
+                hasTag(it, "ai-provider-save-action") &&
+                tagNode(it, "ai-provider-config-tab", false)?.config?.getOrNull(SemanticsProperties.Selected) == true
         }
         fun rootReady() = await("settled active list") {
             routeReady(it, "ai-provider-list-active") &&
-                hasText(it, text(R.string.ai_provider_manage_title)) && hasText(it, text(R.string.ai_add_provider)) &&
+                hasText(it, it.getString(R.string.ai_provider_manage_title)) &&
+                hasText(it, it.getString(R.string.ai_add_provider)) &&
                 !hasTag(it, "ai-provider-config-pane") && !hasTag(it, "ai-provider-model-pane")
         }
-        private fun selectedModelTab(activity: T): Boolean {
-            val candidates = (nodes(activity, false, false) + nodes(activity, false, true))
-                .filter { it.config.getOrNull(SemanticsProperties.Text)?.any { label ->
-                    label.text == text(R.string.ai_model_manage)
-                } == true }
-                .mapNotNull { node -> generateSequence(node) { it.parent }.firstOrNull {
-                    SemanticsProperties.Selected in it.config && SemanticsActions.OnClick in it.config &&
-                        it.boundsInRoot.width > 0f && it.boundsInRoot.height > 0f
-                } }.distinctBy { it.id }
-            return candidates.singleOrNull()?.config?.getOrNull(SemanticsProperties.Selected) == true
-        }
+        private fun selectedModelTab(activity: T): Boolean =
+            tagNode(activity, "ai-provider-model-tab", false)?.config?.let {
+                it.getOrNull(SemanticsProperties.Selected) == true && SemanticsActions.OnClick in it
+            } == true
         fun modelPaneReady(activity: T): Boolean =
-            (activity !is AiProviderManageActivity || routeReady(activity, "ai-provider-editor-active")) &&
+            hostReady(activity) && (activity !is AiProviderManageActivity || routeReady(activity, "ai-provider-editor-active")) &&
                 selectedModelTab(activity) && hasTag(activity, "ai-provider-model-pane") &&
                 !hasTag(activity, "ai-provider-config-pane") && hasTag(activity, "ai-provider-fetch-action") &&
-                !hasText(activity, text(R.string.action_save))
+                !hasTag(activity, "ai-provider-save-action")
         fun modelReady() = await("settled selected model tab and measured fetch control", ::modelPaneReady)
-        fun waitModal(title: Int) = await("actual modal") { hasText(it, text(title), true) }
+        fun waitModal(title: Int) = await("actual modal") { activity ->
+            val context = dialog(activity)?.dialog?.context
+            context != null && hasText(activity, context.getString(title), true)
+        }
         fun waitModalGone() = await("modal dismissed") { dialog(it) == null }
         fun hardwareBack() = main { it.onBackPressedDispatcher.onBackPressed() }
         fun modalBack() = main {
@@ -431,7 +447,7 @@ class AiProviderNav3DeviceTest {
             }
             check(ui.main { it === host && it.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
                 it.hasWindowFocus() && !it.isFinishing && ui.dialog(it) == null &&
-                !ui.visibleConfigForm(it) && !ui.hasText(it, text(R.string.action_save)) }) {
+                !ui.visibleConfigForm(it) && !ui.hasTag(it, "ai-provider-save-action") }) {
                 "Only same resumed synthetic list/model host may be captured"
             }
         }
@@ -500,7 +516,7 @@ class AiProviderNav3DeviceTest {
             val root = image("physical-before-list.png")
             ui.clickTaggedText("ai-provider-row-${selected.id}", selected.name)
             ui.editorReady()
-            ui.clickText(R.string.ai_model_manage)
+            ui.clickTag("ai-provider-model-tab")
             ui.modelReady()
             check(ui.main { it === host && it.hasWindowFocus() })
             val before = image("physical-before-editor-model-tab.png")
@@ -536,6 +552,7 @@ class AiProviderNav3DeviceTest {
     @Test fun realProviderNav3EditorRoutesOnDisposableOfflineEmulator() {
         requireFreshFixture()
         inst.runOnMainSync {
+            check(prefs.edit().putString(PreferKey.language, "en").commit())
             AppConfig.isEInkMode = false
             AppConfig.aiProviderList = fixtures
             AppConfig.aiModelConfigList = fixtureModels
@@ -567,7 +584,7 @@ class AiProviderNav3DeviceTest {
                 ui.editorReady(); ui.fieldEquals(0, selected.name); ui.fieldEquals(1, selected.baseUrl)
                 ui.main { assertSame(originalActivity, it); staleRow() }
                 check(ui.main { AppConfig.aiProviderList } == fixtures)
-                val oldSave = ui.captureText(text(R.string.action_save))
+                val oldSave = ui.captureTag("ai-provider-save-action")
                 checkpoint("existing-editor-same-host")
 
                 // Actual injected AndroidX callback sequence, not a physical edge swipe.
@@ -590,7 +607,7 @@ class AiProviderNav3DeviceTest {
                 ui.main { oldSave() }
                 ui.setField(0, "Synthetic unsaved rotation")
                 ui.fieldEquals(0, "Synthetic unsaved rotation")
-                val dirtySave = ui.captureText(text(R.string.action_save))
+                val dirtySave = ui.captureTag("ai-provider-save-action")
                 val beforeDirty = changedProviderPreference.get()
                 ui.hardwareBack(); ui.waitModal(R.string.ai_editor_discard_title)
                 ui.modalGestureCancel()
@@ -607,7 +624,7 @@ class AiProviderNav3DeviceTest {
                 check(ui.main { AppConfig.aiProviderList } == fixtures)
                 assertEquals(beforeDirty, changedProviderPreference.get())
                 ui.toolbarBack(); ui.waitModal(R.string.ai_editor_discard_title)
-                val staleDiscard = ui.captureText(text(R.string.ai_editor_discard), true)
+                val staleDiscard = ui.captureResource(R.string.ai_editor_discard, true)
                 ui.main { check(staleDiscard()) }
                 ui.rootReady(); ui.fieldEquals(0, "Nav3 fixture")
                 ui.main { staleDiscard(); dirtySave(); assertFalse(it.isFinishing) }
@@ -620,7 +637,7 @@ class AiProviderNav3DeviceTest {
                 ui.setField(0, fixtures[1].name)
                 ui.clickTaggedText("ai-provider-row-${fixtures[1].id}", fixtures[1].name)
                 ui.editorReady()
-                ui.clickText(R.string.ai_model_manage)
+                ui.clickTag("ai-provider-model-tab")
                 ui.modelReady()
                 ui.await("actual model action row") {
                     ui.hasTag(it, "ai-model-row-${fixtureModels[1].id}") &&
@@ -629,7 +646,7 @@ class AiProviderNav3DeviceTest {
                 val modelAction = ui.captureTaggedText("ai-model-row-${fixtureModels[1].id}", fixtureModels[1].modelId)
                 ui.main { check(modelAction()) }
                 ui.waitModal(R.string.ai_set_current)
-                val staleDefault = ui.captureText(text(R.string.ai_set_current), true)
+                val staleDefault = ui.captureResource(R.string.ai_set_current, true)
                 ui.modalBack(); ui.waitModalGone()
                 ui.main { staleDefault() }
                 ui.modelReady()
@@ -662,7 +679,7 @@ class AiProviderNav3DeviceTest {
                 ui.setField(1, "https://custom.invalid/v1")
                 ui.setField(2, "synthetic-custom-only")
                 val before = changedProviderPreference.get()
-                val save = ui.captureText(text(R.string.action_save))
+                val save = ui.captureTag("ai-provider-save-action")
                 ui.main { check(save()) }
                 ui.await("custom explicit save") { AppConfig.aiProviderList.size == fixtures.size + 1 &&
                     changedProviderPreference.get() == before + 1 }

@@ -23,6 +23,7 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
 import androidx.fragment.app.DialogFragment
 import io.legado.app.R
+import io.legado.app.constant.PreferKey
 import io.legado.app.help.ai.AiProviderPresets
 import io.legado.app.help.config.AppConfig
 import io.legado.app.lib.theme.UiDesignColorMode
@@ -77,7 +78,7 @@ class NativeAiProviderPresetTest {
         val info = checkNotNull(shadowOf(app.packageManager).getInternalMutablePackageInfo(app.packageName))
         @Suppress("DEPRECATION")
         if (info.signatures.isNullOrEmpty()) info.signatures = arrayOf(Signature(byteArrayOf(10, 11, 12)))
-        app.defaultSharedPreferences.edit().clear().commit()
+        app.defaultSharedPreferences.edit().clear().putString(PreferKey.language, "zh").commit()
         AppConfig.isEInkMode = false
         AppConfig.themeMode = if (engine == UiDesignEngine.MIUIX) "2" else "1"
         UiDesignPreferences.write(app, UiDesignSettings(engine = engine, colorMode = UiDesignColorMode.SEED,
@@ -96,15 +97,20 @@ class NativeAiProviderPresetTest {
         // across a time slice (pre-attach recurring Compose callbacks).
         private var transition = false
         private var count = 0
-        private fun roots(v: View): List<ViewRootForTest> =
-            if (v is ViewRootForTest) listOf(v)
-            else if (v is ViewGroup) (0 until v.childCount).flatMap { roots(v.getChildAt(it)) }
-            else emptyList()
-        private fun nodes(v: View, merged: Boolean = false) =
-            roots(v).flatMap { it.semanticsOwner.getAllSemanticsNodes(merged) }
+        private fun nodes(v: View, merged: Boolean = false) = if (v === root)
+            NativeAiRealSemantics.root(activity, merged) else NativeAiRealSemantics.window(v, merged)
+        fun rootText(id: Int, vararg format: Any) = activity.getString(id, *format)
+        fun modalLabel(id: Int, vararg format: Any) =
+            checkNotNull(dialog()).context.getString(id, *format)
+        private fun belongsToActivity(context: android.content.Context): Boolean =
+            generateSequence(context) { current ->
+                (current as? android.content.ContextWrapper)?.baseContext?.takeIf { it !== current }
+            }.take(16).any { it === activity }
         private fun dialog() = activity.supportFragmentManager.fragments.filterIsInstance<DialogFragment>()
             .mapNotNull { it.dialog }.lastOrNull { it.isShowing }
-            ?: ShadowDialog.getLatestDialog()?.takeIf { it.isShowing }
+            ?: ShadowDialog.getLatestDialog()?.takeIf { it.isShowing &&
+                it.window?.decorView?.isAttachedToWindow == true &&
+                (it.ownerActivity === activity || belongsToActivity(it.context)) }
         fun modalShowing() = dialog() != null
         private fun modalView() = dialog()?.window?.decorView?.takeIf { it.isAttachedToWindow }
         private fun page(modal: Boolean) = if (modal) modalView() else root
@@ -116,41 +122,28 @@ class NativeAiProviderPresetTest {
                 it.config.getOrNull(SemanticsProperties.Text)?.any { t -> t.text == text } == true
         }
         fun awaitListActive() = await("settled interactive provider list") {
-            visibleTag("ai-provider-list-active")
+            NativeAiRealSemantics.active(activity) == "ai-provider-list-active" &&
+                visibleTag("ai-provider-list-active")
         }
         fun awaitEditor() = await("same-host editor active") {
-            visibleTag("ai-provider-editor-active") && visibleTag("ai-provider-config-pane") &&
-                pageText(activity.getString(R.string.ai_provider_config)) &&
-                pageText(activity.getString(R.string.action_save))
+            NativeAiRealSemantics.active(activity) == "ai-provider-editor-active" &&
+                visibleTag("ai-provider-editor-active") && configPaneReady()
         }
-        private fun selectedModelTab(): Boolean {
-            val label = activity.getString(R.string.ai_model_manage)
-            val candidates = (nodes(root, false) + nodes(root, true)).filter {
-                it.config.getOrNull(SemanticsProperties.Text)?.any { text -> text.text == label } == true
-            }.mapNotNull { n ->
-                generateSequence(n) { it.parent }.firstOrNull {
-                    SemanticsProperties.Selected in it.config && SemanticsActions.OnClick in it.config &&
-                        it.boundsInRoot.width > 0f && it.boundsInRoot.height > 0f
-                }
-            }.distinctBy { it.id }
-            return candidates.singleOrNull()?.config?.getOrNull(SemanticsProperties.Selected) == true
-        }
+        private fun selectedModelTab(): Boolean =
+            NativeAiRealSemantics.selected(activity, "ai-provider-model-tab")
         fun awaitModelPane() = await("actual selected model tab and measured fetch control") {
             selectedModelTab() && visibleTag("ai-provider-model-pane") &&
                 !visibleTag("ai-provider-config-pane") && visibleTag("ai-provider-fetch-action")
         }
+        fun configPaneReady() = NativeAiRealSemantics.selected(activity, "ai-provider-config-tab") &&
+            visibleTag("ai-provider-config-pane") && !visibleTag("ai-provider-model-pane") &&
+            visibleTag("ai-provider-save-action")
         fun configPaneVisible() = visibleTag("ai-provider-config-pane")
         fun modelPaneVisible() = visibleTag("ai-provider-model-pane")
 
         private fun pump() {
             Snapshot.sendApplyNotifications()
-            val looper = shadowOf(Looper.getMainLooper())
-            if (transition || modalShowing()) {
-                val start = SystemClock.uptimeMillis()
-                looper.runOneTask()
-                val elapsed = (SystemClock.uptimeMillis() - start).coerceAtLeast(0L)
-                if (elapsed < 16L) ShadowSystemClock.advanceBy(Duration.ofMillis(16L - elapsed))
-            } else looper.idleFor(Duration.ofMillis(16))
+            NativeAiRealSemantics.tick(transition || modalShowing())
             activity.supportFragmentManager.executePendingTransactions()
             fun render(view: View, width: Int, height: Int, exactHeight: Boolean) {
                 if (!view.isAttachedToWindow) return
@@ -182,17 +175,9 @@ class NativeAiProviderPresetTest {
             }
             // Bounded diagnostic only: never dump editable credential values,
             // arbitrary semantics configs, response data or configured URLs.
-            val geometry = runCatching {
-                val all = nodes(root, false)
-                val tags = listOf("ai-provider-list-active", "ai-provider-editor-active",
-                    "ai-provider-config-pane", "ai-provider-model-pane", "ai-provider-fetch-action")
-                tags.joinToString(",") { tag ->
-                    val b = anchor(false, tag)?.boundsInRoot
-                    "$tag=${b?.width ?: 0f}x${b?.height ?: 0f}"
-                } + ";nodes=${all.size};clickActions=${all.count { SemanticsActions.OnClick in it.config }}" +
-                    ";editable=${all.count { SemanticsActions.SetText in it.config }};selectedModelTab=${selectedModelTab()}" +
-                    ";lifecycle=${activity.lifecycle.currentState};root=${root.width}x${root.height};modal=${modalShowing()}"
-            }.getOrElse { "diagnostic-unavailable:${it.javaClass.simpleName}" }
+            val geometry = runCatching { NativeAiRealSemantics.diagnostics(activity) +
+                ";selectedModelTab=${selectedModelTab()};modal=${modalShowing()}" }
+                .getOrElse { "diagnostic-unavailable:${it.javaClass.simpleName}" }
             fail("Actual provider fixture did not reach $label ($geometry)")
         }
         private fun anchor(modal: Boolean, tag: String) = page(modal)?.let { view ->
@@ -211,36 +196,17 @@ class NativeAiProviderPresetTest {
          * Merged nodes and unmerged nodes describe the same real semantics IDs.
          */
         fun clickTaggedText(tag: String, label: String, opensModal: Boolean = false) {
-            fun actual(): (() -> Boolean)? {
-                val outer = anchor(false, tag)?.boundsInRoot ?: return null
-                if (outer.width <= 0f || outer.height <= 0f) return null
-                fun inside(n: SemanticsNode): Boolean {
-                    val b = n.boundsInRoot
-                    return b.width > 0f && b.height > 0f &&
-                        b.left >= outer.left - 1f && b.right <= outer.right + 1f &&
-                        b.top >= outer.top - 1f && b.bottom <= outer.bottom + 1f
-                }
-                val owners = (nodes(root, false) + nodes(root, true)).filter { n ->
-                    inside(n) && n.config.getOrNull(SemanticsProperties.Text)?.any { it.text == label } == true
-                }.mapNotNull { labelNode ->
-                    generateSequence(labelNode) { it.parent }.firstOrNull { n ->
-                        inside(n) && n.config.getOrNull(SemanticsActions.OnClick)?.action != null
-                    }
-                }.distinctBy { it.id }
-                return owners.singleOrNull()?.config?.getOrNull(SemanticsActions.OnClick)?.action
-            }
-            await("actual exact tagged label $tag / $label") { actual() != null }
+            fun actual() = NativeAiRealSemantics.action(nodes(root, false), nodes(root, true),
+                label = label, tagged = tag)
+            await("actual exact tagged label action $tag") { actual() != null }
             if (opensModal) transition = true
             assertTrue(checkNotNull(actual())())
         }
-
-        private fun action(node: SemanticsNode, long: Boolean): (() -> Boolean)? {
-            val key = if (long) SemanticsActions.OnLongClick else SemanticsActions.OnClick
-            return generateSequence(node) { it.parent }.firstNotNullOfOrNull { it.config.getOrNull(key)?.action }
-        }
         fun clickTag(modal: Boolean, tag: String, opensModal: Boolean = false) {
-            fun actual() = anchor(modal, tag)?.takeIf { it.boundsInRoot.width > 0 && it.boundsInRoot.height > 0 }
-                ?.let { action(it, false) }
+            fun actual(): (() -> Boolean)? {
+                val view = page(modal) ?: return null
+                return NativeAiRealSemantics.action(nodes(view, false), nodes(view, true), tagged = tag)
+            }
             await("clickable $tag") { actual() != null }
             if (opensModal || modal) transition = true
             assertTrue(checkNotNull(actual())())
@@ -248,13 +214,9 @@ class NativeAiProviderPresetTest {
         fun clickText(modal: Boolean, label: String, opensModal: Boolean = false, long: Boolean = false) {
             fun actual(): (() -> Boolean)? {
                 val view = page(modal) ?: return null
-                return nodes(view).firstNotNullOfOrNull { n ->
-                    if (n.boundsInRoot.width > 0 && n.boundsInRoot.height > 0 &&
-                        n.config.getOrNull(SemanticsProperties.Text)?.any { it.text == label } == true)
-                        action(n, long) else null
-                }
+                return NativeAiRealSemantics.action(nodes(view, false), nodes(view, true), label = label, long = long)
             }
-            await("actual text action $label") { actual() != null }
+            await("actual text action") { actual() != null }
             if (opensModal || modal) transition = true
             assertTrue(checkNotNull(actual())())
         }
@@ -349,12 +311,12 @@ class NativeAiProviderPresetTest {
             assertFalse(manage.activity.isFinishing)
             manage.setField(0, "")
             fun open() {
-                manage.clickText(false, app.getString(R.string.ai_add_provider), opensModal = true)
+                manage.clickText(false, manage.rootText(R.string.ai_add_provider), opensModal = true)
                 manage.await("real grouped selector") { manage.hasTag(true, "ai-provider-preset-picker") }
             }
             open()
             manage.capture("ai-provider-presets-${engine.name}", includeDialog = true)
-            manage.clickText(true, app.getString(R.string.cancel))
+            manage.clickText(true, manage.modalLabel(R.string.cancel))
             manage.await("picker cancelled") { !manage.modalShowing() }
             assertNull(shadowOf(manage.activity).nextStartedActivity)
             assertEquals(listOf(existing), AppConfig.aiProviderList)
@@ -373,13 +335,14 @@ class NativeAiProviderPresetTest {
             assertEquals("", manage.field(2))
             manage.capture("ai-provider-preset-edit-${engine.name}")
             // Switching to the models tab must not silently save this draft.
-            manage.clickText(false, app.getString(R.string.ai_model_manage))
+            manage.clickTag(false, "ai-provider-model-tab")
             assertEquals(listOf(existing), AppConfig.aiProviderList)
             // Explicitly prove the unsaved draft did not navigate into models.
+            manage.await("unsaved draft stayed in selected config pane") { manage.configPaneReady() }
             assertTrue(manage.configPaneVisible())
             assertFalse(manage.modelPaneVisible())
             if (AiProviderPresets.isWorkspaceTemplate(preset.baseUrl)) {
-                manage.clickText(false, app.getString(R.string.action_save))
+                manage.clickTag(false, "ai-provider-save-action")
                 assertEquals("Unresolved Workspace ID cannot be persisted", listOf(existing), AppConfig.aiProviderList)
             }
             val finalName = "${preset.name} fixture"
@@ -390,7 +353,7 @@ class NativeAiProviderPresetTest {
             manage.setField(1, finalBase)
             manage.setField(2, "synthetic-preset-key")
             assertEquals(listOf(existing), AppConfig.aiProviderList)
-            manage.clickText(false, app.getString(R.string.action_save))
+            manage.clickTag(false, "ai-provider-save-action")
             manage.await("explicit preset save") { AppConfig.aiProviderList.size == 2 }
             val saved = AppConfig.aiProviderList.single { it.id != existing.id }
             assertEquals(finalName, saved.name)
@@ -399,7 +362,7 @@ class NativeAiProviderPresetTest {
             assertEquals("synthetic-preset-key", saved.apiKey)
             assertEquals(listOf(oldModel), AppConfig.aiModelConfigList)
             // A second save in the same editor must update this ID, not add another.
-            manage.clickText(false, app.getString(R.string.action_save))
+            manage.clickTag(false, "ai-provider-save-action")
             assertEquals(listOf(existing, saved), AppConfig.aiProviderList)
             manage.activity.onBackPressedDispatcher.onBackPressed()
             manage.awaitListActive()
@@ -421,18 +384,18 @@ class NativeAiProviderPresetTest {
             // The actual Save must refuse this aliased duplicate too.
             manage.setField(1, existing.baseUrl.removeSuffix("/v1"))
             manage.setField(2, existing.apiKey)
-            manage.clickText(false, app.getString(R.string.action_save))
+            manage.clickTag(false, "ai-provider-save-action")
             assertEquals(savedProviders, AppConfig.aiProviderList)
             manage.setField(1, "https://custom.invalid/v1")
             manage.setField(2, "synthetic-custom-key")
             manage.activity.onBackPressedDispatcher.onBackPressed()
-            manage.await("discard confirmation") { manage.modalText(app.getString(R.string.ai_editor_discard_title)) }
-            manage.clickText(true, app.getString(R.string.cancel))
+            manage.await("discard confirmation") { manage.modalShowing() && manage.modalText(manage.modalLabel(R.string.ai_editor_discard_title)) }
+            manage.clickText(true, manage.modalLabel(R.string.cancel))
             manage.await("discard cancelled") { !manage.modalShowing() }
             assertEquals("Uncommitted custom fixture", manage.field(0))
             manage.activity.onBackPressedDispatcher.onBackPressed()
-            manage.await("discard confirmation again") { manage.modalText(app.getString(R.string.ai_editor_discard_title)) }
-            manage.clickText(true, app.getString(R.string.ai_editor_discard))
+            manage.await("discard confirmation again") { manage.modalShowing() && manage.modalText(manage.modalLabel(R.string.ai_editor_discard_title)) }
+            manage.clickText(true, manage.modalLabel(R.string.ai_editor_discard))
             manage.awaitListActive()
             manage.await("custom editor returned to same list") { manage.hasTag(false, "ai-provider-row-${existing.id}") }
             assertFalse(manage.activity.isFinishing)
@@ -450,6 +413,9 @@ class NativeAiProviderPresetTest {
             val baseUrl = server.url("/v1").toString()
             val intent = Intent(app, AiProviderEditActivity::class.java).putExtra(AiProviderEditActivity.EXTRA_PRESET_ID, local.id)
             Host(Robolectric.buildActivity(AiProviderEditActivity::class.java, intent).setup()).use { edit ->
+                edit.await("direct editor actual config and Save viewport") {
+                    edit.configPaneReady()
+                }
                 assertEquals(local.name, edit.field(0))
                 assertEquals(local.baseUrl, edit.field(1))
                 edit.setField(0, "Loopback fixture")
@@ -457,18 +423,18 @@ class NativeAiProviderPresetTest {
                 edit.setField(2, "fixture-loopback-key")
                 assertEquals(0, server.requestCount)
                 assertEquals(listOf(existing), AppConfig.aiProviderList)
-                edit.clickText(false, app.getString(R.string.action_save))
+                edit.clickTag(false, "ai-provider-save-action")
                 edit.await("explicit local save") { AppConfig.aiProviderList.size == 2 }
                 val scope = AppConfig.aiProviderList.single { it.id != existing.id }
                 assertEquals(0, server.requestCount)
-                edit.clickText(false, app.getString(R.string.ai_model_manage))
+                edit.clickTag(false, "ai-provider-model-tab")
                 // Separate real tab selection/viewport admission from clicking
                 // the bottom action; never treat a consumed semantics click as
                 // proof that a guarded navigation actually occurred.
                 edit.awaitModelPane()
                 fun fetch() {
                     edit.clickTaggedText("ai-provider-fetch-action",
-                        app.getString(R.string.ai_fetch_models), opensModal = true)
+                        edit.rootText(R.string.ai_fetch_models), opensModal = true)
                 }
                 fun response(vararg ids: String) = MockResponse().setHeader("Content-Type", "application/json")
                     .setBody(ids.joinToString(prefix = "{\"data\":[", postfix = "]}") { "{\"id\":\"$it\"}" })
@@ -477,7 +443,7 @@ class NativeAiProviderPresetTest {
                 edit.await("live fetched list") { edit.modalText("fixture-A") && edit.modalText("fixture-B") }
                 edit.clickText(true, "fixture-A", long = true)
                 edit.clickText(true, "fixture-B")
-                edit.clickText(true, app.getString(R.string.ai_fetch_models_add_selected, 2))
+                edit.clickText(true, edit.modalLabel(R.string.ai_fetch_models_add_selected, 2))
                 edit.await("actual selected fetched models saved") {
                     AppConfig.aiModelConfigList.count { it.providerId == scope.id } == 2 && !edit.modalShowing()
                 }

@@ -12,9 +12,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.currentStateAsState
 import io.legado.app.R
 import io.legado.app.constant.EventBus
 import io.legado.app.help.ai.AiChatService
@@ -57,6 +60,25 @@ internal class AiProviderEditorController(
         !host.supportFragmentManager.isStateSaved &&
         host.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
     private fun active(): Boolean = ownerActive() && interactionAllowed()
+
+    private fun actionBlockReason(): String? = when {
+        !ownerActive() -> when {
+            detached || !session.owns(lease) || !entryActive() -> "owner"
+            host.supportFragmentManager.isStateSaved -> "state-saved"
+            !host.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) -> "host-lifecycle"
+            else -> "host-inactive"
+        }
+        !interactionAllowed() -> "scene"
+        fetchingModels -> "fetch"
+        ownedDialog != null -> "modal"
+        else -> null
+    }
+
+    private fun logGate(action: String, reason: String) {
+        // Bounded categories only. No provider identifiers, names, URLs,
+        // draft values, secrets, headers or exceptions.
+        android.util.Log.d("AiProviderOwner", "action=" + action + " gate=" + reason)
+    }
     private var waitDialog: WaitDialog? = null
     private var fetchingModels by mutableStateOf(false)
     private var modelSelectionActive by mutableStateOf(false)
@@ -212,12 +234,15 @@ internal class AiProviderEditorController(
     // ── Root Composable ──────────────────────────────────────────────────────
 
     @Composable
-    fun Render(nested: Boolean = false) {
+    fun Render(nested: Boolean = false, entryInteractive: Boolean = true) {
         val tabLabels = listOf(
             stringResource(R.string.ai_provider_config),
             stringResource(R.string.ai_model_manage)
         )
         val isModelTab = currentTab == TAB_MODEL
+        val hostLifecycleState by host.lifecycle.currentStateAsState()
+        val tabEnabled = entryInteractive && hostLifecycleState.isAtLeast(Lifecycle.State.RESUMED) &&
+            actionBlockReason() == null
 
         Column(modifier = Modifier.fillMaxSize().then(if (nested) Modifier.statusBarsPadding() else Modifier)) {
             // Title bar
@@ -233,6 +258,7 @@ internal class AiProviderEditorController(
             AiProviderTabBar(
                 tabs = tabLabels,
                 selectedIndex = if (isModelTab) 1 else 0,
+                enabled = tabEnabled,
                 onTabSelected = { index ->
                     switchTab(if (index == 1) TAB_MODEL else TAB_CONFIG)
                 }
@@ -291,7 +317,8 @@ internal class AiProviderEditorController(
                     onClick = { saveProvider(showToast = true) },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 16.dp),
+                        .padding(horizontal = 16.dp, vertical = 16.dp)
+                        .testTag("ai-provider-save-action"),
                     primary = true,
                     cornerRadius = style.panelRadius
                 )
@@ -302,7 +329,7 @@ internal class AiProviderEditorController(
     // ── Tab switching ────────────────────────────────────────────────────────
 
     private fun switchTab(tab: String) {
-        if (!active() || fetchingModels || ownedDialog != null) return
+        actionBlockReason()?.let { logGate("tab", it); return }
         if (tab != currentTab) {
             ++modalGeneration
             modelSelectionActive = false
@@ -310,6 +337,7 @@ internal class AiProviderEditorController(
         }
         if (tab == TAB_MODEL && currentSavedProvider() == null) return
         currentTab = tab
+        logGate("tab", "selected")
         updateBackGuard()
         if (tab == TAB_MODEL) reloadModels()
     }
@@ -348,7 +376,10 @@ internal class AiProviderEditorController(
     private fun draftMatches(scope: AiProviderConfig): Boolean = session.draftMatches(scope)
 
     private fun saveProvider(showToast: Boolean) {
-        if (!active() || fetchingModels || currentTab != TAB_CONFIG) return
+        if (!active() || fetchingModels || currentTab != TAB_CONFIG) {
+            logGate("save", actionBlockReason() ?: "not-config")
+            return
+        }
         val token = beginModal()
         val name = providerName.trim()
         val baseUrl = providerBaseUrl.trim()
@@ -440,10 +471,12 @@ internal class AiProviderEditorController(
     private fun currentSavedProvider(): AiProviderConfig? {
         val saved = loadedProvider
         if (saved == null || providerId == null || !draftMatches(saved)) {
+            logGate("saved-provider", "unsaved-or-dirty")
             host.toastOnUi(R.string.ai_preset_save_before_models)
             return null
         }
         if (currentProvider() != saved) {
+            logGate("saved-provider", "stale")
             host.toastOnUi(R.string.ai_preset_stale)
             reloadModels()
             return null

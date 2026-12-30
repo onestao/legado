@@ -24,7 +24,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import io.legado.app.ui.book.character.compose.KnowledgeNativeTabs
 import androidx.compose.runtime.saveable.rememberSaveable
 
 import androidx.compose.foundation.lazy.items
@@ -38,6 +37,9 @@ import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRowDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -102,16 +104,49 @@ fun AppDialogTitleBar(title: String) {
 
 // ── Tab Bar ──────────────────────────────────────────────────────────────────
 
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun AiProviderTabBar(
     tabs: List<String>,
     selectedIndex: Int,
+    enabled: Boolean,
     onTabSelected: (Int) -> Unit
 ) {
-    KnowledgeNativeTabs(tabs, selectedIndex, onTabSelected, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
-    // This provider route intentionally keeps explicit tab selection: existing switchTab saves
-    // and validates the provider before exposing model manage. A casual swipe must not initiate that.
-
+    if (tabs.isEmpty()) return
+    val style = rememberAppDialogStyle()
+    val page = io.legado.app.ui.widget.compose.rememberAppManagementPalette().settings.page
+    val index = selectedIndex.coerceIn(0, tabs.lastIndex)
+    // One actual selectable Tab in both palettes. Accessibility reflects
+    // controller state, not a second semantics overlay. No implicit draft save.
+    PrimaryTabRow(
+        selectedTabIndex = index,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        containerColor = page,
+        contentColor = style.accent,
+        indicator = {
+            TabRowDefaults.PrimaryIndicator(
+                modifier = Modifier.tabIndicatorOffset(index, matchContentSize = true),
+                color = style.accent
+            )
+        }
+    ) {
+        tabs.forEachIndexed { i, label ->
+            Tab(
+                selected = i == index,
+                enabled = enabled,
+                onClick = { onTabSelected(i) },
+                modifier = Modifier.heightIn(min = 48.dp).testTag(
+                    if (i == 0) "ai-provider-config-tab" else "ai-provider-model-tab"
+                ),
+                selectedContentColor = style.accent,
+                unselectedContentColor = style.secondaryText,
+                text = {
+                    Text(label, maxLines = 2, fontFamily = style.bodyFontFamily,
+                        fontWeight = if (i == index) FontWeight.SemiBold else FontWeight.Normal)
+                }
+            )
+        }
+    }
 }
 
 // ── Provider Config Tab ──────────────────────────────────────────────────────

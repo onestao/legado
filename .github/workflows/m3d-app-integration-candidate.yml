@@ -16,15 +16,15 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 11
+          fetch-depth: 12
           persist-credentials: false
       - name: Verify immutable candidate scope
         shell: bash
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = 62e9f486ea4674362213c332ef11bafad123ba2e
-          test "$(git rev-parse HEAD^^^^^^^^^^)" = 548e7b213eaafba3d8d924ccf526be1c80b84590
+          test "$(git rev-parse HEAD^)" = 002a872a79f51d6686f754e0892aff806c0e88eb
+          test "$(git rev-parse HEAD^^^^^^^^^^^)" = 548e7b213eaafba3d8d924ccf526be1c80b84590
           mkdir -p m3d-integration-results
           git rev-parse HEAD HEAD^{tree} > m3d-integration-results/identity.txt
           git diff --name-status 548e7b213eaafba3d8d924ccf526be1c80b84590 HEAD > m3d-integration-results/scope.txt
@@ -70,7 +70,7 @@ jobs:
           set -euo pipefail
           bash ./gradlew :app:dependencies --configuration appDebugRuntimeClasspath --console=plain > m3d-integration-results/runtime-graph.txt
           ! grep -q 'FAILED' m3d-integration-results/runtime-graph.txt
-      - name: Compile actual AI Nav3 interaction and independent device fixture
+      - name: Compile coherent AI Nav3 owner and exact isolated migration fixture
         shell: bash
         env:
           NATIVE_QA_JAVA_HOME: ${{ steps.native_qa_java.outputs.path }}
@@ -95,7 +95,7 @@ jobs:
           elif (( status != 0 )); then
             exit "$status"
           fi
-          printf '%s\n' 'AI_NAV3_REAL_INTERACTION_FIXTURE_COMPILED_NOT_DEVICE_OR_RELEASE' > m3d-integration-results/compile-status.txt
+          printf '%s\n' 'AI_NAV3_OWNER_AND_MIGRATION_FIXTURE_COMPILED_NOT_DEVICE_OR_RELEASE' > m3d-integration-results/compile-status.txt
       - name: Retain signed test pair and exact identity
         if: always()
         shell: bash
