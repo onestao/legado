@@ -730,10 +730,6 @@ private fun ReadMenuButton(
                 AppCompatImageView(context).apply {
                     layoutParams = android.view.ViewGroup.LayoutParams(22.dpToPx(), 22.dpToPx())
                     scaleType = ImageView.ScaleType.CENTER_INSIDE
-                    setImageDrawable(
-                        ReadMenuButtonIconHelper.drawable(context, ref, iconRes, customIconPath)
-                    )
-                    setColorFilter(style.primaryText.toArgb(), PorterDuff.Mode.SRC_IN)
                 }
             },
             update = { imageView ->

@@ -20,7 +20,6 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.viewinterop.AndroidView
 import io.legado.app.BuildConfig
 import io.legado.app.lib.theme.UiGlassBlurStrength
-import io.legado.app.lib.theme.safeReaderGlassTint
 import io.legado.app.ui.book.read.config.ReaderSheetStyle
 import io.legado.app.ui.widget.StableLiquidGlassView
 import io.legado.app.ui.widget.ReaderMenuDirectionalMotion
@@ -324,7 +323,7 @@ internal fun readerMenuGlassTint(style: AppDialogStyle, requestedAlpha: Float, r
     val controls = listOf(style.accent, style.primaryText)
     return if (requestedOpacity == null) safeBackdropTint(style.surface.copy(alpha = 1f),
         texts, requestedAlpha, controlForegrounds = controls)
-    else safeReaderGlassTint(style.surface, requestedOpacity, texts, controls)
+    else readerMenuBareGlassTint(style.surface, requestedOpacity, texts, controls)
 }
 
 internal data class ReaderMenuGlassAppearance(

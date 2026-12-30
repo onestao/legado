@@ -579,18 +579,22 @@ class ReadMenu @JvmOverloads constructor(
     // exposed frame commit. No source mutation, simulated readiness, or release option.
     private class FaultCommitTicket(val epoch:Long,val motion:ReaderMenuDirectionalMotion,val observer:ViewTreeObserver) {
         lateinit var callback:Runnable
-        var drawn=false
+        var drawnFraction:Float?=null
+        var injectionListener:ViewTreeObserver.OnPreDrawListener?=null
     }
     private var faultTicket:FaultCommitTicket?=null
     private var faultStatus=0 // 0 not observed, 1 armed, 2 top actually invalid, 3 rejected, 4 canceled
     private fun cancelFaultCommit() {
         val old=faultTicket;faultTicket=null
-        if(old!=null&&old.observer.isAlive)old.observer.unregisterFrameCommitCallback(old.callback)
+        if(old!=null&&old.observer.isAlive) {
+            old.observer.unregisterFrameCommitCallback(old.callback)
+            old.injectionListener?.let{old.observer.removeOnPreDrawListener(it)}
+        }
         if(faultStatus==1)faultStatus=4
     }
     private fun armFaultCommit(motion:ReaderMenuDirectionalMotion) {
         if(!io.legado.app.BuildConfig.DEBUG||manualOpticsMode!=ReaderManualOpticsGate.Mode.FAULT||
-            faultStatus!=0||!motion.motionProofRequired||motion.fraction<=0f||motion.fraction>=1f||
+            faultStatus!=0||!motion.motionProofRequired||motion.fraction<=0f||
             !directionalHasExposedPixels(motion)||closeEpoch!=null||!isHardwareAccelerated)return
         val observer=viewTreeObserver
         if(!observer.isAlive)return
@@ -598,18 +602,55 @@ class ReadMenu @JvmOverloads constructor(
         ticket.callback=Runnable {
             post {
                 if(faultTicket!==ticket)return@post
-                faultTicket=null
-                if(!ticket.drawn||!presentationStarted||ticket.epoch!=presentationEpoch||activeDirectionalMotion!==motion||
-                    manualOpticsMode!=ReaderManualOpticsGate.Mode.FAULT||closeEpoch!=null||
-                    openingPhase!=ReaderMenuOpeningPhase.GLASS||!motion.motionProofRequired||motion.fraction>=1f) {
-                    faultStatus=3
-                } else {
-                    val result=motion.injectTopFaultOnce()
-                    faultStatus=if(result!=null&&!result.topCurrentAfter&&result.bottomCurrentAfter)2 else 3
-                    android.util.Log.d("LegadoManualOptics","scope=13 stage=4 mode=3 epoch=$presentationEpoch fault=$faultStatus " +
-                        "beforeBoth=${if(result!=null)1 else 0} topAfter=${if(result?.topCurrentAfter==true)1 else 0} bottomAfter=${if(result?.bottomCurrentAfter==true)1 else 0}")
-                    postInvalidateOnAnimation()
+                val fraction=ticket.drawnFraction
+                if(fraction==null||!faultCommitScopeCurrent(ticket)) {
+                    cancelFaultCommit();faultStatus=3
+                    return@post
                 }
+                // A confirmed exposed frame is valid even if the animator
+                // completes before the render-thread receipt reaches main.
+                // Do not extend animation or hold regular controls for receipt.
+                val listener=ViewTreeObserver.OnPreDrawListener {
+                    if(faultTicket!==ticket) true
+                    else if(!faultCommitScopeCurrent(ticket)) {
+                        cancelFaultCommit();faultStatus=3
+                        true
+                    } else if(!motion.allCurrent()) {
+                        // Wait for actual native current geometry, bounded by
+                        // ticket timeout; no invented proof or forced capture.
+                        postInvalidateOnAnimation()
+                        true
+                    } else {
+                        val settled=motion.fraction==1f&&directionalAnimator==null
+                        val injectionFraction=motion.fraction
+                        cancelFaultCommit()
+                        motion.motionProofRequired=true
+                        setDirectionalInputBlocked(true)
+                        val result=motion.injectTopFaultOnce()
+                        faultStatus=if(result!=null&&!result.topCurrentAfter&&result.bottomCurrentAfter)2 else 3
+                        android.util.Log.d("LegadoManualOptics","scope=13 stage=4 mode=3 epoch=$presentationEpoch fault=$faultStatus " +
+                            "receiptMilli=${(fraction*1000f).roundToInt()} injectionMilli=${(injectionFraction*1000f).roundToInt()} " +
+                            "postSettle=${if(settled)1 else 0} beforeBoth=${if(result!=null)1 else 0} " +
+                            "topAfter=${if(result?.topCurrentAfter==true)1 else 0} bottomAfter=${if(result?.bottomCurrentAfter==true)1 else 0}")
+                        if(result==null) {
+                            if(settled){motion.motionProofRequired=false;setDirectionalInputBlocked(false)}
+                            true
+                        } else {
+                            // No traversal with a deliberately invalidated rail.
+                            // Normal pair recovery, not a special diagnostic bypass,
+                            // decides the next frame. Reset only the log receipt.
+                            manualOpticsSettledLogged=false
+                            armRegularMotionGuard()
+                            postInvalidateOnAnimation()
+                            false
+                        }
+                    }
+                }
+                ticket.injectionListener=listener
+                if(ticket.observer.isAlive) {
+                    ticket.observer.addOnPreDrawListener(listener)
+                    postInvalidateOnAnimation()
+                } else {cancelFaultCommit();faultStatus=3}
             }
         }
         faultTicket=ticket;faultStatus=1
@@ -618,6 +659,12 @@ class ReadMenu @JvmOverloads constructor(
             if(faultTicket===ticket){cancelFaultCommit();faultStatus=3}
         },500L)
     }
+
+    private fun faultCommitScopeCurrent(ticket:FaultCommitTicket):Boolean =
+        presentationStarted&&ticket.epoch==presentationEpoch&&activeDirectionalMotion===ticket.motion&&
+            manualOpticsMode==ReaderManualOpticsGate.Mode.FAULT&&closeEpoch==null&&
+            openingPhase==ReaderMenuOpeningPhase.GLASS&&regularDirectionalExposed&&
+            !ticket.motion.pairLatched&&isAttachedToWindow&&isShown
 
     private fun stopDirectionalAnimator() {
         clearRegularMotionGuard()
@@ -1618,7 +1665,8 @@ class ReadMenu @JvmOverloads constructor(
         if(directional?.regularRecovery==true&&canvas.isHardwareAccelerated&&exposed) {
             regularDirectionalExposed=true
             faultTicket?.takeIf{it.motion===directional&&it.epoch==presentationEpoch&&
-                openingPhase==ReaderMenuOpeningPhase.GLASS&&directional.fraction>0f&&directional.fraction<1f}?.drawn=true
+                it.drawnFraction==null&&openingPhase==ReaderMenuOpeningPhase.GLASS&&directional.fraction>0f}
+                ?.drawnFraction=directional.fraction
         }
         if (io.legado.app.BuildConfig.DEBUG && visibility == VISIBLE && committedFrame != null && exposed) {
             visibleDraws++
@@ -1649,7 +1697,6 @@ class ReadMenu @JvmOverloads constructor(
             (canvas.isHardwareAccelerated||openingPhase!=ReaderMenuOpeningPhase.GLASS) &&
             (directional.motionProofRequired||directionalInputBlocked||regularMotionGuard!=null)) {
             directional.motionProofRequired=false
-            cancelFaultCommit()
             clearRegularMotionGuard()
             setDirectionalInputBlocked(false)
         }
