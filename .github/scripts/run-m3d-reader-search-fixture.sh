@@ -9,10 +9,106 @@ reader_marker_owned=0
 reader_marker_cleaned=0
 reader_marker_cleanup_attempted=0
 reader_output=files/visual-device-instrumentation/reader-search-route
-reader_offline() {
+# Reader-only diagnostics. The exact Kotlin requireOwner() guards and the
+# common host namespace / guest-offline gates are NOT changed.
+reader_hold() {
+  printf 'HOLD_READER_PREFLIGHT: %s\n' "$1" | tee "$OUT/reader-preflight-error.txt" "$OUT/device-status.txt" >&2
+  exit 1
+}
+reader_observe() {
+  # Only call with a known nonsecret, scalar fixture property, never the nonce.
+  printf '%s\t%s\t%s\n' "$1" "$2" "$3" | tee -a "$OUT/reader-preflight-checks.tsv"
+}
+reader_require() {
+  local label=$1 expected=$2 actual=$3
+  reader_observe "$label" "expected=$expected" "actual=$actual"
+  [[ "$actual" == "$expected" ]] || reader_hold "$label did not match"
+}
+reader_read() {
+  local value
+  value=$(timeout 8 "${A[@]}" shell "$@" | tr -d '\r') || reader_hold "Cannot read guest preflight property ($*)"
+  printf '%s' "$value"
+}
+reader_base_offline() {
+  local stage=$1 serials abi route4 route6
+  # Explicit per-check evidence before original strict offline() recheck.
+  serials=$(timeout 8 adb devices | awk 'NR>1 && $2=="device" {print $1}') || reader_hold "$stage cannot enumerate devices"
+  reader_require "$stage isolated emulator serial" "$SERIAL" "$serials"
+  reader_require "$stage API" 36 "$(reader_read getprop ro.build.version.sdk)"
+  reader_require "$stage emulator" 1 "$(reader_read getprop ro.kernel.qemu)"
+  abi=$(reader_read getprop ro.product.cpu.abilist64)
+  reader_observe "$stage ABI64" expected-x86_64 "$abi"
+  grep -Eq '(^|,)x86_64(,|$)' <<< "$abi" || reader_hold "$stage unexpected ABI"
+  reader_require "$stage airplane" 1 "$(reader_read settings get global airplane_mode_on)"
+  route4=$(reader_read ip -4 route show default); route6=$(reader_read ip -6 route show default)
+  reader_require "$stage IPv4 default route" '' "$route4"
+  reader_require "$stage IPv6 default route" '' "$route6"
+  reader_observe "$stage host namespace" required 'checking original gate'
+  # Standalone invocation preserves errexit inside common offline().
+  # Never wrap this function in || (would suppress inner test failures).
   offline
-  test "$("${A[@]}" shell settings get global wifi_on | tr -d '\r')" = 0
-  test "$("${A[@]}" shell settings get global mobile_data | tr -d '\r')" = 0
+  reader_observe "$stage original offline gate" required PASS
+}
+reader_radio_values() {
+  reader_wifi=$(reader_read settings get global wifi_on)
+  reader_mobile=$(reader_read settings get global mobile_data)
+}
+reader_active_default() {
+  # Only record the single default-network status line, not other guest data.
+  timeout 12 "${A[@]}" shell dumpsys connectivity | tr -d '\r' | grep '^Active default network:' || reader_hold 'Cannot verify guest active default network'
+}
+reader_wifi_status() {
+  timeout 8 "${A[@]}" shell cmd wifi status | tr -d '\r' | grep '^Wifi is ' || reader_hold 'Cannot verify Wi-Fi service enabled state'
+}
+reader_prepare_radios() {
+  # Prior common boot already disabled both services and proved no routes.
+  # Android can leave the global mobile_data key unset (per-subscription
+  # user-data setting) even when actually offline. Official AOSP harnesses
+  # prepare a disposable guest with settings put global mobile_data 0 plus
+  # svc data disable. Do it only on actual nonzero/unset key, one action each.
+  reader_base_offline before-radio-preparation
+  reader_radio_values
+  reader_observe 'initial wifi_on' expected-0 "$reader_wifi"
+  reader_observe 'initial mobile_data' expected-0 "$reader_mobile"
+  case "$reader_wifi" in 0|1|2|3|null) ;; *) reader_hold 'Unknown initial Wi-Fi setting';; esac
+  case "$reader_mobile" in 0|1|null) ;; *) reader_hold 'Unknown initial mobile-data setting';; esac
+  if [[ "$reader_mobile" != 0 ]]; then
+    reader_observe 'mobile_data action' one-time 'settings 0 then real svc data disable'
+    timeout 8 "${A[@]}" shell settings put global mobile_data 0 >> "$OUT/reader-radio-actions.txt" 2>&1 || reader_hold 'Cannot persist explicit mobile data off'
+    timeout 8 "${A[@]}" shell svc data disable >> "$OUT/reader-radio-actions.txt" 2>&1 || reader_hold 'Cannot disable actual cellular data service'
+  fi
+  if [[ "$reader_wifi" != 0 ]]; then
+    reader_observe 'wifi_on action' one-time 'real svc wifi disable then settings 0'
+    timeout 8 "${A[@]}" shell svc wifi disable >> "$OUT/reader-radio-actions.txt" 2>&1 || reader_hold 'Cannot disable actual Wi-Fi service'
+    timeout 8 "${A[@]}" shell settings put global wifi_on 0 >> "$OUT/reader-radio-actions.txt" 2>&1 || reader_hold 'Cannot persist explicit Wi-Fi off'
+  fi
+  # Allow the service transition to settle once, with read-only checks only.
+  # No repeated writes, no airplane mode toggling, no route/security bypass.
+  for _ in 1 2 3 4 5; do
+    reader_radio_values
+    wifi_state=$(reader_wifi_status)
+    active_default=$(reader_active_default)
+    reader_observe 'settling wifi_on' expected-0 "$reader_wifi"
+    reader_observe 'settling mobile_data' expected-0 "$reader_mobile"
+    reader_observe 'settling Wi-Fi service' expected-disabled "$wifi_state"
+    reader_observe 'settling active default network' expected-none "$active_default"
+    if [[ "$reader_wifi" == 0 && "$reader_mobile" == 0 && "$wifi_state" == 'Wifi is disabled' && "$active_default" == 'Active default network: none' ]]; then
+      reader_base_offline after-radio-preparation
+      return 0
+    fi
+    sleep 1
+  done
+  reader_hold 'Explicit radio-off keys/service/default network did not settle after the single bounded preparation'
+}
+reader_offline() {
+  local stage=${1:-reader-offline-recheck} wifi_state active_default
+  reader_base_offline "$stage"
+  reader_radio_values
+  reader_require "$stage wifi_on" 0 "$reader_wifi"
+  reader_require "$stage mobile_data" 0 "$reader_mobile"
+  wifi_state=$(reader_wifi_status); active_default=$(reader_active_default)
+  reader_require "$stage actual Wi-Fi service" 'Wifi is disabled' "$wifi_state"
+  reader_require "$stage active default network" 'Active default network: none' "$active_default"
 }
 reader_marker_cleanup() {
   # Only erase this exact synthetic marker if still equal to its generated
@@ -58,20 +154,25 @@ collect_reader_evidence() {
 }
 COLLECTOR=collect_reader_evidence
 phase reader-owner-preflight
-reader_offline
+reader_prepare_radios
 # The test itself checks fingerprint/model, actual target UID, animator state,
 # no active TTS services, empty books, owner marker and offline route state.
-fingerprint=$("${A[@]}" shell getprop ro.build.fingerprint | tr -d '\r')
-model=$("${A[@]}" shell getprop ro.product.model | tr -d '\r')
-[[ "${fingerprint,,}" == *generic* || "${model,,}" == *sdk* ]]
+fingerprint=$(reader_read getprop ro.build.fingerprint)
+model=$(reader_read getprop ro.product.model)
+reader_observe 'actual guest fingerprint' expected-generic-or-SDK-model "$fingerprint"
+reader_observe 'actual guest model' expected-generic-or-SDK-model "$model"
 printf 'model=%s\n' "$model" >> "$OUT/guest-identity.txt"
-uid=$("${A[@]}" shell run-as "$PKG" id -u | tr -d '\r')
-[[ "$uid" =~ ^[0-9]+$ ]]
-((uid>=10000 && uid<=19999))
-app_root=$("${A[@]}" shell run-as "$PKG" readlink -f . | tr -d '\r')
-[[ "$app_root" == "/data/user/0/$PKG" || "$app_root" == "/data/data/$PKG" ]]
+[[ "${fingerprint,,}" == *generic* || "${model,,}" == *sdk* ]] || reader_hold 'Actual guest fingerprint/model does not meet unchanged Kotlin contract'
+uid=$(reader_read run-as "$PKG" id -u)
+reader_observe 'target package UID' expected-10000-19999 "$uid"
+[[ "$uid" =~ ^[0-9]+$ ]] || reader_hold 'Invalid target package UID'
+((uid>=10000 && uid<=19999)) || reader_hold 'Target package UID outside required range'
+app_root=$(reader_read run-as "$PKG" readlink -f .)
+reader_observe 'target private root' required-exact "$app_root"
+[[ "$app_root" == "/data/user/0/$PKG" || "$app_root" == "/data/data/$PKG" ]] || reader_hold 'Wrong target private root'
 # Do not modify display/animation scale or pre-existing preferences.
-anim=$("${A[@]}" shell settings get global animator_duration_scale | tr -d '\r')
+anim=$(reader_read settings get global animator_duration_scale)
+reader_observe 'animator setting' default-null-or-positive "$anim"
 python3 - "$anim" <<'PYANIM'
 import math,sys
 # Actual prior API36 guest has no explicit setting (null), not zero.
@@ -80,19 +181,22 @@ s=sys.argv[1]
 if s!='null':
     v=float(s); assert math.isfinite(v) and v>0
 PYANIM
-timeout 5 "${A[@]}" shell run-as "$PKG" test '!' -e reader-search-route-owner
-timeout 5 "${A[@]}" shell run-as "$PKG" test '!' -L reader-search-route-owner
+timeout 5 "${A[@]}" shell run-as "$PKG" test '!' -e reader-search-route-owner || reader_hold 'Existing marker or marker check failed'
+timeout 5 "${A[@]}" shell run-as "$PKG" test '!' -L reader-search-route-owner || reader_hold 'Existing marker symlink or marker check failed'
+reader_observe 'owner marker absent and nonsymlink' required PASS
 reader_owner=$(python3 -c 'import secrets; print(secrets.token_hex(24))')
-[[ "$reader_owner" =~ ^[a-f0-9]{48}$ ]]
+[[ "$reader_owner" =~ ^[a-f0-9]{48}$ ]] || reader_hold 'Synthetic nonce generation failed'
 # Cold app process not started. Only create exact private marker via run-as.
+# Never put the actual nonce into diagnostics.
 reader_marker_owned=1
-printf '%s' "$reader_owner" | timeout 10 "${A[@]}" shell -T "run-as $PKG sh -c 'umask 077; test ! -e reader-search-route-owner && test ! -L reader-search-route-owner && cat > reader-search-route-owner'"
-test "$(timeout 5 "${A[@]}" shell run-as "$PKG" stat -c %s reader-search-route-owner | tr -d '\r')" = 48
-test "$(timeout 5 "${A[@]}" shell run-as "$PKG" readlink -f reader-search-route-owner | tr -d '\r')" = "$app_root/reader-search-route-owner"
-test "$(timeout 5 "${A[@]}" exec-out run-as "$PKG" cat reader-search-route-owner)" = "$reader_owner"
+printf '%s' "$reader_owner" | timeout 10 "${A[@]}" shell -T "run-as $PKG sh -c 'umask 077; test ! -e reader-search-route-owner && test ! -L reader-search-route-owner && cat > reader-search-route-owner'" || reader_hold 'Cannot create isolated marker'
+reader_require 'owner marker bytes' 48 "$(reader_read run-as "$PKG" stat -c %s reader-search-route-owner)"
+reader_require 'owner marker canonical file' "$app_root/reader-search-route-owner" "$(reader_read run-as "$PKG" readlink -f reader-search-route-owner)"
+test "$(timeout 5 "${A[@]}" exec-out run-as "$PKG" cat reader-search-route-owner)" = "$reader_owner" || reader_hold 'Marker nonce readback mismatch'
+reader_observe 'owner nonce readback' required PASS
 printf 'UID=%s, synthetic marker created in exact private target root, bytes=48. Nonce not retained.\n' "$uid" > "$OUT/reader-owner-verified.txt"
 phase reader-offline-instrumentation
-reader_offline
+reader_offline before-instrumentation
 fixture_started=1
 set +e
 timeout 600 "${A[@]}" shell am instrument -w -r -e class "$METHOD" \
@@ -159,7 +263,7 @@ for fmt in ('txt','umd'):
     print(fmt,'actual route/scroll optical and movement evidence PASS',sizes,o)
 PYREADER
 (cd "$OUT/reader-search" && find . -type f \( -name '*.png' -o -name '*.json' -o -name '*.txt' \) -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
-reader_offline
+reader_offline after-instrumentation
 reader_marker_cleanup
 "${A[@]}" shell ip -4 route show table all > "$OUT/guest-ipv4-after.txt"
 "${A[@]}" shell ip -6 route show table all > "$OUT/guest-ipv6-after.txt"

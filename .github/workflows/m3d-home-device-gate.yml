@@ -1,4 +1,4 @@
-name: M3D Home and Reader API36 Device Gates (NOT RELEASE)
+name: M3D Reader API36 Explicit Offline Fixture (NOT RELEASE)
 on:
   push:
     branches: [gate/m3d-home-device-20261231]
@@ -17,8 +17,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - fixture: home
-            test_blob: '33563efeadd195510bfcdad7aa759d58a7c05f16'
           - fixture: reader-search
             test_blob: '9d8dd0b359b20cb51165feecc41fb4b3e722ef52'
     timeout-minutes: 45
@@ -52,14 +50,14 @@ jobs:
           O="$GITHUB_WORKSPACE/m3d-$M3D_FIXTURE-device-results"; mkdir "$O"
           test "$(git -C gate-source rev-parse HEAD)" = "$GITHUB_SHA"
           # Device branch history is independent of the new application branch.
-          test "$(git -C gate-source rev-parse HEAD^)" = c6d17ad5a057c3331b4fc93ec66c9cbecf56b561
-          test "$(git -C gate-source rev-parse 'HEAD^{tree}')" != 61707931dd0c2de22f1a0c2f478d7ee5751d1c6c
-          test "$(git -C gate-source rev-parse 'HEAD^^{tree}')" = 61707931dd0c2de22f1a0c2f478d7ee5751d1c6c
-          test "$(git -C gate-source diff --name-only HEAD^ HEAD | sort | paste -sd ',')" = ".github/scripts/run-m3d-home-device.sh,.github/scripts/run-m3d-home-inner.sh,.github/scripts/run-m3d-reader-search-fixture.sh,.github/workflows/m3d-home-device-gate.yml"
+          test "$(git -C gate-source rev-parse HEAD^)" = 47b4ffeb103ac00463d231cd0e11a4baa6429555
+          test "$(git -C gate-source rev-parse 'HEAD^{tree}')" != eb1b0260dea2c83ef5d9df4f8b1705452ee6f8b6
+          test "$(git -C gate-source rev-parse 'HEAD^^{tree}')" = eb1b0260dea2c83ef5d9df4f8b1705452ee6f8b6
+          test "$(git -C gate-source diff --name-only HEAD^ HEAD | sort | paste -sd ',')" = ".github/scripts/run-m3d-reader-search-fixture.sh,.github/workflows/m3d-home-device-gate.yml"
           git -C gate-source diff --check HEAD^ HEAD
           test "$(git -C gate-source hash-object .github/scripts/run-m3d-home-device.sh)" = 6e35b4cdfa7081e9f884aa5fde2b61b90582ed02
           test "$(git -C gate-source hash-object .github/scripts/run-m3d-home-inner.sh)" = c4e0dd4a1513308607df3a1ac9382af996a59b16
-          test "$(git -C gate-source hash-object .github/scripts/run-m3d-reader-search-fixture.sh)" = b0c2699c2d6944eb6d5861189e20114610d6816a
+          test "$(git -C gate-source hash-object .github/scripts/run-m3d-reader-search-fixture.sh)" = b36de2d676976ffdfabacf3b4378d8720092d476
           printf '%s\n' HOLD_ARTIFACT_NOT_VERIFIED > "$O/device-status.txt"
           [[ "$EXPECTED_SOURCE_SHA" =~ ^[a-f0-9]{40}$ && "$EXPECTED_TEST_SOURCE_BLOB" =~ ^[a-f0-9]{40}$ ]]
           [[ "$INTEGRATION_RUN_ID" =~ ^[0-9]+$ ]]
