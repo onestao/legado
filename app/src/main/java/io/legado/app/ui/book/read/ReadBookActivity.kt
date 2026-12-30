@@ -421,6 +421,11 @@ class ReadBookActivity : BaseReadBookActivity(),
     private val isAutoPage
         get() = binding.readView.isAutoPage ||
             epubDirectAutoPager.isRunning
+    private data class SearchTarget(val book:Book,val result:SearchResult,val resultIndex:Int)
+    private class SearchSelectionCommit(val request:ReaderSearchNavigationState.Request<SearchTarget>,
+        val page:TextPage,val selectedStart:io.legado.app.ui.book.read.page.entities.TextPos,
+        val selectedText:String)
+    private val searchNavigation=ReaderSearchNavigationState<SearchTarget,SearchSelectionCommit>()
     override var isShowingSearchResult = false
     override var isSelectingSearchResult = false
         set(value) {
@@ -957,7 +962,18 @@ class ReadBookActivity : BaseReadBookActivity(),
         fullBack.attach()
     }
 
-    override fun directionalPreviewRoute(source: android.view.ViewGroup): (() -> Boolean)? {
+    override fun directionalPreviewRoute(source: android.view.ViewGroup): (() -> Boolean)? =
+        currentNativeChromeRoute(source, null)
+
+    override fun searchMaterialRoute(): Pair<android.view.ViewGroup, () -> Boolean>? {
+        val selection = searchNavigation.committed ?: return null
+        val source = binding.readContentContainer
+        val proof = currentNativeChromeRoute(source, selection) ?: return null
+        return source to proof
+    }
+
+    private fun currentNativeChromeRoute(source: android.view.ViewGroup,
+        searchSelection:SearchSelectionCommit?): (() -> Boolean)? {
         val book = ReadBook.book ?: return null
         val chapter = ReadBook.curTextChapter ?: return null
         val reader = binding.readView
@@ -967,6 +983,8 @@ class ReadBookActivity : BaseReadBookActivity(),
         val chapterIndex = ReadBook.durChapterIndex
         val pageIndex = ReadBook.durPageIndex
         val root = binding.root
+        val search = searchSelection != null
+        val chrome = if (search) binding.searchMenu else binding.readMenu
         // The captured route is the actually displayed native page, not
         // merely a book record or a completed chapter in the chapter cache.
         fun current(): Boolean {
@@ -979,7 +997,7 @@ class ReadBookActivity : BaseReadBookActivity(),
                 epubCoreActive || epubCoreLoading || isEpubCoreMode() ||
                 binding.epubReadView.isDirectMode || binding.epubReadView.isShown) return false
             if (source !== binding.readContentContainer || source.parent !== root ||
-                binding.readMenu.parent !== root || reader.parent !== source ||
+                chrome.parent !== root || reader.parent !== source ||
                 source !is io.legado.app.ui.widget.GlassContentRevisionSource ||
                 !root.isAttachedToWindow || !root.isHardwareAccelerated ||
                 !source.isAttachedToWindow || !source.isShown || !source.isHardwareAccelerated ||
@@ -990,12 +1008,24 @@ class ReadBookActivity : BaseReadBookActivity(),
                 pageView.width <= 0 || pageView.height <= 0) return false
             if (reader.isScroll || ChapterProvider.doublePage || page.doublePage ||
                 reader.pageDelegate !== delegate || delegate.isRunning || delegate.isStarted ||
-                delegate.isMoved || reader.isTextSelected || isAutoPage ||
-                binding.searchMenu.isShown || isShowingSearchResult || bottomDialog > 0 ||
+                delegate.isMoved || isAutoPage || bottomDialog > 0 ||
                 commentBrowserOpening || commentBrowserShowing ||
                 binding.readAiPanel.isShown || binding.readAiSummaryPanel.isShown ||
                 binding.readAloudPlayerPanel.isAnyOverlayActive() ||
                 BaseReadAloudService.isRun || io.legado.app.service.AudioPlayService.isRun) return false
+            if (searchSelection != null) {
+                // Only the committed search-owned selection may opt in.
+                // An unrelated selection, stale result, or different page is
+                // not the same native route, even when the URL is unchanged.
+                if (!binding.searchMenu.isShown || binding.readMenu.isShown ||
+                    !isCurrentSearchRequest(searchSelection.request) ||
+                    searchNavigation.committed !== searchSelection || page !== searchSelection.page ||
+                    !reader.isTextSelected || isSelectingSearchResult ||
+                    pageView.hasNativeSelection() || !pageView.hasSelection() ||
+                    pageView.selectedStartPage() !== page ||
+                    pageView.selectStartPos != searchSelection.selectedStart ||
+                    pageView.selectedText != searchSelection.selectedText) return false
+            } else if (reader.isTextSelected || binding.searchMenu.isShown || isShowingSearchResult) return false
             if (!chapter.isCompleted || chapter.chapter.bookUrl != book.bookUrl ||
                 chapter.chapter.index != chapterIndex || pageView.textPage !== page ||
                 page.textChapter !== chapter || page.index != pageIndex ||
@@ -4275,6 +4305,10 @@ class ReadBookActivity : BaseReadBookActivity(),
 
     override fun cancelSelect() {
         runOnUiThread {
+            if (isShowingSearchResult) {
+                searchNavigation.revoke()
+                binding.searchMenu.revokeSearchMaterial()
+            }
             binding.readView.cancelSelect()
             binding.epubReadView.cancelSelect()
         }
@@ -5252,6 +5286,8 @@ class ReadBookActivity : BaseReadBookActivity(),
                 binding.searchMenu.runMenuOut { exitSearchMenu() }
                 return
             }
+            searchNavigation.revoke()
+            binding.searchMenu.revokeSearchMaterial()
             isShowingSearchResult = false
             binding.searchMenu.invalidate()
             binding.searchMenu.invisible()
@@ -6044,6 +6080,8 @@ class ReadBookActivity : BaseReadBookActivity(),
     /* 全文搜索跳转 */
     override fun navigateToSearch(searchResult: SearchResult, index: Int) {
         if (isEpubCoreMode()) {
+            searchNavigation.revoke()
+            binding.searchMenu.revokeSearchMaterial()
             skipToChapter(searchResult.chapterIndex)
             return
         }
@@ -6193,41 +6231,84 @@ class ReadBookActivity : BaseReadBookActivity(),
         }
     }
 
+    private fun isCurrentSearchRequest(request:ReaderSearchNavigationState.Request<SearchTarget>):Boolean {
+        val target=request.target
+        return searchNavigation.isCurrent(request) && isShowingSearchResult &&
+            ReadBook.book === target.book && viewModel.searchResultIndex == target.resultIndex &&
+            viewModel.searchContentQuery == target.result.query &&
+            binding.searchMenu.selectedSearchResult === target.result
+    }
+
     /* 全文搜索跳转 */
     private fun skipToSearch(searchResult: SearchResult) {
+        val book=ReadBook.book ?: return
+        val request=searchNavigation.begin(SearchTarget(book,searchResult,viewModel.searchResultIndex))
+        binding.searchMenu.revokeSearchMaterial()
         if (searchResult.chapterIndex != ReadBook.durChapterIndex) {
             viewModel.openChapter(searchResult.chapterIndex) {
-                jumpToPosition(searchResult)
+                if (isCurrentSearchRequest(request)) jumpToPosition(request)
             }
         } else {
-            jumpToPosition(searchResult)
+            jumpToPosition(request)
         }
     }
 
-    private fun jumpToPosition(searchResult: SearchResult) {
+    private fun jumpToPosition(request:ReaderSearchNavigationState.Request<SearchTarget>) {
+        if (!isCurrentSearchRequest(request)) return
+        val searchResult=request.target.result
         val curTextChapter = ReadBook.curTextChapter ?: return
+        if (ReadBook.durChapterIndex != searchResult.chapterIndex ||
+            curTextChapter.chapter.index != searchResult.chapterIndex) return
         binding.searchMenu.updateSearchInfo()
         val searchResultPositions =
             viewModel.searchResultPositions(curTextChapter, searchResult)
         val (pageIndex, lineIndex, charIndex, addLine, charIndex2) = searchResultPositions
         ReadBook.skipToPage(pageIndex) {
+            if (!isCurrentSearchRequest(request) || ReadBook.curTextChapter !== curTextChapter ||
+                ReadBook.durChapterIndex != searchResult.chapterIndex) return@skipToPage
+            val reader=binding.readView
+            val pageView=reader.curPage
+            // On ordinary single-page native readers the content callback
+            // has already installed pageFactory.curPage. Never paint an
+            // old callback's highlight on a different actual displayed page.
+            val requestedBook=request.target.book
+            if (!requestedBook.isEpub && !requestedBook.usesDirectReader &&
+                !ReadBook.usesPageTemplate() && !reader.isScroll && !ChapterProvider.doublePage &&
+                (pageView.textPage.textChapter !== curTextChapter ||
+                    pageView.textPage.index != pageIndex || ReadBook.durPageIndex != pageIndex)) return@skipToPage
             isSelectingSearchResult = true
-            binding.readView.curPage.selectStartMoveIndex(0, lineIndex, charIndex)
-            when (addLine) {
-                0 -> binding.readView.curPage.selectEndMoveIndex(
-                    0,
-                    lineIndex,
-                    charIndex + searchResultPositions[5] - 1
-                )
-
-                1 -> binding.readView.curPage.selectEndMoveIndex(
-                    0, lineIndex + 1, charIndex2
-                )
-                //consider change page, jump to scroll position
-                -1 -> binding.readView.curPage.selectEndMoveIndex(1, 0, charIndex2)
+            try {
+                pageView.selectStartMoveIndex(0, lineIndex, charIndex)
+                when (addLine) {
+                    0 -> pageView.selectEndMoveIndex(0,lineIndex,charIndex + searchResultPositions[5] - 1)
+                    1 -> pageView.selectEndMoveIndex(0,lineIndex + 1,charIndex2)
+                    // Existing cross-page selection remains fully functional.
+                    -1 -> pageView.selectEndMoveIndex(1,0,charIndex2)
+                }
+                reader.isTextSelected = true
+            } finally {
+                isSelectingSearchResult = false
             }
-            binding.readView.isTextSelected = true
-            isSelectingSearchResult = false
+            // Cross-page or native-web selection is not an admitted optical
+            // route. It retains all search behavior and uses opaque chrome.
+            val page=pageView.textPage
+            if (addLine != -1 && ReadBook.durPageIndex == pageIndex && page.index == pageIndex &&
+                page.textChapter === curTextChapter && pageView.selectedStartPage() === page &&
+                pageView.hasSelection() && !pageView.hasNativeSelection()) {
+                val selected=pageView.selectedText
+                // The visual fallback remains available for ambiguous or
+                // large selections; only an exact, bounded actual match
+                // gives the source lease permission.
+                val exactMatch=selected.isNotBlank() && selected.length<=4096 &&
+                    selected.length==searchResultPositions[5] &&
+                    pageView.selectStartPos.compare(0,lineIndex,charIndex)==0 &&
+                    (if(searchResult.isRegex) runCatching{Regex(searchResult.query).matches(selected)}.getOrDefault(false)
+                    else selected==searchResult.query)
+                if (exactMatch && searchNavigation.commit(request,
+                        SearchSelectionCommit(request,page,pageView.selectStartPos.copy(),selected))) {
+                    binding.searchMenu.onSearchPageCommitted()
+                }
+            }
         }
     }
 

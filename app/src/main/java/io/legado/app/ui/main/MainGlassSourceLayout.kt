@@ -48,6 +48,46 @@ internal class MainGlassContentLayout @JvmOverloads constructor(
     defStyleAttr: Int = 0
 ) : FrameLayout(context, attrs, defStyleAttr), GlassContentRevisionSource {
     private var revision = 0L
+    // In the explicit common-route fixture the real producer is mounted in an
+    // AndroidView instead of MainGlassRootLayout. Observe native damage here,
+    // exactly once per frame; never infer a source revision from a glass draw.
+    private var routeSourceDamageObserver: (() -> Unit)? = null
+    private var routeSourceDamagePending = false
+    private val routeSourceDamageDispatch = Runnable {
+        routeSourceDamagePending = false
+        routeSourceDamageObserver?.invoke()
+    }
+
+    internal fun setRouteSourceDamageObserver(observer: (() -> Unit)?) {
+        removeCallbacks(routeSourceDamageDispatch)
+        routeSourceDamagePending = false
+        routeSourceDamageObserver = observer
+        noteRouteSourceDamage()
+    }
+
+    private fun noteRouteSourceDamage() {
+        if (routeSourceDamageObserver == null || routeSourceDamagePending || !isAttachedToWindow) return
+        routeSourceDamagePending = true
+        postOnAnimation(routeSourceDamageDispatch)
+    }
+
+    @RequiresApi(26)
+    override fun onDescendantInvalidated(child: View, target: View) {
+        noteRouteSourceDamage()
+        super.onDescendantInvalidated(child, target)
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        noteRouteSourceDamage()
+    }
+
+    override fun onDetachedFromWindow() {
+        removeCallbacks(routeSourceDamageDispatch)
+        routeSourceDamagePending = false
+        super.onDetachedFromWindow()
+    }
+
     private var lastNormalDrawRevision: Long? = null
     private var proxyRecordDepth = 0
     private var eventTrace: MainGlassEventTrace? = null
@@ -73,6 +113,7 @@ internal class MainGlassContentLayout @JvmOverloads constructor(
         private set
 
     internal fun noteContentDamage(target: View? = null) {
+        noteRouteSourceDamage()
         revision++
         if (BuildConfig.DEBUG) {
             glassDamageEvents++
@@ -81,6 +122,7 @@ internal class MainGlassContentLayout @JvmOverloads constructor(
     }
 
     private fun noteLayoutChange(kind: String) {
+        noteRouteSourceDamage()
         revision++
         if (BuildConfig.DEBUG) {
             glassLayoutEvents++

@@ -537,7 +537,10 @@ class StableLiquidGlassView @JvmOverloads constructor(
         prepareUnboundChildForTest: Boolean = false,
         directionalMotion: ReaderMenuDirectionalMotion? = null) {
         check(sampleSource == null && glass == null && preparedReaderSurface == null)
-        check(directionalMotion == null || (BuildConfig.DEBUG && !prepareUnboundChildForTest))
+        check(ReaderMenuDirectionalMotion.rendererBindingAllowed(BuildConfig.DEBUG,
+            directionalMotion != null,
+            directionalMotion?.let { it.regularRecovery && it.sharedLiveSource != null } == true,
+            prepareUnboundChildForTest, ReaderMenuMaskedStrongEffectExperiment.enabled))
         readerAdaptiveCapture = true
         if (BuildConfig.DEBUG && prepareUnboundChildForTest) {
             readerPassivePreparationAllowed = true

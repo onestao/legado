@@ -16,15 +16,15 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 3
+          fetch-depth: 4
           persist-credentials: false
       - name: Verify immutable candidate scope
         shell: bash
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = 01093773cb32dd9c259f3d735e0e2bf408342960
-          test "$(git rev-parse HEAD^^)" = 548e7b213eaafba3d8d924ccf526be1c80b84590
+          test "$(git rev-parse HEAD^)" = a32fe56747fd64071b07a7a069740a2b9e071007
+          test "$(git rev-parse HEAD^^^)" = 548e7b213eaafba3d8d924ccf526be1c80b84590
           mkdir -p m3d-integration-results
           git rev-parse HEAD HEAD^{tree} > m3d-integration-results/identity.txt
           git diff --name-status 548e7b213eaafba3d8d924ccf526be1c80b84590 HEAD > m3d-integration-results/scope.txt
@@ -43,6 +43,7 @@ jobs:
               assert got == sha, f
           PY
       - uses: actions/setup-java@v4
+        id: native_qa_java
         with:
           distribution: temurin
           java-version: '21'
@@ -71,13 +72,56 @@ jobs:
           ! grep -q 'FAILED' m3d-integration-results/runtime-graph.txt
       - name: Aggregate actual application compilation failures
         shell: bash
+        env:
+          NATIVE_QA_JAVA_HOME: ${{ steps.native_qa_java.outputs.path }}
+          ROBOLECTRIC_REPO_URL: https://maven-central.storage-download.googleapis.com/maven2
         run: |
           set -euo pipefail
           # Candidate pure compile and existing plugin API tests, no release/signing keys.
           # Include actual migrated-path unit tests in the same Gradle invocation.
           # Additional theme tests are added after peer source review.
-          bash ./gradlew :app:checkAppDebugAarMetadata :app:checkAppDebugDuplicateClasses :app:processAppDebugMainManifest :app:compileAppDebugKotlin :app:compileAppDebugJavaWithJavac :app:compileAppDebugAndroidTestKotlin :app:compileAppDebugAndroidTestJavaWithJavac :modules:tts-plugin-api:testDebugUnitTest :app:testAppDebugUnitTest --tests "*ReaderRouteChromeStateTest" --tests "*ReaderMenuRouteMaterialPolicyTest" --tests "*PlayerMaterialRoutePresenceTest" --tests "*LegacyThemeAdapterTest" --tests "*LegacyThemeRuntimeTest" --tests "*ThemePackageManifestPreservationTest" --tests "*UiDesignColorSchemeTest" --tests "*GeneratedNeutralSurfaceRolesTest" --tests "*LegadoBackdropPolicyTest" --tests "*UiGlassPolicyTest" --tests "*ReaderGlassOpacityEquivalenceTest" --tests "*ReaderMenuDirectionalMotionTest" --continue --console=plain --no-daemon --max-workers=2 --stacktrace -Dorg.gradle.jvmargs="-XX:+UseParallelGC -Xmx4g -Xms256m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" 2>&1 | tee m3d-integration-results/compile.log
-          printf '%s\n' 'ACTUAL_APP_COMPILE_AND_TARGETED_UNIT_ONLY_NOT_DEVICE_OR_RELEASE' > m3d-integration-results/compile-status.txt
+          IDENTITY=(-Pabi=x86_64 -PRELEASE_STORE_FILE=ci-debug.keystore -PRELEASE_STORE_PASSWORD=legado-ci-debug -PRELEASE_KEY_ALIAS=legado-ci-debug -PRELEASE_KEY_PASSWORD=legado-ci-debug)
+          NATIVE=(-PnativeQaResources=true "-Porg.gradle.java.installations.paths=$NATIVE_QA_JAVA_HOME")
+          COMMON=(--continue --console=plain --no-daemon --max-workers=2 --build-cache --stacktrace '-Dorg.gradle.jvmargs=-XX:+UseParallelGC -Xmx4g -Xms256m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8')
+          FILTERS=(--tests "*ReaderRouteChromeStateTest" --tests "*ReaderMenuRouteMaterialPolicyTest" --tests "*PlayerMaterialRoutePresenceTest" --tests "*LegacyThemeAdapterTest" --tests "*LegacyThemeRuntimeTest" --tests "*ThemePackageManifestPreservationTest" --tests "*UiDesignColorSchemeTest" --tests "*GeneratedNeutralSurfaceRolesTest" --tests "*LegadoBackdropPolicyTest" --tests "*UiGlassPolicyTest" --tests "*ReaderGlassOpacityEquivalenceTest" --tests "*ReaderMenuDirectionalMotionTest" --tests "*MainHomeRouteChromePolicyTest" --tests "*ReaderSearchRouteContractTest" --tests "*ReaderMenuCompositionLifecycleTest" --tests "*EpubDirectRuntimeAssetTest")
+          set +e
+          bash ./gradlew :app:checkAppDebugAarMetadata :app:checkAppDebugDuplicateClasses :app:processAppDebugMainManifest :app:compileAppDebugKotlin :app:compileAppDebugJavaWithJavac :app:compileAppDebugAndroidTestKotlin :app:compileAppDebugAndroidTestJavaWithJavac :app:assembleAppDebug :app:assembleAppDebugAndroidTest :modules:tts-plugin-api:testDebugUnitTest :app:testAppDebugUnitTest "${FILTERS[@]}" "${IDENTITY[@]}" "${NATIVE[@]}" "${COMMON[@]}" 2>&1 | tee m3d-integration-results/compile.log
+          status=${PIPESTATUS[0]}
+          set -e
+          if (( status != 0 )) && grep -q 'Received status code 429 from server' m3d-integration-results/compile.log && grep -q 'nativeruntime-dist-compat-1.0.16.jar' m3d-integration-results/compile.log && test "$(grep -c '^> Task .* FAILED$' m3d-integration-results/compile.log)" = 1 && grep -qx '> Task :app:testAppDebugUnitTest FAILED' m3d-integration-results/compile.log; then
+            sleep 20
+            # Retry only exact unit task once in same runner, not application compile.
+            bash ./gradlew :app:testAppDebugUnitTest "${FILTERS[@]}" "${IDENTITY[@]}" "${NATIVE[@]}" "${COMMON[@]}" 2>&1 | tee m3d-integration-results/unit-retry.log
+          elif (( status != 0 )); then
+            exit "$status"
+          fi
+          printf '%s\n' 'ACTUAL_APP_COMPILE_AND_TARGETED_UNIT_SIGNED_DEBUG_CANDIDATE_ONLY_NOT_DEVICE_OR_RELEASE' > m3d-integration-results/compile-status.txt
+      - name: Retain signed test pair and exact identity
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p m3d-integration-apks
+          mapfile -t app_apks < <(find app/build/outputs/apk/app/debug -maxdepth 1 -name '*.apk' -type f 2>/dev/null || true)
+          mapfile -t test_apks < <(find app/build/outputs/apk/androidTest/app/debug -maxdepth 1 -name '*.apk' -type f 2>/dev/null || true)
+          if (( ${#app_apks[@]} == 0 && ${#test_apks[@]} == 0 )); then exit 0; fi
+          test "${#app_apks[@]}" = 1 && test "${#test_apks[@]}" = 1
+          SDK_ROOT=${ANDROID_SDK_ROOT:-$ANDROID_HOME}
+          "$SDK_ROOT/build-tools/37.0.0/apksigner" verify --print-certs "${app_apks[0]}" > m3d-integration-results/app-signature.txt
+          "$SDK_ROOT/build-tools/37.0.0/apksigner" verify --print-certs "${test_apks[0]}" > m3d-integration-results/test-signature.txt
+          test "$(grep -F 'certificate SHA-256 digest:' m3d-integration-results/app-signature.txt)" = "$(grep -F 'certificate SHA-256 digest:' m3d-integration-results/test-signature.txt)"
+          "$SDK_ROOT/build-tools/37.0.0/aapt" dump badging "${app_apks[0]}" > m3d-integration-results/app-badging.txt
+          grep -q "package: name='io.legado.app.tts.test'" m3d-integration-results/app-badging.txt
+          cp "${app_apks[0]}" m3d-integration-apks/app-debug.apk
+          cp "${test_apks[0]}" m3d-integration-apks/app-debug-androidTest.apk
+          (cd m3d-integration-apks && sha256sum *.apk > SHA256SUMS)
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: m3d-app-integration-debug-pair-NOT-RELEASE
+          path: m3d-integration-apks/
+          if-no-files-found: ignore
+          retention-days: 7
       - if: always()
         uses: actions/upload-artifact@v4
         with:

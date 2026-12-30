@@ -27,6 +27,18 @@
 
     </io.legado.app.ui.main.MainGlassContentLayout>
 
+    <!-- Explicit disposable-debug optical candidate only; default is never
+         activated. Existing body is adopted before pager adapter creation. -->
+    <androidx.compose.ui.platform.ComposeView
+        android:id="@+id/main_home_material_host"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        android:visibility="gone"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintTop_toTopOf="parent"
+        app:layout_constraintBottom_toBottomOf="parent" />
+
     <androidx.constraintlayout.widget.ConstraintLayout
         android:id="@+id/bottom_controls"
         android:layout_width="match_parent"

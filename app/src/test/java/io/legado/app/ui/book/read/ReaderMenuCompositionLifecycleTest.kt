@@ -91,7 +91,7 @@ class ReaderMenuCompositionLifecycleTest {
         }
     }
 
-    @Test fun actualSearchMenuIsEmptyOnBookAttachAndReleasesOnCloseWithoutDroppingResults() {
+    @Test fun actualSearchMenuIsEmptyOnBookAttachAndRetainsRouteShellWithoutDroppingResults() {
         val owner = Robolectric.buildActivity(SearchHostActivity::class.java).setup()
         val activity = owner.get()
         val oldEInk = AppConfig.isEInkMode
@@ -111,10 +111,13 @@ class ReaderMenuCompositionLifecycleTest {
             menu.updateSearchResultIndex(1)
             assertEquals(b, menu.selectedSearchResult)
             assertEquals(a, menu.previousSearchResult)
+            var routeChild:View?=null
             repeat(3) {
                 menu.runMenuIn()
                 settle(host)
                 assertEquals(1, menu.childCount)
+                if(routeChild==null) routeChild=menu.getChildAt(0)
+                else assertSame(routeChild,menu.getChildAt(0))
                 assertTrue((menu.getChildAt(0) as ComposeView).hasComposition)
                 assertEquals(b, menu.selectedSearchResult)
                 val before = activity.events.size
@@ -123,7 +126,7 @@ class ReaderMenuCompositionLifecycleTest {
                 menu.runMenuOut { completed += 100 } // Existing completion must win.
                 menu.runMenuIn() // Pending business completion intentionally blocks reopen.
                 settle(host)
-                assertEquals(0, menu.childCount)
+                assertEquals(1, menu.childCount)
                 assertEquals(View.INVISIBLE, menu.visibility)
                 assertEquals(1, completed)
                 assertEquals(listOf("hide", "hidden"), activity.events.drop(before))
@@ -133,6 +136,8 @@ class ReaderMenuCompositionLifecycleTest {
             menu.clearSearchResults() // Actual exit, not temporary hide.
             assertNull(menu.selectedSearchResult)
             assertNull(menu.previousSearchResult)
+            host.removeView(menu);settle(host)
+            assertEquals(0,menu.childCount)
         } finally {
             AppConfig.isEInkMode = oldEInk
             owner.pause().stop().destroy()
@@ -162,8 +167,12 @@ class ReaderMenuCompositionLifecycleTest {
             assertEquals(listOf("show", "hide", "show"), activity.events)
             menu.runMenuOut()
             settle(host)
-            assertEquals(0, menu.childCount)
+            assertEquals(1, menu.childCount)
+            assertSame(first,menu.getChildAt(0))
             assertEquals(listOf("show", "hide", "show", "hide", "hidden"), activity.events)
+            host.removeView(menu)
+            settle(host)
+            assertEquals(0, menu.childCount)
         } finally {
             AppConfig.isEInkMode = oldEInk
             owner.pause().stop().destroy()

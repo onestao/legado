@@ -34,6 +34,19 @@ import androidx.activity.OnBackPressedCallback
 import androidx.constraintlayout.widget.ConstraintLayout
 import androidx.constraintlayout.widget.ConstraintSet
 import androidx.activity.viewModels
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets as ComposeWindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Text
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color as ComposeColor
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableIntStateOf
@@ -84,6 +97,7 @@ import io.legado.app.help.config.ThemeModeTransitionGate
 import io.legado.app.lib.theme.UiDesignPreferences
 import io.legado.app.lib.theme.UiGlassSurface
 import io.legado.app.lib.theme.UiGlassBlurStrength
+import io.legado.app.lib.theme.UiGlassSurfaceSettings
 import io.legado.app.lib.theme.rememberUiGlassSurface
 import io.legado.app.lib.theme.UiDesignEngine
 import io.legado.app.lib.theme.UiCorner
@@ -115,6 +129,8 @@ import io.legado.app.ui.main.rss.RssFragment
 import io.legado.app.ui.widget.MainTopBarView
 import io.legado.app.ui.widget.StableLiquidGlassView
 import io.legado.app.ui.widget.compose.ComposeThemeImageLayer
+import io.legado.app.ui.widget.compose.LegadoBackdrop
+import io.legado.app.ui.widget.compose.LegadoComposeTheme
 import io.legado.app.ui.widget.compose.AppMotionPolicy
 import io.legado.app.ui.widget.compose.PredictiveBackEdge
 import io.legado.app.ui.widget.compose.PredictiveBackGestureSession
@@ -255,7 +271,117 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         return !mainChromeLowRam && !AppMotionPolicy.reduced(AppConfig.isEInkMode, scale)
     }
 
+    // Dedicated optical-validation route, deliberately not a production switch.
+    // One real pager/body is reparented once before the adapter attaches. No
+    // legacy renderer is visible or bound on this fixture-only branch.
+    private var mainHomeMaterialCandidate = false
+    private var mainHomeMaterialFixture = false
+    private var mainHomeSourceDamage by mutableIntStateOf(0)
+    private var mainHomeFixtureNativeView: View? = null
+    private var mainHomeFixtureTop by mutableStateOf(UiGlassSurfaceSettings(UiGlassBlurStrength.LOW, 35))
+    private var mainHomeFixtureDock by mutableStateOf(UiGlassSurfaceSettings(UiGlassBlurStrength.LOW, 35))
+    internal var mainHomeMaterialHandlesForTest: List<LegadoBackdrop> = emptyList()
+        private set
+    internal val mainHomeSourceDamageForTest get() = mainHomeSourceDamage
+
+    internal fun setMainHomeFixtureColorForTest(color: Int) {
+        check(mainHomeMaterialCandidate && mainHomeMaterialFixture)
+        // Only native invalidation; do not artificially increment sourceVersion
+        // from the test setter. Actual native producer damage must drive it.
+        checkNotNull(mainHomeFixtureNativeView).setBackgroundColor(color)
+    }
+
+    internal fun setMainHomeFixtureProfilesForTest(top: UiGlassSurfaceSettings, dock: UiGlassSurfaceSettings) {
+        check(mainHomeMaterialCandidate && mainHomeMaterialFixture)
+        mainHomeFixtureTop = top
+        mainHomeFixtureDock = dock
+    }
+
+    private fun installMainHomeMaterialCandidate() {
+        if (!BuildConfig.DEBUG || packageName != "io.legado.app.tts.test" ||
+            !intent.getBooleanExtra("legado_test_common_home_material", false)) return
+        // Unsupported modes stay outside the explicit optical experiment, not an
+        // automatic user-visible legacy/new fallback.
+        check(!isSidebarMode() && !isStandardBottomMode() && !AppConfig.isEInkMode)
+        mainHomeMaterialCandidate = true
+        mainHomeMaterialFixture = intent.getBooleanExtra("legado_test_common_home_native_fixture", false)
+        val content = binding.contentContainer
+        check(content.parent === binding.root)
+        binding.root.removeView(content)
+        content.layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        content.setRouteSourceDamageObserver { mainHomeSourceDamage++ }
+        if (mainHomeMaterialFixture) {
+            // A real native View draws the controlled red/blue pixel field.
+            // It is in the same actual AndroidView source as the real pager,
+            // never a regenerated image or a second backdrop source.
+            mainHomeFixtureNativeView = View(this).apply {
+                setBackgroundColor(Color.RED)
+                elevation = 50.dpToPx().toFloat()
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                isClickable = false
+                content.addView(this, FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            }
+        }
+        val search = binding.searchButton
+        binding.searchButtonContainer.removeView(search)
+        search.background = null // material is exclusively the route shell
+        binding.bottomControls.visibility = View.GONE
+        binding.mainHomeMaterialHost.visibility = View.VISIBLE
+        binding.mainHomeMaterialHost.setViewCompositionStrategy(
+            ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        binding.mainHomeMaterialHost.setContent {
+            LegadoComposeTheme {
+                val nav = rememberUiGlassSurface(UiGlassSurface.MAIN_NAV)
+                val top = if (mainHomeMaterialFixture) mainHomeFixtureTop
+                    else UiGlassSurfaceSettings(UiGlassBlurStrength.OFF, 100)
+                val dock = if (mainHomeMaterialFixture) mainHomeFixtureDock else nav
+                check(mainHomeMaterialFixture || AppConfig.bottomBarEffectMode == "glass")
+                val inset = ComposeWindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+                val labelExtra = (14f * (io.legado.app.base.AppContextWrapper.getFontScale(this) - 1f))
+                    .coerceAtLeast(0f)
+                MainHomeRouteChrome(
+                    sourceVersion = Triple(mainHomeSourceDamage, mainBackgroundVersion,
+                        mainChromeSnapshot.selectedMenuId),
+                    bodyMoving = mainChromeSnapshot.pagerProgress != null,
+                    navSnapshot = mainChromeSnapshot,
+                    topProfile = top,
+                    navProfile = dock,
+                    // Real page's existing top controls still reside in their
+                    // native fragment. They are deliberately NOT a new top
+                    // material consumer. Synthetic top is only the optical test.
+                    topVisible = mainHomeMaterialFixture,
+                    dockVisible = true,
+                    searchVisible = !mainHomeMaterialFixture && !isFloatingSearchHidden(),
+                    onTabClick = ::dispatchMainChromeItem,
+                    onTabLongClick = ::longPressMainChromeItem,
+                    onTabDragCommit = ::commitMainChromeDrag,
+                    topForegrounds = listOf(ComposeColor.Black),
+                    topControlForegrounds = emptyList(),
+                    topContainer = ComposeColor.White,
+                    bottomInset = inset,
+                    floatingDockHeight = (63f + labelExtra).dp,
+                    onMaterialHandles = { mainHomeMaterialHandlesForTest = it },
+                    body = { AndroidView(factory = { content }, modifier = Modifier.fillMaxSize()) },
+                    topControls = {
+                        if (mainHomeMaterialFixture) {
+                            Box(Modifier.fillMaxWidth().height(72.dp)) {
+                                Text("Native field", color = ComposeColor.Black, modifier = Modifier.padding(8.dp))
+                            }
+                        }
+                    },
+                    searchControl = { AndroidView(factory = { search }, modifier = Modifier.fillMaxSize()) },
+                )
+            }
+        }
+    }
+
     private fun initNativeMainChrome() = binding.run {
+        if (mainHomeMaterialCandidate) {
+            syncNativeMainChromeVisibility()
+            publishMainChromeSnapshot()
+            return@run
+        }
         mainNativeChrome.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
         mainNativeChrome.setContent {
             val navProfile = rememberUiGlassSurface(UiGlassSurface.MAIN_NAV)
@@ -293,7 +419,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         handleNavigationItemSelected(item, closeSidebar = true)
     }
 
-    private fun liquidMainChromeReady() = usesNativeMainChrome() && !isStandardBottomMode() &&
+    private fun liquidMainChromeReady() = !mainHomeMaterialCandidate && usesNativeMainChrome() && !isStandardBottomMode() &&
         AppConfig.bottomBarEffectMode == "glass" && UiDesignPreferences.isGlassHardwareAllowed(this) &&
         UiDesignPreferences.readGlassSurface(this, UiGlassSurface.MAIN_NAV).let { it.strength != UiGlassBlurStrength.OFF && it.opacityPercent < 100 } &&
         binding.bottomNavigationGlassView.isShown && binding.bottomNavigationGlassView.glassReady
@@ -303,6 +429,13 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     }
 
     private fun syncNativeMainChromeVisibility() = binding.run {
+        if (mainHomeMaterialCandidate) {
+            bottomNavigationView.visibility = View.INVISIBLE
+            mainNativeChrome.visibility = View.GONE
+            bottomNavigationGlass.pressMotionEnabled = false
+            bottomNavigationIndicatorContainer.visibility = View.GONE
+            return@run
+        }
         val native = usesNativeMainChrome()
         // Keep the existing Menu and item metadata for the legacy sidebar and route callbacks.
         // INVISIBLE keeps its geometry but removes all interaction and accessibility targeting.
@@ -344,7 +477,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
 
     private fun publishMainChromeSnapshot() = binding.run {
         if (!usesNativeMainChrome()) return@run
-        bottomNavigationGlass.pressMotionEnabled = !isStandardBottomMode() && mainPageMotionEnabled()
+        bottomNavigationGlass.pressMotionEnabled = !mainHomeMaterialCandidate && !isStandardBottomMode() && mainPageMotionEnabled()
         if (!bottomNavigationGlass.pressMotionEnabled) resetFloatingGlassLight()
         val selectedId = getBottomNavigationItemId(pagePosition)
         val menu = bottomNavigationView.menu
@@ -484,6 +617,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
         setupMainBackgroundLayer()
+        installMainHomeMaterialCandidate()
         upBottomMenu()
         initView()
         val callback = object : OnBackPressedCallback(false) {
@@ -1034,7 +1168,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     }
 
     private fun scheduleLiquidGlassSetup(delayMillis: Long = 0L) {
-        if (isFinishing || isDestroyed || isSidebarMode()) return
+        if (mainHomeMaterialCandidate || isFinishing || isDestroyed || isSidebarMode()) return
         binding.bottomControls.removeCallbacks(liquidGlassSetupRunnable)
         if (delayMillis > 0L) {
             binding.bottomControls.postDelayed(liquidGlassSetupRunnable, delayMillis)
@@ -1044,7 +1178,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     }
 
     private fun scheduleLiquidGlassWarmup() {
-        if (isFinishing || isDestroyed || isSidebarMode()) return
+        if (mainHomeMaterialCandidate || isFinishing || isDestroyed || isSidebarMode()) return
         clearLiquidGlassCallbacks()
         scheduleLiquidGlassSetup()
         liquidGlassWarmupDelays.forEach { delay ->
@@ -1154,6 +1288,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (mainHomeMaterialCandidate) return super.dispatchTouchEvent(ev)
         updateFloatingGlassLight(ev)
         if (handleSidebarSwipe(ev)) {
             return true
@@ -1273,9 +1408,10 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     private fun applyBottomLayoutMode() = binding.run {
         val sidebarMode = isSidebarMode()
         val standardMode = isStandardBottomMode()
+        check(!mainHomeMaterialCandidate || (!sidebarMode && !standardMode && !AppConfig.isEInkMode))
         viewPagerMain.swipeEnabled = !sidebarMode
         if (bottomControls.isVisible && sidebarMode) resetFloatingGlassLight()
-        bottomControls.isVisible = !sidebarMode
+        bottomControls.isVisible = !sidebarMode && !mainHomeMaterialCandidate
         sideNavigationPanel.isVisible = sidebarMode
         applyBottomNavigationShape(standardMode)
         updateAiFloatingBall()
@@ -1950,6 +2086,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     }
 
     private fun setupLiquidGlass() {
+        if (mainHomeMaterialCandidate) return
         binding.run {
             bottomNavigationGlassView.onGlassReadyChanged = null
             searchButtonGlassView.onGlassReadyChanged = null
@@ -2875,6 +3012,11 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     }
 
     override fun onDestroy() {
+        if (mainHomeMaterialCandidate) {
+            binding.contentContainer.setRouteSourceDamageObserver(null)
+            mainHomeMaterialHandlesForTest = emptyList()
+            mainHomeFixtureNativeView = null
+        }
         resetFloatingGlassLight()
         invalidateMainBackGesture()
         mainBackGestureInFlight = false

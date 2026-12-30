@@ -150,14 +150,20 @@ internal data class ReaderMenuGlassPlan(
         fun allocateAdaptive(
             top: IntSize, bottom: IntSize,
             topStrength: UiGlassBlurStrength, bottomStrength: UiGlassBlurStrength,
-            unavailableReason: ReaderMenuGlassReason? = null
+            unavailableReason: ReaderMenuGlassReason? = null,
+            requireBothGeometry: Boolean = true
         ): ReaderMenuGlassPlan {
             val t = top.width.coerceAtLeast(0).toLong() * top.height.coerceAtLeast(0)
             val b = bottom.width.coerceAtLeast(0).toLong() * bottom.height.coerceAtLeast(0)
             fun none(reason: ReaderMenuGlassReason) =
                 ReaderMenuGlassPlan(topRequested = t, bottomRequested = b, reason = reason, adaptive = true)
             if (unavailableReason != null) return none(unavailableReason)
-            if (t <= 0 || b <= 0) return none(ReaderMenuGlassReason.NOT_MEASURED)
+            // Ordinary menu proves geometry of both rails. A single-card
+            // owner instead proves only its actual requested native host.
+            if (requireBothGeometry && (t <= 0 || b <= 0) ||
+                topStrength != UiGlassBlurStrength.OFF && t <= 0 ||
+                bottomStrength != UiGlassBlurStrength.OFF && b <= 0)
+                return none(ReaderMenuGlassReason.NOT_MEASURED)
             val ta = if (topStrength == UiGlassBlurStrength.OFF) 0L else t
             val ba = if (bottomStrength == UiGlassBlurStrength.OFF) 0L else b
             if (ta+ba==0L) return none(ReaderMenuGlassReason.DISABLED)

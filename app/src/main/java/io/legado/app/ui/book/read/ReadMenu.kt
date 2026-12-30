@@ -881,20 +881,6 @@ class ReadMenu @JvmOverloads constructor(
             (b>0&&kotlin.math.abs(m.offset(ReaderMenuDirectionalMotion.Slot.BOTTOM,b))<b)
     }
 
-    private fun Modifier.directionalRailDraw(motion: ReaderMenuDirectionalMotion?, slot: ReaderMenuDirectionalMotion.Slot): Modifier =
-        if(motion == null) this else drawWithContent {
-            val offset=motion.offset(slot,size.height.roundToInt())
-            if(offset == 0) drawContent()
-            else if(size.height.roundToInt()>0 && kotlin.math.abs(offset)==size.height.roundToInt()) Unit
-            else {
-                val originalScope=this
-                val top=slot == ReaderMenuDirectionalMotion.Slot.TOP
-                // Clip the entry boundary; preserve lateral/inward moving shadow.
-                clipRect(-size.width, if(top) 0f else -size.height, size.width*2f, if(top) size.height*2f else size.height) {
-                    translate(top=offset.toFloat()) { originalScope.drawContent() }
-                }
-            }
-        }
     // A staged glass menu needs final native sample coordinates from its first
     // layout. Move only the independent Compose foreground visually, leaving
     // both native glass layers, status inset, panel bounds and contrast fixed.

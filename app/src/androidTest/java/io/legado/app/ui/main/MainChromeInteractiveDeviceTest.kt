@@ -2806,4 +2806,156 @@ class MainChromeInteractiveDeviceTest {
             AppConfig.isEInkMode = oldEink
         }
     }
+
+    /**
+     * Gate for native AndroidView producer interop in the actual route-owned
+     * home shell. Synthetic native field only; not a real-top-control migration
+     * or production activation. Explicit offline disposable package required.
+     */
+    @Test fun commonHomeNativeProducerPixelSignal() {
+        requireFixture()
+        assertEquals("true", InstrumentationRegistry.getArguments().getString("legadoCommonHomeMaterialFixture"))
+        assertFalse(BaseReadAloudService.isRun)
+        assertFalse(AudioPlayService.isRun)
+        val prefs = app.defaultSharedPreferences
+        val keys = UiDesignPreferences.keys + setOf(PreferKey.autoRefresh,
+            PreferKey.autoCheckNewBackup, "autoUpdateVariant", PreferKey.themeMode,
+            PreferKey.defaultHomePage, PreferKey.bottomBarLayoutMode, PreferKey.bottomBarEffectMode)
+        val saved = prefs.all.filterKeys { it in keys }
+        val savedLocal = listOf("privacyPolicyOk", "appVersionCode", "password").associateWith { LocalConfig.contains(it) }
+        val oldPrivacy = LocalConfig.privacyPolicyOk
+        val oldVersion = LocalConfig.versionCode
+        assertTrue(LocalConfig.password.isNullOrEmpty())
+        val oldPasswordPresent = LocalConfig.password != null
+        val oldEink = AppConfig.isEInkMode
+        val live = io.legado.app.lib.theme.UiGlassSurfaceSettings(UiGlassBlurStrength.LOW, 35)
+        val off = live.copy(strength = UiGlassBlurStrength.OFF, opacityPercent = 100)
+        fun ready(a: MainActivity, count: Int) = a.mainHomeMaterialHandlesForTest.size == count &&
+            a.mainHomeMaterialHandlesForTest.all { it.captureCount > 0 && it.renderedThisPass &&
+                it.consumerCoordinates?.isAttached == true }
+        fun regions(a: MainActivity): List<Rect> =
+            a.mainHomeMaterialHandlesForTest.map { handle ->
+                val c = checkNotNull(handle.consumerCoordinates)
+                val p = c.localToWindow(androidx.compose.ui.geometry.Offset.Zero)
+                Rect(p.x.roundToInt(), p.y.roundToInt(), (p.x+c.size.width).roundToInt(),
+                    (p.y+c.size.height).roundToInt())
+            }.sortedBy { it.top }
+        fun sample(b: Bitmap, x: Int, y: Int): Float {
+            val radius = (2*d).roundToInt().coerceAtLeast(2)
+            assertTrue(x-radius >= 0 && y-radius >= 0 && x+radius < b.width && y+radius < b.height)
+            var sum = 0L
+            var count = 0
+            for (yy in y-radius..y+radius) for (xx in x-radius..x+radius) {
+                val pixel = b.getPixel(xx, yy)
+                sum += Color.red(pixel)-Color.blue(pixel)
+                count++
+            }
+            return sum.toFloat()/count
+        }
+        try {
+            LocalConfig.privacyPolicyOk = true
+            LocalConfig.versionCode = app.packageManager.getPackageInfo(app.packageName, 0).longVersionCode
+            LocalConfig.password = ""
+            prefs.edit().putString(PreferKey.themeMode, "1").putString(PreferKey.defaultHomePage, "my")
+                .putBoolean(PreferKey.autoRefresh, false).putBoolean(PreferKey.autoCheckNewBackup, false)
+                .putBoolean("autoUpdateVariant", false).putString(PreferKey.bottomBarEffectMode, "glass").commit()
+            AppConfig.isEInkMode = false
+            AppConfig.bottomBarLayoutMode = "floating"
+            UiDesignPreferences.write(app, UiDesignPreferences.read(app).copy(
+                engine = UiDesignEngine.MATERIAL_EXPRESSIVE, glass = true))
+            MainSession().use { scenario ->
+                scenario.launch(Intent(app, MainActivity::class.java)
+                    .putExtra("legado_test_common_home_material", true)
+                    .putExtra("legado_test_common_home_native_fixture", true))
+                waitFor(scenario, "both real bounded consumers and actual native body") { a ->
+                    ready(a, 2) && a.findViewById<View>(R.id.content_container)?.isShown == true
+                }
+                var top = Rect()
+                var dock = Rect()
+                scenario.onActivity { a ->
+                    val materialHost = a.findViewById<View>(R.id.main_home_material_host)
+                    assertTrue(materialHost.isShown)
+                    assertEquals(View.GONE, a.findViewById<View>(R.id.bottom_controls).visibility)
+                    assertNull(a.mainChromeRawReaderForTest)
+                    var p: android.view.ViewParent? = a.findViewById<View>(R.id.content_container).parent
+                    while (p != null && p !== materialHost) p = p.parent
+                    assertSame("Real pager producer mounted in the same route composition", materialHost, p)
+                    val bounds = regions(a)
+                    top = bounds.first(); dock = bounds.last()
+                    assertTrue(top.bottom < dock.top)
+                }
+                // Points are safely inside actual aperture geometry, not the
+                // gap/touch target or uncovered body. Top label is far left.
+                fun topSignal(b: Bitmap) = sample(b, top.left + top.width()*3/4, top.centerY())
+                fun dockSignal(b: Bitmap) = sample(b, dock.centerX(), dock.top+(8*d).roundToInt())
+                fun bodySignal(b: Bitmap) = sample(b, dock.centerX(), (top.bottom+dock.top)/2)
+                fun pair(name: String, topProfile: io.legado.app.lib.theme.UiGlassSurfaceSettings,
+                    dockProfile: io.legado.app.lib.theme.UiGlassSurfaceSettings,
+                    expected: Int): Triple<Float,Float,Float> {
+                    scenario.onActivity { a ->
+                        a.setMainHomeFixtureProfilesForTest(topProfile, dockProfile)
+                    }
+                    waitFor(scenario, "$name material configuration") { ready(it, expected) }
+                    fun field(color: Int, suffix: String): Triple<Float,Float,Float> {
+                        var oldRevision = 0
+                        var oldCounts = emptyList<Int>()
+                        scenario.onActivity { a ->
+                            oldRevision = a.mainHomeSourceDamageForTest
+                            oldCounts = a.mainHomeMaterialHandlesForTest.map { it.captureCount }
+                            a.setMainHomeFixtureColorForTest(color)
+                        }
+                        waitFor(scenario, "$name $suffix actual native damage and rerecord") { a ->
+                            a.mainHomeSourceDamageForTest > oldRevision && ready(a, expected) &&
+                                a.mainHomeMaterialHandlesForTest.map { it.captureCount }
+                                    .zip(oldCounts).all { (now, old) -> now > old }
+                        }
+                        return snapshot(scenario, "native-common-home-$name-$suffix.png").let { bmp ->
+                            try {
+                                Triple(bodySignal(bmp), topSignal(bmp), dockSignal(bmp))
+                            } finally { bmp.recycle() }
+                        }
+                    }
+                    // Start actual source already red. First change to blue to
+                    // make native invalidation mandatory on every pair.
+                    val blue = field(Color.BLUE, "blue")
+                    val red = field(Color.RED, "red")
+                    assertTrue("Uncovered native source must be actually blue: $blue", blue.first < -220f)
+                    assertTrue("Uncovered native source must be actually red: $red", red.first > 220f)
+                    val diff = Triple(red.first-blue.first, red.second-blue.second, red.third-blue.third)
+                    checkpoint("$name RGB dominance delta body/top/dock=$diff red=$red blue=$blue")
+                    // A visible raw hole/transparent aperture is NOT a glass pass.
+                    if (topProfile.strength != UiGlassBlurStrength.OFF) assertTrue(
+                        "Top materially tints actual native signal", diff.second in 15f..480f)
+                    if (dockProfile.strength != UiGlassBlurStrength.OFF) assertTrue(
+                        "Dock materially tints actual native signal", diff.third in 15f..480f)
+                    return diff
+                }
+                val both = pair("both", live, live, 2)
+                assertTrue(both.second > 15f && both.third > 15f)
+                val topOff = pair("top-off", off, live, 1)
+                assertTrue("Top OFF changes no pixels with native field", abs(topOff.second) < 5f)
+                assertTrue("Dock still tracks actual field independently", topOff.third > 15f)
+                val dockOff = pair("dock-off", live, off, 1)
+                assertTrue("Top still tracks actual field independently", dockOff.second > 15f)
+                assertTrue("Dock OFF changes no pixels with native field", abs(dockOff.third) < 5f)
+            }
+        } finally {
+            prefs.edit().also { editor ->
+                keys.forEach { editor.remove(it) }
+                saved.forEach { (key, value) -> when (value) {
+                    is String -> editor.putString(key, value)
+                    is Boolean -> editor.putBoolean(key, value)
+                    is Int -> editor.putInt(key, value)
+                    is Long -> editor.putLong(key, value)
+                    is Float -> editor.putFloat(key, value)
+                    else -> Unit
+                } }
+            }.commit()
+            LocalConfig.privacyPolicyOk = oldPrivacy
+            LocalConfig.versionCode = oldVersion
+            LocalConfig.password = if (oldPasswordPresent) "" else null
+            LocalConfig.edit().also { ed -> savedLocal.filterValues { !it }.keys.forEach { key -> ed.remove(key) } }.commit()
+            AppConfig.isEInkMode = oldEink
+        }
+    }
 }

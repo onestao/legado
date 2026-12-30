@@ -157,6 +157,7 @@ internal fun MainNativeChrome(snapshot: MainChromeSnapshot, onClick: (Int) -> Un
     onDragCommit: (Int) -> Unit = {},
     onRawReader: ((RawBackdropReader?) -> Unit)? = null,
     chromatic: Boolean = true,
+    routeOwnedMaterial: Boolean = false,
 ) {
     LegadoComposeTheme {
         if (snapshot.tabs.isEmpty()) return@LegadoComposeTheme
@@ -182,7 +183,12 @@ internal fun MainNativeChrome(snapshot: MainChromeSnapshot, onClick: (Int) -> Un
         val scrollNeeded = maxWidth < slotWidth * snapshot.tabs.size
         val motion = remember(miuix, snapshot.tabs.map { it.menuId to it.enabled }) { MainChromeOpticalMotion() }
         val view = LocalView.current
-        val optical = rawHost != null && snapshot.liquidLensReady && !snapshot.standard && !scrollNeeded
+        require(!routeOwnedMaterial || rawHost == null) { "One route may not own two material engines" }
+        // The route shell supplies the actual canonical material. Selection is a
+        // foreground accent, not a second glass renderer. Legacy caller stays
+        // untouched until the route producer/AndroidView gate passes.
+        val optical = (rawHost != null || routeOwnedMaterial) &&
+            snapshot.liquidLensReady && !snapshot.standard && !scrollNeeded
         val reader = if (optical && rawHost != null) remember(rawHost, view) { rawNativeBackdrop(rawHost, view) } else null
         if (onRawReader != null) SideEffect { onRawReader(reader) }
         DisposableEffect(optical, motion, reader) {

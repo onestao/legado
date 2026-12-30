@@ -96,7 +96,9 @@ internal class ReaderMenuRenderNodeRenderer(
     private var directionalEpochDisabled=false
     private val sharedLiveSource get()=directional?.sharedLiveSource
     internal fun useDirectionalMotion(value: ReaderMenuDirectionalMotion?) {
-        check(BuildConfig.DEBUG && source == null && (value == null || !ReaderMenuMaskedStrongEffectExperiment.enabled))
+        check(source == null && ReaderMenuDirectionalMotion.rendererBindingAllowed(BuildConfig.DEBUG,
+            value != null, value?.let { it.regularRecovery && it.sharedLiveSource != null } == true,
+            preparedSurface != null, ReaderMenuMaskedStrongEffectExperiment.enabled))
         directional = value
     }
     private fun currentOffset(): Int = directional?.offset(directionalSlot,host.height) ?: 0

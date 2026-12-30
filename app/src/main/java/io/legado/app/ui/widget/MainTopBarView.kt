@@ -86,6 +86,7 @@ class MainTopBarView @JvmOverloads constructor(
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
     }
     private var backdropGlassActive = false
+    private var routeMaterialOwned = false
     private var mode = Mode.BOOKSHELF
     private var styleSignature: String? = null
     private var primaryBarRequested = false
@@ -225,6 +226,7 @@ class MainTopBarView @JvmOverloads constructor(
      * @param source 列表容器(玻璃采样源);传 null 或低版本时关闭玻璃,改由宿主使用非覆盖布局兜底。
      */
     fun setBackdropBlur(source: ViewGroup?) {
+        check(!routeMaterialOwned || source == null) { "Route material cannot also bind a native glass producer" }
         val active = source != null && supportsBackdropBlur()
         backdropGlassActive = active
         if (active) {
@@ -242,6 +244,23 @@ class MainTopBarView @JvmOverloads constructor(
             backdropGlass.visibility = View.GONE
             backdropGlass.bind(null)
         }
+        applyTopBarStyle(force = true, resetFilters = false)
+    }
+
+    /**
+     * Called only after the actual native control view is moved into the
+     * MainHomeRouteChrome top foreground slot (outside its recorded body).
+     * Keep the measured controls, callbacks, and filters, but no local wallpaper
+     * or glass/fallback: the route material alone supplies the surface.
+     */
+    internal fun setRouteMaterialOwned(owned: Boolean) {
+        if (routeMaterialOwned == owned) return
+        if (owned) {
+            backdropGlassActive = false
+            backdropGlass.visibility = View.GONE
+            backdropGlass.bind(null)
+        }
+        routeMaterialOwned = owned
         applyTopBarStyle(force = true, resetFilters = false)
     }
 
@@ -351,7 +370,7 @@ class MainTopBarView @JvmOverloads constructor(
         val horizontal = resources.getDimensionPixelSize(R.dimen.bookshelf_tag_bar_margin_horizontal)
         contentLayout.setPadding(horizontal, statusBarInsetTop, horizontal, 0)
         // 覆盖式场景(如发现页顶栏浮在列表之上)需要不透明底，否则滚动的书籍会从透明顶栏后透出。
-        background = if (overlayOpaqueBackground && !backdropGlassActive) {
+        background = if (overlayOpaqueBackground && !backdropGlassActive && !routeMaterialOwned) {
             ColorDrawable(context.backgroundColor)
         } else {
             null
@@ -401,12 +420,12 @@ class MainTopBarView @JvmOverloads constructor(
         val horizontal = resources.getDimensionPixelSize(R.dimen.bookshelf_tag_bar_margin_horizontal)
         val vertical = 5.dp
         contentLayout.setPadding(horizontal, statusBarInsetTop + vertical, horizontal, vertical)
-        background = if (overlayOpaqueBackground && !backdropGlassActive) {
+        background = if (overlayOpaqueBackground && !backdropGlassActive && !routeMaterialOwned) {
             ColorDrawable(context.backgroundColor)
         } else {
             null
         }
-        val hideConfigBg = overlayOpaqueBackground || backdropGlassActive
+        val hideConfigBg = overlayOpaqueBackground || backdropGlassActive || routeMaterialOwned
         renderBackgroundLayer(
             config.takeUnless { hideConfigBg },
             if (hideConfigBg) 0f else TopBarConfig.cornerRadius(context, config)

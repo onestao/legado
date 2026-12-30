@@ -198,7 +198,8 @@ class EpubDirectRuntimeAssetTest {
         val activity = readBookActivitySource()
         val menu = readMenuSource()
         val searchMenu = searchMenuSource()
-        val searchMenuAnimation = kotlinFunctionBody(searchMenu, "initAnimation")
+        val searchMenuAnimation = kotlinFunctionBody(searchMenu, "finishClose")
+        val menuClose = kotlinFunctionBody(menu, "finishMenuOut")
         val menuHideBody = kotlinFunctionBody(activity, "onMenuHide")
         val menuHiddenBody = kotlinFunctionBody(activity, "onMenuHidden")
         val releaseBody = kotlinFunctionBody(
@@ -218,15 +219,15 @@ class EpubDirectRuntimeAssetTest {
         assertTrue("scheduleCommittedPageSnapshotRefresh(\"host-overlay-hidden\")" in captureBlockBody)
         assertTrue("scheduleQueuedPageTurnDrain()" in captureBlockBody)
         assertTrue("binding.searchMenu.runMenuOut { exitSearchMenu() }" in activity)
-        assertTrue("callBack.onMenuHidden()" in menu)
-        assertTrue("this.visibility = INVISIBLE" in menu)
-        assertTrue(menu.indexOf("this.visibility = INVISIBLE") < menu.indexOf("callBack.onMenuHidden()"))
+        assertTrue("callBack.onMenuHidden()" in menuClose)
+        assertTrue("visibility = INVISIBLE" in menuClose)
+        assertTrue(menuClose.indexOf("visibility = INVISIBLE") < menuClose.indexOf("callBack.onMenuHidden()"))
         assertTrue("callBack.onMenuShow()" in kotlinFunctionBody(searchMenu, "runMenuIn"))
         assertTrue("callBack.onMenuHide()" in kotlinFunctionBody(searchMenu, "runMenuOut"))
-        assertTrue("this@SearchMenu.invisible()" in searchMenuAnimation)
+        assertTrue("visibility=INVISIBLE" in searchMenuAnimation)
         assertTrue("callBack.onMenuHidden()" in searchMenuAnimation)
         assertTrue(
-            searchMenuAnimation.indexOf("this@SearchMenu.invisible()") <
+            searchMenuAnimation.indexOf("visibility=INVISIBLE") <
                 searchMenuAnimation.indexOf("callBack.onMenuHidden()")
         )
     }

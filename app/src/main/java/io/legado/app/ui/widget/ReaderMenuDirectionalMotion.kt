@@ -141,6 +141,11 @@ internal class ReaderMenuDirectionalMotion(val regularRecovery:Boolean=false,
         }
     }
     companion object {
+        // Release route motion is admitted only with the real shared source
+        // owner; legacy isolated experiments remain DEBUG-only.
+        fun rendererBindingAllowed(debug:Boolean, hasMotion:Boolean, productionSharedRoute:Boolean,
+            unboundFixture:Boolean, maskedFixture:Boolean):Boolean =
+            !hasMotion || (!unboundFixture && !maskedFixture && (debug || productionSharedRoute))
         fun activeOwner(stored:ReaderMenuDirectionalMotion?,disabled:Boolean):ReaderMenuDirectionalMotion? =
             if(disabled)null else stored
         fun enabled(eligible:Boolean,animate:Boolean,sdk:Int,debug:Boolean,selection:Boolean?,incompatible:Boolean):Boolean =
