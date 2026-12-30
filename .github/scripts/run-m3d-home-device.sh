@@ -20,13 +20,78 @@ git diff --quiet HEAD -- app/src/androidTest/java/io/legado/app/ui/main/MainChro
 git rev-parse HEAD HEAD^{tree} > "$OUT/candidate-source.txt"
 printf '%s  %s\n' "$EXPECTED_APP_SHA256" "$APP" "$EXPECTED_TEST_SHA256" "$TEST" | sha256sum -c - | tee "$OUT/retained-apk-sha256.txt"
 test "$(stat -c %s "$APP")" = "$EXPECTED_APP_BYTES"; test "$(stat -c %s "$TEST")" = "$EXPECTED_TEST_BYTES"
-SM=$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager | sort -V | tail -1)
-AVDM="${SM%/*}/avdmanager"; EMU="$SDK_ROOT/emulator/emulator"; ADB="$SDK_ROOT/platform-tools/adb"
+phase sdk-tool-inventory
+sdk_hold() { printf 'HOLD_SDK_PREFLIGHT: %s\n' "$1" | tee "$OUT/sdk-preflight-error.txt" "$OUT/device-status.txt" >&2; exit 1; }
+test -d "$SDK_ROOT" || sdk_hold "SDK root does not exist: $SDK_ROOT"
+SDK_ROOT=$(realpath -e "$SDK_ROOT") || sdk_hold 'Cannot resolve SDK root'
+if [[ -n ${ANDROID_HOME:-} ]]; then
+  home_sdk=$(realpath -e "$ANDROID_HOME") || sdk_hold 'ANDROID_HOME cannot resolve'
+  [[ $home_sdk == "$SDK_ROOT" ]] || sdk_hold "ANDROID_HOME disagrees with SDK root: $home_sdk vs $SDK_ROOT"
+fi
+EMU="$SDK_ROOT/emulator/emulator"; ADB="$SDK_ROOT/platform-tools/adb"
 AAPT="$SDK_ROOT/build-tools/37.0.0/aapt"; SIGNER="${AAPT%/*}/apksigner"
-for f in "$SM" "$AVDM" "$EMU" "$ADB"; do test -x "$f"; done
-# Small build-tools-only installation if absent; never use sdkmanager to download the image.
-if ! test -x "$AAPT" || ! test -x "$SIGNER"; then timeout 180 "$SM" --sdk_root="$SDK_ROOT" 'build-tools;37.0.0'; fi
-test -x "$AAPT"; test -x "$SIGNER"
+record_tool() {
+  local p=$1
+  if test -x "$p"; then printf 'PRESENT executable %s -> %s\n' "$p" "$(realpath -e "$p")"
+  elif test -e "$p" || test -L "$p"; then printf 'PRESENT but not executable or broken symlink %s\n' "$p"
+  else printf 'MISSING %s\n' "$p"; fi
+}
+sdk_inventory() {
+  printf 'Resolved SDK_ROOT=%s\nANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\n' "$SDK_ROOT" "${ANDROID_HOME:-unset}" "${ANDROID_SDK_ROOT:-unset}"
+  # Glob through directory symlinks; do not require sdkmanager itself to be a regular file.
+  for p in "$SDK_ROOT"/cmdline-tools/*/bin/sdkmanager "$SDK_ROOT"/cmdline-tools/*/bin/avdmanager "$EMU" "$ADB" "$AAPT" "$SIGNER"; do record_tool "$p"; done
+}
+sdk_inventory | tee "$OUT/sdk-tools-before.txt"
+select_cmdline_tools() {
+  SM=; AVDM=
+  local d
+  # Official hosted layout is cmdline-tools/latest; accept another installed pair if latest is absent.
+  for d in "$SDK_ROOT/cmdline-tools/latest" "$SDK_ROOT"/cmdline-tools/*; do
+    if test -x "$d/bin/sdkmanager" && test -x "$d/bin/avdmanager"; then SM="$d/bin/sdkmanager"; AVDM="$d/bin/avdmanager"; return 0; fi
+  done
+  return 1
+}
+if ! select_cmdline_tools; then
+  phase sdk-cmdline-tools-bootstrap
+  printf '%s\n' 'No executable sdkmanager/avdmanager pair in the SDK; bootstrap official Command Line Tools 12.0 only.'
+  # Published Google repository2-3.xml Linux package cmdline-tools;12.0.
+  B=$(mktemp -d "$RUNNER_TEMP/m3d-cmdline-tools-XXXXXX")
+  ZIP="$B/commandlinetools-linux-11076708_latest.zip"
+  curl --fail --location --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 180 --retry 0 \
+    'https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip' -o "$ZIP" \
+    || sdk_hold 'Official cmdline-tools 12.0 download failed'
+  test "$(stat -c %s "$ZIP")" = 153607504 || sdk_hold 'Unexpected cmdline-tools archive size'
+  printf '%s  %s\n' d313adb7aedccf6cf0cfca51ec180f0059f5f8f8 "$ZIP" | sha1sum -c - | tee "$OUT/sdk-cmdline-archive-sha1.txt" || sdk_hold 'Unexpected cmdline-tools archive checksum'
+  timeout 90 unzip -tq "$ZIP" > "$OUT/sdk-cmdline-archive-test.txt" || sdk_hold 'Invalid cmdline-tools archive'
+  mkdir "$B/extract"
+  timeout 90 unzip -q "$ZIP" -d "$B/extract" || sdk_hold 'Official cmdline-tools extraction failed'
+  test -x "$B/extract/cmdline-tools/bin/sdkmanager" || sdk_hold 'Official cmdline archive lacks sdkmanager'
+  test -x "$B/extract/cmdline-tools/bin/avdmanager" || sdk_hold 'Official cmdline archive lacks avdmanager'
+  mkdir -p "$SDK_ROOT/cmdline-tools"
+  # Only a missing tools pair reaches here; preserve any incomplete installation on this ephemeral runner.
+  if test -e "$SDK_ROOT/cmdline-tools/12.0" || test -L "$SDK_ROOT/cmdline-tools/12.0"; then mv "$SDK_ROOT/cmdline-tools/12.0" "$B/previous-12.0"; fi
+  mv "$B/extract/cmdline-tools" "$SDK_ROOT/cmdline-tools/12.0" || sdk_hold 'Cannot install official cmdline-tools'
+  select_cmdline_tools || sdk_hold 'Still no executable sdkmanager/avdmanager pair'
+fi
+printf 'Selected sdkmanager=%s\nSelected avdmanager=%s\n' "$SM" "$AVDM" | tee "$OUT/sdk-cmdline-selected.txt"
+timeout 45 "$SM" --sdk_root="$SDK_ROOT" --version 2>&1 | tee "$OUT/sdkmanager-version.txt" || sdk_hold 'Selected sdkmanager cannot run'
+missing=()
+test -x "$EMU" || missing+=('emulator')
+test -x "$ADB" || missing+=('platform-tools')
+if ! test -x "$AAPT" || ! test -x "$SIGNER"; then missing+=('build-tools;37.0.0'); fi
+# Exact one bounded official SDK installation, only for actual absent executable(s).
+# No image package, platform upgrade, sdkmanager --update, or retry.
+if (( ${#missing[@]} > 0 )); then
+  phase sdk-missing-packages
+  printf '%s\n' "${missing[@]}" | tee "$OUT/sdk-missing-packages.txt"
+  timeout 420 "$SM" --sdk_root="$SDK_ROOT" --channel=0 --install "${missing[@]}" 2>&1 | tee "$OUT/sdk-install.log" || sdk_hold 'Missing official SDK package installation failed or timed out'
+else
+  printf '%s\n' 'none' | tee "$OUT/sdk-missing-packages.txt"
+fi
+phase sdk-tool-recheck
+sdk_inventory | tee "$OUT/sdk-tools-after.txt"
+for f in "$SM" "$AVDM" "$EMU" "$ADB" "$AAPT" "$SIGNER"; do test -x "$f" || sdk_hold "Required SDK tool not executable after preflight: $f"; done
+phase apk-signature-identity
 for kind in app test; do
   if [[ $kind == app ]]; then f=$APP; else f=$TEST; fi
   "$AAPT" dump badging "$f" > "$OUT/$kind-badging.txt"

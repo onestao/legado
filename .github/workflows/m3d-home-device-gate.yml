@@ -27,7 +27,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           path: gate-source
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
       - name: Verify successful immutable integration run and unique artifact
         shell: bash
@@ -37,9 +37,10 @@ jobs:
           set -euo pipefail
           O="$GITHUB_WORKSPACE/m3d-home-device-results"; mkdir "$O"
           test "$(git -C gate-source rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git -C gate-source rev-parse HEAD^)" = "$EXPECTED_SOURCE_SHA"
-          test "$(git -C gate-source diff --name-only HEAD^ HEAD | sort | paste -sd ',')" = ".github/scripts/run-m3d-home-device.sh,.github/scripts/run-m3d-home-inner.sh,.github/workflows/m3d-home-device-gate.yml"
-          git -C gate-source diff --check HEAD^ HEAD
+          test "$(git -C gate-source rev-parse HEAD^)" = 2f25d2de6f58cdd613b40cbb91eb10ad49200a8f
+          test "$(git -C gate-source rev-parse HEAD^^)" = "$EXPECTED_SOURCE_SHA"
+          test "$(git -C gate-source diff --name-only "$EXPECTED_SOURCE_SHA" HEAD | sort | paste -sd ',')" = ".github/scripts/run-m3d-home-device.sh,.github/scripts/run-m3d-home-inner.sh,.github/workflows/m3d-home-device-gate.yml"
+          git -C gate-source diff --check "$EXPECTED_SOURCE_SHA" HEAD
           printf '%s\n' HOLD_ARTIFACT_NOT_VERIFIED > "$O/device-status.txt"
           [[ "$EXPECTED_SOURCE_SHA" =~ ^[a-f0-9]{40}$ && "$EXPECTED_TEST_SOURCE_BLOB" =~ ^[a-f0-9]{40}$ ]]
           [[ "$INTEGRATION_RUN_ID" =~ ^[0-9]+$ ]]
