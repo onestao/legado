@@ -73,6 +73,7 @@ class ConfigActivity : VMBaseActivity<ViewBinding, ConfigViewModel>() {
     private lateinit var menuToolbar: Toolbar
     private var titleText by mutableStateOf("")
     private var menuWidthDp by mutableStateOf(0)
+    private var legacyHeaderInstalled = false
     private val renderedEInkMode = AppConfig.isEInkMode
 
     override val binding: ViewBinding by lazy {
@@ -157,16 +158,11 @@ class ConfigActivity : VMBaseActivity<ViewBinding, ConfigViewModel>() {
         setSupportActionBar(menuToolbar)
         supportActionBar?.setDisplayShowTitleEnabled(false)
         supportActionBar?.setDisplayHomeAsUpEnabled(false)
-        titleComposeView.setViewCompositionStrategy(
-            ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed
-        )
-        titleComposeView.setContent {
-            LegadoComposeTheme {
-                ConfigTopBar(title = titleText, menuWidthDp = menuWidthDp, appearance = titleText == getString(R.string.appearance_settings), onBack = ::supportFinishAfterTransition)
-            }
-        }
         val configTag = AppearanceSettingsRoutes.resolveConfigTag(
             intent.getStringExtra("configTag"), intent.getStringExtra("targetKey")
+        )
+        titleComposeView.setViewCompositionStrategy(
+            ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed
         )
         // Resolve moved preferences before installing a Fragment/Compose owner.
         // Keep the exact old targetKey and search-origin flag for normal one-time scrolling.
@@ -207,8 +203,32 @@ class ConfigActivity : VMBaseActivity<ViewBinding, ConfigViewModel>() {
         titleText = title?.toString().orEmpty()
     }
 
+    private fun updateConfigHeader(configTag: String) {
+        if (configTag == ConfigTag.THEME_CONFIG) {
+            // Real appearance entries own complete headers; no second visible theme root.
+            titleComposeView.visibility = View.GONE
+            if (legacyHeaderInstalled) {
+                titleComposeView.disposeComposition()
+                legacyHeaderInstalled = false
+            }
+        } else {
+            titleComposeView.visibility = View.VISIBLE
+            if (!legacyHeaderInstalled) {
+                legacyHeaderInstalled = true
+                titleComposeView.setContent {
+                    LegadoComposeTheme {
+                        ConfigTopBar(title = titleText, menuWidthDp = menuWidthDp,
+                            appearance = titleText == getString(R.string.appearance_settings),
+                            onBack = ::supportFinishAfterTransition)
+                    }
+                }
+            }
+        }
+    }
+
     fun <T : Fragment> replaceFragment(configTag: String, fragmentClass: Class<T>) {
         intent.putExtra("configTag", configTag)
+        updateConfigHeader(configTag)
         menuWidthDp = configMenuHostWidthDp(configTag)
         menuToolbar.visibility = if (menuWidthDp > 0) View.VISIBLE else View.GONE
         menuToolbar.layoutParams = menuToolbar.layoutParams.apply { width = menuWidthDp.dpToPx() }
@@ -247,7 +267,7 @@ class ConfigActivity : VMBaseActivity<ViewBinding, ConfigViewModel>() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ConfigTopBar(title: String, menuWidthDp: Int, appearance: Boolean = false, onBack: () -> Unit) {
+internal fun ConfigTopBar(title: String, menuWidthDp: Int, appearance: Boolean = false, onBack: () -> Unit) {
     val palette = rememberAppSettingPalette()
     val surface = palette.page.copy(alpha = 1f)
     val foreground = readableSettingColor(palette.primaryText, surface)

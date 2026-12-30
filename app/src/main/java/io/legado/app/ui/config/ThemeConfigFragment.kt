@@ -1,11 +1,44 @@
 package io.legado.app.ui.config
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.os.Build
 import android.os.Bundle
 import android.view.View
 import android.widget.Toast
+import androidx.activity.BackEventCompat
+import androidx.activity.OnBackPressedCallback
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
+import androidx.navigation3.runtime.NavEntry
+import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
+import androidx.navigation3.ui.LocalNavAnimatedContentScope
+import androidx.navigation3.ui.NavDisplay
+import io.legado.app.ui.widget.compose.AppMotionPolicy
+import io.legado.app.ui.widget.compose.rememberAppSettingPalette
 import io.legado.app.ui.config.compose.SettingItemSpec
 import com.jaredrummler.android.colorpicker.ColorPickerDialog
 import com.jaredrummler.android.colorpicker.ColorPickerDialogListener
@@ -37,16 +70,55 @@ import io.legado.app.utils.startActivity
 import io.legado.app.ui.widget.number.NumberPickerDialog
 import io.legado.app.ui.book.read.config.AudioResourceManagementActivity
 
-class ThemeConfigFragment : ComposeSettingFragment(), ColorPickerDialogListener {
+class ThemeConfigFragment : ComposeSettingFragment() {
 
+    private var navigationStack by mutableStateOf(listOf(AppearanceNavRoute.OVERVIEW))
+    private var navigationGeneration by mutableIntStateOf(0)
+    private var currentEntryPermit: (() -> Boolean)? = null
+    // Registered before the NavDisplay composition. Its real handler has later priority.
+    // This only covers the push-before-first-composition / popped-entry-disposal gap.
+    private var fallbackGestureGeneration by mutableStateOf<Int?>(null)
+    private val pendingNavigationBack = object : OnBackPressedCallback(false) {
+        override fun handleOnBackStarted(backEvent: BackEventCompat) {
+            fallbackGestureGeneration = navigationGeneration
+        }
+        override fun handleOnBackCancelled() {
+            fallbackGestureGeneration = null
+        }
+        override fun handleOnBackPressed() {
+            val startedGeneration = fallbackGestureGeneration
+            fallbackGestureGeneration = null
+            // A hardware/ordinary Back has no gesture generation. A started
+            // gesture may only pop the entry that was present at its beginning.
+            if (startedGeneration == null || startedGeneration == navigationGeneration) {
+                popAppearanceSection()
+            }
+        }
+    }
+    private var seedToken: String? = null
+    private var seedPicker: ColorPickerDialog? = null
     private val selectedSection: AppearanceSection?
-        get() = AppearanceSection.fromName(activity?.intent?.getStringExtra(AppearanceSettingsRoutes.SECTION_EXTRA))
+        get() = navigationStack.last().section
+
+    override val persistSearchTargetConsumption: Boolean = true
 
     override val titleRes: Int
         get() = selectedSection?.titleRes ?: R.string.appearance_settings
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val initial = AppearanceNavigation.initial(
+            AppearanceSection.fromName(activity?.intent?.getStringExtra(AppearanceSettingsRoutes.SECTION_EXTRA)))
+        navigationStack = AppearanceNavigation.restore(savedInstanceState?.getStringArrayList(STACK_STATE), initial)
+        // A search link to a category or the overview is fulfilled by opening the
+        // actual destination itself. It is not a row in that category.
+        if (AppearanceNavigation.isDestinationTarget(
+                navigationStack.last(), activity?.intent?.getStringExtra("targetKey"))) {
+            discardPendingSettingTarget()
+        }
+        seedToken = savedInstanceState?.getString(SEED_TOKEN_STATE)?.takeIf { selectedSection == AppearanceSection.THEMES }
+        pendingNavigationBack.isEnabled = navigationStack.size > 1
+        requireActivity().onBackPressedDispatcher.addCallback(this, pendingNavigationBack)
         reattachColorPicker()
     }
 
@@ -55,10 +127,165 @@ class ThemeConfigFragment : ComposeSettingFragment(), ColorPickerDialogListener 
         reattachColorPicker()
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putStringArrayList(STACK_STATE, ArrayList(navigationStack.map { it.name }))
+        seedToken?.let { outState.putString(SEED_TOKEN_STATE, it) }
+        super.onSaveInstanceState(outState)
+    }
+
+    override fun onDestroyView() {
+        currentEntryPermit = null
+        fallbackGestureGeneration = null
+        seedToken = null
+        seedPicker = null
+        navigationGeneration++
+        super.onDestroyView()
+    }
+
+    @Composable
+    override fun RenderSettingsContent() {
+        val direction = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
+        val motion = !AppMotionPolicy.reduced(AppConfig.isEInkMode, animatorScale())
+        NavDisplay(
+            modifier = Modifier.fillMaxSize(),
+            backStack = navigationStack,
+            entryDecorators = listOf(rememberSaveableStateHolderNavEntryDecorator<AppearanceNavRoute>()),
+            transitionSpec = {
+                if (motion) slideInHorizontally(tween(220)) { direction * it } togetherWith ExitTransition.None
+                else EnterTransition.None togetherWith ExitTransition.None
+            },
+            popTransitionSpec = {
+                if (motion) EnterTransition.None togetherWith slideOutHorizontally(tween(220)) { direction * it }
+                else EnterTransition.None togetherWith ExitTransition.None
+            },
+            predictivePopTransitionSpec = {
+                if (motion) EnterTransition.None togetherWith slideOutHorizontally(tween(220)) { direction * it }
+                else EnterTransition.None togetherWith ExitTransition.None
+            },
+            // Nav3 invokes onBack only on an actual committed pop; cancel never changes the stack.
+            onBack = { popAppearanceSection() },
+            entryProvider = { route -> NavEntry(route) { AppearanceDestination(route) } }
+        )
+    }
+
+    @Composable
+    private fun AppearanceDestination(route: AppearanceNavRoute) {
+        val lifecycle = LocalLifecycleOwner.current.lifecycle
+        val state by lifecycle.currentStateAsState()
+        val transition = LocalNavAnimatedContentScope.current.transition
+        val generation = navigationGeneration
+        // Check live route/lifecycle/transition at callback execution, not merely at render.
+        val permit = {
+            isResumed && view != null && fallbackGestureGeneration == null &&
+                navigationGeneration == generation &&
+                navigationStack.lastOrNull() == route &&
+                lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+                !transition.isRunning && transition.currentState == transition.targetState
+        }
+        val interactive = state.isAtLeast(Lifecycle.State.RESUMED) && permit()
+        SideEffect {
+            if (navigationStack.lastOrNull() == route) {
+                currentEntryPermit = permit
+                if (interactive) pendingNavigationBack.isEnabled = navigationStack.size > 1
+            }
+        }
+        // Nav3 entries are independently skippable; observe the actual Fragment
+        // preference refresh in this page's composition before projecting its items.
+        observeSettingsRevision()
+        val page = destinationPageSpec(route.section)
+        val headerKeys = headerKeysFor(route.section, page)
+        val palette = rememberAppSettingPalette()
+        val inactive = if (interactive) Modifier else Modifier
+            .clearAndSetSemantics { }
+            .pointerInput(route) {
+                awaitPointerEventScope {
+                    while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+                }
+            }
+        Column(Modifier.fillMaxSize().background(palette.page.copy(alpha = 1f)).then(inactive)) {
+            ConfigTopBar(title = getString(route.section?.titleRes ?: R.string.appearance_settings),
+                menuWidthDp = 0, appearance = route == AppearanceNavRoute.OVERVIEW,
+                onBack = {
+                    if (permit()) {
+                        if (!popAppearanceSection()) (activity as? ConfigActivity)?.supportFinishAfterTransition()
+                    }
+                })
+            Box(Modifier.weight(1f)) {
+                RenderSettingPage(page, headerKeys, targetActive = interactive, actionPermit = permit)
+            }
+        }
+    }
+
+    private fun animatorScale(): Float {
+        if (Build.VERSION.SDK_INT >= 26) return if (ValueAnimator.areAnimatorsEnabled()) 1f else 0f
+        val resolver = context?.contentResolver ?: return 0f
+        return runCatching {
+            android.provider.Settings.Global.getFloat(resolver,
+                android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+        }.getOrDefault(1f)
+    }
+
+    private fun commitAppearanceStack(next: List<AppearanceNavRoute>): Boolean {
+        if (next == navigationStack) return false
+        // Do not allow an old popup/posted search action to target a reopened route.
+        // Synchronously guard root before NavDisplay has mounted the child handler;
+        // keep guarded through the committed exit until the actual root settles.
+        pendingNavigationBack.isEnabled = true
+        discardPendingSettingTarget()
+        navigationGeneration++
+        currentEntryPermit = null
+        seedToken = null
+        seedPicker = null
+        navigationStack = next
+        activity?.setTitle(titleRes)
+        return true
+    }
+
+    private fun popAppearanceSection(): Boolean =
+        commitAppearanceStack(AppearanceNavigation.pop(navigationStack))
+
     // Child dialog is restored by FragmentManager after rotation/process recreation.
     private fun reattachColorPicker() {
-        (childFragmentManager.findFragmentByTag(SEED_COLOR_DIALOG_TAG) as? ColorPickerDialog)
-            ?.setColorPickerDialogListener(this)
+        val picker = childFragmentManager.findFragmentByTag(SEED_COLOR_DIALOG_TAG) as? ColorPickerDialog ?: return
+        val token = seedToken
+        if (token != null && picker.arguments?.getString(SEED_TOKEN_STATE) == token &&
+            selectedSection == AppearanceSection.THEMES) {
+            bindSeedPicker(picker, token)
+        } else {
+            // Old versions (or interrupted/restored entries) may have a picker
+            // without an opening token. Its library requires a listener on
+            // selection; fail closed rather than crash or bind to a new route.
+            picker.setColorPickerDialogListener(object : ColorPickerDialogListener {
+                override fun onColorSelected(dialogId: Int, color: Int) = Unit
+                override fun onDialogDismissed(dialogId: Int) = Unit
+            })
+            if (view != null && !childFragmentManager.isStateSaved) picker.dismiss()
+        }
+    }
+
+    private fun bindSeedPicker(picker: ColorPickerDialog, token: String) {
+        seedPicker = picker
+        val generation = navigationGeneration
+        fun ownsResult() = seedPicker === picker && seedToken == token && generation == navigationGeneration &&
+            selectedSection == AppearanceSection.THEMES
+        picker.setColorPickerDialogListener(object : ColorPickerDialogListener {
+            override fun onColorSelected(dialogId: Int, color: Int) {
+                if (dialogId != SEED_COLOR_DIALOG_ID || !ownsResult() || currentEntryPermit?.invoke() != true) return
+                // One result for this exact restored or newly opened dialog owner.
+                seedToken = null
+                seedPicker = null
+                updateDesign { current ->
+                    if (current.colorMode == UiDesignColorMode.SEED)
+                        current.copy(seedArgb = color or 0xFF000000.toInt()) else current
+                }
+            }
+            override fun onDialogDismissed(dialogId: Int) {
+                if (dialogId == SEED_COLOR_DIALOG_ID && ownsResult()) {
+                    seedToken = null
+                    seedPicker = null
+                }
+            }
+        })
     }
 
     override fun buildPageSpec(): SettingPageSpec = destinationPageSpec(selectedSection)
@@ -131,15 +358,18 @@ class ThemeConfigFragment : ComposeSettingFragment(), ColorPickerDialogListener 
         return SettingPageSpec(section.titleRes, sections)
     }
 
-    private fun openAppearanceSection(section: AppearanceSection) = startActivity<ConfigActivity> {
-        putExtra("configTag", ConfigTag.THEME_CONFIG)
-        putExtra(AppearanceSettingsRoutes.SECTION_EXTRA, section.name)
+    private fun openAppearanceSection(section: AppearanceSection) {
+        if (currentEntryPermit?.invoke() == true) {
+            commitAppearanceStack(AppearanceNavigation.push(navigationStack, section))
+        }
     }
 
-    override fun pageHeaderKeys(page: SettingPageSpec): Set<String> =
-        if (selectedSection == null)
+    private fun headerKeysFor(section: AppearanceSection?, page: SettingPageSpec): Set<String> =
+        if (section == null)
             appearanceHeaderKeys(page, UiDesignPreferences.read(requireContext()).engine, AppConfig.isEInkMode)
         else emptySet()
+
+    override fun pageHeaderKeys(page: SettingPageSpec): Set<String> = headerKeysFor(selectedSection, page)
 
     @Composable override fun PageHeader(page: SettingPageSpec, onItemClick: (SettingItemSpec) -> Unit) =
         AppearanceControls(page, onItemClick)
@@ -538,6 +768,7 @@ class ThemeConfigFragment : ComposeSettingFragment(), ColorPickerDialogListener 
             title = getString(R.string.appearance_reader_opacity),
             summary = getString(R.string.appearance_reader_opacity_summary, label),
             onClick = {
+                val permit = currentEntryPermit
                 NumberPickerDialog(context)
                     .setTitle(getString(R.string.appearance_reader_opacity))
                     .setMinValue(0)
@@ -545,12 +776,16 @@ class ThemeConfigFragment : ComposeSettingFragment(), ColorPickerDialogListener 
                     // Only used as picker initial value; opening/canceling Default never writes.
                     .setValue(opacity ?: 50)
                     .setCustomButton(R.string.appearance_reader_opacity_reset) {
-                        UiDesignPreferences.resetReaderGlassOpacity(context)
-                        refreshSettings()
+                        if (permit?.invoke() == true) {
+                            UiDesignPreferences.resetReaderGlassOpacity(context)
+                            refreshSettings()
+                        }
                     }
                     .show { value ->
-                        UiDesignPreferences.writeReaderGlassOpacity(context, value)
-                        refreshSettings()
+                        if (permit?.invoke() == true) {
+                            UiDesignPreferences.writeReaderGlassOpacity(context, value)
+                            refreshSettings()
+                        }
                     }
             }
         )
@@ -622,19 +857,24 @@ class ThemeConfigFragment : ComposeSettingFragment(), ColorPickerDialogListener 
             else getString(R.string.glass_surface_opacity_summary, settings.opacityPercent),
             enabled = surfaceSettingsEnabled(surface),
             onClick = {
+                val permit = currentEntryPermit
                 NumberPickerDialog(context)
                     .setTitle(title)
                     .setMinValue(0)
                     .setMaxValue(100)
                     .setValue(settings.opacityPercent)
                     .setCustomButton(R.string.glass_surface_reset) {
-                        UiDesignPreferences.resetGlassSurface(context, surface)
-                        refreshSettings()
+                        if (permit?.invoke() == true) {
+                            UiDesignPreferences.resetGlassSurface(context, surface)
+                            refreshSettings()
+                        }
                     }
                     .show { opacity ->
-                        val current = UiDesignPreferences.readGlassSurface(context, surface)
-                        UiDesignPreferences.writeGlassSurface(context, surface, current.copy(opacityPercent = opacity))
-                        refreshSettings()
+                        if (permit?.invoke() == true) {
+                            val current = UiDesignPreferences.readGlassSurface(context, surface)
+                            UiDesignPreferences.writeGlassSurface(context, surface, current.copy(opacityPercent = opacity))
+                            refreshSettings()
+                        }
                     }
             }
         )
@@ -664,20 +904,13 @@ class ThemeConfigFragment : ComposeSettingFragment(), ColorPickerDialogListener 
             .setAllowPresets(true)
             .setShowAlphaSlider(false)
             .create()
-        picker.setColorPickerDialogListener(this)
+        val token = java.util.UUID.randomUUID().toString()
+        seedToken = token
+        val args = picker.arguments ?: Bundle().also { picker.arguments = it }
+        args.putString(SEED_TOKEN_STATE, token)
+        bindSeedPicker(picker, token)
         picker.show(childFragmentManager, SEED_COLOR_DIALOG_TAG)
     }
-
-    override fun onColorSelected(dialogId: Int, color: Int) {
-        if (dialogId == SEED_COLOR_DIALOG_ID && isAdded) {
-            updateDesign { current ->
-                if (current.colorMode == UiDesignColorMode.SEED)
-                    current.copy(seedArgb = color or 0xFF000000.toInt()) else current
-            }
-        }
-    }
-
-    override fun onDialogDismissed(dialogId: Int) = Unit
 
     override fun onSettingPreferenceChanged(key: String) {
         when (key) {
@@ -711,6 +944,8 @@ class ThemeConfigFragment : ComposeSettingFragment(), ColorPickerDialogListener 
     }
 
     companion object {
+        private const val STACK_STATE = "appearance_nav_stack"
+        private const val SEED_TOKEN_STATE = "appearance_seed_opening_token"
         private const val DEFAULT_LAUNCHER_ICON = "ic_launcher"
         private const val SEED_COLOR_DIALOG_TAG = "ui_design_seed_picker"
         private const val SEED_COLOR_DIALOG_ID = 9401

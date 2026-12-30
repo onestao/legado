@@ -16,15 +16,15 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 5
+          fetch-depth: 6
           persist-credentials: false
       - name: Verify immutable candidate scope
         shell: bash
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = 2edc4733359610f663608406a63c7af843fda569
-          test "$(git rev-parse HEAD^^^^)" = 548e7b213eaafba3d8d924ccf526be1c80b84590
+          test "$(git rev-parse HEAD^)" = 2f5cd63de55772cdcafa26aef8c3047a421c7018
+          test "$(git rev-parse HEAD^^^^^)" = 548e7b213eaafba3d8d924ccf526be1c80b84590
           mkdir -p m3d-integration-results
           git rev-parse HEAD HEAD^{tree} > m3d-integration-results/identity.txt
           git diff --name-status 548e7b213eaafba3d8d924ccf526be1c80b84590 HEAD > m3d-integration-results/scope.txt
@@ -80,10 +80,10 @@ jobs:
           # Candidate pure compile and existing plugin API tests, no release/signing keys.
           # Include actual migrated-path unit tests in the same Gradle invocation.
           # Additional theme tests are added after peer source review.
-          IDENTITY=(-Pabi=x86_64 -PRELEASE_STORE_FILE=ci-debug.keystore -PRELEASE_STORE_PASSWORD=legado-ci-debug -PRELEASE_KEY_ALIAS=legado-ci-debug -PRELEASE_KEY_PASSWORD=legado-ci-debug)
+          IDENTITY=(-PRELEASE_STORE_FILE=ci-debug.keystore -PRELEASE_STORE_PASSWORD=legado-ci-debug -PRELEASE_KEY_ALIAS=legado-ci-debug -PRELEASE_KEY_PASSWORD=legado-ci-debug)
           NATIVE=(-PnativeQaResources=true "-Porg.gradle.java.installations.paths=$NATIVE_QA_JAVA_HOME")
           COMMON=(--continue --console=plain --no-daemon --max-workers=2 --build-cache --stacktrace '-Dorg.gradle.jvmargs=-XX:+UseParallelGC -Xmx4g -Xms256m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8')
-          FILTERS=(--tests "*ReaderRouteChromeStateTest" --tests "*ReaderMenuRouteMaterialPolicyTest" --tests "*PlayerMaterialRoutePresenceTest" --tests "*LegacyThemeAdapterTest" --tests "*LegacyThemeRuntimeTest" --tests "*ThemePackageManifestPreservationTest" --tests "*UiDesignColorSchemeTest" --tests "*GeneratedNeutralSurfaceRolesTest" --tests "*LegadoBackdropPolicyTest" --tests "*UiGlassPolicyTest" --tests "*ReaderGlassOpacityEquivalenceTest" --tests "*ReaderMenuDirectionalMotionTest" --tests "*MainHomeRouteChromePolicyTest" --tests "*ReaderSearchRouteContractTest" --tests "*ReaderMenuCompositionLifecycleTest" --tests "*EpubDirectRuntimeAssetTest")
+          FILTERS=(--tests "*AppearanceNavigationTest" --tests "*AppearanceActionPermitTest" --tests "*FullPageSettingsContractTest" --tests "*AppearanceMissingSearchFeedbackTest" --tests "*NativeAppearancePackageCompatibilityTest" --tests "*NativePredictiveBackBindingTest" --tests "*UiDesignColorSchemeTest" --tests "*GeneratedNeutralSurfaceRolesTest" --tests "*UiGlassPolicyTest" --tests "*ThemePackageManifestPreservationTest")
           set +e
           bash ./gradlew :app:checkAppDebugAarMetadata :app:checkAppDebugDuplicateClasses :app:processAppDebugMainManifest :app:compileAppDebugKotlin :app:compileAppDebugJavaWithJavac :app:compileAppDebugAndroidTestKotlin :app:compileAppDebugAndroidTestJavaWithJavac :app:assembleAppDebug :app:assembleAppDebugAndroidTest :modules:tts-plugin-api:testDebugUnitTest :app:testAppDebugUnitTest "${FILTERS[@]}" "${IDENTITY[@]}" "${NATIVE[@]}" "${COMMON[@]}" 2>&1 | tee m3d-integration-results/compile.log
           status=${PIPESTATUS[0]}
@@ -112,6 +112,8 @@ jobs:
           test "$(grep -F 'certificate SHA-256 digest:' m3d-integration-results/app-signature.txt)" = "$(grep -F 'certificate SHA-256 digest:' m3d-integration-results/test-signature.txt)"
           "$SDK_ROOT/build-tools/37.0.0/aapt" dump badging "${app_apks[0]}" > m3d-integration-results/app-badging.txt
           grep -q "package: name='io.legado.app.tts.test'" m3d-integration-results/app-badging.txt
+          grep -E "^native-code:.*'arm64-v8a'" m3d-integration-results/app-badging.txt
+          grep -E "^native-code:.*'x86_64'" m3d-integration-results/app-badging.txt
           cp "${app_apks[0]}" m3d-integration-apks/app-debug.apk
           cp "${test_apks[0]}" m3d-integration-apks/app-debug-androidTest.apk
           (cd m3d-integration-apks && sha256sum *.apk > SHA256SUMS)
