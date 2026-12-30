@@ -19,16 +19,18 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
       - name: Verify isolated fixture scope
         shell: bash
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = 548e7b213eaafba3d8d924ccf526be1c80b84590
+          test "$(git rev-parse HEAD^)" = 51f89ecacdb471829a24621c2500e34428beefab
+          test "$(git rev-parse HEAD^^)" = 548e7b213eaafba3d8d924ccf526be1c80b84590
+          test "$(git diff --name-status HEAD^ HEAD)" = "$(printf 'M\t.github/workflows/m3d-foundation-gate.yml')"
           mkdir -p m3d-gate-results
-          git diff --name-status HEAD^ HEAD | tee m3d-gate-results/scope.txt
+          git diff --name-status HEAD^^ HEAD | tee m3d-gate-results/scope.txt
           python3 - <<'PY'
           import pathlib, subprocess
           expected = {
@@ -42,7 +44,7 @@ jobs:
               'tools/m3d-foundation-gate/src/androidTest/java/dev/gate/m3d/NativeReaderHazeProofTest.kt',
               'tools/m3d-foundation-gate/README.md',
           }
-          d = subprocess.check_output(['git','diff','--name-status','HEAD^','HEAD'], text=True).splitlines()
+          d = subprocess.check_output(['git','diff','--name-status','HEAD^^','HEAD'], text=True).splitlines()
           assert set(d)=={'A\t'+p for p in expected}
           pathlib.Path('m3d-gate-results/identity.txt').write_text(subprocess.check_output(['git','rev-parse','HEAD','HEAD^{tree}'], text=True))
           assert not pathlib.Path('tools/m3d-foundation-gate/local.properties').exists()
@@ -84,50 +86,54 @@ jobs:
           SDK_ROOT=${ANDROID_SDK_ROOT:-$ANDROID_HOME}
           SM=$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager | sort -V | tail -1)
           AV=$(dirname "$SM")/avdmanager
+          if [ ! -x "$SDK_ROOT/platform-tools/adb" ]; then "$SM" --sdk_root="$SDK_ROOT" "platform-tools";fi
+          ADB="$SDK_ROOT/platform-tools/adb"
+          test -x "$ADB"
+          "$ADB" version | tee m3d-gate-results/adb-version.txt
           if [ ! -d "$SDK_ROOT/system-images/android-35/google_apis/x86_64" ]; then "$SM" --sdk_root="$SDK_ROOT" "system-images;android-35;google_apis;x86_64";fi
           test -e /dev/kvm
           echo no | "$AV" create avd -n m3d-proof-35 -k "system-images;android-35;google_apis;x86_64" --force
           "$SDK_ROOT/emulator/emulator" -avd m3d-proof-35 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect > m3d-gate-results/emulator.log 2>&1 &
           emu=$!
-          cleanup() { adb emu kill >/dev/null 2>&1 || true; kill "$emu" >/dev/null 2>&1 || true; }
+          cleanup() { "$ADB" emu kill >/dev/null 2>&1 || true; kill "$emu" >/dev/null 2>&1 || true; }
           trap cleanup EXIT
-          timeout 180 adb wait-for-device
+          timeout 180 "$ADB" wait-for-device
           booted=0
           for n in $(seq 1 60); do
-            if [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; then booted=1;break;fi
+            if [ "$("$ADB" shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; then booted=1;break;fi
             sleep 3
           done
           test "$booted" = 1
-          adb shell input keyevent 82 >/dev/null
-          adb shell cmd connectivity airplane-mode enable >/dev/null
-          adb shell svc wifi disable >/dev/null
-          adb shell svc data disable >/dev/null
+          "$ADB" shell input keyevent 82 >/dev/null
+          "$ADB" shell cmd connectivity airplane-mode enable >/dev/null
+          "$ADB" shell svc wifi disable >/dev/null
+          "$ADB" shell svc data disable >/dev/null
           sleep 5
-          adb shell 'settings get global airplane_mode_on; settings get global wifi_on; settings get global mobile_data; ip -4 route show table all; ip -6 route show table all' | tr -d '\r' > m3d-gate-results/offline.txt
+          "$ADB" shell 'settings get global airplane_mode_on; settings get global wifi_on; settings get global mobile_data; ip -4 route show table all; ip -6 route show table all' | tr -d '\r' > m3d-gate-results/offline.txt
           python3 - <<'PY'
           import pathlib
           s=pathlib.Path('m3d-gate-results/offline.txt').read_text().splitlines()
           assert s[:3]==['1','0','0'],s[:3]
           assert not any(x.startswith('default ') for x in s[3:]), 'unexpected default route'
           PY
-          test -z "$(adb shell pm path dev.gate.m3d | tr -d '\r')"
-          test -z "$(adb shell pm path dev.gate.m3d.test | tr -d '\r')"
+          test -z "$("$ADB" shell pm path dev.gate.m3d | tr -d '\r')"
+          test -z "$("$ADB" shell pm path dev.gate.m3d.test | tr -d '\r')"
           APP=$(find tools/m3d-foundation-gate/build/outputs/apk/debug -name '*.apk' -print -quit)
           TEST=$(find tools/m3d-foundation-gate/build/outputs/apk/androidTest/debug -name '*.apk' -print -quit)
-          adb install "$APP" | tee m3d-gate-results/install-app.txt
-          adb install -t "$TEST" | tee m3d-gate-results/install-test.txt
+          "$ADB" install "$APP" | tee m3d-gate-results/install-app.txt
+          "$ADB" install -t "$TEST" | tee m3d-gate-results/install-test.txt
           grep -q Success m3d-gate-results/install-app.txt;grep -q Success m3d-gate-results/install-test.txt
-          adb shell getprop ro.build.version.sdk | tr -d '\r' > m3d-gate-results/sdk.txt
+          "$ADB" shell getprop ro.build.version.sdk | tr -d '\r' > m3d-gate-results/sdk.txt
           grep -Fxq 35 m3d-gate-results/sdk.txt
-          adb shell am instrument -w -e class dev.gate.m3d.NativeReaderHazeProofTest#nativeContentProof dev.gate.m3d.test/androidx.test.runner.AndroidJUnitRunner | tee m3d-gate-results/instrument.log || :
+          "$ADB" shell am instrument -w -e class dev.gate.m3d.NativeReaderHazeProofTest#nativeContentProof dev.gate.m3d.test/androidx.test.runner.AndroidJUnitRunner | tee m3d-gate-results/instrument.log || :
           for n in 01-hidden-sharp 02-opening-1 02-opening-2 02-opening-3 02-opening-4 03-swap-native 04-motion 05-hidden-post-swap; do
-            if adb shell run-as dev.gate.m3d test -f "files/m3d-proof/$n.png";then adb exec-out run-as dev.gate.m3d cat "files/m3d-proof/$n.png" > "m3d-gate-results/$n.png";fi
+            if "$ADB" shell run-as dev.gate.m3d test -f "files/m3d-proof/$n.png";then "$ADB" exec-out run-as dev.gate.m3d cat "files/m3d-proof/$n.png" > "m3d-gate-results/$n.png";fi
           done
           grep -Eq 'OK \(1 test\)' m3d-gate-results/instrument.log
           grep -Eq 'INSTRUMENTATION_CODE: -1' m3d-gate-results/instrument.log
           grep -Eq 'INSTRUMENTATION_STATUS_CODE: 1' m3d-gate-results/instrument.log
           grep -Eq 'INSTRUMENTATION_STATUS_CODE: 0' m3d-gate-results/instrument.log
-          adb shell 'settings get global airplane_mode_on; settings get global wifi_on; settings get global mobile_data; ip -4 route show table all; ip -6 route show table all' | tr -d '\r' > m3d-gate-results/offline-post.txt
+          "$ADB" shell 'settings get global airplane_mode_on; settings get global wifi_on; settings get global mobile_data; ip -4 route show table all; ip -6 route show table all' | tr -d '\r' > m3d-gate-results/offline-post.txt
           python3 - <<'PY'
           import pathlib
           s=pathlib.Path("m3d-gate-results/offline-post.txt").read_text().splitlines()
