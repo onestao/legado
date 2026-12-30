@@ -1,0 +1,144 @@
+name: M3D Foundation Source Proof (NOT APP ACCEPTANCE)
+on:
+  push:
+    branches: [gate/m3d-foundation-20261231]
+    paths:
+      - 'tools/m3d-foundation-gate/**'
+      - '.github/workflows/m3d-foundation-gate.yml'
+permissions:
+  contents: read
+concurrency:
+  group: m3d-foundation-gate
+  cancel-in-progress: false
+jobs:
+  gate:
+    if: github.repository == 'onestao/legado' && github.ref_name == 'gate/m3d-foundation-20261231'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify isolated fixture scope
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = 548e7b213eaafba3d8d924ccf526be1c80b84590
+          mkdir -p m3d-gate-results
+          git diff --name-status HEAD^ HEAD | tee m3d-gate-results/scope.txt
+          python3 - <<'PY'
+          import pathlib, subprocess
+          expected = {
+              '.github/workflows/m3d-foundation-gate.yml',
+              'tools/m3d-foundation-gate/settings.gradle',
+              'tools/m3d-foundation-gate/build.gradle',
+              'tools/m3d-foundation-gate/gradle.properties',
+              'tools/m3d-foundation-gate/src/main/AndroidManifest.xml',
+              'tools/m3d-foundation-gate/src/main/java/dev/gate/m3d/Gate.kt',
+              'tools/m3d-foundation-gate/src/main/java/dev/gate/m3d/NativeReaderHazeProofActivity.kt',
+              'tools/m3d-foundation-gate/src/androidTest/java/dev/gate/m3d/NativeReaderHazeProofTest.kt',
+              'tools/m3d-foundation-gate/README.md',
+          }
+          d = subprocess.check_output(['git','diff','--name-status','HEAD^','HEAD'], text=True).splitlines()
+          assert set(d)=={'A\t'+p for p in expected}
+          pathlib.Path('m3d-gate-results/identity.txt').write_text(subprocess.check_output(['git','rev-parse','HEAD','HEAD^{tree}'], text=True))
+          assert not pathlib.Path('tools/m3d-foundation-gate/local.properties').exists()
+          PY
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Android SDK and local fixture compilation
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT=${ANDROID_SDK_ROOT:-$ANDROID_HOME}
+          if [ ! -f "$SDK_ROOT/platforms/android-37.0/android.jar" ] || [ ! -x "$SDK_ROOT/build-tools/37.0.0/aapt" ]; then
+            SM=$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager | sort -V | tail -1)
+            test -x "$SM"
+            "$SM" --sdk_root="$SDK_ROOT" "platforms;android-37.0" "build-tools;37.0.0"
+          fi
+          bash ./gradlew --version > m3d-gate-results/gradle-version.txt
+          grep -Fxq "Gradle 9.3.1" m3d-gate-results/gradle-version.txt
+          bash ./gradlew -p tools/m3d-foundation-gate --no-daemon --console=plain dependencies --configuration debugRuntimeClasspath > m3d-gate-results/graph.txt
+          if grep -q 'FAILED' m3d-gate-results/graph.txt; then echo 'Unresolved dependency';exit 2;fi
+          bash ./gradlew -p tools/m3d-foundation-gate --no-daemon --console=plain checkDebugAarMetadata checkDebugDuplicateClasses processDebugMainManifest compileDebugKotlin assembleDebug assembleDebugAndroidTest 2>&1 | tee m3d-gate-results/compile.log
+          find tools/m3d-foundation-gate/build/generated/ksp -type f \( -name '*Db_Impl*' -o -name '*Glide*' \) | tee m3d-gate-results/generated.txt
+          grep -q 'Db_Impl' m3d-gate-results/generated.txt
+          grep -q 'Glide' m3d-gate-results/generated.txt
+          APP=$(find tools/m3d-foundation-gate/build/outputs/apk/debug -name '*.apk' -print -quit)
+          TEST=$(find tools/m3d-foundation-gate/build/outputs/apk/androidTest/debug -name '*.apk' -print -quit)
+          test -f "$APP"; test -f "$TEST"
+          sha256sum "$APP" "$TEST" > m3d-gate-results/apk-sha256.txt
+          "$SDK_ROOT/build-tools/37.0.0/aapt" dump permissions "$APP" > m3d-gate-results/app-permissions.txt
+          "$SDK_ROOT/build-tools/37.0.0/aapt" dump permissions "$TEST" > m3d-gate-results/test-permissions.txt
+          if grep -Fq android.permission.INTERNET m3d-gate-results/*-permissions.txt; then echo 'Unexpected INTERNET permission; device proof blocked'; exit 3;fi
+          echo 'COMPILE_PASS_DEPENDENCY_FIXTURE_ONLY' > m3d-gate-results/compile-status.txt
+      - name: Actual Android native-content sampling proof
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT=${ANDROID_SDK_ROOT:-$ANDROID_HOME}
+          SM=$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager | sort -V | tail -1)
+          AV=$(dirname "$SM")/avdmanager
+          if [ ! -d "$SDK_ROOT/system-images/android-35/google_apis/x86_64" ]; then "$SM" --sdk_root="$SDK_ROOT" "system-images;android-35;google_apis;x86_64";fi
+          test -e /dev/kvm
+          echo no | "$AV" create avd -n m3d-proof-35 -k "system-images;android-35;google_apis;x86_64" --force
+          "$SDK_ROOT/emulator/emulator" -avd m3d-proof-35 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect > m3d-gate-results/emulator.log 2>&1 &
+          emu=$!
+          cleanup() { adb emu kill >/dev/null 2>&1 || true; kill "$emu" >/dev/null 2>&1 || true; }
+          trap cleanup EXIT
+          timeout 180 adb wait-for-device
+          booted=0
+          for n in $(seq 1 60); do
+            if [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; then booted=1;break;fi
+            sleep 3
+          done
+          test "$booted" = 1
+          adb shell input keyevent 82 >/dev/null
+          adb shell cmd connectivity airplane-mode enable >/dev/null
+          adb shell svc wifi disable >/dev/null
+          adb shell svc data disable >/dev/null
+          sleep 5
+          adb shell 'settings get global airplane_mode_on; settings get global wifi_on; settings get global mobile_data; ip -4 route show table all; ip -6 route show table all' | tr -d '\r' > m3d-gate-results/offline.txt
+          python3 - <<'PY'
+          import pathlib
+          s=pathlib.Path('m3d-gate-results/offline.txt').read_text().splitlines()
+          assert s[:3]==['1','0','0'],s[:3]
+          assert not any(x.startswith('default ') for x in s[3:]), 'unexpected default route'
+          PY
+          test -z "$(adb shell pm path dev.gate.m3d | tr -d '\r')"
+          test -z "$(adb shell pm path dev.gate.m3d.test | tr -d '\r')"
+          APP=$(find tools/m3d-foundation-gate/build/outputs/apk/debug -name '*.apk' -print -quit)
+          TEST=$(find tools/m3d-foundation-gate/build/outputs/apk/androidTest/debug -name '*.apk' -print -quit)
+          adb install "$APP" | tee m3d-gate-results/install-app.txt
+          adb install -t "$TEST" | tee m3d-gate-results/install-test.txt
+          grep -q Success m3d-gate-results/install-app.txt;grep -q Success m3d-gate-results/install-test.txt
+          adb shell getprop ro.build.version.sdk | tr -d '\r' > m3d-gate-results/sdk.txt
+          grep -Fxq 35 m3d-gate-results/sdk.txt
+          adb shell am instrument -w -e class dev.gate.m3d.NativeReaderHazeProofTest#nativeContentProof dev.gate.m3d.test/androidx.test.runner.AndroidJUnitRunner | tee m3d-gate-results/instrument.log || :
+          for n in 01-hidden-sharp 02-opening-1 02-opening-2 02-opening-3 02-opening-4 03-swap-native 04-motion 05-hidden-post-swap; do
+            if adb shell run-as dev.gate.m3d test -f "files/m3d-proof/$n.png";then adb exec-out run-as dev.gate.m3d cat "files/m3d-proof/$n.png" > "m3d-gate-results/$n.png";fi
+          done
+          grep -Eq 'OK \(1 test\)' m3d-gate-results/instrument.log
+          grep -Eq 'INSTRUMENTATION_CODE: -1' m3d-gate-results/instrument.log
+          grep -Eq 'INSTRUMENTATION_STATUS_CODE: 1' m3d-gate-results/instrument.log
+          grep -Eq 'INSTRUMENTATION_STATUS_CODE: 0' m3d-gate-results/instrument.log
+          adb shell 'settings get global airplane_mode_on; settings get global wifi_on; settings get global mobile_data; ip -4 route show table all; ip -6 route show table all' | tr -d '\r' > m3d-gate-results/offline-post.txt
+          python3 - <<'PY'
+          import pathlib
+          s=pathlib.Path("m3d-gate-results/offline-post.txt").read_text().splitlines()
+          assert s[:3]==["1","0","0"] and not any(x.startswith("default ") for x in s[3:])
+          PY
+          test "$(find m3d-gate-results -name '*.png' -size +0c | wc -l)" = 8
+          echo 'SYNTHETIC_NATIVE_ANDROIDVIEW_SOURCE_PROOF_ONLY' > m3d-gate-results/device-status.txt
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: m3d-foundation-gate-results
+          path: m3d-gate-results/
+          retention-days: 7
+          if-no-files-found: error
