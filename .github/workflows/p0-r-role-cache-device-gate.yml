@@ -1,0 +1,115 @@
+name: P0-R 100 Proofs Two Fresh API36 Guests (NOT RELEASE)
+on:
+  push:
+    branches: [gate/p0-r-role-cache-device-20261231]
+permissions:
+  actions: read
+  contents: read
+concurrency:
+  group: p0-r-role-cache-device-gate
+  cancel-in-progress: false
+jobs:
+  role-proof-transfer:
+    if: github.repository == 'onestao/legado' && github.ref_name == 'gate/p0-r-role-cache-device-20261231'
+    name: P0-R two independently fresh guests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    env:
+      EXPECTED_SOURCE_SHA: 'b7c0c0608e848a291ce14f37665e42b349360cb7'
+      EXPECTED_SOURCE_TREE: 'd40542d62ea3888e3462c73170b9c4e1aa57de57'
+      EXPECTED_TEST_SOURCE_BLOB: 'f39923b8c166f038b98f210297fe67defb2e018e'
+      EXPECTED_APP_SHA256: 'cea3c9cf3b66e02ed36e6085447f20dc1f1cf436fec48392456dc11214c6a540'
+      EXPECTED_TEST_SHA256: '496566151e0875f614dc06caed6d0e710314357f5bfb51b085441e919ae864d2'
+      EXPECTED_APP_BYTES: '68627324'
+      EXPECTED_TEST_BYTES: '3465875'
+      EXPECTED_CERT_SHA256: d6441f18d3413a81c0e82e51f550c558c5d79213e921b02dec30bd3473d4f2b6
+      INTEGRATION_RUN_ID: '52831078865'
+      EXPECTED_ARTIFACT_ID: '18273632950'
+      EXPECTED_ARTIFACT_BYTES: '65550015'
+      EXPECTED_ARTIFACT_DIGEST: 'sha256:f42a0c170634e195f13d67e8308cbf1afb354c72d0d7d8536f5e535e9d7492ab'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: gate-source
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify successful immutable integration run and unique artifact
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          O="$GITHUB_WORKSPACE/p0-r-device-results"; mkdir "$O"
+          test "$(git -C gate-source rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C gate-source rev-parse HEAD^)" = "f165eecbc3f1e6d333b76eb7785808f402bc32db"
+          test "$(git -C gate-source diff --name-only HEAD^ HEAD | sort | paste -sd ',')" = ".github/scripts/run-p0-r-device.sh,.github/scripts/run-p0-r-one-guest.sh,.github/scripts/run-p0-r-pair-inner.sh,.github/scripts/verify-p0-r-receipts.py,.github/workflows/p0-r-role-cache-device-gate.yml"
+          git -C gate-source diff --check HEAD^ HEAD
+          test "$(git -C gate-source hash-object .github/scripts/run-p0-r-device.sh)" = 7a7d48152b5e6f5efcd9a2c1920ba1b286225f51
+          test "$(git -C gate-source hash-object .github/scripts/run-p0-r-one-guest.sh)" = 1880305d6af8a4fa1661c834ac842d1c584ce87e
+          test "$(git -C gate-source hash-object .github/scripts/run-p0-r-pair-inner.sh)" = 43c8f6986a3fc33183f2acb8c589073e9a0bf556
+          test "$(git -C gate-source hash-object .github/scripts/verify-p0-r-receipts.py)" = 8d567860c68c4281529ba535be22fcd81f09e98a
+          printf '%s\n' HOLD_ARTIFACT_NOT_VERIFIED > "$O/device-status.txt"
+          [[ "$EXPECTED_SOURCE_SHA" =~ ^[a-f0-9]{40}$ && "$EXPECTED_TEST_SOURCE_BLOB" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$INTEGRATION_RUN_ID" =~ ^[0-9]+$ ]]
+          [[ "$EXPECTED_APP_SHA256" =~ ^[a-f0-9]{64}$ && "$EXPECTED_TEST_SHA256" =~ ^[a-f0-9]{64}$ ]]
+          [[ "$EXPECTED_APP_BYTES" =~ ^[0-9]+$ && "$EXPECTED_TEST_BYTES" =~ ^[0-9]+$ ]]
+          [[ "$EXPECTED_ARTIFACT_ID" =~ ^[0-9]+$ && "$EXPECTED_ARTIFACT_BYTES" =~ ^[0-9]+$ && "$EXPECTED_ARTIFACT_DIGEST" =~ ^sha256:[a-f0-9]{64}$ && "$EXPECTED_SOURCE_TREE" =~ ^[a-f0-9]{40}$ ]]
+          gh api "repos/onestao/legado/actions/runs/$INTEGRATION_RUN_ID" > "$O/source-integration-run.json"
+          gh api "repos/onestao/legado/actions/runs/$INTEGRATION_RUN_ID/artifacts?per_page=100" > "$O/source-integration-artifacts.json"
+          python3 - "$O" <<'PY'
+          import json,os,pathlib,sys
+          p=pathlib.Path(sys.argv[1])
+          r=json.loads((p/'source-integration-run.json').read_text())
+          assert str(r['id'])==os.environ['INTEGRATION_RUN_ID']
+          assert r['head_sha']==os.environ['EXPECTED_SOURCE_SHA']
+          assert r['repository']['full_name']=='onestao/legado'
+          assert r['head_repository']['full_name']=='onestao/legado'
+          assert r['head_branch']=='gate/m3d-app-integration-20261231'
+          assert r['path']=='.github/workflows/m3d-app-integration-candidate.yml'
+          assert r['event']=='push' and r['status']=='completed' and r['conclusion']=='success'
+          data=json.loads((p/'source-integration-artifacts.json').read_text())
+          assert len(data['artifacts'])==data['total_count']
+          a=[x for x in data['artifacts'] if x['name']=='m3d-app-integration-debug-pair-NOT-RELEASE']
+          assert len(a)==1 and a[0]['expired'] is False and a[0]['size_in_bytes']==int(os.environ['EXPECTED_ARTIFACT_BYTES'])
+          assert a[0]['id']==int(os.environ['EXPECTED_ARTIFACT_ID']) and a[0]['digest']==os.environ['EXPECTED_ARTIFACT_DIGEST']
+          (p/'source-artifact-id.txt').write_text(str(a[0]['id'])+'\n')
+          PY
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.EXPECTED_SOURCE_SHA }}
+          path: candidate-source
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: m3d-app-integration-debug-pair-NOT-RELEASE
+          path: verified-pair
+          run-id: ${{ env.INTEGRATION_RUN_ID }}
+          github-token: ${{ github.token }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Review pinned pair and start isolated device runner
+        shell: bash
+        working-directory: candidate-source
+        run: |
+          set -euo pipefail
+          P="$GITHUB_WORKSPACE/verified-pair"
+          O="$GITHUB_WORKSPACE/p0-r-device-results"
+          G="$GITHUB_WORKSPACE/gate-source/.github/scripts"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE_SHA"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_SOURCE_TREE"
+          for script in "$G"/run-p0-r-*.sh; do bash -n "$script"; done
+          mapfile -t apks < <(find "$P" -type f -name '*.apk')
+          test "${#apks[@]}" = 2
+          test -s "$P/app-debug.apk"; test -s "$P/app-debug-androidTest.apk"
+          bash "$G/run-p0-r-device.sh" "$P/app-debug.apk" "$P/app-debug-androidTest.apk" "$O"
+      - name: Retain synthetic, bounded device evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: p0-r-two-guest-api36-evidence-NOT-RELEASE
+          path: p0-r-device-results/
+          if-no-files-found: error
+          retention-days: 7
