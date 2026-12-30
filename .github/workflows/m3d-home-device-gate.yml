@@ -27,7 +27,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           path: gate-source
-          fetch-depth: 4
+          fetch-depth: 5
           persist-credentials: false
       - name: Verify successful immutable integration run and unique artifact
         shell: bash
@@ -37,8 +37,8 @@ jobs:
           set -euo pipefail
           O="$GITHUB_WORKSPACE/m3d-home-device-results"; mkdir "$O"
           test "$(git -C gate-source rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git -C gate-source rev-parse HEAD^)" = da0d447154b3bf1a065dbd3ccb7b3cc83221a114
-          test "$(git -C gate-source rev-parse HEAD^^^)" = "$EXPECTED_SOURCE_SHA"
+          test "$(git -C gate-source rev-parse HEAD^)" = 44622e535ab25b0ba12076da9924a4a1a1383870
+          test "$(git -C gate-source rev-parse HEAD^^^^)" = "$EXPECTED_SOURCE_SHA"
           test "$(git -C gate-source diff --name-only "$EXPECTED_SOURCE_SHA" HEAD | sort | paste -sd ',')" = ".github/scripts/run-m3d-home-device.sh,.github/scripts/run-m3d-home-inner.sh,.github/workflows/m3d-home-device-gate.yml"
           git -C gate-source diff --check "$EXPECTED_SOURCE_SHA" HEAD
           printf '%s\n' HOLD_ARTIFACT_NOT_VERIFIED > "$O/device-status.txt"

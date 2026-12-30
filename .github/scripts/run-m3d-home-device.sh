@@ -126,81 +126,164 @@ missing_loader=$(awk '/=>[[:space:]]+not found/{print $1}' "$OUT/"*-ldd-before.t
 printf '%s\n' "${missing_loader:-none}" | tee "$OUT/loader-missing-libraries.txt"
 if [[ -n "$missing_loader" ]]; then
   test "$missing_loader" = libpulse.so.0 || loader_hold "Unknown missing native libraries: $missing_loader"
-  # Actual previous job failed while refreshing every apt index. Resolve only the
-  # known Ubuntu Noble amd64 package against official signed main metadata.
-  phase loader-libpulse-metadata
+  # Prior actual resolver plan contained exactly these eight new packages.
+  # The previous apt acquisition failed on stale libsndfile1 .1 (HTTP404).
+  # Resolve and verify the whole known closure from fresh signed official pockets,
+  # then use local-only offline apt with NO previously cached source/index.
+  phase loader-closure-metadata
   grep -Fxq 'ID=ubuntu' /etc/os-release || loader_hold 'Runner is not Ubuntu'
   grep -Fxq 'VERSION_CODENAME=noble' /etc/os-release || loader_hold 'Runner is not Noble'
   test "$(dpkg --print-architecture)" = amd64 || loader_hold 'Runner is not amd64'
-  if dpkg-query -W -f='${Status}\n' libpulse0:amd64 2>/dev/null | grep -Fxq 'install ok installed'; then
-    loader_hold 'libpulse0 is installed but loader cannot find it; do not overwrite an unexplained installation'
-  fi
-  apt-cache policy libpulse0:amd64 | tee "$OUT/libpulse-existing-apt-policy.txt"
   KEYRING=/usr/share/keyrings/ubuntu-archive-keyring.gpg
   command -v gpgv >/dev/null && test -r "$KEYRING" || loader_hold 'Ubuntu archive signature verifier/keyring unavailable'
-  BASE=https://archive.ubuntu.com/ubuntu
-  L=$(mktemp -d "$RUNNER_TEMP/m3d-libpulse-XXXXXX")
-  curl --fail --location --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 15 --max-time 45 --retry 0 \
-    "$BASE/dists/noble-updates/InRelease" -o "$OUT/libpulse-noble-updates.InRelease" || loader_hold 'Cannot fetch official InRelease'
-  gpgv --keyring "$KEYRING" "$OUT/libpulse-noble-updates.InRelease" 2>&1 | tee "$OUT/libpulse-release-signature.txt" || loader_hold 'Official InRelease signature verification failed'
-  # Parse only clear-signed metadata after successful verification. No trust override.
-  python3 - "$OUT/libpulse-noble-updates.InRelease" <<'PYMETA' > "$OUT/libpulse-index-identity.txt"
+  command -v unshare >/dev/null || loader_hold 'Network-isolated package installation unavailable'
+  C=$(mktemp -d "$RUNNER_TEMP/m3d-loader-closure-XXXXXX")
+  mkdir "$C/debs" "$C/lists" "$C/lists/partial"
+  # Apt simulation can inspect local files as _apt; do not use stale repository
+  # copies or weaken trust because a private temp directory is unreadable.
+  chmod 0755 "$C" "$C/debs"
+  ARCHIVE=https://archive.ubuntu.com/ubuntu
+  SECURITY=https://security.ubuntu.com/ubuntu
+  # Pin each exact package identity reviewed against all current official pockets.
+  # Runtime re-verification is mandatory; no version fallback on changed metadata.
+  cat > "$OUT/loader-closure-pinned.tsv" <<'PKGS'
+libasyncns0	0.8-6build4	noble	11276	f8483917fd216e248143eba1c80dfc9384b94fb4dac402194a98c11505674269	pool/main/liba/libasyncns/libasyncns0_0.8-6build4_amd64.deb
+libflac12t64	1.4.3+ds-2.1ubuntu2	noble	197320	f2396692573407b2fbc92cd83148342d4aec717d42d5e24ac64c471204a0b7a9	pool/main/f/flac/libflac12t64_1.4.3+ds-2.1ubuntu2_amd64.deb
+libmp3lame0	3.100-6build1	noble	142342	d739e9a3565f98b8b72a9e203a9a537bd1090af6cafb94c98adf8e27f9d3fb94	pool/main/l/lame/libmp3lame0_3.100-6build1_amd64.deb
+libmpg123-0t64	1.32.5-1ubuntu1.1	noble-updates	169494	bbe32128e3358f141f9f58ef6e76a7bef3e07d09165203665d30fdc27372b418	pool/main/m/mpg123/libmpg123-0t64_1.32.5-1ubuntu1.1_amd64.deb
+libopus0	1.4-1build1	noble	208122	6d8da32a832e655c9603543b47a0bc90c6f60bdee0c00fe7499bd50acad566cf	pool/main/o/opus/libopus0_1.4-1build1_amd64.deb
+libvorbisenc2	1.3.7-1build3	noble	80818	866c561fe81d4430a48c820f4e62f3cd138f4c8c7664f9203f02c1ced2eb55d4	pool/main/libv/libvorbis/libvorbisenc2_1.3.7-1build3_amd64.deb
+libsndfile1	1.2.2-1ubuntu5.24.04.3	noble-updates	209566	ee0d03d217e5478154c559938160363dbc27218d69570c2b1954bc4c283d4f63	pool/main/libs/libsndfile/libsndfile1_1.2.2-1ubuntu5.24.04.3_amd64.deb
+libpulse0	1:16.1+dfsg1-2ubuntu10.1	noble-updates	292098	b8d52aa6c2f74ae99e749c9f98d6ad2dbf924fd422371ac469725245cdd919fc	pool/main/p/pulseaudio/libpulse0_16.1+dfsg1-2ubuntu10.1_amd64.deb
+PKGS
+  test "$(wc -l < "$OUT/loader-closure-pinned.tsv")" = 8 || loader_hold 'Wrong closure package count'
+  while IFS=$'\t' read -r name version pocket bytes sha filename; do
+    if dpkg-query -W -f='${Status}\n' "$name:amd64" 2>/dev/null | grep -Fxq 'install ok installed'; then
+      loader_hold "Runner differs from reviewed 8-new dependency closure: $name already installed"
+    fi
+  done < "$OUT/loader-closure-pinned.tsv"
+  # Read only main/amd64 from three official Ubuntu pockets; do not refresh
+  # unrelated packages or any host apt source/cache.
+  for suite in noble noble-updates noble-security; do
+    BASE=$ARCHIVE; if [[ $suite == noble-security ]]; then BASE=$SECURITY; fi
+    curl --fail --location --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 15 --max-time 45 --retry 0 \
+      "$BASE/dists/$suite/InRelease" -o "$OUT/loader-$suite.InRelease" || loader_hold "Cannot fetch official $suite InRelease"
+    gpgv --keyring "$KEYRING" "$OUT/loader-$suite.InRelease" 2>&1 | tee "$OUT/loader-$suite-signature.txt" || loader_hold "$suite signature failed"
+    python3 - "$OUT/loader-$suite.InRelease" "$suite" <<'PYMETA' > "$OUT/loader-$suite-index-identity.txt"
 import datetime,email.utils,pathlib,re,sys
-s=pathlib.Path(sys.argv[1]).read_text()
+s=pathlib.Path(sys.argv[1]).read_text(); suite=sys.argv[2]
 assert s.startswith('-----BEGIN PGP SIGNED MESSAGE-----\n')
 s=s.split('\n\n',1)[1].split('\n-----BEGIN PGP SIGNATURE-----',1)[0]
 s='\n'.join(x[2:] if x.startswith('- ') else x for x in s.split('\n'))
 fields=dict(re.findall(r'^([A-Za-z-]+):[ \t]*(.*?)$',s,re.M))
 assert fields['Origin']=='Ubuntu' and fields['Label']=='Ubuntu'
-assert fields['Suite']=='noble-updates' and fields['Codename']=='noble' and fields['Version']=='24.04'
+assert fields['Suite']==suite and fields['Codename']=='noble' and fields['Version']=='24.04'
 now=datetime.datetime.now(datetime.timezone.utc)
 date=email.utils.parsedate_to_datetime(fields['Date'])
-assert datetime.timedelta(days=-1) <= now-date <= datetime.timedelta(days=7)
+if suite=='noble':
+    # The initial 24.04 release is immutable; signed release date is historical.
+    assert fields['Date']=='Thu, 25 Apr 2024 15:10:33 UTC'
+else:
+    assert datetime.timedelta(days=-1) <= now-date <= datetime.timedelta(days=7)
 if fields.get('Valid-Until'):
     assert now<=email.utils.parsedate_to_datetime(fields['Valid-Until'])
 rows=re.findall(r'^ ([0-9a-f]{64})\s+(\d+)\s+main/binary-amd64/Packages\.xz$',s,re.M)
 assert len(rows)==1
-h,n=rows[0]
-assert 0<int(n)<16_000_000
+h,n=rows[0]; assert 0<int(n)<16_000_000
 print(h,n)
 PYMETA
-  read -r ih isize < "$OUT/libpulse-index-identity.txt"
-  curl --fail --location --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 15 --max-time 75 --retry 0 \
-    "$BASE/dists/noble-updates/main/binary-amd64/by-hash/SHA256/$ih" -o "$L/Packages.xz" || loader_hold 'Cannot fetch signed main/amd64 by-hash index'
-  test "$(stat -c %s "$L/Packages.xz")" = "$isize" || loader_hold 'Signed package index size mismatch'
-  printf '%s  %s\n' "$ih" "$L/Packages.xz" | sha256sum -c - | tee "$OUT/libpulse-index-sha256.txt" || loader_hold 'Signed package index SHA mismatch'
-  python3 - "$L/Packages.xz" <<'PYPKG' | tee "$OUT/libpulse-package-index-record.txt"
-import lzma,sys
-rows=[r for r in lzma.open(sys.argv[1],'rt').read().split('\n\n') if r.startswith('Package: libpulse0\n')]
-assert len(rows)==1
-r=rows[0]
-d=dict(line.split(': ',1) for line in r.splitlines() if ': ' in line and not line.startswith(' '))
-assert d['Architecture']=='amd64'
-assert d['Version']=='1:16.1+dfsg1-2ubuntu10.1'
-assert d['Filename']=='pool/main/p/pulseaudio/libpulse0_16.1+dfsg1-2ubuntu10.1_amd64.deb'
-assert d['Size']=='292098'
-assert d['SHA256']=='b8d52aa6c2f74ae99e749c9f98d6ad2dbf924fd422371ac469725245cdd919fc'
-print(r)
-PYPKG
-  DEB="$L/libpulse0_16.1+dfsg1-2ubuntu10.1_amd64.deb"
-  curl --fail --location --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 15 --max-time 45 --retry 0 \
-    "$BASE/pool/main/p/pulseaudio/libpulse0_16.1+dfsg1-2ubuntu10.1_amd64.deb" -o "$DEB" || loader_hold 'Cannot fetch exact official libpulse0 package'
-  test "$(stat -c %s "$DEB")" = 292098 || loader_hold 'libpulse0 package size mismatch'
-  printf '%s  %s\n' b8d52aa6c2f74ae99e749c9f98d6ad2dbf924fd422371ac469725245cdd919fc "$DEB" | sha256sum -c - | tee "$OUT/libpulse-deb-sha256.txt" || loader_hold 'libpulse0 package SHA mismatch'
-  test "$(dpkg-deb -f "$DEB" Package)" = libpulse0 || loader_hold 'Wrong package name'
-  test "$(dpkg-deb -f "$DEB" Architecture)" = amd64 || loader_hold 'Wrong package architecture'
-  test "$(dpkg-deb -f "$DEB" Version)" = '1:16.1+dfsg1-2ubuntu10.1' || loader_hold 'Wrong package version'
-  dpkg-deb -f "$DEB" Package Version Architecture Depends > "$OUT/libpulse-deb-metadata.txt"
-  phase loader-libpulse-install
-  # Resolve any genuinely missing dependencies using the runner's existing signed apt
-  # indexes. No global apt-get update, no untrusted repository/force/dependency bypass.
-  OPTS=(--no-install-recommends --no-remove -o Acquire::Retries=0 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o APT::Get::AllowUnauthenticated=false -o Acquire::AllowInsecureRepositories=false -o Dpkg::Use-Pty=0)
-  timeout 45 sudo apt-get -s "${OPTS[@]}" install "$DEB" 2>&1 | tee "$OUT/libpulse-install-plan.txt" || loader_hold 'Existing apt indexes cannot resolve verified package dependencies'
-  if grep -Eq '^Remv |^Inst [^ ]+[[:space:]]+\[' "$OUT/libpulse-install-plan.txt"; then loader_hold 'Package plan unexpectedly removes or upgrades existing packages'; fi
-  grep -Eq '^Inst libpulse0(:amd64)? ' "$OUT/libpulse-install-plan.txt" || loader_hold 'No libpulse0 installation in apt plan'
-  timeout 120 sudo apt-get -y "${OPTS[@]}" install "$DEB" 2>&1 | tee "$OUT/libpulse-install.log" || loader_hold 'Single bounded verified libpulse0 installation failed'
-  dpkg-query -W -f='${Status}|${Version}|${Architecture}\n' libpulse0:amd64 | tee "$OUT/libpulse-package.txt"
-  grep -Fxq 'install ok installed|1:16.1+dfsg1-2ubuntu10.1|amd64' "$OUT/libpulse-package.txt" || loader_hold 'Installed libpulse0 identity mismatch'
+    read -r ih isize < "$OUT/loader-$suite-index-identity.txt"
+    curl --fail --location --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 15 --max-time 75 --retry 0 \
+      "$BASE/dists/$suite/main/binary-amd64/by-hash/SHA256/$ih" -o "$C/$suite.Packages.xz" || loader_hold "Cannot fetch signed $suite main/amd64 index"
+    test "$(stat -c %s "$C/$suite.Packages.xz")" = "$isize" || loader_hold "$suite signed index size mismatch"
+    printf '%s  %s\n' "$ih" "$C/$suite.Packages.xz" | sha256sum -c - | tee "$OUT/loader-$suite-index-sha256.txt" || loader_hold "$suite signed index SHA mismatch"
+  done
+  python3 - "$C" "$OUT/loader-closure-pinned.tsv" "$OUT/loader-closure-signed-records.json" <<'PYPKGS'
+import json,lzma,pathlib,subprocess,sys
+base=pathlib.Path(sys.argv[1]); pins={}
+for line in pathlib.Path(sys.argv[2]).read_text().splitlines():
+    n,v,pocket,size,sha,file=line.split('\t')
+    assert n not in pins
+    pins[n]=dict(Version=v,pocket=pocket,Size=size,SHA256=sha,Filename=file)
+assert len(pins)==8 and sum(int(x['Size']) for x in pins.values())==1311036
+records={n:[] for n in pins}
+for suite in ('noble','noble-updates','noble-security'):
+    for r in lzma.open(base/(suite+'.Packages.xz'),'rt').read().split('\n\n'):
+        if not r.startswith('Package: '): continue
+        n=r.splitlines()[0][9:]
+        if n not in pins: continue
+        d=dict(line.split(': ',1) for line in r.splitlines() if ': ' in line and not line.startswith(' '))
+        if d['Architecture']!='amd64': continue
+        d['pocket']=suite; records[n].append(d)
+for n,p in pins.items():
+    matches=records[n]; assert matches,n
+    pinned=[d for d in matches if d['pocket']==p['pocket'] and all(d[k]==p[k] for k in ('Version','Size','SHA256','Filename'))]
+    assert len(pinned)==1,(n,'pinned record absent or changed')
+    # No newer available current version in any signed pocket, and duplicate
+    # records at the selected version must be byte-identical.
+    for d in matches:
+        assert subprocess.run(['dpkg','--compare-versions',d['Version'],'gt',p['Version']]).returncode==1,(n,'selection superseded',d['Version'])
+        if d['Version']==p['Version']:
+            assert all(d[k]==p[k] for k in ('Size','SHA256','Filename')),(n,'ambiguous selected record')
+    print(n,p['Version'],p['pocket'],p['Size'],pinned[0].get('Depends',''),pinned[0].get('Pre-Depends',''))
+pathlib.Path(sys.argv[3]).write_text(json.dumps(records,indent=2)+'\n')
+PYPKGS
+  phase loader-closure-download
+  DEBS=()
+  while IFS=$'\t' read -r name version pocket bytes sha filename; do
+    BASE=$ARCHIVE; if [[ $pocket == noble-security ]]; then BASE=$SECURITY; fi
+    DEB="$C/debs/${filename##*/}"
+    curl --fail --location --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 15 --max-time 45 --retry 0 \
+      "$BASE/$filename" -o "$DEB" || loader_hold "Cannot fetch verified official package $name"
+    test "$(stat -c %s "$DEB")" = "$bytes" || loader_hold "$name package size mismatch"
+    printf '%s  %s\n' "$sha" "$DEB" | sha256sum -c - | tee -a "$OUT/loader-closure-deb-sha256.txt" || loader_hold "$name package SHA mismatch"
+    test "$(dpkg-deb -f "$DEB" Package)" = "$name" || loader_hold "$name package-name mismatch"
+    test "$(dpkg-deb -f "$DEB" Version)" = "$version" || loader_hold "$name version mismatch"
+    test "$(dpkg-deb -f "$DEB" Architecture)" = amd64 || loader_hold "$name architecture mismatch"
+    dpkg-deb -f "$DEB" Package Version Architecture Depends >> "$OUT/loader-closure-deb-metadata.txt"
+    chmod 0644 "$DEB"
+    DEBS+=("$DEB")
+  done < "$OUT/loader-closure-pinned.tsv"
+  test "${#DEBS[@]}" = 8 || loader_hold 'Closure download incomplete'
+  # No old or refreshed apt sources. Apt must solve only against the installed
+  # dpkg state plus these eight explicit local DEBs. --no-download plus a private
+  # network namespace prohibits network fetch even if a dependency is missing.
+  phase loader-closure-offline-plan
+  OPTS=(--no-download --no-install-recommends --no-remove -o Dir::Etc::sourcelist=/dev/null -o Dir::Etc::sourceparts=- -o "Dir::State::lists=$C/lists" -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= -o Acquire::Retries=0 -o APT::Get::AllowUnauthenticated=false -o Acquire::AllowInsecureRepositories=false -o Dpkg::Use-Pty=0)
+  sudo unshare --net -- true || loader_hold 'Cannot create isolated namespace for local package install'
+  dpkg --audit > "$OUT/loader-dpkg-audit-before.txt"
+  test ! -s "$OUT/loader-dpkg-audit-before.txt" || loader_hold 'Runner already has an incomplete dpkg state'
+  timeout 45 sudo unshare --net -- env LC_ALL=C apt-get -s "${OPTS[@]}" install "${DEBS[@]}" 2>&1 | tee "$OUT/loader-closure-offline-plan.txt" || loader_hold 'Local closure cannot resolve against installed runner state'
+  python3 - "$OUT/loader-closure-pinned.tsv" "$OUT/loader-closure-offline-plan.txt" <<'PYPLAN'
+import pathlib,re,sys
+expected={x.split('\t')[0]:x.split('\t')[1] for x in pathlib.Path(sys.argv[1]).read_text().splitlines()}
+s=pathlib.Path(sys.argv[2]).read_text()
+assert re.search(r'^0 upgraded, 8 newly installed, 0 to remove\b',s,re.M)
+assert not re.search(r'^(Remv |Inst [^ ]+[ \t]+\[)',s,re.M)
+rows=re.findall(r'^Inst ([^ ]+)[ \t]+\(([^ ]+)',s,re.M)
+actual={n.removesuffix(':amd64'):v for n,v in rows}
+assert len(rows)==len(actual)==8 and actual==expected,(actual,expected)
+print('Exact local package/version plan PASS',actual)
+PYPLAN
+  phase loader-closure-offline-install
+  # Recheck local bytes immediately before the one actual isolated installation.
+  while IFS=$'\t' read -r name version pocket bytes sha filename; do
+    printf '%s  %s\n' "$sha" "$C/debs/${filename##*/}" | sha256sum -c - || loader_hold "$name changed after simulation"
+    if dpkg-query -W -f='${Status}\n' "$name:amd64" 2>/dev/null | grep -Fxq 'install ok installed'; then
+      loader_hold "$name installed between plan and install"
+    fi
+  done < "$OUT/loader-closure-pinned.tsv"
+  # Dpkg installs the eight exact local files, dependency checks intact, no
+  # --force options. Apt simulation already proved the complete no-upgrade/
+  # no-remove local plan; dpkg cannot fall back to any network repository.
+  timeout 120 sudo unshare --net -- env LC_ALL=C dpkg --install "${DEBS[@]}" 2>&1 | tee "$OUT/loader-closure-offline-install.txt" || loader_hold 'Single local-only closure installation failed'
+  dpkg --audit > "$OUT/loader-dpkg-audit-after.txt"
+  test ! -s "$OUT/loader-dpkg-audit-after.txt" || loader_hold 'Package manager reports incomplete installation'
+  while IFS=$'\t' read -r name version pocket bytes sha filename; do
+    status=$(dpkg-query -W -f='${Status}|${Version}|${Architecture}\n' "$name:amd64")
+    printf '%s|%s\n' "$name" "$status" | tee -a "$OUT/loader-closure-installed.txt"
+    test "$status" = "install ok installed|$version|amd64" || loader_hold "$name installed identity mismatch"
+  done < "$OUT/loader-closure-pinned.tsv"
 fi
 phase emulator-loader-recheck
 env LD_LIBRARY_PATH="$SDK_LOADER" ldd "$QEMU" > "$OUT/qemu-ldd-after.txt"
