@@ -57,6 +57,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -6276,6 +6277,13 @@ private fun PlayerControlDock(
     }
 }
 
+/** The enabled reader primary has an exact opaque theme block, independent of
+ * the dock/sample owner. Null is the existing general transport path. */
+internal fun readerThemePrimaryBlock(accent: Pair<Color, Color>?, enabled: Boolean): Pair<Int, Int>? =
+    accent?.takeIf { enabled }?.let {
+        PlayerControlTones.accentBlock(it.first.toArgb(), it.second.toArgb())
+    }
+
 /** Debug binding of the actual native colored primary; never a raw lens receipt. */
 internal data class PlayerPrimaryBlockSnapshot(
     val themeAccentArgb: Int, val fillArgb: Int, val inkArgb: Int
@@ -6307,8 +6315,8 @@ internal fun SharedPlayerTransportRow(playing: Boolean, busy: Boolean, compact: 
             // The expanded reader's primary action is a visible theme block,
             // not a sample-dependent transparent overlay. Use the original
             // palette, before dock-glass contrast may neutralize its accent.
-            val readerBlock = readerPrimaryAccent?.takeIf { playEnabled }?.let {
-                PlayerControlTones.accentBlock(it.first.toArgb(), it.second.toArgb())
+            val readerBlock = remember(readerPrimaryAccent, playEnabled) {
+                readerThemePrimaryBlock(readerPrimaryAccent, playEnabled)
             }
             val playFill = readerBlock?.let { Color(it.first) } ?:
                 if (miuix) colors.primaryText.copy(alpha = 1f) else MaterialTheme.colorScheme.primaryContainer
@@ -6339,13 +6347,7 @@ internal fun SharedPlayerTransportRow(playing: Boolean, busy: Boolean, compact: 
             // This avoids whitening a dark cover just to support a black icon.
             val glassFill=if(miuix && readerBlock==null)colors.selectedSurface else playFill
             val glassInk=if(miuix && readerBlock==null)colors.selectedInk else playInk
-            // Keep the reader's central colored block stable through modal
-            // ownership/budget changes; the surrounding dock still uses real
-            // glass. Other transport surfaces keep their existing local lens.
-            PlayerPrimaryOptic(playSize,playShape,
-                if(modalContinuity)glassFill else playFill,if(modalContinuity)glassInk else playInk,
-                colors,opticalBackdrop.takeUnless { readerBlock != null },playEnabled,exposedDock,
-                glassFill,glassInk,if(miuix).25f else .35f,readerOpacityPercent,realTextSource = tagPrefix == "player") { fill,actualInk,diagnostic ->
+            val primaryContent: @Composable BoxScope.(Color, Color, Modifier) -> Unit = { fill, actualInk, diagnostic ->
                 val primaryBlockDiagnostic = if (io.legado.app.BuildConfig.DEBUG && readerBlock != null) {
                     Modifier.semantics {
                         this[PlayerPrimaryBlockKey] = PlayerPrimaryBlockSnapshot(
@@ -6370,6 +6372,23 @@ internal fun SharedPlayerTransportRow(playing: Boolean, busy: Boolean, compact: 
                         colors = IconButtonDefaults.filledIconButtonColors(
                             containerColor = fill, contentColor = actualInk), content = {playIcon(actualInk)})
                 }
+            }
+            if (readerBlock != null) {
+                // This enabled reader button was already barred from the local
+                // lens. Keep the exact null-reader layout and native content,
+                // without creating optical pressure/animation state that can
+                // never draw a sample. The surrounding dock is unchanged.
+                Box(Modifier.size(playSize), contentAlignment = Alignment.Center) {
+                    primaryContent(playFill, playInk, Modifier)
+                }
+            } else {
+                // Other transport surfaces keep the existing optical path,
+                // including its hardware/contrast/sample and ordinary fallback.
+                PlayerPrimaryOptic(playSize,playShape,
+                    if(modalContinuity)glassFill else playFill,if(modalContinuity)glassInk else playInk,
+                    colors,opticalBackdrop,playEnabled,exposedDock,
+                    glassFill,glassInk,if(miuix).25f else .35f,readerOpacityPercent,
+                    realTextSource = tagPrefix == "player", content = primaryContent)
             }
             RoundTransportButton(
                 icon = R.drawable.ic_skip_next,

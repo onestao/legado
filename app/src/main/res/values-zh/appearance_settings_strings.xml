@@ -27,4 +27,6 @@
     <string name="appearance_font_compact">紧凑（%1$s）</string>
     <string name="appearance_font_normal">标准（%1$s）</string>
     <string name="appearance_font_large">大字（%1$s）</string>
+    <string name="appearance_reader_directional_preview_title">阅读菜单上下滑入（体验）</string>
+    <string name="appearance_reader_directional_preview_summary">仅测试包，本次运行有效，默认关闭。限本地 TXT 正文已排版、朗读停止及双栏玻璃可用时；不满足条件则沿用原菜单。重启进程后恢复默认。</string>
 </resources>

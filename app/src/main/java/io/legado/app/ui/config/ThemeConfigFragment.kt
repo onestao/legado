@@ -20,6 +20,7 @@ import io.legado.app.lib.prefs.ColorPreference
 import io.legado.app.lib.theme.UiDesignColorMode
 import io.legado.app.lib.theme.UiDesignEngine
 import io.legado.app.lib.theme.UiDesignPreferences
+import io.legado.app.lib.theme.ReaderDirectionalPreview
 import io.legado.app.lib.theme.UiGlassBlurStrength
 import io.legado.app.lib.theme.UiGlassSurface
 import io.legado.app.lib.theme.UiDesignSettings
@@ -109,6 +110,23 @@ class ThemeConfigFragment : ComposeSettingFragment(), ColorPickerDialogListener 
                     summary = getString(R.string.appearance_reader_audio_link_summary))
             )))
             if (extra.isNotEmpty()) add(SettingSectionSpec(getString(R.string.appearance_group_advanced), extra))
+            // A session-only, explicitly enabled test APK preview. Do not add
+            // this to the canonical preference catalog, backups or theme kits.
+            if (section == AppearanceSection.EFFECTS &&
+                ReaderDirectionalPreview.isAvailable(requireContext())) {
+                add(SettingSectionSpec(items = listOf(
+                    SettingSwitchSpec(
+                        key = "debug_reader_directional_preview_session",
+                        title = getString(R.string.appearance_reader_directional_preview_title),
+                        summary = getString(R.string.appearance_reader_directional_preview_summary),
+                        checked = ReaderDirectionalPreview.isEnabled(requireContext()),
+                        onCheckedChange = { selected ->
+                            ReaderDirectionalPreview.setEnabled(requireContext(), selected)
+                            refreshSettings()
+                        }
+                    )
+                )))
+            }
         }
         return SettingPageSpec(section.titleRes, sections)
     }

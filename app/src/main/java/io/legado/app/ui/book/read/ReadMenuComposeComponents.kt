@@ -474,11 +474,12 @@ fun ReadMenuSeekBarRow(
     onNextClick: () -> Unit,
     onSeekStart: () -> Unit,
     onSeekStop: (Int) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    inactivePrime:Boolean=false
 ) {
     val max = seekMax.coerceAtLeast(0)
     var localProgress by remember { mutableIntStateOf(seekProgress.coerceIn(0, max)) }
-    LaunchedEffect(seekProgress, max) { localProgress = seekProgress.coerceIn(0, max) }
+    if(!inactivePrime)LaunchedEffect(seekProgress, max) { localProgress = seekProgress.coerceIn(0, max) }
     val unit = if (isPageProgress) "页" else "章"
     val position = "${localProgress + 1} / ${max + 1} $unit"
     fun step(delta: Int) {
@@ -528,11 +529,12 @@ fun ReadMenuBrightnessRow(
     onAutoClick: () -> Unit,
     onBrightnessChange: (Int) -> Unit,
     onBrightnessStop: (Int) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    inactivePrime:Boolean=false
 ) {
     if (!showBrightnessView) return
     var localBrightness by remember { mutableIntStateOf(brightness.coerceIn(0, 255)) }
-    LaunchedEffect(brightness) { localBrightness = brightness.coerceIn(0, 255) }
+    if(!inactivePrime)LaunchedEffect(brightness) { localBrightness = brightness.coerceIn(0, 255) }
     val percent = "${(localBrightness * 100f / 255f).roundToInt()}%"
     fun step(delta: Int) {
         val next = (localBrightness + delta).coerceIn(0, 255)
@@ -609,7 +611,8 @@ fun ReadMenuButtonGrid(
     style: AppDialogStyle,
     onClick: (ReadMenuButtonConfig.ButtonRef) -> Unit,
     onLongClick: (ReadMenuButtonConfig.ButtonRef) -> Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    inactivePrime:Boolean=false
 ) {
     val hasFirstRow = firstRow.isNotEmpty()
     val hasSecondRow = secondRow.isNotEmpty()
@@ -633,7 +636,8 @@ fun ReadMenuButtonGrid(
                     isNightTheme = isNightTheme,
                     style = style,
                     onClick = onClick,
-                    onLongClick = onLongClick
+                    onLongClick = onLongClick,
+                    inactivePrime=inactivePrime
                 )
             }
             if (hasSecondRow) {
@@ -645,7 +649,8 @@ fun ReadMenuButtonGrid(
                     isNightTheme = isNightTheme,
                     style = style,
                     onClick = onClick,
-                    onLongClick = onLongClick
+                    onLongClick = onLongClick,
+                    inactivePrime=inactivePrime
                 )
             }
         }
@@ -661,7 +666,8 @@ private fun ReadMenuButtonRow(
     isNightTheme: Boolean,
     style: AppDialogStyle,
     onClick: (ReadMenuButtonConfig.ButtonRef) -> Unit,
-    onLongClick: (ReadMenuButtonConfig.ButtonRef) -> Boolean
+    onLongClick: (ReadMenuButtonConfig.ButtonRef) -> Boolean,
+    inactivePrime:Boolean=false
 ) {
     // ButtonRef and normalized row lists are value data from the config.
     val pages = remember(buttons, perPage) { buttons.chunked(perPage) }
@@ -677,7 +683,7 @@ private fun ReadMenuButtonRow(
     if(pages.size<=1) rowContent(buttons,false)
     else {
         val pagerState=rememberPagerState(pageCount={pages.size})
-        LaunchedEffect(pages.size) {
+        if(!inactivePrime)LaunchedEffect(pages.size) {
             if(pagerState.currentPage>=pages.size)pagerState.scrollToPage(pages.lastIndex)
         }
         Column {

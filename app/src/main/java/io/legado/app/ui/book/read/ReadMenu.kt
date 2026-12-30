@@ -23,6 +23,7 @@ import android.widget.FrameLayout
 import android.widget.SeekBar
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -155,6 +156,7 @@ class ReadMenu @JvmOverloads constructor(
 
     /** Only the real sibling reader page, never a root containing the menu. */
     fun setGlassSampleSource(source: ViewGroup?) {
+        if(readerMenuGlassSourceState!==source)invalidateRetainedMenuForRoute()
         readerMenuGlassSourceState = source
     }
 
@@ -265,9 +267,15 @@ class ReadMenu @JvmOverloads constructor(
             }
         }
         val mountEpoch = presentationEpoch
-        menuComposition.mount(if (io.legado.app.BuildConfig.DEBUG) { stage ->
-            noteOpeningDetail(stage, mountEpoch, composition = false)
-        } else null)
+        val retained=retainedMenuOwner
+        val reused=retained?.active==true||(manualOpticsMode==ReaderManualOpticsGate.Mode.RETAIN&&retainedRouteMatches()&&
+            activeDirectionalMotion!=null&&retained?.activate()==true)
+        if(!reused) {
+            if(retained!=null)dropRetainedMenu()
+            menuComposition.mount(if (io.legado.app.BuildConfig.DEBUG) { stage ->
+                noteOpeningDetail(stage, mountEpoch, composition = false)
+            } else null)
+        }
         if (io.legado.app.BuildConfig.DEBUG && presentationStarted &&
             mountEpoch == presentationEpoch) {
             openingStageTrace?.let { stage ->
@@ -324,6 +332,14 @@ class ReadMenu @JvmOverloads constructor(
         if (closeEpoch != token || !menuEpoch.consume(token)) return
         val completion = onMenuOutEnd
         visibility = INVISIBLE
+        val retained=retainedMenuOwner
+        if(retained?.active==true&&completion==null&&retainedRouteMatches()) {
+            // Release actual native capture synchronously before the reusable
+            // subtree becomes inactive on the next Compose apply.
+            retainedNativeController?.clear()
+            retainedNativeController=null
+            retained.park()
+        } else dropRetainedMenu()
         menuComposition.unmount()
         endMenuPresentation()
         topMenuVisibility = MutableTransitionState(false)
@@ -354,6 +370,7 @@ class ReadMenu @JvmOverloads constructor(
     }
 
     fun upBookView() {
+        if(retainedMenuOwner?.hidden==true && (Looper.myLooper()!=Looper.getMainLooper()||!retainedRouteMatches()))invalidateRetainedMenuForRoute()
         val currentBook = ReadBook.book
         directReader = callBack.isEpubCoreBook()
         replaceRulesSupported = callBack.supportsReplaceRules()
@@ -411,6 +428,7 @@ class ReadMenu @JvmOverloads constructor(
     }
 
     fun setSeekPage(seek: Int) {
+        if(retainedMenuOwner?.hidden==true && seekProgress!=seek)invalidateRetainedMenuForRoute()
         seekProgress = seek
     }
 
@@ -430,6 +448,71 @@ class ReadMenu @JvmOverloads constructor(
         val epoch = presentationEpoch
         noteOpeningDetail("themeEnter", epoch)
         LegadoComposeTheme { ReadMenuContent() }
+    }
+    private var retainedMenuOwner:ReaderRetainedMenuComposition?=null
+    private var retainedNativeController:ReaderMenuGlassController?=null
+    private class RetainedRoute(val book:Any,val chapter:Any,val page:Int,val source:ViewGroup,
+        val width:Int,val height:Int,val orientation:Int,val density:Int,val fontScale:Float,
+        val colorGeneration:Int,val theme:OpeningThemeInputs,val preferences:OpeningPreferences) {
+        fun matches(other:RetainedRoute):Boolean=book===other.book&&chapter===other.chapter&&source===other.source&&
+            page==other.page&&width==other.width&&height==other.height&&orientation==other.orientation&&
+            density==other.density&&fontScale==other.fontScale&&colorGeneration==other.colorGeneration&&
+            theme==other.theme&&preferences==other.preferences
+    }
+    private var retainedRoute:RetainedRoute?=null
+    private fun currentRetainedRoute():RetainedRoute? {
+        val book=ReadBook.book?:return null
+        val chapter=ReadBook.curTextChapter?:return null
+        val source=readerMenuGlassSourceState?:return null
+        val owner=parent as? View?:return null
+        val p=currentOpeningPreferences()
+        if(AppConfig.isEInkMode||!UiDesignPreferences.isGlassHardwareAllowed(context)||!readerMotionEnabled(context,true)||
+            !regularDirectionalScope(p)||!source.isAttachedToWindow||!source.isShown||
+            source.parent!==parent||source !is GlassContentRevisionSource||source.glassContentRevision==null||
+            !isAttachedToWindow||!isHardwareAccelerated||owner.width<=0||owner.height<=0||
+            io.legado.app.service.BaseReadAloudService.isRun||io.legado.app.service.AudioPlayService.isRun)return null
+        val configuration=resources.configuration
+        return RetainedRoute(book,chapter,ReadBook.durPageIndex,source,owner.width,owner.height,
+            configuration.orientation,resources.displayMetrics.densityDpi,configuration.fontScale,
+            colorTick,currentOpeningThemeInputs(),p)
+    }
+    private fun retainedRouteMatches():Boolean =
+        retainedRoute?.let{saved->currentRetainedRoute()?.let(saved::matches)==true}==true
+    /** Exact activity post-readable/idle synthetic ticket only. The actual
+     * reader menu is built, but has no glass source or active route effects. */
+    internal fun prepareRetainedMenuForTest(width:Int,height:Int,stillEligible:()->Boolean):Boolean {
+        if(!io.legado.app.BuildConfig.DEBUG||Build.VERSION.SDK_INT!=35||
+            context.packageName!="io.legado.app.tts.test"||resources.displayMetrics.densityDpi!=280||
+            presentationStarted||isShown||retainedMenuOwner!=null||!stillEligible())return false
+        val scoped=currentRetainedRoute()?:return false
+        if(scoped.width!=width||scoped.height!=height)return false
+        retainedRoute=scoped
+        val owner=ReaderRetainedMenuComposition(this) { prime ->
+            if(!prime)noteOpeningDetail("themeEnter",presentationEpoch)
+            LegadoComposeTheme { ReadMenuContent(prime) }
+        }
+        retainedMenuOwner=owner
+        val ready=owner.prime(width,height){stillEligible()&&retainedRouteMatches()&&!presentationStarted}
+        val noNative=retainedNativeController==null&&appliedGlassPlanForTest==null&&activeDirectionalMotion==null&&!menuDrawWithheld
+        android.util.Log.d("LegadoReaderRetained","stage=8 primeNativeAbsent=${if(noNative)1 else 0}")
+        if(!ready||!noNative)dropRetainedMenu()
+        return ready&&noNative
+    }
+    /** Hidden hard invalidation only. Never remove currently visible chrome
+     * beneath a gesture; mark it non-reusable and let normal close dispose. */
+    internal fun invalidateRetainedMenuForRoute() {
+        if(retainedMenuOwner==null)return
+        if(Looper.myLooper()!=Looper.getMainLooper()){post{invalidateRetainedMenuForRoute()};return}
+        retainedRoute=null
+        if(!presentationStarted&&retainedMenuOwner?.priming!=true)dropRetainedMenu()
+    }
+    internal fun disposeRetainedMenuForDestroy(){dropRetainedMenu()}
+    private fun dropRetainedMenu() {
+        retainedNativeController?.clear()
+        retainedNativeController=null
+        val old=retainedMenuOwner
+        retainedMenuOwner=null;retainedRoute=null
+        old?.dispose()
     }
     private var confirmSkipToChapter: Boolean = false
     private val menuEpoch = ReaderPresentationEpoch()
@@ -1552,13 +1635,19 @@ class ReadMenu @JvmOverloads constructor(
         clearSolidRetention(4);solidRetentionResult=0;solidRetentionHeld=0
         cancelFaultCommit();faultStatus=0
         val debug=io.legado.app.BuildConfig.DEBUG
+        val incompatible=readerPassiveChildExperimentForTest||io.legado.app.ui.widget.ReaderMenuMaskedStrongEffectExperiment.enabled
+        // Explicit process-local DEBUG preview, never a substitute for a
+        // denied/existing synthetic marker or any instrumentation selection.
+        val preview=debug&&manualReceipt==null&&readerDirectionalOpticsForTest==null&&
+            firstVisibleObserverForTest==null&&firstCommitObserverForTest==null&&!incompatible&&
+            !io.legado.app.service.BaseReadAloudService.isRun&&!io.legado.app.service.AudioPlayService.isRun&&
+            io.legado.app.lib.theme.ReaderDirectionalPreview.isEnabled(context)&&regularDirectionalScope(chosen)
         val selection=if(debug) {
             readerDirectionalOpticsForTest ?: manualOpticsMode?.let{it!=ReaderManualOpticsGate.Mode.CONTROL} ?:
-                if(firstVisibleObserverForTest!=null||firstCommitObserverForTest!=null)false else null
+                if(firstVisibleObserverForTest!=null||firstCommitObserverForTest!=null)false else if(preview)true else null
         } else null
-        val incompatible=readerPassiveChildExperimentForTest||io.legado.app.ui.widget.ReaderMenuMaskedStrongEffectExperiment.enabled
-        val sharedMode=manualOpticsMode==ReaderManualOpticsGate.Mode.SHARED
-        val regularMode=manualOpticsMode==ReaderManualOpticsGate.Mode.FAULT||sharedMode||manualOpticsMode==ReaderManualOpticsGate.Mode.REGULAR
+        val sharedMode=manualOpticsMode==ReaderManualOpticsGate.Mode.SHARED||preview
+        val regularMode=manualOpticsMode==ReaderManualOpticsGate.Mode.FAULT||sharedMode||manualOpticsMode==ReaderManualOpticsGate.Mode.REGULAR||manualOpticsMode==ReaderManualOpticsGate.Mode.RETAIN
         val scopeEligible=!regularMode||regularDirectionalScope(chosen)
         directionalMotionForPresentation = if(ReaderMenuDirectionalMotion.enabled(eligible&&scopeEligible,menuAnimationEnabled,
                 Build.VERSION.SDK_INT,debug,selection,incompatible))
@@ -1767,6 +1856,7 @@ class ReadMenu @JvmOverloads constructor(
         topMenuVisibility.targetState = false
         bottomMenuVisibility.targetState = false
         visibility = INVISIBLE
+        dropRetainedMenu()
         menuComposition.unmount()
         endMenuPresentation()
         topMenuVisibility = MutableTransitionState(false)
@@ -1783,7 +1873,7 @@ class ReadMenu @JvmOverloads constructor(
     // region Compose content
     @OptIn(ExperimentalLayoutApi::class)
     @Composable
-    private fun ReadMenuContent() {
+    private fun ReadMenuContent(prime:Boolean=false) {
         val compositionColorTick = colorTick
         val compositionEpoch = presentationEpoch
         noteOpeningDetail("contentEnter", compositionEpoch)
@@ -1797,26 +1887,26 @@ class ReadMenu @JvmOverloads constructor(
         val style = remember(originalStyle) { originalStyle.copy(surface = originalStyle.surface.copy(alpha = 1f)) }
         val settings = rememberUiDesignSettings()
         noteOpeningDetail("styleInputsReady", compositionEpoch)
-        val nativeDirectional=directionalMotionForPresentation
-        val directional=activeDirectionalMotion
+        val nativeDirectional=if(prime)null else directionalMotionForPresentation
+        val directional=if(prime)null else activeDirectionalMotion
         val controller = remember(nativeDirectional) { ReaderMenuGlassController(nativeDirectional) }
         var measuredTop by remember { mutableStateOf(IntSize.Zero) }
         var measuredBottom by remember { mutableStateOf(IntSize.Zero) }
         var topNativeReady by remember { mutableStateOf(false) }
         var bottomNativeReady by remember { mutableStateOf(false) }
-        val phase = openingPhase
-        val prepareUnboundGlassChild = io.legado.app.BuildConfig.DEBUG &&
+        val phase = if(prime)ReaderMenuOpeningPhase.LEGACY_SOLID else openingPhase
+        val prepareUnboundGlassChild = !prime&&io.legado.app.BuildConfig.DEBUG &&
             readerPassiveChildExperimentForTest && menuDrawWithheld && closeEpoch == null &&
             (phase == ReaderMenuOpeningPhase.WAITING || phase == ReaderMenuOpeningPhase.GLASS)
-        val staged = phase != ReaderMenuOpeningPhase.LEGACY_SOLID
+        val staged = prime||phase != ReaderMenuOpeningPhase.LEGACY_SOLID
         val stableBars = if (staged) stableBarsDuringOpening() else null
-        val foregroundMotion = if (directional==null && staged && menuAnimationEnabled) Modifier.stagedEntranceForeground() else Modifier
+        val foregroundMotion = if (!prime&&directional==null && staged && menuAnimationEnabled) Modifier.stagedEntranceForeground() else Modifier
         // Intentional preference edits *after* the opening may still change
         // the live material; only automatic late initial admission is latched.
         val currentPreferences = OpeningPreferences(settings.glass,topSetting,bottomSetting)
         val changedByUser = explicitPreferenceChange || (!menuDrawWithheld &&
             openingPreferences?.let { it != currentPreferences } == true)
-        val sampleSource = readerMenuGlassSourceState
+        val sampleSource = if(prime)null else readerMenuGlassSourceState
         val explicitPairRestore=directional!=null&&directional.pairLatched&&phase==ReaderMenuOpeningPhase.SOLID&&
             !menuDrawWithheld&&directional.canResetAfterExplicitChange(changedByUser)
         val unavailable = when {
@@ -1890,6 +1980,7 @@ class ReadMenu @JvmOverloads constructor(
                 if (topReady) topAppearance?.tint?.toArgb() else null,
                 if (bottomReady) bottomAppearance?.tint?.toArgb() else null,
                 plan.reason)
+        if(!prime) {
         LaunchedEffect(allocation,topSetting,bottomSetting,topAppearance,bottomAppearance) {
             if (io.legado.app.BuildConfig.DEBUG) android.util.Log.d("LegadoReaderMenuGlass",
                 "menu admission=${allocation.reason} requested=${allocation.topRequested}+${allocation.bottomRequested} " +
@@ -2126,13 +2217,18 @@ class ReadMenu @JvmOverloads constructor(
                 }
             }
         }
-        DisposableEffect(controller) { onDispose {
-            controller.clear()
-            if (io.legado.app.BuildConfig.DEBUG) appliedGlassPlanForTest = null
-        } }
-        val spatial = readerSpatialMotion(menuAnimationEnabled, fast = true)
-        val effects = readerEffectsMotion(menuAnimationEnabled)
-        LaunchedEffect(closeEpoch, topMenuVisibility.isIdle, bottomMenuVisibility.isIdle,
+        DisposableEffect(controller) {
+            if(retainedMenuOwner?.active==true)retainedNativeController=controller
+            onDispose {
+                controller.clear()
+                if(retainedNativeController===controller)retainedNativeController=null
+                if (io.legado.app.BuildConfig.DEBUG) appliedGlassPlanForTest = null
+            }
+        }
+        }
+        val spatial = readerSpatialMotion(!prime&&menuAnimationEnabled, fast = true)
+        val effects = readerEffectsMotion(!prime&&menuAnimationEnabled)
+        if(!prime)LaunchedEffect(closeEpoch, topMenuVisibility.isIdle, bottomMenuVisibility.isIdle,
             topMenuVisibility.currentState, bottomMenuVisibility.currentState) {
             val token = closeEpoch ?: return@LaunchedEffect
             if (topMenuVisibility.isIdle && bottomMenuVisibility.isIdle &&
@@ -2144,14 +2240,14 @@ class ReadMenu @JvmOverloads constructor(
         noteOpeningDetail("fontsReady", compositionEpoch)
 
         Box(modifier = Modifier.fillMaxSize()) {
-            ReaderMenuDismissLayer(topMenuVisibility.targetState || bottomMenuVisibility.targetState) { runMenuOut() }
+            ReaderMenuDismissLayer(!prime&&(topMenuVisibility.targetState || bottomMenuVisibility.targetState)) { runMenuOut() }
 
             // 顶栏（带状态栏 padding）
             AnimatedVisibility(
-                visibleState = topMenuVisibility,
+                visibleState = if(prime)remember{MutableTransitionState(true)} else topMenuVisibility,
                 modifier = Modifier.align(Alignment.TopCenter),
                 enter = if (staged) EnterTransition.None else slideInVertically(animationSpec = spatial) { -it } + fadeIn(effects),
-                exit = if (staged) fadeOut(effects) else slideOutVertically(animationSpec = spatial) { -it } + fadeOut(effects)
+                exit = if(prime)ExitTransition.None else if (staged) fadeOut(effects) else slideOutVertically(animationSpec = spatial) { -it } + fadeOut(effects)
             ) {
                 // The menu requests both bars. Reserve their stable inset during
                 // staged opening, rather than the transient hidden-bar zero.
@@ -2180,9 +2276,10 @@ class ReadMenu @JvmOverloads constructor(
                             .directionalRailDraw(directional,ReaderMenuDirectionalMotion.Slot.TOP)
                             .clip(RoundedCornerShape(topRadius))
                             .onGloballyPositioned { coordinates ->
-                                topMenuCoordinatesForOpening = coordinates
+                                if(!prime)topMenuCoordinatesForOpening = coordinates
                             }
                             .onSizeChanged {
+                                if(prime){retainedMenuOwner?.notePrimeSize(true,it.width,it.height);return@onSizeChanged}
                                 if (io.legado.app.BuildConfig.DEBUG) {
                                     noteOpeningMeasure(ReaderMenuGlassSlot.TOP,it)
                                     if (it.width > 0 && it.height > 0)
@@ -2205,6 +2302,7 @@ class ReadMenu @JvmOverloads constructor(
                                 }
                             }
                             val surfaceColor = if (prepareTop) Color.Transparent else style.surface
+                            if(prime)SideEffect{retainedMenuOwner?.notePrimeRail(true)}
                             Column(Modifier.fillMaxWidth().background(surfaceColor).then(foregroundMotion)) {
                     // Toolbar（书名 + 换源/刷新/缓存 + 三点菜单）
                     ReadMenuTitleBar(
@@ -2292,10 +2390,10 @@ class ReadMenu @JvmOverloads constructor(
 
             // 底部菜单
             AnimatedVisibility(
-                visibleState = bottomMenuVisibility,
+                visibleState = if(prime)remember{MutableTransitionState(true)} else bottomMenuVisibility,
                 modifier = Modifier.align(Alignment.BottomCenter),
                 enter = if (staged) EnterTransition.None else slideInVertically(animationSpec = spatial) { it } + fadeIn(effects),
-                exit = if (staged) fadeOut(effects) else slideOutVertically(animationSpec = spatial) { it } + fadeOut(effects)
+                exit = if(prime)ExitTransition.None else if (staged) fadeOut(effects) else slideOutVertically(animationSpec = spatial) { it } + fadeOut(effects)
             ) {
                 val layer: (@Composable BoxScope.() -> Unit)? =
                     if (mountBottomHost && bottomAppearance != null) {
@@ -2314,7 +2412,8 @@ class ReadMenu @JvmOverloads constructor(
                         }
                     } else null
                 ReadMenuBottomPanel(style = bottomStyle, backdrop = layer, foregroundModifier = foregroundMotion,
-                    reserveSystemBars = staged, platformStableBottomPx = stableBars?.bottom, directional = directional, onSize = {
+                    reserveSystemBars = staged, platformStableBottomPx = stableBars?.bottom, directional = directional, prime=prime, onSize = size@{
+                    if(prime){retainedMenuOwner?.notePrimeSize(false,it.width,it.height);return@size}
                     if (io.legado.app.BuildConfig.DEBUG) noteOpeningMeasure(ReaderMenuGlassSlot.BOTTOM,it)
                     if (measuredBottom != it) measuredBottom = it
                 })
@@ -2331,6 +2430,7 @@ class ReadMenu @JvmOverloads constructor(
         reserveSystemBars: Boolean,
         platformStableBottomPx: Int?,
         directional: ReaderMenuDirectionalMotion? = null,
+        prime:Boolean=false,
         onSize: (IntSize) -> Unit
     ) {
         val templateOnly = directReader && ReadBook.usesPageTemplate()
@@ -2372,7 +2472,8 @@ class ReadMenu @JvmOverloads constructor(
             }.onSizeChanged(onSize).directionalRailDraw(directional,ReaderMenuDirectionalMotion.Slot.BOTTOM),
             backdrop = backdrop,
             foregroundModifier = foregroundModifier,
-            onBounds = { coordinates ->
+            onBounds = bounds@{ coordinates ->
+                if(prime)return@bounds
                 bottomMenuCoordinatesForOpening = coordinates
                 val pos = coordinates.localToWindow(androidx.compose.ui.geometry.Offset.Zero)
                 val size = coordinates.size
@@ -2384,6 +2485,7 @@ class ReadMenu @JvmOverloads constructor(
             }
         ) {
             ReaderMenuScrollableBody(PaddingValues(horizontal=12.dp,vertical=10.dp),6.dp) {
+                if(prime)SideEffect{retainedMenuOwner?.notePrimeRail(false)}
                 // SeekBar 区域
                 ReadMenuSeekBarRow(
                     seekProgress = seekProgress,
@@ -2392,6 +2494,7 @@ class ReadMenu @JvmOverloads constructor(
                     canGoPrev = canGoPrev,
                     canGoNext = canGoNext,
                     style = style,
+                    inactivePrime=prime,
                     onPrevClick = {
                         if (callBack.isEpubCoreBook()) {
                             callBack.openPreviousEpubCoreChapter()
@@ -2442,6 +2545,7 @@ class ReadMenu @JvmOverloads constructor(
                         isAuto = brightnessAuto,
                         showBrightnessView = true,
                         style = style,
+                        inactivePrime=prime,
                         onAutoClick = {
                             context.putPrefBoolean("brightnessAuto", !brightnessAuto)
                             upBrightnessState()
@@ -2461,6 +2565,7 @@ class ReadMenu @JvmOverloads constructor(
                         autoPageActive = autoPageActive,
                         isNightTheme = AppConfig.isNightTheme,
                         style = style,
+                        inactivePrime=prime,
                         onClick = { ref -> handleMenuButtonClick(ref) },
                         onLongClick = { ref -> handleMenuButtonLongClick(ref) }
                     )
@@ -2492,6 +2597,7 @@ class ReadMenu @JvmOverloads constructor(
 
     // region Button handling
     private fun updateButtonLayout() {
+        invalidateRetainedMenuForRoute()
         val layout = ReadMenuButtonConfig.load(context)
         customButtonMetadata = if ((layout.firstRow + layout.secondRow).any { it.type == ReadMenuButtonConfig.TYPE_CUSTOM }) {
             appDb.readMenuCustomButtonDao.all().associateBy { it.id }
@@ -2634,6 +2740,7 @@ class ReadMenu @JvmOverloads constructor(
 
     // region Utility
     private fun updateColorConfig() {
+        invalidateRetainedMenuForRoute()
         colorTick++
         // Reader reset and theme refresh happen independently of opening; warm
         // only the pure exact six-color palette, never a mounted Compose tree.

@@ -430,8 +430,8 @@ class ReadBookActivity : BaseReadBookActivity(),
     private var screenTimeOut: Long = 0
     private var loadStates: Boolean = false
 
-    // S1a: explicitly admitted, fresh synthetic DEBUG process only. Never prepare
-    // a real menu, theme, renderer or page. All references are route-local and
+    // S1a and retained-chrome fixture: explicitly admitted fresh synthetic
+    // DEBUG process only. No source capture in either probe. References are route-local and
     // canceled on the actual tap/lifecycle; the ordinary open never waits.
     private var coldProbeFresh = false
     private var coldProbeChecked = false
@@ -483,10 +483,12 @@ class ReadBookActivity : BaseReadBookActivity(),
         if (admitted.code != 3) return
         coldProbeMode = admitted.mode
         android.util.Log.d("LegadoColdProbe", "scope=14 stage=1 mode=${admitted.mode?.code ?: 0} admitted=${admitted.code}")
+        val retainActual=admitted.mode==ReaderManualOpticsGate.Mode.RETAIN
         val mode = when (admitted.mode) {
             ReaderManualOpticsGate.Mode.CONTEXT_ONLY -> ReaderColdComposeProbe.Mode.CONTEXT_ONLY
             ReaderManualOpticsGate.Mode.PREWARM -> ReaderColdComposeProbe.Mode.EMPTY_COMPOSITION
-            ReaderManualOpticsGate.Mode.MOVING -> null // matched baseline: observe same idle/commit, no shell
+            ReaderManualOpticsGate.Mode.MOVING,ReaderManualOpticsGate.Mode.REGULAR,
+            ReaderManualOpticsGate.Mode.RETAIN -> null // same actual readable commit/idle witness
             else -> return
         }
         val root = binding.root as? android.view.ViewGroup ?: return
@@ -525,7 +527,11 @@ class ReadBookActivity : BaseReadBookActivity(),
                             coldProbeIdle = null
                             if (!ticket()) { cancelColdProbe(); return@IdleHandler false }
                             if (mode == null) {
-                                android.util.Log.d("LegadoColdProbe", "scope=14 stage=3 generation=$generation mode=0 status=0 baseline=1 idle=${SystemClock.uptimeMillis()}")
+                                if(retainActual) {
+                                    val start=SystemClock.uptimeMillis()
+                                    val prepared=binding.readMenu.prepareRetainedMenuForTest(root.width,root.height,::ticket)
+                                    android.util.Log.d("LegadoColdProbe","scope=14 stage=3 generation=$generation mode=8 actualRetain=${if(prepared)1 else 0} start=$start end=${SystemClock.uptimeMillis()}")
+                                } else android.util.Log.d("LegadoColdProbe", "scope=14 stage=3 generation=$generation mode=${if(admitted.mode==ReaderManualOpticsGate.Mode.REGULAR)7 else 0} status=0 baseline=1 idle=${SystemClock.uptimeMillis()}")
                                 cancelColdProbe()
                                 return@IdleHandler false
                             }
@@ -561,7 +567,7 @@ class ReadBookActivity : BaseReadBookActivity(),
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         if (BuildConfig.DEBUG && coldProbeFresh && event.actionMasked == MotionEvent.ACTION_DOWN) {
-            if (coldProbeMode != null) android.util.Log.d("LegadoColdProbe", "scope=14 stage=4 mode=${coldProbeMode?.code ?: 0} down=${event.eventTime}")
+            if (coldProbeMode != null) android.util.Log.d("LegadoColdProbe", "scope=14 stage=4 mode=${coldProbeMode?.code ?: 0} down=${event.eventTime} dispatch=${SystemClock.uptimeMillis()}")
             if (!coldProbeCancelled) cancelColdProbe()
         }
         return super.dispatchTouchEvent(event)
@@ -1052,6 +1058,7 @@ class ReadBookActivity : BaseReadBookActivity(),
     }
 
     override fun onNewIntent(intent: Intent) {
+        if(BuildConfig.DEBUG)binding.readMenu.invalidateRetainedMenuForRoute()
         if (coldProbeFresh) cancelColdProbe()
         super.onNewIntent(intent)
         setIntent(intent)
@@ -1082,12 +1089,14 @@ class ReadBookActivity : BaseReadBookActivity(),
             binding.readMenu.upBrightnessState()
             if (coldProbeFresh) maybeScheduleColdProbe()
         } else {
+            if(BuildConfig.DEBUG)binding.readMenu.invalidateRetainedMenuForRoute()
             if (coldProbeFresh && coldProbeChecked) cancelColdProbe()
             if (!menuLayoutIsVisible) ReadBook.cancelPreDownloadTask()
         }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
+        if(BuildConfig.DEBUG)binding.readMenu.invalidateRetainedMenuForRoute()
         if (coldProbeFresh) cancelColdProbe()
         super.onConfigurationChanged(newConfig)
         val readerNightMode = if (AppConfig.themeMode == "0") {
@@ -1181,6 +1190,7 @@ class ReadBookActivity : BaseReadBookActivity(),
     }
 
     override fun onPause() {
+        if(BuildConfig.DEBUG)binding.readMenu.invalidateRetainedMenuForRoute()
         if (coldProbeFresh) cancelColdProbe()
         readerTemplateActiveClock.pause()
         super.onPause()
@@ -1663,6 +1673,7 @@ class ReadBookActivity : BaseReadBookActivity(),
             if (activeSelectionCursor !== cursorLeft) cursorLeft.invisible()
             return@run
         }
+        if(BuildConfig.DEBUG)readMenu.invalidateRetainedMenuForRoute()
         cursorLeft.alpha = 1f
         cursorLeft.x = x - cursorLeft.width
         cursorLeft.y = y
@@ -6457,6 +6468,7 @@ class ReadBookActivity : BaseReadBookActivity(),
     }
 
     override fun onDestroy() {
+        if(BuildConfig.DEBUG)binding.readMenu.disposeRetainedMenuForDestroy()
         if (coldProbeFresh) cancelColdProbe()
         binding.readAloudPlayerPanel.onFullBackTargetChanged = null
         fullPlayerBackBinding?.dispose()
@@ -6508,6 +6520,7 @@ class ReadBookActivity : BaseReadBookActivity(),
 
 
     override fun onTrimMemory(level: Int) {
+        if(BuildConfig.DEBUG&&coldProbeFresh)binding.readMenu.invalidateRetainedMenuForRoute()
         if (coldProbeFresh) cancelColdProbe()
         super.onTrimMemory(level)
         commentWebViewSession?.trimMemory(level)
