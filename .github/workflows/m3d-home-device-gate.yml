@@ -1,0 +1,104 @@
+name: M3D Home PixelCopy API36 Device Gate (NOT RELEASE)
+on:
+  push:
+    branches: [gate/m3d-home-device-20261231]
+permissions:
+  actions: read
+  contents: read
+concurrency:
+  group: m3d-home-device-gate
+  cancel-in-progress: false
+jobs:
+  home-pixelcopy:
+    if: github.repository == 'onestao/legado' && github.ref_name == 'gate/m3d-home-device-20261231'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      EXPECTED_SOURCE_SHA: '2f5cd63de55772cdcafa26aef8c3047a421c7018'
+      EXPECTED_TEST_SOURCE_BLOB: '60bb2f6c780a0527a62a1b52e9534fdb9b6efc73'
+      EXPECTED_APP_SHA256: '65299466167c2a9a111e970681eb3358afd01bec38f92a6bd8973a85fe570a0b'
+      EXPECTED_TEST_SHA256: '2e4adc86b7b5755f632210ef95e987179ce7e89024f22e1f28aa2c1da5dc9f64'
+      EXPECTED_APP_BYTES: '68560301'
+      EXPECTED_TEST_BYTES: '3393062'
+      EXPECTED_CERT_SHA256: d6441f18d3413a81c0e82e51f550c558c5d79213e921b02dec30bd3473d4f2b6
+      INTEGRATION_RUN_ID: '52813847160'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: gate-source
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify successful immutable integration run and unique artifact
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          O="$GITHUB_WORKSPACE/m3d-home-device-results"; mkdir "$O"
+          test "$(git -C gate-source rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C gate-source rev-parse HEAD^)" = "$EXPECTED_SOURCE_SHA"
+          test "$(git -C gate-source diff --name-only HEAD^ HEAD | sort | paste -sd ',')" = ".github/scripts/run-m3d-home-device.sh,.github/scripts/run-m3d-home-inner.sh,.github/workflows/m3d-home-device-gate.yml"
+          git -C gate-source diff --check HEAD^ HEAD
+          printf '%s\n' HOLD_ARTIFACT_NOT_VERIFIED > "$O/device-status.txt"
+          [[ "$EXPECTED_SOURCE_SHA" =~ ^[a-f0-9]{40}$ && "$EXPECTED_TEST_SOURCE_BLOB" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$INTEGRATION_RUN_ID" =~ ^[0-9]+$ ]]
+          [[ "$EXPECTED_APP_SHA256" =~ ^[a-f0-9]{64}$ && "$EXPECTED_TEST_SHA256" =~ ^[a-f0-9]{64}$ ]]
+          [[ "$EXPECTED_APP_BYTES" =~ ^[0-9]+$ && "$EXPECTED_TEST_BYTES" =~ ^[0-9]+$ ]]
+          gh api "repos/onestao/legado/actions/runs/$INTEGRATION_RUN_ID" > "$O/source-integration-run.json"
+          gh api "repos/onestao/legado/actions/runs/$INTEGRATION_RUN_ID/artifacts?per_page=100" > "$O/source-integration-artifacts.json"
+          python3 - "$O" <<'PY'
+          import json,os,pathlib,sys
+          p=pathlib.Path(sys.argv[1])
+          r=json.loads((p/'source-integration-run.json').read_text())
+          assert str(r['id'])==os.environ['INTEGRATION_RUN_ID']
+          assert r['head_sha']==os.environ['EXPECTED_SOURCE_SHA']
+          assert r['repository']['full_name']=='onestao/legado'
+          assert r['head_repository']['full_name']=='onestao/legado'
+          assert r['head_branch']=='gate/m3d-app-integration-20261231'
+          assert r['path']=='.github/workflows/m3d-app-integration-candidate.yml'
+          assert r['event']=='push' and r['status']=='completed' and r['conclusion']=='success'
+          data=json.loads((p/'source-integration-artifacts.json').read_text())
+          assert len(data['artifacts'])==data['total_count']
+          a=[x for x in data['artifacts'] if x['name']=='m3d-app-integration-debug-pair-NOT-RELEASE']
+          assert len(a)==1 and a[0]['expired'] is False and a[0]['size_in_bytes']==65417853
+          assert a[0]['id']==18268620134 and a[0]['digest']=='sha256:22b6a18e557611ffd8cf98d221bab4ffcbcc86fb3b9dcd254138fd75ae3d5036'
+          (p/'source-artifact-id.txt').write_text(str(a[0]['id'])+'\n')
+          PY
+      - uses: actions/checkout@v4
+        with:
+          ref: '2f5cd63de55772cdcafa26aef8c3047a421c7018'
+          path: candidate-source
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: m3d-app-integration-debug-pair-NOT-RELEASE
+          path: verified-pair
+          run-id: '52813847160'
+          github-token: ${{ github.token }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Review pinned pair and start isolated device runner
+        shell: bash
+        working-directory: candidate-source
+        run: |
+          set -euo pipefail
+          P="$GITHUB_WORKSPACE/verified-pair"
+          O="$GITHUB_WORKSPACE/m3d-home-device-results"
+          G="$GITHUB_WORKSPACE/gate-source/.github/scripts"
+          bash -n "$G/run-m3d-home-device.sh"
+          bash -n "$G/run-m3d-home-inner.sh"
+          mapfile -t apks < <(find "$P" -type f -name '*.apk')
+          test "${#apks[@]}" = 2
+          test -s "$P/app-debug.apk"; test -s "$P/app-debug-androidTest.apk"
+          bash "$G/run-m3d-home-device.sh" "$P/app-debug.apk" "$P/app-debug-androidTest.apk" "$O"
+      - name: Retain synthetic, bounded device evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: m3d-home-api36-pixelcopy-evidence-NOT-RELEASE
+          path: m3d-home-device-results/
+          if-no-files-found: error
+          retention-days: 7
