@@ -1,4 +1,4 @@
-name: M3D Home PixelCopy API36 Device Gate (NOT RELEASE)
+name: M3D Home and Reader API36 Device Gates (NOT RELEASE)
 on:
   push:
     branches: [gate/m3d-home-device-20261231]
@@ -11,23 +11,37 @@ concurrency:
 jobs:
   home-pixelcopy:
     if: github.repository == 'onestao/legado' && github.ref_name == 'gate/m3d-home-device-20261231'
+    name: ${{ matrix.fixture }} fresh API36 fixture
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - fixture: home
+            test_blob: '33563efeadd195510bfcdad7aa759d58a7c05f16'
+          - fixture: reader-search
+            test_blob: '9d8dd0b359b20cb51165feecc41fb4b3e722ef52'
     timeout-minutes: 45
     env:
-      EXPECTED_SOURCE_SHA: '2f5cd63de55772cdcafa26aef8c3047a421c7018'
-      EXPECTED_TEST_SOURCE_BLOB: '60bb2f6c780a0527a62a1b52e9534fdb9b6efc73'
-      EXPECTED_APP_SHA256: '65299466167c2a9a111e970681eb3358afd01bec38f92a6bd8973a85fe570a0b'
-      EXPECTED_TEST_SHA256: '2e4adc86b7b5755f632210ef95e987179ce7e89024f22e1f28aa2c1da5dc9f64'
-      EXPECTED_APP_BYTES: '68560301'
-      EXPECTED_TEST_BYTES: '3393062'
+      EXPECTED_SOURCE_SHA: 'dfe77e551afe52a1547a81ceaea1e0dd655ad2af'
+      EXPECTED_SOURCE_TREE: 'aacfaeccabc700cc00272e50cc62cd55d964b9ae'
+      M3D_FIXTURE: ${{ matrix.fixture }}
+      EXPECTED_TEST_SOURCE_BLOB: ${{ matrix.test_blob }}
+      EXPECTED_APP_SHA256: '9ccf368c5c99e2782b2535039a37736580d52bec9ace49e1933ddab836d07aba'
+      EXPECTED_TEST_SHA256: '0b6fb13cb6a9ee7f7920fd71a3ccff574ae0f07a6f56ef105007368ef36ba02a'
+      EXPECTED_APP_BYTES: '68576694'
+      EXPECTED_TEST_BYTES: '3440814'
       EXPECTED_CERT_SHA256: d6441f18d3413a81c0e82e51f550c558c5d79213e921b02dec30bd3473d4f2b6
-      INTEGRATION_RUN_ID: '52813847160'
+      INTEGRATION_RUN_ID: '52826695471'
+      EXPECTED_ARTIFACT_ID: '18273475473'
+      EXPECTED_ARTIFACT_BYTES: '65484271'
+      EXPECTED_ARTIFACT_DIGEST: 'sha256:44b2ccd1555d422dcfccf323229be00eaf48227f4c040554d66b9faca4117cf4'
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
           path: gate-source
-          fetch-depth: 5
+          fetch-depth: 2
           persist-credentials: false
       - name: Verify successful immutable integration run and unique artifact
         shell: bash
@@ -35,17 +49,23 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          O="$GITHUB_WORKSPACE/m3d-home-device-results"; mkdir "$O"
+          O="$GITHUB_WORKSPACE/m3d-$M3D_FIXTURE-device-results"; mkdir "$O"
           test "$(git -C gate-source rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git -C gate-source rev-parse HEAD^)" = 44622e535ab25b0ba12076da9924a4a1a1383870
-          test "$(git -C gate-source rev-parse HEAD^^^^)" = "$EXPECTED_SOURCE_SHA"
-          test "$(git -C gate-source diff --name-only "$EXPECTED_SOURCE_SHA" HEAD | sort | paste -sd ',')" = ".github/scripts/run-m3d-home-device.sh,.github/scripts/run-m3d-home-inner.sh,.github/workflows/m3d-home-device-gate.yml"
-          git -C gate-source diff --check "$EXPECTED_SOURCE_SHA" HEAD
+          # Device branch history is independent of the new application branch.
+          test "$(git -C gate-source rev-parse HEAD^)" = c6d17ad5a057c3331b4fc93ec66c9cbecf56b561
+          test "$(git -C gate-source rev-parse 'HEAD^{tree}')" != 61707931dd0c2de22f1a0c2f478d7ee5751d1c6c
+          test "$(git -C gate-source rev-parse 'HEAD^^{tree}')" = 61707931dd0c2de22f1a0c2f478d7ee5751d1c6c
+          test "$(git -C gate-source diff --name-only HEAD^ HEAD | sort | paste -sd ',')" = ".github/scripts/run-m3d-home-device.sh,.github/scripts/run-m3d-home-inner.sh,.github/scripts/run-m3d-reader-search-fixture.sh,.github/workflows/m3d-home-device-gate.yml"
+          git -C gate-source diff --check HEAD^ HEAD
+          test "$(git -C gate-source hash-object .github/scripts/run-m3d-home-device.sh)" = 6e35b4cdfa7081e9f884aa5fde2b61b90582ed02
+          test "$(git -C gate-source hash-object .github/scripts/run-m3d-home-inner.sh)" = c4e0dd4a1513308607df3a1ac9382af996a59b16
+          test "$(git -C gate-source hash-object .github/scripts/run-m3d-reader-search-fixture.sh)" = b0c2699c2d6944eb6d5861189e20114610d6816a
           printf '%s\n' HOLD_ARTIFACT_NOT_VERIFIED > "$O/device-status.txt"
           [[ "$EXPECTED_SOURCE_SHA" =~ ^[a-f0-9]{40}$ && "$EXPECTED_TEST_SOURCE_BLOB" =~ ^[a-f0-9]{40}$ ]]
           [[ "$INTEGRATION_RUN_ID" =~ ^[0-9]+$ ]]
           [[ "$EXPECTED_APP_SHA256" =~ ^[a-f0-9]{64}$ && "$EXPECTED_TEST_SHA256" =~ ^[a-f0-9]{64}$ ]]
           [[ "$EXPECTED_APP_BYTES" =~ ^[0-9]+$ && "$EXPECTED_TEST_BYTES" =~ ^[0-9]+$ ]]
+          [[ "$EXPECTED_ARTIFACT_ID" =~ ^[0-9]+$ && "$EXPECTED_ARTIFACT_BYTES" =~ ^[0-9]+$ && "$EXPECTED_ARTIFACT_DIGEST" =~ ^sha256:[a-f0-9]{64}$ && "$EXPECTED_SOURCE_TREE" =~ ^[a-f0-9]{40}$ ]]
           gh api "repos/onestao/legado/actions/runs/$INTEGRATION_RUN_ID" > "$O/source-integration-run.json"
           gh api "repos/onestao/legado/actions/runs/$INTEGRATION_RUN_ID/artifacts?per_page=100" > "$O/source-integration-artifacts.json"
           python3 - "$O" <<'PY'
@@ -62,20 +82,20 @@ jobs:
           data=json.loads((p/'source-integration-artifacts.json').read_text())
           assert len(data['artifacts'])==data['total_count']
           a=[x for x in data['artifacts'] if x['name']=='m3d-app-integration-debug-pair-NOT-RELEASE']
-          assert len(a)==1 and a[0]['expired'] is False and a[0]['size_in_bytes']==65417853
-          assert a[0]['id']==18268620134 and a[0]['digest']=='sha256:22b6a18e557611ffd8cf98d221bab4ffcbcc86fb3b9dcd254138fd75ae3d5036'
+          assert len(a)==1 and a[0]['expired'] is False and a[0]['size_in_bytes']==int(os.environ['EXPECTED_ARTIFACT_BYTES'])
+          assert a[0]['id']==int(os.environ['EXPECTED_ARTIFACT_ID']) and a[0]['digest']==os.environ['EXPECTED_ARTIFACT_DIGEST']
           (p/'source-artifact-id.txt').write_text(str(a[0]['id'])+'\n')
           PY
       - uses: actions/checkout@v4
         with:
-          ref: '2f5cd63de55772cdcafa26aef8c3047a421c7018'
+          ref: ${{ env.EXPECTED_SOURCE_SHA }}
           path: candidate-source
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           name: m3d-app-integration-debug-pair-NOT-RELEASE
           path: verified-pair
-          run-id: '52813847160'
+          run-id: ${{ env.INTEGRATION_RUN_ID }}
           github-token: ${{ github.token }}
       - uses: actions/setup-java@v4
         with:
@@ -87,10 +107,13 @@ jobs:
         run: |
           set -euo pipefail
           P="$GITHUB_WORKSPACE/verified-pair"
-          O="$GITHUB_WORKSPACE/m3d-home-device-results"
+          O="$GITHUB_WORKSPACE/m3d-$M3D_FIXTURE-device-results"
           G="$GITHUB_WORKSPACE/gate-source/.github/scripts"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE_SHA"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_SOURCE_TREE"
           bash -n "$G/run-m3d-home-device.sh"
           bash -n "$G/run-m3d-home-inner.sh"
+          bash -n "$G/run-m3d-reader-search-fixture.sh"
           mapfile -t apks < <(find "$P" -type f -name '*.apk')
           test "${#apks[@]}" = 2
           test -s "$P/app-debug.apk"; test -s "$P/app-debug-androidTest.apk"
@@ -99,7 +122,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: m3d-home-api36-pixelcopy-evidence-NOT-RELEASE
-          path: m3d-home-device-results/
+          name: m3d-${{ matrix.fixture }}-api36-evidence-NOT-RELEASE
+          path: m3d-${{ matrix.fixture }}-device-results/
           if-no-files-found: error
           retention-days: 7

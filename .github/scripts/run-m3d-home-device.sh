@@ -14,9 +14,15 @@ phase identity
 # Existing repository's known CI-debug signer. Do not trust merely matching two arbitrary certificates.
 test "$EXPECTED_CERT_SHA256" = d6441f18d3413a81c0e82e51f550c558c5d79213e921b02dec30bd3473d4f2b6
 test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE_SHA"
-test "$(git hash-object app/src/androidTest/java/io/legado/app/ui/main/MainChromeInteractiveDeviceTest.kt)" = "$EXPECTED_TEST_SOURCE_BLOB"
+M3D_FIXTURE=${M3D_FIXTURE:-home}
+case "$M3D_FIXTURE" in
+  home) TEST_PATH=app/src/androidTest/java/io/legado/app/ui/main/MainChromeInteractiveDeviceTest.kt ;;
+  reader-search) TEST_PATH=app/src/androidTest/java/io/legado/app/ui/book/read/ReaderSearchRouteDeviceTest.kt ;;
+  *) exit 1 ;;
+esac
+test "$(git hash-object "$TEST_PATH")" = "$EXPECTED_TEST_SOURCE_BLOB"
 test "$(git hash-object .github/scripts/prepare-offline-guest.sh)" = 957337bbfe4dd952c1746b413d202f7556197755
-git diff --quiet HEAD -- app/src/androidTest/java/io/legado/app/ui/main/MainChromeInteractiveDeviceTest.kt .github/scripts/prepare-offline-guest.sh
+git diff --quiet HEAD -- "$TEST_PATH" .github/scripts/prepare-offline-guest.sh
 git rev-parse HEAD HEAD^{tree} > "$OUT/candidate-source.txt"
 printf '%s  %s\n' "$EXPECTED_APP_SHA256" "$APP" "$EXPECTED_TEST_SHA256" "$TEST" | sha256sum -c - | tee "$OUT/retained-apk-sha256.txt"
 test "$(stat -c %s "$APP")" = "$EXPECTED_APP_BYTES"; test "$(stat -c %s "$TEST")" = "$EXPECTED_TEST_BYTES"
@@ -366,7 +372,7 @@ cleanup() {
   sudo ip netns del "$NS"
   local del=$?
   if ((del != 0)); then rc=1; fi
-  if ((rc != 0)) && grep -Fxq PASS_API36_AOSP_HOME_SOURCE_INDEPENDENT_OFF_NOT_RELEASE "$OUT/device-status.txt"; then
+  if ((rc != 0)) && grep -Eq '^PASS_API36_AOSP_(HOME_SOURCE_INDEPENDENT_OFF|READER_SEARCH_TXT_UMD_PHYSICAL)_NOT_RELEASE$' "$OUT/device-status.txt"; then
     printf '%s\n' HOLD_NAMESPACE_CLEANUP_FAILED > "$OUT/device-status.txt"
   fi
   exit "$rc"
@@ -390,13 +396,18 @@ mkdir -p "$W/home/avd"
 sudo ip netns exec "$NS" sudo -u "$(id -un)" env -i \
   HOME="$W/home" PATH="$SDK_ROOT/platform-tools:$SDK_ROOT/emulator:/usr/bin:/bin:/usr/sbin:/sbin" JAVA_HOME="${JAVA_HOME:?}" \
   ANDROID_HOME="$SDK_ROOT" ANDROID_SDK_ROOT="$SDK_ROOT" ANDROID_USER_HOME="$W/home" ANDROID_EMULATOR_HOME="$W/home" ANDROID_AVD_HOME="$W/home/avd" \
-  GITHUB_ACTIONS=true PKG="$PKG" APP="$APP" TEST="$TEST" OUT="$OUT" APP_SHA="$EXPECTED_APP_SHA256" TEST_SHA="$EXPECTED_TEST_SHA256" \
+  GITHUB_ACTIONS=true PKG="$PKG" M3D_FIXTURE="$M3D_FIXTURE" APP="$APP" TEST="$TEST" OUT="$OUT" APP_SHA="$EXPECTED_APP_SHA256" TEST_SHA="$EXPECTED_TEST_SHA256" \
   AVDM="$AVDM" EMU="$EMU" OFFLINE_SCRIPT="$PWD/.github/scripts/prepare-offline-guest.sh" \
   bash "$GATE_DIR/run-m3d-home-inner.sh"
 host_isolated
 sudo ip -n "$NS" -o link show > "$OUT/netns-links-after.txt"
 sudo ip -n "$NS" -4 route show table all > "$OUT/netns-ipv4-after.txt"
 sudo ip -n "$NS" -6 route show table all > "$OUT/netns-ipv6-after.txt"
-grep -Fx PASS_HOME_PIXELCOPY_INNER_ONLY "$OUT/inner-status.txt"
-phase accepted
-printf '%s\n' PASS_API36_AOSP_HOME_SOURCE_INDEPENDENT_OFF_NOT_RELEASE > "$OUT/device-status.txt"
+case "$M3D_FIXTURE" in
+  home) grep -Fx PASS_HOME_PIXELCOPY_INNER_ONLY "$OUT/inner-status.txt"
+        phase accepted
+        printf '%s\n' PASS_API36_AOSP_HOME_SOURCE_INDEPENDENT_OFF_NOT_RELEASE > "$OUT/device-status.txt" ;;
+  reader-search) grep -Fx PASS_READER_SEARCH_INNER_ONLY "$OUT/inner-status.txt"
+        phase accepted
+        printf '%s\n' PASS_API36_AOSP_READER_SEARCH_TXT_UMD_PHYSICAL_NOT_RELEASE > "$OUT/device-status.txt" ;;
+esac

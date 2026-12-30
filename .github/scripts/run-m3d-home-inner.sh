@@ -3,8 +3,13 @@
 set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true && ${PKG:-} == io.legado.app.tts.test ]]
 PKG=io.legado.app.tts.test
-METHOD=io.legado.app.ui.main.MainChromeInteractiveDeviceTest#commonHomeNativeProducerPixelSignal
-AVD=m3d_home_api36; SERIAL=emulator-5554
+M3D_FIXTURE=${M3D_FIXTURE:-home}
+case "$M3D_FIXTURE" in
+  home) METHOD=io.legado.app.ui.main.MainChromeInteractiveDeviceTest#commonHomeNativeProducerPixelSignal; AVD=m3d_home_api36 ;;
+  reader-search) METHOD=io.legado.app.ui.book.read.ReaderSearchRouteDeviceTest#actualTxtAndUmdSearchRoutePhysicalOpticsAndStaleNavigation; AVD=m3d_reader_search_api36 ;;
+  *) exit 1 ;;
+esac
+SERIAL=emulator-5554
 export ANDROID_SERIAL="$SERIAL"
 A=(adb -s "$SERIAL")
 phase() { printf '%s\n' "$1" | tee "$OUT/phase.txt"; }
@@ -43,9 +48,89 @@ if test -f "$P"; then cp "$P" "$OUT/sdk-generated-package.xml"; fi
 "$EMU" -list-avds | grep -Fx "$AVD"
 "$EMU" -avd "$AVD" -port 5554 -no-window -no-audio -no-snapshot -wipe-data -no-boot-anim -gpu swiftshader -memory 3072 -cores 2 > "$OUT/emulator.log" 2>&1 &
 PID=$!
+fixture_started=0
+evidence_collected=0
+evidence_bytes=0
+COLLECTOR=collect_home_evidence
+stop_owned_pair() {
+  # Only the exact fresh signed test target, never an unrelated process/device.
+  timeout 8 "${A[@]}" shell am force-stop "$PKG.test" >/dev/null 2>&1 || true
+  timeout 8 "${A[@]}" shell am force-stop "$PKG" >/dev/null 2>&1 || true
+}
+valid_png() {
+  python3 - "$1" <<'PYPNG'
+import pathlib,struct,sys,zlib
+b=pathlib.Path(sys.argv[1]).read_bytes()
+assert b[:8]==b'\x89PNG\r\n\x1a\n'
+off=8;chunks=[]
+while off<len(b):
+    n,typ=struct.unpack('>I4s',b[off:off+8])
+    payload=b[off+8:off+8+n]
+    crc=struct.unpack('>I',b[off+8+n:off+12+n])[0]
+    assert zlib.crc32(typ+payload)==crc
+    chunks.append(typ)
+    if typ==b'IHDR':
+        w,h=struct.unpack('>II',payload[:8]); assert 0<w<=4096 and 0<h<=4096
+    off+=12+n
+assert chunks[0]==b'IHDR' and b'IDAT' in chunks and chunks[-1]==b'IEND' and off==len(b)
+PYPNG
+}
+copy_fixture_file() {
+  # The caller constructs ONLY static fixture allowlist paths. No listing or
+  # recursive pull. Every copied byte stays in the fresh test package.
+  local rel=$1 dst=$2 limit=$3 root target sz tmp
+  case "$rel" in files/visual-device-instrumentation/g1-main/*|files/visual-device-instrumentation/reader-search-route/*) ;; *) return 1;; esac
+  [[ "$rel" != *..* && "$dst" == "$OUT/"* && "$dst" != *..* ]] || return 1
+  root=$(timeout 3 "${A[@]}" shell run-as "$PKG" readlink -f . 2>/dev/null | tr -d '\r') || {
+    printf 'RUN_AS_UNAVAILABLE\t%s\n' "$rel" >> "$OUT/fixture-evidence-index.tsv"; return 0; }
+  [[ "$root" == "/data/user/0/$PKG" || "$root" == "/data/data/$PKG" ]] || {
+    printf 'UNEXPECTED_APP_ROOT\t%s\n' "$rel" >> "$OUT/fixture-evidence-index.tsv"; return 0; }
+  if ! timeout 3 "${A[@]}" shell run-as "$PKG" test -f "$rel" >/dev/null 2>&1; then
+    printf 'ABSENT\t%s\n' "$rel" >> "$OUT/fixture-evidence-index.tsv"; return 0
+  fi
+  target=$(timeout 3 "${A[@]}" shell run-as "$PKG" readlink -f "$rel" 2>/dev/null | tr -d '\r') || true
+  if [[ "$target" != "$root/$rel" ]]; then printf 'REJECTED_PATH\t%s\n' "$rel" >> "$OUT/fixture-evidence-index.tsv"; return 0; fi
+  sz=$(timeout 3 "${A[@]}" shell run-as "$PKG" stat -c %s "$rel" 2>/dev/null | tr -d '\r') || true
+  if [[ ! "$sz" =~ ^[0-9]+$ ]] || (( sz<=0 || sz>limit || evidence_bytes+sz>67108864 )); then
+    printf 'REJECTED_SIZE\t%s\n' "$rel" >> "$OUT/fixture-evidence-index.tsv"; return 0
+  fi
+  mkdir -p "$(dirname "$dst")"; tmp="$dst.partial"
+  if ! timeout 12 "${A[@]}" exec-out run-as "$PKG" cat "$rel" | head -c "$((limit+1))" > "$tmp"; then
+    printf 'COPY_FAILED\t%s\n' "$rel" >> "$OUT/fixture-evidence-index.tsv"; rm -f "$tmp"; return 0
+  fi
+  if [[ "$(stat -c %s "$tmp")" != "$sz" ]] || { [[ "$dst" == *.png ]] && ! valid_png "$tmp" >/dev/null 2>&1; }; then
+    printf 'INVALID_OR_INCOMPLETE\t%s\n' "$rel" >> "$OUT/fixture-evidence-index.tsv"; rm -f "$tmp"; return 0
+  fi
+  mv "$tmp" "$dst"; evidence_bytes=$((evidence_bytes+sz))
+  printf 'COPIED\t%s\t%s\n' "$rel" "$sz" >> "$OUT/fixture-evidence-index.tsv"
+}
+collect_home_evidence() {
+  # Always retain fixture-created valid PNGs before testing instrument exit
+  # status or destroying the guest; failure evidence never implies a PASS.
+  evidence_collected=1
+  mkdir -p "$OUT/pixelcopy" "$OUT/pixelcopy-failures"
+  timeout 10 "${A[@]}" logcat -d -t 4000 -s LegadoG1Main:I '*:S' > "$OUT/main-chrome-logcat.txt" 2>/dev/null || true
+  local profile c n
+  for profile in both top-off dock-off; do for c in blue red; do
+    n="native-common-home-$profile-$c.png"
+    copy_fixture_file "files/visual-device-instrumentation/g1-main/$n" "$OUT/pixelcopy/$n" 16777216 || true
+  done; done
+  # New keyed observer captures exactly one of these named failure frames
+  # from the live MainActivity before test teardown. Never enumerate arbitrary files.
+  for c in initial both-config both-blue both-red top-off-config top-off-blue top-off-red dock-off-config dock-off-blue dock-off-red; do
+    n="native-common-home-failure-$c.png"
+    copy_fixture_file "files/visual-device-instrumentation/g1-main/$n" "$OUT/pixelcopy-failures/$n" 16777216 || true
+  done
+  return 0
+}
 cleanup() {
-  if ! test -s "$OUT/main-chrome-logcat.txt"; then
-    "${A[@]}" logcat -d -t 4000 -s LegadoG1Main:I '*:S' > "$OUT/failure-logcat.txt" 2>/dev/null || true
+  if ((fixture_started==1 && evidence_collected==0)); then
+    stop_owned_pair
+    "$COLLECTOR" || true
+  fi
+  if declare -F reader_marker_cleanup >/dev/null; then reader_marker_cleanup || true; fi
+  if [[ "$M3D_FIXTURE" == home ]] && ! test -s "$OUT/main-chrome-logcat.txt"; then
+    timeout 10 "${A[@]}" logcat -d -t 4000 -s LegadoG1Main:I '*:S' > "$OUT/failure-logcat.txt" 2>/dev/null || true
   fi
   "${A[@]}" emu kill >/dev/null 2>&1 || true
   kill "$PID" 2>/dev/null || true
@@ -98,15 +183,26 @@ done
 grep -F 'primaryCpuAbi=x86_64' "$OUT/app-installed-package.txt"
 grep -Eq 'DEBUGGABLE' "$OUT/app-installed-package.txt"
 "${A[@]}" shell pm list instrumentation | tr -d '\r' | tee "$OUT/instrumentation-list.txt" | grep -F "instrumentation:$PKG.test/androidx.test.runner.AndroidJUnitRunner (target=$PKG)"
+# Reader fixture uses this SAME verified installation/bootstrap, but its own
+# exact method, owner marker, evidence set, and acceptance. Workflow gives it
+# a second independent disposable hosted runner/guest.
+if [[ "$M3D_FIXTURE" == reader-search ]]; then
+  source "$(dirname "${BASH_SOURCE[0]}")/run-m3d-reader-search-fixture.sh"
+  exit 0
+fi
 # Cold target launch only through exact instrumentation; no am start, monkey, or prior user data.
 phase offline-instrumentation
 offline; "${A[@]}" logcat -c
+fixture_started=1
 set +e
 timeout 600 "${A[@]}" shell am instrument -w -r -e class "$METHOD" -e legadoCommonHomeMaterialFixture true \
   "$PKG.test/androidx.test.runner.AndroidJUnitRunner" 2>&1 | tee "$OUT/instrumentation.txt"
 rcs=("${PIPESTATUS[@]}")
 set -e
 printf '%s\n' "${rcs[@]}" > "$OUT/instrumentation.exit"
+if [[ "${rcs[0]}" != 0 || "${rcs[1]}" != 0 ]]; then stop_owned_pair; fi
+# Collect before any assertion can trigger cleanup.
+collect_home_evidence
 test "${rcs[0]}" = 0; test "${rcs[1]}" = 0
 tr -d '\r' < "$OUT/instrumentation.txt" > "$OUT/instrumentation-normalized.txt"
 F=$OUT/instrumentation-normalized.txt
@@ -117,13 +213,11 @@ test "$(grep -c '^INSTRUMENTATION_STATUS: test=commonHomeNativeProducerPixelSign
 test "$(grep -c '^INSTRUMENTATION_STATUS_CODE: 1$' "$F")" = 1
 test "$(grep -c '^INSTRUMENTATION_STATUS_CODE: 0$' "$F")" = 1
 phase pixelcopy-evidence
-"${A[@]}" logcat -d -s LegadoG1Main:I '*:S' > "$OUT/main-chrome-logcat.txt"
-mkdir "$OUT/pixelcopy"
 for profile in both top-off dock-off; do for c in blue red; do
   n="native-common-home-$profile-$c.png"
   grep -F "AFTER PixelCopy $n result=0" "$OUT/main-chrome-logcat.txt"
   grep -F "SAVED snapshot $n" "$OUT/main-chrome-logcat.txt"
-  "${A[@]}" exec-out run-as "$PKG" cat "files/visual-device-instrumentation/g1-main/$n" > "$OUT/pixelcopy/$n"
+  test -s "$OUT/pixelcopy/$n"
 done; done
 python3 - "$OUT" <<'PY' | tee "$OUT/pixelcopy-dominance-verification.txt"
 import pathlib,re,struct,sys,zlib
