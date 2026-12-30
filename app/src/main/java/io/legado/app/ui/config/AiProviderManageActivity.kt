@@ -307,7 +307,12 @@ class AiProviderManageActivity : BaseActivity<ActivityAiProviderManageBinding>()
                 }
             }
         }
-        val inactive = if (interactive) Modifier else Modifier.clearAndSetSemantics { }
+        // Expose only the actually settled interaction owner. An unmerged
+        // semantics query can still see descendants of a blocked scene.
+        val inactive = if (interactive) Modifier.testTag(
+            if (route == AiProviderNavKey.Providers) "ai-provider-list-active"
+            else "ai-provider-editor-active"
+        ) else Modifier.clearAndSetSemantics { }
             .pointerInput(route) {
                 awaitPointerEventScope {
                     while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }

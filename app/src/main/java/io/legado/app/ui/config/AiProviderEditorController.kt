@@ -248,6 +248,10 @@ internal class AiProviderEditorController(
                     onBatchDelete = ::confirmBatchRemoveModels,
                     onAddModel = { showEditModelDialog() },
                     onFetchModels = { fetchModels() },
+                    // Same explicit remaining-height viewport as the config tab:
+                    // the model list and bottom actions own the space below
+                    // the actual toolbar/tab bar, not a second full-root size.
+                    modifier = Modifier.weight(1f),
                     actionPermit = { !nested || active() },
                     onSelectionState = if (nested) { selected, clear ->
                         if (ownerActive() && currentTab == TAB_MODEL) {

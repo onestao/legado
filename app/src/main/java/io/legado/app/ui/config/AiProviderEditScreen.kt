@@ -136,6 +136,7 @@ fun AiProviderConfigTab(
     Column(
         modifier = modifier
             .fillMaxSize()
+            .testTag("ai-provider-config-pane")
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 12.dp)
             .navigationBarsPadding(),
@@ -294,7 +295,8 @@ fun AiModelManageTab(
     onAddModel: () -> Unit,
     onFetchModels: () -> Unit,
     actionPermit: () -> Boolean = { true },
-    onSelectionState: ((Boolean, () -> Unit) -> Unit)? = null
+    onSelectionState: ((Boolean, () -> Unit) -> Unit)? = null,
+    modifier: Modifier = Modifier
 ) {
     val style = rememberAppDialogStyle()
     val palette = style.toMiuixPalette()
@@ -329,8 +331,9 @@ fun AiModelManageTab(
             model.modelId.contains(query.trim(), ignoreCase = true) }
     }
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxSize()
+            .testTag("ai-provider-model-pane")
             .navigationBarsPadding()
     ) {
         // Summary
@@ -400,7 +403,7 @@ fun AiModelManageTab(
                 text = stringResource(R.string.ai_fetch_models),
                 palette = palette,
                 onClick = onFetchModels,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).testTag("ai-provider-fetch-action"),
                 cornerRadius = style.actionRadius
             )
         }

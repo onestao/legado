@@ -115,10 +115,32 @@ class NativeAiProviderPresetTest {
             it.boundsInRoot.width > 0 && it.boundsInRoot.height > 0 &&
                 it.config.getOrNull(SemanticsProperties.Text)?.any { t -> t.text == text } == true
         }
+        fun awaitListActive() = await("settled interactive provider list") {
+            visibleTag("ai-provider-list-active")
+        }
         fun awaitEditor() = await("same-host editor active") {
-            pageText(activity.getString(R.string.ai_provider_config)) &&
+            visibleTag("ai-provider-editor-active") && visibleTag("ai-provider-config-pane") &&
+                pageText(activity.getString(R.string.ai_provider_config)) &&
                 pageText(activity.getString(R.string.action_save))
         }
+        private fun selectedModelTab(): Boolean {
+            val label = activity.getString(R.string.ai_model_manage)
+            val candidates = (nodes(root, false) + nodes(root, true)).filter {
+                it.config.getOrNull(SemanticsProperties.Text)?.any { text -> text.text == label } == true
+            }.mapNotNull { n ->
+                generateSequence(n) { it.parent }.firstOrNull {
+                    SemanticsProperties.Selected in it.config && SemanticsActions.OnClick in it.config &&
+                        it.boundsInRoot.width > 0f && it.boundsInRoot.height > 0f
+                }
+            }.distinctBy { it.id }
+            return candidates.singleOrNull()?.config?.getOrNull(SemanticsProperties.Selected) == true
+        }
+        fun awaitModelPane() = await("actual selected model tab and measured fetch control") {
+            selectedModelTab() && visibleTag("ai-provider-model-pane") &&
+                !visibleTag("ai-provider-config-pane") && visibleTag("ai-provider-fetch-action")
+        }
+        fun configPaneVisible() = visibleTag("ai-provider-config-pane")
+        fun modelPaneVisible() = visibleTag("ai-provider-model-pane")
 
         private fun pump() {
             Snapshot.sendApplyNotifications()
@@ -158,13 +180,60 @@ class NativeAiProviderPresetTest {
                 if (condition()) return
                 Thread.sleep(8)
             }
-            // Never dump editable credential semantics or raw response data.
-            fail("Actual provider fixture did not reach $label")
+            // Bounded diagnostic only: never dump editable credential values,
+            // arbitrary semantics configs, response data or configured URLs.
+            val geometry = runCatching {
+                val all = nodes(root, false)
+                val tags = listOf("ai-provider-list-active", "ai-provider-editor-active",
+                    "ai-provider-config-pane", "ai-provider-model-pane", "ai-provider-fetch-action")
+                tags.joinToString(",") { tag ->
+                    val b = anchor(false, tag)?.boundsInRoot
+                    "$tag=${b?.width ?: 0f}x${b?.height ?: 0f}"
+                } + ";nodes=${all.size};clickActions=${all.count { SemanticsActions.OnClick in it.config }}" +
+                    ";editable=${all.count { SemanticsActions.SetText in it.config }};selectedModelTab=${selectedModelTab()}" +
+                    ";lifecycle=${activity.lifecycle.currentState};root=${root.width}x${root.height};modal=${modalShowing()}"
+            }.getOrElse { "diagnostic-unavailable:${it.javaClass.simpleName}" }
+            fail("Actual provider fixture did not reach $label ($geometry)")
         }
         private fun anchor(modal: Boolean, tag: String) = page(modal)?.let { view ->
             nodes(view).firstOrNull { it.config.getOrNull(SemanticsProperties.TestTag) == tag }
         }
         fun hasTag(modal: Boolean, tag: String) = anchor(modal, tag) != null
+        private fun visibleTag(tag: String) = anchor(false, tag)?.boundsInRoot?.let {
+            it.width > 0f && it.height > 0f
+        } == true
+
+        /**
+         * AppManagementCard places the tag on its outer Surface while its
+         * combined-click action may live in the actual inner Column. Resolve
+         * the exact visible label inside that tagged area, not an arbitrary
+         * largest clickable descendant (which could be an overflow action).
+         * Merged nodes and unmerged nodes describe the same real semantics IDs.
+         */
+        fun clickTaggedText(tag: String, label: String, opensModal: Boolean = false) {
+            fun actual(): (() -> Boolean)? {
+                val outer = anchor(false, tag)?.boundsInRoot ?: return null
+                if (outer.width <= 0f || outer.height <= 0f) return null
+                fun inside(n: SemanticsNode): Boolean {
+                    val b = n.boundsInRoot
+                    return b.width > 0f && b.height > 0f &&
+                        b.left >= outer.left - 1f && b.right <= outer.right + 1f &&
+                        b.top >= outer.top - 1f && b.bottom <= outer.bottom + 1f
+                }
+                val owners = (nodes(root, false) + nodes(root, true)).filter { n ->
+                    inside(n) && n.config.getOrNull(SemanticsProperties.Text)?.any { it.text == label } == true
+                }.mapNotNull { labelNode ->
+                    generateSequence(labelNode) { it.parent }.firstOrNull { n ->
+                        inside(n) && n.config.getOrNull(SemanticsActions.OnClick)?.action != null
+                    }
+                }.distinctBy { it.id }
+                return owners.singleOrNull()?.config?.getOrNull(SemanticsActions.OnClick)?.action
+            }
+            await("actual exact tagged label $tag / $label") { actual() != null }
+            if (opensModal) transition = true
+            assertTrue(checkNotNull(actual())())
+        }
+
         private fun action(node: SemanticsNode, long: Boolean): (() -> Boolean)? {
             val key = if (long) SemanticsActions.OnLongClick else SemanticsActions.OnClick
             return generateSequence(node) { it.parent }.firstNotNullOfOrNull { it.config.getOrNull(key)?.action }
@@ -263,13 +332,16 @@ class NativeAiProviderPresetTest {
         Host(Robolectric.buildActivity(AiProviderManageActivity::class.java).setup()).use { manage ->
             // The original provider opens inside the same host; search remains
             // the same real NavEntry when the clean editor returns.
+            manage.awaitListActive()
             manage.setField(0, existing.name)
-            manage.clickTag(false, "ai-provider-row-${existing.id}")
+            assertEquals(existing.name, manage.field(0))
+            manage.clickTaggedText("ai-provider-row-${existing.id}", existing.name)
             manage.awaitEditor()
             assertNull(shadowOf(manage.activity).nextStartedActivity)
             assertEquals(existing.name, manage.field(0))
             assertEquals(existing.baseUrl, manage.field(1))
             manage.activity.onBackPressedDispatcher.onBackPressed()
+            manage.awaitListActive()
             manage.await("existing editor returned to searchable list") {
                 manage.hasTag(false, "ai-provider-row-${existing.id}")
             }
@@ -303,6 +375,9 @@ class NativeAiProviderPresetTest {
             // Switching to the models tab must not silently save this draft.
             manage.clickText(false, app.getString(R.string.ai_model_manage))
             assertEquals(listOf(existing), AppConfig.aiProviderList)
+            // Explicitly prove the unsaved draft did not navigate into models.
+            assertTrue(manage.configPaneVisible())
+            assertFalse(manage.modelPaneVisible())
             if (AiProviderPresets.isWorkspaceTemplate(preset.baseUrl)) {
                 manage.clickText(false, app.getString(R.string.action_save))
                 assertEquals("Unresolved Workspace ID cannot be persisted", listOf(existing), AppConfig.aiProviderList)
@@ -327,6 +402,7 @@ class NativeAiProviderPresetTest {
             manage.clickText(false, app.getString(R.string.action_save))
             assertEquals(listOf(existing, saved), AppConfig.aiProviderList)
             manage.activity.onBackPressedDispatcher.onBackPressed()
+            manage.awaitListActive()
             manage.await("saved editor returned to the same provider list") {
                 manage.hasTag(false, "ai-provider-row-${existing.id}")
             }
@@ -357,6 +433,7 @@ class NativeAiProviderPresetTest {
             manage.activity.onBackPressedDispatcher.onBackPressed()
             manage.await("discard confirmation again") { manage.modalText(app.getString(R.string.ai_editor_discard_title)) }
             manage.clickText(true, app.getString(R.string.ai_editor_discard))
+            manage.awaitListActive()
             manage.await("custom editor returned to same list") { manage.hasTag(false, "ai-provider-row-${existing.id}") }
             assertFalse(manage.activity.isFinishing)
             assertEquals(savedProviders, AppConfig.aiProviderList)
@@ -385,8 +462,13 @@ class NativeAiProviderPresetTest {
                 val scope = AppConfig.aiProviderList.single { it.id != existing.id }
                 assertEquals(0, server.requestCount)
                 edit.clickText(false, app.getString(R.string.ai_model_manage))
+                // Separate real tab selection/viewport admission from clicking
+                // the bottom action; never treat a consumed semantics click as
+                // proof that a guarded navigation actually occurred.
+                edit.awaitModelPane()
                 fun fetch() {
-                    edit.clickText(false, app.getString(R.string.ai_fetch_models), opensModal = true)
+                    edit.clickTaggedText("ai-provider-fetch-action",
+                        app.getString(R.string.ai_fetch_models), opensModal = true)
                 }
                 fun response(vararg ids: String) = MockResponse().setHeader("Content-Type", "application/json")
                     .setBody(ids.joinToString(prefix = "{\"data\":[", postfix = "]}") { "{\"id\":\"$it\"}" })
