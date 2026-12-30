@@ -1,5 +1,5 @@
 {
-  ".github/workflows/m3d-app-integration-candidate.yml": "22df002c03af411e2209a42c3dd8141712682d0d",
+  ".github/workflows/m3d-app-integration-candidate.yml": "01bd4f09a9533d342aa57a40b9d00c0a402c3115",
   "app/build.gradle": "d62e2756a4fbcac353c302ec6c320a58d4859b67",
   "app/src/androidTest/java/io/legado/app/ui/book/read/ReaderSearchRouteDeviceTest.kt": "9d8dd0b359b20cb51165feecc41fb4b3e722ef52",
   "app/src/androidTest/java/io/legado/app/ui/main/MainChromeInteractiveDeviceTest.kt": "60bb2f6c780a0527a62a1b52e9534fdb9b6efc73",
@@ -50,5 +50,6 @@
   "app/src/test/java/io/legado/app/ui/config/compose/AppearanceActionPermitTest.kt": "f3fdc70e1f1e51f0a72d042d6d1a9d3891ef3190",
   "app/src/test/java/io/legado/app/ui/main/MainHomeRouteChromePolicyTest.kt": "3155b20ef08c99b4685fcd518e2a49d37467ab9d",
   "app/src/test/java/io/legado/app/ui/widget/ReaderMenuRouteMaterialPolicyTest.kt": "62c397bdfd5f978483fac7848cbc05ccbf6a5aef",
+  "app/src/test/java/io/legado/app/ui/widget/compose/NativePredictiveBackBindingTest.kt": "f417402e4e71152aa7e5de62b8f856e591c97470",
   "gradle/libs.versions.toml": "36c9339924c99b459f293e261310acf004de7fe9"
 }

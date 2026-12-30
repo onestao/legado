@@ -146,13 +146,23 @@ class NativePredictiveBackBindingTest {
             f.secondWindow.addView(f.view)
             assertTrue(f.view.isAttachedToWindow)
             assertTrue(f.second.onBackPressedDispatcher.hasEnabledCallbacks())
+            // NavigationEvent 1.1.1 cancels the removed in-flight handler.
+            // Its late release must not navigate the old window or the new owner.
+            first.onBackPressed()
+            assertEquals(0, f.first.fallbackCount)
+            assertEquals(0, f.committed)
+            assertEquals(PredictiveBackPreview.Idle, f.preview)
+            // The stale terminal cleared the synthetic input's pending gesture.
+            // Only a separate ordinary Back now reaches the old dispatcher fallback.
             first.onBackPressed()
             assertEquals(1, f.first.fallbackCount)
             assertEquals(0, f.committed)
             val second = f.second.onBackPressedDispatcher
             second.dispatchOnBackStarted(event(.2f))
+            assertEquals(PredictiveBackPreview(true, .2f, PredictiveBackEdge.LEFT), f.preview)
             second.onBackPressed()
             assertEquals(1, f.committed)
+            assertEquals(PredictiveBackPreview.Idle, f.preview)
         } finally { f.close() }
     }
 
@@ -187,11 +197,44 @@ class NativePredictiveBackBindingTest {
             assertEquals(PredictiveBackPreview.Idle, f.preview)
             assertFalse(dispatcher.hasEnabledCallbacks())
             assertEquals(0, f.committed)
+            // The synthetic input, like its platform counterpart, must deliver
+            // a terminal event before another predictive gesture can start.
+            dispatcher.dispatchOnBackCancelled()
+            assertEquals(PredictiveBackPreview.Idle, f.preview)
+            assertEquals(0, f.committed)
+            assertEquals(0, f.first.fallbackCount)
             f.first.restart()
             assertTrue(dispatcher.hasEnabledCallbacks())
             dispatcher.dispatchOnBackStarted(event(.3f))
+            assertEquals(PredictiveBackPreview(true, .3f, PredictiveBackEdge.LEFT), f.preview)
             dispatcher.onBackPressed()
             assertEquals(1, f.committed)
+            assertEquals(PredictiveBackPreview.Idle, f.preview)
+        } finally { f.close() }
+    }
+
+    @Test fun lifecycleRestartBeforeInterruptedReleaseDoesNotCommit() {
+        val f = Fixture()
+        try {
+            val dispatcher = f.first.onBackPressedDispatcher
+            dispatcher.dispatchOnBackStarted(event(.7f))
+            assertTrue(f.preview.active)
+            f.first.stop()
+            assertEquals(PredictiveBackPreview.Idle, f.preview)
+            assertFalse(dispatcher.hasEnabledCallbacks())
+            f.first.restart()
+            assertTrue(dispatcher.hasEnabledCallbacks())
+            // A delayed release from the old gesture after restart must not
+            // be reinterpreted as an ordinary Back on the now-eligible target.
+            dispatcher.onBackPressed()
+            assertEquals(0, f.committed)
+            assertEquals(0, f.first.fallbackCount)
+            assertEquals(PredictiveBackPreview.Idle, f.preview)
+            dispatcher.dispatchOnBackStarted(event(.4f))
+            assertEquals(PredictiveBackPreview(true, .4f, PredictiveBackEdge.LEFT), f.preview)
+            dispatcher.onBackPressed()
+            assertEquals(1, f.committed)
+            assertEquals(PredictiveBackPreview.Idle, f.preview)
         } finally { f.close() }
     }
 
