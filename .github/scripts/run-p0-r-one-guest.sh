@@ -98,12 +98,39 @@ for i in {1..5}; do if [[ $(get settings get global wifi_on) == 0 && $(get setti
 test "$ok" = 1 || fail 'Offline radio gate'
 offline
 printf 'wifi_on=0\nmobile_data=0\nairplane_mode_on=1\nactive_default_network=none\n' > "$OUT/radio-accepted.txt"
-test "$(get am get-current-user)" = 0
-get input keyevent 82
-test "$(get cmd user is-user-unlocked 0)" = true
-fp=$(get getprop ro.build.fingerprint); model=$(get getprop ro.product.model)
+# AOSP API36 UserManagerServiceShellCommand has no is-user-unlocked
+# command. ActivityManagerService.getStartedUserState queries the actual
+# UserState; require the exact RUNNING_UNLOCKED result, never just success.
+phase guest-user-preinstall
+current_user=$(get am get-current-user) || fail 'Cannot read actual current user'
+[[ "$current_user" =~ ^[0-9]+$ ]] || fail 'Unexpected current-user output'
+printf 'current_user=%s\n' "$current_user" >> "$OUT/user-preinstall.txt"
+test "$current_user" = 0 || fail 'Current user is not system user 0'
+# Same normal input event as the previous owned fresh emulator. Do not set
+# credentials, force unlock through privileged commands, or switch users.
+get input keyevent 82 || fail 'Guest MENU input failed'
+printf '%s\n' keyevent82=OK >> "$OUT/user-preinstall.txt"
+unlocked=0
+for _ in {1..5}; do
+  state=$(get am get-started-user-state 0) || fail 'Cannot read actual started user state'
+  case "$state" in
+    RUNNING_UNLOCKED|BOOTING|RUNNING_LOCKED|RUNNING_UNLOCKING) ;;
+    *) fail 'Unexpected or unavailable started user state' ;;
+  esac
+  printf 'user0_state=%s\n' "$state" >> "$OUT/user-preinstall.txt"
+  if [[ "$state" == RUNNING_UNLOCKED ]]; then unlocked=1; break; fi
+  sleep 2
+done
+test "$unlocked" = 1 || fail 'User 0 is not RUNNING_UNLOCKED'
+current_user=$(get am get-current-user) || fail 'Cannot reread current user'
+test "$current_user" = 0 || fail 'Current user changed during preinstall'
+printf '%s\n' current_user_recheck=0 >> "$OUT/user-preinstall.txt"
+fp=$(get getprop ro.build.fingerprint) || fail 'Cannot read guest fingerprint'
+model=$(get getprop ro.product.model) || fail 'Cannot read guest model'
+# Values are synthetic build identity only, never an owner nonce.
+[[ -n "$fp" && -n "$model" && ${#fp} -le 256 && ${#model} -le 128 && "$fp" != *$'\n'* && "$model" != *$'\n'* ]] || fail 'Unexpected fingerprint/model output'
+printf '%s\n' "$fp" "$model" >> "$OUT/guest-identity.txt"
 [[ ${fp,,} == *generic* || ${model,,} == *sdk* ]] || fail 'Model/fingerprint predicate'
-printf '%s\n' "$fp" "$model" >>"$OUT/guest-identity.txt"
 get cat /proc/sys/kernel/random/boot_id >"$OUT/boot-id.txt"
 grep -Eq '^[a-f0-9-]{36}$' "$OUT/boot-id.txt"
 if [[ $OWNER == B ]]; then test "$(cat "$ROOT_OUT/A/boot-id.txt")" != "$(cat "$OUT/boot-id.txt")"; fi

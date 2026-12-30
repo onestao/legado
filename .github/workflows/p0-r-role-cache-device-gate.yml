@@ -42,11 +42,11 @@ jobs:
           set -euo pipefail
           O="$GITHUB_WORKSPACE/p0-r-device-results"; mkdir "$O"
           test "$(git -C gate-source rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git -C gate-source rev-parse HEAD^)" = "f165eecbc3f1e6d333b76eb7785808f402bc32db"
-          test "$(git -C gate-source diff --name-only HEAD^ HEAD | sort | paste -sd ',')" = ".github/scripts/run-p0-r-device.sh,.github/scripts/run-p0-r-one-guest.sh,.github/scripts/run-p0-r-pair-inner.sh,.github/scripts/verify-p0-r-receipts.py,.github/workflows/p0-r-role-cache-device-gate.yml"
+          test "$(git -C gate-source rev-parse HEAD^)" = "c8128469a9ab954b100235879c2a6220cb54f410"
+          test "$(git -C gate-source diff --name-only HEAD^ HEAD | sort | paste -sd ',')" = ".github/scripts/run-p0-r-one-guest.sh,.github/workflows/p0-r-role-cache-device-gate.yml"
           git -C gate-source diff --check HEAD^ HEAD
           test "$(git -C gate-source hash-object .github/scripts/run-p0-r-device.sh)" = 7a7d48152b5e6f5efcd9a2c1920ba1b286225f51
-          test "$(git -C gate-source hash-object .github/scripts/run-p0-r-one-guest.sh)" = 1880305d6af8a4fa1661c834ac842d1c584ce87e
+          test "$(git -C gate-source hash-object .github/scripts/run-p0-r-one-guest.sh)" = cb4925ede9edb0874295281ea21b8f6fae3c6119
           test "$(git -C gate-source hash-object .github/scripts/run-p0-r-pair-inner.sh)" = 43c8f6986a3fc33183f2acb8c589073e9a0bf556
           test "$(git -C gate-source hash-object .github/scripts/verify-p0-r-receipts.py)" = 8d567860c68c4281529ba535be22fcd81f09e98a
           printf '%s\n' HOLD_ARTIFACT_NOT_VERIFIED > "$O/device-status.txt"
