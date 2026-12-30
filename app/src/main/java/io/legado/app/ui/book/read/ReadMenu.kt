@@ -519,6 +519,24 @@ class ReadMenu @JvmOverloads constructor(
     private val directionalDraws=ArrayList<DirectionalDraw>()
     internal val directionalDrawsForTest:List<DirectionalDraw> get()=directionalDraws.toList()
     internal val directionalSuppressedDrawsForTest:Int get()=directionalMotionForPresentation?.suppressedDraws ?: directionalLastSuppressionsForTest
+    private var manualOpticsMode:ReaderManualOpticsGate.Mode?=null
+    private var manualOpticsPreflightMs=0L
+    private var manualOpticsSettledLogged=false
+    private fun logManualOptics(stage:Int, includeTrace:Boolean=false) {
+        val mode=manualOpticsMode ?: return
+        val directional=directionalMotionForPresentation
+        val elapsed=SystemClock.uptimeMillis()-presentationStartedMs
+        android.util.Log.d("LegadoManualOptics", "scope=13 stage=$stage mode=${mode.code} epoch=$presentationEpoch phase=${openingPhase.ordinal} " +
+            "elapsed=$elapsed preflight=$manualOpticsPreflightMs selected=${if(directional!=null)1 else 0} " +
+            "first=${firstVisibleMs?.minus(presentationStartedMs) ?: -1L} visible=$visibleDraws withheld=$suppressedDraws " +
+            "firstTopRev=${firstVisibleTopRevision ?: -1L} firstBottomRev=${firstVisibleBottomRevision ?: -1L} " +
+            "motionSuppressed=${directional?.suppressedDraws ?: 0} fractionMilli=${((directional?.fraction ?: stagedEntranceScale)*1000f).roundToInt()} " +
+            "scaleUpdates=$stagedEntranceIntermediateUpdates drawRows=${directionalDraws.size} fallback=${initialFallbackReason?.ordinal ?: -1}")
+        if(includeTrace) directionalDraws.chunked(24).forEachIndexed { index,rows ->
+            val data=rows.joinToString(";"){r->"${r.atMs-presentationStartedMs},${(r.fraction*1000f).roundToInt()},${r.topHeight},${r.topOffset},${r.bottomHeight},${r.bottomOffset},${if(r.closing)1 else 0}"}
+            android.util.Log.d("LegadoManualOptics", "scope=13 stage=$stage mode=${mode.code} epoch=$presentationEpoch chunk=$index intent=$data")
+        }
+    }
     private var directionalLastSuppressionsForTest=0
     private var directionalLastFractionForTest=0f
     internal val directionalFractionForTest:Float get()=directionalMotionForPresentation?.fraction ?: directionalLastFractionForTest
@@ -1209,6 +1227,19 @@ class ReadMenu @JvmOverloads constructor(
 
     private fun beginMenuPresentation() {
         cancelOpeningLayoutAdmission()
+        manualOpticsMode=null
+        manualOpticsPreflightMs=0L
+        manualOpticsSettledLogged=false
+        val manualReceipt=if(io.legado.app.BuildConfig.DEBUG && !readerDirectionalOpticsForTest &&
+            !readerPassiveChildExperimentForTest && firstVisibleObserverForTest==null &&
+            firstCommitObserverForTest==null && !io.legado.app.ui.widget.ReaderMenuMaskedStrongEffectExperiment.enabled) {
+            val started=SystemClock.uptimeMillis()
+            ReaderManualOpticsGate.preflight(context,ReadBook.book?.bookUrl,
+                !io.legado.app.service.BaseReadAloudService.isRun && !io.legado.app.service.AudioPlayService.isRun).also {
+                manualOpticsPreflightMs=SystemClock.uptimeMillis()-started
+            }
+        } else null
+        manualOpticsMode=manualReceipt?.mode
         presentationStarted = true
         topMenuCoordinatesForOpening = null
         bottomMenuCoordinatesForOpening = null
@@ -1216,6 +1247,8 @@ class ReadMenu @JvmOverloads constructor(
         if (io.legado.app.BuildConfig.DEBUG &&
             firstVisibleObserverForTest?.epoch != presentationEpoch)
             cancelFirstVisibleFrameForTest()
+        if(manualReceipt!=null)android.util.Log.d("LegadoManualOptics",
+            "scope=13 stage=1 epoch=$presentationEpoch result=${manualReceipt.code} mode=${manualReceipt.mode?.code ?: 0} preflight=$manualOpticsPreflightMs")
         presentationStartedMs = SystemClock.uptimeMillis()
         if (io.legado.app.BuildConfig.DEBUG) {
             openingStageTrace = OpeningStageTrace()
@@ -1249,7 +1282,8 @@ class ReadMenu @JvmOverloads constructor(
         directionalHideDeferred=false
         directionalAbortPosted=false
         directionalMotionForPresentation = if(io.legado.app.BuildConfig.DEBUG &&
-            readerDirectionalOpticsForTest && eligible && menuAnimationEnabled && Build.VERSION.SDK_INT>=Build.VERSION_CODES.Q) {
+            (readerDirectionalOpticsForTest || manualOpticsMode==ReaderManualOpticsGate.Mode.MOVING) &&
+            eligible && menuAnimationEnabled && Build.VERSION.SDK_INT>=Build.VERSION_CODES.Q) {
             check(!readerPassiveChildExperimentForTest)
             ReaderMenuDirectionalMotion()
         } else null
@@ -1261,6 +1295,9 @@ class ReadMenu @JvmOverloads constructor(
     }
 
     private fun endMenuPresentation() {
+        logManualOptics(3,includeTrace=true)
+        manualOpticsMode=null
+        manualOpticsSettledLogged=false
         cancelOpeningLayoutAdmission()
         if (io.legado.app.BuildConfig.DEBUG) cancelFirstVisibleFrameForTest()
         openingDrawReady = null
@@ -1371,6 +1408,13 @@ class ReadMenu @JvmOverloads constructor(
         else if(directional.fraction==1f && directionalAnimator==null && closeEpoch==null && exposed) {
             directional.motionProofRequired=false
             setDirectionalInputBlocked(false)
+        }
+        if(manualOpticsMode!=null && !manualOpticsSettledLogged && canvas.isHardwareAccelerated &&
+            firstVisibleMs!=null && closeEpoch==null && exposed &&
+            (if(directional==null) !stagedEntrancePending && stagedEntranceAnimator==null && stagedEntranceScale==1f
+            else directional.fraction==1f && directionalAnimator==null)) {
+            manualOpticsSettledLogged=true
+            logManualOptics(2)
         }
     }
 
