@@ -92,12 +92,15 @@ internal class ReaderMenuRenderNodeRenderer(
     private var directional: ReaderMenuDirectionalMotion? = null
     private val directionalSlot = if(edgeFromTop) ReaderMenuDirectionalMotion.Slot.BOTTOM else ReaderMenuDirectionalMotion.Slot.TOP
     private var directionalBlendOffset: Int? = null
+    private var urgentDirectionalRefreshUsed=false
+    private var directionalEpochDisabled=false
     internal fun useDirectionalMotion(value: ReaderMenuDirectionalMotion?) {
         check(BuildConfig.DEBUG && source == null && (value == null || !ReaderMenuMaskedStrongEffectExperiment.enabled))
         directional = value
     }
     private fun currentOffset(): Int = directional?.offset(directionalSlot,host.height) ?: 0
     private fun directionalRecordingCurrent(content: ViewGroup): Boolean {
+        if(directionalEpochDisabled)return false
         val offset = currentOffset()
         return hasCurrentReaderOpeningRecording(content) &&
             (kotlin.math.abs(offset) == host.height || directionalBlendOffset == offset)
@@ -133,13 +136,13 @@ internal class ReaderMenuRenderNodeRenderer(
     private val damage = Runnable { scheduleDamage() }
     private fun wakeFrame() {
         pending = false
-        if (!ownsSurface()) return
+        if (!ownsSurface()||directionalEpochDisabled) return
         // A single source-damage/interval wake; actual recording is pre-draw,
         // even while the Compose opaque readiness cover occludes the child.
         host.invalidate()
     }
     private fun scheduleDamage() {
-        if (!ownsSurface()) return
+        if (!ownsSurface()||directionalEpochDisabled) return
         // Proxy traversal can trigger synchronous descendant damage. Do not
         // let a capture wake itself; actual source invalidations already
         // schedule their own source frame. A failed geometry gets one retry
@@ -187,7 +190,7 @@ internal class ReaderMenuRenderNodeRenderer(
      * blur, attached hardware/source and actual recorded layer before the
      * withheld parent can release. No re-record, allocation or invalidation. */
     override fun hasCurrentReaderOpeningRecording(expectedSource: ViewGroup): Boolean {
-        if (!ownsSurface()) return false
+        if (!ownsSurface()||directionalEpochDisabled) return false
         val content = source ?: return false
         val target = bounds ?: return false
         val producer = content as? GlassContentRevisionSource ?: return false
@@ -220,7 +223,7 @@ internal class ReaderMenuRenderNodeRenderer(
         preparedSurface?.install(this)
         this.source = source
         check(directional?.register(directionalSlot,this,{ surface.invalidate(); host.invalidate() },
-            { this.source?.let { directionalRecordingCurrent(it) } == true },{ revision }) != false)
+            { this.source?.let { directionalRecordingCurrent(it) } == true },{ revision },{ recoverDirectionalStatic() },{ abandonDirectionalEpoch() }) != false)
         resetFailure()
         observe()
         surface.invalidate()
@@ -248,7 +251,7 @@ internal class ReaderMenuRenderNodeRenderer(
         readyListener = null
     }
     private fun observe() {
-        if (!ownsSurface()) return
+        if (!ownsSurface()||directionalEpochDisabled) return
         val producer = source as? GlassContentRevisionSource ?: return
         if (!surface.isAttachedToWindow) return
         val tree = surface.viewTreeObserver
@@ -317,7 +320,7 @@ internal class ReaderMenuRenderNodeRenderer(
      * when the child is occluded. It never posts itself or requests a frame
      * at idle. Only a successful fresh recording or one pending damage does. */
     private fun captureActual() {
-        if (!ownsSurface()) return
+        if (directionalEpochDisabled || !ownsSurface()) return
         val content = source ?: run { state("NO_SOURCE"); return }
         val producer = content as? GlassContentRevisionSource
             ?: run { state("NO_REVISION_SOURCE"); if (ready) clear(); return }
@@ -358,7 +361,10 @@ internal class ReaderMenuRenderNodeRenderer(
         }
         if (!ready || changedGeometry || generation != revision) {
             val now = SystemClock.uptimeMillis()
-            if (!ready || changedGeometry || now-lastMs>=interval) {
+            val urgent=directional?.regularRecovery==true && directional?.motionProofRequired==true && ready &&
+                !changedGeometry && generation!=revision && now-lastMs<interval && !urgentDirectionalRefreshUsed
+            if (!ready || changedGeometry || now-lastMs>=interval || urgent) {
+                if(urgent)urgentDirectionalRefreshUsed=true
                 val halo = ceil(3f*blur).toInt()
                 val crop = Rect((target.left-halo).coerceAtLeast(0),
                     (target.top-halo).coerceAtLeast(0),
@@ -497,7 +503,7 @@ internal class ReaderMenuRenderNodeRenderer(
     /** Reblend only the existing reduced-resolution node, using actual moving edge. No content.draw, blur rebuild or fifth plane.
      * Physical display, GPU cost and replay identity still require actual fixture evidence. */
     private fun prepareDirectionalBlend() {
-        if (directional == null || !ready || !ownsSurface()) return
+        if (directional == null || directionalEpochDisabled || !ready || !ownsSurface()) return
         val offset = currentOffset()
         if (kotlin.math.abs(offset) == host.height || directionalBlendOffset == offset) return
         val target = bounds ?: return
@@ -533,8 +539,21 @@ internal class ReaderMenuRenderNodeRenderer(
         else state("DIRECTIONAL_BLEND_FAILED")
     }
 
+    private fun recoverDirectionalStatic():Boolean {
+        val content=source ?: return false
+        prepareDirectionalBlend()
+        if(directionalRecordingCurrent(content))return true
+        clear();surface.invalidate();host.invalidate()
+        return false
+    }
+    private fun abandonDirectionalEpoch() {
+        if(directionalEpochDisabled)return
+        directionalEpochDisabled=true // survives any late callback/configure on this renderer
+        runCatching{unobserve()};runCatching{clear()}
+        surface.invalidate();host.invalidate()
+    }
     private fun drawCached(canvas: Canvas) {
-        if (!ownsSurface()) return
+        if (!ownsSurface()||directionalEpochDisabled) return
         if (!canvas.isHardwareAccelerated || !host.isShown) return
         val content = source ?: return
         val crop=sample ?: return

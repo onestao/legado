@@ -429,6 +429,144 @@ class ReadBookActivity : BaseReadBookActivity(),
     private val timeBatteryReceiver = TimeBatteryReceiver()
     private var screenTimeOut: Long = 0
     private var loadStates: Boolean = false
+
+    // S1a: explicitly admitted, fresh synthetic DEBUG process only. Never prepare
+    // a real menu, theme, renderer or page. All references are route-local and
+    // canceled on the actual tap/lifecycle; the ordinary open never waits.
+    private var coldProbeFresh = false
+    private var coldProbeChecked = false
+    private var coldProbeCancelled = false
+    private var coldProbeGeneration = 0L
+    private var coldProbeMode: ReaderManualOpticsGate.Mode? = null
+    private var coldProbePreDraw: Pair<android.view.ViewTreeObserver, android.view.ViewTreeObserver.OnPreDrawListener>? = null
+    private var coldProbeCommit: Pair<android.view.ViewTreeObserver, Runnable>? = null
+    private var coldProbeIdle: android.os.MessageQueue.IdleHandler? = null
+
+    private fun cancelColdProbe() {
+        coldProbeCancelled = true
+        coldProbeGeneration++
+        coldProbePreDraw?.let { (observer, task) -> if (observer.isAlive) observer.removeOnPreDrawListener(task) }
+        coldProbePreDraw = null
+        coldProbeCommit?.let { (observer, task) ->
+            if (android.os.Build.VERSION.SDK_INT >= 29 && observer.isAlive) observer.unregisterFrameCommitCallback(task)
+        }
+        coldProbeCommit = null
+        coldProbeIdle?.let { android.os.Looper.getMainLooper().queue.removeIdleHandler(it) }
+        coldProbeIdle = null
+    }
+
+    private fun coldProbeRouteReady(): Boolean {
+        val chapter = ReadBook.curTextChapter ?: return false
+        val book = ReadBook.book ?: return false
+        return coldProbeFresh && !coldProbeCancelled && !isFinishing && !isDestroyed &&
+            lifecycle.currentState == Lifecycle.State.RESUMED && hasWindowFocus() &&
+            binding.root.isAttachedToWindow && binding.root.isHardwareAccelerated &&
+            binding.readView.isShown && binding.readView.width > 0 && binding.readView.height > 0 &&
+            isInitFinish && chapter.isCompleted && chapter.chapter.bookUrl == book.bookUrl &&
+            chapter.chapter.index == ReadBook.durChapterIndex && ReadBook.msg.isNullOrBlank() &&
+            !epubCoreActive && !isEpubCoreMode() && !binding.epubReadView.isShown &&
+            !menuLayoutIsVisible && !binding.readMenu.isShown && !binding.searchMenu.isShown &&
+            bottomDialog <= 0 && !isShowingSearchResult && !binding.readView.isTextSelected && !isAutoPage &&
+            !commentBrowserOpening && !commentBrowserShowing && !binding.readAloudPlayerPanel.isAnyOverlayActive() &&
+            !BaseReadAloudService.isRun && !io.legado.app.service.AudioPlayService.isRun
+    }
+
+    private fun maybeScheduleColdProbe() {
+        if (!BuildConfig.DEBUG || android.os.Build.VERSION.SDK_INT != 35 ||
+            packageName != "io.legado.app.tts.test" || resources.displayMetrics.densityDpi != 280 ||
+            coldProbeChecked || !coldProbeFresh || !coldProbeRouteReady()) return
+        // Exact marker/stat/known synthetic digest/offline gate BEFORE idle, not in
+        // the helper ticket callback. No preflight or helper for any other book.
+        coldProbeChecked = true
+        val admitted = ReaderManualOpticsGate.preflight(this, ReadBook.book?.bookUrl,
+            !BaseReadAloudService.isRun && !io.legado.app.service.AudioPlayService.isRun) ?: return
+        if (admitted.code != 3) return
+        coldProbeMode = admitted.mode
+        android.util.Log.d("LegadoColdProbe", "scope=14 stage=1 mode=${admitted.mode?.code ?: 0} admitted=${admitted.code}")
+        val mode = when (admitted.mode) {
+            ReaderManualOpticsGate.Mode.CONTEXT_ONLY -> ReaderColdComposeProbe.Mode.CONTEXT_ONLY
+            ReaderManualOpticsGate.Mode.PREWARM -> ReaderColdComposeProbe.Mode.EMPTY_COMPOSITION
+            ReaderManualOpticsGate.Mode.MOVING -> null // matched baseline: observe same idle/commit, no shell
+            else -> return
+        }
+        val root = binding.root as? android.view.ViewGroup ?: return
+        val book = ReadBook.book ?: return
+        val initialChapter = ReadBook.curTextChapter ?: return
+        val generation = ++coldProbeGeneration
+        fun routeTicket() = coldProbeGeneration == generation && coldProbeRouteReady() &&
+            ReadBook.book === book && ReadBook.curTextChapter === initialChapter
+        val observer = root.viewTreeObserver
+        if (!observer.isAlive) return
+        val prepareStart = SystemClock.uptimeMillis()
+        var checkedFrames = 0
+        lateinit var preDraw: android.view.ViewTreeObserver.OnPreDrawListener
+        preDraw = android.view.ViewTreeObserver.OnPreDrawListener {
+            checkedFrames++
+            val source = binding.readContentContainer as? io.legado.app.ui.widget.GlassContentRevisionSource
+            val page = binding.readView.curPage.textPage
+            val revision = source?.glassContentRevision
+            if (!routeTicket() || checkedFrames > 8 || SystemClock.uptimeMillis()-prepareStart >= 1500L) {
+                cancelColdProbe()
+            } else if (source != null && page != null && revision != null) {
+                if (observer.isAlive) observer.removeOnPreDrawListener(preDraw)
+                coldProbePreDraw = null
+                fun ticket() = routeTicket() && binding.readContentContainer === source &&
+                    source.glassContentRevision == revision && binding.readView.curPage.textPage === page
+                lateinit var commit: Runnable
+                commit = Runnable {
+                    root.post {
+                        if (coldProbeCommit?.second !== commit) return@post
+                        coldProbeCommit = null
+                        if (!ticket()) { cancelColdProbe(); return@post }
+                        android.util.Log.d("LegadoColdProbe", "scope=14 stage=2 generation=$generation firstAdmittedReadableCommit=${SystemClock.uptimeMillis()} revision=$revision")
+                        lateinit var idle: android.os.MessageQueue.IdleHandler
+                        idle = android.os.MessageQueue.IdleHandler {
+                            if (coldProbeIdle !== idle) return@IdleHandler false
+                            coldProbeIdle = null
+                            if (!ticket()) { cancelColdProbe(); return@IdleHandler false }
+                            if (mode == null) {
+                                android.util.Log.d("LegadoColdProbe", "scope=14 stage=3 generation=$generation mode=0 status=0 baseline=1 idle=${SystemClock.uptimeMillis()}")
+                                cancelColdProbe()
+                                return@IdleHandler false
+                            }
+                            val receipt = ReaderColdComposeProbe.run(root, generation, mode,
+                                currentGeneration = { coldProbeGeneration }, ticketStillEligible = ::ticket)
+                            android.util.Log.d("LegadoColdProbe", "scope=14 stage=3 generation=${receipt.generation} mode=${receipt.mode.code} status=${receipt.status.code} " +
+                                "totalNs=${receipt.totalNs} contextNs=${receipt.contextNs} setupNs=${receipt.shellSetupNs} composeNs=${receipt.composeNs} cleanupNs=${receipt.cleanupNs} " +
+                                "ownerMask=${receipt.ownerMask} commits=${receipt.commits} hostBefore=${receipt.hostChildrenBefore} hostAfter=${receipt.hostChildrenAfter} " +
+                                "shellAfter=${receipt.shellChildrenAfter} cleanupMask=${receipt.cleanupMask} quarantine=${if(receipt.quarantine)1 else 0} failureStage=${receipt.failureStage}")
+                            // One admitted attempt only, including failures. No delayed retry.
+                            cancelColdProbe()
+                            false
+                        }
+                        coldProbeIdle = idle
+                        android.os.Looper.getMainLooper().queue.addIdleHandler(idle)
+                    }
+                }
+                coldProbeCommit = observer to commit
+                observer.registerFrameCommitCallback(commit)
+            }
+            true
+        }
+        coldProbePreDraw = observer to preDraw
+        observer.addOnPreDrawListener(preDraw)
+        root.invalidate() // one ordinary frame request only; never force a capture
+        root.postDelayed({
+            if (coldProbeGeneration == generation) {
+                android.util.Log.d("LegadoColdProbe", "scope=14 stage=5 generation=$generation admittedFrameOrIdleTimeout=1")
+                cancelColdProbe()
+            }
+        }, 1500L)
+    }
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (BuildConfig.DEBUG && coldProbeFresh && event.actionMasked == MotionEvent.ACTION_DOWN) {
+            if (coldProbeMode != null) android.util.Log.d("LegadoColdProbe", "scope=14 stage=4 mode=${coldProbeMode?.code ?: 0} down=${event.eventTime}")
+            if (!coldProbeCancelled) cancelColdProbe()
+        }
+        return super.dispatchTouchEvent(event)
+    }
+
     override val pageFactory get() = binding.readView.pageFactory
     override val pageDelegate get() = binding.readView.pageDelegate
     override val headerHeight: Int get() = binding.readView.curPage.headerHeight
@@ -547,6 +685,7 @@ class ReadBookActivity : BaseReadBookActivity(),
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onActivityCreated(savedInstanceState: Bundle?) {
+        coldProbeFresh = BuildConfig.DEBUG && savedInstanceState == null
         super.onActivityCreated(savedInstanceState)
         volumeControlStream = AudioManager.STREAM_MUSIC
         binding.cursorLeft.setColorFilter(accentColor)
@@ -913,6 +1052,7 @@ class ReadBookActivity : BaseReadBookActivity(),
     }
 
     override fun onNewIntent(intent: Intent) {
+        if (coldProbeFresh) cancelColdProbe()
         super.onNewIntent(intent)
         setIntent(intent)
         val openReadAloudPanel = requestOpenReadAloudPanelFromIntent(intent)
@@ -940,12 +1080,15 @@ class ReadBookActivity : BaseReadBookActivity(),
         upSystemUiVisibility()
         if (hasFocus) {
             binding.readMenu.upBrightnessState()
-        } else if (!menuLayoutIsVisible) {
-            ReadBook.cancelPreDownloadTask()
+            if (coldProbeFresh) maybeScheduleColdProbe()
+        } else {
+            if (coldProbeFresh && coldProbeChecked) cancelColdProbe()
+            if (!menuLayoutIsVisible) ReadBook.cancelPreDownloadTask()
         }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
+        if (coldProbeFresh) cancelColdProbe()
         super.onConfigurationChanged(newConfig)
         val readerNightMode = if (AppConfig.themeMode == "0") {
             newConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
@@ -1038,6 +1181,7 @@ class ReadBookActivity : BaseReadBookActivity(),
     }
 
     override fun onPause() {
+        if (coldProbeFresh) cancelColdProbe()
         readerTemplateActiveClock.pause()
         super.onPause()
         binding.epubReadView.onDirectHostPause()
@@ -2265,6 +2409,7 @@ class ReadBookActivity : BaseReadBookActivity(),
             syncRunningReadAloudOverlay()
         }
         loadStates = true
+        if (coldProbeFresh) maybeScheduleColdProbe()
     }
 
     private fun consumeOpenReadAloudPanelIntent(intent: Intent = this.intent): Boolean {
@@ -5844,6 +5989,7 @@ class ReadBookActivity : BaseReadBookActivity(),
     }
 
     override fun onMenuShow() {
+        if (coldProbeFresh && !coldProbeCancelled) cancelColdProbe()
         epubLoadingWindow?.dismiss()
         epubHostOverlaySettleRunnable?.let(binding.root::removeCallbacks)
         epubHostOverlaySettleRunnable = null
@@ -6311,6 +6457,7 @@ class ReadBookActivity : BaseReadBookActivity(),
     }
 
     override fun onDestroy() {
+        if (coldProbeFresh) cancelColdProbe()
         binding.readAloudPlayerPanel.onFullBackTargetChanged = null
         fullPlayerBackBinding?.dispose()
         fullPlayerBackBinding = null
@@ -6361,6 +6508,7 @@ class ReadBookActivity : BaseReadBookActivity(),
 
 
     override fun onTrimMemory(level: Int) {
+        if (coldProbeFresh) cancelColdProbe()
         super.onTrimMemory(level)
         commentWebViewSession?.trimMemory(level)
         when {

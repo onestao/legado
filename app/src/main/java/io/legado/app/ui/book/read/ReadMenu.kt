@@ -95,6 +95,8 @@ import io.legado.app.data.entities.ReadMenuCustomButton
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.book.library.LibraryCloudState
 import io.legado.app.help.book.isEpub
+import io.legado.app.help.book.usesDirectReader
+import io.legado.app.help.config.TextReadEnginePolicy
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.LocalConfig
 import io.legado.app.help.config.ReadBookConfig
@@ -234,7 +236,7 @@ class ReadMenu @JvmOverloads constructor(
         // Withhold a fresh optical presentation before the first visible frame.
         // Repeated show requests while already mounted must not restart admission.
         if (!presentationStarted) beginMenuPresentation()
-        else if (reopening && directionalMotionForPresentation != null) {
+        else if (reopening && activeDirectionalMotion != null) {
             stopDirectionalAnimator()
             directionalMotionGeneration++
             directionalAbortPosted=false
@@ -279,9 +281,9 @@ class ReadMenu @JvmOverloads constructor(
         // Its first layout already has the measured stable platform fallback below.
         ViewCompat.requestApplyInsets(this)
         armStagedEntranceCommitObservation()
-        if(reopening && !menuDrawWithheld) directionalMotionForPresentation?.let {
+        if(reopening && !menuDrawWithheld) activeDirectionalMotion?.let {
             if(menuAnimationEnabled) animateDirectional(1f,null)
-            else {it.motionProofRequired=true;setDirectionalInputBlocked(true);it.update(1f);invalidate()}
+            else {it.motionProofRequired=true;setDirectionalInputBlocked(true);it.update(1f);armRegularMotionGuard();invalidate()}
         }
         if (!LocalConfig.readMenuHelpVersionIsLast) callBack.showHelp()
     }
@@ -293,12 +295,14 @@ class ReadMenu @JvmOverloads constructor(
         }
         val token = menuEpoch.advance()
         closeEpoch = token
+        clearSolidRetention(4)
+        cancelFaultCommit()
         stopStagedEntrance(reset = false)
         cancelOpeningLayoutAdmission()
         if (io.legado.app.BuildConfig.DEBUG) cancelFirstVisibleFrameForTest()
         this.onMenuOutEnd = onMenuOutEnd
         menuAnimationEnabled = readerMotionEnabled(context, anim)
-        directionalMotionForPresentation?.let { motion ->
+        activeDirectionalMotion?.let { motion ->
             stopDirectionalAnimator()
             if(!menuDrawWithheld && menuAnimationEnabled && visibility==VISIBLE && motion.fraction>0f) {
                 directionalHideDeferred=true
@@ -437,9 +441,11 @@ class ReadMenu @JvmOverloads constructor(
             check(io.legado.app.BuildConfig.DEBUG && !presentationStarted)
             field = value
         }
-    internal var readerDirectionalOpticsForTest = false
+    internal var readerDirectionalOpticsForTest:Boolean? = null
         set(value) { check(io.legado.app.BuildConfig.DEBUG && !presentationStarted); field=value }
-    private var directionalMotionForPresentation: ReaderMenuDirectionalMotion? = null
+    private var directionalMotionForPresentation by mutableStateOf<ReaderMenuDirectionalMotion?>(null)
+    private var directionalDisabledBeforeAdmission by mutableStateOf(false)
+    private val activeDirectionalMotion get()=ReaderMenuDirectionalMotion.activeOwner(directionalMotionForPresentation,directionalDisabledBeforeAdmission)
     private var directionalAnimator: ValueAnimator? = null
     private var directionalHideDeferred = false
     private var directionalAbortPosted = false
@@ -450,7 +456,171 @@ class ReadMenu @JvmOverloads constructor(
     private var forwardingDirectionalTouch = false
     private var pendingDirectionalCancel: MotionEvent? = null
 
+    private var regularDirectionalExposed=false
+    private var regularMotionGuard:Pair<ViewTreeObserver,ViewTreeObserver.OnPreDrawListener>?=null
+    private val regularMotionBudget=ReaderMenuDirectionalMotion.RecoveryBudget()
+    private var regularMotionHeldTraversals=0
+    private var regularMotionRecoveries=0
+    private var regularLastRecovery=0
+    private var regularRecoveryStaticCurrent=false
+    private var recoveryDrawOrigin=false
+    private var solidRetentionGuard:Pair<ViewTreeObserver,ViewTreeObserver.OnPreDrawListener>?=null
+    private val solidRetentionBudget=ReaderMenuDirectionalMotion.RecoveryBudget()
+    private var solidRetentionHeld=0
+    private var solidRetentionResult=0 // 0 not armed, 1 pending, 2 actual palette commit, 3 timeout, 4 canceled
+    private fun clearSolidRetention(result:Int) {
+        val old=solidRetentionGuard;solidRetentionGuard=null
+        if(old!=null&&old.first.isAlive)old.first.removeOnPreDrawListener(old.second)
+        solidRetentionBudget.reset()
+        if(solidRetentionResult==1)solidRetentionResult=result
+    }
+    private fun armSolidRetention() {
+        val epoch=presentationEpoch
+        val observer=viewTreeObserver
+        solidRetentionResult=1
+        if(!observer.isAlive){clearSolidRetention(3);return}
+        val listener=ViewTreeObserver.OnPreDrawListener {
+            if(!presentationStarted||epoch!=presentationEpoch||closeEpoch!=null) {
+                clearSolidRetention(4);true
+            } else if(!menuDrawWithheld||openingPhase!=ReaderMenuOpeningPhase.COMMIT_SOLID) {
+                clearSolidRetention(3);true
+            } else if(solidRetentionBudget.mayHold(SystemClock.uptimeMillis())) {
+                solidRetentionHeld++;postInvalidateOnAnimation();false
+            } else {
+                // Diagnostic failure: do not wait indefinitely or claim this frame is solid.
+                clearSolidRetention(3);true
+            }
+        }
+        solidRetentionGuard=observer to listener
+        observer.addOnPreDrawListener(listener)
+    }
+
+    private fun clearRegularMotionGuard() {
+        val old=regularMotionGuard;regularMotionGuard=null
+        if(old!=null&&old.first.isAlive)old.first.removeOnPreDrawListener(old.second)
+        regularMotionBudget.reset()
+    }
+
+    /** Real source invalidation: retain initial proof/deadline, or settle the
+     * already-exposed open menu. Only an existing requested close may finish. */
+    private fun recoverRegularMotion(motion:ReaderMenuDirectionalMotion,fromDraw:Boolean=false):Boolean {
+        if(activeDirectionalMotion!==motion||!presentationStarted)return false
+        stopDirectionalAnimator()
+        regularMotionRecoveries++
+        val closing=closeEpoch
+        if(closing!=null) {
+            regularLastRecovery=3
+            val epoch=presentationEpoch
+            post { if(closeEpoch==closing&&presentationEpoch==epoch)finishDirectionalClose(closing) }
+            return false
+        }
+        if(!regularDirectionalExposed) {
+            regularLastRecovery=1
+            cancelOpeningLayoutAdmission();openingDrawReady=null
+            motion.update(0f);motion.motionProofRequired=true
+            setDirectionalInputBlocked(true);setMenuDrawWithheld(true)
+            firstVisibleTopRevision=null;firstVisibleBottomRevision=null;committedFrame=null
+            val remaining=readerMenuInitialWaitRemaining(ReaderMenuOpeningPhase.WAITING,true,false,
+                presentationStartedMs,SystemClock.uptimeMillis()) ?: 0L
+            if(remaining<=0L) {
+                initialFallbackReason=ReaderMenuGlassReason.INITIAL_TIMEOUT
+                openingPhase=ReaderMenuOpeningPhase.COMMIT_SOLID
+            } else openingPhase=ReaderMenuOpeningPhase.WAITING
+            invalidate()
+            return false
+        }
+        regularLastRecovery=2
+        regularRecoveryStaticCurrent=motion.recoverSettled()
+        if(regularRecoveryStaticCurrent) {
+            invalidate()
+            return true
+        }
+        // Pair failure: both native recordings are disabled, including any
+        // late registration. Do not draw one opaque rail beside another GLASS.
+        cancelOpeningLayoutAdmission();openingDrawReady=null
+        openingPreferences=currentOpeningPreferences();explicitPreferenceChange=false
+        initialFallbackReason=ReaderMenuGlassReason.MOTION_RECOVERY
+        setDirectionalInputBlocked(true);setMenuDrawWithheld(true)
+        openingPhase=ReaderMenuOpeningPhase.COMMIT_SOLID
+        recoveryDrawOrigin=fromDraw
+        armSolidRetention()
+        invalidate()
+        return false // only the actual committed zero-plan SOLID palette may release
+    }
+
+    private fun armRegularMotionGuard() {
+        val motion=activeDirectionalMotion ?:return
+        if(!motion.regularRecovery||regularMotionGuard!=null)return
+        val observer=viewTreeObserver
+        if(!observer.isAlive)return
+        val listener=ViewTreeObserver.OnPreDrawListener {
+            if(activeDirectionalMotion!==motion||!presentationStarted||!motion.motionProofRequired) {
+                clearRegularMotionGuard();true
+            } else if(openingPhase!=ReaderMenuOpeningPhase.GLASS) true
+            else if(motion.allCurrent()) {
+                directionalAnimator?.let{if(it.isPaused)it.resume()}
+                armFaultCommit(motion)
+                true
+            } else if(!regularDirectionalExposed&&closeEpoch==null) recoverRegularMotion(motion)
+            else if(regularMotionBudget.mayHold(SystemClock.uptimeMillis())) {
+                regularMotionHeldTraversals++
+                directionalAnimator?.let{if(!it.isPaused)it.pause()}
+                // Bound canceled traversals across this entire animation. The
+                // previously submitted whole frame remains; no mixed new/old optics.
+                postInvalidateOnAnimation()
+                false
+            } else recoverRegularMotion(motion)
+        }
+        regularMotionGuard=observer to listener
+        observer.addOnPreDrawListener(listener)
+    }
+
+    // A single fault in the authorized synthetic fixture only, after an actual
+    // exposed frame commit. No source mutation, simulated readiness, or release option.
+    private class FaultCommitTicket(val epoch:Long,val motion:ReaderMenuDirectionalMotion,val observer:ViewTreeObserver) {
+        lateinit var callback:Runnable
+        var drawn=false
+    }
+    private var faultTicket:FaultCommitTicket?=null
+    private var faultStatus=0 // 0 not observed, 1 armed, 2 top actually invalid, 3 rejected, 4 canceled
+    private fun cancelFaultCommit() {
+        val old=faultTicket;faultTicket=null
+        if(old!=null&&old.observer.isAlive)old.observer.unregisterFrameCommitCallback(old.callback)
+        if(faultStatus==1)faultStatus=4
+    }
+    private fun armFaultCommit(motion:ReaderMenuDirectionalMotion) {
+        if(!io.legado.app.BuildConfig.DEBUG||manualOpticsMode!=ReaderManualOpticsGate.Mode.FAULT||
+            faultStatus!=0||!motion.motionProofRequired||motion.fraction<=0f||motion.fraction>=1f||
+            !directionalHasExposedPixels(motion)||closeEpoch!=null||!isHardwareAccelerated)return
+        val observer=viewTreeObserver
+        if(!observer.isAlive)return
+        val ticket=FaultCommitTicket(presentationEpoch,motion,observer)
+        ticket.callback=Runnable {
+            post {
+                if(faultTicket!==ticket)return@post
+                faultTicket=null
+                if(!ticket.drawn||!presentationStarted||ticket.epoch!=presentationEpoch||activeDirectionalMotion!==motion||
+                    manualOpticsMode!=ReaderManualOpticsGate.Mode.FAULT||closeEpoch!=null||
+                    openingPhase!=ReaderMenuOpeningPhase.GLASS||!motion.motionProofRequired||motion.fraction>=1f) {
+                    faultStatus=3
+                } else {
+                    val result=motion.injectTopFaultOnce()
+                    faultStatus=if(result!=null&&!result.topCurrentAfter&&result.bottomCurrentAfter)2 else 3
+                    android.util.Log.d("LegadoManualOptics","scope=13 stage=4 mode=3 epoch=$presentationEpoch fault=$faultStatus " +
+                        "beforeBoth=${if(result!=null)1 else 0} topAfter=${if(result?.topCurrentAfter==true)1 else 0} bottomAfter=${if(result?.bottomCurrentAfter==true)1 else 0}")
+                    postInvalidateOnAnimation()
+                }
+            }
+        }
+        faultTicket=ticket;faultStatus=1
+        observer.registerFrameCommitCallback(ticket.callback)
+        postDelayed({
+            if(faultTicket===ticket){cancelFaultCommit();faultStatus=3}
+        },500L)
+    }
+
     private fun stopDirectionalAnimator() {
+        clearRegularMotionGuard()
         val old=directionalAnimator
         directionalAnimator=null
         old?.cancel()
@@ -486,7 +656,7 @@ class ReadMenu @JvmOverloads constructor(
         finishMenuOut(token)
     }
     private fun animateDirectional(target: Float, token: Long?) {
-        val motion=directionalMotionForPresentation ?: return
+        val motion=activeDirectionalMotion ?: return
         stopDirectionalAnimator()
         directionalMotionGeneration++
         directionalAbortPosted=false
@@ -497,41 +667,45 @@ class ReadMenu @JvmOverloads constructor(
         a.duration=(220f*kotlin.math.abs(target-motion.fraction)).roundToInt().coerceAtLeast(1).toLong()
         a.interpolator=DecelerateInterpolator()
         a.addUpdateListener {
-            if(directionalAnimator===a && directionalMotionForPresentation===motion && presentationEpoch==epoch && closeEpoch==token) {
+            if(directionalAnimator===a && activeDirectionalMotion===motion && presentationEpoch==epoch && closeEpoch==token) {
                 motion.update(it.animatedValue as Float); invalidate()
             }
         }
         a.addListener(object:AnimatorListenerAdapter(){
             override fun onAnimationEnd(animation:Animator) {
-                if(directionalAnimator!==a || directionalMotionForPresentation!==motion || presentationEpoch!=epoch || closeEpoch!=token)return
+                if(directionalAnimator!==a || activeDirectionalMotion!==motion || presentationEpoch!=epoch || closeEpoch!=token)return
                 directionalAnimator=null;motion.update(target);invalidate()
                 if(token!=null) post { if(closeEpoch==token && presentationEpoch==epoch)finishDirectionalClose(token) }
             }
         })
         directionalAnimator=a;a.start()
+        armRegularMotionGuard()
     }
     private fun startDirectionalIfNeeded() {
-        val motion=directionalMotionForPresentation ?: return
+        val motion=activeDirectionalMotion ?: return
         if(!menuDrawWithheld && closeEpoch==null && directionalAnimator==null && motion.fraction==0f) animateDirectional(1f,null)
     }
     internal data class DirectionalDraw(val epoch:Long,val atMs:Long,val fraction:Float,
         val topHeight:Int,val topOffset:Int,val bottomHeight:Int,val bottomOffset:Int,val closing:Boolean)
     private val directionalDraws=ArrayList<DirectionalDraw>()
     internal val directionalDrawsForTest:List<DirectionalDraw> get()=directionalDraws.toList()
-    internal val directionalSuppressedDrawsForTest:Int get()=directionalMotionForPresentation?.suppressedDraws ?: directionalLastSuppressionsForTest
+    internal val directionalSuppressedDrawsForTest:Int get()=activeDirectionalMotion?.suppressedDraws ?: directionalLastSuppressionsForTest
     private var manualOpticsMode:ReaderManualOpticsGate.Mode?=null
     private var manualOpticsPreflightMs=0L
     private var manualOpticsSettledLogged=false
     private fun logManualOptics(stage:Int, includeTrace:Boolean=false) {
         val mode=manualOpticsMode ?: return
-        val directional=directionalMotionForPresentation
+        val directional=activeDirectionalMotion
         val elapsed=SystemClock.uptimeMillis()-presentationStartedMs
         android.util.Log.d("LegadoManualOptics", "scope=13 stage=$stage mode=${mode.code} epoch=$presentationEpoch phase=${openingPhase.ordinal} " +
             "elapsed=$elapsed preflight=$manualOpticsPreflightMs selected=${if(directional!=null)1 else 0} " +
             "first=${firstVisibleMs?.minus(presentationStartedMs) ?: -1L} visible=$visibleDraws withheld=$suppressedDraws " +
             "firstTopRev=${firstVisibleTopRevision ?: -1L} firstBottomRev=${firstVisibleBottomRevision ?: -1L} " +
             "motionSuppressed=${directional?.suppressedDraws ?: 0} fractionMilli=${((directional?.fraction ?: stagedEntranceScale)*1000f).roundToInt()} " +
-            "scaleUpdates=$stagedEntranceIntermediateUpdates drawRows=${directionalDraws.size} fallback=${initialFallbackReason?.ordinal ?: -1}")
+            "scaleUpdates=$stagedEntranceIntermediateUpdates drawRows=${directionalDraws.size} fallback=${initialFallbackReason?.ordinal ?: -1} " +
+            "held=$regularMotionHeldTraversals recoveries=$regularMotionRecoveries recoveryKind=$regularLastRecovery " +
+            "recoveryStaticCurrent=${if(regularRecoveryStaticCurrent)1 else 0} pairLatched=${if(directional?.pairLatched==true)1 else 0} " +
+            "drawOrigin=${if(recoveryDrawOrigin)1 else 0} retention=$solidRetentionResult retentionHeld=$solidRetentionHeld fault=$faultStatus")
         if(includeTrace) directionalDraws.chunked(24).forEachIndexed { index,rows ->
             val data=rows.joinToString(";"){r->"${r.atMs-presentationStartedMs},${(r.fraction*1000f).roundToInt()},${r.topHeight},${r.topOffset},${r.bottomHeight},${r.bottomOffset},${if(r.closing)1 else 0}"}
             android.util.Log.d("LegadoManualOptics", "scope=13 stage=$stage mode=${mode.code} epoch=$presentationEpoch chunk=$index intent=$data")
@@ -539,7 +713,7 @@ class ReadMenu @JvmOverloads constructor(
     }
     private var directionalLastSuppressionsForTest=0
     private var directionalLastFractionForTest=0f
-    internal val directionalFractionForTest:Float get()=directionalMotionForPresentation?.fraction ?: directionalLastFractionForTest
+    internal val directionalFractionForTest:Float get()=activeDirectionalMotion?.fraction ?: directionalLastFractionForTest
 
     private fun directionalDrawSnapshot(m:ReaderMenuDirectionalMotion):DirectionalDraw {
         val t=topMenuCoordinatesForOpening?.takeIf {it.isAttached}?.size?.height ?: 0
@@ -547,6 +721,13 @@ class ReadMenu @JvmOverloads constructor(
         return DirectionalDraw(presentationEpoch,SystemClock.uptimeMillis(),m.fraction,t,
             m.offset(ReaderMenuDirectionalMotion.Slot.TOP,t),b,m.offset(ReaderMenuDirectionalMotion.Slot.BOTTOM,b),closeEpoch!=null)
     }
+    private fun directionalHasExposedPixels(m:ReaderMenuDirectionalMotion):Boolean {
+        val t=topMenuCoordinatesForOpening?.takeIf{it.isAttached}?.size?.height ?: 0
+        val b=bottomMenuCoordinatesForOpening?.takeIf{it.isAttached}?.size?.height ?: 0
+        return (t>0&&kotlin.math.abs(m.offset(ReaderMenuDirectionalMotion.Slot.TOP,t))<t)||
+            (b>0&&kotlin.math.abs(m.offset(ReaderMenuDirectionalMotion.Slot.BOTTOM,b))<b)
+    }
+
     private fun Modifier.directionalRailDraw(motion: ReaderMenuDirectionalMotion?, slot: ReaderMenuDirectionalMotion.Slot): Modifier =
         if(motion == null) this else drawWithContent {
             val offset=motion.offset(slot,size.height.roundToInt())
@@ -1225,12 +1406,42 @@ class ReadMenu @JvmOverloads constructor(
         UiDesignPreferences.readGlassSurface(context,UiGlassSurface.READER_TOP),
         UiDesignPreferences.readGlassSurface(context,UiGlassSurface.READER_BOTTOM))
 
+    /** Initial normal scope: verified local native TXT only. Cached online or
+     * direct EPUB flows retain the baseline until separately device-accepted. */
+    private fun regularDirectionalScope(preferences:OpeningPreferences):Boolean {
+        val book=ReadBook.book ?: return false
+        val text=ReadBook.curTextChapter ?: return false
+        return ReaderMenuDirectionalMotion.regularTextScope(
+            ReadBook.isLocalBook&&book.bookUrl.substringBefore('?').endsWith(".txt",ignoreCase=true),
+            !book.isEpub&&!book.usesDirectReader&&!directReader&&!callBack.isEpubCoreBook()&&!ReadBook.usesPageTemplate()&&
+                TextReadEnginePolicy.normalize(AppConfig.textReadEngine)==TextReadEnginePolicy.NATIVE,
+            text.isCompleted&&text.chapter.bookUrl==book.bookUrl&&text.chapter.index==ReadBook.durChapterIndex&&text.pages.isNotEmpty(),
+            preferences.top.strength!=UiGlassBlurStrength.OFF&&preferences.top.opacityPercent<100,
+            preferences.bottom.strength!=UiGlassBlurStrength.OFF&&preferences.bottom.opacityPercent<100)
+    }
+
+    /** The requested material may allocate only one rail or fail contrast.
+     * Keep the original optical plan and staged owner; this switch is strictly
+     * pre-exposure/withheld and retains the original admission deadline. */
+    private fun restoreBaselineBeforeAdmission(motion:ReaderMenuDirectionalMotion) {
+        if(activeDirectionalMotion!==motion||!menuDrawWithheld||closeEpoch!=null)return
+        if(!motion.parkForLegacy())return
+        stopDirectionalAnimator();cancelOpeningLayoutAdmission();openingDrawReady=null
+        // Keep the same native owner/controller/hosts; only user-facing motion
+        // becomes legacy. The renderer now samples exact settled offset zero.
+        directionalDisabledBeforeAdmission=true
+        firstVisibleTopRevision=null;firstVisibleBottomRevision=null;committedFrame=null
+        setDirectionalInputBlocked(false)
+        if(openingPhase==ReaderMenuOpeningPhase.GLASS)openingPhase=ReaderMenuOpeningPhase.WAITING
+        prepareStagedEntrance(true);armStagedEntranceCommitObservation();invalidate()
+    }
+
     private fun beginMenuPresentation() {
         cancelOpeningLayoutAdmission()
         manualOpticsMode=null
         manualOpticsPreflightMs=0L
         manualOpticsSettledLogged=false
-        val manualReceipt=if(io.legado.app.BuildConfig.DEBUG && !readerDirectionalOpticsForTest &&
+        val manualReceipt=if(io.legado.app.BuildConfig.DEBUG && readerDirectionalOpticsForTest==null &&
             !readerPassiveChildExperimentForTest && firstVisibleObserverForTest==null &&
             firstCommitObserverForTest==null && !io.legado.app.ui.widget.ReaderMenuMaskedStrongEffectExperiment.enabled) {
             val started=SystemClock.uptimeMillis()
@@ -1281,20 +1492,36 @@ class ReadMenu @JvmOverloads constructor(
         directionalLastFractionForTest=0f
         directionalHideDeferred=false
         directionalAbortPosted=false
-        directionalMotionForPresentation = if(io.legado.app.BuildConfig.DEBUG &&
-            (readerDirectionalOpticsForTest || manualOpticsMode==ReaderManualOpticsGate.Mode.MOVING) &&
-            eligible && menuAnimationEnabled && Build.VERSION.SDK_INT>=Build.VERSION_CODES.Q) {
-            check(!readerPassiveChildExperimentForTest)
-            ReaderMenuDirectionalMotion()
+        directionalDisabledBeforeAdmission=false
+        regularDirectionalExposed=false
+        regularMotionHeldTraversals=0
+        regularMotionRecoveries=0
+        regularLastRecovery=0
+        regularRecoveryStaticCurrent=false
+        recoveryDrawOrigin=false
+        clearSolidRetention(4);solidRetentionResult=0;solidRetentionHeld=0
+        cancelFaultCommit();faultStatus=0
+        val debug=io.legado.app.BuildConfig.DEBUG
+        val selection=if(debug) {
+            readerDirectionalOpticsForTest ?: manualOpticsMode?.let{it!=ReaderManualOpticsGate.Mode.CONTROL} ?:
+                if(firstVisibleObserverForTest!=null||firstCommitObserverForTest!=null)false else null
         } else null
-        setDirectionalInputBlocked(directionalMotionForPresentation != null)
+        val incompatible=readerPassiveChildExperimentForTest||io.legado.app.ui.widget.ReaderMenuMaskedStrongEffectExperiment.enabled
+        val scopeEligible=manualOpticsMode!=ReaderManualOpticsGate.Mode.FAULT||regularDirectionalScope(chosen)
+        directionalMotionForPresentation = if(ReaderMenuDirectionalMotion.enabled(eligible&&scopeEligible,menuAnimationEnabled,
+                Build.VERSION.SDK_INT,debug,selection,incompatible))
+            ReaderMenuDirectionalMotion(regularRecovery=manualOpticsMode==ReaderManualOpticsGate.Mode.FAULT)
+            else null
+        setDirectionalInputBlocked(activeDirectionalMotion != null)
         if (eligible) startOpeningBarsObservation() else stopOpeningBarsObservation()
-        prepareStagedEntrance(eligible && directionalMotionForPresentation==null)
+        prepareStagedEntrance(eligible && activeDirectionalMotion==null)
         openingPhase = if (eligible) ReaderMenuOpeningPhase.WAITING else ReaderMenuOpeningPhase.LEGACY_SOLID
         setMenuDrawWithheld(eligible)
     }
 
     private fun endMenuPresentation() {
+        clearSolidRetention(4)
+        cancelFaultCommit()
         logManualOptics(3,includeTrace=true)
         manualOpticsMode=null
         manualOpticsSettledLogged=false
@@ -1303,9 +1530,10 @@ class ReadMenu @JvmOverloads constructor(
         openingDrawReady = null
         stopStagedEntrance(reset = true)
         stopDirectionalAnimator()
-        directionalLastSuppressionsForTest=directionalMotionForPresentation?.suppressedDraws ?: 0
-        directionalLastFractionForTest=directionalMotionForPresentation?.fraction ?: 0f
+        directionalLastSuppressionsForTest=activeDirectionalMotion?.suppressedDraws ?: 0
+        directionalLastFractionForTest=activeDirectionalMotion?.fraction ?: 0f
         directionalMotionForPresentation=null
+        directionalDisabledBeforeAdmission=false
         directionalHideDeferred=false
         directionalAbortPosted=false
         lastForwardedDirectionalTouch?.recycle()
@@ -1352,34 +1580,46 @@ class ReadMenu @JvmOverloads constructor(
                 return
             }
         }
-        val directional=directionalMotionForPresentation
-        // A software snapshot cannot validate a hardware optical draw or unlock
-        // the moving fixture. Do not count its draw/intent/first receipt.
-        if(directional!=null && openingPhase==ReaderMenuOpeningPhase.GLASS && !canvas.isHardwareAccelerated)return
+        val directional=activeDirectionalMotion
+        // Only active motion requires hardware proof; software snapshots of
+        // settled material retain the original static behavior.
+        if(directional!=null && directional.motionProofRequired && openingPhase==ReaderMenuOpeningPhase.GLASS && !canvas.isHardwareAccelerated)return
         if(directional!=null && directional.motionProofRequired && openingPhase==ReaderMenuOpeningPhase.GLASS && !directional.allCurrent()) {
-            directional.noteSuppression()
-            if(directional.suppressedDraws<=2) postInvalidateOnAnimation()
-            else if(!directionalAbortPosted) {
-                directionalAbortPosted=true;stopDirectionalAnimator()
-                val epoch=presentationEpoch
-                val generation=directionalMotionGeneration
-                val abortClose=closeEpoch
-                post {
-                    if(directionalMotionForPresentation===directional && presentationStarted && presentationEpoch==epoch &&
-                        directionalMotionGeneration==generation && closeEpoch==abortClose) {
-                        val closing=closeEpoch
-                        if(closing!=null) finishDirectionalClose(closing) else runMenuOut(anim=false)
+            if(directional.regularRecovery) {
+                if(!recoverRegularMotion(directional,true))return
+            } else {
+                directional.noteSuppression()
+                if(directional.suppressedDraws<=2) postInvalidateOnAnimation()
+                else if(!directionalAbortPosted) {
+                    directionalAbortPosted=true;stopDirectionalAnimator()
+                    val epoch=presentationEpoch
+                    val generation=directionalMotionGeneration
+                    val abortClose=closeEpoch
+                    post {
+                        if(activeDirectionalMotion===directional && presentationStarted && presentationEpoch==epoch &&
+                            directionalMotionGeneration==generation && closeEpoch==abortClose) {
+                            val closing=closeEpoch
+                            if(closing!=null) finishDirectionalClose(closing) else runMenuOut(anim=false)
+                        }
                     }
                 }
+                return // diagnostic rejection, not actual successful motion
             }
-            return // diagnostic rejection, not actual successful motion
         }
         super.dispatchDraw(canvas)
-        val directionalDraw=directional?.let(::directionalDrawSnapshot)
-        if(io.legado.app.BuildConfig.DEBUG && directionalDraw!=null && directionalDraws.size<96) directionalDraws+=directionalDraw
-        val exposed=directionalDraw==null ||
+        val directionalDraw=if(io.legado.app.BuildConfig.DEBUG&&directional!=null&&
+            (!directional.regularRecovery||manualOpticsMode!=null))directionalDrawSnapshot(directional) else null
+        if(directionalDraw!=null && directionalDraws.size<96) directionalDraws+=directionalDraw
+        val exposed=directional==null || if(directionalDraw!=null) {
             (directionalDraw.topHeight>0 && kotlin.math.abs(directionalDraw.topOffset)<directionalDraw.topHeight) ||
-            (directionalDraw.bottomHeight>0 && kotlin.math.abs(directionalDraw.bottomOffset)<directionalDraw.bottomHeight)
+                (directionalDraw.bottomHeight>0 && kotlin.math.abs(directionalDraw.bottomOffset)<directionalDraw.bottomHeight)
+        } else if(regularDirectionalExposed&&!directional.motionProofRequired&&closeEpoch==null)true
+        else directionalHasExposedPixels(directional)
+        if(directional?.regularRecovery==true&&canvas.isHardwareAccelerated&&exposed) {
+            regularDirectionalExposed=true
+            faultTicket?.takeIf{it.motion===directional&&it.epoch==presentationEpoch&&
+                openingPhase==ReaderMenuOpeningPhase.GLASS&&directional.fraction>0f&&directional.fraction<1f}?.drawn=true
+        }
         if (io.legado.app.BuildConfig.DEBUG && visibility == VISIBLE && committedFrame != null && exposed) {
             visibleDraws++
             if (firstVisibleFrame == null) {
@@ -1405,8 +1645,12 @@ class ReadMenu @JvmOverloads constructor(
             }
         }
         if(directional==null)noteStagedEntranceDraw(canvas.isHardwareAccelerated)
-        else if(directional.fraction==1f && directionalAnimator==null && closeEpoch==null && exposed) {
+        else if(directional.fraction==1f && directionalAnimator==null && closeEpoch==null && exposed &&
+            (canvas.isHardwareAccelerated||openingPhase!=ReaderMenuOpeningPhase.GLASS) &&
+            (directional.motionProofRequired||directionalInputBlocked||regularMotionGuard!=null)) {
             directional.motionProofRequired=false
+            cancelFaultCommit()
+            clearRegularMotionGuard()
             setDirectionalInputBlocked(false)
         }
         if(manualOpticsMode!=null && !manualOpticsSettledLogged && canvas.isHardwareAccelerated &&
@@ -1427,7 +1671,7 @@ class ReadMenu @JvmOverloads constructor(
         val terminal=event.actionMasked==MotionEvent.ACTION_UP||event.actionMasked==MotionEvent.ACTION_CANCEL
         if (terminal) withheldGesture = false
         if(consume)return true
-        if(directionalMotionForPresentation==null)return super.dispatchTouchEvent(event)
+        if(activeDirectionalMotion==null)return super.dispatchTouchEvent(event)
         lastForwardedDirectionalTouch?.recycle()
         lastForwardedDirectionalTouch=if(terminal)null else MotionEvent.obtain(event)
         forwardingDirectionalTouch=true
@@ -1494,8 +1738,9 @@ class ReadMenu @JvmOverloads constructor(
         val style = remember(originalStyle) { originalStyle.copy(surface = originalStyle.surface.copy(alpha = 1f)) }
         val settings = rememberUiDesignSettings()
         noteOpeningDetail("styleInputsReady", compositionEpoch)
-        val directional=directionalMotionForPresentation
-        val controller = remember(directional) { ReaderMenuGlassController(directional) }
+        val nativeDirectional=directionalMotionForPresentation
+        val directional=activeDirectionalMotion
+        val controller = remember(nativeDirectional) { ReaderMenuGlassController(nativeDirectional) }
         var measuredTop by remember { mutableStateOf(IntSize.Zero) }
         var measuredBottom by remember { mutableStateOf(IntSize.Zero) }
         var topNativeReady by remember { mutableStateOf(false) }
@@ -1513,7 +1758,10 @@ class ReadMenu @JvmOverloads constructor(
         val changedByUser = explicitPreferenceChange || (!menuDrawWithheld &&
             openingPreferences?.let { it != currentPreferences } == true)
         val sampleSource = readerMenuGlassSourceState
+        val explicitPairRestore=directional!=null&&directional.pairLatched&&phase==ReaderMenuOpeningPhase.SOLID&&
+            !menuDrawWithheld&&directional.canResetAfterExplicitChange(changedByUser)
         val unavailable = when {
+            directional?.pairLatched==true && !explicitPairRestore -> ReaderMenuGlassReason.MOTION_RECOVERY
             AppConfig.isEInkMode || !settings.glass -> ReaderMenuGlassReason.DISABLED
             sampleSource == null -> ReaderMenuGlassReason.NO_SOURCE
             !UiDesignPreferences.isGlassHardwareAllowed(context) -> ReaderMenuGlassReason.UNSUPPORTED
@@ -1686,6 +1934,23 @@ class ReadMenu @JvmOverloads constructor(
                     }
                 }
             }
+            if(directional!=null&&directional.regularRecovery && !regularDirectionalExposed&&
+                menuDrawWithheld && closeEpoch==null &&
+                (!regularDirectionalScope(currentPreferences)||!ReaderMenuDirectionalMotion.regularBothMeasuredPlan(
+                    phase==ReaderMenuOpeningPhase.COMMIT_SOLID||phase==ReaderMenuOpeningPhase.SOLID,
+                    allocation.reason!=ReaderMenuGlassReason.NOT_MEASURED,allocation.topPixels,allocation.bottomPixels))) {
+                restoreBaselineBeforeAdmission(directional)
+                return@SideEffect
+            }
+            if(explicitPairRestore && directional?.resetAfterExplicitChange(changedByUser)!=true) {
+                // A surviving old participant cannot be rebound into a new pair.
+                openingPreferences=currentPreferences;explicitPreferenceChange=false
+                setDirectionalInputBlocked(true);setMenuDrawWithheld(true)
+                initialFallbackReason=ReaderMenuGlassReason.MOTION_RECOVERY;openingPhase=ReaderMenuOpeningPhase.COMMIT_SOLID
+                controller.configure(sampleSource,UiGlassBlurStrength.OFF,allocation.copy(topPixels=0,bottomPixels=0,
+                    reason=ReaderMenuGlassReason.MOTION_RECOVERY),UiGlassBlurStrength.OFF)
+                return@SideEffect
+            }
             if (changedByUser && !menuDrawWithheld) explicitPreferenceChange = true
             controller.configure(sampleSource, topStrength, allocation, bottomStrength)
             val currentTopReady = topGlass && controller.isReady(ReaderMenuGlassSlot.TOP)
@@ -1745,6 +2010,11 @@ class ReadMenu @JvmOverloads constructor(
                             val top = measuredTop
                             val bottom = measuredBottom
                             val realPlan = ReaderMenuGlassPlan.allocateAdaptive(top,bottom,topStrength,bottomStrength)
+                            if(directional!=null&&directional.regularRecovery&&
+                                (!regularDirectionalScope(currentPreferences)||realPlan.topPixels<=0||realPlan.bottomPixels<=0)) {
+                                restoreBaselineBeforeAdmission(directional)
+                                return@ready reject("REGULAR_PAIR_OR_SCOPE")
+                            }
                             if (!readerMenuPreparedSlotsMatch(realPlan,prepareTop,prepareBottom))
                                 return@ready reject("PREPARED_SLOTS")
                             if (!controller.hasOpeningCurrentPlan(preparedSource,realPlan,top,bottom,topStrength,bottomStrength))
@@ -1786,6 +2056,12 @@ class ReadMenu @JvmOverloads constructor(
                     if (openingDrawReady != null) invalidate()
                 } else if (decision == ReaderMenuOpeningPhase.SOLID && menuDrawWithheld) {
                     openingDrawReady = null
+                    if(directional?.pairLatched==true) {
+                        // The actual zero-allocation opaque palette has just
+                        // committed. Only a later preference edit may restore glass.
+                        openingPreferences=currentPreferences;explicitPreferenceChange=false
+                        if(allocation.topPixels==0&&allocation.bottomPixels==0)clearSolidRetention(2)
+                    }
                     setMenuDrawWithheld(false)
                     startDirectionalIfNeeded()
                 }
@@ -1861,7 +2137,7 @@ class ReadMenu @JvmOverloads constructor(
                                 ReaderMenuGlassLayer(controller, ReaderMenuGlassSlot.TOP, topStrength,
                                     style.surface, topAppearance.tint, topRadius,topTintPrepared,
                                     prepareUnboundChildForTest = prepareUnboundGlassChild,
-                                    directionalMotion = directional,
+                                    directionalMotion = nativeDirectional,
                                     onNativeReadyNotificationForTest = if (io.legado.app.BuildConfig.DEBUG) {
                                         { ready: Boolean -> if (ready) noteOpeningNativeReady(ReaderMenuGlassSlot.TOP) }
                                     } else null) {
@@ -1969,7 +2245,7 @@ class ReadMenu @JvmOverloads constructor(
                             ReaderMenuGlassLayer(controller, ReaderMenuGlassSlot.BOTTOM, bottomStrength,
                                 style.surface, bottomAppearance.tint, radius,bottomTintPrepared,
                                 prepareUnboundChildForTest = prepareUnboundGlassChild,
-                                    directionalMotion = directional,
+                                    directionalMotion = nativeDirectional,
                                 onNativeReadyNotificationForTest = if (io.legado.app.BuildConfig.DEBUG) {
                                     { ready: Boolean -> if (ready) noteOpeningNativeReady(ReaderMenuGlassSlot.BOTTOM) }
                                 } else null) {

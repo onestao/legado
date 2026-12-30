@@ -36,7 +36,7 @@ internal data class ReaderMenuOpeningRecording(val revision: Long,val pixels: In
 internal enum class ReaderMenuGlassReason {
     DISABLED, SOLID_OPACITY, UNSUPPORTED, NO_SOURCE, TRANSITION, CONTRAST, NOT_MEASURED,
     INITIAL_FALLBACK, INITIAL_TIMEOUT,
-    BOTH, BOTTOM_ONLY_BUDGET, TOP_ONLY_BUDGET, OVER_BUDGET, ADAPTIVE_BOTH, ADAPTIVE_TOP, ADAPTIVE_BOTTOM
+    BOTH, BOTTOM_ONLY_BUDGET, TOP_ONLY_BUDGET, OVER_BUDGET, ADAPTIVE_BOTH, ADAPTIVE_TOP, ADAPTIVE_BOTTOM, MOTION_RECOVERY
 }
 
 /** Fresh opening admission. No wait for intentional solid settings, no old
@@ -211,10 +211,11 @@ internal class ReaderMenuGlassController(private val directionalMotion: ReaderMe
     fun configure(newSource: ViewGroup?, newStrength: UiGlassBlurStrength, newPlan: ReaderMenuGlassPlan,
         newBottomStrength: UiGlassBlurStrength = newStrength) {
         val accepted = newPlan.takeIf {
-            newSource != null && (newStrength != UiGlassBlurStrength.OFF || newBottomStrength != UiGlassBlurStrength.OFF) &&
+            directionalMotion?.pairLatched!=true && newSource != null && (newStrength != UiGlassBlurStrength.OFF || newBottomStrength != UiGlassBlurStrength.OFF) &&
                 it.topPixels >= 0 && it.bottomPixels >= 0 &&
                 it.topPixels.toLong() + it.bottomPixels.toLong() <= maxOf(newStrength.capturePixels,newBottomStrength.capturePixels)
-        } ?: newPlan.copy(topPixels = 0, bottomPixels = 0)
+        } ?: newPlan.copy(topPixels = 0, bottomPixels = 0,
+            reason=if(directionalMotion?.pairLatched==true)ReaderMenuGlassReason.MOTION_RECOVERY else newPlan.reason)
         if (source === newSource && strength == newStrength && secondaryStrength == newBottomStrength && plan == accepted) return
         // A cross-composition geometry or strength change must never retain a
         // previous region beside its new allocation beyond the selected cap.
@@ -304,7 +305,7 @@ internal class ReaderMenuGlassController(private val directionalMotion: ReaderMe
     }
 
     private fun bind(slot: ReaderMenuGlassSlot, view: StableLiquidGlassView) {
-        val pixels = plan.pixels(slot)
+        val pixels = if(directionalMotion?.pairLatched==true)0 else plan.pixels(slot)
         if (pixels <= 0 || source == null) {
             view.bind(null)
         } else {
