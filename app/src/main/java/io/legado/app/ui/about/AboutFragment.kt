@@ -44,6 +44,10 @@ class AboutFragment : ComposeSettingFragment() {
 
     override val titleRes: Int = R.string.about
 
+    // Embedded Nav3 owns the title; the compatibility Activity still uses its own.
+    override val applyActivityTitle: Boolean
+        get() = arguments?.getBoolean("embedded_main_route") != true
+
     override val autoOpenTargetItem: Boolean = false
 
     override fun buildPageSpec(): SettingPageSpec {

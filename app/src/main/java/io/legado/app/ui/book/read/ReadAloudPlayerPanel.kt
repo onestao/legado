@@ -2523,11 +2523,26 @@ private fun ReadAloudPlayerContent(
             state.mode == ReadAloudPlayerPanel.DisplayMode.Scene &&
             state.panelPhase == ReadAloudPlayerPanel.PanelPhase.Expanded &&
             !state.roleBlockingCurrentContent
+    // The player route, not an individual moving card, owns the current
+    // Compose atmosphere/body producer. Keep its material lease until the
+    // *actual* exit finishes (including interrupted/reversed entrances).
+    val fullPanelRequested = state.panelPhase == ReadAloudPlayerPanel.PanelPhase.Expanded
+    val fullVisibility = remember { MutableTransitionState(fullPanelRequested) }
+        .apply { targetState = fullPanelRequested }
+    val sheetPanelRequested = fullPanelRequested && sheetVisible && activeSheet != PlayerSheet.None
+    val sheetVisibility = remember { MutableTransitionState(sheetPanelRequested) }
+        .apply { targetState = sheetPanelRequested }
+    val fullMaterialPresent = playerMaterialRoutePresent(
+        fullVisibility.currentState, fullVisibility.targetState, fullVisibility.isIdle
+    )
+    val sheetMaterialPresent = activeSheet != PlayerSheet.None && playerMaterialRoutePresent(
+        sheetVisibility.currentState, sheetVisibility.targetState, sheetVisibility.isIdle
+    )
     val backdropOwner = when {
-        !state.foregroundActive || state.panelPhase != ReadAloudPlayerPanel.PanelPhase.Expanded ||
+        !state.foregroundActive || !fullMaterialPresent ||
             sceneFullscreenActive || state.roleDetailVisible || editingRoleSegment != null -> PlayerBackdropOwner.NONE
         rateModalVisible -> PlayerBackdropOwner.MODAL
-        sheetVisible && activeSheet != PlayerSheet.None -> PlayerBackdropOwner.SHEET
+        sheetMaterialPresent -> PlayerBackdropOwner.SHEET
         else -> PlayerBackdropOwner.DOCK
     }
     val dockGlass = rememberUiGlassSurface(UiGlassSurface.PLAYER_DOCK)
@@ -2535,7 +2550,7 @@ private fun ReadAloudPlayerContent(
     val readerOpacityPercent = dockGlass.opacityPercent
     val liveBase = backdropOwner != PlayerBackdropOwner.NONE
     val dockRequested = liveBase && dockGlass.strength != UiGlassBlurStrength.OFF && dockGlass.opacityPercent < 100
-    val sheetRequested = liveBase && sheetVisible && activeSheet != PlayerSheet.None &&
+    val sheetRequested = liveBase && sheetMaterialPresent &&
         sheetGlass.strength != UiGlassBlurStrength.OFF && sheetGlass.opacityPercent < 100
     val modalRequested = liveBase && rateModalVisible &&
         sheetGlass.strength != UiGlassBlurStrength.OFF && sheetGlass.opacityPercent < 100
@@ -2634,7 +2649,7 @@ private fun ReadAloudPlayerContent(
                 }
             } else Modifier)) {
         AnimatedVisibility(
-            visible = state.panelPhase == ReadAloudPlayerPanel.PanelPhase.Expanded,
+            visibleState = fullVisibility,
             modifier = Modifier.then(if (fullBackPreview.active) Modifier.graphicsLayer {
                 alpha = 1f - fullBackPreview.progress
             } else Modifier),
@@ -2644,9 +2659,14 @@ private fun ReadAloudPlayerContent(
             val actualFullBackSettled = expandedRoute && transition.currentState == EnterExitState.Visible &&
                 transition.targetState == EnterExitState.Visible && !transition.isRunning
             SideEffect { fullBackSettled = actualFullBackSettled }
-            val backdrop = dockHandle.takeIf { !transition.isRunning }
-            val settledSheet = sheetHandle.takeIf { !transition.isRunning }
-            val modalSource = rateBackdrop.takeIf { !transition.isRunning }
+            // Both the producer and dock move under this route's common
+            // translation. Geometry/coverage/current capture validity are
+            // checked at the actual draw by LegadoBackdrop; animation alone
+            // must not evict a valid source. Missing or out-of-bounds samples
+            // still fail closed, with the existing contrast-safe surface.
+            val backdrop = dockHandle
+            val sheetBackdrop = sheetHandle
+            val modalSource = rateBackdrop
             val dockGeometry=remember{PlayerDockGeometry()}
             val exposedRegion=dockGeometry.region.takeIf{backdrop!=null}
             Box(modifier = Modifier.fillMaxSize()
@@ -2679,7 +2699,7 @@ private fun ReadAloudPlayerContent(
             // Sheet/modal owns the sole live recorder. Retire dock optics as
             // before, but keep a safe approximate resting palette instead of
             // instantly flashing to the plain white opaque native material.
-            val modalDockContinuity = dockRequested && backdrop == null && (settledSheet != null || modalSource != null)
+            val modalDockContinuity = dockRequested && backdrop == null && (sheetBackdrop != null || modalSource != null)
             val continuityTone = remember(colors, measuredDock != null, readerOpacityPercent) {
                 playerDockContinuityColor(colors, measuredDock != null, readerOpacityPercent)
             }
@@ -2787,7 +2807,7 @@ private fun ReadAloudPlayerContent(
 
             // Exactly one actual base renderer: atmosphere and body. Dock/sheet
             // are subsequent siblings, never recursively recorded by their own handle.
-            val baseBackdrops = listOfNotNull(backdrop, settledSheet, modalSource)
+            val baseBackdrops = listOfNotNull(backdrop, sheetBackdrop, modalSource)
             // Measure the independent controls first, then the recorded base.
             // Their measured height is available in the same layout pass, even
             // on an eInk/software/no-animation initial mount or theme change.
@@ -2957,7 +2977,7 @@ private fun ReadAloudPlayerContent(
                 contentAlignment = if (landscape) Alignment.BottomEnd else Alignment.BottomCenter
             ) {
                 AnimatedVisibility(
-                    visible = sheetVisible && activeSheet != PlayerSheet.None,
+                    visibleState = sheetVisibility,
                     modifier = Modifier.then(if (sheetBackPreview.active) Modifier.graphicsLayer {
                         alpha = 1f - sheetBackPreview.progress
                     } else Modifier),
@@ -2969,9 +2989,10 @@ private fun ReadAloudPlayerContent(
                     SideEffect { sheetBackSettled = actualSheetBackSettled }
                     PlayerSheetPanel(
                         sheet = activeSheet,
-                        // Animated sheet geometry must settle before the only
-                        // consumer is attached; its outgoing frame remains ordinary.
-                        backdrop = settledSheet.takeIf { !transition.isRunning },
+                        // Keep the same material lease through actual enter/exit.
+                        // The bounded recorder admits only covered, current
+                        // geometry; no old screenshot or relaxed guard.
+                        backdrop = sheetBackdrop,
                         state = state,
                         colors = if (sheetHandle != null) remember(colors, sheetGlass.opacityPercent) {
                             playerRealGlassControlColors(colors, sheetGlass.opacityPercent)
@@ -3118,6 +3139,12 @@ private fun ReadAloudPlayerContent(
  * budget. Only the active modal uses this projection; it is never logged/stored.
  */
 private val LocalPlayerBodySourceChanged = compositionLocalOf<() -> Unit> { {} }
+
+/** An interrupted entrance can reverse with both states false while its
+ * visual transition is still running. Do not retire a source until it is idle. */
+internal fun playerMaterialRoutePresent(
+    currentVisible: Boolean, targetVisible: Boolean, idle: Boolean
+): Boolean = currentVisible || targetVisible || !idle
 
 private fun playerBodyBackdropVersion(state: ReadAloudPlayerPanel.PlayerUiState, cover: Any,
     scrollRevision: Int, geometry: Any?): List<Any?> = listOf(cover, geometry, scrollRevision,

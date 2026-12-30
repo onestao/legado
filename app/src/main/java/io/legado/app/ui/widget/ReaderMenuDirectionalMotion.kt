@@ -81,13 +81,14 @@ internal class ReaderMenuDirectionalMotion(val regularRecovery:Boolean=false,
         if(pairLatched)return false
         if(!routeCurrent()) { rejectRoute(); return false }
         val moved=runCatching{update(1f)}.isSuccess
-        var current=moved&&required.size==2&&required.all{participants[it]!=null}
-        participants.values.toList().forEach {
+        val requiredAtStart = required.toSet()
+        var current=moved&&requiredAtStart.isNotEmpty()&&requiredAtStart.all{participants[it]!=null}
+        requiredAtStart.mapNotNull { participants[it] }.forEach {
             if(!routeCurrent()) { rejectRoute(); return false }
             if(!runCatching{it.recoverStatic()}.getOrDefault(false))current=false
         }
         motionProofRequired=false
-        val restored=current&&routeCurrent()&&
+        val restored=current&&required==requiredAtStart&&routeCurrent()&&
             runCatching{sharedLiveSource?.confirmRecoveredCurrent(required)!=false&&allCurrent()}.getOrDefault(false)&&
             routeCurrent()
         if(!restored)latchSolidPair()
@@ -108,6 +109,9 @@ internal class ReaderMenuDirectionalMotion(val regularRecovery:Boolean=false,
         motionProofRequired=false
         latchSolidPair()
     }
+
+    /** Keep chrome motion progress when material admission fails. */
+    fun disableMaterialForCurrentChrome() { latchSolidPair() }
 
     /** Pair verdict is atomic; even the successful rail must stop recording.
      * A late registration from the old composition is immediately disabled. */
@@ -146,6 +150,13 @@ internal class ReaderMenuDirectionalMotion(val regularRecovery:Boolean=false,
             localTxt&&nativeNonDirect&&completedCurrentPage&&requestedTop&&requestedBottom
         fun regularBothMeasuredPlan(solid:Boolean,measured:Boolean,topPixels:Int,bottomPixels:Int):Boolean =
             !solid&&(!measured||(topPixels>0&&bottomPixels>0))
+        fun routeMaterialScope(routeCurrent:Boolean,enabled:Boolean,eInk:Boolean,compatible:Boolean,
+            requestedTop:Boolean,requestedBottom:Boolean):Boolean =
+            routeCurrent && enabled && !eInk && compatible && (requestedTop || requestedBottom)
+        fun requiredMeasuredPlan(solid:Boolean,measured:Boolean,topPixels:Int,bottomPixels:Int,
+            requestedTop:Boolean,requestedBottom:Boolean):Boolean =
+            !solid && (requestedTop || requestedBottom) &&
+                (!measured || ((topPixels>0)==requestedTop && (bottomPixels>0)==requestedBottom))
         // Actual renderer uses these functions; the inverse transform keeps
         // screen-space sample coordinates stationary under moving card draw.
         fun visibleLocalTop(height:Int,offset:Int):Int=(-offset).coerceIn(0,height)

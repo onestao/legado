@@ -30,7 +30,7 @@ import io.legado.app.constant.PreferKey
 import io.legado.app.databinding.FragmentMyConfigBinding
 import io.legado.app.model.AutoTask
 import io.legado.app.service.WebService
-import io.legado.app.ui.about.AboutActivity
+import io.legado.app.ui.main.MainActivity
 import io.legado.app.ui.about.ReadRecordActivity
 import io.legado.app.ui.book.bookmark.AllBookmarkActivity
 import io.legado.app.ui.book.cache.CacheManageActivity
@@ -380,7 +380,7 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config),
 
             "fileManage" -> startActivity<FileManageActivity>()
             "readRecord" -> startActivity<ReadRecordActivity>()
-            "about" -> startActivity<AboutActivity>()
+            "about" -> (activity as? MainActivity)?.openHomeAbout()
             "exit" -> activity?.finish()
         }
     }

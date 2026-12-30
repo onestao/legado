@@ -2,7 +2,6 @@ package io.legado.app.ui.widget.compose
 
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.LocalTextStyle
-import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.MotionScheme
 import androidx.compose.material3.MaterialTheme
@@ -28,7 +27,6 @@ import io.legado.app.lib.theme.LocalUiDesignSettings
 import io.legado.app.lib.theme.LocalThemeUiPalette
 import io.legado.app.lib.theme.ThemeStore
 import io.legado.app.lib.theme.UiDesignColorSchemes
-import io.legado.app.lib.theme.UiDesignEngine
 import io.legado.app.lib.theme.primaryTextColor
 import io.legado.app.lib.theme.secondaryTextColor
 import io.legado.app.lib.theme.rememberThemeUiPalette
@@ -83,18 +81,21 @@ fun LegadoComposeTheme(content: @Composable () -> Unit) {
     // A reset must also work when this Activity was wrapped at an older override.
     // Keep deliberate scoped/local density when the Android context already matches
     // policy; never multiply fontScale in nested theme providers.
-    val fontScale = if (settings.uiFontScale != 0 ||
-        kotlin.math.abs(context.resources.configuration.fontScale - resolvedUiFontScale) > .001f)
-        resolvedUiFontScale else platformDensity.fontScale
+    val night = AppConfig.isNightTheme
+    val eInk = AppConfig.isEInkMode
+    val runtime = remember(settings, night, eInk, resolvedUiFontScale,
+        context.resources.configuration.fontScale, platformDensity.fontScale) {
+        resolveLegacyThemeRuntime(settings, night, eInk, resolvedUiFontScale,
+            context.resources.configuration.fontScale, platformDensity.fontScale)
+    }
+    val fontScale = runtime.effectiveFontScale
     val uiDensity = remember(platformDensity, fontScale) {
         if (fontScale == platformDensity.fontScale) platformDensity else Density(platformDensity.density, fontScale)
     }
-    val night = AppConfig.isNightTheme
-    val eInk = AppConfig.isEInkMode
     val bodyFamily = remember(context, palette.signature) { FontFamily(context.uiTypeface()) }
     val titleFamily = remember(context, palette.signature) { FontFamily(context.titleTypeface()) }
     val scheme = remember(context, configuration, settings, palette.signature, night, eInk) {
-        context.uiDesignColorSchemeOrNull(settings, night, eInk) ?: run {
+        context.uiDesignColorSchemeOrNull(runtime, settings) ?: run {
             // Existing themes still own every explicitly chosen legacy surface and foreground.
             // Complete only the missing native tonal roles from the same accent, rather
             // than accidentally inheriting the stock purple primary/secondary containers.
@@ -105,7 +106,7 @@ fun LegadoComposeTheme(content: @Composable () -> Unit) {
                 UiDesignColorSchemes.seed(originalAccent, night, "TONAL_SPOT")
             }
             val background = Color(ThemeStore.originalBackgroundColor(context)).let { if (it.alpha == 1f) it else base.background }
-            val materialEngine = settings.engine == UiDesignEngine.MATERIAL_EXPRESSIVE && !eInk
+            val materialEngine = runtime.expressive
             val surface = if (materialEngine && !palette.hasCustomCardColor)
                 neutralSettingSurface(background, .045f) else Color(palette.cardColor).compositeOver(background)
             val variant = if (materialEngine && !palette.hasCustomMutedColor)
@@ -148,28 +149,23 @@ fun LegadoComposeTheme(content: @Composable () -> Unit) {
     val typography = remember(sourceTypography, bodyFamily, titleFamily) {
         sourceTypography.withUiFontFamilies(bodyFamily, titleFamily)
     }
-    // Keep ordinary composition under the selected native provider. Moving a wrapped
-    // content lambda between theme roots is unnecessary for routine recomposition and
-    // can enqueue additional movable-content insertions in nested ComposeView hosts.
-    // A real engine switch rebuilds this provider subtree; external state remains owned
-    // by the caller.
+    // Material3 1.5's expressive wrapper supplies the same actual MaterialTheme with
+    // explicit motion, shapes, colors and typography. Keep one Material provider call
+    // site; the style preference chooses values, not the content subtree's owner.
+    val inheritedShapes = MaterialTheme.shapes
+    val inheritedMotion = MaterialTheme.motionScheme
+    val expressiveShapes = remember { Shapes() }
+    val expressiveMotion = remember { MotionScheme.expressive() }
+    val shapes = if (runtime.expressive) expressiveShapes else inheritedShapes
+    val motion = if (runtime.expressive) expressiveMotion else inheritedMotion
     CompositionLocalProvider(LocalUiDesignSettings provides settings, LocalThemeUiPalette provides palette,
         LocalDensity provides uiDensity, LocalLegadoThemeInstalled provides true) {
-        MiuixTheme(colors = miuixColors, textStyles = miuixFonts, smoothRounding = !eInk) {
-            if (settings.engine == UiDesignEngine.MATERIAL_EXPRESSIVE && !eInk) {
-                // Match the reference's explicit native shape scale; legacy theme
-                // dimensions must not replace standard Material component defaults.
-                MaterialExpressiveTheme(colorScheme = scheme, typography = typography, shapes = Shapes(),
-                    motionScheme = remember { MotionScheme.expressive() }) {
-                    CompositionLocalProvider(LocalTextStyle provides LocalTextStyle.current.copy(fontFamily = bodyFamily)) {
-                        content()
-                    }
-                }
-            } else {
-                MaterialTheme(colorScheme = scheme, shapes = MaterialTheme.shapes, typography = typography) {
-                    CompositionLocalProvider(LocalTextStyle provides LocalTextStyle.current.copy(fontFamily = bodyFamily)) {
-                        content()
-                    }
+        // Existing direct Miuix widgets still consume these projected locals. This is
+        // a compatibility mapping of the one resolved scheme, not a separate palette controller.
+        MiuixTheme(colors = miuixColors, textStyles = miuixFonts, smoothRounding = runtime.smoothRounding) {
+            MaterialTheme(colorScheme = scheme, motionScheme = motion, shapes = shapes, typography = typography) {
+                CompositionLocalProvider(LocalTextStyle provides LocalTextStyle.current.copy(fontFamily = bodyFamily)) {
+                    content()
                 }
             }
         }

@@ -2654,4 +2654,156 @@ class MainChromeInteractiveDeviceTest {
             AppConfig.isEInkMode=oldEink
         }
     }
+
+    /** The real Me -> About row now enters the same MainActivity's Nav3 child.
+     * This checks actual UI ownership and cancellation, not physical system
+     * preview pixels (those still require the separate gesture fixture). */
+    @Test fun actualHomeAboutNav3EntryModalCancelAndRestore() {
+        requireFixture()
+        assertEquals("Use only the isolated fresh offline fixture", "true",
+            InstrumentationRegistry.getArguments().getString("legadoPredictiveSystemFixture"))
+        assertFalse(BaseReadAloudService.isRun)
+        assertFalse(AudioPlayService.isRun)
+        val prefs = app.defaultSharedPreferences
+        val keys = UiDesignPreferences.keys + setOf(PreferKey.autoRefresh,
+            PreferKey.autoCheckNewBackup, "autoUpdateVariant", PreferKey.themeMode,
+            PreferKey.defaultHomePage, PreferKey.bottomBarLayoutMode)
+        val saved = prefs.all.filterKeys { it in keys }
+        val savedLocal = mapOf("privacyPolicyOk" to LocalConfig.contains("privacyPolicyOk"),
+            "appVersionCode" to LocalConfig.contains("appVersionCode"), "password" to LocalConfig.contains("password"))
+        val oldPrivacy = LocalConfig.privacyPolicyOk
+        val oldVersion = LocalConfig.versionCode
+        assertTrue(LocalConfig.password.isNullOrEmpty())
+        val oldPasswordPresent = LocalConfig.password != null
+        val oldEink = AppConfig.isEInkMode
+        fun actualAbout(a: MainActivity) =
+            a.supportFragmentManager.fragments.filterIsInstance<io.legado.app.ui.about.AboutFragment>().singleOrNull()
+        fun tapLabel(view: View, label: String): Rect? {
+            val owner = root(view) ?: return null
+            val nodes = owner.semanticsOwner.getAllSemanticsNodes(false)
+            val hit = nodes.filter {
+                it.config.getOrNull(SemanticsProperties.Text).orEmpty().any { text -> text.text == label }
+            }.mapNotNull { node ->
+                generateSequence(node) { it.parent }.firstOrNull {
+                    it.config.getOrNull(androidx.compose.ui.semantics.SemanticsActions.OnClick)?.action != null
+                }
+            }.distinctBy { it.id }.singleOrNull() ?: return null
+            val b = hit.boundsInRoot
+            val pos = IntArray(2).also(owner.view::getLocationOnScreen)
+            val rect = Rect((pos[0]+b.left).roundToInt(), (pos[1]+b.top).roundToInt(),
+                (pos[0]+b.right).roundToInt(), (pos[1]+b.bottom).roundToInt())
+            return rect.takeIf { !it.isEmpty && owner.view.isShown }
+        }
+        fun tap(rect: Rect) {
+            val down = SystemClock.uptimeMillis()
+            send(down, MotionEvent.ACTION_DOWN, rect.centerX(), rect.centerY())
+            send(down, MotionEvent.ACTION_UP, rect.centerX(), rect.centerY())
+        }
+        try {
+            LocalConfig.privacyPolicyOk = true
+            LocalConfig.versionCode = app.packageManager.getPackageInfo(app.packageName, 0).longVersionCode
+            LocalConfig.password = ""
+            prefs.edit().putString(PreferKey.themeMode, "1")
+                .putString(PreferKey.defaultHomePage, "my")
+                .putBoolean(PreferKey.autoRefresh, false)
+                .putBoolean(PreferKey.autoCheckNewBackup, false)
+                .putBoolean("autoUpdateVariant", false).commit()
+            AppConfig.isEInkMode = false
+            AppConfig.bottomBarLayoutMode = "floating"
+            UiDesignPreferences.write(app, UiDesignPreferences.read(app).copy(
+                engine = UiDesignEngine.MATERIAL_EXPRESSIVE, glass = false))
+            MainSession().use { scenario ->
+                scenario.launch(Intent(app, MainActivity::class.java))
+                waitFor(scenario, "actual Me parent restored") { selected(it) == R.id.menu_my_config }
+                val aboutLabel = app.getString(R.string.about)
+                // Search the real Me screen to bring the actual action into view.
+                scenario.onActivity { a ->
+                    val owner = checkNotNull(root(a.findViewById(R.id.settings_overview_content_compose)))
+                    val action = owner.semanticsOwner.getAllSemanticsNodes(false).mapNotNull {
+                        it.config.getOrNull(androidx.compose.ui.semantics.SemanticsActions.SetText)?.action
+                    }.single()
+                    assertTrue(action(androidx.compose.ui.text.AnnotatedString(aboutLabel)))
+                }
+                var entry: Rect? = null
+                waitFor(scenario, "actual About row") { a ->
+                    entry = tapLabel(a.findViewById(R.id.settings_overview_content_compose), aboutLabel)
+                    entry != null
+                }
+                val parent = arrayOfNulls<MainActivity>(1)
+                scenario.onActivity { parent[0] = it }
+                tap(checkNotNull(entry))
+                waitFor(scenario, "real Nav3 About child attached to Main") { a ->
+                    a === parent[0] && a.findViewById<MainHomeChildNavigation>(R.id.main_home_child_navigation)
+                        .isAboutOpen && actualAbout(a)?.view?.isShown == true
+                }
+                var originalChild: io.legado.app.ui.about.AboutFragment? = null
+                scenario.onActivity { a ->
+                    originalChild = actualAbout(a)
+                    assertNotNull(originalChild)
+                    assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS,
+                        a.findViewById<View>(R.id.content_container).importantForAccessibility)
+                    // Dispatcher cancellation, not an assertion about physical compositor pixels.
+                    val dispatcher = a.onBackPressedDispatcher
+                    val edge = androidx.activity.BackEventCompat.EDGE_LEFT
+                    dispatcher.dispatchOnBackStarted(androidx.activity.BackEventCompat(0f, 300f, 0f, edge))
+                    dispatcher.dispatchOnBackProgressed(androidx.activity.BackEventCompat(120f, 300f, .45f, edge))
+                    dispatcher.dispatchOnBackCancelled()
+                }
+                waitFor(scenario, "cancel keeps exact actual About child") { a ->
+                    a === parent[0] && actualAbout(a) === originalChild &&
+                        a.findViewById<MainHomeChildNavigation>(R.id.main_home_child_navigation).isAboutOpen
+                }
+                var logEntry: Rect? = null
+                waitFor(scenario, "real local update log action") { a ->
+                    val child = actualAbout(a)?.view ?: return@waitFor false
+                    logEntry = tapLabel(child, app.getString(R.string.update_log))
+                    logEntry != null
+                }
+                tap(checkNotNull(logEntry))
+                waitFor(scenario, "About owns local dialog") { a ->
+                    actualAbout(a)?.childFragmentManager?.fragments?.any {
+                        (it as? androidx.fragment.app.DialogFragment)?.dialog?.isShowing == true
+                    } == true
+                }
+                inst.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+                waitFor(scenario, "modal Back does not pop About") { a ->
+                    a.findViewById<MainHomeChildNavigation>(R.id.main_home_child_navigation).isAboutOpen &&
+                        actualAbout(a)?.childFragmentManager?.fragments?.none {
+                            (it as? androidx.fragment.app.DialogFragment)?.dialog?.isShowing == true
+                        } == true
+                }
+                scenario.recreate()
+                waitFor(scenario, "same logical parent and one restored route") { a ->
+                    a !== parent[0] && selected(a) == R.id.menu_my_config &&
+                        a.findViewById<MainHomeChildNavigation>(R.id.main_home_child_navigation).isAboutOpen &&
+                        actualAbout(a)?.view?.isShown == true
+                }
+                inst.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+                waitFor(scenario, "one Back removes child and restores parent") { a ->
+                    selected(a) == R.id.menu_my_config &&
+                        !a.findViewById<MainHomeChildNavigation>(R.id.main_home_child_navigation).isBlocking &&
+                        actualAbout(a) == null &&
+                        a.findViewById<View>(R.id.content_container).importantForAccessibility !=
+                            View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                }
+            }
+        } finally {
+            prefs.edit().also { editor ->
+                keys.forEach { editor.remove(it) }
+                saved.forEach { (key, value) -> when (value) {
+                    is String -> editor.putString(key, value)
+                    is Boolean -> editor.putBoolean(key, value)
+                    is Int -> editor.putInt(key, value)
+                    is Long -> editor.putLong(key, value)
+                    is Float -> editor.putFloat(key, value)
+                    else -> Unit
+                } }
+            }.commit()
+            LocalConfig.privacyPolicyOk = oldPrivacy
+            LocalConfig.versionCode = oldVersion
+            LocalConfig.password = if (oldPasswordPresent) "" else null
+            LocalConfig.edit().also { ed -> savedLocal.filterValues { !it }.keys.forEach { key -> ed.remove(key) } }.commit()
+            AppConfig.isEInkMode = oldEink
+        }
+    }
 }

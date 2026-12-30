@@ -15,6 +15,7 @@ import com.materialkolor.scheme.SchemeNeutral
 import com.materialkolor.scheme.SchemeTonalSpot
 import com.materialkolor.scheme.SchemeVibrant
 import io.legado.app.help.config.AppConfig
+import io.legado.app.lib.theme.adapter.LegacyThemeAdapter
 
 /** Both component engines consume the same Material color roles. No theme data is rewritten. */
 object UiDesignColorSchemes {
@@ -120,13 +121,27 @@ fun Context.uiDesignColorSchemeOrNull(
     night: Boolean = AppConfig.isNightTheme,
     eInk: Boolean = AppConfig.isEInkMode,
 ): ColorScheme? {
-    if (eInk || settings.colorMode == UiDesignColorMode.EXISTING) return null
-    if (settings.colorMode == UiDesignColorMode.SYSTEM) {
-        // Devices without system dynamic colors retain the existing theme.
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
-        return UiDesignColorSchemes.system(this, night, uiDesignSystemPaletteFingerprint(settings))
-    }
-    return UiDesignColorSchemes.seed(settings.seedArgb, night, settings.paletteStyle)
+    val palette = LegacyThemeAdapter.resolvePalette(eInk, Build.VERSION.SDK_INT, settings.colorMode.name)
+    return generateUiDesignScheme(palette, settings, night, settings.seedArgb, settings.paletteStyle)
+}
+
+/** Single existing color generator; Compose passes the same pure plan that owns its density/style. */
+internal fun Context.uiDesignColorSchemeOrNull(
+    runtime: LegacyThemeAdapter.RuntimePlan,
+    settings: UiDesignSettings,
+): ColorScheme? = generateUiDesignScheme(runtime.palette, settings, runtime.night,
+    runtime.seedArgb, runtime.paletteStyle)
+
+private fun Context.generateUiDesignScheme(
+    palette: LegacyThemeAdapter.Palette,
+    settings: UiDesignSettings,
+    night: Boolean,
+    seedArgb: Int,
+    paletteStyle: String,
+): ColorScheme? = when (palette) {
+    LegacyThemeAdapter.Palette.EXISTING -> null
+    LegacyThemeAdapter.Palette.SYSTEM -> UiDesignColorSchemes.system(this, night, uiDesignSystemPaletteFingerprint(settings))
+    LegacyThemeAdapter.Palette.SEED -> UiDesignColorSchemes.seed(seedArgb, night, paletteStyle)
 }
 
 /** Wallpaper/overlay changes may not alter the stored settings; use system color resources as a stamp. */

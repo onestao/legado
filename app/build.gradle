@@ -280,14 +280,19 @@ dependencies {
     implementation(libs.appcompat.appcompat)
     implementation(libs.activity.ktx)
     implementation(libs.fragment.ktx)
+    implementation(libs.fragment.compose)
     implementation(libs.preference.ktx)
     implementation(libs.androidx.constraintlayout)
     implementation(libs.liquidglass)
-    // Android-only Backdrop 1.0.6, Kotlin 2.3.10. Shapes' KMP ui dependency
-    // uses the same androidx classes; use this app's existing Compose BOM.
-    implementation(libs.kyant.backdrop) {
-        exclude group: "org.jetbrains.compose.ui"
-    }
+    // Unified route-owned visual stack. Old liquidglass is retained temporarily
+    // in this isolated migration candidate until all existing direct callers migrate.
+    implementation(libs.kyant.backdrop)
+    implementation(libs.haze.core)
+    implementation(libs.haze.blur)
+    implementation(libs.haze.glass)
+    implementation(libs.navigation3.runtime)
+    implementation(libs.navigation3.ui)
+    implementation(libs.activity.compose)
     implementation(libs.androidx.swiperefreshlayout)
     implementation(libs.androidx.recyclerview)
     implementation(libs.androidx.viewpager2)

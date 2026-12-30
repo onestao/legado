@@ -43,6 +43,7 @@ import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.appcompat.widget.AppCompatImageButton
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.ViewCompat
 import androidx.core.view.doOnPreDraw
 import androidx.core.view.get
 import androidx.core.view.isVisible
@@ -176,6 +177,9 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     private val idMy = 4
     override val usePlatformRootBack get() = true
     private var mainRootBackCallback: OnBackPressedCallback? = null
+    private var homeChildNavigation: MainHomeChildNavigation? = null
+    private var homeChildFallbackGesture = false
+    private var pendingHomeBookshelfIntent = false
     private val mainBackGesture = PredictiveBackGestureSession()
     private var mainBackGestureInFlight = false
     private var sideNavigationEpoch = 0L
@@ -482,10 +486,15 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         setupMainBackgroundLayer()
         upBottomMenu()
         initView()
-        handleTargetIntent(intent)
         val callback = object : OnBackPressedCallback(false) {
             override fun handleOnBackStarted(backEvent: BackEventCompat) {
                 if (Build.VERSION.SDK_INT < 34) return
+                // NavDisplay normally owns child Back. If its callback is not yet
+                // attached, the Activity fallback must never finish the home task.
+                if (homeChildNavigation?.isBlocking == true) {
+                    homeChildFallbackGesture = true
+                    return
+                }
                 clearSidebarBackVisual(restore = true)
                 mainBackGestureInFlight = true
                 val target = mainBackTarget()
@@ -498,7 +507,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
             }
 
             override fun handleOnBackProgressed(backEvent: BackEventCompat) {
-                if (!mainBackGestureInFlight) return
+                if (homeChildFallbackGesture || !mainBackGestureInFlight) return
                 val target = mainBackTarget()
                 val motion = sidebarBackVisual != null && mainPageMotionEnabled()
                 if (sidebarBackVisual?.let { it.geometry != sidebarBackGeometry() } == true) {
@@ -511,6 +520,11 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
             }
 
             override fun handleOnBackCancelled() {
+                if (homeChildFallbackGesture) {
+                    homeChildFallbackGesture = false
+                    refreshMainRootBack()
+                    return
+                }
                 mainBackGesture.cancelled()
                 mainBackGestureInFlight = false
                 clearSidebarBackVisual(restore = true)
@@ -518,6 +532,12 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
             }
 
             override fun handleOnBackPressed() {
+                if (homeChildFallbackGesture || homeChildNavigation?.isBlocking == true) {
+                    homeChildFallbackGesture = false
+                    homeChildNavigation?.closeAbout()
+                    refreshMainRootBack()
+                    return
+                }
                 val hadGesture = mainBackGestureInFlight
                 val target = mainBackTarget()
                 if (sidebarBackVisual?.let { it.geometry != sidebarBackGeometry() } == true) {
@@ -541,7 +561,48 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         mainRootBackCallback = callback
         onBackPressedDispatcher.addCallback(this, callback)
         defaultSharedPreferences.registerOnSharedPreferenceChangeListener(mainRootBackPreferenceListener)
+        installHomeChildNavigation(savedInstanceState)
+        handleTargetIntent(intent)
         refreshMainRootBack()
+    }
+
+    private fun installHomeChildNavigation(savedInstanceState: Bundle?) {
+        pendingHomeBookshelfIntent =
+            savedInstanceState?.getBoolean("main_home_child_pending_bookshelf") ?: false
+        val host = MainHomeChildNavigation(this, motionEnabled = ::mainPageMotionEnabled) { blocked ->
+            if (!isDestroyed && !isFinishing) {
+                refreshMainRootBack()
+                if (!blocked && pendingHomeBookshelfIntent) {
+                    pendingHomeBookshelfIntent = false
+                    openBookshelfPage()
+                }
+            }
+        }
+        homeChildNavigation = host
+        binding.root.addView(host, ConstraintLayout.LayoutParams(0, 0).apply {
+            startToStart = ConstraintLayout.LayoutParams.PARENT_ID
+            endToEnd = ConstraintLayout.LayoutParams.PARENT_ID
+            topToTop = ConstraintLayout.LayoutParams.PARENT_ID
+            bottomToBottom = ConstraintLayout.LayoutParams.PARENT_ID
+        })
+        if (savedInstanceState?.getBoolean("main_home_about_open") == true &&
+            idMy in realPositions.take(bottomMenuCount)) {
+            selectFragmentId(idMy, false)
+            host.openAbout()
+        } else if (pendingHomeBookshelfIntent) {
+            pendingHomeBookshelfIntent = false
+            openBookshelfPage()
+        }
+    }
+
+    // Only the real Me route calls this. Do not start a second AboutActivity.
+    internal fun openHomeAbout() {
+        if (mainBackGestureInFlight || isFinishing || isDestroyed ||
+            realPositions.getOrNull(pagePosition) != idMy) return
+        if (isSidebarMode() && sideNavigationOpen) closeSideNavigation()
+        binding.root.findFocus()?.clearFocus()
+        ViewCompat.getWindowInsetsController(binding.root)?.hide(WindowInsetsCompat.Type.ime())
+        homeChildNavigation?.openAbout()
     }
 
     private fun mainBackRoute(): MainRootBackRoute {
@@ -574,6 +635,12 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
      * lease until the native terminal, even if the new route is a system root. */
     internal fun refreshMainRootBack() {
         mainRootBackCallback?.let { callback ->
+            if (homeChildNavigation?.isBlocking == true) {
+                // NavDisplay is registered after this callback and takes precedence.
+                // Keep a fallback only for the pre-attachment/exit interval.
+                callback.isEnabled = true
+                return
+            }
             val target = mainBackTarget()
             val enabled = target.route != MainRootBackRoute.PLATFORM
             mainBackGesture.updateTarget(target, enabled,
@@ -946,6 +1013,10 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     private fun handleTargetIntent(intent: Intent?) {
         if (intent?.getStringExtra(EXTRA_TARGET_PAGE) != TARGET_BOOKSHELF) return
         intent.removeExtra(EXTRA_TARGET_PAGE)
+        if (homeChildNavigation?.isBlocking == true) {
+            pendingHomeBookshelfIntent = true
+            return
+        }
         binding.viewPagerMain.post {
             openBookshelfPage()
         }
@@ -2796,6 +2867,8 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        outState.putBoolean("main_home_about_open", homeChildNavigation?.isAboutOpen == true)
+        outState.putBoolean("main_home_child_pending_bookshelf", pendingHomeBookshelfIntent)
         if (AppConfig.autoRefreshBook) {
             outState.putBoolean("isAutoRefreshedBook", true)
         }

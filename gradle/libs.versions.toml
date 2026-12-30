@@ -1,14 +1,16 @@
 [versions]
 
-kotlin = "2.3.10"
-ksp = "2.3.7"
+kotlin = "2.4.21"
+ksp = "2.3.16"
 agp = "9.1.1"
 appcompat = "1.7.1"
 colorpicker = "1.1.0"
 constraintlayout = "2.2.1"
-core = "1.17.0"
+core = "1.19.1"
 liquidglass = "1.0.3"
-kyantBackdrop = "1.0.6"
+kyantBackdrop = "2.0.1"
+haze = "2.2.0"
+navigation3 = "1.2.0"
 lottie = "6.6.6"
 flexbox = "3.0.0"
 fragment = "1.8.9"
@@ -38,9 +40,9 @@ desugar = "2.1.5"
 
 #kotlinxSerialization = "1.8.0"
 swiperefreshlayout = "1.2.0"
-collection = "1.5.0"
+collection = "1.7.0"
 # Align Compose foundation/UI/runtime with Material3 1.5.0 minimum dependencies.
-composeBom = "2026.08.00"
+composeBom = "2026.09.00"
 composeMaterial3 = "1.5.0"
 miuix = "0.8.8"
 reorderable = "3.1.0"
@@ -76,9 +78,9 @@ gsyvideoplayer = "11.3.0"
 #noinspection GradleDependency
 webkit = "1.14.0"
 #noinspection GradleDependency
-activity = "1.11.0"
+activity = "1.13.0"
 #noinspection GradleDependency
-lifecycle = "2.9.4"
+lifecycle = "2.11.0"
 #noinspection GradleDependency
 room = "2.7.1"
 #noinspection GradleDependency
@@ -91,6 +93,7 @@ joni = { module = "org.jruby.joni:joni", version.ref = "joni" }
 
 activity-activity = { module = "androidx.activity:activity", version.ref = "activity" }
 activity-ktx = { module = "androidx.activity:activity-ktx", version.ref = "activity" }
+activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activity" }
 
 androidx-annotation = { group = "androidx.annotation", name = "annotation", version = "1.9.1" }
 #androidx-annotation-experimental = { group = "androidx.annotation", name = "annotation-experimental", version = "1.3.1" }
@@ -100,6 +103,11 @@ appcompat-appcompat = { module = "androidx.appcompat:appcompat", version.ref = "
 androidx-constraintlayout = { module = "androidx.constraintlayout:constraintlayout", version.ref = "constraintlayout" }
 liquidglass = { module = "com.qmdeve.liquidglass:core", version.ref = "liquidglass" }
 kyant-backdrop = { module = "io.github.kyant0:backdrop", version.ref = "kyantBackdrop" }
+haze-core = { module = "dev.chrisbanes.haze:haze", version.ref = "haze" }
+haze-blur = { module = "dev.chrisbanes.haze:haze-blur", version.ref = "haze" }
+haze-glass = { module = "dev.chrisbanes.haze:haze-glass", version.ref = "haze" }
+navigation3-runtime = { module = "androidx.navigation3:navigation3-runtime", version.ref = "navigation3" }
+navigation3-ui = { module = "androidx.navigation3:navigation3-ui", version.ref = "navigation3" }
 reorderable = { module = "sh.calvin.reorderable:reorderable", version.ref = "reorderable" }
 lottie = { module = "com.airbnb.android:lottie", version.ref = "lottie" }
 
@@ -111,6 +119,7 @@ androidx-espresso-core = { module = "androidx.test.espresso:espresso-core", vers
 
 fragment-fragment = { module = "androidx.fragment:fragment", version.ref = "fragment" }
 fragment-ktx = { module = "androidx.fragment:fragment-ktx", version.ref = "fragment" }
+fragment-compose = { module = "androidx.fragment:fragment-compose", version.ref = "fragment" }
 fragment-testing = { module = "androidx.fragment:fragment-testing", version.ref = "fragment" }
 
 androidx-junit = { module = "androidx.test.ext:junit", version = "1.2.1" }

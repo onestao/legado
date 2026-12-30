@@ -68,6 +68,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -231,8 +232,7 @@ class ReadMenu @JvmOverloads constructor(
     fun runMenuIn(anim: Boolean = !AppConfig.isEInkMode) {
         if (!mayReopenReaderMenu(closeEpoch != null, onMenuOutEnd != null)) return
         val reopening = closeEpoch != null
-        menuEpoch.advance()
-        closeEpoch = null
+        routeChrome.open()
         onMenuOutEnd = null
         menuAnimationEnabled = readerMotionEnabled(context, anim)
         // Withhold a fresh optical presentation before the first visible frame.
@@ -244,13 +244,7 @@ class ReadMenu @JvmOverloads constructor(
             directionalAbortPosted=false
             directionalHideDeferred=false
         }
-        else if (reopening && openingPhase != ReaderMenuOpeningPhase.LEGACY_SOLID) {
-            // Reversing a close may resume unfinished foreground motion in the
-            // same mounted epoch; it cannot restart admission or rescale a settled menu.
-            if (menuAnimationEnabled && stagedEntranceScale < 1f) stagedEntrancePending = true
-            else if (!menuAnimationEnabled) stopStagedEntrance(reset = true)
-        }
-        callBack.onMenuShow()
+        if (reopening || visibility != VISIBLE) callBack.onMenuShow()
         this.visibility = VISIBLE
         // ComposeView may compose immediately on attach. Supply the final
         // opening targets before a fresh mount rather than compose an empty
@@ -267,15 +261,9 @@ class ReadMenu @JvmOverloads constructor(
             }
         }
         val mountEpoch = presentationEpoch
-        val retained=retainedMenuOwner
-        val reused=retained?.active==true||(manualOpticsMode==ReaderManualOpticsGate.Mode.RETAIN&&retainedRouteMatches()&&
-            activeDirectionalMotion!=null&&retained?.let{owner->owner.activate{recoverRetainedLayoutMiss(owner,mountEpoch)}}==true)
-        if(!reused) {
-            if(retained!=null)dropRetainedMenu()
-            menuComposition.mount(if (io.legado.app.BuildConfig.DEBUG) { stage ->
-                noteOpeningDetail(stage, mountEpoch, composition = false)
-            } else null)
-        }
+        menuComposition.mount(if (io.legado.app.BuildConfig.DEBUG) { stage ->
+            noteOpeningDetail(stage, mountEpoch, composition = false)
+        } else null)
         if (io.legado.app.BuildConfig.DEBUG && presentationStarted &&
             mountEpoch == presentationEpoch) {
             openingStageTrace?.let { stage ->
@@ -288,7 +276,6 @@ class ReadMenu @JvmOverloads constructor(
         // The fresh Compose child must be attached when insets are requested.
         // Its first layout already has the measured stable platform fallback below.
         ViewCompat.requestApplyInsets(this)
-        armStagedEntranceCommitObservation()
         if(reopening && !menuDrawWithheld) activeDirectionalMotion?.let {
             if(menuAnimationEnabled) animateDirectional(1f,null)
             else if(!handleRejectedPreviewMotionStart(it,1f,null)) {
@@ -304,8 +291,11 @@ class ReadMenu @JvmOverloads constructor(
             if (this.onMenuOutEnd == null) this.onMenuOutEnd = onMenuOutEnd
             return
         }
-        val token = menuEpoch.advance()
-        closeEpoch = token
+        if (routeChrome.snapshot.phase == ReaderRouteChromePhase.HIDDEN) {
+            onMenuOutEnd?.invoke()
+            return
+        }
+        val token = routeChrome.beginClose()
         clearSolidRetention(4)
         cancelFaultCommit()
         stopStagedEntrance(reset = false)
@@ -337,18 +327,12 @@ class ReadMenu @JvmOverloads constructor(
     }
 
     private fun finishMenuOut(token: Long) {
-        if (closeEpoch != token || !menuEpoch.consume(token)) return
+        if (!routeChrome.finishClose(token)) return
         val completion = onMenuOutEnd
         visibility = INVISIBLE
-        val retained=retainedMenuOwner
-        if(retained?.active==true&&completion==null&&retainedRouteMatches()) {
-            // Release actual native capture synchronously before the reusable
-            // subtree becomes inactive on the next Compose apply.
-            retainedNativeController?.clear()
-            retainedNativeController=null
-            retained.park()
-        } else dropRetainedMenu()
-        menuComposition.unmount()
+        // Release capture synchronously before the asynchronous subtree disposal.
+        routeNativeController?.clear()
+        routeNativeController = null
         endMenuPresentation()
         topMenuVisibility = MutableTransitionState(false)
         bottomMenuVisibility = MutableTransitionState(false)
@@ -356,7 +340,6 @@ class ReadMenu @JvmOverloads constructor(
         callBack.onReadMenuBoundsChanged()
         callBack.onMenuHidden()
         canShowMenu = false
-        closeEpoch = null
         onMenuOutEnd = null
         completion?.invoke()
         callBack.upSystemUiVisibility()
@@ -452,11 +435,22 @@ class ReadMenu @JvmOverloads constructor(
 
     // region Private state
     private val callBack: CallBack get() = activity as CallBack
-    private val menuComposition = ReaderMenuComposition(this) {
-        val epoch = presentationEpoch
-        noteOpeningDetail("themeEnter", epoch)
-        LegadoComposeTheme { ReadMenuContent() }
+    private val routeChrome = ReaderRouteChromeState()
+    private val menuComposition = ReaderRouteChromeComposition(this) {
+        LegadoComposeTheme {
+            // Stable route shell; hidden chrome has no active material consumer.
+            if (routeChrome.snapshot.phase != ReaderRouteChromePhase.HIDDEN) {
+                // A close/reopen can be coalesced before Compose disposes
+                // the hidden subtree. New presentation identity resets all
+                // remembered geometry and native controller; reversal keeps it.
+                key(presentationEpoch) {
+                    noteOpeningDetail("themeEnter", presentationEpoch)
+                    ReadMenuContent()
+                }
+            }
+        }
     }
+    private var routeNativeController: ReaderMenuGlassController? = null
     private var retainedMenuOwner:ReaderRetainedMenuComposition?=null
     private var retainedNativeController:ReaderMenuGlassController?=null
     private class RetainedRoute(val book:Any,val chapter:Any,val page:Int,val source:ViewGroup,
@@ -488,24 +482,9 @@ class ReadMenu @JvmOverloads constructor(
         retainedRoute?.let{saved->currentRetainedRoute()?.let(saved::matches)==true}==true
     /** Exact activity post-readable/idle synthetic ticket only. The actual
      * reader menu is built, but has no glass source or active route effects. */
-    internal fun prepareRetainedMenuForTest(width:Int,height:Int,stillEligible:()->Boolean):Boolean {
-        if(!io.legado.app.BuildConfig.DEBUG||Build.VERSION.SDK_INT!=35||
-            context.packageName!="io.legado.app.tts.test"||resources.displayMetrics.densityDpi!=280||
-            presentationStarted||isShown||retainedMenuOwner!=null||!stillEligible())return false
-        val scoped=currentRetainedRoute()?:return false
-        if(scoped.width!=width||scoped.height!=height)return false
-        retainedRoute=scoped
-        val owner=ReaderRetainedMenuComposition(this) { prime ->
-            if(!prime)noteOpeningDetail("themeEnter",presentationEpoch)
-            LegadoComposeTheme { ReadMenuContent(prime) }
-        }
-        retainedMenuOwner=owner
-        val ready=owner.prime(width,height){stillEligible()&&retainedRouteMatches()&&!presentationStarted}
-        val noNative=retainedNativeController==null&&appliedGlassPlanForTest==null&&activeDirectionalMotion==null&&!menuDrawWithheld
-        android.util.Log.d("LegadoReaderRetained","stage=8 primeNativeAbsent=${if(noNative)1 else 0}")
-        if(!ready||!noNative)dropRetainedMenu()
-        return ready&&noNative
-    }
+    // Source-compatible historical probe entry; one route host means
+    // a second retained chrome tree is no longer admitted.
+    internal fun prepareRetainedMenuForTest(width:Int,height:Int,stillEligible:()->Boolean):Boolean = false
     /** Hidden hard invalidation only. Never remove currently visible chrome
      * beneath a gesture; mark it non-reusable and let normal close dispose. */
     internal fun invalidateRetainedMenuForRoute() {
@@ -538,8 +517,7 @@ class ReadMenu @JvmOverloads constructor(
         old?.dispose()
     }
     private var confirmSkipToChapter: Boolean = false
-    private val menuEpoch = ReaderPresentationEpoch()
-    private var closeEpoch by mutableStateOf<Long?>(null)
+    private val closeEpoch: Long? get() = routeChrome.closingToken
     private var menuAnimationEnabled by mutableStateOf(!AppConfig.isEInkMode)
     // A/B experiment only; no production preference or persistent hidden view.
     internal var readerPassiveChildExperimentForTest = false
@@ -636,7 +614,8 @@ class ReadMenu @JvmOverloads constructor(
             return false
         }
         regularLastRecovery=2
-        regularRecoveryStaticCurrent=if(routeLost||previewRouteLost()) {
+        val lostRoute = routeLost || previewRouteLost()
+        regularRecoveryStaticCurrent=if(lostRoute) {
             motion.rejectRoute()
             false
         } else motion.recoverSettled { !previewRouteLost() }
@@ -644,7 +623,10 @@ class ReadMenu @JvmOverloads constructor(
             invalidate()
             return true
         }
-        if(previewRouteLost()) previewRouteFailedWhileMoving=true
+        if(lostRoute) {
+            previewRouteFailedWhileMoving=true
+            previewRouteLease=null
+        }
         // Pair failure: both native recordings are disabled, including any
         // late registration. Do not draw one opaque rail beside another GLASS.
         cancelOpeningLayoutAdmission();openingDrawReady=null
@@ -843,7 +825,15 @@ class ReadMenu @JvmOverloads constructor(
     }
     private fun startDirectionalIfNeeded() {
         val motion=activeDirectionalMotion ?: return
-        if(!menuDrawWithheld && closeEpoch==null && directionalAnimator==null && motion.fraction==0f) animateDirectional(1f,null)
+        if (!menuDrawWithheld && closeEpoch == null && directionalAnimator == null && motion.fraction == 0f) {
+            if (menuAnimationEnabled) animateDirectional(1f,null)
+            else {
+                motion.motionProofRequired = true
+                motion.update(1f)
+                armRegularMotionGuard()
+                invalidate()
+            }
+        }
     }
     internal data class DirectionalDraw(val epoch:Long,val atMs:Long,val fraction:Float,
         val topHeight:Int,val topOffset:Int,val bottomHeight:Int,val bottomOffset:Int,val closing:Boolean)
@@ -1587,14 +1577,17 @@ class ReadMenu @JvmOverloads constructor(
             preferences.bottom.strength!=UiGlassBlurStrength.OFF&&preferences.bottom.opacityPercent<100)
     }
 
-    // Only explicit user preview may use the actual route proof. Manual
-    // control/moving/regular/fault/shared/retain and instrumentation keep their
-    // original admission scope, including the exact synthetic marker.
+    private fun requestsNativeMaterial(setting: UiGlassSurfaceSettings): Boolean =
+        setting.strength != UiGlassBlurStrength.OFF && setting.opacityPercent < 100
+
+    // No fixture or second runtime can replace proof of the displayed route.
+    // A deliberately opaque rail is not a required material consumer.
     private fun directionalScope(preferences: OpeningPreferences): Boolean {
-        val lease = previewRouteLease ?: return regularDirectionalScope(preferences)
-        return lease.current(readerMenuGlassSourceState) && !directReader && !callBack.isEpubCoreBook() &&
-            preferences.top.strength != UiGlassBlurStrength.OFF && preferences.top.opacityPercent < 100 &&
-            preferences.bottom.strength != UiGlassBlurStrength.OFF && preferences.bottom.opacityPercent < 100
+        val lease = previewRouteLease ?: return false
+        return ReaderMenuDirectionalMotion.routeMaterialScope(
+            lease.current(readerMenuGlassSourceState), preferences.glass, AppConfig.isEInkMode,
+            !directReader && !callBack.isEpubCoreBook(),
+            requestsNativeMaterial(preferences.top), requestsNativeMaterial(preferences.bottom))
     }
 
     // This proof governs opening and active movement only. Once fully settled,
@@ -1613,13 +1606,6 @@ class ReadMenu @JvmOverloads constructor(
     private fun handleRejectedPreviewMotionStart(motion: ReaderMenuDirectionalMotion,
         target: Float, token: Long?): Boolean {
         if (!previewRouteLost()) return false
-        if (motion.canKeepStaticAfterRejectedReopen(target, token != null,
-                previewSettledDrawObserved, !menuDrawWithheld &&
-                    (openingPhase==ReaderMenuOpeningPhase.GLASS || openingPhase==ReaderMenuOpeningPhase.SOLID))) {
-            clearRegularMotionGuard()
-            setDirectionalInputBlocked(false)
-            return true
-        }
         setDirectionalInputBlocked(true)
         rejectPreviewRoute(motion, false)
         return true
@@ -1639,20 +1625,20 @@ class ReadMenu @JvmOverloads constructor(
         return recoverRegularMotion(motion, fromDraw, routeLost = true)
     }
 
-    /** The requested material may allocate only one rail or fail contrast.
-     * Keep the original optical plan and staged owner; this switch is strictly
-     * pre-exposure/withheld and retains the original admission deadline. */
+    /** Native material admission failed; the same moving chrome remains.
+     * Atomically disable both consumers rather than switch render runtimes. */
     private fun restoreBaselineBeforeAdmission(motion:ReaderMenuDirectionalMotion) {
         if(activeDirectionalMotion!==motion||!menuDrawWithheld||closeEpoch!=null)return
-        if(!motion.parkForLegacy())return
-        stopDirectionalAnimator();cancelOpeningLayoutAdmission();openingDrawReady=null
-        // Keep the same native owner/controller/hosts; only user-facing motion
-        // becomes legacy. The renderer now samples exact settled offset zero.
-        directionalDisabledBeforeAdmission=true
+        stopDirectionalAnimator()
+        cancelOpeningLayoutAdmission()
+        openingDrawReady=null
+        motion.disableMaterialForCurrentChrome()
+        previewRouteLease=null
+        initialFallbackReason=ReaderMenuGlassReason.MOTION_RECOVERY
         firstVisibleTopRevision=null;firstVisibleBottomRevision=null;committedFrame=null
-        setDirectionalInputBlocked(false)
-        if(openingPhase==ReaderMenuOpeningPhase.GLASS)openingPhase=ReaderMenuOpeningPhase.WAITING
-        prepareStagedEntrance(true);armStagedEntranceCommitObservation();invalidate()
+        setDirectionalInputBlocked(true)
+        openingPhase=ReaderMenuOpeningPhase.COMMIT_SOLID
+        invalidate()
     }
 
     private fun beginMenuPresentation() {
@@ -1663,16 +1649,7 @@ class ReadMenu @JvmOverloads constructor(
         previewSettledDrawObserved=false
         manualOpticsPreflightMs=0L
         manualOpticsSettledLogged=false
-        val manualReceipt=if(io.legado.app.BuildConfig.DEBUG && readerDirectionalOpticsForTest==null &&
-            !readerPassiveChildExperimentForTest && firstVisibleObserverForTest==null &&
-            firstCommitObserverForTest==null && !io.legado.app.ui.widget.ReaderMenuMaskedStrongEffectExperiment.enabled) {
-            val started=SystemClock.uptimeMillis()
-            ReaderManualOpticsGate.preflight(context,ReadBook.book?.bookUrl,
-                !io.legado.app.service.BaseReadAloudService.isRun && !io.legado.app.service.AudioPlayService.isRun).also {
-                manualOpticsPreflightMs=SystemClock.uptimeMillis()-started
-            }
-        } else null
-        manualOpticsMode=manualReceipt?.mode
+        // Old manual/retained A/B modes no longer choose the runtime.
         presentationStarted = true
         topMenuCoordinatesForOpening = null
         bottomMenuCoordinatesForOpening = null
@@ -1680,8 +1657,6 @@ class ReadMenu @JvmOverloads constructor(
         if (io.legado.app.BuildConfig.DEBUG &&
             firstVisibleObserverForTest?.epoch != presentationEpoch)
             cancelFirstVisibleFrameForTest()
-        if(manualReceipt!=null)android.util.Log.d("LegadoManualOptics",
-            "scope=13 stage=1 epoch=$presentationEpoch result=${manualReceipt.code} mode=${manualReceipt.mode?.code ?: 0} preflight=$manualOpticsPreflightMs")
         presentationStartedMs = SystemClock.uptimeMillis()
         if (io.legado.app.BuildConfig.DEBUG) {
             openingStageTrace = OpeningStageTrace()
@@ -1723,15 +1698,9 @@ class ReadMenu @JvmOverloads constructor(
         recoveryDrawOrigin=false
         clearSolidRetention(4);solidRetentionResult=0;solidRetentionHeld=0
         cancelFaultCommit();faultStatus=0
-        val debug=io.legado.app.BuildConfig.DEBUG
-        val incompatible=readerPassiveChildExperimentForTest||io.legado.app.ui.widget.ReaderMenuMaskedStrongEffectExperiment.enabled
-        // Explicit process-local DEBUG preview, never a substitute for a
-        // denied/existing synthetic marker or any instrumentation selection.
-        val preview=debug&&manualReceipt==null&&readerDirectionalOpticsForTest==null&&
-            firstVisibleObserverForTest==null&&firstCommitObserverForTest==null&&!incompatible&&
-            !io.legado.app.service.BaseReadAloudService.isRun&&!io.legado.app.service.AudioPlayService.isRun&&
-            io.legado.app.lib.theme.ReaderDirectionalPreview.isEnabled(context)
-        if(preview) {
+        // Admit only the real displayed native route. The existing bounded
+        // producer is a material bridge until Haze AndroidView proof passes.
+        if (eligible && Build.VERSION.SDK_INT >= 33) {
             val source = readerMenuGlassSourceState
             if (source != null) callBack.directionalPreviewRoute(source)?.let { check ->
                 previewRouteLease = ReaderPreviewRouteLease(source) {
@@ -1739,26 +1708,23 @@ class ReadMenu @JvmOverloads constructor(
                 }
             }
         }
-        val routePreview = preview && previewRouteLease != null && directionalScope(chosen)
-        if (!routePreview) previewRouteLease = null
-        val selection=if(debug) {
-            readerDirectionalOpticsForTest ?: manualOpticsMode?.let{it!=ReaderManualOpticsGate.Mode.CONTROL} ?:
-                if(firstVisibleObserverForTest!=null||firstCommitObserverForTest!=null)false else if(routePreview)true else null
-        } else null
-        val sharedMode=manualOpticsMode==ReaderManualOpticsGate.Mode.SHARED||routePreview
-        val regularMode=manualOpticsMode==ReaderManualOpticsGate.Mode.FAULT||sharedMode||manualOpticsMode==ReaderManualOpticsGate.Mode.REGULAR||manualOpticsMode==ReaderManualOpticsGate.Mode.RETAIN
-        val scopeEligible=!regularMode||directionalScope(chosen)
-        directionalMotionForPresentation = if(ReaderMenuDirectionalMotion.enabled(eligible&&scopeEligible,menuAnimationEnabled,
-                Build.VERSION.SDK_INT,debug,selection,incompatible))
-            ReaderMenuDirectionalMotion(regularRecovery=regularMode,
-                sharedLiveSource=if(sharedMode)io.legado.app.ui.widget.ReaderMenuSharedLiveSourceOwner(this) else null)
-            else null
-        if(activeDirectionalMotion == null) previewRouteLease=null
-        setDirectionalInputBlocked(activeDirectionalMotion != null)
-        if (eligible) startOpeningBarsObservation() else stopOpeningBarsObservation()
-        prepareStagedEntrance(eligible && activeDirectionalMotion==null)
-        openingPhase = if (eligible) ReaderMenuOpeningPhase.WAITING else ReaderMenuOpeningPhase.LEGACY_SOLID
-        setMenuDrawWithheld(eligible)
+        val nativeMaterial = eligible && previewRouteLease != null && directionalScope(chosen)
+        if (!nativeMaterial) {
+            previewRouteLease = null
+            if (eligible) initialFallbackReason = ReaderMenuGlassReason.UNSUPPORTED
+        }
+        directionalMotionForPresentation = ReaderMenuDirectionalMotion(
+            regularRecovery = true,
+            sharedLiveSource = if (nativeMaterial)
+                io.legado.app.ui.widget.ReaderMenuSharedLiveSourceOwner(this) else null
+        )
+        setDirectionalInputBlocked(true)
+        if (nativeMaterial) startOpeningBarsObservation() else stopOpeningBarsObservation()
+        prepareStagedEntrance(false)
+        openingPhase = if (nativeMaterial) ReaderMenuOpeningPhase.WAITING else ReaderMenuOpeningPhase.LEGACY_SOLID
+        setMenuDrawWithheld(nativeMaterial)
+        if (!nativeMaterial && eligible) android.util.Log.w("LegadoReaderChrome",
+            "Native live material unavailable for current route; using opaque theme surface")
     }
 
     private fun endMenuPresentation() {
@@ -1805,8 +1771,8 @@ class ReadMenu @JvmOverloads constructor(
 
     override fun dispatchDraw(canvas: Canvas) {
         val currentMotion = activeDirectionalMotion
-        if (currentMotion != null && rejectPreviewRouteForDraw(canvas, currentMotion,
-            openingPhase == ReaderMenuOpeningPhase.WAITING || openingPhase == ReaderMenuOpeningPhase.GLASS)) {
+        if (currentMotion != null && (previewRouteLost() || rejectPreviewRouteForDraw(canvas, currentMotion,
+            openingPhase == ReaderMenuOpeningPhase.WAITING || openingPhase == ReaderMenuOpeningPhase.GLASS))) {
             rejectPreviewRoute(currentMotion, true)
             return
         }
@@ -1973,13 +1939,14 @@ class ReadMenu @JvmOverloads constructor(
 
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
-        menuEpoch.advance()
-        closeEpoch = null
+        routeChrome.detach()
         onMenuOutEnd = null
         topMenuVisibility.targetState = false
         bottomMenuVisibility.targetState = false
         visibility = INVISIBLE
         dropRetainedMenu()
+        routeNativeController?.clear()
+        routeNativeController = null
         menuComposition.unmount()
         endMenuPresentation()
         topMenuVisibility = MutableTransitionState(false)
@@ -2021,9 +1988,9 @@ class ReadMenu @JvmOverloads constructor(
         val prepareUnboundGlassChild = !prime&&io.legado.app.BuildConfig.DEBUG &&
             readerPassiveChildExperimentForTest && menuDrawWithheld && closeEpoch == null &&
             (phase == ReaderMenuOpeningPhase.WAITING || phase == ReaderMenuOpeningPhase.GLASS)
-        val staged = prime||phase != ReaderMenuOpeningPhase.LEGACY_SOLID
+        val staged = prime || directional != null || phase != ReaderMenuOpeningPhase.LEGACY_SOLID
         val stableBars = if (staged) stableBarsDuringOpening() else null
-        val foregroundMotion = if (!prime&&directional==null && staged && menuAnimationEnabled) Modifier.stagedEntranceForeground() else Modifier
+        val foregroundMotion = Modifier
         // Intentional preference edits *after* the opening may still change
         // the live material; only automatic late initial admission is latched.
         val currentPreferences = OpeningPreferences(settings.glass,topSetting,bottomSetting)
@@ -2033,6 +2000,7 @@ class ReadMenu @JvmOverloads constructor(
         val explicitPairRestore=directional!=null&&directional.pairLatched&&phase==ReaderMenuOpeningPhase.SOLID&&
             !menuDrawWithheld&&!previewRouteFailedWhileMoving&&directional.canResetAfterExplicitChange(changedByUser)
         val unavailable = when {
+            !prime && previewRouteLease == null -> initialFallbackReason ?: ReaderMenuGlassReason.UNSUPPORTED
             directional?.pairLatched==true && !explicitPairRestore -> ReaderMenuGlassReason.MOTION_RECOVERY
             AppConfig.isEInkMode || !settings.glass -> ReaderMenuGlassReason.DISABLED
             sampleSource == null -> ReaderMenuGlassReason.NO_SOURCE
@@ -2042,14 +2010,14 @@ class ReadMenu @JvmOverloads constructor(
                     !changedByUser -> initialFallbackReason ?: ReaderMenuGlassReason.INITIAL_FALLBACK
             else -> null
         }
-        val topAppearance = if (unavailable == null && topSetting.strength != UiGlassBlurStrength.OFF)
+        val topAppearance = if (unavailable == null && requestsNativeMaterial(topSetting))
             remember(style,topSetting.opacityPercent) {
                 memoizedOpeningAppearance(style,topSetting.opacityPercent,ReaderMenuGlassSlot.TOP,compositionEpoch)
             } else null
-        val bottomAppearance = if (unavailable == null && bottomSetting.strength != UiGlassBlurStrength.OFF) {
+        val bottomAppearance = if (unavailable == null && requestsNativeMaterial(bottomSetting)) {
             // Same exact appearance input is common for linked surfaces;
             // contrast/ink depends on opacity, not the blur strength.
-            if (topSetting.strength != UiGlassBlurStrength.OFF &&
+            if (requestsNativeMaterial(topSetting) &&
                 topSetting.opacityPercent == bottomSetting.opacityPercent) topAppearance
             else remember(style,bottomSetting.opacityPercent) {
                 memoizedOpeningAppearance(style,bottomSetting.opacityPercent,ReaderMenuGlassSlot.BOTTOM,compositionEpoch)
@@ -2195,6 +2163,7 @@ class ReadMenu @JvmOverloads constructor(
             }
         }
         SideEffect {
+            if (!prime && (!presentationStarted || compositionEpoch != presentationEpoch)) return@SideEffect
             if (io.legado.app.BuildConfig.DEBUG && presentationStarted &&
                 compositionEpoch == presentationEpoch && closeEpoch == null &&
                 phase != ReaderMenuOpeningPhase.LEGACY_SOLID) {
@@ -2208,10 +2177,12 @@ class ReadMenu @JvmOverloads constructor(
                 }
             }
             if(directional!=null&&directional.regularRecovery && !regularDirectionalExposed&&
+                previewRouteLease!=null && (phase==ReaderMenuOpeningPhase.WAITING || phase==ReaderMenuOpeningPhase.GLASS) &&
                 menuDrawWithheld && closeEpoch==null &&
-                (!directionalScope(currentPreferences)||!ReaderMenuDirectionalMotion.regularBothMeasuredPlan(
+                (!directionalScope(currentPreferences)||!ReaderMenuDirectionalMotion.requiredMeasuredPlan(
                     phase==ReaderMenuOpeningPhase.COMMIT_SOLID||phase==ReaderMenuOpeningPhase.SOLID,
-                    allocation.reason!=ReaderMenuGlassReason.NOT_MEASURED,allocation.topPixels,allocation.bottomPixels))) {
+                    allocation.reason!=ReaderMenuGlassReason.NOT_MEASURED,allocation.topPixels,allocation.bottomPixels,
+                    requestsNativeMaterial(topSetting), requestsNativeMaterial(bottomSetting)))) {
                 restoreBaselineBeforeAdmission(directional)
                 return@SideEffect
             }
@@ -2223,6 +2194,49 @@ class ReadMenu @JvmOverloads constructor(
                 controller.configure(sampleSource,UiGlassBlurStrength.OFF,allocation.copy(topPixels=0,bottomPixels=0,
                     reason=ReaderMenuGlassReason.MOTION_RECOVERY),UiGlassBlurStrength.OFF)
                 return@SideEffect
+            }
+            if (!prime && directional != null && phase == ReaderMenuOpeningPhase.GLASS && !menuDrawWithheld) {
+                val previous = openingPreferences
+                val topRequested = requestsNativeMaterial(topSetting)
+                val bottomRequested = requestsNativeMaterial(bottomSetting)
+                if (!directionalScope(currentPreferences) ||
+                    !ReaderMenuDirectionalMotion.requiredMeasuredPlan(false, true, allocation.topPixels,
+                        allocation.bottomPixels, topRequested, bottomRequested)) {
+                    stopDirectionalAnimator()
+                    directional.disableMaterialForCurrentChrome()
+                    previewRouteLease = null
+                    initialFallbackReason = if (!currentPreferences.glass || AppConfig.isEInkMode ||
+                        (!topRequested && !bottomRequested)) ReaderMenuGlassReason.DISABLED
+                        else ReaderMenuGlassReason.MOTION_RECOVERY
+                    openingPreferences = currentPreferences
+                    explicitPreferenceChange = false
+                    controller.clear()
+                    if (closeEpoch == null) {
+                        // Preserve the user's opened chrome and existing route commands.
+                        directional.update(1f)
+                        setDirectionalInputBlocked(true)
+                        setMenuDrawWithheld(true)
+                        openingPhase = ReaderMenuOpeningPhase.COMMIT_SOLID
+                    } else {
+                        openingPhase = ReaderMenuOpeningPhase.SOLID
+                        // An already requested close still completes; it must
+                        // not wait for a revoked material consumer.
+                        val closing = closeEpoch
+                        if (closing != null) post { finishDirectionalClose(closing) }
+                    }
+                    return@SideEffect
+                }
+                if (previous != null &&
+                    (requestsNativeMaterial(previous.top) != topRequested ||
+                        requestsNativeMaterial(previous.bottom) != bottomRequested)) {
+                    // configure() invalidates the shared receipt when the
+                    // required set changes. The next root draw must obtain a
+                    // new exact current receipt, even after a settled open.
+                    openingPreferences = currentPreferences
+                    directional.motionProofRequired = true
+                    setDirectionalInputBlocked(true)
+                    armRegularMotionGuard()
+                }
             }
             if (changedByUser && !menuDrawWithheld) explicitPreferenceChange = true
             controller.configure(sampleSource, topStrength, allocation, bottomStrength)
@@ -2284,9 +2298,11 @@ class ReadMenu @JvmOverloads constructor(
                             val bottom = measuredBottom
                             val realPlan = ReaderMenuGlassPlan.allocateAdaptive(top,bottom,topStrength,bottomStrength)
                             if(directional!=null&&directional.regularRecovery&&
-                                (!directionalScope(currentPreferences)||realPlan.topPixels<=0||realPlan.bottomPixels<=0)) {
+                                (!directionalScope(currentPreferences) || !ReaderMenuDirectionalMotion.requiredMeasuredPlan(
+                                    false, true, realPlan.topPixels, realPlan.bottomPixels,
+                                    requestsNativeMaterial(topSetting), requestsNativeMaterial(bottomSetting)))) {
                                 restoreBaselineBeforeAdmission(directional)
-                                return@ready reject("REGULAR_PAIR_OR_SCOPE")
+                                return@ready reject("REQUIRED_MATERIAL_OR_SCOPE")
                             }
                             if (!readerMenuPreparedSlotsMatch(realPlan,prepareTop,prepareBottom))
                                 return@ready reject("PREPARED_SLOTS")
@@ -2341,14 +2357,15 @@ class ReadMenu @JvmOverloads constructor(
             }
         }
         DisposableEffect(controller) {
-            if(retainedMenuOwner?.active==true)retainedNativeController=controller
+            routeNativeController=controller
             onDispose {
                 controller.clear()
-                if(retainedNativeController===controller)retainedNativeController=null
+                if(routeNativeController===controller)routeNativeController=null
                 if (io.legado.app.BuildConfig.DEBUG) appliedGlassPlanForTest = null
             }
         }
         }
+        if (!prime) SideEffect { if (presentationStarted && compositionEpoch == presentationEpoch) startDirectionalIfNeeded() }
         val spatial = readerSpatialMotion(!prime&&menuAnimationEnabled, fast = true)
         val effects = readerEffectsMotion(!prime&&menuAnimationEnabled)
         if(!prime)LaunchedEffect(closeEpoch, topMenuVisibility.isIdle, bottomMenuVisibility.isIdle,
@@ -2370,7 +2387,7 @@ class ReadMenu @JvmOverloads constructor(
                 visibleState = if(prime)remember{MutableTransitionState(true)} else topMenuVisibility,
                 modifier = Modifier.align(Alignment.TopCenter),
                 enter = if (staged) EnterTransition.None else slideInVertically(animationSpec = spatial) { -it } + fadeIn(effects),
-                exit = if(prime)ExitTransition.None else if (staged) fadeOut(effects) else slideOutVertically(animationSpec = spatial) { -it } + fadeOut(effects)
+                exit = if(prime || directional != null) ExitTransition.None else slideOutVertically(animationSpec = spatial) { -it } + fadeOut(effects)
             ) {
                 // The menu requests both bars. Reserve their stable inset during
                 // staged opening, rather than the transient hidden-bar zero.
@@ -2517,7 +2534,7 @@ class ReadMenu @JvmOverloads constructor(
                 visibleState = if(prime)remember{MutableTransitionState(true)} else bottomMenuVisibility,
                 modifier = Modifier.align(Alignment.BottomCenter),
                 enter = if (staged) EnterTransition.None else slideInVertically(animationSpec = spatial) { it } + fadeIn(effects),
-                exit = if(prime)ExitTransition.None else if (staged) fadeOut(effects) else slideOutVertically(animationSpec = spatial) { it } + fadeOut(effects)
+                exit = if(prime || directional != null) ExitTransition.None else slideOutVertically(animationSpec = spatial) { it } + fadeOut(effects)
             ) {
                 val layer: (@Composable BoxScope.() -> Unit)? =
                     if (mountBottomHost && bottomAppearance != null) {

@@ -7,8 +7,8 @@ import android.view.ViewTreeObserver
 import io.legado.app.ui.widget.ReaderMenuDirectionalMotion.Slot
 
 /**
- * One presentation-owned live source observer for the two existing bounded
- * renderer recordings. Opt-in fixture only. No full-source copy/bitmap or
+ * One presentation-owned live source observer for the requested bounded
+ * renderer recordings. No full-source copy/bitmap or
  * change in crop, blur, sampling, budgets, or native render node ownership.
  *
  * This is a UI-thread preparation receipt, NOT immutable GPU content. The
@@ -116,7 +116,7 @@ internal class ReaderMenuSharedLiveSourceOwner(private val root:View) {
     }
     fun requestMotionFrame(slots:Set<Slot>):Boolean {
         val content=source?:return false
-        if(closed||slots.size!=2||required!=slots||slots.any{rails[it]?.let{r->validBinding(content,r.surface)}!=true})return false
+        if(closed||slots.isEmpty()||required!=slots||slots.any{rails[it]?.let{r->validBinding(content,r.surface)}!=true})return false
         sharedMotionFrames++;root.invalidate();return true
     }
     fun requestWake(slot:Slot,identity:Any,delayMs:Long) {
@@ -180,7 +180,7 @@ internal class ReaderMenuSharedLiveSourceOwner(private val root:View) {
         if(!valid)coherentRevision=null
         return valid
     }
-    /** Existing exceptional settled recovery reblends BOTH current native nodes.
+    /** Existing exceptional settled recovery reblends exactly the requested current native nodes.
      * No new capture and no readiness bypass: revalidate exact live geometry. */
     fun confirmRecoveredCurrent(slots:Set<Slot>):Boolean {
         coherentRevision=null
@@ -203,7 +203,7 @@ internal class ReaderMenuSharedLiveSourceOwner(private val root:View) {
             "sharedWakePosts=$wakePosts sharedWakeFires=$wakeFires sharedMotionFrames=$sharedMotionFrames sharedRevision=${coherentRevision ?: -1L}"
 }
 
-/** Same initial producer revision must survive BOTH actual preparation
+/** Same initial producer revision must survive every requested actual preparation
  * callbacks and final exact-current checks. Short circuit before stale peer
  * preparation. A root draw must independently recheck this live revision. */
 internal fun readerMenuPrepareSharedRevision(slots:List<Slot>,revision:()->Long?,

@@ -1073,7 +1073,9 @@ object ThemePackageManager {
             }
             require(packageFiles.size == 1) { "theme package contains multiple $packageFileName files" }
             val packageFile = packageFiles.single()
-            val pkg = GSON.fromJsonObject<Package>(packageFile.readTextLimited(maxPackageManifestBytes)).getOrThrow()
+            val originalManifest = packageFile.readTextLimited(maxPackageManifestBytes)
+            ThemePackageManifestPreservation.validate(originalManifest)
+            val pkg = GSON.fromJsonObject<Package>(originalManifest).getOrThrow()
             val dirName = safeImportedDirName(pkg)
             val parentDir = typeDir(pkg.isNightTheme).canonicalFile
             val targetDir = File(parentDir, dirName).canonicalFile
@@ -1087,16 +1089,28 @@ object ThemePackageManager {
                 check(sourceDir.copyRecursively(stagingDir, overwrite = false)) {
                     "failed to stage imported theme"
                 }
-                val stagedPackage = readPackage(stagingDir)
-                    ?: throw IllegalArgumentException(appCtx.getString(R.string.theme_config_file_missing))
-                val targetPackage = stagedPackage.copy(
+                val stagedManifest = File(stagingDir, packageFileName)
+                require(stagedManifest.readTextLimited(maxPackageManifestBytes) == originalManifest) {
+                    "staged theme manifest copy mismatch"
+                }
+                val targetPackage = pkg.copy(
                     dirName = dirName,
-                    updatedAt = if (remoteUpdatedAt == 0L) System.currentTimeMillis() else stagedPackage.updatedAt
+                    updatedAt = if (remoteUpdatedAt == 0L) System.currentTimeMillis() else pkg.updatedAt
                 )
-                File(stagingDir, packageFileName).writeText(GSON.toJson(targetPackage))
+                val preservedManifest = ThemePackageManifestPreservation.rewrite(
+                    originalManifest,
+                    targetPackage.dirName,
+                    targetPackage.updatedAt
+                )
+                stagedManifest.writeText(preservedManifest)
+                require(stagedManifest.readTextLimited(maxPackageManifestBytes) == preservedManifest) {
+                    "staged theme manifest write mismatch"
+                }
                 val verifiedPackage = readPackage(stagingDir)
                     ?: throw IllegalArgumentException(appCtx.getString(R.string.theme_config_file_missing))
-                require(verifiedPackage.dirName == dirName && verifiedPackage.isNightTheme == pkg.isNightTheme) {
+                require(verifiedPackage.dirName == dirName && verifiedPackage.name == pkg.name &&
+                    verifiedPackage.isNightTheme == pkg.isNightTheme &&
+                    verifiedPackage.updatedAt == targetPackage.updatedAt) {
                     "staged theme identity mismatch"
                 }
 
