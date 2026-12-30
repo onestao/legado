@@ -1,5 +1,5 @@
 {
-  ".github/workflows/m3d-app-integration-candidate.yml": "0252f9fbc53c3a4904a57c57c6f31aa49c0dfee2",
+  ".github/workflows/m3d-app-integration-candidate.yml": "ba798d087661b835af1391e4e8d7a80f3197b5c3",
   "app/build.gradle": "d62e2756a4fbcac353c302ec6c320a58d4859b67",
   "app/src/androidTest/java/io/legado/app/ui/main/MainChromeInteractiveDeviceTest.kt": "60bb2f6c780a0527a62a1b52e9534fdb9b6efc73",
   "app/src/main/java/io/legado/app/help/config/ThemePackageManager.kt": "1327b4d6cdc824e4b73d57f8e6d1c990e74b861f",
@@ -18,7 +18,7 @@
   "app/src/main/java/io/legado/app/ui/main/MainActivity.kt": "2739f1ecfa75c27247566993129e8852fe3930d7",
   "app/src/main/java/io/legado/app/ui/main/MainGlassSourceLayout.kt": "6042aa11c18768209a7d2a30e24a525e3a36497a",
   "app/src/main/java/io/legado/app/ui/main/MainHomeChildNavigation.kt": "c66b97d748481b7594c403c29f4ab06417c024e6",
-  "app/src/main/java/io/legado/app/ui/main/MainHomeRouteChrome.kt": "a05c073b1bf1d2b17ee819cf0e8070df2717f5da",
+  "app/src/main/java/io/legado/app/ui/main/MainHomeRouteChrome.kt": "9b7506e430c903db683bdb5ae4f8d3a9414837a9",
   "app/src/main/java/io/legado/app/ui/main/MainNativeChrome.kt": "329a5b503e2a1086b18968d489bfd47f30070fbb",
   "app/src/main/java/io/legado/app/ui/main/my/MyFragment.kt": "01c29b5a3905239f018048b91e3ce4d18d82b1f5",
   "app/src/main/java/io/legado/app/ui/widget/MainTopBarView.kt": "a183bf0548fc3a2b0bf7d58bde91b71315f741c8",

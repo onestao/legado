@@ -91,6 +91,8 @@ internal fun MainHomeRouteChrome(
     searchControl: @Composable BoxScope.() -> Unit,
     modifier: Modifier = Modifier,
     topShape: Shape = RoundedCornerShape(0.dp),
+    floatingDockHeight: Dp = 63.dp,
+    floatingSearchSize: Dp = 56.dp,
     // Debug-only owner can observe actual handles, never supply a recorded image.
     onMaterialHandles: ((List<LegadoBackdrop>) -> Unit)? = null,
 ) {
@@ -141,7 +143,7 @@ internal fun MainHomeRouteChrome(
         }
         AnimatedVisibility(visibleState = dockTransition,
             modifier = Modifier.align(Alignment.BottomCenter), enter = enterBottom, exit = exitBottom) {
-            val height = if (navSnapshot.standard) 80.dp else 52.dp
+            val height = if (navSnapshot.standard) 80.dp else floatingDockHeight + 4.dp
             Row(Modifier.fillMaxWidth()
                 .padding(start = if (navSnapshot.standard) 0.dp else if (miuix) 18.dp else 12.dp,
                     end = if (navSnapshot.standard) 0.dp else 14.dp,
@@ -198,7 +200,7 @@ private fun HomeRouteDock(
         animationSpec = if (animateDock) spring(.82f, 490f) else snap(), label = "home dock pressure")
     BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
         val restingWidth = if (snapshot.standard) maxWidth else (maxWidth - 12.dp).coerceAtLeast(1.dp)
-        val restingHeight = if (snapshot.standard) maxHeight else 48.dp
+        val restingHeight = if (snapshot.standard) maxHeight else (maxHeight - 4.dp).coerceAtLeast(48.dp)
         val growth = homeDockScale(pressure, restingWidth.value, maxWidth.value)
         val shape = RoundedCornerShape(if (snapshot.standard) 0.dp else 26.dp)
         LegadoBackdropLayer(Modifier.width(restingWidth * growth).height(restingHeight * growth)
