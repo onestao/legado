@@ -76,17 +76,39 @@ internal class ReaderMenuDirectionalMotion(val regularRecovery:Boolean=false,
     fun revision(slot: Slot): Long? = participants[slot]?.recordedRevision?.invoke()
     fun noteSuppression() { suppressedDraws++ }
     /** Exceptional real-source loss after exposure: keep same mounted rails and restore normal static material. */
-    fun recoverSettled():Boolean {
+    fun recoverSettled(routeCurrent: () -> Boolean = { true }):Boolean {
         check(regularRecovery)
         if(pairLatched)return false
+        if(!routeCurrent()) { rejectRoute(); return false }
         val moved=runCatching{update(1f)}.isSuccess
         var current=moved&&required.size==2&&required.all{participants[it]!=null}
-        participants.values.toList().forEach { if(!runCatching{it.recoverStatic()}.getOrDefault(false))current=false }
+        participants.values.toList().forEach {
+            if(!routeCurrent()) { rejectRoute(); return false }
+            if(!runCatching{it.recoverStatic()}.getOrDefault(false))current=false
+        }
         motionProofRequired=false
-        val restored=current&&runCatching{sharedLiveSource?.confirmRecoveredCurrent(required)!=false&&allCurrent()}.getOrDefault(false)
+        val restored=current&&routeCurrent()&&
+            runCatching{sharedLiveSource?.confirmRecoveredCurrent(required)!=false&&allCurrent()}.getOrDefault(false)&&
+            routeCurrent()
         if(!restored)latchSolidPair()
         return restored
     }
+    /** A canceled close of an already submitted static frame never began
+     * displaced motion. Keep it static on the no-motion reopen. */
+    fun canKeepStaticAfterRejectedReopen(target: Float, closing: Boolean,
+        settledDrawObserved: Boolean, drawAllowed: Boolean): Boolean =
+        target == 1f && !closing && settledDrawObserved && drawAllowed &&
+            fraction == 1f && !motionProofRequired
+
+    /** The opted-in displayed native route was replaced; never recapture
+     * settled GLASS from that different page in the old presentation. */
+    fun rejectRoute() {
+        check(regularRecovery)
+        fraction=1f
+        motionProofRequired=false
+        latchSolidPair()
+    }
+
     /** Pair verdict is atomic; even the successful rail must stop recording.
      * A late registration from the old composition is immediately disabled. */
     private fun latchSolidPair() {

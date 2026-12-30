@@ -28,5 +28,5 @@
     <string name="appearance_font_normal">Normal (%1$s)</string>
     <string name="appearance_font_large">Large (%1$s)</string>
     <string name="appearance_reader_directional_preview_title">Reader menu slide-in (preview)</string>
-    <string name="appearance_reader_directional_preview_summary">Test APK only, off by default. Applies to completed local TXT pages while read-aloud is stopped and both glass bars are supported. If unavailable, the normal menu is used. Ends when the app process restarts.</string>
+    <string name="appearance_reader_directional_preview_summary">Test APK only, off by default. Applies to stationary, fully laid-out single pages of plain text in the native reader (local or cached online), while read-aloud is stopped and both glass bars are supported. If unavailable, the normal menu is used. Ends when the app process restarts.</string>
 </resources>

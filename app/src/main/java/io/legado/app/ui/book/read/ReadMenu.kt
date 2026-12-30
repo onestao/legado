@@ -291,7 +291,10 @@ class ReadMenu @JvmOverloads constructor(
         armStagedEntranceCommitObservation()
         if(reopening && !menuDrawWithheld) activeDirectionalMotion?.let {
             if(menuAnimationEnabled) animateDirectional(1f,null)
-            else {it.motionProofRequired=true;setDirectionalInputBlocked(true);it.update(1f);armRegularMotionGuard();invalidate()}
+            else if(!handleRejectedPreviewMotionStart(it,1f,null)) {
+                previewSettledDrawObserved=false
+                it.motionProofRequired=true;setDirectionalInputBlocked(true);it.update(1f);armRegularMotionGuard();invalidate()
+            }
         }
         if (!LocalConfig.readMenuHelpVersionIsLast) callBack.showHelp()
     }
@@ -318,7 +321,12 @@ class ReadMenu @JvmOverloads constructor(
                 return
             }
             setDirectionalInputBlocked(true)
-            motion.update(0f)
+            // Nonanimated close does not need a fresh displaced recording if
+            // its old opt-in route was already replaced while settled.
+            if(!previewRouteLost()) {
+                previewSettledDrawObserved=false
+                motion.update(0f)
+            }
         }
         callBack.onMenuHide()
         topMenuVisibility.targetState = false
@@ -601,7 +609,7 @@ class ReadMenu @JvmOverloads constructor(
 
     /** Real source invalidation: retain initial proof/deadline, or settle the
      * already-exposed open menu. Only an existing requested close may finish. */
-    private fun recoverRegularMotion(motion:ReaderMenuDirectionalMotion,fromDraw:Boolean=false):Boolean {
+    private fun recoverRegularMotion(motion:ReaderMenuDirectionalMotion,fromDraw:Boolean=false,routeLost:Boolean=false):Boolean {
         if(activeDirectionalMotion!==motion||!presentationStarted)return false
         stopDirectionalAnimator()
         regularMotionRecoveries++
@@ -628,11 +636,15 @@ class ReadMenu @JvmOverloads constructor(
             return false
         }
         regularLastRecovery=2
-        regularRecoveryStaticCurrent=motion.recoverSettled()
+        regularRecoveryStaticCurrent=if(routeLost||previewRouteLost()) {
+            motion.rejectRoute()
+            false
+        } else motion.recoverSettled { !previewRouteLost() }
         if(regularRecoveryStaticCurrent) {
             invalidate()
             return true
         }
+        if(previewRouteLost()) previewRouteFailedWhileMoving=true
         // Pair failure: both native recordings are disabled, including any
         // late registration. Do not draw one opaque rail beside another GLASS.
         cancelOpeningLayoutAdmission();openingDrawReady=null
@@ -655,7 +667,8 @@ class ReadMenu @JvmOverloads constructor(
             if(activeDirectionalMotion!==motion||!presentationStarted||!motion.motionProofRequired) {
                 clearRegularMotionGuard();true
             } else if(openingPhase!=ReaderMenuOpeningPhase.GLASS) true
-            else if(motion.allCurrent()) {
+            else if(previewRouteLost()) rejectPreviewRoute(motion, false)
+            else if(motion.allCurrent()&&!previewRouteLost()) {
                 directionalAnimator?.let{if(it.isPaused)it.resume()}
                 armFaultCommit(motion)
                 true
@@ -805,6 +818,8 @@ class ReadMenu @JvmOverloads constructor(
         stopDirectionalAnimator()
         directionalMotionGeneration++
         directionalAbortPosted=false
+        if (handleRejectedPreviewMotionStart(motion,target,token)) return
+        previewSettledDrawObserved=false
         motion.motionProofRequired=true
         setDirectionalInputBlocked(true)
         val epoch=presentationEpoch
@@ -1554,7 +1569,11 @@ class ReadMenu @JvmOverloads constructor(
         UiDesignPreferences.readGlassSurface(context,UiGlassSurface.READER_TOP),
         UiDesignPreferences.readGlassSurface(context,UiGlassSurface.READER_BOTTOM))
 
-    /** Initial normal scope: verified local native TXT only. Cached online or
+    private var previewRouteLease: ReaderPreviewRouteLease? = null
+    private var previewRouteFailedWhileMoving = false
+    private var previewSettledDrawObserved = false
+
+    /** Strict synthetic fixture scope: unchanged local native TXT only. Cached online or
      * direct EPUB flows retain the baseline until separately device-accepted. */
     private fun regularDirectionalScope(preferences:OpeningPreferences):Boolean {
         val book=ReadBook.book ?: return false
@@ -1566,6 +1585,58 @@ class ReadMenu @JvmOverloads constructor(
             text.isCompleted&&text.chapter.bookUrl==book.bookUrl&&text.chapter.index==ReadBook.durChapterIndex&&text.pages.isNotEmpty(),
             preferences.top.strength!=UiGlassBlurStrength.OFF&&preferences.top.opacityPercent<100,
             preferences.bottom.strength!=UiGlassBlurStrength.OFF&&preferences.bottom.opacityPercent<100)
+    }
+
+    // Only explicit user preview may use the actual route proof. Manual
+    // control/moving/regular/fault/shared/retain and instrumentation keep their
+    // original admission scope, including the exact synthetic marker.
+    private fun directionalScope(preferences: OpeningPreferences): Boolean {
+        val lease = previewRouteLease ?: return regularDirectionalScope(preferences)
+        return lease.current(readerMenuGlassSourceState) && !directReader && !callBack.isEpubCoreBook() &&
+            preferences.top.strength != UiGlassBlurStrength.OFF && preferences.top.opacityPercent < 100 &&
+            preferences.bottom.strength != UiGlassBlurStrength.OFF && preferences.bottom.opacityPercent < 100
+    }
+
+    // This proof governs opening and active movement only. Once fully settled,
+    // the original static live glass may follow ordinary page/source updates.
+    // Any later motion must recheck the same ticket before starting.
+    private fun previewRouteLost(): Boolean =
+        previewRouteLease?.current(readerMenuGlassSourceState) == false
+
+    private fun rejectPreviewRouteForDraw(canvas: Canvas, motion: ReaderMenuDirectionalMotion,
+        eligiblePhase: Boolean): Boolean = previewRouteLease?.rejectDraw(canvas.isHardwareAccelerated,
+            motion.motionProofRequired, eligiblePhase, readerMenuGlassSourceState) == true
+
+    /** A rapid reversal of a rejected close may still be a fully submitted,
+     * stationary static panel. Its previous close ticket was canceled by
+     * runMenuIn; neither arm motion nor turn current glass into SOLID. */
+    private fun handleRejectedPreviewMotionStart(motion: ReaderMenuDirectionalMotion,
+        target: Float, token: Long?): Boolean {
+        if (!previewRouteLost()) return false
+        if (motion.canKeepStaticAfterRejectedReopen(target, token != null,
+                previewSettledDrawObserved, !menuDrawWithheld &&
+                    (openingPhase==ReaderMenuOpeningPhase.GLASS || openingPhase==ReaderMenuOpeningPhase.SOLID))) {
+            clearRegularMotionGuard()
+            setDirectionalInputBlocked(false)
+            return true
+        }
+        setDirectionalInputBlocked(true)
+        rejectPreviewRoute(motion, false)
+        return true
+    }
+
+    /** Do not recover native recordings from a different displayed page.
+     * This is an exceptional loss of the opted-in route, not a material policy. */
+    private fun rejectPreviewRoute(motion: ReaderMenuDirectionalMotion, fromDraw: Boolean): Boolean {
+        if (!previewRouteLost()) return true
+        if (!regularDirectionalExposed && closeEpoch == null) {
+            // Same withheld epoch/deadline; the baseline still checks actual
+            // geometry, current recordings and the committed palette.
+            if (!menuDrawWithheld) recoverRegularMotion(motion, fromDraw)
+            restoreBaselineBeforeAdmission(motion)
+            return false
+        }
+        return recoverRegularMotion(motion, fromDraw, routeLost = true)
     }
 
     /** The requested material may allocate only one rail or fail contrast.
@@ -1587,6 +1658,9 @@ class ReadMenu @JvmOverloads constructor(
     private fun beginMenuPresentation() {
         cancelOpeningLayoutAdmission()
         manualOpticsMode=null
+        previewRouteLease=null
+        previewRouteFailedWhileMoving=false
+        previewSettledDrawObserved=false
         manualOpticsPreflightMs=0L
         manualOpticsSettledLogged=false
         val manualReceipt=if(io.legado.app.BuildConfig.DEBUG && readerDirectionalOpticsForTest==null &&
@@ -1656,19 +1730,30 @@ class ReadMenu @JvmOverloads constructor(
         val preview=debug&&manualReceipt==null&&readerDirectionalOpticsForTest==null&&
             firstVisibleObserverForTest==null&&firstCommitObserverForTest==null&&!incompatible&&
             !io.legado.app.service.BaseReadAloudService.isRun&&!io.legado.app.service.AudioPlayService.isRun&&
-            io.legado.app.lib.theme.ReaderDirectionalPreview.isEnabled(context)&&regularDirectionalScope(chosen)
+            io.legado.app.lib.theme.ReaderDirectionalPreview.isEnabled(context)
+        if(preview) {
+            val source = readerMenuGlassSourceState
+            if (source != null) callBack.directionalPreviewRoute(source)?.let { check ->
+                previewRouteLease = ReaderPreviewRouteLease(source) {
+                    !directReader && !callBack.isEpubCoreBook() && check()
+                }
+            }
+        }
+        val routePreview = preview && previewRouteLease != null && directionalScope(chosen)
+        if (!routePreview) previewRouteLease = null
         val selection=if(debug) {
             readerDirectionalOpticsForTest ?: manualOpticsMode?.let{it!=ReaderManualOpticsGate.Mode.CONTROL} ?:
-                if(firstVisibleObserverForTest!=null||firstCommitObserverForTest!=null)false else if(preview)true else null
+                if(firstVisibleObserverForTest!=null||firstCommitObserverForTest!=null)false else if(routePreview)true else null
         } else null
-        val sharedMode=manualOpticsMode==ReaderManualOpticsGate.Mode.SHARED||preview
+        val sharedMode=manualOpticsMode==ReaderManualOpticsGate.Mode.SHARED||routePreview
         val regularMode=manualOpticsMode==ReaderManualOpticsGate.Mode.FAULT||sharedMode||manualOpticsMode==ReaderManualOpticsGate.Mode.REGULAR||manualOpticsMode==ReaderManualOpticsGate.Mode.RETAIN
-        val scopeEligible=!regularMode||regularDirectionalScope(chosen)
+        val scopeEligible=!regularMode||directionalScope(chosen)
         directionalMotionForPresentation = if(ReaderMenuDirectionalMotion.enabled(eligible&&scopeEligible,menuAnimationEnabled,
                 Build.VERSION.SDK_INT,debug,selection,incompatible))
             ReaderMenuDirectionalMotion(regularRecovery=regularMode,
                 sharedLiveSource=if(sharedMode)io.legado.app.ui.widget.ReaderMenuSharedLiveSourceOwner(this) else null)
             else null
+        if(activeDirectionalMotion == null) previewRouteLease=null
         setDirectionalInputBlocked(activeDirectionalMotion != null)
         if (eligible) startOpeningBarsObservation() else stopOpeningBarsObservation()
         prepareStagedEntrance(eligible && activeDirectionalMotion==null)
@@ -1682,6 +1767,9 @@ class ReadMenu @JvmOverloads constructor(
         logManualOptics(3,includeTrace=true)
         val sharedManual=manualOpticsMode==ReaderManualOpticsGate.Mode.SHARED
         manualOpticsMode=null
+        previewRouteLease=null
+        previewRouteFailedWhileMoving=false
+        previewSettledDrawObserved=false
         manualOpticsSettledLogged=false
         cancelOpeningLayoutAdmission()
         if (io.legado.app.BuildConfig.DEBUG) cancelFirstVisibleFrameForTest()
@@ -1716,6 +1804,12 @@ class ReadMenu @JvmOverloads constructor(
     }
 
     override fun dispatchDraw(canvas: Canvas) {
+        val currentMotion = activeDirectionalMotion
+        if (currentMotion != null && rejectPreviewRouteForDraw(canvas, currentMotion,
+            openingPhase == ReaderMenuOpeningPhase.WAITING || openingPhase == ReaderMenuOpeningPhase.GLASS)) {
+            rejectPreviewRoute(currentMotion, true)
+            return
+        }
         if (menuDrawWithheld) {
             // Native source capture runs at pre-draw. Recheck the actual live
             // renderer at this first permitted draw, not just the earlier
@@ -1769,6 +1863,13 @@ class ReadMenu @JvmOverloads constructor(
                 return // diagnostic rejection, not actual successful motion
             }
         }
+        // Recheck after live current-recording callbacks and before the actual
+        // root draw. This is still a live optical contract, not a GPU receipt.
+        if (directional != null && rejectPreviewRouteForDraw(canvas, directional,
+            openingPhase == ReaderMenuOpeningPhase.GLASS)) {
+            rejectPreviewRoute(directional, true)
+            return
+        }
         super.dispatchDraw(canvas)
         val directionalDraw=if(io.legado.app.BuildConfig.DEBUG&&directional!=null&&
             (!directional.regularRecovery||manualOpticsMode!=null))directionalDrawSnapshot(directional) else null
@@ -1816,6 +1917,13 @@ class ReadMenu @JvmOverloads constructor(
             clearRegularMotionGuard()
             setDirectionalInputBlocked(false)
         }
+        // Witness a real post-super settled hardware draw, not hardware
+        // presentation. recoverSettled() alone is not such a witness.
+        if(previewRouteLease!=null&&directional!=null&&canvas.isHardwareAccelerated&&
+            directional.fraction==1f&&directionalAnimator==null&&closeEpoch==null&&exposed&&
+            !directional.motionProofRequired&&!menuDrawWithheld&&
+            (openingPhase==ReaderMenuOpeningPhase.GLASS||openingPhase==ReaderMenuOpeningPhase.SOLID))
+            previewSettledDrawObserved=true
         if(manualOpticsMode!=null && !manualOpticsSettledLogged && canvas.isHardwareAccelerated &&
             firstVisibleMs!=null && closeEpoch==null && exposed &&
             (if(directional==null) !stagedEntrancePending && stagedEntranceAnimator==null && stagedEntranceScale==1f
@@ -1923,7 +2031,7 @@ class ReadMenu @JvmOverloads constructor(
             openingPreferences?.let { it != currentPreferences } == true)
         val sampleSource = if(prime)null else readerMenuGlassSourceState
         val explicitPairRestore=directional!=null&&directional.pairLatched&&phase==ReaderMenuOpeningPhase.SOLID&&
-            !menuDrawWithheld&&directional.canResetAfterExplicitChange(changedByUser)
+            !menuDrawWithheld&&!previewRouteFailedWhileMoving&&directional.canResetAfterExplicitChange(changedByUser)
         val unavailable = when {
             directional?.pairLatched==true && !explicitPairRestore -> ReaderMenuGlassReason.MOTION_RECOVERY
             AppConfig.isEInkMode || !settings.glass -> ReaderMenuGlassReason.DISABLED
@@ -2101,7 +2209,7 @@ class ReadMenu @JvmOverloads constructor(
             }
             if(directional!=null&&directional.regularRecovery && !regularDirectionalExposed&&
                 menuDrawWithheld && closeEpoch==null &&
-                (!regularDirectionalScope(currentPreferences)||!ReaderMenuDirectionalMotion.regularBothMeasuredPlan(
+                (!directionalScope(currentPreferences)||!ReaderMenuDirectionalMotion.regularBothMeasuredPlan(
                     phase==ReaderMenuOpeningPhase.COMMIT_SOLID||phase==ReaderMenuOpeningPhase.SOLID,
                     allocation.reason!=ReaderMenuGlassReason.NOT_MEASURED,allocation.topPixels,allocation.bottomPixels))) {
                 restoreBaselineBeforeAdmission(directional)
@@ -2176,7 +2284,7 @@ class ReadMenu @JvmOverloads constructor(
                             val bottom = measuredBottom
                             val realPlan = ReaderMenuGlassPlan.allocateAdaptive(top,bottom,topStrength,bottomStrength)
                             if(directional!=null&&directional.regularRecovery&&
-                                (!regularDirectionalScope(currentPreferences)||realPlan.topPixels<=0||realPlan.bottomPixels<=0)) {
+                                (!directionalScope(currentPreferences)||realPlan.topPixels<=0||realPlan.bottomPixels<=0)) {
                                 restoreBaselineBeforeAdmission(directional)
                                 return@ready reject("REGULAR_PAIR_OR_SCOPE")
                             }
@@ -2789,6 +2897,9 @@ class ReadMenu @JvmOverloads constructor(
     // endregion
 
     interface CallBack {
+        /** Only the actual native reader route may issue this presentation proof.
+         * Null is fail-closed; no inferred file suffix or generic source capability. */
+        fun directionalPreviewRoute(source: ViewGroup): (() -> Boolean)? = null
         fun autoPage()
         fun openReplaceRule()
         fun openChapterList()

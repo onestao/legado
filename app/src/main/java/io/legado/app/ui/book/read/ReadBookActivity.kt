@@ -957,6 +957,58 @@ class ReadBookActivity : BaseReadBookActivity(),
         fullBack.attach()
     }
 
+    override fun directionalPreviewRoute(source: android.view.ViewGroup): (() -> Boolean)? {
+        val book = ReadBook.book ?: return null
+        val chapter = ReadBook.curTextChapter ?: return null
+        val reader = binding.readView
+        val pageView = reader.curPage
+        val page = pageView.textPage
+        val delegate = reader.pageDelegate ?: return null
+        val chapterIndex = ReadBook.durChapterIndex
+        val pageIndex = ReadBook.durPageIndex
+        val root = binding.root
+        // The captured route is the actually displayed native page, not
+        // merely a book record or a completed chapter in the chapter cache.
+        fun current(): Boolean {
+            if (isFinishing || isDestroyed || lifecycle.currentState != Lifecycle.State.RESUMED ||
+                !hasWindowFocus() || !isInitFinish || ReadBook.book !== book ||
+                ReadBook.curTextChapter !== chapter || ReadBook.durChapterIndex != chapterIndex ||
+                ReadBook.durPageIndex != pageIndex || !ReadBook.msg.isNullOrBlank()) return false
+            if (book.isEpub || book.isAudio || book.isVideo || book.isImage || book.isPdf ||
+                book.usesDirectReader || ReadBook.usesPageTemplate() ||
+                epubCoreActive || epubCoreLoading || isEpubCoreMode() ||
+                binding.epubReadView.isDirectMode || binding.epubReadView.isShown) return false
+            if (source !== binding.readContentContainer || source.parent !== root ||
+                binding.readMenu.parent !== root || reader.parent !== source ||
+                source !is io.legado.app.ui.widget.GlassContentRevisionSource ||
+                !root.isAttachedToWindow || !root.isHardwareAccelerated ||
+                !source.isAttachedToWindow || !source.isShown || !source.isHardwareAccelerated ||
+                source.width <= 0 || source.height <= 0 ||
+                source.windowToken == null || source.windowToken != root.windowToken ||
+                !reader.isAttachedToWindow || !reader.isShown || reader.width <= 0 || reader.height <= 0 ||
+                pageView.parent !== reader || !pageView.isAttachedToWindow || !pageView.isShown ||
+                pageView.width <= 0 || pageView.height <= 0) return false
+            if (reader.isScroll || ChapterProvider.doublePage || page.doublePage ||
+                reader.pageDelegate !== delegate || delegate.isRunning || delegate.isStarted ||
+                delegate.isMoved || reader.isTextSelected || isAutoPage ||
+                binding.searchMenu.isShown || isShowingSearchResult || bottomDialog > 0 ||
+                commentBrowserOpening || commentBrowserShowing ||
+                binding.readAiPanel.isShown || binding.readAiSummaryPanel.isShown ||
+                binding.readAloudPlayerPanel.isAnyOverlayActive() ||
+                BaseReadAloudService.isRun || io.legado.app.service.AudioPlayService.isRun) return false
+            if (!chapter.isCompleted || chapter.chapter.bookUrl != book.bookUrl ||
+                chapter.chapter.index != chapterIndex || pageView.textPage !== page ||
+                page.textChapter !== chapter || page.index != pageIndex ||
+                chapter.pages.getOrNull(pageIndex) !== page || !page.isCompleted ||
+                page.isMsgPage || page.hasEpubContent() || page.hasImageOrEmpty()) return false
+            // Inline image columns can occur on an otherwise textual line.
+            return page.lines.none { line ->
+                line.columns.any { it is io.legado.app.ui.book.read.page.entities.column.ImageColumn }
+            }
+        }
+        return try { if (current()) ::current else null } catch (_: RuntimeException) { null }
+    }
+
     private fun canPreviewFullPlayerBack(destination: PlayerFullBackDestination): Boolean {
         val panel = binding.readAloudPlayerPanel
         val source = binding.readContentContainer
