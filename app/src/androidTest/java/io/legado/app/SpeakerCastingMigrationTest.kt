@@ -89,7 +89,8 @@ class SpeakerCastingMigrationTest {
             app.applicationInfo.uid == Process.myUid())
         check(args.getString("casting_migration_fixture") == "disposable-emulator-only" &&
             Build.VERSION.SDK_INT == 36 &&
-            (Build.FINGERPRINT.contains("sdk_gphone", true) || Build.FINGERPRINT.contains("generic", true)) &&
+            (Build.FINGERPRINT.contains("sdk_gphone", true) || Build.FINGERPRINT.contains("generic", true) ||
+                Build.FINGERPRINT == "Android/sdk_phone64_x86_64/emu64x:16/BE2A.250530.026.D1/13818094:userdebug/test-keys") &&
             Build.FINGERPRINT == args.getString("casting_migration_fingerprint"))
         val owner = checkNotNull(args.getString("casting_migration_owner"))
         check(owner.matches(Regex("[0-9a-f]{48}")))

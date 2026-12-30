@@ -86,6 +86,30 @@ internal object NativeAiRealSemantics {
     }
     fun tag(n: List<SemanticsNode>, tag: String): SemanticsNode? =
         n.singleOrNull { it.config.getOrNull(SemanticsProperties.TestTag) == tag }
+    data class ListDragTargets(
+        val owner: View,
+        val from: androidx.compose.ui.geometry.Rect,
+        val to: androidx.compose.ui.geometry.Rect
+    )
+    /** Both measured drag anchors must belong to the same actual, settled list
+     * Compose owner. Use its local coordinates for real MotionEvent delivery,
+     * never choose the first arbitrary Compose root or another window. */
+    fun listDragTargets(a: AppCompatActivity, fromTag: String, toTag: String): ListDragTargets? {
+        if (!ready(a) || active(a) != "ai-provider-list-active" ||
+            fromTag == toTag || !fromTag.startsWith("ai-provider-drag-") ||
+            !toTag.startsWith("ai-provider-drag-")) return null
+        return roots(a.window.decorView).mapNotNull { root ->
+            val view = root as? View ?: return@mapNotNull null
+            val nodes = window(view)
+            val route = tag(nodes, "ai-provider-list-active") ?: return@mapNotNull null
+            fun anchor(name: String): SemanticsNode? = tag(nodes, name)?.takeIf { node ->
+                generateSequence(node) { it.parent }.any { it.id == route.id }
+            }
+            val from = anchor(fromTag)?.boundsInRoot ?: return@mapNotNull null
+            val to = anchor(toTag)?.boundsInRoot ?: return@mapNotNull null
+            ListDragTargets(view, from, to)
+        }.singleOrNull()
+    }
     private fun inside(outer: androidx.compose.ui.geometry.Rect, n: SemanticsNode): Boolean {
         val b = n.boundsInRoot
         return b.width > 0f && b.height > 0f && b.left >= outer.left - 1f &&

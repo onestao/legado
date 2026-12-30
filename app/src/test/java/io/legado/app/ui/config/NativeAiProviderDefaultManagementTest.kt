@@ -166,9 +166,13 @@ class NativeAiProviderDefaultManagementTest {
             assertTrue(checkNotNull(field.config.getOrNull(SemanticsActions.SetText)?.action)(AnnotatedString(query)))
         }
         fun realDragUp(fromId: String, toId: String) {
-            val from = checkNotNull(tagged("ai-provider-drag-$fromId")).boundsInRoot
-            val to = checkNotNull(tagged("ai-provider-drag-$toId")).boundsInRoot
-            val composeRoot = roots(root).first() as View
+            val targets = checkNotNull(NativeAiRealSemantics.listDragTargets(
+                owner.get(), "ai-provider-drag-$fromId", "ai-provider-drag-$toId")) {
+                "Exact measured drag anchors must share the active list Compose owner"
+            }
+            val from = targets.from
+            val to = targets.to
+            val composeRoot = targets.owner
             assertTrue(from.width >= 47f && from.height >= 47f && to.top < from.top)
             val downTime = SystemClock.uptimeMillis()
             fun send(action: Int, x: Float, y: Float) {
