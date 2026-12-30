@@ -1372,7 +1372,9 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
     }
 
     private fun openSuiteManagePage() {
-        startActivity<DiscoverySuiteManageActivity>()
+        startActivity<DiscoverySuiteManageActivity> {
+            putExtra(DiscoverySuiteManageActivity.EXTRA_FROM_EXPLORE, true)
+        }
     }
 
     private fun selectDiscoverySuite(suite: DiscoverySuite) {

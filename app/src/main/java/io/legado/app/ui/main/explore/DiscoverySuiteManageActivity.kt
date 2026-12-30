@@ -1,5 +1,8 @@
 package io.legado.app.ui.main.explore
 
+import android.animation.ValueAnimator
+import android.content.Context
+import android.os.Build
 import android.os.Bundle
 import android.graphics.Color as AndroidColor
 import android.graphics.drawable.GradientDrawable
@@ -10,11 +13,13 @@ import android.view.Menu
 import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.addCallback
 import androidx.activity.viewModels
 import androidx.compose.foundation.clickable
@@ -48,6 +53,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -69,6 +75,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.fragment.app.DialogFragment
+import androidx.fragment.app.Fragment
+import androidx.fragment.app.FragmentManager
 import androidx.core.widget.NestedScrollView
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.lifecycleScope
@@ -88,9 +99,13 @@ import io.legado.app.lib.theme.applyUiBodyTypefaceDeep
 import io.legado.app.lib.theme.primaryTextColor
 import io.legado.app.lib.theme.uiTypeface
 import io.legado.app.help.source.exploreKinds
+import io.legado.app.help.config.AppConfig
 import io.legado.app.ui.main.bookshelf.compose.BookshelfListRenderConfig
 import io.legado.app.ui.main.bookshelf.compose.rememberBookshelfListRenderConfig
 import io.legado.app.ui.widget.compose.LegadoComposeTheme
+import io.legado.app.ui.widget.compose.LocalAppManagementMenuObserver
+import io.legado.app.ui.widget.compose.ComposeConfirmDialog
+import io.legado.app.ui.widget.compose.ComposeTextInputDialog
 import io.legado.app.ui.widget.compose.AppManagementListRow
 import io.legado.app.ui.widget.compose.AppManagementMenuAction
 import io.legado.app.ui.widget.compose.appSettingPanelBackground
@@ -100,16 +115,56 @@ import io.legado.app.ui.widget.compose.showComposeTextInputDialog
 import io.legado.app.utils.GSON
 import io.legado.app.utils.dpToPx
 import io.legado.app.utils.toastOnUi
+import io.legado.app.utils.showDialogFragment
 import io.legado.app.utils.viewbindingdelegate.viewBinding
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.security.MessageDigest
+import java.util.Collections
+import java.util.IdentityHashMap
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
 
 class DiscoverySuiteManageActivity : BaseActivity<ActivityThemeManageBinding>() {
+
+    // BaseActivity checks this once when it installs its historical finish callback.
+    // Keep admission fixed for this Activity instance, not for changing child modes.
+    private val platformRootBackAdmitted by lazy(LazyThreadSafetyMode.NONE) {
+        if (Build.VERSION.SDK_INT < 36) false else DiscoverySuiteRootBackPolicy.canInstall(
+            Build.VERSION.SDK_INT, applicationInfo.targetSdkVersion,
+            intent.getBooleanExtra(EXTRA_FROM_EXPLORE, false),
+            isTaskRoot, AppConfig.isEInkMode, ValueAnimator.areAnimatorsEnabled()
+        )
+    }
+    override val usePlatformRootBack: Boolean get() = platformRootBackAdmitted
+    private var listBackCallback: OnBackPressedCallback? = null
+    private var listBackResumed = false
+    private var listBackObserversInstalled = false
+    private var listBackLayoutTree: ViewTreeObserver? = null
+    private val listMenuTokens = Collections.newSetFromMap(IdentityHashMap<Any, Boolean>())
+    private val listDialogs = Collections.newSetFromMap(IdentityHashMap<DialogFragment, Boolean>())
+    private val listMenuObserver: (Any, Boolean) -> Unit = { token, active ->
+        if (active) listMenuTokens.add(token) else listMenuTokens.remove(token)
+        syncListBackOwner()
+    }
+    private val listBackLayoutListener = ViewTreeObserver.OnGlobalLayoutListener { syncListBackOwner() }
+    private val listDialogCallbacks = object : FragmentManager.FragmentLifecycleCallbacks() {
+        override fun onFragmentPreAttached(fm: FragmentManager, f: Fragment, context: Context) {
+            if (f is DialogFragment) {
+                listDialogs.add(f)
+                syncListBackOwner()
+            }
+        }
+
+        override fun onFragmentDetached(fm: FragmentManager, f: Fragment) {
+            if (f is DialogFragment) {
+                listDialogs.remove(f)
+                syncListBackOwner()
+            }
+        }
+    }
 
     override val binding by viewBinding(ActivityThemeManageBinding::inflate)
 
@@ -122,20 +177,50 @@ class DiscoverySuiteManageActivity : BaseActivity<ActivityThemeManageBinding>() 
     private val navigation by viewModels<DiscoverySuiteManageNavigation>()
     private var screenModeState: DiscoverySuiteManageMode
         get() = navigation.mode
-        set(value) { navigation.mode = value }
+        set(value) {
+            navigation.mode = value
+            syncListBackOwner()
+        }
     private var tagsEpoch = DiscoverySuiteTagEpoch()
     private var sourceOptionsEpoch by mutableStateOf(Any())
     private val activityOwner = Any()
     private var sourceFingerprints = emptyMap<String, String>()
-    private var saving by mutableStateOf(false)
+    private var savingState by mutableStateOf(false)
+    private var saving: Boolean
+        get() = savingState
+        set(value) {
+            savingState = value
+            syncListBackOwner()
+        }
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
         navigation.activityOwner = activityOwner
         navigation.discardRequest = null
         binding.titleBar.setNavigationOnClickListener { handleBackNavigation() }
-        onBackPressedDispatcher.addCallback(this) {
+        listBackCallback = onBackPressedDispatcher.addCallback(this, true) {
+            if (usePlatformRootBack && screenModeState == DiscoverySuiteManageMode.List) {
+                // Child or opening modal owns its own Back. Do not finish the
+                // page during its pending transaction or menu action handoff.
+                if (!listBackResumed || !hasWindowFocus() || !ownsActivity() ||
+                    listMenuTokens.isNotEmpty() || listDialogOwned() ||
+                    navigation.editor != null || navigation.discardRequest != null || saving
+                ) return@addCallback
+                if (listImeVisible() == true) {
+                    ViewCompat.getWindowInsetsController(binding.root)?.hide(WindowInsetsCompat.Type.ime())
+                    return@addCallback
+                }
+            }
             handleBackNavigation()
         }
+        if (usePlatformRootBack) {
+            listDialogs.addAll(supportFragmentManager.fragments.filterIsInstance<DialogFragment>())
+            supportFragmentManager.registerFragmentLifecycleCallbacks(listDialogCallbacks, false)
+            listBackObserversInstalled = true
+            listBackLayoutTree = binding.root.viewTreeObserver.also {
+                it.addOnGlobalLayoutListener(listBackLayoutListener)
+            }
+        }
+        syncListBackOwner()
         initComposeContent()
         refreshConfig()
         updateTitleBar()
@@ -145,6 +230,66 @@ class DiscoverySuiteManageActivity : BaseActivity<ActivityThemeManageBinding>() 
         super.onResume()
         refreshConfig()
         loadSourceOptions()
+    }
+
+    private fun listImeVisible(): Boolean? =
+        ViewCompat.getRootWindowInsets(binding.root)?.isVisible(WindowInsetsCompat.Type.ime())
+
+    private fun listDialogOwned(): Boolean =
+        listDialogs.isNotEmpty() || supportFragmentManager.fragments.any { it is DialogFragment }
+
+    private fun syncListBackOwner() {
+        val callback = listBackCallback ?: return
+        if (!usePlatformRootBack) return // historical callback stays enabled
+        val enabled = !DiscoverySuiteRootBackPolicy.allowsPlatformExit(
+            admitted = usePlatformRootBack,
+            inTask = !isTaskRoot,
+            windowReady = listBackResumed && hasWindowFocus() && ownsActivity(),
+            listMode = screenModeState == DiscoverySuiteManageMode.List,
+            hasEditor = navigation.editor != null,
+            hasDiscard = navigation.discardRequest != null,
+            saving = saving,
+            menuOwned = listMenuTokens.isNotEmpty(),
+            dialogOwned = listDialogOwned(),
+            imeVisible = listImeVisible(),
+            eInk = AppConfig.isEInkMode,
+            animationsEnabled = ValueAnimator.areAnimatorsEnabled()
+        )
+        if (callback.isEnabled != enabled) callback.isEnabled = enabled
+    }
+
+    override fun onPostResume() {
+        super.onPostResume()
+        listBackResumed = true
+        syncListBackOwner()
+    }
+
+    override fun onPause() {
+        listBackResumed = false
+        syncListBackOwner()
+        super.onPause()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        syncListBackOwner()
+    }
+
+    override fun onDestroy() {
+        listBackCallback?.remove()
+        listBackCallback = null
+        if (listBackObserversInstalled) {
+            listBackObserversInstalled = false
+            supportFragmentManager.unregisterFragmentLifecycleCallbacks(listDialogCallbacks)
+            val installedTree = listBackLayoutTree
+            listBackLayoutTree = null
+            installedTree?.takeIf { it.isAlive }?.removeOnGlobalLayoutListener(listBackLayoutListener)
+            binding.root.viewTreeObserver.takeIf { it !== installedTree && it.isAlive }
+                ?.removeOnGlobalLayoutListener(listBackLayoutListener)
+            listMenuTokens.clear()
+            listDialogs.clear()
+        }
+        super.onDestroy()
     }
 
     override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
@@ -302,19 +447,23 @@ class DiscoverySuiteManageActivity : BaseActivity<ActivityThemeManageBinding>() 
                             )
                         }
                         DiscoverySuiteManageMode.List -> {
-                            DiscoverySuiteListScreen(
-                                config = configState,
-                                listState = navigation.listScroll,
-                                selectedSuiteId = selectedSuiteIdState,
-                                loadingOptions = loadingTagsState,
-                                sourceCount = sourceTagOptionsState.size,
-                                tagOptionCount = sourceTagOptionsState.sumOf { it.tags.size },
-                                onOpenSuite = ::openSuiteDetail,
-                                onSetCurrentSuite = ::selectSuite,
-                                onRenameSuite = ::showRenameSuiteDialog,
-                                onAliasSuite = ::showSuiteAliasDialog,
-                                onDeleteSuite = ::confirmDeleteSuite
-                            )
+                            CompositionLocalProvider(
+                                LocalAppManagementMenuObserver provides listMenuObserver.takeIf { usePlatformRootBack }
+                            ) {
+                                DiscoverySuiteListScreen(
+                                    config = configState,
+                                    listState = navigation.listScroll,
+                                    selectedSuiteId = selectedSuiteIdState,
+                                    loadingOptions = loadingTagsState,
+                                    sourceCount = sourceTagOptionsState.size,
+                                    tagOptionCount = sourceTagOptionsState.sumOf { it.tags.size },
+                                    onOpenSuite = ::openSuiteDetail,
+                                    onSetCurrentSuite = ::selectSuite,
+                                    onRenameSuite = ::showRenameSuiteDialog,
+                                    onAliasSuite = ::showSuiteAliasDialog,
+                                    onDeleteSuite = ::confirmDeleteSuite
+                                )
+                            }
                         }
                     }
                 }
@@ -530,13 +679,68 @@ class DiscoverySuiteManageActivity : BaseActivity<ActivityThemeManageBinding>() 
         refreshConfig()
     }
 
+    private fun showOwnedListDialog(dialog: DialogFragment) {
+        if (usePlatformRootBack) {
+            listDialogs.add(dialog)
+            syncListBackOwner()
+        }
+        try {
+            showDialogFragment(dialog)
+        } catch (failure: Throwable) {
+            listDialogs.remove(dialog)
+            syncListBackOwner()
+            throw failure
+        }
+    }
+
+    private fun showRootListTextDialog(
+        title: String,
+        hint: String,
+        initialValue: String = "",
+        validateInput: ((String) -> Boolean)? = null,
+        onPositive: (String) -> Unit
+    ) {
+        // Exactly the existing adapter defaults. Keep one real DialogFragment
+        // identity from pre-admission until its detach; never save any text.
+        if (!usePlatformRootBack) {
+            showComposeTextInputDialog(title, hint, initialValue,
+                validateInput = validateInput, onPositive = onPositive)
+            return
+        }
+        showOwnedListDialog(ComposeTextInputDialog.create(
+            title = title,
+            hint = hint,
+            initialValue = initialValue,
+            positiveText = getString(android.R.string.ok),
+            negativeText = getString(android.R.string.cancel),
+            validateInput = validateInput,
+            onPositive = onPositive
+        ))
+    }
+
+    private fun showRootListConfirmDialog(title: String, message: String,
+        dangerPositive: Boolean, onPositive: () -> Unit) {
+        if (!usePlatformRootBack) {
+            showComposeConfirmDialog(title, message, dangerPositive = dangerPositive, onPositive = onPositive)
+            return
+        }
+        showOwnedListDialog(ComposeConfirmDialog.create(
+            title = title,
+            message = message,
+            positiveText = getString(android.R.string.ok),
+            negativeText = getString(android.R.string.cancel),
+            dangerPositive = dangerPositive,
+            onPositive = onPositive
+        ))
+    }
+
     private fun showCreateSuiteDialog() {
-        showComposeTextInputDialog(
+        showRootListTextDialog(
             title = getString(R.string.discovery_suite_create),
             hint = getString(R.string.discovery_suite_name),
             validateInput = { it.trim().isNotEmpty() },
             onPositive = { name ->
-                if (!ownsActivity() || screenModeState != DiscoverySuiteManageMode.List) return@showComposeTextInputDialog
+                if (!ownsActivity() || screenModeState != DiscoverySuiteManageMode.List) return@showRootListTextDialog
                 val suite = DiscoverySuiteStore.newSuite(name)
                 navigation.detailScroll = LazyListState()
                 DiscoverySuiteStore.setSelectedSuiteId(suite.id)
@@ -547,37 +751,37 @@ class DiscoverySuiteManageActivity : BaseActivity<ActivityThemeManageBinding>() 
     }
 
     private fun showRenameSuiteDialog(suite: DiscoverySuite) {
-        showComposeTextInputDialog(
+        showRootListTextDialog(
             title = getString(R.string.discovery_suite_rename),
             hint = getString(R.string.discovery_suite_name),
             initialValue = suite.name,
             validateInput = { it.trim().isNotEmpty() },
             onPositive = { name ->
-                if (!ownsActivity() || screenModeState != DiscoverySuiteManageMode.List) return@showComposeTextInputDialog
+                if (!ownsActivity() || screenModeState != DiscoverySuiteManageMode.List) return@showRootListTextDialog
                 updateSuite(suite.id) { it.copy(name = name.trim()) }
             }
         )
     }
 
     private fun showSuiteAliasDialog(suite: DiscoverySuite) {
-        showComposeTextInputDialog(
+        showRootListTextDialog(
             title = getString(R.string.discovery_suite_alias),
             hint = getString(R.string.discovery_suite_alias),
             initialValue = suite.alias,
             onPositive = { alias ->
-                if (!ownsActivity() || screenModeState != DiscoverySuiteManageMode.List) return@showComposeTextInputDialog
+                if (!ownsActivity() || screenModeState != DiscoverySuiteManageMode.List) return@showRootListTextDialog
                 updateSuite(suite.id) { it.copy(alias = alias.trim()) }
             }
         )
     }
 
     private fun confirmDeleteSuite(suite: DiscoverySuite) {
-        showComposeConfirmDialog(
+        showRootListConfirmDialog(
             title = getString(R.string.discovery_suite_delete),
             message = suite.displayName,
             dangerPositive = true,
             onPositive = {
-                if (!ownsActivity() || screenModeState != DiscoverySuiteManageMode.List) return@showComposeConfirmDialog
+                if (!ownsActivity() || screenModeState != DiscoverySuiteManageMode.List) return@showRootListConfirmDialog
                 saveConfig { config ->
                     val suites = config.suites.filterNot { it.id == suite.id }
                     if (selectedSuiteIdState == suite.id) {
@@ -832,6 +1036,7 @@ class DiscoverySuiteManageActivity : BaseActivity<ActivityThemeManageBinding>() 
     }
 
     companion object {
+        internal const val EXTRA_FROM_EXPLORE = "discoverySuiteFromExplore"
         private const val MAX_MANAGER_SOURCES = 200
         private const val MENU_CREATE_SUITE = 1
         private const val MENU_ADD_WIDGET = 2

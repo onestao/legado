@@ -234,6 +234,8 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     private var mainChromeBadgeCount = 0
     private val renderedEInkMode = AppConfig.isEInkMode
     private var mainPagerScrollActive = false
+    private val floatingRimGesture = MainChromeRimGesture()
+    private var rimMotionWasEnabled = false
     private val mainChromeLowRam by lazy {
         getSystemService(android.app.ActivityManager::class.java)?.isLowRamDevice == true
     }
@@ -303,6 +305,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         bottomNavigationView.visibility = if (native) View.INVISIBLE else View.VISIBLE
         mainNativeChrome.visibility = if (native) View.VISIBLE else View.GONE
         bottomNavigationGlass.pressMotionEnabled = native && !isStandardBottomMode() && mainPageMotionEnabled()
+        if (!bottomNavigationGlass.pressMotionEnabled) resetFloatingGlassLight()
         if (native) {
             bottomNavigationIndicatorContainer.animate().cancel()
             bottomIndicatorAnimator.cancel()
@@ -338,6 +341,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     private fun publishMainChromeSnapshot() = binding.run {
         if (!usesNativeMainChrome()) return@run
         bottomNavigationGlass.pressMotionEnabled = !isStandardBottomMode() && mainPageMotionEnabled()
+        if (!bottomNavigationGlass.pressMotionEnabled) resetFloatingGlassLight()
         val selectedId = getBottomNavigationItemId(pagePosition)
         val menu = bottomNavigationView.menu
         val tabs = buildList {
@@ -720,6 +724,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     }
 
     override fun onPause() {
+        resetFloatingGlassLight()
         invalidateMainBackGesture()
         binding.root.removeCallbacks(shibbolethImportRunnable)
         super.onPause()
@@ -1082,22 +1087,47 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         if (handleSidebarSwipe(ev)) {
             return true
         }
-        return super.dispatchTouchEvent(ev)
+        val handled = super.dispatchTouchEvent(ev)
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN && !handled) resetFloatingGlassLight()
+        return handled
     }
 
     private fun updateFloatingGlassLight(event: MotionEvent) {
-        if (!usesNativeMainChrome() || isStandardBottomMode()) return
-        val moving = event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_MOVE
-        val motionEnabled = mainPageMotionEnabled()
+        val motionEnabled = usesNativeMainChrome() && !isStandardBottomMode() &&
+            mainPageMotionEnabled() && hasWindowFocus() && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        val moving = floatingRimGesture.observe(event.actionMasked, event.pointerCount,
+            if (event.pointerCount > 0) event.getPointerId(0) else -1, motionEnabled)
+        if (!motionEnabled) {
+            if (rimMotionWasEnabled) resetFloatingGlassLight()
+            return
+        }
+        rimMotionWasEnabled = true
         val screen = IntArray(2)
         for (shell in arrayOf(binding.bottomNavigationShellOverlay, binding.searchButtonShellOverlay)) {
             val rim = shell.background as? FloatingGlassRimDrawable ?: continue
+            if (!moving) {
+                rim.moveLight(0f, 0f, false, true)
+                continue
+            }
             shell.getLocationOnScreen(screen)
             val x = event.rawX - screen[0]
             val y = event.rawY - screen[1]
-            rim.moveLight(x, y, moving && shell.isShown && x >= 0f && x <= shell.width && y >= 0f && y <= shell.height,
-                motionEnabled)
+            rim.moveLight(x, y, shell.isShown && x >= 0f && x <= shell.width && y >= 0f && y <= shell.height, true)
         }
+    }
+
+    private fun resetFloatingGlassLight() {
+        floatingRimGesture.reset()
+        rimMotionWasEnabled = false
+        // A window-focus callback can arrive before or after the binding's view
+        // lifetime. Only retire the two actual attached shell backgrounds.
+        (findViewById<View>(R.id.bottom_navigation_shell_overlay)?.background as? FloatingGlassRimDrawable)?.clearLight()
+        (findViewById<View>(R.id.search_button_shell_overlay)?.background as? FloatingGlassRimDrawable)?.clearLight()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) resetFloatingGlassLight()
     }
 
     private fun handleSidebarSwipe(ev: MotionEvent): Boolean {
@@ -1173,6 +1203,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         val sidebarMode = isSidebarMode()
         val standardMode = isStandardBottomMode()
         viewPagerMain.swipeEnabled = !sidebarMode
+        if (bottomControls.isVisible && sidebarMode) resetFloatingGlassLight()
         bottomControls.isVisible = !sidebarMode
         sideNavigationPanel.isVisible = sidebarMode
         applyBottomNavigationShape(standardMode)
@@ -1206,7 +1237,9 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
 
     private fun applyBottomNavigationShape(standardMode: Boolean) = binding.run {
         val searchHidden = isFloatingSearchHidden()
-        searchButtonContainer.isVisible = !standardMode && !searchHidden
+        val showSearch = !standardMode && !searchHidden
+        if (searchButtonContainer.isVisible != showSearch) resetFloatingGlassLight()
+        searchButtonContainer.isVisible = showSearch
         val originalHorizontalPadding = resources.getDimensionPixelSize(R.dimen.main_bottom_nav_horizontal_padding)
         val nativeFloating = !standardMode && usesNativeMainChrome()
         val nativeMiuix = UiDesignPreferences.read(this@MainActivity).engine == UiDesignEngine.MIUIX
@@ -1853,6 +1886,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
                 mainChromeSnapshot = mainChromeSnapshot.copy(liquidLensReady = false)
             val standardMode = isStandardBottomMode()
             val nativeFloating = usesNativeMainChrome() && !standardMode
+            if (!nativeFloating || !mainPageMotionEnabled()) resetFloatingGlassLight()
             val nativeMiuix = UiDesignPreferences.read(this@MainActivity).engine == UiDesignEngine.MIUIX
             val targetRadius = (if (nativeMiuix) 26f else 31f).dpToPx()
             val bottomPillRadius = if (nativeFloating) minOf(measuredPillRadius(bottomNavigationGlass, targetRadius), targetRadius)
@@ -1876,18 +1910,18 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
                 searchButtonGlassView.visibility = android.view.View.GONE
                 bottomNavigationShellOverlay.visibility = android.view.View.VISIBLE
                 searchButtonShellOverlay.visibility = if (standardMode) android.view.View.GONE else android.view.View.VISIBLE
-                bottomNavigationShellOverlay.background = if (standardMode) {
+                bottomNavigationShellOverlay.replaceMainRimBackground(if (standardMode) {
                     createStandardBottomShellDrawable()
                 } else {
                     createEInkBottomShellDrawable(
                         cornerRadius = bottomPillRadius,
                         oval = false
                     )
-                }
-                searchButtonShellOverlay.background = createEInkBottomShellDrawable(
+                })
+                searchButtonShellOverlay.replaceMainRimBackground(createEInkBottomShellDrawable(
                     cornerRadius = searchPillRadius,
                     oval = true
-                )
+                ))
                 bottomNavigationView.setBackgroundColor(Color.TRANSPARENT)
                 searchButton.setBackgroundColor(Color.TRANSPARENT)
                 syncSearchButtonTint()
@@ -1908,7 +1942,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
                 bottomNavigationIndicatorContainer.alpha = 1f
                 bottomNavigationIndicatorContainer.scaleX = 1f
                 bottomNavigationIndicatorContainer.scaleY = 1f
-                bottomNavigationShellOverlay.background = createStandardBottomShellDrawable()
+                bottomNavigationShellOverlay.replaceMainRimBackground(createStandardBottomShellDrawable())
                 renderStandardBottomWallpaper()
                 bottomNavigationView.setBackgroundColor(Color.TRANSPARENT)
                 syncSearchButtonTint()
@@ -1919,6 +1953,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
             }
             bottomNavigationWallpaper.isVisible = false
             if (effectMode == "solid") {
+                resetFloatingGlassLight()
                 bottomNavigationGlassView.visibility = android.view.View.GONE
                 bottomNavigationIndicatorGlassView.visibility = android.view.View.GONE
                 searchButtonGlassView.visibility = android.view.View.GONE
@@ -1928,14 +1963,14 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
                 bottomNavigationIndicatorContainer.alpha = 1f
                 bottomNavigationIndicatorContainer.scaleX = 1f
                 bottomNavigationIndicatorContainer.scaleY = 1f
-                bottomNavigationShellOverlay.background = createSolidBottomShellDrawable(
+                bottomNavigationShellOverlay.replaceMainRimBackground(createSolidBottomShellDrawable(
                     cornerRadius = bottomPillRadius,
                     oval = false
-                )
-                searchButtonShellOverlay.background = createSolidBottomShellDrawable(
+                ))
+                searchButtonShellOverlay.replaceMainRimBackground(createSolidBottomShellDrawable(
                     cornerRadius = searchPillRadius,
                     oval = true
-                )
+                ))
                 bottomNavigationView.setBackgroundColor(Color.TRANSPARENT)
                 if (!standardMode) searchButton.setBackgroundColor(Color.TRANSPARENT)
                 syncSearchButtonTint()
@@ -1989,12 +2024,12 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
             } else {
                 (50f + glassLevel * 22f).dpToPx()
             }
-            bottomNavigationShellOverlay.background = if (bottomNavigationGlassView.glassReady)
+            bottomNavigationShellOverlay.replaceMainRimBackground(if (bottomNavigationGlassView.glassReady)
                 createLiquidGlassShellDrawable(glassLevel, bottomPillRadius, oval = false, selected = false)
-            else createSolidBottomShellDrawable(bottomPillRadius, oval = false)
-            searchButtonShellOverlay.background = if (searchButtonGlassView.glassReady)
+            else createSolidBottomShellDrawable(bottomPillRadius, oval = false))
+            searchButtonShellOverlay.replaceMainRimBackground(if (searchButtonGlassView.glassReady)
                 createLiquidGlassShellDrawable(glassLevel, searchPillRadius, oval = true, selected = false)
-            else createSolidBottomShellDrawable(searchPillRadius, oval = true)
+            else createSolidBottomShellDrawable(searchPillRadius, oval = true))
             bottomNavigationIndicatorOverlay.background = createLiquidGlassShellDrawable(
                 glassLevel = glassLevel,
                 cornerRadius = indicatorPillRadius,
@@ -2009,24 +2044,24 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
                 return
             }
             bottomNavigationGlassView.onGlassReadyChanged = { ready ->
-                bottomNavigationShellOverlay.background = if (ready) createLiquidGlassShellDrawable(
+                bottomNavigationShellOverlay.replaceMainRimBackground(if (ready) createLiquidGlassShellDrawable(
                     glassLevel, bottomPillRadius, oval = false, selected = false
-                ) else createSolidBottomShellDrawable(bottomPillRadius, oval = false)
+                ) else createSolidBottomShellDrawable(bottomPillRadius, oval = false))
                 mainChromeSnapshot = mainChromeSnapshot.copy(liquidLensReady = liquidMainChromeReady(),
                     lensDepthDp = UiDesignPreferences.readGlassBlur(this@MainActivity).lensDp)
             }
             mainChromeSnapshot = mainChromeSnapshot.copy(liquidLensReady = liquidMainChromeReady(),
                 lensDepthDp = blurStrength.lensDp)
             searchButtonGlassView.onGlassReadyChanged = { ready ->
-                searchButtonShellOverlay.background = if (ready) createLiquidGlassShellDrawable(
+                searchButtonShellOverlay.replaceMainRimBackground(if (ready) createLiquidGlassShellDrawable(
                     glassLevel, searchPillRadius, oval = true, selected = false
-                ) else createSolidBottomShellDrawable(searchPillRadius, oval = true)
+                ) else createSolidBottomShellDrawable(searchPillRadius, oval = true))
             }
             // When waiting for layout/driver, preserve the readable solid shell.
-            if (!bottomNavigationGlassView.glassReady) bottomNavigationShellOverlay.background =
-                createSolidBottomShellDrawable(bottomPillRadius, oval = false)
-            if (!searchButtonGlassView.glassReady) searchButtonShellOverlay.background =
-                createSolidBottomShellDrawable(searchPillRadius, oval = true)
+            if (!bottomNavigationGlassView.glassReady) bottomNavigationShellOverlay.replaceMainRimBackground(
+                createSolidBottomShellDrawable(bottomPillRadius, oval = false))
+            if (!searchButtonGlassView.glassReady) searchButtonShellOverlay.replaceMainRimBackground(
+                createSolidBottomShellDrawable(searchPillRadius, oval = true))
             setupLiquidGlassView(
                 liquidGlassView = bottomNavigationGlassView,
                 cornerRadius = bottomPillRadius,
@@ -2767,6 +2802,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     }
 
     override fun onDestroy() {
+        resetFloatingGlassLight()
         invalidateMainBackGesture()
         mainBackGestureInFlight = false
         defaultSharedPreferences.unregisterOnSharedPreferenceChangeListener(mainRootBackPreferenceListener)

@@ -12,6 +12,7 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.view.View
 
 /** Interactive reflection on top of the existing real native backdrop renderer.
  * This is a rim only, never used to simulate missing blur. No bitmap, capture or own frame loop. */
@@ -36,28 +37,56 @@ internal class FloatingGlassRimDrawable(
         rect.inset(rimWidth / 2f, rimWidth / 2f)
     }
 
+    private fun cancelRelease() {
+        val old = release
+        release = null
+        old?.cancel()
+    }
+
+    /** Retire this visual owner immediately; no release frames after detach/replacement. */
+    internal fun clearLight() {
+        cancelRelease()
+        if (highlight != 0f) {
+            highlight = 0f
+            invalidateSelf()
+        }
+    }
+
     /** Observe actual motion without owning/consuming any clickable or drag gestures. */
     fun moveLight(x: Float, y: Float, active: Boolean, motionEnabled: Boolean) {
         if (active && motionEnabled) {
-            release?.cancel(); release = null
-            pointerX = x.coerceIn(rect.left, rect.right.coerceAtLeast(rect.left))
-            pointerY = y.coerceIn(rect.top, rect.bottom.coerceAtLeast(rect.top))
-            highlight = 1f
-            invalidateSelf()
+            cancelRelease()
+            val nextX = x.coerceIn(rect.left, rect.right.coerceAtLeast(rect.left))
+            val nextY = y.coerceIn(rect.top, rect.bottom.coerceAtLeast(rect.top))
+            if (pointerX != nextX || pointerY != nextY || highlight != 1f) {
+                pointerX = nextX
+                pointerY = nextY
+                highlight = 1f
+                invalidateSelf()
+            }
         } else if (!motionEnabled) {
-            release?.cancel(); release = null
-            if (highlight != 0f) { highlight = 0f; invalidateSelf() }
+            clearLight()
         } else if (highlight > 0f && release == null) {
-            release = ValueAnimator.ofFloat(highlight, 0f).apply {
+            val animation = ValueAnimator.ofFloat(highlight, 0f).apply {
                 duration = 180
-                addUpdateListener { highlight = it.animatedValue as Float; invalidateSelf() }
+                addUpdateListener {
+                    if (release === it) {
+                        val next = it.animatedValue as Float
+                        if (highlight != next) {
+                            highlight = next
+                            invalidateSelf()
+                        }
+                    }
+                }
                 addListener(object : android.animation.AnimatorListenerAdapter() {
                     override fun onAnimationEnd(animation: android.animation.Animator) {
-                        release = null
+                        if (release === animation) release = null
                     }
                 })
-                start()
             }
+            // Assign before start: disabled animator scale may end synchronously.
+            release = animation
+            animation.start()
         }
     }
 
@@ -76,4 +105,13 @@ internal class FloatingGlassRimDrawable(
     override fun setAlpha(alpha: Int) { visibleAlpha = alpha; material.alpha = alpha; invalidateSelf() }
     override fun setColorFilter(colorFilter: ColorFilter?) { material.colorFilter = colorFilter; paint.colorFilter = colorFilter; invalidateSelf() }
     @Deprecated("Deprecated in Android") override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+}
+
+
+/** All actual dock/search material replacements retire the old rim's clock.
+ * The next background and its original renderer are used unchanged. */
+internal fun View.replaceMainRimBackground(next: Drawable?) {
+    val old = background
+    if (old !== next) (old as? FloatingGlassRimDrawable)?.clearLight()
+    background = next
 }

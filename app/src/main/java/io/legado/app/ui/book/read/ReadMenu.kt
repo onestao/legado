@@ -269,7 +269,7 @@ class ReadMenu @JvmOverloads constructor(
         val mountEpoch = presentationEpoch
         val retained=retainedMenuOwner
         val reused=retained?.active==true||(manualOpticsMode==ReaderManualOpticsGate.Mode.RETAIN&&retainedRouteMatches()&&
-            activeDirectionalMotion!=null&&retained?.activate()==true)
+            activeDirectionalMotion!=null&&retained?.let{owner->owner.activate{recoverRetainedLayoutMiss(owner,mountEpoch)}}==true)
         if(!reused) {
             if(retained!=null)dropRetainedMenu()
             menuComposition.mount(if (io.legado.app.BuildConfig.DEBUG) { stage ->
@@ -505,6 +505,21 @@ class ReadMenu @JvmOverloads constructor(
         if(Looper.myLooper()!=Looper.getMainLooper()){post{invalidateRetainedMenuForRoute()};return}
         retainedRoute=null
         if(!presentationStarted&&retainedMenuOwner?.priming!=true)dropRetainedMenu()
+    }
+    /** One causal retained-layout attempt; if no actual rail geometry arrived,
+     * remount original chrome in the SAME still-withheld presentation/deadline. */
+    private fun recoverRetainedLayoutMiss(owner:ReaderRetainedMenuComposition,epoch:Long) {
+        if(retainedMenuOwner!==owner||!owner.active||!presentationStarted||presentationEpoch!=epoch||
+            closeEpoch!=null||!menuDrawWithheld||regularDirectionalExposed||openingPhase!=ReaderMenuOpeningPhase.WAITING)return
+        val remaining=readerMenuInitialWaitRemaining(openingPhase,menuDrawWithheld,false,
+            presentationStartedMs,SystemClock.uptimeMillis())?:return
+        if(remaining<=0L)return
+        android.util.Log.d("LegadoReaderRetained","stage=11 epoch=$epoch freshFallback=1 remainingMs=$remaining")
+        cancelOpeningLayoutAdmission();openingDrawReady=null
+        topMenuCoordinatesForOpening=null;bottomMenuCoordinatesForOpening=null;bottomMenuBounds=null
+        dropRetainedMenu()
+        menuComposition.mount{stage->noteOpeningDetail(stage,epoch,composition=false)}
+        ViewCompat.requestApplyInsets(this);invalidate()
     }
     internal fun disposeRetainedMenuForDestroy(){dropRetainedMenu()}
     private fun dropRetainedMenu() {
@@ -2280,6 +2295,7 @@ class ReadMenu @JvmOverloads constructor(
                             }
                             .onSizeChanged {
                                 if(prime){retainedMenuOwner?.notePrimeSize(true,it.width,it.height);return@onSizeChanged}
+                                retainedMenuOwner?.noteOpenSize(true,it.width,it.height)
                                 if (io.legado.app.BuildConfig.DEBUG) {
                                     noteOpeningMeasure(ReaderMenuGlassSlot.TOP,it)
                                     if (it.width > 0 && it.height > 0)
@@ -2414,6 +2430,7 @@ class ReadMenu @JvmOverloads constructor(
                 ReadMenuBottomPanel(style = bottomStyle, backdrop = layer, foregroundModifier = foregroundMotion,
                     reserveSystemBars = staged, platformStableBottomPx = stableBars?.bottom, directional = directional, prime=prime, onSize = size@{
                     if(prime){retainedMenuOwner?.notePrimeSize(false,it.width,it.height);return@size}
+                    retainedMenuOwner?.noteOpenSize(false,it.width,it.height)
                     if (io.legado.app.BuildConfig.DEBUG) noteOpeningMeasure(ReaderMenuGlassSlot.BOTTOM,it)
                     if (measuredBottom != it) measuredBottom = it
                 })

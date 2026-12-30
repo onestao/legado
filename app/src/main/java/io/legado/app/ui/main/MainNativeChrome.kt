@@ -119,6 +119,10 @@ internal object MainChromeNavigationPolicy {
             ?: 0
 
     fun isSelected(menuId: Int, selectedMenuId: Int): Boolean = menuId == selectedMenuId
+
+    /** Floating, non-scrolling navigation already has one real common lens. */
+    fun slotOwnsSelectionIndicator(standard: Boolean, localFloatingIndicator: Boolean): Boolean =
+        standard || localFloatingIndicator
 }
 
 /** Snapshot the stateful icon without altering the Menu-owned drawable or its callback. */
@@ -187,8 +191,8 @@ internal fun MainNativeChrome(snapshot: MainChromeSnapshot, onClick: (Int) -> Un
         val longAction: (Int) -> Unit = { id -> motion.longPressed = true; motion.cancel(); onLongClick(id) }
         val surface = if (miuix) MiuixTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.surfaceContainer
         val ink = if (miuix) MiuixTheme.colorScheme.onSurfaceContainer else MaterialTheme.colorScheme.onSurface
-        val active = mainChromeReadableAccent(if (miuix) MiuixTheme.colorScheme.primary
-            else MaterialTheme.colorScheme.primary, surface)
+        val accent = if (miuix) MiuixTheme.colorScheme.primary else MaterialTheme.colorScheme.primary
+        val active = remember(accent, surface) { mainChromeReadableAccent(accent, surface) }
         val inactive = if (miuix) ink.copy(alpha = .70f) else MaterialTheme.colorScheme.onSurfaceVariant
         if (scrollNeeded) {
             // Foldables / very narrow multi-window: don't shrink tap areas or hide destinations.
@@ -203,7 +207,9 @@ internal fun MainNativeChrome(snapshot: MainChromeSnapshot, onClick: (Int) -> Un
             }
             Row(Modifier.fillMaxWidth().fillMaxHeight().horizontalScroll(scroll).selectableGroup()) {
                 snapshot.tabs.forEach { tab -> key(tab.menuId) {
-                    MainChromeSlot(tab, snapshot, miuix, Modifier.width(slotWidth), onClick, longAction, localFloatingIndicator = !snapshot.standard)
+                    MainChromeSlot(tab, snapshot.selectedMenuId, snapshot.standard, snapshot.animate,
+                        snapshot.pagerProgress, miuix, Modifier.width(slotWidth), onClick, longAction,
+                        localFloatingIndicator = !snapshot.standard)
                 } }
             }
         } else if (!snapshot.standard) {
@@ -216,11 +222,12 @@ internal fun MainNativeChrome(snapshot: MainChromeSnapshot, onClick: (Int) -> Un
                     motion, snapshot, reader, surface, active, ink, inactive, chromatic)
                 val slots: @Composable RowScope.() -> Unit = {
                     snapshot.tabs.forEach { tab -> key(tab.menuId) {
-                        MainChromeSlot(tab, snapshot, miuix, Modifier.weight(1f)
+                        MainChromeSlot(tab, snapshot.selectedMenuId, standard = false,
+                            animate = false, pagerProgress = null, miuix = miuix, modifier = Modifier.weight(1f)
                             .onGloballyPositioned {
                                 motion.slot(tab.menuId, tab.enabled, it)
                             },
-                            onClick, longAction)
+                            onClick = onClick, onLongClick = longAction)
                     } }
                 }
                 if (!miuix) ShortNavigationBar(modifier = Modifier.fillMaxWidth().fillMaxHeight(),
@@ -235,7 +242,8 @@ internal fun MainNativeChrome(snapshot: MainChromeSnapshot, onClick: (Int) -> Un
                     if (snapshot.standard && !miuix && !tab.longPress) {
                         MaterialStandardChromeItem(tab, snapshot, onClick)
                     } else {
-                        MainChromeSlot(tab, snapshot, miuix, Modifier.weight(1f), onClick, onLongClick)
+                        MainChromeSlot(tab, snapshot.selectedMenuId, snapshot.standard, snapshot.animate,
+                            snapshot.pagerProgress, miuix, Modifier.weight(1f), onClick, onLongClick)
                     }
                 } }
             }
@@ -285,26 +293,29 @@ internal fun mainChromeReadableAccent(accent: Color, surface: Color): Color {
 /** 48dp compact target, independent stable keys, and motion only for visual selection, never pager state. */
 @Composable
 private fun MainChromeSlot(
-    tab: MainChromeTab, snapshot: MainChromeSnapshot, miuix: Boolean, modifier: Modifier,
+    tab: MainChromeTab, selectedMenuId: Int, standard: Boolean, animate: Boolean,
+    pagerProgress: MainChromePagerProgress?, miuix: Boolean, modifier: Modifier,
     onClick: (Int) -> Unit, onLongClick: (Int) -> Unit,
     localFloatingIndicator: Boolean = false,
 ) {
-    val selected = MainChromeNavigationPolicy.isSelected(tab.menuId, snapshot.selectedMenuId)
-    val animatedIndicator by animateFloatAsState(
-        if (selected) 1f else 0f,
-        animationSpec = if (snapshot.animate && snapshot.pagerProgress == null) chromeEffectsSpec<Float>() else snap(),
-        label = "mainChromeSelection",
-    )
-    val indicator = snapshot.pagerProgress?.indicator(tab.menuId) ?: animatedIndicator
+    val selected = MainChromeNavigationPolicy.isSelected(tab.menuId, selectedMenuId)
+    val indicator = if (MainChromeNavigationPolicy.slotOwnsSelectionIndicator(standard, localFloatingIndicator)) {
+        val animatedIndicator by animateFloatAsState(
+            if (selected) 1f else 0f,
+            animationSpec = if (animate && pagerProgress == null) chromeEffectsSpec<Float>() else snap(),
+            label = "mainChromeSelection",
+        )
+        pagerProgress?.indicator(tab.menuId) ?: animatedIndicator
+    } else 0f // The common floating lens is the sole visible indicator.
     val ink = if (miuix) MiuixTheme.colorScheme.onSurfaceContainer else MaterialTheme.colorScheme.onSurface
     val inactive = if (miuix) ink.copy(alpha = .70f) else MaterialTheme.colorScheme.onSurfaceVariant
     val surface = if (miuix) MiuixTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.surfaceContainer
-    val active = mainChromeReadableAccent(if (miuix) MiuixTheme.colorScheme.primary
-        else MaterialTheme.colorScheme.primary, surface)
+    val accent = if (miuix) MiuixTheme.colorScheme.primary else MaterialTheme.colorScheme.primary
+    val active = remember(accent, surface) { mainChromeReadableAccent(accent, surface) }
     // The confirmed M3 Expressive design uses the active accent family, not an
     // unrelated default secondary-purple container mixed with legacy blue icons.
     val pill = if (miuix) MiuixTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.primaryContainer
-    val activeIcon = if (!snapshot.standard) active else if (miuix) ink else MaterialTheme.colorScheme.onPrimaryContainer
+    val activeIcon = if (!standard) active else if (miuix) ink else MaterialTheme.colorScheme.onPrimaryContainer
     val iconColor = if (selected) activeIcon else inactive
     val stockTint = if (tab.tint != null) iconColor.copy(alpha = iconColor.alpha * if (tab.enabled) 1f else .38f).toArgb() else null
     val shape = RoundedCornerShape(20.dp)
@@ -325,20 +336,20 @@ private fun MainChromeSlot(
         verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
     ) {
         Box(contentAlignment = Alignment.Center, modifier = Modifier.height(32.dp)) {
-            if (snapshot.standard) {
-                Box(Modifier.width(if (snapshot.standard && !miuix) 64.dp else 54.dp)
-                    .height(if (snapshot.standard) 30.dp else 28.dp).clip(RoundedCornerShape(50))
+            if (standard) {
+                Box(Modifier.width(if (standard && !miuix) 64.dp else 54.dp)
+                    .height(if (standard) 30.dp else 28.dp).clip(RoundedCornerShape(50))
                     .background(pill.copy(alpha = indicator * .88f)))
             }
-            MainChromeIcon(tab, if (!snapshot.standard && selected) 26 else 24, selected, stockTint)
+            MainChromeIcon(tab, if (!standard && selected) 26 else 24, selected, stockTint)
         }
         // Every visible slot uses the same label baseline and weight. The
         // full localized menu title remains its accessibility description.
         Text(
-            if (snapshot.standard) tab.title else tab.shortTitle,
+            if (standard) tab.title else tab.shortTitle,
             color = if (selected) active else ink,
-            fontWeight = if (!snapshot.standard && selected) FontWeight.SemiBold else FontWeight.Normal,
-            fontSize = if (snapshot.standard) 12.sp else 11.sp,
+            fontWeight = if (!standard && selected) FontWeight.SemiBold else FontWeight.Normal,
+            fontSize = if (standard) 12.sp else 11.sp,
             lineHeight = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 2.dp),
         )

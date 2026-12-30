@@ -41,6 +41,13 @@ internal class ReaderRetainedMenuComposition(private val host:FrameLayout,
     private var originalImportance=View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
     private var originalFocusable=false
     private var originalClickable=false
+    private var openSerial=0L
+    private var openLayoutRequested=false
+    private var openLayoutTask:Runnable?=null
+    private var openLayoutWatchdog:Runnable?=null
+    private var onOpenLayoutMiss:(()->Unit)?=null
+    private var openTopWidth=0;private var openTopHeight=0
+    private var openBottomWidth=0;private var openBottomHeight=0
     val active:Boolean get()=!disposed&&child!=null&&state==State.OPEN
     val hidden:Boolean get()=!disposed&&child!=null&&state!=State.OPEN
     val priming:Boolean get()=!disposed&&state==State.PRIME
@@ -73,7 +80,10 @@ internal class ReaderRetainedMenuComposition(private val host:FrameLayout,
                 onDispose{bodyActive=false}
             }
             content(pass==State.PRIME)
-            SideEffect{bodyCommits++}
+            SideEffect{
+                bodyCommits++
+                if(pass==State.OPEN&&state==State.OPEN&&!disposed)requestOpenLayoutAfterCommit()
+            }
         }
         SideEffect {
             outerCommits++
@@ -132,23 +142,92 @@ internal class ReaderRetainedMenuComposition(private val host:FrameLayout,
     }
     /** Inactive apply must already have completed, with no extra hidden body
      * or outer commits. On a racing tap callers dispose and use original mount. */
-    fun activate():Boolean {
+    fun activate(onLayoutMiss:()->Unit):Boolean {
         val view=child?.view ?:return false
         if(!readerRetainedMenuReuseAllowed(disposed,state==State.INACTIVE,inactiveApplied,bodyActive,view.isAttachedToWindow,
             view.isShown,view.importantForAccessibility==View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS,
             bodyCommits-parkedBodyCommits,outerCommits-parkedOuterCommits,host.childCount))return false
         log(3,"reuse=1 hiddenMs=${SystemClock.uptimeMillis()-parkedAt} hiddenBodyDelta=${bodyCommits-parkedBodyCommits} hiddenOuterDelta=${outerCommits-parkedOuterCommits}")
         host.removeCallbacks(timeout)
-        inactiveApplied=false;state=State.OPEN
+        inactiveApplied=false
+        cancelOpenLayout()
+        openSerial++
+        openLayoutRequested=false;openTopWidth=0;openTopHeight=0;openBottomWidth=0;openBottomHeight=0
+        onOpenLayoutMiss=onLayoutMiss
+        state=State.OPEN
         view.importantForAccessibility=originalImportance
         view.isFocusable=originalFocusable;view.isClickable=originalClickable
         view.visibility=View.VISIBLE
-        view.requestLayout()
+        // Request the real parent traversal after OPEN was actually applied,
+        // not here while a retained fixed-size subtree is still inactive.
         return true
+    }
+    private fun hasOpenMeasurements():Boolean=openTopWidth>0&&openTopHeight>0&&openBottomWidth>0&&openBottomHeight>0
+    fun noteOpenSize(top:Boolean,width:Int,height:Int) {
+        if(!active)return
+        if(top){openTopWidth=width;openTopHeight=height}
+        else {openBottomWidth=width;openBottomHeight=height}
+        if(hasOpenMeasurements()&&openLayoutWatchdog!=null) {
+            openLayoutWatchdog?.let{host.removeCallbacks(it)};openLayoutWatchdog=null
+            log(9,"openMeasured=1 top=${openTopWidth}x${openTopHeight} bottom=${openBottomWidth}x${openBottomHeight}")
+        }
+    }
+    private fun cancelOpenLayout() {
+        openLayoutTask?.let{host.removeCallbacks(it)};openLayoutTask=null
+        openLayoutWatchdog?.let{host.removeCallbacks(it)};openLayoutWatchdog=null
+        onOpenLayoutMiss=null
+    }
+    /**
+     * Compose fixed-size internal remeasurement can be scheduled by invalidate
+     * instead of parent requestLayout. The existing optical admission withholds
+     * dispatchDraw, which would otherwise service that pending layout. Issue
+     * one actual public Android layout request AFTER OPEN composition applies.
+     * Do not draw a hidden surrogate, set measured rails, or extend deadline.
+     */
+    private fun requestOpenLayoutAfterCommit() {
+        if(openLayoutRequested||!active)return
+        openLayoutRequested=true
+        val serial=openSerial
+        val view=child?.view?:return
+        if(hasOpenMeasurements()){
+            log(9,"openMeasured=1 layoutAlready=1 top=${openTopWidth}x${openTopHeight} bottom=${openBottomWidth}x${openBottomHeight}")
+            return
+        }
+        fun valid()=active&&openSerial==serial&&child?.view===view&&view.parent===host&&
+            host.isAttachedToWindow&&host.isShown&&view.isAttachedToWindow&&view.isShown
+        val task=Runnable {
+            openLayoutTask=null
+            if(!valid())return@Runnable
+            if(hasOpenMeasurements()){
+                log(9,"openMeasured=1 layoutAlready=1 top=${openTopWidth}x${openTopHeight} bottom=${openBottomWidth}x${openBottomHeight}")
+                return@Runnable
+            }
+            // The actual attached ComposeView owns exactly one native owner
+            // view. Force same-spec measurement on BOTH levels; normal parent
+            // layout supplies real bounds and callbacks, never prime geometry.
+            val composeOwner=if(view.childCount==1)view.getChildAt(0) else null
+            if(composeOwner!=null&&composeOwner.parent===view&&composeOwner.isAttachedToWindow) {
+                composeOwner.forceLayout();view.forceLayout();host.forceLayout()
+                view.requestLayout();host.requestLayout()
+                log(9,"layoutRequested=1 openSerial=$serial")
+            } else log(9,"layoutRequested=0 openSerial=$serial")
+            val watchdog=Runnable {
+                openLayoutWatchdog=null
+                if(valid()&&!hasOpenMeasurements()) {
+                    log(10,"retainedLayoutMiss=1 top=${openTopWidth}x${openTopHeight} bottom=${openBottomWidth}x${openBottomHeight}")
+                    onOpenLayoutMiss?.invoke()
+                }
+            }
+            openLayoutWatchdog=watchdog
+            host.postDelayed(watchdog,160L)
+        }
+        openLayoutTask=task
+        if(!host.post(task))openLayoutTask=null
     }
     /** Actual native controller must be cleared by caller before parking. */
     fun park() {
         if(disposed||child==null)return
+        cancelOpenLayout()
         child?.view?.let(::hide)
         inactiveApplied=false
         state=State.INACTIVE
@@ -157,7 +236,7 @@ internal class ReaderRetainedMenuComposition(private val host:FrameLayout,
     }
     fun dispose() {
         if(disposed)return
-        disposed=true;host.removeCallbacks(timeout)
+        disposed=true;host.removeCallbacks(timeout);cancelOpenLayout()
         val old=child;child=null
         old?.dispose()
         state=State.INACTIVE
