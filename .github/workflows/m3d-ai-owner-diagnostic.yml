@@ -1,0 +1,108 @@
+name: AI Nav3 Owner Diagnostic Only (NOT RELEASE)
+on:
+  push:
+    branches: [gate/m3d-ai-owner-diagnostics-20261231]
+permissions:
+  contents: read
+concurrency:
+  group: m3d-ai-owner-diagnostics
+  cancel-in-progress: false
+jobs:
+  compile-and-unit:
+    if: github.repository == 'onestao/legado' && github.ref_name == 'gate/m3d-ai-owner-diagnostics-20261231'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify immutable candidate scope
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = 3f981d631b691b093f9c52dc2ca06c29e495d94b
+
+          mkdir -p m3d-integration-results
+          git rev-parse HEAD HEAD^{tree} > m3d-integration-results/identity.txt
+          git diff --name-status 3f981d631b691b093f9c52dc2ca06c29e495d94b HEAD > m3d-integration-results/scope.txt
+          git diff --check 3f981d631b691b093f9c52dc2ca06c29e495d94b HEAD
+          # Before publishing candidate, root replaces this marker with exact reviewed
+          # path + blob identities. Fail closed until the scope is fully sealed.
+          test -f .github/scripts/m3d-ai-owner-diagnostic-expected.json
+          python3 - <<'PY'
+          import json, subprocess, pathlib
+          path = pathlib.Path('.github/scripts/m3d-ai-owner-diagnostic-expected.json')
+          expected = json.loads(path.read_text())
+          actual = subprocess.check_output(['git','diff','--name-only','3f981d631b691b093f9c52dc2ca06c29e495d94b','HEAD'],text=True).splitlines()
+          assert set(actual) == set(expected) | {str(path)}
+          for f, sha in expected.items():
+              got = subprocess.check_output(['git','rev-parse','HEAD:'+f],text=True).strip()
+              assert got == sha, f
+          PY
+      - uses: actions/setup-java@v4
+        id: native_qa_java
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - name: Install exact build SDK; do not download emulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT=${ANDROID_SDK_ROOT:-$ANDROID_HOME}
+          SM=$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager | sort -V | tail -1)
+          test -x "$SM"
+          if [ ! -f "$SDK_ROOT/platforms/android-37.0/android.jar" ] || [ ! -x "$SDK_ROOT/build-tools/37.0.0/aapt" ]; then
+            "$SM" --sdk_root="$SDK_ROOT" "platforms;android-37.0" "build-tools;37.0.0"
+          fi
+          bash ./gradlew --version > m3d-integration-results/gradle-version.txt
+          grep -Fxq "Gradle 9.3.1" m3d-integration-results/gradle-version.txt
+      - name: Resolve complete actual application graph
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash ./gradlew :app:dependencies --configuration appDebugRuntimeClasspath --console=plain > m3d-integration-results/runtime-graph.txt
+          ! grep -q 'FAILED' m3d-integration-results/runtime-graph.txt
+      - name: Observe five exact existing AI tests with bounded actual owner receipts
+        shell: bash
+        env:
+          NATIVE_QA_JAVA_HOME: ${{ steps.native_qa_java.outputs.path }}
+          ROBOLECTRIC_REPO_URL: https://maven-central.storage-download.googleapis.com/maven2
+        run: |
+          set -euo pipefail
+          # Candidate pure compile and existing plugin API tests, no release/signing keys.
+          # Include actual migrated-path unit tests in the same Gradle invocation.
+          # Additional theme tests are added after peer source review.
+          IDENTITY=(-Pabi=x86_64 -PRELEASE_STORE_FILE=ci-debug.keystore -PRELEASE_STORE_PASSWORD=legado-ci-debug -PRELEASE_KEY_ALIAS=legado-ci-debug -PRELEASE_KEY_PASSWORD=legado-ci-debug)
+          NATIVE=(-PnativeQaResources=true "-Porg.gradle.java.installations.paths=$NATIVE_QA_JAVA_HOME")
+          COMMON=(--continue --console=plain --no-daemon --max-workers=2 --build-cache --stacktrace '-Dorg.gradle.jvmargs=-XX:+UseParallelGC -Xmx4g -Xms256m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8')
+          FILTERS=(--tests "*NativeAiProviderPresetTest.materialActualPresetSearchCancelAndEditableSave" --tests "*NativeAiProviderPresetTest.actualPresetLocalFetchAndStaleSelectionDoesNotRetarget" --tests "*NativeAiBatchDeleteTest.materialModelBatchSelectionAndScopedDelete" --tests "*NativeAiBatchDeleteTest.materialProviderBatchSelectionAndExactDelete" --tests "*NativeAiBatchDeleteTest.miuixProviderBatchSelectionAndExactDelete")
+          set +e
+          bash ./gradlew :app:testAppDebugUnitTest "${FILTERS[@]}" "${IDENTITY[@]}" "${NATIVE[@]}" "${COMMON[@]}" 2>&1 | tee m3d-integration-results/compile.log
+          status=${PIPESTATUS[0]}
+          set -e
+          if (( status != 0 )) && grep -q 'Received status code 429 from server' m3d-integration-results/compile.log && grep -q 'nativeruntime-dist-compat-1.0.16.jar' m3d-integration-results/compile.log && test "$(grep -c '^> Task .* FAILED$' m3d-integration-results/compile.log)" = 1 && grep -qx '> Task :app:testAppDebugUnitTest FAILED' m3d-integration-results/compile.log; then
+            sleep 20
+            # Retry only exact unit task once in same runner, not application compile.
+            bash ./gradlew :app:testAppDebugUnitTest "${FILTERS[@]}" "${IDENTITY[@]}" "${NATIVE[@]}" "${COMMON[@]}" 2>&1 | tee m3d-integration-results/unit-retry.log
+          elif (( status != 0 )); then
+            exit "$status"
+          fi
+          printf '%s\n' 'AI_OWNER_DIAGNOSTIC_ONLY_NOT_DEVICE_OR_RELEASE' > m3d-integration-results/compile-status.txt
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ai-owner-diagnostics-results-NOT-RELEASE
+          path: |
+            m3d-integration-results/
+            modules/tts-plugin-api/build/test-results/
+            app/build/test-results/
+          if-no-files-found: error
+          retention-days: 7

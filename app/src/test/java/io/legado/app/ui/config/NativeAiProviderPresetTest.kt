@@ -89,7 +89,8 @@ class NativeAiProviderPresetTest {
         AppConfig.aiAskModelId = oldModel.id
     }
 
-    private class Host(private val owner: ActivityController<out AppCompatActivity>) : AutoCloseable {
+    private class Host(private val owner: ActivityController<out AppCompatActivity>,
+        private val ownerTrace: NativeAiRealSemantics.OwnerTrace) : AutoCloseable {
         val activity get() = owner.get()
         private val root get() = activity.window.decorView
         private val frame = Bitmap.createBitmap(390, 820, Bitmap.Config.ARGB_8888)
@@ -170,7 +171,11 @@ class NativeAiProviderPresetTest {
                     System.out.flush()
                 }
                 pump()
-                if (condition()) return
+                if (condition()) {
+                    if (label == "actual selected model tab and measured fetch control")
+                        ownerTrace.report(activity, "model-settled")
+                    return
+                }
                 Thread.sleep(8)
             }
             // Bounded diagnostic only: never dump editable credential values,
@@ -178,6 +183,7 @@ class NativeAiProviderPresetTest {
             val geometry = runCatching { NativeAiRealSemantics.diagnostics(activity) +
                 ";selectedModelTab=${selectedModelTab()};modal=${modalShowing()}" }
                 .getOrElse { "diagnostic-unavailable:${it.javaClass.simpleName}" }
+            ownerTrace.report(activity, "failure")
             fail("Actual provider fixture did not reach $label ($geometry)")
         }
         private fun anchor(modal: Boolean, tag: String) = page(modal)?.let { view ->
@@ -200,7 +206,8 @@ class NativeAiProviderPresetTest {
                 label = label, tagged = tag)
             await("actual exact tagged label action $tag") { actual() != null }
             if (opensModal) transition = true
-            assertTrue(checkNotNull(actual())())
+            val category = if (tag.startsWith("ai-provider-row-")) "provider-row" else "other"
+            assertTrue(ownerTrace.invoke(activity, category, checkNotNull(actual())))
         }
         fun clickTag(modal: Boolean, tag: String, opensModal: Boolean = false) {
             fun actual(): (() -> Boolean)? {
@@ -209,7 +216,12 @@ class NativeAiProviderPresetTest {
             }
             await("clickable $tag") { actual() != null }
             if (opensModal || modal) transition = true
-            assertTrue(checkNotNull(actual())())
+            val category = when (tag) {
+                "ai-provider-model-tab" -> "model-tab"
+                "ai-provider-save-action" -> "save"
+                else -> "other"
+            }
+            assertTrue(ownerTrace.invoke(activity, category, checkNotNull(actual())))
         }
         fun clickText(modal: Boolean, label: String, opensModal: Boolean = false, long: Boolean = false) {
             fun actual(): (() -> Boolean)? {
@@ -261,6 +273,7 @@ class NativeAiProviderPresetTest {
             }
         }
         override fun close() {
+            ownerTrace.report(activity, "close")
             dialog()?.takeIf { it.isShowing }?.dismiss()
             owner.pause().stop().destroy()
             frame.recycle()
@@ -291,7 +304,8 @@ class NativeAiProviderPresetTest {
         assertNull(key("http://api.openai.com/v1"))
         assertNull(key("https://user:secret@fixture.invalid/v1"))
         assertNull(key("https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"))
-        Host(Robolectric.buildActivity(AiProviderManageActivity::class.java).setup()).use { manage ->
+        val ownerTrace = NativeAiRealSemantics.OwnerTrace()
+        Host(Robolectric.buildActivity(AiProviderManageActivity::class.java).setup(), ownerTrace).use { manage ->
             // The original provider opens inside the same host; search remains
             // the same real NavEntry when the clean editor returns.
             manage.awaitListActive()
@@ -412,7 +426,8 @@ class NativeAiProviderPresetTest {
         MockWebServer().use { server ->
             val baseUrl = server.url("/v1").toString()
             val intent = Intent(app, AiProviderEditActivity::class.java).putExtra(AiProviderEditActivity.EXTRA_PRESET_ID, local.id)
-            Host(Robolectric.buildActivity(AiProviderEditActivity::class.java, intent).setup()).use { edit ->
+            val ownerTrace = NativeAiRealSemantics.OwnerTrace()
+            Host(Robolectric.buildActivity(AiProviderEditActivity::class.java, intent).setup(), ownerTrace).use { edit ->
                 edit.await("direct editor actual config and Save viewport") {
                     edit.configPaneReady()
                 }

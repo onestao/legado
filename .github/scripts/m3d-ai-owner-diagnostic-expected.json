@@ -1,0 +1,5 @@
+{
+  ".github/workflows/m3d-ai-owner-diagnostic.yml": "3f7207f4a08621a1a54c22f481789a54b09cfcb6",
+  "app/src/test/java/io/legado/app/ui/config/NativeAiBatchDeleteTest.kt": "3c414dcc9adadef341c91a5d72a4585439c3cbd5",
+  "app/src/test/java/io/legado/app/ui/config/NativeAiProviderPresetTest.kt": "1144679d888311fd54b2c1b002e2c4900415a093"
+}
