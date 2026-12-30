@@ -112,6 +112,108 @@ test "$(grep -cE '^[[:space:]]*E: instrumentation([[:space:]]|$)' "$OUT/test-man
 I=$(awk '/^[[:space:]]*E: instrumentation([[:space:]]|$)/ {p=1;next} p && /^[[:space:]]*E: / {p=0} p {print}' "$OUT/test-manifest.txt")
 grep -Eq 'android:name\([^)]*\)="androidx\.test\.runner\.AndroidJUnitRunner"' <<< "$I"
 grep -Eq 'android:targetPackage\([^)]*\)="io\.legado\.app\.tts\.test"' <<< "$I"
+phase emulator-loader
+test -c /dev/kvm
+if ! test -r /dev/kvm || ! test -w /dev/kvm; then sudo setfacl -m "u:$(id -un):rw" /dev/kvm; fi
+test -r /dev/kvm; test -w /dev/kvm
+QEMU="$SDK_ROOT/emulator/qemu/linux-x86_64/qemu-system-x86_64"; test -x "$QEMU"
+SDK_LOADER="$SDK_ROOT/emulator/lib64/qt/lib:$SDK_ROOT/emulator/lib64/vulkan:$SDK_ROOT/emulator/lib64/gles_angle:$SDK_ROOT/emulator/lib64"
+cat /etc/os-release > "$OUT/runner-os.txt"
+env LD_LIBRARY_PATH="$SDK_LOADER" ldd "$QEMU" > "$OUT/qemu-ldd-before.txt" 2>&1
+env LD_LIBRARY_PATH="$SDK_LOADER" ldd "$EMU" > "$OUT/emulator-ldd-before.txt" 2>&1
+loader_hold() { printf 'HOLD_EMULATOR_LOADER: %s\n' "$1" | tee "$OUT/loader-preflight-error.txt" "$OUT/device-status.txt" >&2; exit 1; }
+missing_loader=$(awk '/=>[[:space:]]+not found/{print $1}' "$OUT/"*-ldd-before.txt | sort -u)
+printf '%s\n' "${missing_loader:-none}" | tee "$OUT/loader-missing-libraries.txt"
+if [[ -n "$missing_loader" ]]; then
+  test "$missing_loader" = libpulse.so.0 || loader_hold "Unknown missing native libraries: $missing_loader"
+  # Actual previous job failed while refreshing every apt index. Resolve only the
+  # known Ubuntu Noble amd64 package against official signed main metadata.
+  phase loader-libpulse-metadata
+  grep -Fxq 'ID=ubuntu' /etc/os-release || loader_hold 'Runner is not Ubuntu'
+  grep -Fxq 'VERSION_CODENAME=noble' /etc/os-release || loader_hold 'Runner is not Noble'
+  test "$(dpkg --print-architecture)" = amd64 || loader_hold 'Runner is not amd64'
+  if dpkg-query -W -f='${Status}\n' libpulse0:amd64 2>/dev/null | grep -Fxq 'install ok installed'; then
+    loader_hold 'libpulse0 is installed but loader cannot find it; do not overwrite an unexplained installation'
+  fi
+  apt-cache policy libpulse0:amd64 | tee "$OUT/libpulse-existing-apt-policy.txt"
+  KEYRING=/usr/share/keyrings/ubuntu-archive-keyring.gpg
+  command -v gpgv >/dev/null && test -r "$KEYRING" || loader_hold 'Ubuntu archive signature verifier/keyring unavailable'
+  BASE=https://archive.ubuntu.com/ubuntu
+  L=$(mktemp -d "$RUNNER_TEMP/m3d-libpulse-XXXXXX")
+  curl --fail --location --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 15 --max-time 45 --retry 0 \
+    "$BASE/dists/noble-updates/InRelease" -o "$OUT/libpulse-noble-updates.InRelease" || loader_hold 'Cannot fetch official InRelease'
+  gpgv --keyring "$KEYRING" "$OUT/libpulse-noble-updates.InRelease" 2>&1 | tee "$OUT/libpulse-release-signature.txt" || loader_hold 'Official InRelease signature verification failed'
+  # Parse only clear-signed metadata after successful verification. No trust override.
+  python3 - "$OUT/libpulse-noble-updates.InRelease" <<'PYMETA' > "$OUT/libpulse-index-identity.txt"
+import datetime,email.utils,pathlib,re,sys
+s=pathlib.Path(sys.argv[1]).read_text()
+assert s.startswith('-----BEGIN PGP SIGNED MESSAGE-----\n')
+s=s.split('\n\n',1)[1].split('\n-----BEGIN PGP SIGNATURE-----',1)[0]
+s='\n'.join(x[2:] if x.startswith('- ') else x for x in s.split('\n'))
+fields=dict(re.findall(r'^([A-Za-z-]+):[ \t]*(.*?)$',s,re.M))
+assert fields['Origin']=='Ubuntu' and fields['Label']=='Ubuntu'
+assert fields['Suite']=='noble-updates' and fields['Codename']=='noble' and fields['Version']=='24.04'
+now=datetime.datetime.now(datetime.timezone.utc)
+date=email.utils.parsedate_to_datetime(fields['Date'])
+assert datetime.timedelta(days=-1) <= now-date <= datetime.timedelta(days=7)
+if fields.get('Valid-Until'):
+    assert now<=email.utils.parsedate_to_datetime(fields['Valid-Until'])
+rows=re.findall(r'^ ([0-9a-f]{64})\s+(\d+)\s+main/binary-amd64/Packages\.xz$',s,re.M)
+assert len(rows)==1
+h,n=rows[0]
+assert 0<int(n)<16_000_000
+print(h,n)
+PYMETA
+  read -r ih isize < "$OUT/libpulse-index-identity.txt"
+  curl --fail --location --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 15 --max-time 75 --retry 0 \
+    "$BASE/dists/noble-updates/main/binary-amd64/by-hash/SHA256/$ih" -o "$L/Packages.xz" || loader_hold 'Cannot fetch signed main/amd64 by-hash index'
+  test "$(stat -c %s "$L/Packages.xz")" = "$isize" || loader_hold 'Signed package index size mismatch'
+  printf '%s  %s\n' "$ih" "$L/Packages.xz" | sha256sum -c - | tee "$OUT/libpulse-index-sha256.txt" || loader_hold 'Signed package index SHA mismatch'
+  python3 - "$L/Packages.xz" <<'PYPKG' | tee "$OUT/libpulse-package-index-record.txt"
+import lzma,sys
+rows=[r for r in lzma.open(sys.argv[1],'rt').read().split('\n\n') if r.startswith('Package: libpulse0\n')]
+assert len(rows)==1
+r=rows[0]
+d=dict(line.split(': ',1) for line in r.splitlines() if ': ' in line and not line.startswith(' '))
+assert d['Architecture']=='amd64'
+assert d['Version']=='1:16.1+dfsg1-2ubuntu10.1'
+assert d['Filename']=='pool/main/p/pulseaudio/libpulse0_16.1+dfsg1-2ubuntu10.1_amd64.deb'
+assert d['Size']=='292098'
+assert d['SHA256']=='b8d52aa6c2f74ae99e749c9f98d6ad2dbf924fd422371ac469725245cdd919fc'
+print(r)
+PYPKG
+  DEB="$L/libpulse0_16.1+dfsg1-2ubuntu10.1_amd64.deb"
+  curl --fail --location --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 15 --max-time 45 --retry 0 \
+    "$BASE/pool/main/p/pulseaudio/libpulse0_16.1+dfsg1-2ubuntu10.1_amd64.deb" -o "$DEB" || loader_hold 'Cannot fetch exact official libpulse0 package'
+  test "$(stat -c %s "$DEB")" = 292098 || loader_hold 'libpulse0 package size mismatch'
+  printf '%s  %s\n' b8d52aa6c2f74ae99e749c9f98d6ad2dbf924fd422371ac469725245cdd919fc "$DEB" | sha256sum -c - | tee "$OUT/libpulse-deb-sha256.txt" || loader_hold 'libpulse0 package SHA mismatch'
+  test "$(dpkg-deb -f "$DEB" Package)" = libpulse0 || loader_hold 'Wrong package name'
+  test "$(dpkg-deb -f "$DEB" Architecture)" = amd64 || loader_hold 'Wrong package architecture'
+  test "$(dpkg-deb -f "$DEB" Version)" = '1:16.1+dfsg1-2ubuntu10.1' || loader_hold 'Wrong package version'
+  dpkg-deb -f "$DEB" Package Version Architecture Depends > "$OUT/libpulse-deb-metadata.txt"
+  phase loader-libpulse-install
+  # Resolve any genuinely missing dependencies using the runner's existing signed apt
+  # indexes. No global apt-get update, no untrusted repository/force/dependency bypass.
+  OPTS=(--no-install-recommends --no-remove -o Acquire::Retries=0 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o APT::Get::AllowUnauthenticated=false -o Acquire::AllowInsecureRepositories=false -o Dpkg::Use-Pty=0)
+  timeout 45 sudo apt-get -s "${OPTS[@]}" install "$DEB" 2>&1 | tee "$OUT/libpulse-install-plan.txt" || loader_hold 'Existing apt indexes cannot resolve verified package dependencies'
+  if grep -Eq '^Remv |^Inst [^ ]+[[:space:]]+\[' "$OUT/libpulse-install-plan.txt"; then loader_hold 'Package plan unexpectedly removes or upgrades existing packages'; fi
+  grep -Eq '^Inst libpulse0(:amd64)? ' "$OUT/libpulse-install-plan.txt" || loader_hold 'No libpulse0 installation in apt plan'
+  timeout 120 sudo apt-get -y "${OPTS[@]}" install "$DEB" 2>&1 | tee "$OUT/libpulse-install.log" || loader_hold 'Single bounded verified libpulse0 installation failed'
+  dpkg-query -W -f='${Status}|${Version}|${Architecture}\n' libpulse0:amd64 | tee "$OUT/libpulse-package.txt"
+  grep -Fxq 'install ok installed|1:16.1+dfsg1-2ubuntu10.1|amd64' "$OUT/libpulse-package.txt" || loader_hold 'Installed libpulse0 identity mismatch'
+fi
+phase emulator-loader-recheck
+env LD_LIBRARY_PATH="$SDK_LOADER" ldd "$QEMU" > "$OUT/qemu-ldd-after.txt"
+env LD_LIBRARY_PATH="$SDK_LOADER" ldd "$EMU" > "$OUT/emulator-ldd-after.txt"
+if grep -F 'not found' "$OUT/"*-ldd-after.txt; then loader_hold 'Native libraries remain missing after bounded preflight'; fi
+"$EMU" -version | tee "$OUT/emulator-version.txt"; "$EMU" -accel-check | tee "$OUT/accel.txt"
+"$ADB" version > "$OUT/adb-version.txt"
+python3 - "$OUT/emulator-version.txt" <<'PY'
+import pathlib,re,sys
+s=pathlib.Path(sys.argv[1]).read_text()
+m=re.search(r'Android emulator version (\d+)\.(\d+)\.(\d+)',s)
+assert m and tuple(map(int,m.groups())) >= (35,4,9)
+PY
 phase image-preflight
 W=$(mktemp -d "$RUNNER_TEMP/m3d-home-XXXXXX"); Z=$W/x86_64-36_r02.zip
 IMG="$SDK_ROOT/system-images/android-36/default/x86_64"
@@ -159,31 +261,6 @@ grep -Eq '^SystemImage.Abi[[:space:]]*=[[:space:]]*x86_64$' "$OUT/sdk-image-sour
 mkdir -p "$(dirname "$IMG")"
 if test -e "$IMG"; then mv "$IMG" "$W/preinstalled-image"; fi
 mv "$W/extract/x86_64" "$IMG"; rm "$Z"
-phase emulator-loader
-test -c /dev/kvm
-if ! test -r /dev/kvm || ! test -w /dev/kvm; then sudo setfacl -m "u:$(id -un):rw" /dev/kvm; fi
-test -r /dev/kvm; test -w /dev/kvm
-QEMU="$SDK_ROOT/emulator/qemu/linux-x86_64/qemu-system-x86_64"; test -x "$QEMU"
-SDK_LOADER="$SDK_ROOT/emulator/lib64/qt/lib:$SDK_ROOT/emulator/lib64/vulkan:$SDK_ROOT/emulator/lib64/gles_angle:$SDK_ROOT/emulator/lib64"
-cat /etc/os-release > "$OUT/runner-os.txt"
-env LD_LIBRARY_PATH="$SDK_LOADER" ldd "$QEMU" > "$OUT/qemu-ldd-before.txt" 2>&1
-env LD_LIBRARY_PATH="$SDK_LOADER" ldd "$EMU" > "$OUT/emulator-ldd-before.txt" 2>&1
-if grep -Eq 'libpulse\.so\.0[[:space:]]+=>[[:space:]]+not found' "$OUT/"*-ldd-before.txt; then
-  timeout 180 sudo apt-get update
-  timeout 180 sudo apt-get install -y --no-install-recommends libpulse0
-  dpkg-query -W libpulse0 > "$OUT/libpulse-package.txt"
-fi
-env LD_LIBRARY_PATH="$SDK_LOADER" ldd "$QEMU" > "$OUT/qemu-ldd-after.txt"
-env LD_LIBRARY_PATH="$SDK_LOADER" ldd "$EMU" > "$OUT/emulator-ldd-after.txt"
-if grep -F 'not found' "$OUT/"*-ldd-after.txt; then exit 1; fi
-"$EMU" -version | tee "$OUT/emulator-version.txt"; "$EMU" -accel-check | tee "$OUT/accel.txt"
-"$ADB" version > "$OUT/adb-version.txt"
-python3 - "$OUT/emulator-version.txt" <<'PY'
-import pathlib,re,sys
-s=pathlib.Path(sys.argv[1]).read_text()
-m=re.search(r'Android emulator version (\d+)\.(\d+)\.(\d+)',s)
-assert m and tuple(map(int,m.groups())) >= (35,4,9)
-PY
 phase namespace-isolation
 NS=m3d-home-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-$$
 sudo ip netns add "$NS"
