@@ -172,11 +172,14 @@ object SpeechRouteSanitizer {
 
     internal fun isStructurallyValidPluginRoute(
         route: SpeechRoute,
+        dynamicCatalog: Boolean = false,
         groups: () -> List<SpeechVoiceEngineGroup>
     ): Boolean {
         // File-plugin imports/updates/removals may temporarily hide an exact speaker.
         // Stored routes remain untouched; strict playback and explicit selection use availability.
         if (io.legado.app.help.readaloud.plugin.TtsPluginManager.isFileEngineCode(route.engineValue)) return true
+        // Dynamic presence is availability, not structural validity of a historical binding.
+        if (dynamicCatalog) return true
         // A suppressed voice can disappear from a dynamic catalog refresh. Keep
         // the stored binding as intentionally unavailable, never rewrite it.
         if (route.toneID.isNotBlank() &&
@@ -191,7 +194,8 @@ object SpeechRouteSanitizer {
     private fun isValid(route: SpeechRoute, httpTtsList: List<HttpTTS>): Boolean {
         if (!route.isConfigured) return true
         if (route.engineType == SpeechRoute.ENGINE_PLUGIN) {
-            return isStructurallyValidPluginRoute(route) {
+            return isStructurallyValidPluginRoute(route, dynamicCatalog =
+                io.legado.app.help.readaloud.plugin.TtsPluginManager.isDynamicCatalog(route.engineValue)) {
                 SpeechVoiceCatalogRepository.pluginGroups(includeDisabled = true, includeSuppressedSpeakers = true)
             }
         }

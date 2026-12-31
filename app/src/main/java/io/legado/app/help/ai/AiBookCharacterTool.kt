@@ -19,8 +19,7 @@ import io.legado.app.help.readaloud.ReadAloudConfigChangeNotifier
 import io.legado.app.help.readaloud.speech.CharacterCastingBatch
 import io.legado.app.help.readaloud.speech.SpeechRoute
 import io.legado.app.help.readaloud.speech.SpeechRouteSanitizer
-import io.legado.app.help.readaloud.speech.SpeechVoiceAssigner
-import io.legado.app.help.readaloud.speech.PreparedCastingCatalog
+import io.legado.app.help.readaloud.speech.BookRoleCastingPlan
 import io.legado.app.help.readaloud.speech.SpeechVoiceCatalogParser
 import io.legado.app.help.readaloud.speech.SpeechVoiceGroupRepository
 import kotlinx.coroutines.Dispatchers.IO
@@ -244,6 +243,7 @@ object AiBookCharacterTool {
         put("emotionName", stringProp("可选，默认情绪名。"))
         put("emotionTag", stringProp("可选，默认情绪标志。"))
         put("overwrite", booleanProp("兼容旧调用；即使为 true 也不会覆盖已有配音或手动默认。"))
+        castingRequestProps(this)
     }
 
     private fun batchAssignCharacterSpeechRoutesDefinition() = function(
@@ -253,6 +253,7 @@ object AiBookCharacterTool {
         bookProps(this)
         put("autoCreatedOnly", booleanProp("可选，只处理 AI 自动创建角色。"))
         put("limit", intProp("可选，最多处理数量，默认 200。"))
+        castingRequestProps(this)
     }
 
     private fun clearCharacterSpeechRoutesDefinition() = function(
@@ -695,6 +696,38 @@ object AiBookCharacterTool {
         })
     }
 
+    // Optional exact scope only. Unknown IDs/keys are rejected by the guarded
+    // pool, never treated as an implicit broadening of the default scope.
+    private fun castingRequest(args: JSONObject?): BookRoleCastingPlan.Request {
+        fun strings(key: String): List<String> {
+            val raw = args?.optString(key).orEmpty()
+            if (raw.isBlank()) return emptyList()
+            val array = JSONArray(raw)
+            require(array.length() <= 500)
+            return (0 until array.length()).map { index ->
+                (array.get(index) as? String)?.takeIf { it.isNotBlank() && it.length <= 500 }
+                    ?: error("配音范围必须为确切的本地标识。")
+            }
+        }
+        return BookRoleCastingPlan.Request(
+            allowReuse = args?.optBoolean("allowReuse",false) == true,
+            selectedGroupIds = strings("selectedGroupIdsJson").toSet(),
+            preferSelectedGroups = args?.optBoolean("preferSelectedGroups",false) == true,
+            selectedGroupsOnly = args?.optBoolean("selectedGroupsOnly",false) == true,
+            excludedVoiceKeys = strings("excludedVoiceKeysJson").toSet(),
+            preferredTags = strings("preferredTagsJson").also { require(it.size <= 12) }
+        )
+    }
+
+    private fun castingRequestProps(props: JSONObject) {
+        props.put("allowReuse",booleanProp("仅用户明确允许时复用音色，默认 false。"))
+        props.put("selectedGroupIdsJson",stringProp("可选，已启用分组的确切 ID 字符串 JSON 数组。"))
+        props.put("preferSelectedGroups",booleanProp("优先所选分组而非限制；默认 false。"))
+        props.put("selectedGroupsOnly",booleanProp("仅用户明确要求限定分组；空分组不会扩大范围。"))
+        props.put("excludedVoiceKeysJson",stringProp("可选，确切已核验音色目录 key 的 JSON 数组；同物理音色别名一并排除。"))
+        props.put("preferredTagsJson",stringProp("可选，用户明确选择的最多 12 个音色标签。"))
+    }
+
     private suspend fun assignCharacterSpeechRoute(args: JSONObject?): String = withContext(IO) {
         val book = resolveBook(args) ?: return@withContext errorJson("未找到书籍")
         val character = resolveCharacter(characterKey(book), args)
@@ -710,21 +743,7 @@ object AiBookCharacterTool {
         }
         val updated = try {
             if (args?.optBoolean("autoAssign", false) == true) {
-                val prepared = PreparedCastingCatalog.prepare()
-                appDb.runInTransaction(Callable {
-                    val fresh = appDb.bookCharacterDao.getCharacter(character.id)
-                    check(fresh != null && fresh.bookUrl == character.bookUrl &&
-                        fresh.entityUuid == character.entityUuid &&
-                        fresh.speechRouteJson == character.speechRouteJson &&
-                        fresh.voiceBindingPolicy == character.voiceBindingPolicy &&
-                        fresh.mayAutoAssignVoice()) { "角色配音已变化，请重新编辑。" }
-                    val route = SpeechVoiceAssigner.selectRoute(fresh, prepared.validGroupsAtCommit(),
-                        appDb.bookCharacterDao.characters(fresh.bookUrl))
-                    require(route.isConfigured) { "没有可用发言人或配音参数为空" }
-                    fresh.copy(speechRouteJson = route.toJson(), updatedAt = System.currentTimeMillis()).also {
-                        appDb.bookCharacterDao.updateCharacter(it)
-                    }
-                })
+                CharacterCastingBatch.assignOne(character,castingRequest(args))
             } else {
                 val route = routeFromArgs(args, SpeechRoute.SOURCE_MANUAL)
                 require(route.isConfigured) { "没有可用发言人或配音参数为空" }
@@ -754,7 +773,13 @@ object AiBookCharacterTool {
         if (bookKey.isBlank()) return@withContext errorJson("请先打开这本书的角色管理")
         val autoCreatedOnly = args?.optBoolean("autoCreatedOnly", false) ?: false
         val limit = (args?.optInt("limit", 200) ?: 200).coerceIn(1, 500)
-        val plan = CharacterCastingBatch.execute(bookKey, limit, autoCreatedOnly).plan
+        val plan = try {
+            CharacterCastingBatch.execute(bookKey, limit, autoCreatedOnly, request = castingRequest(args)).plan
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            return@withContext errorJson(failure.localizedMessage ?: BookRoleCastingPlan.HOLD_MESSAGE)
+        }
         JSONObject().apply {
             put("ok", true)
             put("previewOnly", true)
@@ -763,7 +788,7 @@ object AiBookCharacterTool {
             put("preserved", plan.preserved)
             put("unmatched", plan.unmatched)
             put("remaining", plan.remaining)
-            put("next", "在角色管理页选择「批量配音」，查看并确认预览。")
+            put("next", "在角色管理页选择「批量配音」，按相同范围和条件重新生成并确认预览；此处未保存。")
             put("characters", JSONArray().apply {
                 plan.entries.forEach { entry ->
                     put(JSONObject().apply {

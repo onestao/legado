@@ -434,9 +434,10 @@ internal fun TtsPluginManageDialog(
         scope.launch {
             runCatching {
                 TtsPluginManager.refreshDynamicSpeakers(code)
-            }.onSuccess { count ->
-                statusMessage = "已刷新「$title」$count 个音色"
-                context.toastOnUi("已刷新 $count 个音色")
+            }.onSuccess { result ->
+                val summary = "收到 ${result.received} 个，核对 ${result.accepted} 个，跳过归属未核对 ${result.skipped} 个；保留历史目录"
+                statusMessage = "「$title」$summary（本次返回不保证完整）"
+                context.toastOnUi(summary)
             }.onFailure { err ->
                 val msg = "刷新音色失败：${err.message ?: err.javaClass.simpleName}"
                 statusMessage = msg

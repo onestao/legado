@@ -31,7 +31,16 @@ object DatabaseMigrations {
             MIGRATION_116_117,
             MIGRATION_117_118,
             MIGRATION_118_119,
+            MIGRATION_119_120,
         )
+    }
+
+    // Only additive local source/presence evidence; old rows deliberately remain unverified.
+    val MIGRATION_119_120 = object : Migration(119, 120) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            DynamicCatalogSchema.createEvidenceTables(db)
+            DynamicCatalogSchema.installRuntimeFences(db)
+        }
     }
 
     // History readers and writers already supply (record, origin). Preserve

@@ -84,16 +84,16 @@ class PluginSpeakerPolicyTest {
         store.setPluginSpeakerStatus("instance-a", "voice2", PluginSpeakerStatus.REMOVED)
         fun groups(catalog: List<TtsVoicePackSpeaker>, management: Boolean = false) =
             SpeechVoiceCatalogRepository.pluginGroups(instances, catalog, emptyList(),
-                disabledCheck = { false }, includeSuppressedSpeakers = management)
+                disabledCheck = { false }, includeSuppressedSpeakers = management, dynamicView = { null })
         val active = groups(rows)
-        assertTrue(active.first { it.engineValue == "instance-a" }.options.isEmpty())
+        assertTrue(active.none { it.engineValue == "instance-a" })
         assertEquals(listOf("voice1"), active.first { it.engineValue == "instance-b" }.options.map { it.toneID })
         assertEquals(listOf("voice1", "voice2"), groups(rows, true).first { it.engineValue == "instance-a" }.options.map { it.toneID })
         // A dynamic provider refresh may temporarily remove the descriptor; policy
         // must survive and keep it out of the active list when it reappears.
         groups(listOf(first, sibling))
         assertEquals(PluginSpeakerStatus.REMOVED, store.pluginSpeakerStatus("instance-a", "voice2"))
-        assertTrue(groups(rows).first { it.engineValue == "instance-a" }.options.isEmpty())
+        assertTrue(groups(rows).none { it.engineValue == "instance-a" })
         store.setPluginSpeakerStatus("instance-a", "voice2", PluginSpeakerStatus.ENABLED)
         assertEquals(listOf("voice2"), groups(rows).first { it.engineValue == "instance-a" }.options.map { it.toneID })
         assertEquals("二", second.name)
@@ -113,13 +113,13 @@ class PluginSpeakerPolicyTest {
         store.setPluginSpeakerStatus("provider", "one", PluginSpeakerStatus.DISABLED)
         store.setPluginSpeakerStatus("provider", "two", PluginSpeakerStatus.REMOVED)
         assertTrue(SpeechVoiceCatalogRepository.pluginGroups(emptyList(), emptyList(), listOf(provider),
-            disabledCheck = { false }).isEmpty())
+            disabledCheck = { false }, dynamicView = { null }).isEmpty())
         val managed = SpeechVoiceCatalogRepository.pluginGroups(emptyList(), emptyList(), listOf(provider),
-            disabledCheck = { false }, includeSuppressedSpeakers = true)
+            disabledCheck = { false }, includeSuppressedSpeakers = true, dynamicView = { null })
         assertEquals(listOf("one","two"), managed.single().options.map { it.toneID })
         store.setPluginSpeakerStatus("provider", "two", PluginSpeakerStatus.ENABLED)
         assertEquals(listOf("two"), SpeechVoiceCatalogRepository.pluginGroups(emptyList(), emptyList(), listOf(provider),
-            disabledCheck = { false }).single().options.map { it.toneID })
+            disabledCheck = { false }, dynamicView = { null }).single().options.map { it.toneID })
         assertEquals(2, provider.builtInSpeakers().size)
     }
 

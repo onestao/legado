@@ -55,6 +55,7 @@ internal object CharacterCastingBatch {
             field(remaining.toString())
             entries.forEach { (character, route) ->
                 field(character.id.toString())
+                field(character.entityUuid)
                 field(character.updatedAt.toString())
                 field(character.name)
                 field(character.gender)
@@ -81,55 +82,94 @@ internal object CharacterCastingBatch {
         val raw = buildString {
             fun field(value: String) { append(value.length).append(':').append(value) }
             characters.sortedBy { it.id }.forEach {
-                field(it.id.toString()); field(it.speechRouteJson); field(it.voiceBindingPolicy.toString())
+                field(it.id.toString()); field(it.entityUuid); field(it.toString())
             }
         }
         return MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it.toInt() and 0xff) }
     }
 
-    /** Call on the IO dispatcher. Rebuild the proposed changes and apply atomically. */
+    private fun revision(pool: BookRoleCastingPlan.AuthorizedPool, request: BookRoleCastingPlan.Request,
+                         roles: List<BookCharacter>, metadata: List<io.legado.app.data.entities.KnowledgeRecord>): String {
+        val raw = buildString {
+            fun field(value: String) { append(value.length).append(':').append(value) }
+            field(pool.revision.toString())
+            field(occupancyFingerprint(roles))
+            field(request.allowReuse.toString()); field(request.selectedGroupsOnly.toString())
+            field(request.preferSelectedGroups.toString())
+            field(request.selectedGroupIds.size.toString()); request.selectedGroupIds.sorted().forEach(::field)
+            field(request.excludedVoiceKeys.size.toString()); request.excludedVoiceKeys.sorted().forEach(::field)
+            field(request.preferredTags.size.toString()); request.preferredTags.forEach(::field)
+            metadata.sortedBy { it.id }.forEach { field(it.toString()) }
+        }
+        return MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+    }
+
+    /** Explicit AI single auto-assignment, always blank-only. The caller keeps
+     * its existing notification. No new catalog or provider discovery. */
+    fun assignOne(expected: BookCharacter, request: BookRoleCastingPlan.Request = BookRoleCastingPlan.Request()): BookCharacter {
+        val bookKey = expected.bookUrl
+        val pool = BookRoleCastingPlan.authorizedPool(bookKey)
+        val options = BookRoleCastingPlan.options(pool.entries,request)
+        return appDb.runInTransaction(Callable {
+            val all = appDb.bookCharacterDao.characters(bookKey)
+            val fresh = all.singleOrNull { it.id == expected.id }
+            check(fresh != null && fresh == expected && fresh.mayAutoAssignVoice() &&
+                BookCharacter.validEntityUuid(fresh.entityUuid)) { "角色配音已变化，请重新编辑。" }
+            val metadata = BookRoleCastingPlan.readRoleMetadata(bookKey)
+            pool.requireCurrent()
+            val proposal = BookRoleCastingPlan.fill(bookKey,all,setOf(BookRoleCastingPlan.roleKey(fresh)),
+                pool.entries,BookRoleCastingPlan.importedHints(bookKey,metadata),options)
+            val assigned = proposal.assignments.singleOrNull()
+                ?: error("没有符合本次策略的可用音色，未修改角色。")
+            check(assigned.row == fresh && assigned.route.isConfigured)
+            check(metadata == BookRoleCastingPlan.readRoleMetadata(bookKey))
+            pool.whileCurrent {
+                fresh.copy(speechRouteJson = assigned.route.toJson(),updatedAt = System.currentTimeMillis()).also {
+                    appDb.bookCharacterDao.updateCharacter(it)
+                }
+            }
+        })
+    }
+
+    /** Call on IO. Rebuild from this exact already verified snapshot and exact
+     * full-book rows; preview never writes. A stale token cannot apply. */
     fun execute(
         bookKey: String,
         limit: Int = 200,
         autoCreatedOnly: Boolean = false,
-        previewToken: String? = null
+        previewToken: String? = null,
+        request: BookRoleCastingPlan.Request = BookRoleCastingPlan.Request()
     ): Result {
         require(bookKey.isNotBlank())
-        val prepared = PreparedCastingCatalog.prepare()
+        val pool = BookRoleCastingPlan.authorizedPool(bookKey)
+        val options = BookRoleCastingPlan.options(pool.entries,request)
         val result = appDb.runInTransaction(Callable {
             val allCharacters = appDb.bookCharacterDao.characters(bookKey)
             val characters = allCharacters.filter { !autoCreatedOnly || it.autoCreated }
-            val occupied = allCharacters.toMutableList()
-            val eligibleGroups = prepared.validGroupsAtCommit()
-            val engines = appDb.httpTTSDao.all
-            val revision = engines.sortedBy { it.id }.joinToString(",") { "${it.id}:${it.lastUpdateTime}" } +
-                "|plugin:${io.legado.app.help.readaloud.plugin.TtsPluginManager.catalogVersion.value}" +
-                "|meta:${TtsEngineMetadataStore.version.value}" +
-                "|occupied:" + occupancyFingerprint(allCharacters)
-            val plan = plan(
-                bookKey, characters, limit.coerceIn(1, 500), revision,
-                onSelected = { character, route ->
-                    occupied.removeAll { it.id == character.id }
-                    occupied += character.copy(speechRouteJson = route.toJson())
-                }
-            ) { character ->
-                SpeechVoiceAssigner.selectRoute(character, eligibleGroups, occupied)
+            val metadata = BookRoleCastingPlan.readRoleMetadata(bookKey)
+            pool.requireCurrent()
+            val proposals = BookRoleCastingPlan.fill(bookKey,allCharacters,characters.map(BookRoleCastingPlan::roleKey).toSet(),
+                pool.entries,BookRoleCastingPlan.importedHints(bookKey,metadata),options)
+            val routes = proposals.assignments.associate { BookRoleCastingPlan.roleKey(it.row) to it.route }
+            val plan = plan(bookKey,characters,limit.coerceIn(1,500),
+                revision(pool,request,allCharacters,metadata)) { character ->
+                routes[BookRoleCastingPlan.roleKey(character)] ?: SpeechRoute()
             }
+            check(metadata == BookRoleCastingPlan.readRoleMetadata(bookKey))
+            pool.requireCurrent()
             val apply = previewToken != null && previewToken == plan.token
-            if (apply) {
+            if (apply) pool.whileCurrent {
                 val now = System.currentTimeMillis()
                 plan.entries.forEach { (character, route) ->
-                    appDb.bookCharacterDao.updateCharacter(
-                        character.copy(speechRouteJson = route.toJson(), updatedAt = now)
-                    )
+                    check(character.mayAutoAssignVoice() && BookCharacter.validEntityUuid(character.entityUuid))
+                    appDb.bookCharacterDao.updateCharacter(character.copy(speechRouteJson = route.toJson(), updatedAt = now))
                 }
             }
             Result(plan, apply)
         })
-        if (result.applied && result.plan.entries.isNotEmpty()) {
-            ReadAloudConfigChangeNotifier.notifySpeech()
-        }
+        if (result.applied && result.plan.entries.isNotEmpty()) ReadAloudConfigChangeNotifier.notifySpeech()
         return result
     }
 }

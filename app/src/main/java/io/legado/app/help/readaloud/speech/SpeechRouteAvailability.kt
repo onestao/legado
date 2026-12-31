@@ -88,6 +88,7 @@ object SpeechRouteAvailability {
                     runCatching { TtsPluginManager.playbackResourceFailure(code) }
                         .getOrElse { "无法读取本机插件引擎配置或语音包" }
                 }
+                val dynamicStatus by lazy { TtsPluginManager.dynamicToneStatus(code, route.toneID) }
                 val speakerSuppression = TtsEngineMetadataStore.pluginSpeakerPlaybackSuppression(code, route.toneID)
                 when {
                     speakerSuppression == PluginSpeakerStatus.REMOVED -> RouteAvailability(
@@ -131,6 +132,14 @@ object SpeechRouteAvailability {
                         status = RouteAvailabilityStatus.SPEAKER_MISSING,
                         badgeLabel = "音色不可用",
                         detail = "请选择文件插件当前清单中的具体音色"
+                    )
+                    dynamicStatus == TtsPluginManager.DynamicVoiceStatus.MISSING -> RouteAvailability(
+                        status = RouteAvailabilityStatus.SPEAKER_MISSING,
+                        badgeLabel = "音色不可用", detail = "当前来源确认不再提供此音色"
+                    )
+                    dynamicStatus == TtsPluginManager.DynamicVoiceStatus.UNKNOWN -> RouteAvailability(
+                        status = RouteAvailabilityStatus.PLUGIN_UNAVAILABLE,
+                        badgeLabel = "来源未核对", detail = "历史音色已保留，请选择已核对的音色"
                     )
                     checkBlocked && safeIsBlocked(route) -> RouteAvailability(
                         status = RouteAvailabilityStatus.SPEAKER_BLOCKED,

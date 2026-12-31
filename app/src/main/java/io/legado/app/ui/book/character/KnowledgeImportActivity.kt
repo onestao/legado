@@ -22,10 +22,10 @@ import io.legado.app.data.entities.BookCharacter
 import io.legado.app.data.entities.KnowledgeRecord
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.character.BookCharacterIdentityMigrator
-import io.legado.app.help.character.BookCharacterProfileMeta
 import io.legado.app.help.knowledge.*
 import io.legado.app.help.readaloud.speech.SpeechRoute
 import io.legado.app.help.readaloud.speech.PreparedCastingCatalog
+import io.legado.app.help.readaloud.speech.BookRoleCastingPlan
 import io.legado.app.help.readaloud.speech.SpeechVoiceGroupRepository
 import io.legado.app.lib.dialogs.alert
 import io.legado.app.lib.dialogs.selector
@@ -85,7 +85,8 @@ class KnowledgeImportActivity : BaseActivity<ViewBinding>(fullScreen = false, im
     private var castingAutoRoleIds = emptySet<Long>()
     private data class CastingPoolSnapshot(
         val prepared: PreparedCastingCatalog, val observed: List<KnowledgeVoiceCatalog.Entry>,
-        val verifiedKeys: Set<String>, val effective: List<KnowledgeVoiceCatalog.Entry>
+        val verifiedKeys: Set<String>, val effective: List<KnowledgeVoiceCatalog.Entry>,
+        val voiceMetadata: List<KnowledgeRecord>
     )
     private var castingPoolSelection: CastingPoolSnapshot? = null
     private var excludedAllocationIds = emptySet<String>()
@@ -369,9 +370,7 @@ class KnowledgeImportActivity : BaseActivity<ViewBinding>(fullScreen = false, im
         val manualTags = store.records(KnowledgeStore.VOICE_TAGS, KnowledgeStore.GLOBAL_SCOPE).sortedBy { it.id }
         // Only exact book + entity UUID metadata may influence a role. Legacy name-only
         // metadata is not a positive identity match for this automatic operation.
-        val metadata = roleMeta.mapNotNull { record ->
-            runCatching { io.legado.app.utils.GSON.fromJson(record.payload, KnowledgeRoleMetadata::class.java) }.getOrNull()
-        }.filter { it.bookKey == scope && !it.entityUuid.isNullOrBlank() }.groupBy { it.entityUuid }
+        val importedHints = BookRoleCastingPlan.importedHints(scope,roleMeta)
         val selectedPool = checkNotNull(castingPoolSelection)
         fun selectedStillValid() = selectedPool.prepared.matchesSource() &&
             selectedPool.prepared.validRouteKeysAtCommit() == selectedPool.verifiedKeys
@@ -410,18 +409,9 @@ class KnowledgeImportActivity : BaseActivity<ViewBinding>(fullScreen = false, im
             castChoices[row.entityUuid]?.takeIf { it.role == row }?.let { row.id to it.key }
         }.toMap()
         val inputs = chars.map { row ->
-            val old = SpeechRoute.fromJson(row.speechRouteJson)
-            val oldKey = old.takeIf { it.isConfigured }?.let(SpeechVoiceGroupRepository::routeKey)
-            val verified = oldKey != null && oldKey in localKeys && old.engineType in setOf(
-                SpeechRoute.ENGINE_SYSTEM, SpeechRoute.ENGINE_HTTP, SpeechRoute.ENGINE_PLUGIN)
-            val imported = metadata[row.entityUuid].orEmpty().singleOrNull()?.role
-            val requested = explicitChoices[row.id]
-            KnowledgeCastingRole(row.id.toString(),
-                KnowledgeRole(name = row.name, gender = row.gender, age = BookCharacterProfileMeta.ageOf(row),
-                    roleType = row.roleLabel(), identity = row.identity, voice = imported?.voice),
-                oldKey, locked = !accessById.getValue(row.id).editable, requestedVoiceKey = requested,
-                lockReason = accessById.getValue(row.id).label,
-                existingAllocationId = old.takeIf { it.isConfigured }?.let(KnowledgeVoiceCatalog::physicalAllocationId)?.takeIf { it.isNotBlank() })
+            val access = accessById.getValue(row.id)
+            BookRoleCastingPlan.input(row, importedHints[row.entityUuid], access.editable,
+                access.label, explicitChoices[row.id])
         }
         val plan = KnowledgeVoiceAssignment.plan(inputs, catalog.map { it.voice }, options)
         val byKey = inputs.associateBy { it.roleKey }
@@ -500,7 +490,8 @@ class KnowledgeImportActivity : BaseActivity<ViewBinding>(fullScreen = false, im
                 explicitChoice = explicit == key).editable && chosen.isConfigured && key in validKeys)
             val source = if (lease.options.mode != KnowledgeCastingMode.REASSIGN_AUTO && key == explicit)
                 SpeechRoute.SOURCE_MANUAL else SpeechRoute.SOURCE_AUTO
-            check(lease.catalog.getValue(key).route.copy(source = source) == chosen &&
+            check(BookRoleCastingPlan.isAdmittedVoice(lease.catalog.getValue(key)) &&
+                lease.catalog.getValue(key).route.copy(source = source) == chosen &&
                 allocationIdentity(key) !in lease.options.excludedAllocationIds)
             check(change.target.entityUuid == before.entityUuid && changedIds.add(before.id) &&
                 after.copy(id = before.id, speechRouteJson = before.speechRouteJson, updatedAt = before.updatedAt) == before)
@@ -723,21 +714,24 @@ class KnowledgeImportActivity : BaseActivity<ViewBinding>(fullScreen = false, im
     private fun loadCastingPool(): CastingPoolSnapshot {
         // Source snapshot is taken by prepareAll BEFORE the strict loader.
         // Exact guarded route identities, not enabled group membership, define availability.
+        val voiceMetadata = BookRoleCastingPlan.readVoiceMetadata()
         val (prepared,loaded) = PreparedCastingCatalog.prepareAll { KnowledgeVoiceCatalog.load(this@KnowledgeImportActivity,strictIdentity=true) }
         val observed = KnowledgeVoiceCatalog.canonicalEntries(loaded).sortedBy { it.voice.key }
         val guarded = prepared.validRouteKeysAtCommit()
-        val effective = observed.map { entry ->
-            entry.copy(voice=entry.voice.copy(available=entry.voice.available && entry.route.isConfigured && entry.voice.key in guarded))
-        }
-        val validKeys = effective.filter { it.voice.available }.map { it.voice.key }.toSet()
-        require(prepared.matchesSource() && guarded == validKeys) { "可用音色已变化，请重新刷新。" }
-        return CastingPoolSnapshot(prepared,observed,validKeys,effective)
+        val effective = BookRoleCastingPlan.projectGuarded(observed,guarded)
+        require(prepared.matchesSource() &&
+            voiceMetadata == BookRoleCastingPlan.readVoiceMetadata()) { "可用音色已变化，请重新刷新。" }
+        // Keep all originally guarded reference keys for stale validation;
+        // admitted availability is separate and may exclude a source placeholder.
+        return CastingPoolSnapshot(prepared,observed,guarded,effective,voiceMetadata)
     }
 
     private fun installCastingPool(snapshot: CastingPoolSnapshot, initial: Boolean=false) {
         val previous=state.groups.associateBy { it.id }
         castingPoolSelection=snapshot
         catalog=snapshot.effective
+        BookRoleCastingPlan.rememberExplicitPool(scope,snapshot.prepared,snapshot.observed,
+            snapshot.verifiedKeys,snapshot.voiceMetadata)
         val choices=catalog.filter { it.voice.available }.groupBy { KnowledgeVoiceAssignment.allocationIdentity(it.voice) }
             .map { (id,aliases) ->
                 val names=aliases.map { it.option.speakerName.ifBlank { it.option.engineName } }.distinct()

@@ -66,6 +66,7 @@ class TtsPluginCatalogAndRoutingTest {
         )
 
         val unloaded = SpeechVoiceCatalogRepository.pluginGroups(
+            dynamicView = { null },
             engines = listOf(engine),
             speakers = listOf(speaker),
             providers = emptyList()
@@ -77,6 +78,7 @@ class TtsPluginCatalogAndRoutingTest {
 
         val fakeProvider = fakeProvider("demo_pack", "示例插件")
         val loaded = SpeechVoiceCatalogRepository.pluginGroups(
+            dynamicView = { null },
             engines = listOf(engine),
             speakers = listOf(speaker),
             providers = listOf(fakeProvider)
@@ -119,6 +121,7 @@ class TtsPluginCatalogAndRoutingTest {
         )
         val fakeProvider = fakeProvider("styleengine", "风格插件")
         val mixedGroups = SpeechVoiceCatalogRepository.pluginGroups(
+            dynamicView = { null },
             engines = listOf(engine),
             speakers = listOf(sp1, sp2),
             providers = listOf(fakeProvider)
@@ -132,6 +135,7 @@ class TtsPluginCatalogAndRoutingTest {
         assertEquals("", mixedGroups[0].warning)
 
         val uniformGroups = SpeechVoiceCatalogRepository.pluginGroups(
+            dynamicView = { null },
             engines = listOf(engine),
             speakers = listOf(sp1, sp2.copy(stylesJson = sp1.stylesJson)),
             providers = listOf(fakeProvider)
@@ -142,9 +146,9 @@ class TtsPluginCatalogAndRoutingTest {
     @Test
     fun disablingSingleSubEngineHidesItAndBlocksAliasesWithoutAffectingSiblings() {
         val pkg = "com.example.multiplugin"
-        val pA = fakeProvider("engine_a", "引擎A")
+        val pA = fakeProvider("engine_a", "引擎A", builtIn = listOf(TtsSpeakerDescriptor("a", "A")))
         val pB = fakeProvider("engine_b", "引擎B", aliases = setOf("engine_b_alias"))
-        val pC = fakeProvider("engine_c", "引擎C")
+        val pC = fakeProvider("engine_c", "引擎C", builtIn = listOf(TtsSpeakerDescriptor("c", "C")))
 
         val packB = TtsVoicePackEngine(engineCode = "engine_b", name = "语音包B", sourcePluginId = pkg)
         val spB = TtsVoicePackSpeaker(id = "engine_b:v1", engineCode = "engine_b", code = "v1", name = "音色B1")
@@ -162,6 +166,7 @@ class TtsPluginCatalogAndRoutingTest {
 
         // Pure providers + voice-pack engine: normal catalog omits B and alias, keeps A and C.
         val active = SpeechVoiceCatalogRepository.pluginGroups(
+            dynamicView = { null },
             engines = listOf(packB),
             speakers = listOf(spB),
             providers = listOf(pA, pB, pC),
@@ -178,6 +183,7 @@ class TtsPluginCatalogAndRoutingTest {
 
         // Management view (includeDisabled = true) still sees B with warning label.
         val all = SpeechVoiceCatalogRepository.pluginGroups(
+            dynamicView = { null },
             engines = listOf(packB),
             speakers = listOf(spB),
             providers = listOf(pA, pB, pC),
@@ -197,6 +203,7 @@ class TtsPluginCatalogAndRoutingTest {
         // Re-enable restores B.
         TtsEngineMetadataStore.setPluginEngineDisabled(pkg, "engine_b", disabled = false)
         val restored = SpeechVoiceCatalogRepository.pluginGroups(
+            dynamicView = { null },
             engines = listOf(packB),
             speakers = listOf(spB),
             providers = listOf(pA, pB, pC),
@@ -243,6 +250,7 @@ class TtsPluginCatalogAndRoutingTest {
             isOffline = false
         )
         val beforeGroups = SpeechVoiceCatalogRepository.pluginGroups(
+            dynamicView = { null },
             engines = listOf(instanceBeforeRefresh),
             speakers = emptyList(),
             providers = listOf(openaiProvider)
@@ -251,20 +259,20 @@ class TtsPluginCatalogAndRoutingTest {
         assertEquals("硅基流动", beforeOpt.engineName)
         assertEquals("alloy", beforeOpt.toneID)
 
-        // When provider has neither built-in nor dynamic speakers: MUST also show custom instance name.
+        // A configured source with no actual speaker never produces a synthetic default.
         val emptyProvider = fakeProvider(
             code = "cloud_openai",
             name = "OpenAI 兼容语音",
             prefixes = setOf("cloud_openai_")
         )
         val fallbackGroups = SpeechVoiceCatalogRepository.pluginGroups(
+            dynamicView = { null },
             engines = listOf(instanceBeforeRefresh),
             speakers = emptyList(),
             providers = listOf(emptyProvider)
         )
-        val fallbackOpt = fallbackGroups.first { it.engineValue == uniqueCode }.options.first()
-        assertEquals("硅基流动", fallbackOpt.engineName)
-        assertEquals("硅基流动", fallbackOpt.speakerName)
+        assertTrue(fallbackGroups.none { it.engineValue == uniqueCode })
+        assertTrue(fallbackGroups.flatMap { it.options }.none { it.key.endsWith(":default") })
 
         // After dynamic speaker refresh + rename: MUST show renamed custom name.
         val renamedInstance = instanceBeforeRefresh.copy(name = "硅基流动-主力")
@@ -275,6 +283,7 @@ class TtsPluginCatalogAndRoutingTest {
             name = "克隆女声"
         )
         val afterGroups = SpeechVoiceCatalogRepository.pluginGroups(
+            dynamicView = { null },
             engines = listOf(renamedInstance),
             speakers = listOf(dynamicSpeaker),
             providers = listOf(openaiProvider)
@@ -282,6 +291,22 @@ class TtsPluginCatalogAndRoutingTest {
         val afterOpt = afterGroups.first { it.engineValue == uniqueCode }.options.first()
         assertEquals("硅基流动-主力", afterOpt.engineName)
         assertEquals("v1", afterOpt.toneID)
+    }
+
+    @Test
+    fun dynamicVoiceDirectoryExposesOnlyProvedConcreteVoices() {
+        val engine = TtsVoicePackEngine("fixture_dynamic", name = "音源")
+        val provider = fakeProvider(engine.engineCode, "音源", builtIn =
+            listOf(TtsSpeakerDescriptor("builtin", "默认描述")))
+        val saved = TtsVoicePackSpeaker(id = "old", engineCode = engine.engineCode, code = "old", name = "旧配音")
+        val current = saved.copy(id = "new", code = "new", name = "新配音")
+        fun groups(proved: Set<String>) = SpeechVoiceCatalogRepository.pluginGroups(
+            engines = listOf(engine), speakers = listOf(saved, current), providers = listOf(provider),
+            dynamicView = { TtsPluginManager.DynamicCatalogView(proved, emptySet(), "fixture") }
+        )
+        assertTrue(groups(emptySet()).isEmpty())
+        assertEquals(listOf("new"), groups(setOf("new")).single().options.map { it.toneID })
+        assertEquals("old", saved.code)
     }
 
     private fun fakeProvider(

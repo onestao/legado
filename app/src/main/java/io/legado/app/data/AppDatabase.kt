@@ -95,6 +95,9 @@ import io.legado.app.data.entities.SearchBook
 import io.legado.app.data.entities.SearchKeyword
 import io.legado.app.data.entities.Server
 import io.legado.app.data.entities.TtsPluginTrust
+import io.legado.app.data.entities.TtsDynamicCatalogGeneration
+import io.legado.app.data.entities.TtsDynamicCatalogSource
+import io.legado.app.data.entities.TtsDynamicCatalogPresence
 import io.legado.app.data.entities.TtsVoicePackEngine
 import io.legado.app.data.entities.TtsVoicePackSpeaker
 import io.legado.app.data.entities.TxtTocRule
@@ -114,7 +117,7 @@ val appDb by lazy {
 }
 
 @Database(
-    version = 119,
+    version = 120,
     exportSchema = true,
     entities = [Book::class, BookGroup::class, BookSource::class, BookChapter::class,
         ReplaceRule::class, SearchBook::class, SearchKeyword::class, Cookie::class,
@@ -134,6 +137,7 @@ val appDb by lazy {
         AiMemoryItem::class, AiMemoryFragment::class, AiMemoryItemFts::class, AiMemoryFragmentFts::class,
         AutoTaskRule::class,
         TtsPluginTrust::class, TtsVoicePackEngine::class, TtsVoicePackSpeaker::class,
+        TtsDynamicCatalogGeneration::class, TtsDynamicCatalogSource::class, TtsDynamicCatalogPresence::class,
         KnowledgeRecord::class],
     views = [BookSourcePart::class],
     autoMigrations = [
@@ -241,6 +245,7 @@ abstract class AppDatabase : RoomDatabase() {
         val dbCallback = object : Callback() {
 
             override fun onCreate(db: SupportSQLiteDatabase) {
+                DynamicCatalogSchema.installRuntimeFences(db)
                 // 只在 API 级别 23 (Marshmallow) 及以上版本尝试设置区域设置
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                     try {
@@ -257,6 +262,9 @@ abstract class AppDatabase : RoomDatabase() {
             }
 
             override fun onOpen(db: SupportSQLiteDatabase) {
+                // The Room identity hash does not cover SQLite triggers. Install
+                // idempotently on migrated/fresh databases before any application access.
+                DynamicCatalogSchema.installRuntimeFences(db)
                 @Language("sql")
                 val insertBookGroupAllSql = """
                     insert into book_groups(groupId, groupName, 'order', show) 

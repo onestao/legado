@@ -7,6 +7,7 @@ import io.legado.app.data.entities.HttpTTS
 import io.legado.app.data.entities.TtsVoicePackEngine
 import io.legado.app.data.entities.TtsVoicePackSpeaker
 import io.legado.app.help.readaloud.plugin.TtsPluginManager
+import io.legado.app.help.readaloud.plugin.DynamicSpeakerCatalogSafety
 import io.legado.app.help.readaloud.plugin.FileTtsHostAdapter
 import io.legado.app.help.readaloud.plugin.FileTtsHostIdentity
 import io.legado.app.help.readaloud.plugin.TtsVoicePackRepository
@@ -101,13 +102,14 @@ object SpeechVoiceCatalogRepository {
         })
     }
 
-    fun pluginGroups(
+    internal fun pluginGroups(
         engines: List<TtsVoicePackEngine> = TtsVoicePackRepository.safeAllEngines(),
         speakers: List<TtsVoicePackSpeaker> = TtsVoicePackRepository.safeAllSpeakers(),
         providers: List<TtsEngineProvider> = TtsPluginManager.safeAllProviders(includeDisabled = true),
         includeDisabled: Boolean = false,
         disabledCheck: (String) -> Boolean = TtsPluginManager::isEngineManuallyDisabled,
-        includeSuppressedSpeakers: Boolean = false
+        includeSuppressedSpeakers: Boolean = false,
+        dynamicView: (String) -> TtsPluginManager.DynamicCatalogView? = TtsPluginManager::dynamicCatalogView
     ): List<SpeechVoiceEngineGroup> {
         // Never let APK Room rows or alias-supporting providers shadow the reserved namespace.
         val apkProviders = providers.filterNot { FileTtsHostIdentity.reserved(it.descriptor.engineCode) }
@@ -140,8 +142,11 @@ object SpeechVoiceCatalogRepository {
             if (manuallyDisabled && !includeDisabled) {
                 return@mapNotNull null
             }
-            val packSpeakers = speakersByEngine[lowerCode].orEmpty()
-            val builtInSpeakers = if (packSpeakers.isEmpty()) {
+            val dynamic = dynamicView(engineCode)
+            val packSpeakers = speakersByEngine[lowerCode].orEmpty().filter {
+                dynamic == null || it.engineCode == engineCode && it.code in dynamic.verified
+            }
+            val builtInSpeakers = if (packSpeakers.isEmpty() && dynamic == null) {
                 runCatching { provider?.builtInSpeakers().orEmpty() }.getOrDefault(emptyList())
             } else {
                 emptyList()
@@ -203,33 +208,18 @@ object SpeechVoiceCatalogRepository {
                         locale = sp.locale
                     )
                 }
-            } else if (provider != null) {
-                listOf(
-                    SpeechVoiceOption(
-                        key = "plugin:$engineCode:default",
-                        engineType = SpeechRoute.ENGINE_PLUGIN,
-                        engineValue = engineCode,
-                        engineName = engine?.name?.ifBlank { null }
-                            ?: provider.descriptor.displayName.ifBlank { engineCode },
-                        speakerName = engine?.name?.ifBlank { null }
-                            ?: provider.descriptor.displayName.ifBlank { engineCode },
-                        explicitSpeaker = false,
-                        description = provider.descriptor.description
-                    )
-                )
             } else {
                 emptyList()
             }
 
-            val options = if (includeSuppressedSpeakers) rawOptions else {
-                val suppressed = TtsEngineMetadataStore.pluginSpeakerStatuses(engineCode)
-                rawOptions.filter { voice ->
-                    if (voice.toneID.isBlank()) suppressed.isEmpty() else voice.toneID !in suppressed
-                }
-            }
+            val suppressed = if (includeSuppressedSpeakers) emptySet()
+                else TtsEngineMetadataStore.pluginSpeakerStatuses(engineCode).keys
+            val options = DynamicSpeakerCatalogSafety.selectableVoices(rawOptions,
+                SpeechVoiceOption::toneID, SpeechVoiceOption::explicitSpeaker, dynamic?.verified, suppressed)
             // Filter after choosing the actual catalog; suppressing the last pack row
             // must not expose built-in/default fallback as a new selectable voice.
-            if (options.isEmpty() && engine == null) return@mapNotNull null
+            // Source management uses its own engine collection. A preset alone isn't a voice.
+            if (options.isEmpty()) return@mapNotNull null
 
             val emotionMap = LinkedHashMap<String, SpeechEmotion>()
             options.forEach { opt ->
@@ -307,6 +297,7 @@ object SpeechVoiceCatalogRepository {
                     sampleRate = sp.sampleRate, locale = sp.locale
                 )
             }
+        if (options.isEmpty()) return@mapNotNull null
         val emotions = options.flatMap { it.styles }.distinctBy { it.emotionTag }
         val signatures = options.map { it.styles.map { style -> style.emotionTag }.toSet() }.distinct()
         SpeechVoiceEngineGroup(

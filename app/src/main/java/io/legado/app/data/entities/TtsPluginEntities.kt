@@ -64,3 +64,42 @@ data class TtsVoicePackSpeaker(
     val tagsJson: String = "[]",
     val sortOrder: Int = 0
 )
+
+/** Local-only catalog proof. Never serialize into extended-feature backup. */
+@Entity(tableName = "tts_dynamic_catalog_generation")
+data class TtsDynamicCatalogGeneration(
+    @PrimaryKey val id: Int = 0,
+    val revision: Long = 0L
+)
+
+@Entity(
+    tableName = "tts_dynamic_catalog_sources",
+    foreignKeys = [ForeignKey(entity = TtsVoicePackEngine::class, parentColumns = ["engineCode"],
+        childColumns = ["engineCode"], onDelete = ForeignKey.CASCADE)]
+)
+data class TtsDynamicCatalogSource(
+    @PrimaryKey val engineCode: String,
+    val sourceId: String,
+    val ownerPackage: String,
+    val pluginId: String,
+    val certSha256: String,
+    val versionCode: Long,
+    val packageLastUpdate: Long,
+    val established: Boolean,
+    val valid: Boolean
+) { override fun toString() = "DynamicCatalogSource(REDACTED)" }
+
+@Entity(
+    tableName = "tts_dynamic_catalog_presence",
+    primaryKeys = ["engineCode", "speakerCode"],
+    indices = [Index("engineCode")],
+    foreignKeys = [ForeignKey(entity = TtsDynamicCatalogSource::class, parentColumns = ["engineCode"],
+        childColumns = ["engineCode"], onDelete = ForeignKey.CASCADE)]
+)
+data class TtsDynamicCatalogPresence(
+    val engineCode: String,
+    val speakerCode: String,
+    val sourceId: String,
+    val rowId: String,
+    val missing: Boolean = false
+) { override fun toString() = "DynamicCatalogPresence(REDACTED)" }

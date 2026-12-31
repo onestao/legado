@@ -95,6 +95,7 @@ class SpeechVoiceCastingTest {
             TtsVoicePackSpeaker(id = "edge-off:sp2", engineCode = "edge-off", code = "sp2", name = "乙")
         )
         val pluginSelectable = SpeechVoiceCatalogRepository.pluginGroups(
+            dynamicView = { null },
             engines = listOf(enabledEngine, disabledEngine),
             speakers = speakers,
             providers = emptyList(),
@@ -103,6 +104,7 @@ class SpeechVoiceCastingTest {
         )
         assertEquals(listOf("plugin:edge-ok"), pluginSelectable.map { it.key })
         val pluginAll = SpeechVoiceCatalogRepository.pluginGroups(
+            dynamicView = { null },
             engines = listOf(enabledEngine, disabledEngine),
             speakers = speakers,
             providers = emptyList(),

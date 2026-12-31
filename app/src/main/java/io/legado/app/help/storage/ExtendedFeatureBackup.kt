@@ -362,6 +362,10 @@ internal object ExtendedFeatureBackup {
         val snapshot = requireNotNull(GSON.fromJson(json, TtsPluginBackupSnapshot::class.java))
         return db.runInTransaction(Callable {
             val dao = db.ttsPluginDao
+            // Source/presence is local evidence, never restored from archive, even on a no-op restore.
+            dao.invalidateAllDynamicSources()
+            dao.clearAllDynamicPresence()
+            check(dao.advanceDynamicGeneration() == 1)
             val localTrust = dao.allTrust().associateBy { it.packageName }
             val incomingTrust = snapshot.trusts.orEmpty().groupBy { it.packageName.trim() }
             val blockedOwners = mutableSetOf<String>()
